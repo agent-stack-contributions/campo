@@ -1,0 +1,34 @@
+---
+- name: Read every direct grant, team membership and effective permission
+  ansible.builtin.include_tasks: forgejo-access.yml
+  vars:
+    forgejo_access_route: "{{ forgejo_route }}"
+
+- name: Refuse overlapping team grants to delivery identities
+  ansible.builtin.assert:
+    that:
+      - >-
+        item.members | map(attribute='login') | intersect(forgejo_repository.authors +
+        forgejo_approval_identities + forgejo_repository.mergers) | length == 0
+  loop: >-
+    {{ forgejo_access_memberships | rejectattr('team.name', 'in',
+    [forgejo_repository.name + '-authors', forgejo_repository.name + '-reviewers',
+    forgejo_repository.name + '-mergers']) }}
+
+- name: Require effective permissions for all declared identities
+  ansible.builtin.assert:
+    that:
+      - >-
+        (forgejo_repository.authors + forgejo_approval_identities + forgejo_repository.mergers) |
+        difference(forgejo_access_effective | map(attribute='user.login')) | length == 0
+
+- name: Refuse undeclared writers and administrators
+  ansible.builtin.assert:
+    that:
+      - >-
+        item.permission in ['none', 'read'] or
+        item.user.login in forgejo_repository.mergers + forgejo_trusted_operators
+      - >-
+        item.user.login not in (forgejo_repository.authors + forgejo_approval_identities + forgejo_repository.mergers) or
+        item.permission == ('write' if item.user.login in forgejo_repository.mergers else 'read')
+  loop: "{{ forgejo_access_effective }}"

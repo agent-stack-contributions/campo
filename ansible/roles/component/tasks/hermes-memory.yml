@@ -1,0 +1,175 @@
+---
+- name: Select the enrolled Hermes profiles and pinned memory provider
+  ansible.builtin.set_fact:
+    component_memory_roles: "{{ component.value.roles | selectattr('hindsight', 'defined') | list }}"
+    component_memory_revision: "{{ stack_catalog.hindsight.extension_revision }}"
+    component_memory_keys: []
+    component_hermes_memory_base: >-
+      {{ stack_id }}/hermes-hindsight-base:{{ (component_hermes_image | hash('sha256'))[:12] }}
+    component_hermes_memory_image: >-
+      {{ stack_id }}/hermes-hindsight:{{ (component_hermes_image | hash('sha256'))[:12] }}-{{ stack_catalog.hindsight.extension_revision[:12] }}
+
+- name: Validate each Hermes role's own Hindsight store
+  ansible.builtin.assert:
+    that:
+      - item.profile is match('^[a-z][a-z0-9-]{0,39}$')
+      - item.hindsight.api_url is match('^https://[^/@?#]+/?$')
+      - item.hindsight.bank_id is match('^[a-z][a-z0-9-]{0,59}$')
+      - item.hindsight.profile_home is not defined or item.hindsight.profile_home is match('^/[^\n]+/profiles/' + item.profile + '$')
+      - item.hindsight.key_file is match('^/')
+  loop: "{{ component_memory_roles }}"
+  loop_control:
+    label: "{{ item.profile }}"
+  no_log: true
+
+- name: Require a distinct bank for each enrolled role
+  ansible.builtin.assert:
+    that:
+      - component_memory_roles | map(attribute='hindsight.bank_id') | unique | length == component_memory_roles | length
+
+- name: Read each private role key on the deployment controller
+  ansible.builtin.set_fact:
+    component_memory_keys: "{{ component_memory_keys + [lookup('ansible.builtin.file', item.hindsight.key_file)] }}"
+  loop: "{{ component_memory_roles }}"
+  no_log: true
+
+- name: Refuse shared or malformed Hermes memory credentials
+  ansible.builtin.assert:
+    that:
+      - component_memory_keys | select('match', '^[a-fA-F0-9]{64}$') | list | length == component_memory_roles | length
+      - component_memory_keys | unique | length == component_memory_roles | length
+  no_log: true
+
+- name: Create the private provider build context
+  ansible.builtin.file:
+    path: "{{ component_root }}/memory-image"
+    state: directory
+    mode: "0700"
+
+- name: Check the supplied provider checkout revision
+  ansible.builtin.command:
+    argv: [git, -C, "{{ component.value.hindsight_checkout }}", rev-parse, HEAD]
+  register: component_memory_checkout
+  failed_when: component_memory_checkout.rc != 0 or component_memory_checkout.stdout != component_memory_revision
+  changed_when: false
+  check_mode: false
+
+- name: Refuse local edits to the supplied provider checkout
+  ansible.builtin.command:
+    argv:
+      - git
+      - -C
+      - "{{ component.value.hindsight_checkout }}"
+      - status
+      - --porcelain
+      - --untracked-files=all
+      - --ignored
+      - --
+      - hindsight-integrations/hermes
+  register: component_memory_source_status
+  failed_when: component_memory_source_status.rc != 0 or component_memory_source_status.stdout | length > 0
+  changed_when: false
+  check_mode: false
+
+- name: Install the pinned native provider source in the build context
+  ansible.builtin.copy:
+    src: "{{ component.value.hindsight_checkout }}/hindsight-integrations/hermes/"
+    dest: "{{ component_root }}/memory-image/hindsight/"
+    remote_src: true
+    mode: preserve
+  register: component_memory_source
+
+- name: Copy the reviewed Hindsight client wheels into the build context
+  ansible.builtin.copy:
+    src: "{{ component.value.hindsight_wheelhouse }}/{{ item }}"
+    dest: "{{ component_root }}/memory-image/{{ item }}"
+    mode: "0644"
+    remote_src: true
+  loop:
+    - hindsight_client-1.1.0-py3-none-any.whl
+    - aiohttp_retry-2.9.1-py3-none-any.whl
+  register: component_memory_wheels
+
+- name: Stage the published Hermes memory viewer when requested
+  ansible.builtin.include_tasks: hermes-memory-viewer.yml
+  when: component.value.hindsight_viewer_checkout is defined
+
+- name: Stage the native package manager cache for a base image missing pnpm
+  ansible.builtin.copy:
+    src: "{{ component.value.hindsight_tool_cache }}/"
+    dest: "{{ component_root }}/memory-image/tool-cache/"
+    remote_src: true
+    mode: preserve
+  register: component_memory_tool_cache
+  when: component.value.hindsight_tool_cache is defined
+
+- name: Render the offline Hermes memory image
+  ansible.builtin.template:
+    src: hermes-memory.Dockerfile.j2
+    dest: "{{ component_root }}/memory-image/Dockerfile"
+    mode: "0600"
+  register: component_memory_dockerfile
+
+- name: Build the memory variant of the installed Hermes image
+  when: not stack_render_only | default(false)
+  block:
+    - name: Tag the selected local Hermes image for the offline build
+      community.docker.docker_image_tag:
+        name: "{{ component_hermes_image }}"
+        repository:
+          - "{{ component_hermes_memory_base }}"
+
+    - name: Build Hermes with the published memory provider
+      community.docker.docker_image_build:
+        name: "{{ component_hermes_memory_image }}"
+        path: "{{ component_root }}/memory-image"
+        network: none
+        rebuild: >-
+          {{ 'always' if component_memory_dockerfile.changed or component_memory_source.changed or component_memory_wheels.changed
+          or (component_memory_viewer_copy.changed | default(false)) or component_memory_tool_cache.changed else 'never' }}
+
+- name: Render the memory image overlay after the private Compose overlay
+  ansible.builtin.template:
+    src: hermes-memory.compose.yml.j2
+    dest: "{{ component_root }}/memory.compose.yaml"
+    mode: "0600"
+
+- name: Configure the private Hindsight TLS route for an internal gateway network
+  when: component.value.hindsight_relay is defined
+  vars:
+    memory_relay: "{{ component.value.hindsight_relay }}"
+  block:
+    - name: Validate the relay's single destination and declared networks
+      ansible.builtin.assert:
+        that:
+          - component.value.gateway_network is defined
+          - memory_relay.image is match('^([a-zA-Z0-9._:/-]+@)?sha256:[a-f0-9]{64}$')
+          - memory_relay.address is match('^(10[.]|192[.]168[.]|172[.](1[6-9]|2[0-9]|3[01])[.])[0-9.]+$')
+          - memory_relay.listen_address is match('^(10[.]|192[.]168[.]|172[.](1[6-9]|2[0-9]|3[01])[.])[0-9.]+$')
+          - memory_relay.port is integer and memory_relay.port >= 1024 and memory_relay.port <= 65535
+          - memory_relay.hostname is match('^[a-zA-Z0-9.-]+$')
+          - memory_relay.uplink_network is match('^[a-zA-Z0-9_.-]+$')
+          - memory_relay.uplink_network != component.value.gateway_network
+
+    - name: Render the native TLS passthrough rule
+      ansible.builtin.copy:
+        dest: "{{ component_root }}/hindsight-relay.cfg"
+        mode: "0644"
+        content: |
+          defaults
+              mode tcp
+              timeout connect 5s
+              timeout client 2m
+              timeout server 2m
+          listen hindsight
+              bind {{ memory_relay.listen_address }}:{{ memory_relay.port }}
+              server hindsight {{ memory_relay.address }}:{{ memory_relay.port }}
+
+- name: Enroll the selected profiles without replacing their existing profile settings
+  ansible.builtin.include_tasks: hermes-memory-profile.yml
+  loop: "{{ component_memory_roles }}"
+  loop_control:
+    loop_var: memory_role
+    label: "{{ memory_role.profile }}"
+    index_var: memory_role_index
+  when: stack_apply_services is not defined or memory_role.profile in stack_apply_services

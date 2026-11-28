@@ -1,0 +1,124 @@
+---
+- name: Validate role identity and native gateway reference
+  ansible.builtin.assert:
+    that:
+      - organization_role.profile is match('^[a-z][a-z0-9-]{0,39}$')
+      - organization_role.title | length > 0
+      - organization_role.gateway_url is match('^(https://|http://127[.]0[.]0[.]1[:/])')
+      - "'@' not in organization_role.gateway_url"
+      - organization_role.gateway_secret_id is defined
+      - >-
+        organization_role.manager_profile is not defined or
+        organization_role.manager_profile in stack_role_ids
+    fail_msg: "Roles need operator-created gateway secret references and parents earlier in the configured reporting order."
+
+- name: Refuse ambiguous native identity markers
+  ansible.builtin.assert:
+    that:
+      - stack_managed_roster | selectattr('metadata.profile', 'equalto', organization_role.profile) | list | length <= 1
+      - organization_role.profile in stack_role_ids or stack_roster.json | selectattr('name', 'equalto', organization_role.title) | list | length == 0
+    fail_msg: "A conflicting native role needs explicit owner adoption; matching names do not grant ownership."
+
+- name: Build desired native roster configuration
+  ansible.builtin.set_fact:
+    stack_role_desired:
+      name: "{{ organization_role.title }}"
+      role: general
+      title: "{{ organization_role.title }}"
+      reportsTo: "{{ stack_role_ids[organization_role.manager_profile] if organization_role.manager_profile is defined else none }}"
+      adapterType: hermes_gateway
+      adapterConfig:
+        apiBaseUrl: "{{ organization_role.gateway_url }}"
+        sessionKeyStrategy: run
+        timeoutSec: "{{ organization_role.task_timeout_seconds | default(3600) }}"
+        apiKey:
+          type: secret_ref
+          secretId: "{{ organization_role.gateway_secret_id }}"
+          version: latest
+      runtimeConfig:
+        heartbeat:
+          enabled: false
+          intervalSec: 0
+          wakeOnAssignment: false
+      permissions:
+        canCreateAgents: false
+        canAssignTasks: false
+        canCreateSkills: false
+      metadata:
+        stackDeployment: "{{ stack_id }}"
+        profile: "{{ organization_role.profile }}"
+  no_log: true
+
+- name: Create a native role only once
+  ansible.builtin.uri:
+    url: "{{ stack_paperclip_origin }}/api/companies/{{ stack_paperclip_company }}/agents"
+    method: POST
+    headers:
+      Authorization: "Bearer {{ lookup('ansible.builtin.file', stack_paperclip_operator_token_file) | trim }}"
+    body_format: json
+    body: "{{ stack_role_desired }}"
+    status_code: 201
+    validate_certs: true
+    follow_redirects: none
+    return_content: true
+  register: stack_new_role
+  when: organization_role.profile not in stack_role_ids
+  changed_when: true
+  no_log: true
+
+- name: Require a visibly inactive initial role
+  ansible.builtin.assert:
+    that:
+      - stack_new_role.json.status == 'paused'
+    fail_msg: "The native release did not stage this role paused; hold activation and investigate."
+  when: not stack_new_role.skipped | default(false)
+
+- name: Record new native role identifiers
+  ansible.builtin.set_fact:
+    stack_role_ids: "{{ stack_role_ids | combine({organization_role.profile: stack_new_role.json.id}) }}"
+  when: not stack_new_role.skipped | default(false)
+  no_log: true
+
+- name: Inspect configured native role
+  ansible.builtin.uri:
+    url: "{{ stack_paperclip_origin }}/api/agents/{{ stack_role_ids[organization_role.profile] }}"
+    headers:
+      Authorization: "Bearer {{ lookup('ansible.builtin.file', stack_paperclip_operator_token_file) | trim }}"
+    validate_certs: true
+    follow_redirects: none
+    return_content: true
+    status_code: 200
+  register: stack_current_role
+  no_log: true
+
+- name: Calculate owned configuration differences
+  ansible.builtin.set_fact:
+    stack_role_patch: {}
+  no_log: true
+- name: Select only fields that differ
+  ansible.builtin.set_fact:
+    stack_role_patch: "{{ stack_role_patch | combine({item.key: item.value}) }}"
+  loop: "{{ stack_role_desired | dict2items }}"
+  when: stack_current_role.json[item.key] | default(none) != item.value
+  no_log: true
+
+- name: Refuse automatic interruption of an existing role
+  ansible.builtin.assert:
+    that:
+      - stack_role_patch | length == 0 or stack_current_role.json.status == 'paused'
+    fail_msg: "Configuration changed for an existing role. Drain and pause it natively before reconciling; no active job is cancelled here."
+
+- name: Update a paused native role without widening its permissions
+  ansible.builtin.uri:
+    url: "{{ stack_paperclip_origin }}/api/agents/{{ stack_role_ids[organization_role.profile] }}"
+    method: PATCH
+    headers:
+      Authorization: "Bearer {{ lookup('ansible.builtin.file', stack_paperclip_operator_token_file) | trim }}"
+    body_format: json
+    body: "{{ stack_role_patch }}"
+    status_code: 200
+    validate_certs: true
+    follow_redirects: none
+  when: stack_role_patch | length > 0
+  changed_when: true
+  no_log: true

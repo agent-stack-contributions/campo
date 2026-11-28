@@ -1,0 +1,5 @@
+---
+- name: Reload the private Zulip firewall
+  ansible.builtin.systemd_service:
+    name: "{{ zulip_ingress.firewall_service }}"
+    state: reloaded

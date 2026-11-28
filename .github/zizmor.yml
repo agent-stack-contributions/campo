@@ -1,0 +1,6 @@
+rules:
+  dangerous-triggers:
+    ignore:
+      # Metadata-only default-branch job: no checkout, artifacts, caches or secrets.
+      # Scope is this single trigger. Candidate execution keeps read permission.
+      - owner-review-handoff.yml:3:3

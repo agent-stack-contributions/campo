@@ -1,0 +1,45 @@
+[tools]
+python = "3.12.13"
+node = "24.11.1"
+vale = "3.28.1"
+actionlint = "1.7.12"
+zizmor = "1.32.0"
+hadolint = "2.15.1"
+docker-compose = "5.5.1"
+shellcheck = "0.11.0"
+lychee = "0.24.2"
+gitleaks = "8.30.1"
+
+[env]
+_.path = ["node_modules/.bin"]
+_.python.venv = { path = ".venv", create = true }
+ANSIBLE_COLLECTIONS_PATH = ".ansible/collections"
+
+[tasks.setup]
+description = "Install locked development tools and native Git hooks"
+run = ["python -m pip install --require-hashes -r requirements.lock -r requirements-dev.txt", "ansible-galaxy collection install -r requirements.yml -p .ansible/collections", "npm ci --ignore-scripts", "pre-commit install --install-hooks", "python -m pip check"]
+
+[tasks.format]
+description = "Apply safe formatting to authored source"
+run = ["ruff check --config pyproject.toml --no-respect-gitignore --fix .", "ruff format --config pyproject.toml --no-respect-gitignore .", "prettier --config .prettierrc.json --write .", "ansible-lint --config-file .ansible-lint --offline --fix=yaml ansible/ inventory/"]
+
+[tasks."quality:code"]
+run = ["ruff check --config pyproject.toml --no-respect-gitignore .", "ruff format --config pyproject.toml --no-respect-gitignore --check .", "mypy --config-file pyproject.toml", "pylint --rcfile pyproject.toml .github/owner_approval.py tests qualification/quality", "prettier --config .prettierrc.json --check ."]
+
+[tasks."quality:architecture"]
+run = ["ls-lint -config .ls-lint.yml", "ansible-lint --config-file .ansible-lint --offline ansible/ inventory/", "ansible-playbook -i inventory/single-host/hosts.yml ansible/playbooks/deploy.yml --syntax-check", "yamllint ansible inventory catalog examples qualification/ci", "pytest -q tests/test_recipe_quality.py"]
+
+[tasks."quality:docs"]
+run = ["markdownlint-cli2 --config .markdownlint-cli2.jsonc", "node qualification/quality/check-readme.mjs", "vale --config .vale.ini --no-global --minAlertLevel=warning *.md docs qualification/README.md", "lychee --offline --include-fragments --root-dir . '*.md' 'docs/**/*.md' qualification/README.md"]
+
+[tasks."quality:security"]
+run = ["gitleaks git --redact --no-banner .", "pip-audit --strict --require-hashes -r requirements.lock", "npm audit --audit-level=low", "reuse lint", "actionlint", "zizmor --offline --strict-collection .github/workflows", "check-jsonschema --schemafile qualification/quality/metadata_workflow.schema.json .github/workflows/owner-review-handoff.yml", "check-jsonschema --builtin-schema vendor.dependabot .github/dependabot.yml", "check-jsonschema --builtin-schema vendor.github-workflows .github/workflows/*.yml"]
+
+[tasks."quality:regressions"]
+run = "pytest -q qualification/quality --junitxml=artifacts/quality-regressions.xml -o junit_family=legacy"
+
+[tasks.check]
+depends = ["quality:code", "quality:architecture", "quality:docs", "quality:security", "quality:regressions"]
+
+[settings.python]
+venv_stdlib = true

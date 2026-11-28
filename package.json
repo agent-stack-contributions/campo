@@ -1,0 +1,15 @@
+{
+  "name": "agent-organization-stack-quality-tools",
+  "private": true,
+  "devDependencies": {
+    "@ls-lint/ls-lint": "2.3.2",
+    "markdownlint": "0.42.2",
+    "markdownlint-cli2": "0.24.2",
+    "prettier": "3.10.1"
+  },
+  "overrides": {
+    "micromark-extension-math": {
+      "katex": "0.18.2"
+    }
+  }
+}

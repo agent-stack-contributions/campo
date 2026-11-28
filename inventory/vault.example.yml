@@ -1,0 +1,25 @@
+---
+# Copy OUTSIDE the repository; encrypt with ansible-vault encrypt.
+# File paths refer to the operator/control machine. No credentials belong in inventory examples.
+stack_sensitive:
+  paperclip:
+    env_file: /private/operator-secrets/paperclip.env
+  zulip:
+    secret_directory: /private/operator-secrets/zulip
+  hermes:
+    env_file: /private/operator-secrets/hermes.env
+  hindsight:
+    # Generate a distinct random hexadecimal key for each tenant.
+    database_url: postgresql://memory:REPLACE@127.0.0.1:5432/agent_memory
+    inference_key: REPLACE
+    keys:
+      example_agent: REPLACE
+    tls_certificate_file: /private/operator-secrets/hindsight-chain.pem
+    tls_key_file: /private/operator-secrets/hindsight-key.pem
+  mlflow:
+    env_file: /private/operator-secrets/mlflow.env
+    auth_config_file: /private/operator-secrets/mlflow-auth.ini
+  grafana:
+    env_file: /private/operator-secrets/grafana.env
+  forgejo:
+    env_file: /private/operator-secrets/forgejo.env

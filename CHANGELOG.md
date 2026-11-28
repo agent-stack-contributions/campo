@@ -1,0 +1,18 @@
+# Changelog
+
+## Unreleased
+
+The owner must approve the first public release.
+
+- Use Paperclip's native hire and retirement paths for managed Hermes profiles.
+- Run Forgejo checks, independent review and protected merges through native branch
+  rules. The hosting recipe supports PostgreSQL.
+- Give each Hermes profile its own Hindsight bank. See the bank in Desktop.
+- Add a starter inventory for one host. Document the tools and setup it needs.
+- Remove the retired staffing controller and its proxy route. Keep the Paperclip task
+  reporting route and native lifecycle tests.
+- Keep repeatable source checks separate from the full install, recovery, and real-model
+  checks used to qualify a release.
+
+See the [qualification record](docs/qualification.md) for the tested configurations and
+remaining work.

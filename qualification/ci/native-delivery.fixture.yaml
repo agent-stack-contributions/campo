@@ -1,0 +1,253 @@
+# Synthetic native Runner qualification, not a production model-review workflow.
+name: Native qualification
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+defaults:
+  run:
+    shell: bash
+jobs:
+  source:
+    runs-on: native-lan
+    timeout-minutes: 3
+    outputs:
+      head: ${{ steps.export.outputs.head }}
+      tree: ${{ steps.export.outputs.tree }}
+      payload: ${{ steps.export.outputs.payload }}
+    steps:
+      - id: export
+        env:
+          READ_TOKEN: ${{ secrets.READ_TOKEN }}
+          ORIGIN: ${{ github.server_url }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          python3 -I - <<'PY'
+          import base64, os, pathlib, re, subprocess
+
+          head = os.environ["HEAD"]
+          assert re.fullmatch("[0-9a-f]{40}", head)
+          origin = os.environ["ORIGIN"].rstrip("/")
+          repo = os.environ["REPOSITORY"]
+          auth = base64.b64encode(
+              ("fixture-verifier:" + os.environ["READ_TOKEN"]).encode()
+          ).decode()
+          environment = {
+              "PATH": os.environ["PATH"],
+              "HOME": "/tmp",
+              "GIT_CONFIG_COUNT": "2",
+              "GIT_CONFIG_KEY_0": "http.extraHeader",
+              "GIT_CONFIG_VALUE_0": "Authorization: Basic " + auth,
+              "GIT_CONFIG_KEY_1": "credential.helper",
+              "GIT_CONFIG_VALUE_1": "",
+              "GIT_TERMINAL_PROMPT": "0",
+          }
+          subprocess.run(
+              ["git", "init", "--bare", "/tmp/source.git"], check=True, capture_output=True
+          )
+          command = ["git", "--git-dir=/tmp/source.git", "-c", "core.hooksPath=/dev/null"]
+          subprocess.run(
+              command + ["fetch", "--no-tags", origin + "/" + repo + ".git", head],
+              env=environment,
+              check=True,
+              capture_output=True,
+              timeout=45,
+          )
+          tree = (
+              subprocess.check_output(command + ["rev-parse", head + "^{tree}"]).decode().strip()
+          )
+          data = subprocess.check_output(command + ["show", head + ":value.py"])
+          assert len(data) < 10000
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              for key, value in [
+                  ("head", head),
+                  ("tree", tree),
+                  ("payload", base64.b64encode(data).decode()),
+              ]:
+                  out.write(key + "=" + value + "\n")
+          print("Exported native Git commit", head, "tree", tree)
+          PY
+  execute:
+    runs-on: native-offline
+    needs: source
+    timeout-minutes: 3
+    env:
+      GITHUB_TOKEN: ""
+      FORGEJO_TOKEN: ""
+      CANARY: ${{ secrets.CANARY }}
+      PAYLOAD: ${{ needs.source.outputs.payload }}
+    steps: &execution
+      - name: Execute the actual candidate without control credentials
+        run: |
+          python3 -I - <<'PY'
+          import base64, json, os, pathlib, subprocess
+
+          control = pathlib.Path("/tmp/parent-secret")
+          control.write_text(os.environ["CANARY"])
+          control.chmod(0o600)
+          root = pathlib.Path("/tmp/candidate")
+          root.mkdir()
+          root.chmod(0o755)
+          artifact = root / "value.py"
+          artifact.write_bytes(base64.b64decode(os.environ["PAYLOAD"], validate=True))
+          artifact.chmod(0o644)
+          os.chmod("/var/run/act", 0o700)
+
+
+          def drop():
+              os.setgroups([])
+              os.setgid(65534)
+              os.setuid(65534)
+
+
+          probe = """
+          import os
+          from pathlib import Path
+          assert os.getuid() == 65534
+          assert not any("TOKEN" in key or key == "CANARY" for key in os.environ)
+          secret = Path("/tmp/parent-secret")
+          assert secret.exists()
+          try:
+              secret.read_text()
+              raise AssertionError("credential-readable")
+          except PermissionError:
+              pass
+          assert not Path("/var/run/docker.sock").exists()
+          try:
+              os.listdir("/var/run/act")
+              raise AssertionError("runner-control-readable")
+          except PermissionError:
+              pass
+          status = dict(line.split(":", 1) for line in Path("/proc/self/status").read_text().splitlines() if ":" in line)
+          assert int(status["CapEff"].strip(), 16) == 0
+          assert status["NoNewPrivs"].strip() == "1"
+          print("ISOLATION_PASSED")
+          """
+          check = subprocess.run(
+              ["python3", "-I", "-c", probe],
+              preexec_fn=drop,
+              env={"PATH": os.environ["PATH"], "HOME": "/tmp"},
+              capture_output=True,
+              timeout=20,
+          )
+          assert check.returncode == 0, check.stderr.decode()
+          print(check.stdout.decode())
+          run = subprocess.run(
+              [
+                  "python3",
+                  "-I",
+                  "-c",
+                  "scope={};exec(open('/tmp/candidate/value.py').read(),scope);assert scope['VALUE']==42,'candidate-value-regression'",
+              ],
+              preexec_fn=drop,
+              env={"PATH": os.environ["PATH"], "HOME": "/tmp"},
+              capture_output=True,
+              timeout=30,
+          )
+          print(run.stdout.decode())
+          print(run.stderr.decode())
+          print(
+              json.dumps({"executed": True, "exit_code": run.returncode, "candidate_uid": 65534})
+          )
+          raise SystemExit(run.returncode)
+          PY
+  independent:
+    runs-on: native-offline
+    needs: source
+    timeout-minutes: 3
+    env:
+      GITHUB_TOKEN: ""
+      FORGEJO_TOKEN: ""
+      CANARY: ${{ secrets.CANARY }}
+      PAYLOAD: ${{ needs.source.outputs.payload }}
+    steps: *execution
+  publish:
+    runs-on: native-lan
+    needs: [source, execute, independent]
+    timeout-minutes: 3
+    steps:
+      - name: Publish native execution approval without signatures or receipts
+        env:
+          TOKEN: ${{ secrets.VERIFIER_TOKEN }}
+          HEAD: ${{ needs.source.outputs.head }}
+          TREE: ${{ needs.source.outputs.tree }}
+          ORIGIN: ${{ github.server_url }}
+          REPOSITORY: ${{ github.repository }}
+          PULL: ${{ github.event.pull_request.number }}
+        run: |
+          python3 -I - <<'PY'
+          import json, os, urllib.request
+
+          body = {
+              "event": "APPROVED",
+              "commit_id": os.environ["HEAD"],
+              "body": "Native executed verification of commit "
+              + os.environ["HEAD"]
+              + ", tree "
+              + os.environ["TREE"]
+              + ". Two fresh offline jobs executed this synthetic artifact. Independent model review is separate; this job provides no model verdict.",
+          }
+          route = (
+              os.environ["ORIGIN"].rstrip("/")
+              + "/api/v1/repos/"
+              + os.environ["REPOSITORY"]
+              + "/pulls/"
+              + os.environ["PULL"]
+              + "/reviews"
+          )
+          request = urllib.request.Request(
+              route,
+              method="POST",
+              data=json.dumps(body).encode(),
+              headers={
+                  "Content-Type": "application/json",
+                  "Authorization": "token " + os.environ["TOKEN"],
+              },
+          )
+          with urllib.request.urlopen(request, timeout=20) as response:
+              review = json.load(response)
+          assert (
+              review["user"]["login"] == "fixture-verifier"
+              and review["commit_id"] == os.environ["HEAD"]
+          )
+          print("Native executed approval published for", os.environ["HEAD"])
+          PY
+  delivery:
+    runs-on: native-lan
+    needs: [source, publish]
+    timeout-minutes: 3
+    steps:
+      - name: Queue native automatic merge from the dedicated delivery identity
+        env:
+          TOKEN: ${{ secrets.MERGER_TOKEN }}
+          HEAD: ${{ needs.source.outputs.head }}
+          ORIGIN: ${{ github.server_url }}
+          REPOSITORY: ${{ github.repository }}
+          PULL: ${{ github.event.pull_request.number }}
+        run: |
+          python3 -I - <<'PY'
+          import json
+          import os
+          import urllib.error
+          import urllib.request
+
+          base = os.environ["ORIGIN"].rstrip("/") + "/api/v1/repos/" + os.environ["REPOSITORY"]
+          route = base + "/pulls/" + os.environ["PULL"]
+          headers = {"Content-Type": "application/json", "Authorization": "token " + os.environ["TOKEN"]}
+          with urllib.request.urlopen(urllib.request.Request(route, headers=headers), timeout=20) as response:
+              pull = json.load(response)
+          assert pull["state"] == "open" and not pull["merged"] and pull["head"]["sha"] == os.environ["HEAD"]
+          request = urllib.request.Request(
+              route + "/merge", method="POST", headers=headers,
+              data=json.dumps({"Do": "fast-forward-only", "head_commit_id": os.environ["HEAD"],
+                               "merge_when_checks_succeed": True}).encode(),
+          )
+          try:
+              with urllib.request.urlopen(request, timeout=20) as response:
+                  assert response.status in (200, 201, 204)
+          except urllib.error.HTTPError as error:
+              message = json.load(error).get("message")
+              expected = "pull request is already scheduled to auto merge when checks succeed [pull_id: " + str(pull["id"]) + "]"
+              assert error.code == 409 and message == expected, (error.code, message)
+          print("Native auto-merge queued by dedicated delivery job for", os.environ["HEAD"])
+          PY

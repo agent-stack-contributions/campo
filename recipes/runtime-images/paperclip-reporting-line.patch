@@ -1,0 +1,449 @@
+diff --git a/packages/db/src/migrations/0334_reporting_line_hiring_policy.sql b/packages/db/src/migrations/0334_reporting_line_hiring_policy.sql
+new file mode 100644
+index 00000000..049eea3c
+--- /dev/null
++++ b/packages/db/src/migrations/0334_reporting_line_hiring_policy.sql
+@@ -0,0 +1 @@
++ALTER TABLE "companies" ADD COLUMN "reporting_line_hiring_policy" jsonb;
+diff --git a/packages/db/src/migrations/meta/_journal.json b/packages/db/src/migrations/meta/_journal.json
+index ddd1f7d8..063df4da 100644
+--- a/packages/db/src/migrations/meta/_journal.json
++++ b/packages/db/src/migrations/meta/_journal.json
+@@ -2325,6 +2325,13 @@
+       "when": 1791781882729,
+       "tag": "0333_normal_wild_pack",
+       "breakpoints": true
++    },
++    {
++      "idx": 334,
++      "version": "7",
++      "when": 1795793557998,
++      "tag": "0334_reporting_line_hiring_policy",
++      "breakpoints": true
+     }
+   ]
+ }
+\ No newline at end of file
+diff --git a/packages/db/src/schema/companies.ts b/packages/db/src/schema/companies.ts
+index e31abb54..e0293e92 100644
+--- a/packages/db/src/schema/companies.ts
++++ b/packages/db/src/schema/companies.ts
+@@ -1,4 +1,4 @@
+-import type { InteractionResolverGovernance } from "@paperclipai/shared";
++import type { InteractionResolverGovernance, ReportingLineHiringPolicy } from "@paperclipai/shared";
+ import { numeric, pgTable, uuid, text, integer, timestamp, boolean, jsonb, uniqueIndex } from "drizzle-orm/pg-core";
+ 
+ export const companies = pgTable(
+@@ -19,6 +19,7 @@ export const companies = pgTable(
+     requireBoardApprovalForNewAgents: boolean("require_board_approval_for_new_agents")
+       .notNull()
+       .default(false),
++    reportingLineHiringPolicy: jsonb("reporting_line_hiring_policy").$type<ReportingLineHiringPolicy>(),
+     interactionResolverGovernance: jsonb("interaction_resolver_governance")
+       .$type<InteractionResolverGovernance>()
+       .notNull()
+diff --git a/packages/shared/src/index.ts b/packages/shared/src/index.ts
+index b41b34b0..e91715fe 100644
+--- a/packages/shared/src/index.ts
++++ b/packages/shared/src/index.ts
+@@ -776,6 +776,7 @@ export {
+ export type {
+   Company,
+   InteractionResolverGovernance,
++  ReportingLineHiringPolicy,
+   InteractionResolverKindGovernance,
+   GenerateSummarySlotRequest,
+   GenerateSummarySlotResponse,
+@@ -1858,6 +1859,7 @@ export {
+   createCompanySchema,
+   interactionResolverGovernanceSchema,
+   updateCompanySchema,
++  reportingLineHiringPolicySchema,
+   updateCompanyBrandingSchema,
+   feedbackTargetTypeSchema,
+   feedbackTraceStatusSchema,
+diff --git a/packages/shared/src/types/company.ts b/packages/shared/src/types/company.ts
+index 40b5858e..25bd7596 100644
+--- a/packages/shared/src/types/company.ts
++++ b/packages/shared/src/types/company.ts
+@@ -14,6 +14,12 @@ export type InteractionResolverGovernance = Partial<
+   Record<IssueThreadInteractionKind, InteractionResolverKindGovernance>
+ >;
+ 
++export interface ReportingLineHiringPolicy {
++  enabled: boolean;
++  maxDepth: number;
++  maxDirectReports: number;
++}
++
+ export interface Company {
+   id: string;
+   name: string;
+@@ -27,6 +33,7 @@ export interface Company {
+   spentMonthlyCents: number;
+   defaultResponsibleUserId: string | null;
+   requireBoardApprovalForNewAgents: boolean;
++  reportingLineHiringPolicy: ReportingLineHiringPolicy | null;
+   interactionResolverGovernance: InteractionResolverGovernance;
+   feedbackDataSharingEnabled: boolean;
+   feedbackDataSharingConsentAt: Date | null;
+diff --git a/packages/shared/src/types/index.ts b/packages/shared/src/types/index.ts
+index 754fc025..41aab133 100644
+--- a/packages/shared/src/types/index.ts
++++ b/packages/shared/src/types/index.ts
+@@ -20,6 +20,7 @@ export type {
+ export type {
+   Company,
+   InteractionResolverGovernance,
++  ReportingLineHiringPolicy,
+   InteractionResolverKindGovernance,
+ } from "./company.js";
+ export type {
+diff --git a/packages/shared/src/validators/company.ts b/packages/shared/src/validators/company.ts
+index 35e2e2fe..a77f14b5 100644
+--- a/packages/shared/src/validators/company.ts
++++ b/packages/shared/src/validators/company.ts
+@@ -30,6 +30,12 @@ export const createCompanySchema = z.object({
+ 
+ export type CreateCompany = z.infer<typeof createCompanySchema>;
+ 
++export const reportingLineHiringPolicySchema = z.object({
++  enabled: z.boolean(),
++  maxDepth: z.number().int().min(1).max(1000).default(10),
++  maxDirectReports: z.number().int().min(1).max(1000).default(30),
++}).strict();
++
+ export const updateCompanySchema = objectWithoutDefaults(
+   createCompanySchema
+     .partial()
+@@ -37,6 +43,7 @@ export const updateCompanySchema = objectWithoutDefaults(
+       status: z.enum(COMPANY_STATUSES).optional(),
+       spentMonthlyCents: z.number().int().nonnegative().optional(),
+       requireBoardApprovalForNewAgents: z.boolean().optional(),
++      reportingLineHiringPolicy: reportingLineHiringPolicySchema.optional(),
+       interactionResolverGovernance: interactionResolverGovernanceSchema.optional(),
+       feedbackDataSharingEnabled: z.boolean().optional(),
+       feedbackDataSharingConsentAt: z.coerce.date().nullable().optional(),
+diff --git a/packages/shared/src/validators/index.ts b/packages/shared/src/validators/index.ts
+index 47cf59ae..4f8ce5a0 100644
+--- a/packages/shared/src/validators/index.ts
++++ b/packages/shared/src/validators/index.ts
+@@ -77,6 +77,7 @@ export {
+   createCompanySchema,
+   interactionResolverGovernanceSchema,
+   updateCompanySchema,
++  reportingLineHiringPolicySchema,
+   updateCompanyBrandingSchema,
+   type CreateCompany,
+   type UpdateCompany,
+diff --git a/server/src/routes/agents.ts b/server/src/routes/agents.ts
+index 4b60dcd2..1d56740c 100644
+--- a/server/src/routes/agents.ts
++++ b/server/src/routes/agents.ts
+@@ -4420,7 +4420,7 @@ export function agentRoutes(
+             title: normalizedHireInput.title ?? null,
+             icon: normalizedHireInput.icon ?? null,
+             appearance: agent.appearance,
+-            reportsTo: normalizedHireInput.reportsTo ?? null,
++            reportsTo: agent.reportsTo,
+             capabilities: normalizedHireInput.capabilities ?? null,
+             adapterType: requestedAdapterType,
+             adapterConfig: requestedAdapterConfig,
+diff --git a/server/src/routes/companies.ts b/server/src/routes/companies.ts
+index 8de78282..e2cc9020 100644
+--- a/server/src/routes/companies.ts
++++ b/server/src/routes/companies.ts
+@@ -1,4 +1,5 @@
+ import { createHash, randomUUID } from "node:crypto";
++import { assertReportingLineHiringPolicyOwner } from "../services/reporting-line-hiring.js";
+ import express, { Router, type NextFunction, type Request, type Response } from "express";
+ import multer from "multer";
+ import { and, count as countFn, eq } from "drizzle-orm";
+@@ -1253,6 +1254,7 @@ export function companyRoutes(db: Db, storage?: StorageService, options?: Compan
+       body = updateCompanyBrandingSchema.parse(req.body);
+     } else {
+       body = updateCompanySchema.parse(req.body);
++      if (body.reportingLineHiringPolicy !== undefined) await assertReportingLineHiringPolicyOwner(db, companyId, req.actor);
+     }
+ 
+     const existingCompany = await svc.getById(companyId);
+diff --git a/server/src/services/agent-configuration.ts b/server/src/services/agent-configuration.ts
+index 03f69064..84f2177c 100644
+--- a/server/src/services/agent-configuration.ts
++++ b/server/src/services/agent-configuration.ts
+@@ -11,10 +11,12 @@ import type { ActivityPublication } from "../types/activity-publication.js";
+ import { secretService, assertClaudeOAuthBindingInvariant } from "./secrets.js";
+ import { agentCredentialService } from "./agent-credentials.js";
+ import { clearPrimaryAgent } from "./primary-agent.js";
++import { assertReportingLineMove } from "./reporting-line-hiring.js";
+ import { budgetServiceInTransaction } from "./budgets.js";
+ 
+ export async function prepareAgentConfiguration(db: Db, existing: AgentConfigurationRecord, data: AgentConfigurationPatch, options?: UpdateAgentOptions): Promise<AgentConfigurationPatch> {
+   const id = existing.id;
++  await assertReportingLineMove(db, existing, data.reportsTo, options?.recordRevision?.createdByAgentId);
+   const { ensureManager, assertNoCycle, assertCompanyShortnameAvailable, assertBuiltInAgentMetadataMutationAllowed } = agentRecordQueries(db);
+   if (existing.status === "pending_approval" && !options?.allowPendingApprovalConfigUpdate) {
+     const changedFields = changedPendingApprovalConfigFields(agentRecordQueries(db).normalizeAgentRow(existing), data);
+diff --git a/server/src/services/agent-hiring.ts b/server/src/services/agent-hiring.ts
+index 47921b08..6dde33ae 100644
+--- a/server/src/services/agent-hiring.ts
++++ b/server/src/services/agent-hiring.ts
+@@ -15,6 +15,7 @@ import { secretService, assertClaudeOAuthBindingInvariant } from "./secrets.js";
+ import { agentCredentialService } from "./agent-credentials.js";
+ import { agentIdentityService } from "./agent-identity.js";
+ import { initializePrimaryAgent } from "./primary-agent.js";
++import { reportingLineForHire } from "./reporting-line-hiring.js";
+ 
+ async function authorizeManagedHermesProfile(
+   db: Db,
+@@ -48,6 +49,8 @@ async function authorizeManagedHermesProfile(
+ }
+ 
+ export async function prepareAgentHire(db: Db, companyId: string, data: CreateAgentData, options?: CreateAgentOptions): Promise<CreateAgentData> {
++  const reportsTo = await reportingLineForHire(db, companyId, data, options?.createdByAgentId);
++  if (reportsTo !== undefined) data = { ...data, reportsTo };
+   if (options?.createdByAgentId && data.reportsTo === undefined
+       && usesManagedHermesProfile(data.adapterType ?? "process", data.adapterConfig ?? {})) {
+     data.reportsTo = options.createdByAgentId;
+diff --git a/server/src/services/companies.ts b/server/src/services/companies.ts
+index 149b30b4..a4377374 100644
+--- a/server/src/services/companies.ts
++++ b/server/src/services/companies.ts
+@@ -118,6 +118,7 @@ export function companyService(db: Db, budgetHooks: BudgetServiceHooks = {}) {
+     spentMonthlyCents: companies.spentMonthlyCents,
+     defaultResponsibleUserId: companies.defaultResponsibleUserId,
+     requireBoardApprovalForNewAgents: companies.requireBoardApprovalForNewAgents,
++    reportingLineHiringPolicy: companies.reportingLineHiringPolicy,
+     interactionResolverGovernance: companies.interactionResolverGovernance,
+     feedbackDataSharingEnabled: companies.feedbackDataSharingEnabled,
+     feedbackDataSharingConsentAt: companies.feedbackDataSharingConsentAt,
+@@ -307,7 +308,7 @@ export function companyService(db: Db, budgetHooks: BudgetServiceHooks = {}) {
+           .then((rows) => rows[0] ?? null);
+         if (!existing) return null;
+ 
+-        if (data.budgetMonthlyCents !== undefined) {
++        if (data.budgetMonthlyCents !== undefined || data.reportingLineHiringPolicy !== undefined) {
+           await tx.select({ id: companies.id }).from(companies).where(eq(companies.id, id)).for("no key update");
+         }
+         const { logoAssetId, ...companyPatch } = data;
+diff --git a/server/src/services/reporting-line-hiring.ts b/server/src/services/reporting-line-hiring.ts
+new file mode 100644
+index 00000000..0dcbb1b6
+--- /dev/null
++++ b/server/src/services/reporting-line-hiring.ts
+@@ -0,0 +1,105 @@
++import { agents, companies, companyMemberships, type Db } from "@paperclipai/db";
++import { reportingLineHiringPolicySchema } from "@paperclipai/shared";
++import { and, eq } from "drizzle-orm";
++import { conflict, forbidden } from "../errors.js";
++import type { AgentConfigurationRecord, CreateAgentData } from "../lib/agent-records.js";
++import type { AuthorizationActor } from "./authorization.js";
++
++type Report = Pick<AgentConfigurationRecord, "id" | "reportsTo" | "lifecycleState">;
++type ReportingGraph = Map<string, Report>;
++
++export async function assertReportingLineHiringPolicyOwner(db: Db, companyId: string, actor: AuthorizationActor) {
++  if (actor.type === "board") {
++    if (actor.source === "local_implicit" || (actor.isInstanceAdmin && !actor.ignoreInstanceAdmin)) return;
++    if (actor.userId) {
++      const [owner] = await db.select({ id: companyMemberships.id }).from(companyMemberships).where(and(
++        eq(companyMemberships.companyId, companyId),
++        eq(companyMemberships.principalType, "user"),
++        eq(companyMemberships.principalId, actor.userId),
++        eq(companyMemberships.membershipRole, "owner"),
++        eq(companyMemberships.status, "active"),
++      ));
++      if (owner) return;
++    }
++  }
++  throw forbidden("Company owner access is required");
++}
++
++async function enabledHiringPolicy(db: Db, companyId: string) {
++  const [company] = await db.select({ policy: companies.reportingLineHiringPolicy })
++    .from(companies).where(eq(companies.id, companyId));
++  const policy = company?.policy == null ? null : reportingLineHiringPolicySchema.parse(company.policy);
++  return policy?.enabled ? policy : null;
++}
++
++async function reportingGraph(db: Db, companyId: string): Promise<ReportingGraph> {
++  const records = await db.select({ id: agents.id, reportsTo: agents.reportsTo, lifecycleState: agents.lifecycleState })
++    .from(agents).where(eq(agents.companyId, companyId));
++  return new Map(records.map(record => [record.id, record]));
++}
++
++function ancestors(graph: ReportingGraph, id: string | null) {
++  const chain = new Set<string>();
++  while (id !== null) {
++    const report = graph.get(id);
++    if (!report || chain.has(id)) throw conflict("Invalid reporting line");
++    chain.add(id);
++    id = report.reportsTo;
++  }
++  return chain;
++}
++
++function countsTowardLimit(report: Report) {
++  return report.lifecycleState !== "terminated" && report.lifecycleState !== "rejected";
++}
++
++function assertAllowedManager(graph: ReportingGraph, actorId: string, managerId: string | null) {
++  const manager = managerId === null ? undefined : graph.get(managerId);
++  if (!manager || !countsTowardLimit(manager)) {
++    throw forbidden("Choose a manager within your reporting line");
++  }
++  const chain = ancestors(graph, manager.id);
++  if (!chain.has(actorId)) throw forbidden("Choose a manager within your reporting line");
++  return { id: manager.id, depth: chain.size - 1 };
++}
++
++function assertDirectReportLimit(graph: ReportingGraph, managerId: string, maximum: number, excludeId?: string) {
++  const reports = Array.from(graph.values()).filter(report =>
++    report.reportsTo === managerId && report.id !== excludeId && countsTowardLimit(report));
++  if (reports.length >= maximum) throw conflict("Maximum direct reports exceeded");
++}
++
++export async function reportingLineForHire(db: Db, companyId: string, hire: CreateAgentData, actorId: string | null | undefined) {
++  if (!actorId) return hire.reportsTo;
++  const policy = await enabledHiringPolicy(db, companyId);
++  if (!policy) return hire.reportsTo;
++
++  const graph = await reportingGraph(db, companyId);
++  const manager = assertAllowedManager(graph, actorId, hire.reportsTo === undefined ? actorId : hire.reportsTo);
++  if (manager.depth + 1 > policy.maxDepth) throw conflict("Maximum reporting depth exceeded");
++  assertDirectReportLimit(graph, manager.id, policy.maxDirectReports, hire.id);
++  return manager.id;
++}
++
++export async function assertReportingLineMove(
++  db: Db, current: AgentConfigurationRecord, managerId: string | null | undefined, actorId: string | null | undefined,
++) {
++  if (!actorId || managerId === undefined || managerId === current.reportsTo) return;
++  const policy = await enabledHiringPolicy(db, current.companyId);
++  if (!policy) return;
++
++  const graph = await reportingGraph(db, current.companyId);
++  if (actorId === current.id || !ancestors(graph, current.id).has(actorId)) {
++    throw forbidden("You can only move agents in your reporting line");
++  }
++  const manager = assertAllowedManager(graph, actorId, managerId);
++  if (countsTowardLimit(current)) assertDirectReportLimit(graph, manager.id, policy.maxDirectReports);
++  graph.set(current.id, { id: current.id, reportsTo: manager.id, lifecycleState: current.lifecycleState });
++  for (const report of graph.values()) {
++    if (!countsTowardLimit(report)) continue;
++    const chain = ancestors(graph, report.id);
++    if (chain.has(current.id) && chain.size - 1 > policy.maxDepth) {
++      throw conflict("Maximum reporting depth exceeded");
++    }
++  }
++}
+diff --git a/ui/src/api/companies.ts b/ui/src/api/companies.ts
+index f46d8be0..94679c04 100644
+--- a/ui/src/api/companies.ts
++++ b/ui/src/api/companies.ts
+@@ -107,6 +107,7 @@ export const companiesApi = {
+         | "status"
+         | "budgetMonthlyCents"
+         | "requireBoardApprovalForNewAgents"
++        | "reportingLineHiringPolicy"
+         | "interactionResolverGovernance"
+         | "feedbackDataSharingEnabled"
+         | "logoAssetId"
+diff --git a/ui/src/pages/CompanySettings.tsx b/ui/src/pages/CompanySettings.tsx
+index a83f33c2..c5d49ffb 100644
+--- a/ui/src/pages/CompanySettings.tsx
++++ b/ui/src/pages/CompanySettings.tsx
+@@ -1,7 +1,9 @@
+ import { ChangeEvent, useEffect, useState } from "react";
+ import { useNavigate } from "react-router-dom";
+-import { useMutation, useQueryClient } from "@tanstack/react-query";
++import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+ import {
++  reportingLineHiringPolicySchema,
++  type ReportingLineHiringPolicy,
+   type InteractionResolverGovernance,
+   type IssueThreadInteractionKind,
+ } from "@paperclipai/shared";
+@@ -12,6 +14,7 @@ import { useCloudInstance } from "../hooks/useCloudInstance";
+ import { resolveCompanyArchiveDeparture } from "../lib/company-selection";
+ import { cloudPortfolioManageUrl } from "../lib/cloudLinks";
+ import { navigateTopLevel } from "@/lib/browserNavigation";
++import { accessApi } from "../api/access";
+ import { companiesApi } from "../api/companies";
+ import { assetsApi } from "../api/assets";
+ import { queryKeys } from "../lib/queryKeys";
+@@ -25,6 +28,7 @@ import {
+ } from "../components/InteractionGovernancePanel";
+ import { CompanyPatternIcon } from "../components/CompanyPatternIcon";
+ import {
++  DraftNumberInput,
+   Field,
+   ToggleField,
+ } from "../components/agent-config-primitives";
+@@ -32,6 +36,8 @@ import { InstanceGeneralSettings } from "./InstanceGeneralSettings";
+ import { DecisionModelSettingsSection } from "../components/decision-models/DecisionModelSettings";
+ import { useFastResponsesEnabled } from "../hooks/useFastResponsesEnabled";
+ 
++const defaultReportingLineHiringPolicy = reportingLineHiringPolicySchema.parse({ enabled: false });
++
+ export function CompanySettings() {
+   const {
+     companies,
+@@ -79,6 +85,21 @@ export function CompanySettings() {
+     }
+   });
+ 
++  const boardAccess = useQuery({
++    queryKey: queryKeys.access.currentBoardAccess,
++    queryFn: accessApi.getCurrentBoardAccess,
++    enabled: !!selectedCompanyId,
++  });
++  const boardAuthority = boardAccess.data;
++  const canManageReportingLineHiringPolicy = boardAuthority?.source === "local_implicit" || boardAuthority?.isInstanceAdmin ||
++    boardAuthority?.memberships?.some(member => member.companyId === selectedCompanyId &&
++      member.status === "active" && member.membershipRole === "owner");
++  const reportingLineHiringPolicy = selectedCompany?.reportingLineHiringPolicy ?? defaultReportingLineHiringPolicy;
++  const reportingLineHiringMutation = useMutation({
++    mutationFn: (policy: ReportingLineHiringPolicy) => companiesApi.update(selectedCompanyId!, { reportingLineHiringPolicy: policy }),
++    onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.companies.all }),
++  });
++
+   const settingsMutation = useMutation({
+     mutationFn: (requireApproval: boolean) =>
+       companiesApi.update(selectedCompanyId!, {
+@@ -355,6 +376,35 @@ export function CompanySettings() {
+             toggleTestId="company-settings-team-approval-toggle"
+           />
+         </div>
++        {canManageReportingLineHiringPolicy && (
++          <fieldset className="space-y-3" disabled={reportingLineHiringMutation.isPending}>
++            <ToggleField
++              label="Limit hiring to each agent’s reporting line"
++              hint="Agents with hiring permission can only hire under themselves or their reports. The approval setting above still applies."
++              checked={reportingLineHiringPolicy.enabled}
++              onChange={(enabled) => reportingLineHiringMutation.mutate({ ...reportingLineHiringPolicy, enabled })}
++            />
++            {reportingLineHiringPolicy.enabled && (
++              <div className="flex flex-wrap gap-3">
++                <label className="flex items-center gap-2 text-sm">
++                  Maximum reporting depth
++                  <DraftNumberInput className="w-20 rounded-md border bg-background px-2 py-1" min={1} max={1000}
++                    value={reportingLineHiringPolicy.maxDepth} disabled={reportingLineHiringMutation.isPending}
++                    onCommit={(maxDepth) => reportingLineHiringMutation.mutate({ ...reportingLineHiringPolicy, maxDepth })} />
++                </label>
++                <label className="flex items-center gap-2 text-sm">
++                  Maximum direct reports
++                  <DraftNumberInput className="w-20 rounded-md border bg-background px-2 py-1" min={1} max={1000}
++                    value={reportingLineHiringPolicy.maxDirectReports} disabled={reportingLineHiringMutation.isPending}
++                    onCommit={(maxDirectReports) => reportingLineHiringMutation.mutate({ ...reportingLineHiringPolicy, maxDirectReports })} />
++                </label>
++              </div>
++            )}
++            {reportingLineHiringMutation.error && (
++              <p className="text-xs text-destructive" role="alert">{reportingLineHiringMutation.error.message}</p>
++            )}
++          </fieldset>
++        )}
+       </div>
+ 
+       {/* Interaction governance */}

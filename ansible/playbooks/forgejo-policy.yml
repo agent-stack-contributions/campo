@@ -1,0 +1,56 @@
+---
+- name: Apply an explicitly admitted native Forgejo repository policy
+  hosts: agent_stack
+  gather_facts: false
+  module_defaults:
+    ansible.builtin.uri:
+      headers:
+        Authorization: "token {{ lookup('ansible.builtin.file', stack_forgejo_operator_token_file) | trim }}"
+      validate_certs: true
+      follow_redirects: none
+      return_content: true
+      status_code: 200
+  tasks:
+    - name: Validate the private operator boundary
+      ansible.builtin.assert:
+        that:
+          - stack_forgejo_policy_admitted | default(false) | bool
+          - stack_forgejo_origin is match('^(https://|http://127[.]0[.]0[.]1:)')
+          - "'@' not in stack_forgejo_origin"
+          - "'?' not in stack_forgejo_origin"
+          - "'#' not in stack_forgejo_origin"
+          - stack_forgejo_operator_token_file is defined
+          - stack_forgejo_repositories | length > 0
+    - name: Read the native operator identity
+      ansible.builtin.uri:
+        url: "{{ stack_forgejo_origin }}/api/v1/user"
+      register: forgejo_operator_identity
+      no_log: true
+    - name: Read the native server version
+      ansible.builtin.uri:
+        url: "{{ stack_forgejo_origin }}/api/v1/version"
+      register: forgejo_native_version
+      no_log: true
+    - name: Require the qualified native API version
+      ansible.builtin.assert:
+        that:
+          - forgejo_native_version.json.version is match('^15[.]0[.]12([+].*)?$')
+    - name: Read the server's native pagination limit
+      ansible.builtin.uri:
+        url: "{{ stack_forgejo_origin }}/api/v1/settings/api"
+      register: forgejo_api_settings
+      no_log: true
+    - name: Require a positive native page limit
+      ansible.builtin.assert:
+        that:
+          - forgejo_api_settings.json.max_response_items is integer
+          - forgejo_api_settings.json.max_response_items > 0
+    - name: Bound audit pages to the smaller native or local limit
+      ansible.builtin.set_fact:
+        forgejo_page_size: "{{ [100, forgejo_api_settings.json.max_response_items] | min }}"
+    - name: Configure only the listed repositories
+      ansible.builtin.include_tasks: ../tasks/forgejo-repository.yml
+      loop: "{{ stack_forgejo_repositories }}"
+      loop_control:
+        loop_var: forgejo_repository
+        label: "{{ forgejo_repository.owner }}/{{ forgejo_repository.name }}"

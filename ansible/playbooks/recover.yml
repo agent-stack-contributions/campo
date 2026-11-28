@@ -1,0 +1,16 @@
+---
+- name: Gate explicit recovery; never automatically downgrade databases
+  hosts: agent_stack
+  gather_facts: false
+  tasks:
+    - name: Require completed native data restore
+      ansible.builtin.assert:
+        that:
+          - stack_restore_receipt is defined
+          - stack_restore_receipt.native_restore_complete | bool
+          - stack_restore_receipt.id | length > 0
+        fail_msg: "Restore service data with its native backup tool, then provide the private restore receipt."
+- name: Reconcile the matching configuration release
+  ansible.builtin.import_playbook: deploy.yml
+- name: Verify restored services
+  ansible.builtin.import_playbook: verify.yml

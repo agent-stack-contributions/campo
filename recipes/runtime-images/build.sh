@@ -1,0 +1,97 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+recipe=$PWD
+# shellcheck source=recipes/runtime-images/pins.env
+. ./pins.env
+
+usage() {
+    printf 'Usage: %s paperclip|hermes baseline|managed|reporting-line IMAGE_TAG\n' "$0" >&2
+    exit 2
+}
+
+[ "$#" = 3 ] || usage
+component=$1
+variant=$2
+tag=$3
+case "$variant" in baseline|managed|reporting-line) ;; *) usage ;; esac
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+context=$work/context
+mkdir "$context"
+
+checkout() {
+    git init -q "$1"
+    git -C "$1" fetch -q --depth=1 "$2" "$3"
+    git -C "$1" checkout -q --detach "$3"
+}
+
+# Export only the files covered by the reviewed, release-specific overlay.
+overlay() {
+    source_dir=$1
+    patch_file=$2
+    git -C "$source_dir" apply "$recipe/$patch_file"
+    git -C "$source_dir" apply --numstat "$recipe/$patch_file" |
+        cut -f3 |
+        while IFS= read -r file; do
+            destination=$context/${file#server/src/}
+            case "$file" in
+                server/src/*) destination=$context/server/${file#server/src/} ;;
+            esac
+            mkdir -p "$(dirname "$destination")"
+            cp "$source_dir/$file" "$destination"
+        done
+}
+
+case "$component" in
+    paperclip)
+        base=$PAPERCLIP_BASE_IMAGE
+        dockerfile=paperclip.Dockerfile
+        target=paperclip
+        checkout "$work/source" "$PAPERCLIP_SOURCE" "$PAPERCLIP_BASE_REVISION"
+        overlay "$work/source" paperclip-readiness.patch
+        if [ "$variant" != baseline ]; then
+            dockerfile=paperclip-managed.Dockerfile
+            overlay "$work/source" paperclip-managed-profile.patch
+        fi
+        if [ "$variant" = reporting-line ]; then
+            target=reporting-line
+            overlay "$work/source" paperclip-reporting-line.patch
+        fi
+        ;;
+    hermes)
+        [ "$variant" != reporting-line ] || usage
+        base=$HERMES_BASE_IMAGE
+        dockerfile=hermes.Dockerfile
+        target=standing
+        checkout "$work/source" "$HERMES_SOURCE" "$HERMES_BASE_REVISION"
+        checkout "$work/adapter" "$HERMES_ADAPTER_SOURCE" "$HERMES_ADAPTER_REVISION"
+        cp -R "$work/adapter/zulip" "$work/adapter/LICENSE" "$context/"
+        git init -q --bare "$context/hermes-otel.git"
+        git -C "$context/hermes-otel.git" fetch -q --depth=1 --no-tags "$HERMES_OTEL_SOURCE" "$HERMES_OTEL_REVISION"
+        git -C "$context/hermes-otel.git" tag "$HERMES_OTEL_TAG" "$HERMES_OTEL_REVISION"
+        git -C "$context/hermes-otel.git" update-ref refs/heads/main "$HERMES_OTEL_REVISION"
+        git -C "$context/hermes-otel.git" symbolic-ref HEAD refs/heads/main
+        rm "$context/hermes-otel.git/FETCH_HEAD"
+        overlay "$work/source" hermes-readiness.patch
+        if [ "$variant" = managed ]; then
+            target=managed
+            overlay "$work/source" hermes-managed-profile.patch
+        fi
+        ;;
+    *) usage ;;
+esac
+
+docker buildx build \
+    --platform linux/amd64 \
+    --target "$target" \
+    --build-arg "BASE_IMAGE=$base" \
+    --build-arg "SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH" \
+    --provenance=false \
+    --output "type=docker,rewrite-timestamp=true,dest=$work/image.tar" \
+    --tag "$tag" \
+    --metadata-file "$work/image.json" \
+    --file "$recipe/$dockerfile" "$context"
+docker load -i "$work/image.tar"
+cat "$work/image.json"

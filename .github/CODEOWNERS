@@ -1,0 +1,26 @@
+# Native owner review protects trust, publication and quality controls.
+# Ordinary source changes retain the independent executed-review gate.
+/.github/ @henss
+/SECURITY.md @henss
+/LICENSE @henss
+/catalog/publication-policy.yml @henss
+pyproject.toml @henss
+/mise.* @henss
+requirements* @henss
+package*.json @henss
+.* @henss
+/.vale/ @henss
+REUSE.toml @henss
+/docs/quality.md @henss
+ruff.toml @henss
+mypy.ini @henss
+pylintrc @henss
+setup.cfg @henss
+tox.ini @henss
+ansible.cfg @henss
+gitleaks.toml @henss
+prettier.config.* @henss
+zizmor.* @henss
+/mise/ @henss
+/mise-tasks/ @henss
+/qualification/quality/ @henss

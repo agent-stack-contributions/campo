@@ -1,0 +1,72 @@
+{
+  "date": "2026-11-28",
+  "recipe_source": "48db651ff83d6d3515a2a3d163c4364bbd95f5a4",
+  "recipe_tree": "6268fc83c1b1e612c0af56a17414333e4bd309d9",
+  "restore": {
+    "environment": "Separate disposable source and recovery projects on one Linux host",
+    "source_target_versions_matched": true,
+    "backup_checksums_verified": true,
+    "paperclip": {
+      "task_restored": true,
+      "attachment_bytes_matched": true,
+      "restored_secret_authenticated_to_tls_endpoint": true
+    },
+    "zulip": {
+      "realm_and_account_ids_matched": true,
+      "owner_and_bot_authenticated": true,
+      "message_and_upload_matched": true
+    },
+    "forgejo": {
+      "repository_and_branch_tip_matched": true,
+      "required_reviews_and_checks_matched": true
+    },
+    "hermes_hindsight": {
+      "profile_and_session_history_matched": true,
+      "memory_record_matched": true,
+      "fresh_hermes_session_recalled_restored_memory": true,
+      "foreign_gateway_key_status": 401,
+      "peer_bank_key_status": 404
+    },
+    "mlflow": {
+      "run_and_metric_matched": true,
+      "artifact_bytes_matched": true
+    },
+    "grafana": {
+      "dashboard_matched": true
+    },
+    "prometheus": {
+      "historical_sample_matched": true
+    }
+  },
+  "recall": {
+    "model": "qwen3.8-flash-next",
+    "profile_count": 1,
+    "existing_profile": true,
+    "fresh_sessions": 3,
+    "same_profile_name_and_store_in_native_records": true,
+    "fact_absent_from_original_requests": true,
+    "all_replies_recalled_the_same_fact": true,
+    "inference_route": {
+      "all_sessions_matched_configured_endpoint": true,
+      "endpoint_resolved_to_private_addresses": true
+    },
+    "desktop": {
+      "model_requests": 2,
+      "hindsight_tool_returned_fact": true
+    },
+    "zulip": {
+      "model_requests": 1,
+      "automatic_recall_supplied_fact": true,
+      "native_reply_read_back": true
+    },
+    "scheduled_task": {
+      "model_requests": 2,
+      "hindsight_tool_returned_fact": true,
+      "schedule": "one-shot",
+      "completed_runs": 1,
+      "ran_once_at_scheduled_time": true,
+      "next_run": null
+    }
+  },
+  "private_evidence_manifest_sha256": "b3343db4f26d567ab12f7d27e6765701e309c8eee975a049dab030292d324c22"
+}

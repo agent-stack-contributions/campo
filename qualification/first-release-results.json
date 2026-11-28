@@ -1,0 +1,226 @@
+{
+  "qualification_date": "2026-11-28",
+  "recipe_source": "dfa1110d2901c08e8c01e4143deaba974b55dfca",
+  "recipe_tree": "10215042a63f1475409d4fc13cbf0d1ab0b5957c",
+  "native_ci": {
+    "release_workflow_run": 46169762639,
+    "forgejo_workflow_run": 46171638221,
+    "suites": {
+      "distributed": [
+        {
+          "report": "distributed.xml",
+          "tests": 1,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "sha256": "819843b777a7e067d207c534a8cbbd03f78d812b3060c17cd6de5bf80fb72bc0"
+        }
+      ],
+      "native-debian-12": [
+        {
+          "report": "core-results.xml",
+          "tests": 1,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "sha256": "a65636ce82271ffe08d7ce465c481842430d497aaf82281ed4200cccde9a6c4a"
+        },
+        {
+          "report": "native-results.xml",
+          "tests": 2,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "sha256": "8a0451adfbf35c45ea5f17dafcf80f3856a293e0cf9bac66cbf197de374a6491"
+        },
+        {
+          "report": "recovery-results.xml",
+          "tests": 1,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "sha256": "a50398403d2a756b7fc062cb86e1bd9bb480dd22bfabdc02e8d307287334d00f"
+        }
+      ],
+      "native-installation-results": [
+        {
+          "report": "native-installation.xml",
+          "tests": 21,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "sha256": "f4af79eb8fbdf2e874bda36e00e494818507f9c6ae7c886c7d62a9350db4628a"
+        }
+      ],
+      "native-ubuntu-24.04": [
+        {
+          "report": "core-results.xml",
+          "tests": 1,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "sha256": "66e3dc001afcc4197416c20da8e1818586945bd3d24ae69ac3d4545e7092ea3b"
+        },
+        {
+          "report": "native-results.xml",
+          "tests": 2,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "sha256": "c64bce3729de01cbc9ff60ea2797615ce9b15a8041e5e855ff3de7e0a2f52a4e"
+        },
+        {
+          "report": "recovery-results.xml",
+          "tests": 1,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "sha256": "cd51d9402f47bf6228263b142fe9b89d2daf56c7d0011a97199685c1a09f76b1"
+        }
+      ],
+      "profiles": [
+        {
+          "report": "profiles.xml",
+          "tests": 1,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "sha256": "64284a6c4fdb21c3e50328f892c76be8a50ea73b037ec1ae23eca9fbeb81b31a"
+        }
+      ],
+      "recovery": [
+        {
+          "report": "recovery.xml",
+          "tests": 1,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0,
+          "sha256": "d78eb08412396b82decdfc403a17542303ae1ddb9fe7c279172da8660caa70eb"
+        }
+      ]
+    }
+  },
+  "managed_hiring": {
+    "paperclip_image": "sha256:d9bd3f1c327d2d5e8e3fbf7a2034039a22273cd1e0e0817183c305086c275cad",
+    "hermes_image": "sha256:c0b93505928f8bcd4261293d41fafe2911965b34217fa605049fa9bfc0c0f621",
+    "delegated_hire_reports": 2,
+    "recursive_hire_reports": 2,
+    "recycled_slot_reports": 2,
+    "both_hire_paths_refused_unapproved_policy_and_unrelated_management": true,
+    "cross_line_denial": "Choose a manager within your reporting line",
+    "retired_keys_revoked": [
+      2,
+      2,
+      2
+    ],
+    "slot": {
+      "same_port": 18642,
+      "same_worker": true,
+      "old_credential_unreadable": true,
+      "old_root_state_absent": true
+    }
+  },
+  "two_host_collaboration": {
+    "topology": [
+      "Paperclip, PostgreSQL, Zulip",
+      "Hermes, reporting proxy, fixture model"
+    ],
+    "reporting_config_sha256": "328a6e95001dade9bf645e93af1376844c2ce0dd0c59bbbb5eb18eaf2390c441",
+    "zulip": {
+      "sent_id": 20,
+      "reply_id": 23,
+      "bot_id": 9,
+      "synthetic_model_reply": "Fixture finished."
+    },
+    "paperclip": {
+      "agent_id": "262365ad-fedc-4615-8b58-2e25c6e72ef1",
+      "issue_id": "1334c6fa-3ae2-419a-afa0-ba822ad2a656",
+      "comment_id": "8ecaf076-b8cf-4ba5-8071-def4fdbafc0a",
+      "run_id": "bfc2f75b-ed33-4da2-847f-c598d84716bc",
+      "outside_issue": "7d4801a6-6cf7-484a-9f14-db99e0d5109c",
+      "status": "done"
+    },
+    "paperclip_write_denials": {
+      "authorized_identity": 200,
+      "outside_project": [
+        {
+          "issue": "CAM-1",
+          "status": 404,
+          "reason": "Issue not found"
+        },
+        {
+          "issue": "7d4801a6-6cf7-484a-9f14-db99e0d5109c",
+          "status": 404,
+          "reason": "Issue not found"
+        }
+      ],
+      "unrelated_route": 403
+    },
+    "model": "deterministic fixture"
+  },
+  "reporting_proxy_http": {
+    "test": "tests/test_paperclip_reporting_native.py::test_native_reporting_acl",
+    "test_sha256": "381bd81677c68bdf5e80a784aa2f779f4accbad2d78011d9eb6fe2d46735f3c5",
+    "image": "sha256:7430e63d3052198b18a40665b59a5826bc428e8bceb0c561d82258149ef855ee",
+    "before": {
+      "configuration": "dfa1110d2901c08e8c01e4143deaba974b55dfca",
+      "requests": [
+        {
+          "source": "admitted",
+          "method": "POST",
+          "path": "/api/issues/ENG-42/comments",
+          "status": 403
+        }
+      ],
+      "junit_sha256": "4d389a9932fda1dd3978d3e6f94a77243928afa94c7e0e9f12f3659ce4e54dd8"
+    },
+    "after": {
+      "configuration_sha256": "328a6e95001dade9bf645e93af1376844c2ce0dd0c59bbbb5eb18eaf2390c441",
+      "requests": [
+        {
+          "source": "admitted",
+          "method": "POST",
+          "path": "/api/issues/ENG-42/comments",
+          "status": 200
+        },
+        {
+          "source": "admitted",
+          "method": "PATCH",
+          "path": "/api/issues/ENG-42",
+          "status": 200
+        },
+        {
+          "source": "admitted",
+          "method": "PATCH",
+          "path": "/api/issues/12345678-1234-1234-1234-123456789abc",
+          "status": 200
+        },
+        {
+          "source": "admitted",
+          "method": "PATCH",
+          "path": "/api/issues/ENG-42%2Fattachments",
+          "status": 403
+        },
+        {
+          "source": "admitted",
+          "method": "POST",
+          "path": "/api/issues/ENG-42/attachments",
+          "status": 403
+        },
+        {
+          "source": "admitted",
+          "method": "GET",
+          "path": "/api/issues/ENG-42",
+          "status": 403
+        },
+        {
+          "source": "unadmitted",
+          "method": "POST",
+          "path": "/api/issues/ENG-42/comments",
+          "status": 403
+        }
+      ],
+      "junit_sha256": "ce725ad761d857e41bd01e3ef6fd551c1dbcf98beb4ba713aec983007844f800"
+    }
+  }
+}

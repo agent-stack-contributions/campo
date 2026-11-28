@@ -1,0 +1,27 @@
+services:
+{% for item in component_memory_roles %}
+  {{ item.profile }}:
+    image: {{ component_hermes_memory_image }}
+{% endfor %}
+{% if component.value.hindsight_relay is defined %}
+{% set relay = component.value.hindsight_relay %}
+  hindsight-relay:
+    image: {{ relay.image | to_json }}
+    pull_policy: never
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - {{ (component_root + '/hindsight-relay.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro') | to_json }}
+    networks:
+      gateways:
+        ipv4_address: {{ relay.listen_address | to_json }}
+        aliases: [{{ relay.hostname | to_json }}]
+      hindsight-uplink: {}
+    restart: unless-stopped
+networks:
+  hindsight-uplink:
+    name: {{ relay.uplink_network | to_json }}
+    external: true
+{% endif %}

@@ -1,0 +1,16 @@
+services:
+  routes:
+    image: haproxy@sha256:7430e63d3052198b18a40665b59a5826bc428e8bceb0c561d82258149ef855ee
+    command: [haproxy, -f, /usr/local/etc/haproxy/haproxy.cfg]
+    network_mode: service:hermes
+    security_opt: [no-new-privileges:true]
+    environment:
+      HERMES_SLOT_ADDRESS: ${HERMES_SLOT_ADDRESS:?Set the slot address}
+      HERMES_SLOT_DISPATCH_SOURCE:
+        ${HERMES_SLOT_DISPATCH_SOURCE:?Set the authorized source address}
+      HERMES_PROFILE_GATEWAY_PORT:
+        ${HERMES_PROFILE_GATEWAY_PORT:?Set the slot gateway port}
+      PAPERCLIP_REPORTING_UPSTREAM:
+        ${PAPERCLIP_REPORTING_UPSTREAM:?Set the reporting listener host and port}
+    volumes:
+      - ./routes.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro

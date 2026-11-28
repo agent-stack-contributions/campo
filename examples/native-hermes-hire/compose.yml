@@ -1,0 +1,50 @@
+services:
+  db:
+    image: postgres@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+    environment:
+      POSTGRES_USER: paperclip
+      POSTGRES_DB: paperclip
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+    healthcheck:
+      test: [CMD, pg_isready, -U, paperclip]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    volumes: [pgdata:/var/lib/postgresql/data]
+  server:
+    image: ${PAPERCLIP_PROFILE_IMAGE:?Set the reviewed Paperclip image digest}
+    environment:
+      DATABASE_URL: ${PAPERCLIP_DATABASE_URL:?Set the private PostgreSQL URL}
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?Set BETTER_AUTH_SECRET}
+      PAPERCLIP_PUBLIC_URL: ${PAPERCLIP_PUBLIC_URL:-http://127.0.0.1:3100}
+      PAPERCLIP_DEPLOYMENT_MODE: authenticated
+      PAPERCLIP_DEPLOYMENT_EXPOSURE: private
+      PAPERCLIP_HERMES_PROFILE_POLICY_FILE: /etc/paperclip/hermes-profile-policy.json
+    depends_on:
+      db:
+        condition: service_healthy
+    ports: ["127.0.0.1:3100:3100"]
+    volumes:
+      - paperclip:/paperclip
+      - ${HERMES_PROFILE_POLICY_FILE:?Set the policy
+        file}:/etc/paperclip/hermes-profile-policy.json:ro
+      - ${PAPERCLIP_HERMES_ADMIN_TOKEN_FILE:?Set the Paperclip token
+        file}:/run/secrets/hermes-admin:ro
+  store:
+    extends:
+      file: profile.compose.yml
+      service: store
+  hermes:
+    extends:
+      file: profile.compose.yml
+      service: hermes
+    network_mode: service:server
+  dashboard:
+    extends:
+      file: profile.compose.yml
+      service: dashboard
+volumes:
+  pgdata:
+  paperclip:
+  hermes:
+  supervisor:

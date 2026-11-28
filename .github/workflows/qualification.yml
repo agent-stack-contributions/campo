@@ -1,0 +1,97 @@
+name: Qualification
+"on":
+  pull_request: {}
+  workflow_dispatch: {}
+  push:
+    branches:
+      - main
+permissions:
+  contents: read
+concurrency:
+  group: qualification-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  qualification:
+    name: qualification
+    if: ${{ github.event_name != 'workflow_dispatch' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db
+        with:
+          version: 2026.11.10
+          install: true
+          install_args: --locked
+      - name: Install pinned tools
+        run: "mise run setup
+
+          "
+      - name: Execute qualification
+        run: "mise exec -- python -m pytest -q
+
+          mise exec -- ansible-playbook -i inventory/single-host/hosts.yml
+          ansible/playbooks/deploy.yml --syntax-check
+
+          mise exec -- ansible-playbook -i inventory/distributed/hosts.yml
+          ansible/playbooks/upgrade.yml --syntax-check
+
+          mise exec -- ruff check tests
+
+          mise exec -- ruff format --check tests
+
+          "
+  native-installation:
+    name: native-installation
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db
+        with:
+          version: 2026.11.10
+          install: true
+          install_args: --locked
+      - name: Install pinned tools
+        run: "mise run setup
+
+          "
+      - name: Fetch and verify the published native Runner
+        run: |
+          mise exec -- python - "$RUNNER_TEMP/forgejo-runner" <<'PYTHON'
+          import hashlib, pathlib, sys, urllib.request, yaml
+          spec = yaml.safe_load(pathlib.Path('catalog/forgejo-runner.yml').read_text())['forgejo_runner']
+          destination = pathlib.Path(sys.argv[1])
+          with urllib.request.urlopen(spec['url'], timeout=60) as response:
+              payload = response.read()
+          assert hashlib.sha256(payload).hexdigest() == spec['sha256']
+          destination.write_bytes(payload)
+          destination.chmod(0o700)
+          PYTHON
+      - name:
+          Exercise native installation, convergence, restart and external integration
+        env:
+          RUN_NATIVE_STACK_INTEGRATION: "1"
+          RUN_NATIVE_RUNNER_INTEGRATION: "1"
+          FORGEJO_RUNNER_BINARY: ${{ runner.temp }}/forgejo-runner
+          FORGEJO_QUALIFICATION_REPORT:
+            ${{ github.workspace }}/artifacts/forgejo-policy.json
+        run: |
+          mkdir -p artifacts
+          mise exec -- python -m pytest tests/test_ansible_integration.py tests/forgejo \
+            -v --tb=short --junitxml=artifacts/native-installation.xml
+      - name: Retain native policy results including failed attempts
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-installation-results
+          path: |
+            artifacts/native-installation.xml
+            artifacts/forgejo-policy.json
+          retention-days: 14

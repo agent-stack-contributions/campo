@@ -1,0 +1,376 @@
+diff --git a/hermes_cli/container_boot.py b/hermes_cli/container_boot.py
+index 1f942225..3756e87c 100644
+--- a/hermes_cli/container_boot.py
++++ b/hermes_cli/container_boot.py
+@@ -300,6 +300,10 @@ def _is_dashboard_container(argv: Sequence[str]) -> bool:
+ def _read_desired_state(profile_dir: Path) -> str | None:
+     """Persisted ``desired_state`` (operator intent), else legacy ``gateway_state``; missing or
+     unparseable files count as "no state" so a corrupt file can't bork boot."""
++    from hermes_cli.s6_profile_lifecycle import profile_gateway_retired
++
++    if profile_gateway_retired(profile_dir):
++        return "stopped"
+     state_file = profile_dir / "gateway_state.json"
+     if not state_file.exists():
+         return None
+diff --git a/hermes_cli/s6_profile_lifecycle.py b/hermes_cli/s6_profile_lifecycle.py
+new file mode 100644
+index 00000000..21a186da
+--- /dev/null
++++ b/hermes_cli/s6_profile_lifecycle.py
+@@ -0,0 +1,148 @@
++"""Reconcile a named S6 gateway for an external owner with terminal retirement."""
++
++import fcntl
++import os
++from collections.abc import Callable
++from pathlib import Path
++from typing import Literal
++
++from hermes_cli.service_manager import (
++    S6ServiceManager,
++    S6_SERVICE_PREFIX,
++    register_unregistered_profile_gateway,
++)
++from utils.files import atomic_write_text
++
++_INTENT_FILE = "gateway-lifecycle-intent"
++
++
++class GatewayRetiredError(Exception):
++    """External owners cannot bring a retired gateway back up."""
++
++
++def profile_gateway_retired(profile_dir: Path) -> bool:
++    try:
++        return (profile_dir / _INTENT_FILE).read_text(
++            encoding="utf-8"
++        ).strip() == "retired"
++    except FileNotFoundError:
++        return False
++
++
++def reconcile_profile_gateway(
++    manager: S6ServiceManager,
++    profile: str,
++    profile_dir: Path,
++    desired: Literal["running", "retired"],
++) -> bool:
++    """Return True once S6 has settled the intent. Retrying an intent is safe."""
++    name = f"{S6_SERVICE_PREFIX}{profile}"
++    intent_file = profile_dir / _INTENT_FILE
++    # A separate lock inode survives atomic intent-file replacement and dashboard restart.
++    fd = os.open(
++        profile_dir / f".{_INTENT_FILE}.lock",
++        os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW,
++        0o600,
++    )
++    try:
++        try:
++            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
++        except BlockingIOError:
++            return False
++        try:
++            intent = intent_file.read_text(encoding="utf-8").strip()
++        except FileNotFoundError:
++            intent = None
++
++        if desired == "running" and intent == "retired":
++            raise GatewayRetiredError
++        if intent not in (None, "starting", "running", "retired"):
++            raise ValueError("Invalid persisted S6 gateway lifecycle intent")
++
++        if not (manager.scandir / name).is_dir():
++            if desired == "retired" and intent is None:
++                atomic_write_text(intent_file, "retired\n", mode=0o600, fsync_dir=True)
++                return True
++            if not register_unregistered_profile_gateway(manager, profile):
++                return False
++
++        fields = manager.gateway_supervisor_state(name)
++        if fields is None:
++            return False
++        up, wanted_up = fields
++        if intent == "starting" and not wanted_up:
++            # This sample may precede the queued 'up'. A new 'up' would make
++            # it ambiguous which request the next sample acknowledges.
++            return False
++        if desired == "running":
++            if not wanted_up:
++                atomic_write_text(intent_file, "starting\n", mode=0o600, fsync_dir=True)
++                manager.start(name, lock_fd=fd)
++                return False
++            if intent != "running":
++                atomic_write_text(intent_file, "running\n", mode=0o600, fsync_dir=True)
++            return up
++
++        if intent != "retired":
++            atomic_write_text(intent_file, "retired\n", mode=0o600, fsync_dir=True)
++        if wanted_up or not (manager.scandir / name / "down").is_file():
++            manager.stop(name, persistent=True, lock_fd=fd)
++            return False
++        return not up and manager.gateway_fully_down(name)
++    finally:
++        os.close(fd)
++
++
++
++def recycle_managed_slot(
++    archive: Path,
++    profile: str,
++    desired: Literal["running", "retired"],
++    settle: Callable[[], bool],
++    scrub: Callable[[], None],
++) -> bool:
++    """Move the retired store outside the worker mount after S6 stops."""
++    from hermes_cli.profiles import validate_profile_name
++
++    validate_profile_name(profile)
++    active = archive.parent / "active"
++    if not active.samefile(Path("/opt/data")):
++        raise ValueError("Managed slot archive and worker store must share one volume")
++
++    fd = os.open(archive / ".lifecycle.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
++    try:
++        try:
++            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
++        except BlockingIOError:
++            return False
++
++        retired = archive / profile
++        # 'profiles' is moved last, so it also records completion for retries.
++        if (retired / "profiles" / profile).is_dir():
++            if desired == "running":
++                raise GatewayRetiredError
++            return True
++
++        if desired == "running":
++            return settle()
++
++        profiles = active / "profiles"
++        if profiles.is_symlink() or any(entry.name != profile for entry in profiles.iterdir()):
++            raise ValueError("A recyclable slot must contain one named profile")
++        if (profiles / profile).is_symlink():
++            raise ValueError("A recyclable slot cannot use a linked profile")
++
++        if not settle():
++            return False
++        scrub()
++        retired.mkdir(mode=0o700, exist_ok=True)
++        for entry in active.iterdir():
++            if entry != profiles:
++                destination = retired / entry.name
++                if destination.exists() or destination.is_symlink():
++                    raise FileExistsError(f"Retired store already contains {entry.name}")
++                entry.rename(destination)
++        profiles.rename(retired / "profiles")
++        return True
++    finally:
++        os.close(fd)
+diff --git a/hermes_cli/service_manager.py b/hermes_cli/service_manager.py
+index 9bb69a63..bf40700c 100644
+--- a/hermes_cli/service_manager.py
++++ b/hermes_cli/service_manager.py
+@@ -69,7 +69,7 @@ def detect_service_manager() -> ServiceManagerKind:
+     # and is False on Fly's Firecracker microVMs even though s6-overlay is PID 1 there — that
+     # made the s6 dispatch inert on Fly, so `hermes gateway start` spawned a foreground gateway
+     # competing with the supervised one.
+-    if _s6_running():
++    if _s6_running() or _external_s6_controller():
+         return "s6"
+     if is_windows():
+         return "windows"
+@@ -101,6 +101,17 @@ def _s6_running() -> bool:
+     return comm == "s6-svscan" and Path("/run/s6/basedir").is_dir()
+ 
+ 
++def _external_s6_controller() -> bool:
++    """Recognize the native scan control FIFO on an explicitly mounted supervisor volume."""
++    if os.getenv("HERMES_EXTERNAL_S6_CONTROLLER") != "1":
++        return False
++    try:
++        control = (S6_DYNAMIC_SCANDIR / ".s6-svscan" / "control").lstat()
++    except OSError:
++        return False
++    return stat.S_ISFIFO(control.st_mode) and control.st_uid == os.geteuid()
++
++
+ # ---------------------------------------------------------------------------
+ # Host backends: thin facades over ``hermes_cli.gateway`` (systemd/launchd) and
+ # ``hermes_cli.gateway_windows``. The protocol's ``name`` parameter is unused here — host backends
+@@ -302,12 +313,12 @@ def register_unregistered_profile_gateway(mgr: ServiceManager, profile: str) ->
+ _S6_BIN_DIR = "/command"
+ 
+ 
+-def _s6_run(cmd: str, *args: str, timeout: float = 5, check: bool = False):
++def _s6_run(cmd: str, *args: str, timeout: float = 5, check: bool = False, pass_fds: tuple[int, ...] = ()):
+     """Run an s6 binary by absolute path with the shared capture/decode settings."""
+     return subprocess.run(
+         [f"{_S6_BIN_DIR}/{cmd}", *args],
+         check=check, capture_output=True, text=True, encoding='utf-8', errors='replace',
+-        timeout=timeout,
++        timeout=timeout, **({'pass_fds': pass_fds} if pass_fds else {}),
+     )
+ 
+ 
+@@ -472,7 +483,7 @@ class S6ServiceManager:
+         self.scandir = scandir
+ 
+     @staticmethod
+-    def _s6(cmd: str, *args: str, timeout: float = 5, check: bool = False):
++    def _s6(cmd: str, *args: str, timeout: float = 5, check: bool = False, **kwargs):
+         """Run an s6 tool against the hermes-owned tree, as hermes when called as root.
+ 
+         s6-svc/s6-svscanctl/s6-svwait open FIFOs and fifodirs inside that tree; as root they would
+@@ -480,8 +491,8 @@ class S6ServiceManager:
+         """
+         if _root_hermes_account() is not None:
+             return _s6_run("s6-setuidgid", "hermes", f"{_S6_BIN_DIR}/{cmd}", *args,
+-                           timeout=timeout, check=check)
+-        return _s6_run(cmd, *args, timeout=timeout, check=check)
++                           timeout=timeout, check=check, **kwargs)
++        return _s6_run(cmd, *args, timeout=timeout, check=check, **kwargs)
+ 
+     def _service_dir(self, profile: str) -> Path:
+         validate_profile_name(profile)
+@@ -601,21 +612,24 @@ class S6ServiceManager:
+ 
+     # -- lifecycle ---------------------------------------------------------
+ 
+-    def _run_svc(self, action_flag: str, action_label: str, name: str) -> None:
++    def _run_svc(self, action_flag: str, action_label: str, name: str, *, lock_fd: int | None = None) -> None:
+         """``s6-svc <action_flag>``; a missing service dir raises ``GatewayNotRegisteredError``
+         (instead of s6-svc's opaque failure) and any other failure ``S6CommandError``."""
+         service_dir = self.scandir / name
+         if not service_dir.is_dir():
+             raise GatewayNotRegisteredError(_profile_from_service(name))
+         try:
+-            self._s6("s6-svc", action_flag, str(service_dir), check=True)
++            # A child that outlives the dashboard still holds the lifecycle lock
++            # until it can no longer enqueue a command on the supervisor FIFO.
++            inherited_lock = {"pass_fds": (lock_fd,)} if lock_fd is not None else {}
++            self._s6("s6-svc", action_flag, str(service_dir), check=True, **inherited_lock)
+         except subprocess.CalledProcessError as exc:
+             raise S6CommandError(
+                 service=name, action=action_label, returncode=exc.returncode, stderr=exc.stderr or ""
+             ) from exc
+ 
+-    def start(self, name: str) -> None:
+-        self._run_svc("-u", "start", name)
++    def start(self, name: str, *, lock_fd: int | None = None) -> None:
++        self._run_svc("-u", "start", name, lock_fd=lock_fd)
+         _write_gateway_desired_state(name, "running")
+ 
+     def _svstat_fields(self, name: str, *fields: str) -> list[str] | None:
+@@ -630,6 +644,18 @@ class S6ServiceManager:
+         values = result.stdout.split()
+         return values if len(values) == len(fields) else None
+ 
++    def gateway_supervisor_state(self, name: str) -> tuple[bool, bool] | None:
++        """Return the up and wanted-up flags from one supervisor sample."""
++        fields = self._svstat_fields(name, "up", "wantedup")
++        if fields is None or any(field not in ("true", "false") for field in fields):
++            return None
++        up, wanted_up = fields
++        return up == "true", wanted_up == "true"
++
++    def gateway_fully_down(self, name: str) -> bool:
++        """Confirm the process and any finish script are both down."""
++        return self._s6("s6-svwait", "-D", "-t", "150", str(self.scandir / name)).returncode == 0
++
+     def _supervised_pid(self, name: str) -> int | None:
+         """PID of the supervised gateway per ``s6-svstat -o pid`` (``-1`` when down), or None on any
+         failure."""
+@@ -640,10 +666,10 @@ class S6ServiceManager:
+             return None
+         return pid if pid > 0 else None
+ 
+-    def stop(self, name: str) -> None:
+-        """``s6-svc -d``, after writing a planned-stop marker for the supervised PID so the gateway's
+-        shutdown handler classifies this SIGTERM as operator-initiated and persists
+-        ``gateway_state=stopped``."""
++    def stop(self, name: str, *, persistent: bool = False, lock_fd: int | None = None) -> None:
++        """Stop the gateway and record the operator's intent. Persistent stops
++        also leave S6's down file so a restarted supervisor cannot autostart it."""
++
+         pid = self._supervised_pid(name)
+         if pid is not None:
+             try:
+@@ -651,7 +677,7 @@ class S6ServiceManager:
+                 write_planned_stop_marker(pid)
+             except Exception:
+                 pass
+-        self._run_svc("-d", "stop", name)
++        self._run_svc("-D" if persistent else "-d", "stop", name, lock_fd=lock_fd)
+         _write_gateway_desired_state(name, "stopped")
+ 
+     def restart(self, name: str) -> None:
+diff --git a/hermes_cli/web_routers/ops.py b/hermes_cli/web_routers/ops.py
+index 59c914a0..8d105b77 100644
+--- a/hermes_cli/web_routers/ops.py
++++ b/hermes_cli/web_routers/ops.py
+@@ -15,7 +15,7 @@ import time
+ import zipfile
+ from datetime import datetime, timezone, UTC
+ from pathlib import Path
+-from typing import Any, Dict, List, Optional
++from typing import Any, Dict, List, Literal, Optional
+ 
+ from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+ from fastapi.responses import FileResponse
+@@ -336,6 +336,55 @@ async def stop_gateway(profile: Optional[str] = None, interrupt: bool = False):
+     return {"ok": True, "pid": proc.pid, "name": "gateway-stop"}
+ 
+ 
++@router.put("/api/gateway/lifecycle")
++async def reconcile_gateway_lifecycle(profile: str, desired: Literal["running", "retired"]):
++    """Settle external lifecycle intent for an explicit named S6 gateway."""
++    from hermes_cli.credential_lifecycle import remove_provider_env_credential
++    from hermes_cli.profiles import profile_is_standalone, validate_profile_name
++    from hermes_cli.service_manager import S6ServiceManager, get_service_manager
++    from hermes_cli.s6_profile_lifecycle import (
++        GatewayRetiredError, reconcile_profile_gateway, recycle_managed_slot,
++    )
++    from hermes_cli.web_server_gateway import multiplexed_profile_refusal
++
++    if profile == "default":
++        raise HTTPException(status_code=400, detail="A named gateway profile is required")
++    try:
++        validate_profile_name(profile)
++    except ValueError as error:
++        raise HTTPException(status_code=400, detail=str(error)) from error
++
++    def settle():
++        profile_dir = _resolve_profile_dir(profile)
++        if not profile_is_standalone(profile_dir):
++            raise HTTPException(status_code=409, detail="Profile lifecycle requires a standalone gateway")
++        refusal = multiplexed_profile_refusal(profile, "start")
++        if refusal:
++            raise HTTPException(status_code=409, detail=refusal)
++        manager = get_service_manager()
++        if not isinstance(manager, S6ServiceManager):
++            raise HTTPException(status_code=409, detail="Profile lifecycle requires S6 supervision")
++        return reconcile_profile_gateway(manager, profile, profile_dir, desired)
++
++    def scrub():
++        with config_write_scope(profile):
++            for key in ("API_SERVER_KEY", "PAPERCLIP_BRIDGE_API_KEY"):
++                remove_provider_env_credential(key)
++
++    def reconcile():
++        archive = os.getenv("HERMES_SLOT_ARCHIVE")
++        if archive:
++            return recycle_managed_slot(Path(archive), profile, desired, settle, scrub)
++        return settle()
++
++    with http_failure("Failed to reconcile gateway lifecycle", 503, "Gateway lifecycle still pending"):
++        try:
++            settled = await asyncio.to_thread(reconcile)
++        except GatewayRetiredError as error:
++            raise HTTPException(status_code=409, detail="Profile gateway is retired") from error
++    return {"profile": profile, "desired": desired, "settled": settled}
++
++
+ # --- Credential pool (auth.json -> credential_pool.<provider>[]): secrets are
+ # redacted on read; only the agent sees raw values at session start.
+ #

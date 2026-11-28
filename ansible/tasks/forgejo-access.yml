@@ -1,0 +1,37 @@
+---
+- name: Read complete direct collaborator grants
+  ansible.builtin.include_tasks: forgejo-list.yml
+  vars:
+    forgejo_list_url: "{{ forgejo_access_route }}/collaborators"
+
+- name: Retain direct grants and begin the account audit
+  ansible.builtin.set_fact:
+    forgejo_access_collaborators: "{{ forgejo_list_rows }}"
+    forgejo_access_accounts: "{{ forgejo_list_rows }}"
+    forgejo_access_memberships: []
+
+- name: Read complete repository teams
+  ansible.builtin.include_tasks: forgejo-list.yml
+  vars:
+    forgejo_list_url: "{{ forgejo_access_route }}/teams"
+    forgejo_list_paginated: false
+
+- name: Retain repository teams
+  ansible.builtin.set_fact:
+    forgejo_access_teams: "{{ forgejo_list_rows }}"
+
+- name: Read complete membership of every granting team
+  ansible.builtin.include_tasks: forgejo-access-team.yml
+  loop: "{{ forgejo_access_teams }}"
+  loop_control:
+    loop_var: forgejo_access_team
+
+- name: Read effective native permissions for every granting account
+  ansible.builtin.uri:
+    url: "{{ forgejo_access_route }}/collaborators/{{ item.login | urlencode }}/permission"
+  loop: "{{ forgejo_access_accounts }}"
+  register: forgejo_access_native_permissions
+
+- name: Retain native permission data without request headers
+  ansible.builtin.set_fact:
+    forgejo_access_effective: "{{ forgejo_access_native_permissions.results | map(attribute='json') | list }}"

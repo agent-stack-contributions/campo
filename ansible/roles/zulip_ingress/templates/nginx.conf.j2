@@ -1,0 +1,37 @@
+{% if zulip_ingress_live %}
+{% for path in zulip_ingress.live_http_includes | default([]) %}
+include {{ path }};
+{% endfor %}
+{% endif %}
+server {
+{% if zulip_ingress_live %}
+    listen 443 ssl;
+    listen [::]:443 ssl;
+{% else %}
+    listen 127.0.0.1:{{ zulip_ingress.preview_port }} ssl;
+{% endif %}
+    server_name {{ zulip_ingress_authorities | map('regex_replace', ':[0-9]+$', '') | unique | join(' ') }};
+    ssl_certificate {{ zulip_ingress.certificate }};
+    ssl_certificate_key {{ zulip_ingress.certificate_key }};
+    client_max_body_size 0;
+
+    if ($http_host !~* "^(?:{{ zulip_ingress_authorities | map('regex_escape') | join('|') }})$") { return 421; }
+
+    location / {
+        proxy_pass https://{{ zulip_ingress.backend_address }}:443;
+        proxy_ssl_verify on;
+        proxy_ssl_server_name on;
+        proxy_ssl_name {{ zulip_ingress.hostname }};
+        proxy_ssl_trusted_certificate {{ zulip_ingress.ca_file }};
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-Host "";
+        proxy_set_header Forwarded "";
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_http_version 1.1;
+        proxy_read_timeout 120s;
+        proxy_buffering off;
+        proxy_request_buffering off;
+    }
+}

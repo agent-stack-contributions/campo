@@ -1,0 +1,49 @@
+---
+- name: Validate the dedicated private Hindsight ingress
+  ansible.builtin.assert:
+    that:
+      - component.value.ingress.address is match('^(10[.]|192[.]168[.]|172[.](1[6-9]|2[0-9]|3[01])[.])[0-9.]+$')
+      - component.value.ingress.port is integer
+      - component.value.ingress.port >= 1024 and component.value.ingress.port <= 65535
+      - component.value.ingress.server_name is match('^[a-zA-Z0-9.-]+$')
+      - component.value.ingress.sources | length > 0
+      - component.value.ingress.sources | reject('match', '^[0-9.]+(/[0-9]{1,2})?$') | list | length == 0
+      - stack_sensitive.hindsight.tls_certificate_file is match('^/')
+      - stack_sensitive.hindsight.tls_key_file is match('^/')
+
+- name: Install Hindsight TLS files for the existing Nginx service
+  ansible.builtin.copy:
+    src: "{{ item.source }}"
+    dest: "{{ component_root }}/{{ item.destination }}"
+    owner: root
+    mode: "0600"
+  loop:
+    - source: "{{ stack_sensitive.hindsight.tls_certificate_file }}"
+      destination: ingress-chain.pem
+    - source: "{{ stack_sensitive.hindsight.tls_key_file }}"
+      destination: ingress-key.pem
+  register: component_hindsight_tls
+  no_log: true
+  diff: false
+
+- name: Install the dedicated Hindsight virtual host
+  ansible.builtin.template:
+    src: hindsight.nginx.conf.j2
+    dest: "/etc/nginx/conf.d/{{ stack_id }}-hindsight.conf"
+    owner: root
+    mode: "0644"
+    backup: true
+  register: component_hindsight_ingress
+
+- name: Validate the complete Nginx configuration
+  ansible.builtin.command: /usr/sbin/nginx -t
+  changed_when: false
+  when: not stack_render_only | default(false) and not ansible_check_mode
+
+- name: Reload an existing Nginx service for the dedicated Hindsight listener
+  ansible.builtin.systemd_service:
+    name: nginx
+    state: reloaded
+  when:
+    - not stack_render_only | default(false)
+    - component_hindsight_ingress.changed or component_hindsight_tls.changed

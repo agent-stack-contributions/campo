@@ -1,0 +1,10 @@
+---
+- name: Read this granting team's complete membership
+  ansible.builtin.include_tasks: forgejo-list.yml
+  vars:
+    forgejo_list_url: "{{ stack_forgejo_origin }}/api/v1/teams/{{ forgejo_access_team.id }}/members"
+
+- name: Retain this team's native membership and accounts
+  ansible.builtin.set_fact:
+    forgejo_access_memberships: "{{ forgejo_access_memberships + [{'team': forgejo_access_team, 'members': forgejo_list_rows}] }}"
+    forgejo_access_accounts: "{{ (forgejo_access_accounts + forgejo_list_rows) | unique(attribute='login') }}"

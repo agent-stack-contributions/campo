@@ -1,0 +1,212 @@
+---
+- name: Select one non-root identity for managed Hermes data and processes
+  ansible.builtin.set_fact:
+    component_hermes_runtime_uid: "{{ component.value.uid | default(ansible_user_uid if ansible_user_uid | int > 0 else 1000) }}"
+    component_hermes_runtime_gid: "{{ component.value.gid | default(ansible_user_gid if ansible_user_gid | int > 0 else 1000) }}"
+  when: component.key == 'hermes'
+
+- name: Require an admitted non-root Hermes identity
+  ansible.builtin.assert:
+    that:
+      - component_hermes_runtime_uid | int > 0
+      - component_hermes_runtime_gid | int > 0
+      - ansible_user_uid | int == 0 or (component_hermes_runtime_uid | int == ansible_user_uid | int and component_hermes_runtime_gid | int == ansible_user_gid
+        | int)
+    fail_msg: "Hermes needs a non-root UID/GID. Choosing another host identity requires operator privilege for ownership changes."
+  when: component.key == 'hermes'
+
+- name: Name the shared Hermes image for this build
+  ansible.builtin.set_fact:
+    component_hermes_image: >-
+      {{ component.value.runtime_image | default(stack_id + '/hermes-zulip:' + component_spec.revision[:12] + '-' +
+      component_spec.image.split('@sha256:')[1][:16] + '-' + (component_hermes_runtime_uid | string) + '-' + (component_hermes_runtime_gid | string)) }}
+  when: component.key == 'hermes'
+
+- name: Inspect existing component directory
+  ansible.builtin.stat:
+    path: "{{ component_root }}/.stack-owner"
+  register: component_owner_marker
+
+- name: Read existing ownership marker
+  ansible.builtin.slurp:
+    src: "{{ component_root }}/.stack-owner"
+  register: component_existing_owner
+  when: component_owner_marker.stat.exists
+
+- name: Refuse to overwrite another stack
+  ansible.builtin.assert:
+    that:
+      - not component_owner_marker.stat.exists or component_existing_owner.content | b64decode | trim == stack_id
+    fail_msg: "This directory belongs to a different stack."
+
+- name: Inspect unowned installation directory
+  ansible.builtin.stat:
+    path: "{{ component_root }}"
+  register: component_directory
+
+- name: Require explicit adoption for pre-existing directories
+  ansible.builtin.assert:
+    that:
+      - not component_directory.stat.exists or component_owner_marker.stat.exists or component.value.installation == 'adopt'
+    fail_msg: "A pre-existing directory requires reviewed adoption, even if installation is labelled new."
+
+- name: Create private component directory
+  ansible.builtin.file:
+    path: "{{ component_root }}"
+    state: directory
+    mode: "0700"
+
+- name: Record stack ownership
+  ansible.builtin.copy:
+    dest: "{{ component_root }}/.stack-owner"
+    content: "{{ stack_id }}\n"
+    mode: "0600"
+
+- name: Fetch exact upstream source
+  ansible.builtin.git:
+    repo: "{{ component_spec.source }}"
+    version: "{{ component_spec.revision }}"
+    dest: "{{ component_root }}/upstream"
+    update: true
+    force: false
+  when: component_spec.source is defined and (component.key != 'hermes' or component.value.runtime_image is not defined) and not component.value.offline |
+    default(false)
+
+- name: Check the exact preloaded source on offline hosts
+  ansible.builtin.command:
+    argv: [git, -C, "{{ component_root }}/upstream", rev-parse, HEAD]
+  register: component_offline_revision
+  changed_when: false
+  failed_when: component_offline_revision.stdout != component_spec.revision or component_offline_revision.rc != 0
+  when: component_spec.source is defined and component.value.offline | default(false) and (component.key != 'hermes' or component.value.runtime_image is not
+    defined)
+
+- name: Refuse modified tracked files in an offline upstream checkout
+  ansible.builtin.command:
+    argv: [git, -C, "{{ component_root }}/upstream", status, --porcelain, --untracked-files=no]
+  register: component_offline_changes
+  changed_when: false
+  failed_when: component_offline_changes.rc != 0 or component_offline_changes.stdout | length > 0
+  when: component_offline_revision is not skipped
+
+- name: Install the approved gateway CA bundle
+  ansible.builtin.copy:
+    src: "{{ component.value.ca_bundle_file }}"
+    dest: "{{ component_root }}/gateway-ca.pem"
+    mode: "0644"
+  when: component.key in ['paperclip', 'hermes'] and component.value.ca_bundle_file is defined
+
+- name: Render native Compose recipe
+  ansible.builtin.template:
+    src: "{{ component.key }}.compose.yml.j2"
+    dest: "{{ component_root }}/compose.yaml"
+    mode: "0600"
+  no_log: true
+  diff: false
+
+- name: Require explicit secret inputs
+  ansible.builtin.assert:
+    that:
+      - stack_sensitive is defined
+      - component.key in stack_sensitive
+      - stack_sensitive[component.key].env_file is defined
+    fail_msg: "Supply an owner-controlled environment file via private inventory."
+  when: component.key in ['paperclip', 'mlflow', 'grafana', 'forgejo']
+  no_log: true
+
+- name: Install native environment file without logging it
+  ansible.builtin.copy:
+    src: "{{ stack_sensitive[component.key].env_file }}"
+    dest: "{{ component_root }}/.env"
+    mode: "0600"
+  when: component.key in ['paperclip', 'mlflow', 'grafana', 'forgejo']
+  no_log: true
+  diff: false
+
+- name: Require an explicit native MLflow authentication configuration
+  ansible.builtin.assert:
+    that:
+      - stack_sensitive.mlflow.auth_config_file is defined
+    fail_msg: "Provide a private native MLflow auth config; default admin credentials are not accepted."
+  when: component.key == 'mlflow'
+  no_log: true
+
+- name: Install native MLflow authentication configuration
+  ansible.builtin.copy:
+    src: "{{ stack_sensitive.mlflow.auth_config_file }}"
+    dest: "{{ component_root }}/auth.ini"
+    mode: "0600"
+  when: component.key == 'mlflow'
+  no_log: true
+  diff: false
+
+- name: Install Zulip secrets using upstream file names
+  ansible.builtin.copy:
+    src: "{{ stack_sensitive.zulip.secret_directory }}/{{ item }}"
+    dest: "{{ component_root }}/{{ item }}"
+    mode: "0444"
+    remote_src: "{{ stack_sensitive.zulip.secrets_on_host | default(false) }}"
+  loop:
+    - postgres_password
+    - memcached_password
+    - rabbitmq_password
+    - redis_password
+    - secret_key
+    - email_password
+  when: component.key == 'zulip'
+  no_log: true
+  diff: false
+
+- name: Provision isolated native Hermes profiles
+  ansible.builtin.include_tasks: hermes.yml
+  when: component.key == 'hermes' and not component.value.preserve_profile_state | default(false)
+
+- name: Install the private native Compose overlay
+  ansible.builtin.copy:
+    src: "{{ component_site_overlay }}"
+    dest: "{{ component_root }}/site.compose.yaml"
+    mode: "0600"
+  when: component_site_overlay | length > 0
+  no_log: true
+  diff: false
+
+- name: Install native MLflow authentication build
+  ansible.builtin.copy:
+    src: mlflow.Dockerfile
+    dest: "{{ component_root }}/Dockerfile"
+    mode: "0600"
+  when: component.key == 'mlflow'
+
+- name: Configure the published Hindsight memory provider for enrolled Hermes roles
+  ansible.builtin.include_tasks: hermes-memory.yml
+  when: component.key == 'hermes' and component.value.roles | default([]) | selectattr('hindsight', 'defined') | list | length > 0
+
+- name: Apply native Compose project
+  community.docker.docker_compose_v2:
+    project_src: "{{ component_root }}"
+    project_name: "{{ component.value.compose_project | default(stack_id + '-' + component.key) }}"
+    files: >-
+      {{ (['upstream/' + component_spec.compose] if component_spec.compose is defined else []) + ['compose.yaml']
+      + (['site.compose.yaml'] if component_site_overlay | length > 0 else [])
+      + (['memory.compose.yaml'] if component_hermes_memory_image is defined and component.key == 'hermes' else []) }}
+    services: "{{ stack_apply_services | default(omit) }}"
+    dependencies: "{{ stack_apply_services is not defined }}"
+    state: present
+    build: policy
+    remove_orphans: false
+    recreate: auto
+    wait: true
+    wait_timeout: "{{ component.value.start_timeout | default(600) }}"
+  register: component_deployment
+  no_log: true
+  when: not stack_render_only | default(false)
+
+- name: Persist the installed release manifest without secrets
+  ansible.builtin.copy:
+    dest: "{{ component_root }}/release.json"
+    content: >
+      {{ {'stack': stack_id, 'component': component.key, 'recipe': component_spec,
+      'endpoint': component.value.endpoint,
+      'installed_images': component_deployment.images | default([])} | to_nice_json }}
+    mode: "0600"
+  when: not stack_render_only | default(false)

@@ -1,0 +1,79 @@
+# Build the Paperclip and Hermes runtime images
+
+Use this recipe on an x86-64 Linux host with Git, Docker Engine and Buildx. It uses
+public pinned upstream images and source, plus the patches in this directory. It needs
+network access to fetch those inputs and space for the images and temporary build
+archives. Set `TMPDIR` to a private disk-backed directory if the system temporary
+partition is small.
+
+## Choose a variant
+
+- `baseline` builds the runtime changes used by the current deployment. Paperclip checks
+  a named Hermes profile with its saved key. Hermes includes the merged Zulip adapter,
+  the telemetry plugin source, and the disk space fix. The standing Hermes image uses
+  the `hermes` account at UID and GID 1000. This preserves ownership when the same image
+  is used with existing reference-deployment profile stores.
+- `managed` also builds Paperclip's managed-profile lifecycle and Hermes's s6 settlement
+  support. Use this pair with the
+  [managed-profile example](../../examples/native-hermes-hire/README.md). Each
+  simultaneously active profile needs a separate store and Dashboard.
+- `reporting-line` is a Paperclip build on top of `managed`. It adds the reporting-line
+  hiring setting and its database migration. The setting defaults to disabled. Pair it
+  with the Hermes `managed` image.
+
+[pins.env](pins.env) records public base images, upstream source revisions, contribution
+tips, and the observed image digests. The patches are backports: the contribution
+branches target newer upstream source than the pinned release. The baseline produces the
+same readiness changes as the live images.
+
+For the reporting-line image, `PAPERCLIP_REPORTING_LINE_MANIFEST` is the digest produced
+by Buildx. The deployment registry may publish the same image under a different manifest
+digest. `PAPERCLIP_PRODUCTION_MANIFEST` records that registry digest. The image
+configuration ID and uncompressed layers match the build.
+
+## Build and select the images
+
+```sh
+recipes/runtime-images/build.sh paperclip reporting-line registry.example.test/agent/paperclip:reporting-line
+recipes/runtime-images/build.sh hermes baseline agent/hermes:baseline
+recipes/runtime-images/build.sh hermes managed agent/hermes:managed
+```
+
+On the Paperclip host, reference the loaded image by its registry name and digest. If
+you build on a separate host, push it to your own registry, then use that registry's
+immutable digest for `stack_components.paperclip.image`. On the Hermes host, set
+`stack_components.hermes.runtime_image` to the local image ID from
+`docker image inspect --format '{{.Id}}' agent/hermes:baseline`. The stack uses those
+same inputs for a fresh deployment or an adoption. For adoption, keep your existing
+state and secret mounts.
+
+For a fresh install that uses the reference deployment's images, select these inputs
+explicitly in the site inventory.
+
+| Component                         | Image selection                                                                    |
+| --------------------------------- | ---------------------------------------------------------------------------------- |
+| Paperclip server                  | Build `reporting-line` and use the registry digest in `image`.                     |
+| Paperclip database                | Use the PostgreSQL digest in the component catalog.                                |
+| Standing Hermes profiles          | Build `baseline` and use its local image ID in `runtime_image`.                    |
+| Paperclip-managed Hermes profiles | Build `managed` and use its local image ID in the managed-profile Compose example. |
+| Zulip and its dependencies        | Use the five upstream image pins in the component catalog.                         |
+
+The starter inventory also supports the stock component paths. For parity with a
+reference deployment, select the built images before applying the inventory. Services
+you operate outside the stack retain their own image selection and credentials.
+
+The image build uses a fixed creation time and normalizes new layer timestamps. Use the
+recorded Buildx and BuildKit versions when comparing manifest digests. A digest
+identifies the result on that platform. Rebuilds with different tools can package the
+same files differently. The Vite build disables Node's compile cache so transient cache
+entries cannot alter the reporting-line image digest.
+
+## Contribution sources
+
+- [Paperclip named-profile readiness](https://github.com/henss/paperclip/commit/db403b098ff50ceb05a93c5ec7fc518f9c84876e)
+- [Paperclip managed profile lifecycle](https://github.com/henss/paperclip/commit/1c3dedbf8b7b0427e50d4912a84d7bd1bd33c357)
+- [Paperclip reporting-line hiring](https://github.com/henss/paperclip/commit/4c5e49380d7448f59d056c5efb79bc707362ebc8)
+- [Hermes s6 retirement](https://github.com/henss/hermes-agent/commit/a26a9f11e9e3d0ea087f5928abfe84696eeeb94d)
+
+The Hermes managed patch also lets a separate Dashboard process reach the worker's s6
+control FIFO. The Dashboard key stays in its own container.

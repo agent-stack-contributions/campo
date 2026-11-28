@@ -1,0 +1,28 @@
+---
+version: 1
+repositories:
+  default_visibility: private
+  first_publication: explicit-owner-approval
+  public_packages_images_docs: explicit-owner-approval
+  worker_visibility_administration: denied
+upstream:
+  routine_bugfix:
+    submission: delegated
+    requires:
+      [
+        synthetic-reproducer,
+        regression-test,
+        independent-review,
+        privacy-scan,
+        license-check,
+      ]
+  feature_proposal:
+    submission: owner-review
+  vulnerability:
+    submission: private-disclosure-owner-review
+  uncertain:
+    submission: owner-review
+release:
+  channel: private-qualification
+  signing_authority: trusted-release-context-only
+  production_adoption: repository-specific-existing-gate

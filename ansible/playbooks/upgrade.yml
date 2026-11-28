@@ -1,0 +1,18 @@
+---
+- name: Require an explicit restore point before an upgrade
+  hosts: agent_stack
+  gather_facts: false
+  tasks:
+    - name: Check backup attestation
+      ansible.builtin.assert:
+        that:
+          - stack_backup_receipt is defined
+          - stack_backup_receipt.verified | bool
+          - stack_backup_receipt.restore_tested | bool
+          - stack_backup_receipt.id | length > 0
+        fail_msg: "Record a verified backup and restore rehearsal in private inventory before upgrading."
+
+- name: Apply the reviewed target release
+  ansible.builtin.import_playbook: deploy.yml
+- name: Verify target services
+  ansible.builtin.import_playbook: verify.yml

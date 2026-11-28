@@ -1,0 +1,6 @@
+extends: existence
+message: "Replace internal ticket '%s' with a self-contained explanation."
+level: error
+scope: raw
+tokens:
+  - 'AGE-\d+(?:/\d+)?'

@@ -1,0 +1,229 @@
+---
+- name: Define the optional hold authority separately from ordinary reviewers
+  ansible.builtin.set_fact:
+    forgejo_hold_authorities: "{{ [forgejo_repository.hold_authority] if forgejo_repository.hold_authority is defined else [] }}"
+
+- name: Define the complete eligible review set
+  ansible.builtin.set_fact:
+    forgejo_approval_identities: "{{ forgejo_repository.reviewers + [forgejo_repository.execution_verifier] + forgejo_hold_authorities }}"
+
+- name: Validate the policy and distinct identities
+  ansible.builtin.assert:
+    that:
+      - forgejo_repository.owner is match('^[a-zA-Z0-9][a-zA-Z0-9_-]*$')
+      - forgejo_repository.name is match('^[a-zA-Z0-9][a-zA-Z0-9_.-]*$')
+      - forgejo_repository.branch | default('main') is match('^[a-zA-Z0-9_.-]+$')
+      - forgejo_repository.authors | length > 0
+      - forgejo_repository.reviewers | length > 0
+      - forgejo_repository.mergers | length > 0
+      - forgejo_repository.execution_verifier | length > 0
+      - >-
+        (forgejo_repository.authors + forgejo_approval_identities + forgejo_repository.mergers) | unique | length ==
+        (forgejo_repository.authors + forgejo_approval_identities + forgejo_repository.mergers) | length
+      - forgejo_repository.status_checks | length > 0
+      - >-
+        (forgejo_repository.authors + forgejo_approval_identities + forgejo_repository.mergers) |
+        select('match', '^[a-zA-Z0-9][a-zA-Z0-9_-]*$') | list | length ==
+        (forgejo_repository.authors + forgejo_approval_identities + forgejo_repository.mergers) | length
+
+- name: Define the explicitly trusted operators
+  ansible.builtin.set_fact:
+    forgejo_trusted_operators: "{{ forgejo_repository.trusted_operators | default([forgejo_operator_identity.json.login]) }}"
+
+- name: Keep operator authority separate from delivery identities
+  ansible.builtin.assert:
+    that:
+      - forgejo_trusted_operators is sequence
+      - forgejo_trusted_operators is not string
+      - forgejo_trusted_operators | length > 0
+      - >-
+        forgejo_trusted_operators | intersect(forgejo_repository.authors +
+        forgejo_approval_identities + forgejo_repository.mergers) | length == 0
+
+- name: Define native settings
+  ansible.builtin.set_fact:
+    forgejo_route: "{{ stack_forgejo_origin }}/api/v1/repos/{{ forgejo_repository.owner }}/{{ forgejo_repository.name }}"
+    forgejo_merge_settings:
+      allow_merge_commits: false
+      allow_rebase: false
+      allow_rebase_explicit: false
+      allow_squash_merge: false
+      allow_fast_forward_only_merge: true
+      default_merge_style: fast-forward-only
+    forgejo_protection:
+      rule_name: "{{ forgejo_repository.branch | default('main') }}"
+      enable_push: false
+      enable_push_whitelist: false
+      push_whitelist_usernames: []
+      push_whitelist_teams: []
+      push_whitelist_deploy_keys: false
+      enable_merge_whitelist: true
+      merge_whitelist_usernames: "{{ forgejo_repository.mergers }}"
+      merge_whitelist_teams: []
+      enable_status_check: true
+      status_check_contexts: "{{ forgejo_repository.status_checks }}"
+      required_approvals: "{{ forgejo_approval_identities | length }}"
+      enable_approvals_whitelist: true
+      approvals_whitelist_username: "{{ forgejo_approval_identities }}"
+      approvals_whitelist_teams: []
+      dismiss_stale_approvals: true
+      ignore_stale_approvals: false
+      block_on_rejected_reviews: true
+      block_on_official_review_requests: true
+      block_on_outdated_branch: true
+      apply_to_admins: true
+      require_signed_commits: false
+      protected_file_patterns: "{{ forgejo_repository.protected_paths | default([]) | join(';') }}"
+      unprotected_file_patterns: ""
+
+- name: Reconcile native repository policy without exposing the operator token
+  no_log: true
+  block:
+    - name: Read the existing private repository
+      ansible.builtin.uri:
+        url: "{{ forgejo_route }}"
+      register: forgejo_current_repository
+
+    - name: Refuse public repositories and identity mismatches
+      ansible.builtin.assert:
+        that:
+          - forgejo_current_repository.json.private
+          - not forgejo_current_repository.json.mirror
+          - forgejo_current_repository.json.full_name == forgejo_repository.owner + '/' + forgejo_repository.name
+
+    - name: Read all branch rules before changing policy
+      ansible.builtin.include_tasks: forgejo-list.yml
+      vars:
+        forgejo_list_url: "{{ forgejo_route }}/branch_protections"
+        forgejo_list_paginated: false
+        forgejo_list_identity: rule_name
+
+    - name: Define the explicitly admitted canonical ref boundary
+      ansible.builtin.set_fact:
+        forgejo_guard_refs: "{{ forgejo_repository.guard_canonical_refs | default(false) | bool }}"
+
+    - name: Refuse overlapping or additional rules that need separate review
+      ansible.builtin.assert:
+        that:
+          - forgejo_list_rows | length <= (2 if forgejo_guard_refs else 1)
+          - forgejo_list_rows | map(attribute='rule_name') | difference([forgejo_protection.rule_name] + (['**'] if forgejo_guard_refs else [])) | length == 0
+
+    - name: Read native protection
+      ansible.builtin.uri:
+        url: "{{ forgejo_route }}/branch_protections/{{ forgejo_protection.rule_name }}"
+        status_code: [200, 404]
+      register: forgejo_current_protection
+
+    - name: Compare native protection without treating list order as authority
+      ansible.builtin.include_tasks: forgejo-protection-diff.yml
+      vars:
+        forgejo_actual_protection: "{{ forgejo_current_protection.json if forgejo_current_protection.status == 200 else {} }}"
+
+    - name: Decide whether protection needs admission
+      ansible.builtin.set_fact:
+        forgejo_policy_needs_admission: >-
+          {{ forgejo_current_protection.status == 404 or
+          forgejo_protection_differences | length > 0 }}
+
+    - name: Inspect native canonical branch and tag guards
+      ansible.builtin.include_tasks: forgejo-ref-guard-read.yml
+      when: forgejo_guard_refs
+
+    - name: Keep admission closed while canonical ref guards are reconciled
+      ansible.builtin.set_fact:
+        forgejo_policy_needs_admission: true
+      when: forgejo_guard_refs and forgejo_ref_guards_need_admission
+
+    - name: Close admission while creating or changing protection
+      ansible.builtin.uri:
+        url: "{{ forgejo_route }}/branch_protections{{ '/' + forgejo_protection.rule_name if forgejo_current_protection.status == 200 else '' }}"
+        method: "{{ 'PATCH' if forgejo_current_protection.status == 200 else 'POST' }}"
+        body_format: json
+        body: >-
+          {{ forgejo_protection | combine({'branch_name': forgejo_protection.rule_name,
+          'merge_whitelist_usernames': [], 'approvals_whitelist_username': [],
+          'status_check_contexts': ['policy/admission-pending']}) }}
+        status_code: [200, 201]
+      when: forgejo_policy_needs_admission
+      register: forgejo_quarantine
+      changed_when: true
+
+    - name: Confirm a new or changed policy stays closed during admission
+      ansible.builtin.assert:
+        that:
+          - not forgejo_quarantine.json.enable_push
+          - forgejo_quarantine.json.enable_merge_whitelist
+          - forgejo_quarantine.json.merge_whitelist_usernames | length == 0
+          - forgejo_quarantine.json.status_check_contexts == ['policy/admission-pending']
+      when: forgejo_policy_needs_admission
+
+    - name: Configure native owner-only branch and tag guards
+      ansible.builtin.include_tasks: forgejo-ref-guards.yml
+      when: forgejo_guard_refs and forgejo_ref_guards_need_admission
+
+    - name: Reconcile the three repository-scoped native teams
+      ansible.builtin.include_tasks: forgejo-team.yml
+      loop:
+        - role: authors
+          members: "{{ forgejo_repository.authors }}"
+          units: { repo.code: read, repo.pulls: read }
+        - role: reviewers
+          members: "{{ forgejo_approval_identities }}"
+          units: { repo.code: read, repo.pulls: write }
+        - role: mergers
+          members: "{{ forgejo_repository.mergers }}"
+          units: { repo.code: write, repo.pulls: write }
+      loop_control:
+        loop_var: forgejo_team
+
+    - name: Audit effective grants before admitting the policy
+      ansible.builtin.include_tasks: forgejo-audit.yml
+
+    - name: Read protection after team admission
+      ansible.builtin.uri:
+        url: "{{ forgejo_route }}/branch_protections/{{ forgejo_protection.rule_name }}"
+      register: forgejo_current_protection
+
+    - name: Compare protection after team admission
+      ansible.builtin.include_tasks: forgejo-protection-diff.yml
+      vars:
+        forgejo_actual_protection: "{{ forgejo_current_protection.json }}"
+
+    - name: Repair protection drift
+      ansible.builtin.uri:
+        url: "{{ forgejo_route }}/branch_protections/{{ forgejo_protection.rule_name }}"
+        method: PATCH
+        body_format: json
+        body: "{{ forgejo_protection }}"
+      when:
+        - forgejo_current_protection.status == 200
+        - forgejo_protection_differences | length > 0
+      changed_when: true
+
+    - name: Restrict merge methods to preserving the reviewed commit
+      ansible.builtin.uri:
+        url: "{{ forgejo_route }}"
+        method: PATCH
+        body_format: json
+        body: "{{ forgejo_merge_settings }}"
+      when: forgejo_merge_settings | dict2items | difference(forgejo_current_repository.json | dict2items) | length > 0
+      changed_when: true
+
+    - name: Read back protection and repository settings
+      ansible.builtin.uri:
+        url: "{{ item }}"
+      loop:
+        - "{{ forgejo_route }}/branch_protections/{{ forgejo_protection.rule_name }}"
+        - "{{ forgejo_route }}"
+      register: forgejo_readback
+
+    - name: Compare the final native protection readback
+      ansible.builtin.include_tasks: forgejo-protection-diff.yml
+      vars:
+        forgejo_actual_protection: "{{ forgejo_readback.results[0].json }}"
+
+    - name: Refuse silently ignored settings
+      ansible.builtin.assert:
+        that:
+          - forgejo_protection_differences | length == 0
+          - forgejo_merge_settings | dict2items | difference(forgejo_readback.results[1].json | dict2items) | length == 0

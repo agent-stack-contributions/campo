@@ -1,0 +1,45 @@
+---
+- name: Validate snapshot path components
+  ansible.builtin.assert:
+    that:
+      - forgejo_repository.owner is match('^[a-zA-Z0-9][a-zA-Z0-9_-]*$')
+      - forgejo_repository.name is match('^[a-zA-Z0-9][a-zA-Z0-9_.-]*$')
+
+- name: Capture native policy without exposing the operator token
+  no_log: true
+  block:
+    - name: Read repository, branch rules and current revision
+      ansible.builtin.uri:
+        url: "{{ stack_forgejo_origin }}/api/v1/repos/{{ forgejo_repository.owner }}/{{ forgejo_repository.name }}{{ item }}"
+      loop:
+        - ""
+        - /branch_protections
+        - "/branches/{{ forgejo_repository.branch | default('main') }}"
+      register: forgejo_snapshot_native
+
+    - name: Read complete effective native access
+      ansible.builtin.include_tasks: forgejo-access.yml
+      vars:
+        forgejo_access_route: "{{ stack_forgejo_origin }}/api/v1/repos/{{ forgejo_repository.owner }}/{{ forgejo_repository.name }}"
+
+    - name: Save granting-team membership on the control machine
+      ansible.builtin.copy:
+        content: "{{ item | to_nice_json }}"
+        dest: "{{ stack_forgejo_snapshot_directory }}/{{ forgejo_repository.owner }}--{{ forgejo_repository.name }}--team-{{ item.team.id }}.json"
+        mode: "0600"
+      loop: "{{ forgejo_access_memberships }}"
+      delegate_to: localhost
+
+    - name: Save the native readback on the control machine
+      ansible.builtin.copy:
+        content: >-
+          {{ {'version': forgejo_snapshot_version.json,
+          'repository': forgejo_snapshot_native.results[0].json,
+          'protections': forgejo_snapshot_native.results[1].json,
+          'branch': forgejo_snapshot_native.results[2].json,
+          'effective_permissions': forgejo_access_effective,
+          'collaborators': forgejo_access_collaborators,
+          'teams': forgejo_access_teams} | to_nice_json }}
+        dest: "{{ stack_forgejo_snapshot_directory }}/{{ forgejo_repository.owner }}--{{ forgejo_repository.name }}.json"
+        mode: "0600"
+      delegate_to: localhost

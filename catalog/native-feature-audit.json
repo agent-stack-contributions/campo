@@ -1,0 +1,27 @@
+{
+  "checked_at": "2026-11-22",
+  "paperclip": {
+    "installed_baseline": "2026.1023.0",
+    "latest_stable_checked": "2026.1117.0",
+    "source": "https://github.com/paperclipai/paperclip/blob/v2026.1117.0/server/src/routes/agents.ts",
+    "method": "Source review; no production upgrade performed",
+    "result": "Native gateway reused. Termination still requires a board user; native company hiring permission does not provide the qualified lifecycle boundary for a manager's reporting subtree.",
+    "removal_test": "Reporting-subtree lifecycle, non-escalating presets, dynamic scoped assignments and equivalent runtime/key revocation"
+  },
+  "published_hermes_adapter": {
+    "source": "https://github.com/NousResearch/hermes-paperclip-adapter",
+    "revision": "937ea71a34f5efcaa3834b11fdd08cfc1c99cb2c",
+    "result": "Existing local adapter; reuse where appropriate. Does not replace the native remote gateway or scoped staffing boundary. No duplicate local adapter created."
+  },
+  "hermes_mcp": {
+    "version": "2.3.0",
+    "method": "Imported extracted connector inside the pinned real Hermes image, read-only and without network access",
+    "result": "Four own-task reporting tools; twelve manager tools; no v1 SDK downgrade or compatibility shim"
+  },
+  "zulip_topic_lock": {
+    "pull_request": "https://github.com/niyazmft/zulip-hermes-integration/pull/306",
+    "status": "merged",
+    "revision": "befbf3c535b062eb3ea4afaaf59c92013dba031d",
+    "result": "Consume accepted upstream code; document host-local, hung-holder and cron/direct-send limitations"
+  }
+}

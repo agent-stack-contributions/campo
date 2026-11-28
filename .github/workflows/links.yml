@@ -1,0 +1,25 @@
+name: External documentation links
+"on":
+  workflow_dispatch: null
+  schedule:
+    - cron: 17 6 * * 1
+permissions:
+  contents: read
+jobs:
+  links:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db
+        with:
+          version: 2026.11.10
+          install: true
+          install_args: --locked
+      - name: Check external documentation links
+        run:
+          mise exec -- lychee --no-progress --max-retries 2 --timeout 20
+          --exclude-private --exclude-loopback '*.md' 'docs/**/*.md'
+          qualification/README.md

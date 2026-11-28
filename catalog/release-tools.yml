@@ -1,0 +1,15 @@
+---
+release_tools:
+  secret_scanner:
+    name: gitleaks
+    version: 8.30.1
+    linux_amd64_archive_sha256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+  python_inventory:
+    name: cyclonedx-bom
+    version: 7.2.1
+    command:
+      cyclonedx-py requirements requirements.lock --output-reproducible -o
+      qualification/python-dependencies.cdx.json
+    coverage:
+      Pinned default Python and development requirements; not a complete native
+      container or optional-feature dependency graph

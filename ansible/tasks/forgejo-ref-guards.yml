@@ -1,0 +1,32 @@
+---
+- name: Reconcile the native non-main branch guard
+  ansible.builtin.uri:
+    url: "{{ forgejo_route }}/branch_protections{{ '/**' if forgejo_branch_guard | length else '' }}"
+    method: "{{ 'PATCH' if forgejo_branch_guard | length else 'POST' }}"
+    body_format: json
+    body: "{{ forgejo_branch_guard_policy }}"
+    status_code: [200, 201]
+  register: forgejo_branch_guard_result
+  changed_when: >-
+    forgejo_branch_guard | length == 0 or
+    forgejo_branch_guard_policy | dict2items | difference(forgejo_branch_guard[0] | dict2items) | length > 0
+
+- name: Reconcile the native tag guard
+  ansible.builtin.uri:
+    url: "{{ forgejo_route }}/tag_protections{{ '/' ~ forgejo_tag_guard[0].id if forgejo_tag_guard | length else '' }}"
+    method: "{{ 'PATCH' if forgejo_tag_guard | length else 'POST' }}"
+    body_format: json
+    body: "{{ forgejo_tag_guard_policy }}"
+    status_code: [200, 201]
+  register: forgejo_tag_guard_result
+  changed_when: >-
+    forgejo_tag_guard | length == 0 or
+    forgejo_tag_guard_policy | dict2items | difference(forgejo_tag_guard[0] | dict2items) | length > 0
+
+- name: Read back the native guards
+  ansible.builtin.include_tasks: forgejo-ref-guard-read.yml
+
+- name: Refuse ignored branch or tag guard settings
+  ansible.builtin.assert:
+    that:
+      - not forgejo_ref_guards_need_admission

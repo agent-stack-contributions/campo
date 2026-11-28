@@ -1,0 +1,47 @@
+services:
+{% for role in component.value.roles %}
+  {{ role.profile }}:
+    image: {{ component_hermes_image }}
+    pull_policy: never
+    command: ["--profile", {{ role.profile | to_json }}, "gateway", "run"]
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, KILL, SETGID, SETUID]
+    security_opt: [no-new-privileges:true]
+    tmpfs: ["/tmp:mode=1777", "/run:exec,mode=755"]
+    environment:
+      HERMES_HOME: /opt/data
+      HOME: /opt/data
+      HERMES_SKIP_CONFIG_MIGRATION: '1'
+      ZULIP_TOPIC_LOCK_DIR: /run/topic-locks
+      ZULIP_TOPIC_SESSIONS: 'true'
+{% if component.value.ca_bundle_file is defined %}
+      SSL_CERT_FILE: /run/gateway-ca.pem
+      REQUESTS_CA_BUNDLE: /run/gateway-ca.pem
+{% endif %}
+    volumes:
+      - {{ (component_root + '/roles/' + role.profile + ':/opt/data') | to_json }}
+      - {{ (component_root + '/topic-locks:/run/topic-locks') | to_json }}
+{% if component.value.ca_bundle_file is defined %}
+      - {{ (component_root + '/gateway-ca.pem:/run/gateway-ca.pem:ro') | to_json }}
+{% endif %}
+{% if component.value.gateway_network is defined %}
+    networks:
+      gateways:
+{% if role.gateway_address is defined %}
+        ipv4_address: {{ role.gateway_address | to_json }}
+{% else %}
+        aliases: [{{ role.profile | to_json }}]
+{% endif %}
+{% else %}
+    # The profile's host port is reachable through loopback.
+    ports: ["127.0.0.1:{{ role.port }}:8642"]
+{% endif %}
+    restart: unless-stopped
+{% endfor %}
+{% if component.value.gateway_network is defined %}
+networks:
+  gateways:
+    name: {{ component.value.gateway_network | to_json }}
+    external: true
+{% endif %}

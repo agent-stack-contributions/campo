@@ -1,0 +1,10 @@
+services:
+  prometheus:
+    image: {{ component_spec.image }}
+    volumes:
+      - {{ (component.value.config_file + ':/etc/prometheus/prometheus.yml:ro') | to_json }}
+      - data:/prometheus
+    ports: ["127.0.0.1:{{ component.value.port | default(9090) }}:9090"]
+    restart: unless-stopped
+volumes:
+  data:

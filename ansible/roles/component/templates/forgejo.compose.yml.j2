@@ -1,0 +1,86 @@
+{%- if component.value.postgres | default(false) %}
+services:
+  forgejo:
+    image: ${FORGEJO_IMAGE:?Set a pinned Forgejo rootless image}
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      FORGEJO__database__DB_TYPE: postgres
+      FORGEJO__database__HOST: db:5432
+      FORGEJO__database__NAME: forgejo
+      FORGEJO__database__USER: forgejo
+      FORGEJO__database__PASSWD__FILE: /run/secrets/database_password
+      FORGEJO__server__ROOT_URL: ${FORGEJO_ROOT_URL:?Set the private Forgejo URL}
+      FORGEJO__server__DISABLE_SSH: "true"
+      FORGEJO__security__INSTALL_LOCK: "true"
+      FORGEJO__security__REVERSE_PROXY_TRUSTED_PROXIES: ${FORGEJO_TRUSTED_PROXY:-127.0.0.1/32}
+      FORGEJO__service__ENABLE_REVERSE_PROXY_AUTHENTICATION: "false"
+      FORGEJO__service__DISABLE_REGISTRATION: "true"
+      FORGEJO__service__REQUIRE_SIGNIN_VIEW: "true"
+      FORGEJO__repository__FORCE_PRIVATE: "true"
+      FORGEJO__repository__DEFAULT_PRIVATE: private
+      FORGEJO__repository__ENABLE_PUSH_CREATE_USER: "false"
+      FORGEJO__repository__ENABLE_PUSH_CREATE_ORG: "false"
+      FORGEJO__actions__ENABLED: "true"
+      FORGEJO__webhook__ALLOWED_HOST_LIST: ${FORGEJO_WEBHOOK_HOST:-loopback}
+    ports:
+      - "127.0.0.1:${FORGEJO_PORT:-7300}:3000"
+    volumes:
+      - forge-data:/var/lib/gitea
+      - forge-config:/etc/gitea
+    secrets:
+      - database_password
+    networks:
+      - app
+      - database
+
+  db:
+    image: ${POSTGRES_IMAGE:?Set a pinned PostgreSQL image}
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: forgejo
+      POSTGRES_USER: forgejo
+      POSTGRES_PASSWORD_FILE: /run/secrets/database_password
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U forgejo -d forgejo"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    volumes:
+      - forge-db:/var/lib/postgresql/data
+    secrets:
+      - database_password
+    networks:
+      - database
+
+networks:
+  app:
+  database:
+    internal: true
+
+volumes:
+  forge-data:
+  forge-config:
+  forge-db:
+
+secrets:
+  database_password:
+    file: ${FORGEJO_DATABASE_PASSWORD_FILE:?Set a protected DB password file}
+{% else %}
+services:
+  forgejo:
+    image: {{ component_spec.image }}
+    env_file: [.env]
+    environment:
+      FORGEJO__service__DISABLE_REGISTRATION: 'true'
+      FORGEJO__server__ROOT_URL: {{ component.value.endpoint | to_json }}
+    # The starter's Forgejo HTTP port is reachable through loopback.
+    ports: ["127.0.0.1:{{ component.value.port | default(3001) }}:3000"]
+    volumes: ["data:/var/lib/gitea", "config:/etc/gitea"]
+    restart: unless-stopped
+volumes:
+  data:
+  config:
+{% endif %}

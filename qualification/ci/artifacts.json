@@ -1,0 +1,28 @@
+{
+  "lima_version": "2.3.0",
+  "lima_action_revision": "55627e31b78637bf254a8b2a14da8ea7d12564e5",
+  "lima_linux_sha256": "cc8ba97f1c801b899f7c9eda9919dfc4ce4fa2c140c53e5add15aa2d0a1936f9",
+  "docker_install_revision": "8ad27bd3ac871feabe62f1d926c4067800c1732f",
+  "docker_install_sha256": "77f623a9f23857ebc45a50e37696fc406e3a60bda4ef17399444f792ecf8895d",
+  "docker_engine_version": "29.10.0",
+  "compose_version": "5.8.0",
+  "compose_sha256": "b8840f5008c447f41fce0a57ae3adeab42c89b1eb6e6012524bcabbfb4ffbaf6",
+  "guest_images": {
+    "debian-12": {
+      "url": "https://cloud.debian.org/images/cloud/bookworm/20261026-2643/debian-12-genericcloud-amd64-20261026-2643.qcow2",
+      "digest": "sha512:0464b5d4ae3aa4f658468d88da83af7857b71548b30d46dcb6282770955a747fb95a983476db90d25afd0653af607224c7ebd05122ab71faa106fd712aaad652"
+    },
+    "ubuntu-24.04": {
+      "url": "https://cloud-images.ubuntu.com/releases/noble/release-20261017/ubuntu-24.04-server-cloudimg-amd64.img",
+      "digest": "sha256:04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94"
+    }
+  },
+  "host_os_packages": "Native signed distro repositories; actual versions recorded by CI. Not a bit-identical whole-userspace build.",
+  "zulip_client_wheel": {
+    "version": "0.9.1",
+    "url": "https://files.pythonhosted.org/packages/58/41/0507da59eae2ebb4641895a189eb6438b76610c06c65aa06310b755d3aa7/zulip-0.9.1-py3-none-any.whl",
+    "sha256": "37682bad54714a53f9286586a534c2e13217b2bbddf0b4e71c60ef67d43b9043",
+    "source": "https://pypi.org/pypi/zulip/0.9.1/json"
+  },
+  "grafana_recovery_before_image": "grafana/grafana@sha256:74144189b38447facf737dfd0f3906e42e0776212bf575dc3334c3609183adf7"
+}

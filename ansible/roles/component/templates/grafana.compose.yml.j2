@@ -1,0 +1,12 @@
+services:
+  grafana:
+    image: {{ component_spec.image }}
+    env_file: [.env]
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: 'false'
+      GF_USERS_ALLOW_SIGN_UP: 'false'
+    volumes: ["data:/var/lib/grafana"]
+    ports: ["127.0.0.1:{{ component.value.port | default(3000) }}:3000"]
+    restart: unless-stopped
+volumes:
+  data:

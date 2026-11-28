@@ -1,0 +1,26 @@
+diff --git a/gateway/readiness.py b/gateway/readiness.py
+index 1e7f2996..9b8995ce 100644
+--- a/gateway/readiness.py
++++ b/gateway/readiness.py
+@@ -9,7 +9,7 @@ from typing import Any
+ from hermes_constants import get_hermes_home
+
+
+-_DISK_DEGRADED_PERCENT = 90.0
++_MIN_DISK_FREE_BYTES = 1024**3
+ _CONNECTED_STATES = {"connected", "running", "ok"}
+
+
+@@ -51,7 +51,11 @@ def _probe_disk(home: Path) -> dict[str, Any]:
+     except Exception as exc:
+         return _check("degraded", type(exc).__name__)
+     used_pct = round((usage.used / usage.total) * 100, 1) if usage.total else 0.0
+-    return _check("degraded" if used_pct >= _DISK_DEGRADED_PERCENT else "ok", used_percent=used_pct, free_bytes=usage.free)
++    return _check(
++        "degraded" if usage.free < _MIN_DISK_FREE_BYTES else "ok",
++        used_percent=used_pct,
++        free_bytes=usage.free,
++    )
+
+
+ def _probe_gateway(runtime_status: dict[str, Any]) -> dict[str, Any]:

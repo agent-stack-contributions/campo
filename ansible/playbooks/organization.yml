@@ -1,0 +1,53 @@
+---
+- name: Reconcile native Paperclip roles without enabling work or changing grants
+  hosts: agent_stack
+  gather_facts: false
+  tasks:
+    - name: Require explicit operator-owned organization inputs
+      ansible.builtin.assert:
+        that:
+          - stack_paperclip_origin is match('^(https://|http://127[.]0[.]0[.]1[:/])')
+          - "'@' not in stack_paperclip_origin"
+          - stack_paperclip_company is defined
+          - stack_paperclip_operator_token_file is defined
+          - stack_roles is defined
+          - stack_roles | map(attribute='profile') | unique | length == stack_roles | length
+          - stack_roles | map(attribute='gateway_secret_id') | unique | length == stack_roles | length
+    - name: Read native roster through the operator credential
+      ansible.builtin.uri:
+        url: "{{ stack_paperclip_origin }}/api/companies/{{ stack_paperclip_company }}/agents"
+        headers:
+          Authorization: "Bearer {{ lookup('ansible.builtin.file', stack_paperclip_operator_token_file) | trim }}"
+        validate_certs: true
+        follow_redirects: none
+        return_content: true
+        status_code: 200
+      register: stack_roster
+      no_log: true
+    - name: Select only this deployment's explicitly managed roles
+      ansible.builtin.set_fact:
+        stack_managed_roster: >-
+          {{ stack_roster.json | selectattr('metadata', 'mapping')
+          | selectattr('metadata.stackDeployment', 'defined')
+          | selectattr('metadata.stackDeployment', 'equalto', stack_id) | list }}
+        stack_role_ids: {}
+      no_log: true
+    - name: Record current native role identifiers
+      ansible.builtin.set_fact:
+        stack_role_ids: "{{ stack_role_ids | combine({item.metadata.profile: item.id}) }}"
+      loop: "{{ stack_managed_roster }}"
+      no_log: true
+    - name: Reconcile configured roles in reporting order
+      ansible.builtin.include_tasks: ../tasks/organization-role.yml
+      loop: "{{ stack_roles }}"
+      loop_control:
+        loop_var: organization_role
+        label: "{{ organization_role.profile }}"
+    - name: Show stable native identifiers and the activation boundary
+      ansible.builtin.debug:
+        msg:
+          roles: "{{ stack_role_ids }}"
+          activation: >-
+            New roles remain paused. Admit project keys, reporting tools, runtime slots
+            and credentials before native resume. Existing roles are never paused or
+            restarted by this playbook.

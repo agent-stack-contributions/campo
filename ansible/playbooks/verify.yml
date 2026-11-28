@@ -1,0 +1,34 @@
+---
+- name: Validate configuration
+  ansible.builtin.import_playbook: preflight.yml
+
+- name: Check declared services without altering external installations
+  hosts: agent_stack
+  gather_facts: false
+  tasks:
+    - name: Verify HTTPS or loopback service health
+      ansible.builtin.uri:
+        url: "{{ item.value.health_url }}"
+        validate_certs: true
+        follow_redirects: none
+        status_code: "{{ item.value.health_status | default([200]) }}"
+        timeout: 15
+        return_content: false
+      loop: "{{ stack_components | dict2items }}"
+      loop_control:
+        label: "{{ item.key }}"
+      when: item.value.mode != 'disabled' and item.value.health_url is defined
+      changed_when: false
+      register: stack_service_health
+      retries: 12
+      delay: 5
+      until: stack_service_health is succeeded
+    - name: Surface missing health coverage
+      ansible.builtin.debug:
+        msg: >-
+          COVERAGE WARNING: {{ item.key }} has no configured health probe;
+          reachability and authentication are unverified.
+      loop: "{{ stack_components | dict2items }}"
+      loop_control:
+        label: "{{ item.key }}"
+      when: item.value.mode != 'disabled' and item.value.health_url is not defined

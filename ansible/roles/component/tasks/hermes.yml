@@ -1,0 +1,158 @@
+---
+- name: Require explicit role identity, model and private credential source
+  ansible.builtin.assert:
+    that:
+      - item.profile is match('^[a-z][a-z0-9-]{0,39}$')
+      - item.configuration is mapping
+      - item.configuration.model is defined
+      - item.env_file is defined
+      - item.instructions is defined
+      - component.value.gateway_network is defined or (item.port | default(0) | int > 1024 and item.port | int <= 65535)
+      - component.value.gateway_network is not defined or item.port is not defined
+      - item.gateway_address is not defined or component.value.gateway_network is defined
+  loop: "{{ component.value.roles }}"
+  loop_control:
+    label: "{{ item.profile }}"
+- name: Reject a conflicting native gateway topology before creating state
+  ansible.builtin.assert:
+    that:
+      - item.configuration.gateway | default({}) is mapping
+      - item.configuration.gateway.standalone is not defined or item.configuration.gateway.standalone is sameas true
+    fail_msg: >-
+      Conflicting gateway.standalone setting: isolated role containers require true.
+      Remove the conflicting setting or use a different deployment topology.
+  loop: "{{ component.value.roles }}"
+  loop_control:
+    label: "{{ item.profile }}"
+- name: Deny duplicate profiles or gateway ports
+  ansible.builtin.assert:
+    that:
+      - component.value.roles | map(attribute='profile') | unique | length == component.value.roles | length
+      - component.value.gateway_network is defined or component.value.roles | map(attribute='port') | map('int') | unique | length == component.value.roles |
+        length
+      - gateway_addresses | unique | length == gateway_addresses | length
+  vars:
+    gateway_addresses: "{{ component.value.roles | selectattr('gateway_address', 'defined') | map(attribute='gateway_address') | list }}"
+
+- name: Create each empty isolated root without owner logins
+  ansible.builtin.file:
+    path: "{{ component_root }}/roles/{{ item.profile }}"
+    state: directory
+    mode: "0700"
+    owner: "{{ component_hermes_runtime_uid }}"
+    group: "{{ component_hermes_runtime_gid }}"
+  loop: "{{ component.value.roles }}"
+  loop_control:
+    label: "{{ item.profile }}"
+- name: Create native profiles without inherited credentials or skills
+  ansible.builtin.command:
+    argv:
+      - docker
+      - run
+      - --rm
+      - --init
+      - --network
+      - none
+      - --user
+      - "{{ component_hermes_runtime_uid }}:{{ component_hermes_runtime_gid }}"
+      - --env
+      - HERMES_HOME=/opt/data
+      - --env
+      - HOME=/opt/data
+      - --mount
+      - "type=bind,src={{ component_root }}/roles/{{ item.profile }},dst=/opt/data"
+      - --entrypoint
+      - /opt/hermes/.venv/bin/hermes
+      - "{{ component.value.runtime_image | default(component_spec.image) }}"
+      - profile
+      - create
+      - "{{ item.profile }}"
+      - --no-credentials
+      - --no-skills
+      - --no-alias
+    creates: "{{ component_root }}/roles/{{ item.profile }}/profiles/{{ item.profile }}/config.yaml"
+  loop: "{{ component.value.roles }}"
+  loop_control:
+    label: "{{ item.profile }}"
+  no_log: true
+- name: Install operator-approved native profile configuration
+  ansible.builtin.copy:
+    # One process per isolated role is the declared deployment topology.
+    # Native Hermes otherwise expects named profiles in its shared supervisor.
+    content: "{{ item.configuration | combine({'gateway': {'standalone': true}}, recursive=true) | to_nice_yaml }}"
+    dest: "{{ component_root }}/roles/{{ item.profile }}/profiles/{{ item.profile }}/config.yaml"
+    mode: "0600"
+    owner: "{{ component_hermes_runtime_uid }}"
+    group: "{{ component_hermes_runtime_gid }}"
+  loop: "{{ component.value.roles }}"
+  loop_control:
+    label: "{{ item.profile }}"
+  no_log: true
+  diff: false
+- name: Install role instructions without experiment history
+  ansible.builtin.copy:
+    content: "{{ item.instructions }}\n"
+    dest: "{{ component_root }}/roles/{{ item.profile }}/profiles/{{ item.profile }}/SOUL.md"
+    mode: "0600"
+    owner: "{{ component_hermes_runtime_uid }}"
+    group: "{{ component_hermes_runtime_gid }}"
+  loop: "{{ component.value.roles }}"
+  loop_control:
+    label: "{{ item.profile }}"
+- name: Install each role's private credentials
+  ansible.builtin.copy:
+    src: "{{ item.env_file }}"
+    dest: "{{ component_root }}/roles/{{ item.profile }}/profiles/{{ item.profile }}/.env"
+    mode: "0600"
+    owner: "{{ component_hermes_runtime_uid }}"
+    group: "{{ component_hermes_runtime_gid }}"
+  loop: "{{ component.value.roles }}"
+  loop_control:
+    label: "{{ item.profile }}"
+  no_log: true
+  diff: false
+
+- name: Create native platform plugin directories
+  ansible.builtin.file:
+    path: "{{ component_root }}/roles/{{ item.profile }}/profiles/{{ item.profile }}/plugins/platforms"
+    state: directory
+    mode: "0700"
+    owner: "{{ component_hermes_runtime_uid }}"
+    group: "{{ component_hermes_runtime_gid }}"
+  loop: "{{ component.value.roles }}"
+  loop_control:
+    label: "{{ item.profile }}"
+- name: Register the published adapter at its native Hermes discovery path
+  ansible.builtin.file:
+    path: "{{ component_root }}/roles/{{ item.profile }}/profiles/{{ item.profile }}/plugins/platforms/zulip"
+    src: /opt/agent-plugins/zulip
+    state: link
+    force: true
+    follow: false
+  loop: "{{ component.value.roles }}"
+  loop_control:
+    label: "{{ item.profile }}"
+- name: Create the host-local shared topic lock directory
+  ansible.builtin.file:
+    path: "{{ component_root }}/topic-locks"
+    state: directory
+    mode: "0700"
+    owner: "{{ component_hermes_runtime_uid }}"
+    group: "{{ component_hermes_runtime_gid }}"
+- name: Render the pinned adapter dependency image
+  ansible.builtin.template:
+    src: hermes.Dockerfile.j2
+    dest: "{{ component_root }}/Dockerfile"
+    mode: "0600"
+    owner: "{{ component_hermes_runtime_uid }}"
+    group: "{{ component_hermes_runtime_gid }}"
+  register: component_hermes_build_file
+  when: component.value.runtime_image is not defined
+
+- name: Build the shared Hermes image once
+  community.docker.docker_image_build:
+    name: "{{ component_hermes_image }}"
+    path: "{{ component_root }}/upstream"
+    dockerfile: "{{ component_root }}/Dockerfile"
+    rebuild: "{{ 'always' if component_hermes_build_file.changed else 'never' }}"
+  when: component.value.runtime_image is not defined

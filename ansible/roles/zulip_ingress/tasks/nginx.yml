@@ -1,0 +1,101 @@
+---
+- name: Check the current Nginx route
+  ansible.builtin.stat:
+    path: "{{ zulip_ingress_site_link }}"
+    follow: false
+  register: zulip_ingress_old_site
+
+- name: Preserve the original Nginx site as the recovery target
+  ansible.builtin.assert:
+    that:
+      - not zulip_ingress_live or zulip_ingress_old_site.stat.islnk | default(false)
+      - not zulip_ingress_old_site.stat.exists or zulip_ingress_old_site.stat.lnk_source in [zulip_ingress_site_source, '/etc/nginx/sites-available/' +
+        zulip_ingress.legacy_site]
+
+- name: Prove the staged proxy before enabling the live listener
+  ansible.builtin.command:
+    argv:
+      - curl
+      - --fail
+      - --silent
+      - --show-error
+      - --max-time
+      - "8"
+      - --resolve
+      - "{{ zulip_ingress.hostname }}:{{ zulip_ingress.preview_port }}:127.0.0.1"
+      - --cacert
+      - "{{ zulip_ingress.ca_file }}"
+      - "https://{{ zulip_ingress.hostname }}:{{ zulip_ingress.preview_port }}/api/v1/server_settings"
+  changed_when: false
+  when: zulip_ingress_live
+
+- name: Render the private HTTPS proxy site
+  ansible.builtin.template:
+    src: nginx.conf.j2
+    dest: "{{ zulip_ingress_site_source }}"
+    owner: root
+    group: root
+    mode: "0644"
+    backup: true
+  register: zulip_ingress_rendered_site
+
+- name: Check and reload the selected route
+  block:
+    - name: Select the rendered site without changing the original file
+      ansible.builtin.file:
+        src: "{{ zulip_ingress_site_source }}"
+        path: "{{ zulip_ingress_site_link }}"
+        state: link
+      register: zulip_ingress_selected_site
+
+    - name: Validate the combined Nginx configuration
+      ansible.builtin.command: nginx -t
+      changed_when: false
+
+    - name: Reload the existing Nginx listener
+      ansible.builtin.systemd_service:
+        name: nginx.service
+        state: reloaded
+      when: zulip_ingress_selected_site.changed or zulip_ingress_rendered_site.changed
+
+    - name: Verify the selected Nginx listener serves the Zulip API
+      ansible.builtin.command:
+        argv:
+          - curl
+          - --fail
+          - --silent
+          - --show-error
+          - --max-time
+          - "8"
+          - --resolve
+          - "{{ zulip_ingress.hostname }}:{{ listener_port }}:127.0.0.1"
+          - --cacert
+          - "{{ zulip_ingress.ca_file }}"
+          - "https://{{ zulip_ingress.hostname }}:{{ listener_port }}/api/v1/server_settings"
+      vars:
+        listener_port: "{{ 443 if zulip_ingress_live else zulip_ingress.preview_port }}"
+      changed_when: false
+      register: zulip_ingress_listener_probe
+      failed_when: zulip_ingress_listener_probe.rc != 0 or (zulip_ingress_listener_probe.stdout | from_json).result != 'success'
+  rescue:
+    - name: Restore the previous site link
+      ansible.builtin.file:
+        src: "{{ zulip_ingress_old_site.stat.lnk_source }}"
+        path: "{{ zulip_ingress_site_link }}"
+        state: link
+      when: zulip_ingress_old_site.stat.exists
+
+    - name: Remove the failed preview link if it was new
+      ansible.builtin.file:
+        path: "{{ zulip_ingress_site_link }}"
+        state: absent
+      when: not zulip_ingress_old_site.stat.exists
+
+    - name: Reload the previous route after restoring its link
+      ansible.builtin.systemd_service:
+        name: nginx.service
+        state: reloaded
+
+    - name: Report the route validation failure
+      ansible.builtin.fail:
+        msg: The candidate Nginx route failed validation. The previous route is selected.

@@ -1,0 +1,7 @@
+---
+- name: Prepare or activate a private Zulip HTTPS route
+  hosts: agent_stack
+  gather_facts: false
+  become: true
+  roles:
+    - zulip_ingress

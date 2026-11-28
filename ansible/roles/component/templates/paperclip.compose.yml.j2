@@ -1,0 +1,49 @@
+services:
+  db:
+    image: {{ component_spec.database_image }}
+    ports: !reset []
+    volumes: !override
+      - type: volume
+        source: pgdata
+        target: /var/lib/postgresql
+        volume:
+          nocopy: true
+    environment:
+      PGDATA: /var/lib/postgresql
+      POSTGRES_PASSWORD: ${PAPERCLIP_DB_PASSWORD:?Set a private database password}
+  server:
+    image: {{ component_spec.image }}
+    build: !reset null
+    ports: !override ["127.0.0.1:{{ component.value.port | default(3100) }}:{{ component.value.port | default(3100) }}"]
+    environment:
+      PORT: "{{ component.value.port | default(3100) }}"
+      DATABASE_URL: ${PAPERCLIP_DATABASE_URL:?Set the matching private database URL}
+      PAPERCLIP_PUBLIC_URL: {{ component.value.endpoint | to_json }}
+      PAPERCLIP_AUTH_BASE_URL_MODE: explicit
+      PAPERCLIP_AUTH_PUBLIC_BASE_URL: {{ component.value.endpoint | to_json }}
+      PAPERCLIP_DEPLOYMENT_MODE: authenticated
+      PAPERCLIP_DEPLOYMENT_EXPOSURE: private
+      HEARTBEAT_SCHEDULER_ENABLED: "{{ 'true' if component.value.run_scheduler | default(true) else 'false' }}"
+{% if component.value.ca_bundle_file is defined %}
+      NODE_EXTRA_CA_CERTS: /run/gateway-ca.pem
+{% endif %}
+{% if component.value.gateway_network is defined %}
+      PAPERCLIP_ALLOWED_HOSTNAMES: paperclip
+{% endif %}
+{% if component.value.ca_bundle_file is defined %}
+    volumes:
+      - {{ (component_root + '/gateway-ca.pem:/run/gateway-ca.pem:ro') | to_json }}
+{% endif %}
+{% if component.value.gateway_network is defined %}
+    networks:
+      default: {}
+      gateways:
+        aliases: [paperclip]
+{% endif %}
+    pids_limit: 2048
+{% if component.value.gateway_network is defined %}
+networks:
+  gateways:
+    name: {{ component.value.gateway_network | to_json }}
+    external: true
+{% endif %}

@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": ["stack_id", "stack_root", "stack_components"],
+  "properties": {
+    "stack_id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,39}$"
+    },
+    "stack_root": {
+      "type": "string",
+      "pattern": "^/.+"
+    },
+    "stack_components": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["mode"],
+        "properties": {
+          "mode": {
+            "enum": ["managed", "external", "disabled"]
+          },
+          "installation": {
+            "enum": ["new", "adopt"]
+          },
+          "image": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9._:/-]+@sha256:[a-f0-9]{64}$"
+          },
+          "gateway_network": {
+            "type": "string",
+            "minLength": 1
+          },
+          "compose_project": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"
+          },
+          "postgres": {
+            "type": "boolean"
+          },
+          "runtime_image": {
+            "type": "string",
+            "pattern": "^sha256:[a-f0-9]{64}$"
+          },
+          "preserve_profile_state": {
+            "type": "boolean"
+          },
+          "offline": {
+            "type": "boolean"
+          },
+          "run_scheduler": {
+            "type": "boolean"
+          },
+          "ca_bundle_file": {
+            "type": "string",
+            "pattern": "^/.+"
+          },
+          "endpoint": {
+            "type": "string",
+            "pattern": "^(https://[^/@?#]+(?:/[^@]*)?|http://(?:127\\.0\\.0\\.1|localhost)(?::[0-9]+)?(?:/[^@]*)?)$"
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "mode": {
+                  "enum": ["managed", "external"]
+                }
+              }
+            },
+            "then": {
+              "required": ["endpoint"]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "mode": {
+                  "const": "managed"
+                }
+              }
+            },
+            "then": {
+              "required": ["installation"]
+            }
+          }
+        ]
+      }
+    }
+  }
+}

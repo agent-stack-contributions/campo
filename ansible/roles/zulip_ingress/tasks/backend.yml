@@ -1,0 +1,77 @@
+---
+- name: Read the backend network from Docker
+  ansible.builtin.command:
+    argv: [docker, network, inspect, "{{ zulip_ingress.network }}"]
+  register: zulip_ingress_network_inspect
+  changed_when: false
+
+- name: Read the backend container from Docker
+  ansible.builtin.command:
+    argv: [docker, container, inspect, "{{ zulip_ingress.container }}"]
+  register: zulip_ingress_container_inspect
+  changed_when: false
+  no_log: true
+
+- name: Determine the private bridge and its admitted address
+  ansible.builtin.set_fact:
+    zulip_ingress_network: "{{ (zulip_ingress_network_inspect.stdout | from_json)[0] }}"
+
+- name: Confirm the selected backend publishes no host ports
+  ansible.builtin.assert:
+    that:
+      - inspected.State.Running
+      - inspected.NetworkSettings.Networks.keys() | list == [zulip_ingress.network]
+      - not inspected.HostConfig.PortBindings
+  vars:
+    inspected: "{{ (zulip_ingress_container_inspect.stdout | from_json)[0] }}"
+  no_log: true
+
+- name: Confirm the backend is on the selected isolated bridge
+  ansible.builtin.assert:
+    that:
+      - zulip_ingress_network.Driver == 'bridge'
+      - zulip_ingress_network.Internal
+      - zulip_ingress_bridge is match('^[A-Za-z0-9_-]{1,15}$')
+      - zulip_ingress_network.Containers.values() | selectattr('Name', 'equalto', zulip_ingress.container) | map(attribute='IPv4Address') | select('match', '^'
+        + (zulip_ingress.backend_address | regex_escape) + '/') | list | length == 1
+
+- name: Allow only the host proxy and root to reach the backend over TLS
+  ansible.builtin.blockinfile:
+    path: "{{ zulip_ingress.firewall_file }}"
+    marker: "# {mark} {{ stack_id }} Zulip HTTPS backend"
+    block: |-
+      {{ zulip_ingress_egress_rule }}
+      {{ zulip_ingress_response_rule }}
+    validate: /usr/sbin/nft -c -f %s
+    backup: true
+  notify: Reload the private Zulip firewall
+  vars:
+    zulip_ingress_egress_rule: >-
+      insert rule inet {{ zulip_ingress.firewall_table }} output oifname "{{ zulip_ingress_bridge }}"
+      ip daddr {{ zulip_ingress.backend_address }} tcp dport 443 meta skuid { 0, {{ zulip_ingress.proxy_uid | int }} }
+      ct state { new, established } accept
+    zulip_ingress_response_rule: >-
+      insert rule inet {{ zulip_ingress.firewall_table }} input iifname "{{ zulip_ingress_bridge }}"
+      ip saddr {{ zulip_ingress.backend_address }} tcp sport 443 ct state established accept
+
+- name: Apply the validated policy before probing HTTPS
+  ansible.builtin.meta: flush_handlers
+
+- name: Check HTTPS from the host before switching the listener
+  ansible.builtin.command:
+    argv:
+      - curl
+      - --fail
+      - --silent
+      - --show-error
+      - --max-time
+      - "8"
+      - --resolve
+      - "{{ zulip_ingress.hostname }}:443:{{ zulip_ingress.backend_address }}"
+      - --cacert
+      - "{{ zulip_ingress.ca_file }}"
+      - "https://{{ zulip_ingress.hostname }}/api/v1/server_settings"
+  changed_when: false
+
+- name: Render and enable the selected Nginx route
+  ansible.builtin.include_tasks: nginx.yml

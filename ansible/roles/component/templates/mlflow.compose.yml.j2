@@ -1,0 +1,14 @@
+services:
+  tracking:
+    build:
+      context: {{ component_root | to_json }}
+      dockerfile: Dockerfile
+    command: [mlflow, server, --app-name, basic-auth, --host, 0.0.0.0, --port, '5000', --backend-store-uri, sqlite:////data/mlflow.db, --default-artifact-root, /data/artifacts]
+    env_file: [.env]
+    environment:
+      MLFLOW_AUTH_CONFIG_PATH: /run/private/auth.ini
+    volumes: ["data:/data", "./auth.ini:/run/private/auth.ini:ro"]
+    ports: ["127.0.0.1:{{ component.value.port | default(5000) }}:5000"]
+    restart: unless-stopped
+volumes:
+  data:

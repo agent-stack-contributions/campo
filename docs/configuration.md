@@ -1,0 +1,165 @@
+# Configuration contract
+
+## Prepare the starter inventory
+
+Copy the [single-host example](../inventory/single-host/hosts.yml) and the
+[Vault example](../inventory/vault.example.yml) to a private directory. Put the Vault
+variables in `group_vars/all/vault.yml` next to the inventory. Keep the service files
+that the Vault references in a private directory too.
+
+1. Give the host Docker Compose, `buildx` and SSH access. Point the HTTPS names at a
+   private ingress that can reach the services' loopback ports. Set the Zulip
+   administrator and SMTP details.
+2. Supply Paperclip and Zulip credentials as described below. For Forgejo, set
+   `FORGEJO__database__DB_TYPE=sqlite3` in its private environment file for a standalone
+   install. Use the [PostgreSQL recipe](forgejo-production.md) for a deployment that
+   needs PostgreSQL.
+3. Set the first Hermes role's model name and address. Its private environment file sets
+   `API_SERVER_HOST=0.0.0.0`, `API_SERVER_PORT=8642` and a fresh `API_SERVER_KEY`.
+   Supply the model credential using the model provider's configuration. In the starter
+   inventory, the host sends requests from its loopback port `18642` to port `8642` in
+   the container.
+4. Set up the owner, one Paperclip company and one Zulip realm. Add a Zulip bot for the
+   profile and store its connection settings in the role's private configuration. Give
+   Paperclip a reachable authenticated route to the Hermes gateway. For a shared
+   internal Docker network, follow the configuration below.
+5. To add memory, merge the [Hindsight inventory](../inventory/hindsight/hosts.yml) into
+   your private inventory and follow the [Hindsight setup guide](hindsight.md). For
+   managed hiring, choose the pinned build variants and follow the
+   [managed-profile example](../examples/native-hermes-hire/README.md).
+
+## Ownership and endpoints
+
+`stack_id` is a stable name. `stack_root` is its dedicated absolute state path.
+`stack_components` maps catalog names to `managed`, `external` or `disabled`. Managed
+mode needs `installation: new`, or `installation: adopt` with `adoption_reviewed: true`.
+New installation refuses an unowned existing path. Another stack's path always blocks.
+Removing settings doesn't delete state.
+
+Use `compose_project` during adoption to keep a project's native name.
+`stack_sensitive.<component>.compose_overlay` points to a private Compose file on the
+controller. It loads after the shared recipe. Use it for local routes, mounts and device
+limits. Check the full Compose configuration before applying it. Use
+`stack_render_only: true` to prepare the files without starting containers. Apply a
+subset of services with `stack_apply_services` during a staged cutover.
+
+Each enabled component declares an endpoint without credentials. It may set a native
+`health_url` and expected `health_status`, which defaults to 200. TLS and loopback HTTP
+are valid; redirects fail and certificate checks stay on. The operator must configure
+trust for a private CA. `port` sets a loopback binding. Health proves reachability, not
+permission or model execution. Paperclip and Hermes accept an optional `image` in
+inventory for a reviewed build. It must be a registry reference pinned by `@sha256:`.
+Paperclip runs that image directly. Hermes builds its Zulip adapter layer on the pinned
+base image. The default pins are in `catalog/components.yml`.
+
+Use the [shared runtime builds](../recipes/runtime-images/README.md) to build the same
+runtime changes as the reference deployment. Select the built Paperclip registry digest
+with `image` and the local Hermes image ID with `runtime_image`. The
+[Paperclip backup recipe](../recipes/paperclip-backup/README.md) covers the bundled
+database and application volume.
+
+## Secrets and identities
+
+`stack_sensitive.<component>.env_file` points to a private control-machine file.
+Paperclip needs `BETTER_AUTH_SECRET`, `PAPERCLIP_DB_PASSWORD` and
+`PAPERCLIP_DATABASE_URL`. Encode the matching password in the database URI. The service
+uses authentication; PostgreSQL has no public port.
+
+Set Paperclip's `port` to the loopback port you want to publish. The server uses the
+same port inside the container to preserve the sign-in origin. Set
+`run_scheduler: false` while rehearsing a restore.
+
+Zulip reads six files from `stack_sensitive.zulip.secret_directory`:
+`postgres_password`, `memcached_password`, `rabbitmq_password`, `redis_password`,
+`secret_key` and `email_password`. Set its hostname, administrator and SMTP details.
+Complete the native realm and owner setup before inviting bots. Set
+`secrets_on_host: true` under `stack_sensitive.zulip` if those files already live on the
+target. For an offline host, preload the exact Git checkout and images, then set
+`offline: true` and configure the local image references in the private Compose overlay.
+
+Hermes `roles` declare `profile`, `instructions`, native `configuration` and a distinct
+private `env_file`. For a new install each role starts with an empty profile root. It
+can't fall back to an owner login store: the recipe mounts no owner `.hermes` path. A
+shared model endpoint is a setting, not another inference service. Qualify each
+provider's native login and entitlement. A subscription alone doesn't grant API access.
+
+To adopt existing Hermes profiles, set `preserve_profile_state: true` and
+`runtime_image` to the current local `sha256:` image ID. Provide the existing per-role
+state and credential mounts through the private overlay. Set `:ro` on the credential
+mounts. This path leaves profile files and plugin registrations intact. Check that the
+overlay keeps the role's original gateway address and admits no other role's data or
+keys.
+
+Use a distinct `port` per role for a loopback gateway. For isolated roles, set
+`stack_components.hermes.gateway_network` to an existing internal Docker bridge and omit
+the role ports. A role can specify `gateway_address` when the bridge has a configured
+IPv4 subnet and a gateway policy needs a stable address. Roles on that bridge publish no
+host ports. Put the services the roles need on that bridge, or provide access through a
+trusted, fixed-destination ingress or egress service. Set endpoint URLs and credentials
+per profile. Services on the bridge still need their own authorization.
+
+On one Docker host, set the same `gateway_network` on Paperclip and Zulip to admit their
+application containers to that bridge. Paperclip uses the `paperclip` alias and Zulip
+uses its configured hostname. Their databases and other dependencies stay on their own
+networks. Use `ca_bundle_file` on Paperclip or Hermes to trust the approved private
+gateway CA bundle. Paperclip needs an authenticated HTTPS route to remote Hermes
+gateways. Distributed deployments provide those routes through their private network.
+For Hermes task reports on a separate host, use the
+[restricted Paperclip reporting route](../recipes/paperclip-reporting/README.md).
+
+Create each Zulip key and Paperclip gateway credential through native interfaces. Never
+clone credentials between roles. Initial owner, company and realm setup remain operator
+steps. Managed slots and project UUIDs follow Paperclip's operator policy. Role
+instructions don't grant permissions.
+
+For a role that uses chat, add `zulip` to `plugins.enabled` and set
+`gateway.platforms.zulip.enabled: true` in its native `configuration`. Set `ZULIP_SITE`,
+`ZULIP_EMAIL` and `ZULIP_API_KEY` in its private environment file. Use the bot's Zulip
+identity for that profile. List the people who may contact it in `ZULIP_ALLOWED_USERS`.
+
+MLflow uses native basic authentication. Its private `auth.ini` sets unique
+`admin_username`, `admin_password` and `database_uri` under `/data/auth.db`. Supply
+`stack_sensitive.mlflow.auth_config_file` and a random `MLFLOW_FLASK_SERVER_SECRET_KEY`.
+Grafana needs a private initial admin password; anonymous access and signup stay off.
+Prometheus reads an approved `config_file`. Forgejo keeps open registration off. These
+settings don't establish merge gates. The opt-in
+[native Forgejo policy](forgejo-delivery.md) adds repository roles and branch rules; its
+runner boundary needs separate admission.
+
+The organization examples are designs, not live rosters. Use IDs from native creation
+results. Keep real memories and sessions in private backups. Enable schedules after
+checking their destinations and permissions.
+
+## Native organization reconciliation
+
+After company bootstrap and gateway-key storage in Paperclip, run
+`ansible/playbooks/organization.yml`. It reconciles `stack_roles` through native APIs.
+Private variables supply `stack_paperclip_origin`, `stack_paperclip_company` and
+`stack_paperclip_operator_token_file`. Each role names `profile`, `title`, `gateway_url`
+and `gateway_secret_id`. `manager_profile` may refer to an earlier role. The operator
+token stays on the control machine; Hermes doesn't receive it.
+
+The playbook reuses native IDs through deployment and profile metadata. It refuses
+conflicting names and parents. New roles start paused with broad grants off.
+Configuration changes refuse to interrupt an active role. The operator drains and pauses
+it first. Project admission, scoped task keys and approved Hermes slot settings remain
+separate from standing role reconciliation.
+
+Synthetic API tests cover the request and response shapes. To verify that a real hire
+reaches readiness, reports its task and retires, run the
+[managed profile test](../qualification/native-hermes-hire/README.md) against native
+Paperclip and Hermes.
+
+## Filesystem identity
+
+Profile creation and containers use the same non-root Unix UID and GID. Defaults match
+the deployment user; a root deployment defaults to 1000:1000. A root operator may set
+`stack_components.hermes.uid` and `gid`. A non-root operator must use its own IDs.
+Private files and shared topic locks use that identity. Changing it needs an ownership
+migration review; installation doesn't reassign existing memory files.
+
+Each role has a separate container and native profile store. The official Hermes image
+starts its s6 supervisor and drops the Hermes process to the selected UID and GID. The
+role's foreground gateway uses `gateway.standalone: true`; a conflicting value fails
+before state creation. Hermes Dashboard provisioning and its API for creating more
+profiles in the same container need separate setup.

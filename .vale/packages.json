@@ -1,0 +1,20 @@
+[
+  {
+    "name": "Microsoft",
+    "repository": "vale-cli/Microsoft",
+    "tag": "v0.15.2",
+    "sha256": "c696d462128a4440b66d0ca1e8f2de38660209a3134d1ba7ea55ac1a75b7a2b6"
+  },
+  {
+    "name": "write-good",
+    "repository": "vale-cli/write-good",
+    "tag": "v0.5.0",
+    "sha256": "1736c0b61aed16170d5af65f602d776a06dc1a563bc6552abfe5db6940190e22"
+  },
+  {
+    "name": "Readability",
+    "repository": "vale-cli/readability",
+    "tag": "v0.2.0",
+    "sha256": "cf8790677bb2ef86458c1d1dbd6e646fd8063c0e9621f81141e5cd85e5e41f81"
+  }
+]

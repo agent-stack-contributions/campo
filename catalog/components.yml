@@ -1,0 +1,45 @@
+---
+stack_catalog:
+  paperclip:
+    image: ghcr.io/paperclipai/paperclip@sha256:40f46940c4612ead131aebe6079cd4651f8cd1434af49f7c621887f4a452a62e
+    source: https://github.com/paperclipai/paperclip.git
+    revision: 1b4c803816e82b0265c8422e1a804327a7ed8c54
+    compose: docker/docker-compose.yml
+    database_image: postgres@sha256:e742a2668255221388004f3a42b6150a2103f5054ab3a4a93ae9e4f01e551c35
+    license: MIT
+  zulip:
+    source: https://github.com/zulip/docker-zulip.git
+    revision: 921b41b19471ac1e3c4da2ecf9010b0525c49f26
+    compose: compose.yaml
+    images:
+      zulip: ghcr.io/zulip/zulip-server@sha256:c5b31897ce603a3b61ab577657d28c3f6e40f5b80dd1de7495f9a668ebb6ca20
+      database: postgres@sha256:e742a2668255221388004f3a42b6150a2103f5054ab3a4a93ae9e4f01e551c35
+      memcached: memcached@sha256:084fb554292d1447bc2c68b80c2331b98834514f56c866bc21a61be3c2ee376d
+      rabbitmq: rabbitmq@sha256:62a0b82a6575e86bb66e1bc72b36d63bc543add98c9281ed2183437b2ad69759
+      redis: redis@sha256:7958cfbb9d152f87dadfbc89f1b0b15938f0b81ff8982feb327476f4911935c3
+    license: Apache-2.0
+  hermes:
+    source: https://github.com/niyazmft/zulip-hermes-integration.git
+    revision: befbf3c535b062eb3ea4afaaf59c92013dba031d
+    image: nousresearch/hermes-agent@sha256:3e9fe4c6ef36490f43aa0d0d80f9df64e9c92a576eee3042f1a97c8813c05355
+    license: MIT
+  mlflow:
+    image: ghcr.io/mlflow/mlflow@sha256:2cc40b3208991940d824d04f339833a0b69507569012aa5ec545690608602fc0
+    license: Apache-2.0
+  grafana:
+    image: grafana/grafana@sha256:0615ec4fbd4072004b7d86b46ded63013a74b7d6eb1119273dd89e8fa25c13cf
+    license: AGPL-3.0-only
+  prometheus:
+    image: prom/prometheus@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+    license: Apache-2.0
+  forgejo:
+    image: codeberg.org/forgejo/forgejo@sha256:b670d7724274e1d5c7801b76017b7267e6e5432aa4fe8bed49f781d09476b9dd
+    license: GPL-3.0-or-later
+  hindsight:
+    version: "1.1.0"
+    extension_source: https://github.com/vectorize-io/hindsight.git
+    extension_revision: 0aca9f80ec87237756c445ac27bf9e5affdc67fe
+    hermes_provider_version: "2.0.0"
+    hermes_viewer_source: https://github.com/xraysight/hermes-memory-ui.git
+    hermes_viewer_revision: 2c16049e5326cbf8ee27ef0e243985df75681f59
+    license: MIT

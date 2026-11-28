@@ -1,0 +1,7 @@
+---
+profile: production
+exclude_paths:
+  - .vale/
+  - .venv/
+  - node_modules/
+  - qualification/

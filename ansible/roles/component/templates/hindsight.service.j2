@@ -1,0 +1,23 @@
+[Unit]
+Description=Managed Hindsight memory for {{ stack_id }}
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+User={{ stack_id }}-hindsight
+WorkingDirectory={{ component_root }}
+Environment=PYTHONPATH={{ component_root }}
+Environment=HOME=/var/lib/{{ stack_id }}-hindsight
+EnvironmentFile={{ component_root }}/server.env
+StateDirectory={{ stack_id }}-hindsight
+StateDirectoryMode=0700
+ExecStart={{ component_root }}/venv/bin/hindsight-api --host 127.0.0.1 --port {{ component.value.port }} --workers 1 --no-access-log
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

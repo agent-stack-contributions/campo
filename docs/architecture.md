@@ -1,0 +1,45 @@
+# Architecture and trust boundaries
+
+Paperclip owns tasks and reporting lines. Hermes runs each agent with its own profile,
+keys and sessions. Zulip is where people and agents talk. Hindsight gives enrolled
+profiles private memory. Forgejo hosts repositories and enforces reviews and checks on
+protected branches.
+
+```mermaid
+flowchart LR
+  Owner --> Paperclip
+  Owner --> Zulip
+  Paperclip -->|task runs and managed profile lifecycle| Hermes
+  Hermes -->|task-scoped reports| Paperclip
+  Hermes <-->|chat adapter| Zulip
+  Hermes -->|profile-specific key| Hindsight
+  Hermes -->|proposal branch| Forgejo
+  Checks[Isolated Actions checks] --> Forgejo
+  Reviewer[Independent review] --> Forgejo
+  Hermes -->|telemetry| Collector[OpenTelemetry Collector]
+  Collector --> MLflow
+  Collector --> Prometheus
+  Prometheus --> Grafana
+```
+
+A manager with Paperclip's **Can create new agents** permission can use the
+reporting-line policy to hire within its own branch. Managers must use approved presets
+and projects within their existing grants. The operator sets those grants and the pool
+of slots that Paperclip can reserve. Each managed profile has its own store and
+credentials. The role policy sets which tools, models and projects the agent may use.
+
+Forgejo records checks and independent reviews on the proposed commit. A separate
+delivery account merges through native branch protection. Keep the Docker socket,
+operator credentials, Dashboard keys, collector admin keys and merge credentials outside
+worker containers. The review job runs candidate code in a separate environment. Keep
+review and publication credentials outside that environment.
+
+The optional [board-governance recipe](../recipes/board-governance/README.md) records
+Zulip agenda items, decisions and minutes and files approved follow-ups in Paperclip.
+The adapter's topic lock serializes inbound turns on one host. Scheduled messages,
+direct sends and direct messages bypass it. A live process holding the lock can stall
+that topic. Co-locate profiles that share a locked topic.
+
+Keep network placement, model choices, credentials and application data in private site
+configuration. Restrict who can reach each service. Collect telemetry metadata by
+default. Leave prompt and conversation capture off unless the operator approves it.

@@ -1,0 +1,43 @@
+---
+extensions:
+  - id: zulip-topic-lock
+    disposition: upstream
+    upstream: https://github.com/niyazmft/zulip-hermes-integration
+    pull_request: https://github.com/niyazmft/zulip-hermes-integration/pull/306
+    status: merged
+    revision: befbf3c535b062eb3ea4afaaf59c92013dba031d
+    compatibility: Hermes 0.23.3; host-local lock; cron and direct sends excluded
+    retirement: Use the upstream revision; retain no separate implementation fork.
+  - id: hermes-telemetry
+    disposition: reuse
+    upstream: https://github.com/briancaffey/hermes-otel
+    version: 1.33.1
+    revision: e23f1d21d8c4d6898ec2bc295fd4fc63d02378f8
+    retirement:
+      Native equivalent must preserve identity authentication and capture policy.
+  - id: paperclip-hermes-gateway
+    disposition: native
+    upstream: https://github.com/paperclipai/paperclip
+    source_revision: 1b4c803816e82b0265c8422e1a804327a7ed8c54
+    alternative: https://github.com/NousResearch/hermes-paperclip-adapter
+    compatibility:
+      The alternative local adapter is not interchangeable with persistent gateway
+      profiles.
+  - id: paperclip-managed-hermes-profiles
+    disposition: patched
+    source: ../recipes/runtime-images/README.md
+    example: ../examples/native-hermes-hire/README.md
+    upstream:
+      - https://github.com/paperclipai/paperclip/pull/23122
+      - https://github.com/paperclipai/paperclip/pull/23123
+      - https://github.com/paperclipai/paperclip/pull/23124
+      - https://github.com/NousResearch/hermes-agent/pull/160851
+    compatibility:
+      The pinned builds apply these patches for managed hiring and retirement.
+  - id: active-job-interruption
+    disposition: upstream-candidate
+    owner: Engineering
+    status: unresolved
+    retirement:
+      Installed Hermes/Paperclip cancellation and settlement pass a real interrupted-job
+      recovery test.

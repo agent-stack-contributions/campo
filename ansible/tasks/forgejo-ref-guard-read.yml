@@ -1,0 +1,47 @@
+---
+- name: Read existing canonical branch and tag guards
+  ansible.builtin.uri:
+    url: "{{ forgejo_route }}/{{ item }}"
+  loop:
+    - branch_protections
+    - tag_protections
+  register: forgejo_ref_rules
+  no_log: true
+
+- name: Select the catch-all guards
+  ansible.builtin.set_fact:
+    forgejo_branch_guard: >-
+      {{ forgejo_ref_rules.results[0].json | selectattr('rule_name', 'equalto', '**') | list }}
+    forgejo_tag_guard: "{{ forgejo_ref_rules.results[1].json }}"
+    forgejo_branch_guard_policy:
+      branch_name: "**"
+      enable_push: true
+      enable_push_whitelist: true
+      push_whitelist_usernames: "{{ forgejo_trusted_operators }}"
+      push_whitelist_teams: []
+      push_whitelist_deploy_keys: false
+      apply_to_admins: true
+    forgejo_tag_guard_policy:
+      name_pattern: "**"
+      whitelist_usernames: "{{ forgejo_trusted_operators }}"
+      whitelist_teams: []
+
+- name: Refuse tag-rule combinations whose precedence was not qualified
+  ansible.builtin.assert:
+    that:
+      - forgejo_branch_guard | length <= 1
+      - forgejo_tag_guard | length <= 1
+      - forgejo_tag_guard | map(attribute='name_pattern') | difference(['**']) | length == 0
+
+- name: Compare the native canonical ref guards
+  ansible.builtin.set_fact:
+    forgejo_ref_guards_need_admission: >-
+      {{ forgejo_branch_guard | length == 0 or forgejo_tag_guard | length == 0 or
+      not (forgejo_branch_guard[0].enable_push | default(false)) or
+      not (forgejo_branch_guard[0].enable_push_whitelist | default(false)) or
+      not (forgejo_branch_guard[0].apply_to_admins | default(false)) or
+      forgejo_branch_guard[0].push_whitelist_deploy_keys | default(true) or
+      forgejo_branch_guard[0].push_whitelist_teams | default(['unexpected']) | length > 0 or
+      forgejo_branch_guard[0].push_whitelist_usernames | default([]) | sort != forgejo_trusted_operators | sort or
+      forgejo_tag_guard[0].whitelist_teams | default(['unexpected']) | length > 0 or
+      forgejo_tag_guard[0].whitelist_usernames | default([]) | sort != forgejo_trusted_operators | sort }}

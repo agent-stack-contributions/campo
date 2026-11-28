@@ -1,0 +1,45 @@
+repos:
+  - repo: local
+    hooks:
+      - id: ruff-check
+        name: Python lint and safe fixes
+        entry:
+          mise exec -- ruff check --config pyproject.toml --no-respect-gitignore --fix
+        language: system
+        types:
+          - python
+      - id: ruff-format
+        name: Python format
+        entry: mise exec -- ruff format --config pyproject.toml --no-respect-gitignore
+        language: system
+        types:
+          - python
+      - id: prettier
+        name: Format authored documents and data
+        entry: mise exec -- prettier --config .prettierrc.json --write --ignore-unknown
+        language: system
+        exclude: ^(ansible/|inventory/|qualification/(?!(README\.md$|ci/))|\.vale/)|package-lock\.json$
+        types:
+          - text
+      - id: ansible-format
+        name: Format Ansible YAML with its native formatter
+        entry:
+          mise exec -- ansible-lint --config-file .ansible-lint --offline --fix=yaml
+        language: system
+        files: ^(ansible|inventory)/.*\.ya?ml$
+      - id: readme-structure
+        name: README reader structure
+        entry: mise exec -- node qualification/quality/check-readme.mjs
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: vale
+        name: Plain English
+        entry: mise exec -- vale --config .vale.ini --no-global --minAlertLevel=warning
+        language: system
+        files: (^[^/]+\.md$|^docs/.*\.md$|^qualification/README\.md$)
+      - id: gitleaks
+        name: Staged secret scan
+        entry: mise exec -- gitleaks git --pre-commit --staged --redact --no-banner
+        language: system
+        pass_filenames: false

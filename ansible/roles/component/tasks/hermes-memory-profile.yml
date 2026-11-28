@@ -1,0 +1,59 @@
+---
+- name: Read the selected role's current native configuration
+  ansible.builtin.slurp:
+    src: "{{ memory_home }}/config.yaml"
+  vars:
+    memory_home: "{{ memory_role.hindsight.profile_home | default(component_root + '/roles/' + memory_role.profile + '/profiles/' + memory_role.profile) }}"
+  register: component_role_memory_configuration
+  no_log: true
+
+- name: Install the Hindsight provider in the selected role
+  vars:
+    memory_home: "{{ memory_role.hindsight.profile_home | default(component_root + '/roles/' + memory_role.profile + '/profiles/' + memory_role.profile) }}"
+    memory_old_config: "{{ component_role_memory_configuration.content | b64decode | from_yaml }}"
+    memory_enabled_plugins: "{{ (memory_old_config.plugins | default({})).enabled | default([]) }}"
+    memory_plugins: "{{ ['hindsight', 'hermes-memory-ui'] if component.value.hindsight_viewer_checkout is defined else ['hindsight'] }}"
+  block:
+    - name: Create private native provider directories
+      ansible.builtin.file:
+        path: "{{ memory_home }}/{{ item }}"
+        state: directory
+        owner: "{{ component_hermes_runtime_uid }}"
+        group: "{{ component_hermes_runtime_gid }}"
+        mode: "0700"
+      loop: [plugins, hindsight]
+
+    - name: Register the published Hindsight provider at its native discovery path
+      ansible.builtin.file:
+        path: "{{ memory_home }}/plugins/{{ item }}"
+        src: "/opt/agent-plugins/{{ item }}"
+        state: link
+        force: true
+        follow: false
+      loop: "{{ memory_plugins }}"
+
+    - name: Pin the role bank and deliberate retention policy
+      ansible.builtin.copy:
+        content: >-
+          {{ {'mode': 'local_external', 'api_url': memory_role.hindsight.api_url, 'bank_id': memory_role.hindsight.bank_id,
+          'api_key': component_memory_keys[memory_role_index], 'auto_recall': true, 'recall_sync': true,
+          'auto_retain': false, 'mirror_builtin_memory': false, 'retain_cron': false, 'retain_kanban': false,
+          'page_tools': false, 'timeout': 10, 'recall_indicator': false, 'retain_indicator': false} | to_nice_json }}
+        dest: "{{ memory_home }}/hindsight/config.json"
+        owner: "{{ component_hermes_runtime_uid }}"
+        group: "{{ component_hermes_runtime_gid }}"
+        mode: "0600"
+      no_log: true
+      diff: false
+
+    - name: Select Hindsight in the current native profile
+      ansible.builtin.copy:
+        content: >-
+          {{ memory_old_config | combine({'memory': {'provider': 'hindsight'},
+          'plugins': {'enabled': (memory_enabled_plugins + memory_plugins) | unique}}, recursive=true) | to_nice_yaml }}
+        dest: "{{ memory_home }}/config.yaml"
+        owner: "{{ component_hermes_runtime_uid }}"
+        group: "{{ component_hermes_runtime_gid }}"
+        mode: "0600"
+      no_log: true
+      diff: false

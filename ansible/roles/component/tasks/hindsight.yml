@@ -1,0 +1,187 @@
+---
+- name: Validate native Hindsight deployment inputs
+  ansible.builtin.assert:
+    that:
+      - stack_id | length <= 22
+      - component.value.wheelhouse is match('^/')
+      - component.value.lock_file is match('^/')
+      - component.value.extension_checkout is match('^/')
+      - component.value.port is integer
+      - component.value.port >= 1024 and component.value.port <= 65535
+      - component.value.inference_url is match('^https://[^/@?#]+(/[^@?#]*)?$|^http://127[.]0[.]0[.]1:[0-9]+(/[^@?#]*)?$')
+      - component.value.inference_model is match('^[a-zA-Z0-9_.:/-]+$')
+      - component.value.embedding_model is match('^/[a-zA-Z0-9_./-]+$')
+      - component.value.reranker_model is match('^/[a-zA-Z0-9_./-]+$')
+      - hindsight_private.database_url is match('^postgresql://[^\s]+$')
+      - hindsight_private.inference_key is string
+      - hindsight_private['keys'] is mapping
+      - hindsight_private['keys'] | length > 0
+      - hindsight_private['keys'].values() | unique | length == hindsight_private['keys'] | length
+    fail_msg: Supply a pinned wheelhouse, local inference endpoint, PostgreSQL connection and distinct tenant keys.
+  vars:
+    hindsight_private: "{{ stack_sensitive.hindsight }}"
+  no_log: true
+
+- name: Validate Hindsight tenant names and keys
+  ansible.builtin.assert:
+    that:
+      - tenant.key is match('^[a-z][a-z0-9_]{0,39}$')
+      - tenant.value is match('^[a-fA-F0-9]{64}$')
+  loop: "{{ stack_sensitive.hindsight['keys'] | dict2items }}"
+  loop_control:
+    loop_var: tenant
+  no_log: true
+
+- name: Inspect the Hindsight ownership marker
+  ansible.builtin.stat:
+    path: "{{ component_root }}/.stack-owner"
+  register: component_hindsight_owner
+
+- name: Inspect the Hindsight stack directory
+  ansible.builtin.stat:
+    path: "{{ component_root }}"
+  register: component_hindsight_directory
+
+- name: Read its existing ownership marker
+  ansible.builtin.slurp:
+    src: "{{ component_root }}/.stack-owner"
+  register: component_hindsight_owner_data
+  when: component_hindsight_owner.stat.exists
+
+- name: Keep Hindsight ownership with the declared stack
+  ansible.builtin.assert:
+    that:
+      - not component_hindsight_owner.stat.exists or component_hindsight_owner_data.content | b64decode | trim == stack_id
+      - not component_hindsight_directory.stat.exists or component_hindsight_owner.stat.exists or component.value.installation == 'adopt'
+
+- name: Create the Hindsight service identity
+  ansible.builtin.user:
+    name: "{{ stack_id }}-hindsight"
+    system: true
+    create_home: false
+    shell: /usr/sbin/nologin
+
+- name: Create the stack-owned Hindsight directory
+  ansible.builtin.file:
+    path: "{{ component_root }}"
+    state: directory
+    owner: root
+    mode: "0755"
+
+- name: Record Hindsight stack ownership
+  ansible.builtin.copy:
+    dest: "{{ component_root }}/.stack-owner"
+    content: "{{ stack_id }}\n"
+    owner: root
+    mode: "0644"
+
+- name: Read the staged upstream extension revision
+  ansible.builtin.command:
+    argv: [git, -C, "{{ component.value.extension_checkout }}", rev-parse, HEAD]
+  register: component_hindsight_extension
+  changed_when: false
+  failed_when: component_hindsight_extension.rc != 0 or component_hindsight_extension.stdout != component_spec.extension_revision
+  check_mode: false
+
+- name: Refuse changed tracked files in the extension checkout
+  ansible.builtin.command:
+    argv:
+      - git
+      - -C
+      - "{{ component.value.extension_checkout }}"
+      - status
+      - --porcelain
+      - --untracked-files=all
+      - --ignored
+      - --
+      - hindsight-extensions/static-keys-tenant
+  register: component_hindsight_extension_status
+  changed_when: false
+  failed_when: component_hindsight_extension_status.rc != 0 or component_hindsight_extension_status.stdout | length > 0
+  check_mode: false
+
+- name: Install the published tenant extension
+  ansible.builtin.copy:
+    src: "{{ component.value.extension_checkout }}/hindsight-extensions/static-keys-tenant/hindsight_ext_static_keys_tenant"
+    dest: "{{ component_root }}/"
+    remote_src: true
+    owner: root
+    mode: preserve
+  register: component_hindsight_extension_copy
+
+- name: Install the reviewed Hindsight dependency lock
+  ansible.builtin.copy:
+    src: "{{ component.value.lock_file }}"
+    dest: "{{ component_root }}/requirements.lock"
+    owner: root
+    mode: "0644"
+
+- name: Install Hindsight and its dependencies from the pinned wheelhouse
+  ansible.builtin.pip:
+    requirements: "{{ component_root }}/requirements.lock"
+    virtualenv: "{{ component_root }}/venv"
+    virtualenv_command: /usr/bin/python3 -m venv
+    extra_args: "--no-index --require-hashes --only-binary=:all: --find-links {{ component.value.wheelhouse | quote }}"
+  register: component_hindsight_package
+
+- name: Confirm the installed Hindsight version
+  ansible.builtin.command:
+    argv:
+      - "{{ component_root }}/venv/bin/python"
+      - -c
+      - "import importlib.metadata as m; print(m.version('hindsight-api-slim'))"
+  register: component_hindsight_version
+  changed_when: false
+  failed_when: component_hindsight_version.rc != 0 or component_hindsight_version.stdout != component_spec.version
+  when: not ansible_check_mode
+
+- name: Render server credentials outside profile mounts
+  ansible.builtin.template:
+    src: hindsight.env.j2
+    dest: "{{ component_root }}/server.env"
+    owner: root
+    mode: "0600"
+  register: component_hindsight_environment
+  no_log: true
+  diff: false
+
+- name: Install the native Hindsight systemd unit
+  ansible.builtin.template:
+    src: hindsight.service.j2
+    dest: "/etc/systemd/system/{{ stack_id }}-hindsight.service"
+    owner: root
+    mode: "0644"
+  register: component_hindsight_unit
+
+- name: Start or reconcile the single Hindsight service
+  ansible.builtin.systemd_service:
+    name: "{{ stack_id }}-hindsight.service"
+    daemon_reload: "{{ component_hindsight_unit.changed }}"
+    enabled: true
+    state: >-
+      {{ 'restarted' if component_hindsight_unit.changed or component_hindsight_environment.changed
+      or component_hindsight_extension_copy.changed or component_hindsight_package.changed else 'started' }}
+  when: not stack_render_only | default(false)
+
+- name: Verify the native Hindsight readiness endpoint
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ component.value.port }}/health"
+    follow_redirects: none
+    timeout: 5
+  register: component_hindsight_health
+  until: component_hindsight_health is succeeded
+  retries: 30
+  delay: 2
+  when: not stack_render_only | default(false) and not ansible_check_mode
+
+- name: Configure optional native TLS ingress for Hindsight
+  ansible.builtin.include_tasks: hindsight-ingress.yml
+  when: component.value.ingress is defined
+
+- name: Record the installed Hindsight source pins
+  ansible.builtin.copy:
+    dest: "{{ component_root }}/release.json"
+    content: "{{ {'stack': stack_id, 'component': 'hindsight', 'recipe': component_spec, 'endpoint': component.value.endpoint} | to_nice_json }}"
+    owner: root
+    mode: "0644"
+  when: not stack_render_only | default(false)

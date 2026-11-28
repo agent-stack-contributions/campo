@@ -1,0 +1,93 @@
+---
+- name: Define the explicitly managed team
+  ansible.builtin.set_fact:
+    forgejo_team_name: "{{ forgejo_repository.name }}-{{ forgejo_team.role }}"
+    forgejo_team_settings:
+      name: "{{ forgejo_repository.name }}-{{ forgejo_team.role }}"
+      description: agent-team-recipes native delivery policy
+      permission: "{{ 'write' if forgejo_team.role == 'mergers' else 'read' }}"
+      units: [repo.code, repo.pulls]
+      units_map: "{{ forgejo_team.units }}"
+      includes_all_repositories: false
+      can_create_org_repo: false
+
+- name: Read complete native organization teams
+  ansible.builtin.include_tasks: forgejo-list.yml
+  vars:
+    forgejo_list_url: "{{ stack_forgejo_origin }}/api/v1/orgs/{{ forgejo_repository.owner }}/teams"
+
+- name: Select the named team
+  ansible.builtin.set_fact:
+    forgejo_team_matches: "{{ forgejo_list_rows | selectattr('name', 'equalto', forgejo_team_name) | list }}"
+
+- name: Refuse adoption of an unowned team
+  ansible.builtin.assert:
+    that:
+      - forgejo_team_matches | length <= 1
+      - >-
+        forgejo_team_matches | length == 0 or
+        forgejo_team_matches[0].description == forgejo_team_settings.description
+
+- name: Create a missing team
+  ansible.builtin.uri:
+    url: "{{ stack_forgejo_origin }}/api/v1/orgs/{{ forgejo_repository.owner }}/teams"
+    method: POST
+    body_format: json
+    body: "{{ forgejo_team_settings }}"
+    status_code: 201
+  when: forgejo_team_matches | length == 0
+  register: forgejo_created_team
+  changed_when: true
+
+- name: Select the native team ID
+  ansible.builtin.set_fact:
+    forgejo_team_record: "{{ forgejo_created_team.json if forgejo_team_matches | length == 0 else forgejo_team_matches[0] }}"
+
+- name: Refuse team permission drift rather than adopting broader grants
+  ansible.builtin.assert:
+    that:
+      - forgejo_team_record.units_map == forgejo_team_settings.units_map
+      - not forgejo_team_record.includes_all_repositories
+      - not forgejo_team_record.can_create_org_repo
+
+- name: Read complete current team membership
+  ansible.builtin.include_tasks: forgejo-list.yml
+  vars:
+    forgejo_list_url: "{{ stack_forgejo_origin }}/api/v1/teams/{{ forgejo_team_record.id }}/members"
+
+- name: Retain this team's native members
+  ansible.builtin.set_fact:
+    forgejo_team_members: "{{ forgejo_list_rows }}"
+
+- name: Read complete current team repository grants
+  ansible.builtin.include_tasks: forgejo-list.yml
+  vars:
+    forgejo_list_url: "{{ stack_forgejo_origin }}/api/v1/teams/{{ forgejo_team_record.id }}/repos"
+
+- name: Retain this team's native repositories
+  ansible.builtin.set_fact:
+    forgejo_team_repositories: "{{ forgejo_list_rows }}"
+
+- name: Refuse unexpected members or repository grants
+  ansible.builtin.assert:
+    that:
+      - forgejo_team_members | map(attribute='login') | difference(forgejo_team.members) | length == 0
+      - >-
+        forgejo_team_repositories | map(attribute='full_name') |
+        difference([forgejo_repository.owner + '/' + forgejo_repository.name]) | length == 0
+
+- name: Add the missing named members
+  ansible.builtin.uri:
+    url: "{{ stack_forgejo_origin }}/api/v1/teams/{{ forgejo_team_record.id }}/members/{{ item }}"
+    method: PUT
+    status_code: 204
+  loop: "{{ forgejo_team.members | difference(forgejo_team_members | map(attribute='login')) }}"
+  changed_when: true
+
+- name: Grant this team access to only this repository
+  ansible.builtin.uri:
+    url: "{{ stack_forgejo_origin }}/api/v1/teams/{{ forgejo_team_record.id }}/repos/{{ forgejo_repository.owner }}/{{ forgejo_repository.name }}"
+    method: PUT
+    status_code: 204
+  when: forgejo_team_repositories | length == 0
+  changed_when: true

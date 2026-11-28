@@ -1,0 +1,138 @@
+diff --git a/packages/adapters/hermes/src/gateway/server/config-schema.ts b/packages/adapters/hermes/src/gateway/server/config-schema.ts
+index 18511fce..65465479 100644
+--- a/packages/adapters/hermes/src/gateway/server/config-schema.ts
++++ b/packages/adapters/hermes/src/gateway/server/config-schema.ts
+@@ -20,6 +20,12 @@ export function getConfigSchema(): AdapterConfigSchema {
+         hint: "Hermes API_SERVER_KEY, not PAPERCLIP_API_KEY. Stored as a Paperclip secret reference.",
+         meta: { secret: true },
+       },
++      {
++        key: "expectedProfile",
++        label: "Expected Hermes profile",
++        type: "text",
++        hint: "Optional canonical profile name. Requires a matching /p/<profile> API base URL and enables authenticated readiness.",
++      },
+       {
+         key: INSECURE_REMOTE_HTTP_ESCAPE_HATCH,
+         label: "Dangerously allow remote HTTP",
+diff --git a/packages/adapters/hermes/src/gateway/server/profile-readiness.ts b/packages/adapters/hermes/src/gateway/server/profile-readiness.ts
+new file mode 100644
+index 00000000..7b3ba1a4
+--- /dev/null
++++ b/packages/adapters/hermes/src/gateway/server/profile-readiness.ts
+@@ -0,0 +1,67 @@
++import type { AdapterEnvironmentCheck } from "@paperclipai/adapter-utils";
++import { parseObject } from "@paperclipai/adapter-utils/server-utils";
++
++const NAMED_PROFILE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
++
++export function matchesNamedProfile(baseUrl: URL, profile: unknown): boolean {
++  return typeof profile === "string" &&
++    NAMED_PROFILE.test(profile) &&
++    profile !== "default" &&
++    profile !== "hermes" &&
++    !baseUrl.username && !baseUrl.password && !baseUrl.search && !baseUrl.hash &&
++    baseUrl.pathname.replace(/\/+$/, "").endsWith(`/p/${profile}`);
++}
++
++function failure(code: string, message: string): AdapterEnvironmentCheck {
++  return { level: "error", code: `hermes_gateway_${code}`, message };
++}
++
++export async function testNamedProfile(baseUrl: URL, apiKey: string): Promise<AdapterEnvironmentCheck> {
++  const url = `${baseUrl.toString().replace(/\/+$/, "")}/health/detailed`;
++  const options = {
++    redirect: "error" as const,
++    signal: AbortSignal.timeout(2_000),
++  };
++
++  try {
++    const anonymous = await fetch(url, options);
++    await anonymous.body?.cancel();
++    if (anonymous.status === 404) {
++      return failure("profile_not_served", "Hermes Gateway does not serve the expected named profile.");
++    }
++    if (anonymous.status !== 401) {
++      return failure("profile_auth_unverified", "The named Hermes profile did not require authentication.");
++    }
++
++    const response = await fetch(url, {
++      ...options,
++      headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json" },
++    });
++    if (!response.ok) {
++      await response.body?.cancel();
++      return response.status === 401 || response.status === 403
++        ? failure("profile_auth_failed", "Hermes Gateway rejected the saved credential.")
++        : failure("profile_probe_failed", `Hermes Gateway readiness returned HTTP ${response.status}.`);
++    }
++
++    // Hermes validates the /p/<name> prefix against the runtime it can serve,
++    // then authenticates that route. A model label or a public health response
++    // cannot establish either property.
++    const health = parseObject(await response.json());
++    const readiness = parseObject(health.readiness);
++    const queues = parseObject(parseObject(readiness.checks).background_queues);
++    if (
++      health.platform !== "hermes-agent" || health.status !== "ok" ||
++      readiness.status !== "ok" || health.gateway_state !== "running" ||
++      health.gateway_busy !== false || health.active_agents !== 0 ||
++      queues.status !== "ok" || queues.active_api_runs !== 0 ||
++      queues.active_delegations !== 0 || queues.process_completions !== 0
++    ) {
++      return failure("profile_not_ready", "The authenticated Hermes profile did not report a ready, idle gateway.");
++    }
++
++    return { level: "info", code: "hermes_gateway_profile_ready", message: "The named Hermes profile authenticated and is ready." };
++  } catch {
++    return failure("profile_probe_failed", "Could not verify the named Hermes profile readiness response.");
++  }
++}
+diff --git a/packages/adapters/hermes/src/gateway/server/test.ts b/packages/adapters/hermes/src/gateway/server/test.ts
+index 63775c00..e185edf3 100644
+--- a/packages/adapters/hermes/src/gateway/server/test.ts
++++ b/packages/adapters/hermes/src/gateway/server/test.ts
+@@ -4,6 +4,7 @@ import type {
+   AdapterEnvironmentTestResult,
+ } from "@paperclipai/adapter-utils";
+ import { asString } from "@paperclipai/adapter-utils/server-utils";
++import { matchesNamedProfile, testNamedProfile } from "./profile-readiness.js";
+ import {
+   allowsInsecureRemoteHttp,
+   isLoopbackHostname,
+@@ -61,6 +62,8 @@ export async function testEnvironment(
+   const checks: AdapterEnvironmentCheck[] = [];
+   const apiBaseUrl = asString(ctx.config.apiBaseUrl ?? ctx.config.url, "").trim();
+   const apiKey = asString(ctx.config.apiKey ?? ctx.config.token, "").trim();
++  const expectedProfile = ctx.config.expectedProfile;
++  const namedProfile = expectedProfile !== undefined && expectedProfile !== "";
+ 
+   if (!apiBaseUrl) {
+     checks.push({
+@@ -121,6 +124,14 @@ export async function testEnvironment(
+     });
+   }
+ 
++  if (parsed && namedProfile && !matchesNamedProfile(parsed, expectedProfile)) {
++    checks.push({
++      code: "hermes_gateway_profile_url_mismatch",
++      level: "error",
++      message: "The API base URL must end with the expected /p/<profile> path.",
++    });
++  }
++
+   if (checks.some((check) => check.level === "error") || !parsed || !apiKey) {
+     return {
+       adapterType: ctx.adapterType,
+@@ -130,6 +141,11 @@ export async function testEnvironment(
+     };
+   }
+ 
++  if (namedProfile) {
++    checks.push(await testNamedProfile(parsed, apiKey));
++    return { adapterType: ctx.adapterType, status: summarizeStatus(checks), checks, testedAt: new Date().toISOString() };
++  }
++
+   try {
+     const healthUrl = apiUrl(parsed, "/health");
+     const response = await fetch(healthUrl, {

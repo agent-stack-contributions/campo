@@ -1,0 +1,24 @@
+---
+- name: Validate inventory before changing anything
+  ansible.builtin.import_playbook: preflight.yml
+
+- name: Reconcile explicitly managed components
+  hosts: agent_stack
+  gather_facts: false
+  vars_files:
+    - ../../catalog/components.yml
+  tasks:
+    - name: Apply each declared component
+      ansible.builtin.include_role:
+        name: component
+      loop: "{{ stack_components | dict2items }}"
+      loop_control:
+        loop_var: component
+        label: "{{ component.key }} ({{ component.value.mode }})"
+      when: component.value.mode == 'managed'
+    - name: Show service locations without credentials
+      ansible.builtin.debug:
+        msg: "{{ item.key }}: {{ item.value.mode }}; {{ item.value.endpoint | default('no interactive endpoint') }}"
+      loop: "{{ stack_components | dict2items }}"
+      loop_control:
+        label: "{{ item.key }}"

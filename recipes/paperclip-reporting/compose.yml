@@ -1,0 +1,25 @@
+services:
+  reporting:
+    image: haproxy@sha256:7430e63d3052198b18a40665b59a5826bc428e8bceb0c561d82258149ef855ee
+    user:
+      "${PAPERCLIP_SOCKET_UID:?Set the socket owner UID}:${PAPERCLIP_SOCKET_GID:?Set the
+      socket owner GID}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      PAPERCLIP_UPSTREAM_HOST: ${PAPERCLIP_UPSTREAM_HOST:-127.0.0.1:3100}
+    volumes:
+      - ./haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+      - ${PAPERCLIP_SOCKET_DIRECTORY:?Set the directory containing
+        api.sock}:/run/paperclip:ro
+      - ${PAPERCLIP_REPORTING_SOURCES:?Set the file of admitted source
+        addresses}:/etc/haproxy/reporting-sources:ro
+    networks:
+      gateways:
+        aliases: [paperclip-reporting]
+    restart: unless-stopped
+networks:
+  gateways:
+    name: ${HERMES_GATEWAY_NETWORK:?Set the internal Hermes gateway network}
+    external: true

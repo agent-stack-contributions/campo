@@ -1,0 +1,26 @@
+[Unit]
+Description=Board governance for Zulip and Paperclip
+After=network-online.target
+
+[Service]
+Type=simple
+User=agent-organization
+Group=agent-organization
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/srv/agent-organization
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=localhost
+LoadCredential=paperclip.token:/etc/agent-organization/paperclip.token
+LoadCredential=board-zulip.token:/etc/agent-organization/board-zulip.token
+EnvironmentFile=/etc/agent-organization/paperclip.conf
+UMask=0077
+ExecStart=/usr/bin/python3 -IB /opt/agent-organization/board-governance/bridge.py serve --database /srv/agent-organization/control.sqlite --policy /opt/agent-organization/policy.json --paperclip-company ${PAPERCLIP_COMPANY_ID} --paperclip-project ${PAPERCLIP_PROJECT_ID} --paperclip-web-url ${PAPERCLIP_COMPANY_WEB_URL} --zulip-layout /opt/agent-organization/board-layout.json --zulip-certificate /opt/agent-organization/zulip.pem
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

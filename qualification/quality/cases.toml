@@ -1,0 +1,5 @@
+architecture_path = "ansible/roles/component/tasks/quality-probe.yml"
+architecture_bad = "- ansible.builtin.debug:\n    msg: probe\n"
+architecture_good = "---\n- name: Report synthetic probe\n  ansible.builtin.debug:\n    msg: probe\n"
+architecture_prefix = "ansible-lint "
+architecture_diagnostic = "name[missing]"

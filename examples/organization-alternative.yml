@@ -1,0 +1,12 @@
+---
+organization:
+  name: Example Cooperative
+  roles:
+    - profile: operations-lead
+      title: Operations Lead
+      responsibility: Coordinate delivery within admitted authority.
+    - profile: assurance-lead
+      title: Assurance Lead
+      responsibility: Review source evidence independently.
+  presets:
+    analyst: [memory, session_search, own_task_reporting]

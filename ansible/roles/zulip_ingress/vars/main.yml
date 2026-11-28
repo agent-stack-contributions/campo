@@ -1,0 +1,10 @@
+---
+zulip_ingress_bridge: >-
+  {{ zulip_ingress_network.Options['com.docker.network.bridge.name'] | default('br-' + zulip_ingress_network.Id[:12]) }}
+zulip_ingress_live: "{{ zulip_ingress_activate | default(false) }}"
+zulip_ingress_authorities: >-
+  {{ [zulip_ingress.hostname, zulip_ingress.hostname + ':443'] + (zulip_ingress.additional_authorities | default([]))
+  + ([] if zulip_ingress_live else [zulip_ingress.hostname + ':' + (zulip_ingress.preview_port | string)]) }}
+zulip_ingress_site_name: "{{ stack_id }}-zulip{{ '' if zulip_ingress_live else '-preview' }}"
+zulip_ingress_site_source: "/etc/nginx/sites-available/{{ zulip_ingress_site_name }}"
+zulip_ingress_site_link: "/etc/nginx/sites-enabled/{{ zulip_ingress.legacy_site if zulip_ingress_live else zulip_ingress_site_name }}"

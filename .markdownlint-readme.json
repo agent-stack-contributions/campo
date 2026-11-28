@@ -1,0 +1,24 @@
+{
+  "config": {
+    "default": false,
+    "MD043": {
+      "headings": [
+        "# Campo",
+        "## Why use it",
+        "*",
+        "## How it works",
+        "*",
+        "## Requirements",
+        "*",
+        "## Installation",
+        "*",
+        "## Usage",
+        "*",
+        "## Limitations",
+        "*",
+        "## Further documentation",
+        "*"
+      ]
+    }
+  }
+}

@@ -1,0 +1,43 @@
+services:
+  zulip:
+    image: {{ component_spec.images.zulip }}
+    ports: !override ["127.0.0.1:{{ component.value.port | default(8443) }}:443"]
+    environment:
+      SETTING_EXTERNAL_HOST: {{ component.value.hostname | to_json }}
+      SETTING_ZULIP_ADMINISTRATOR: {{ component.value.administrator | to_json }}
+      SETTING_EMAIL_HOST: {{ component.value.email_host | to_json }}
+      SETTING_EMAIL_HOST_USER: {{ component.value.email_user | default('') | to_json }}
+      SETTING_USING_PGROONGA: "False"
+      CERTIFICATES: self-signed
+    build: !reset null
+{% if component.value.gateway_network is defined %}
+    networks:
+      default: {}
+      gateways:
+        aliases: [{{ component.value.hostname.split(':')[0] | to_json }}]
+{% endif %}
+{% for name in ['database', 'memcached', 'rabbitmq', 'redis'] %}
+  {{ name }}:
+    image: {{ component_spec.images[name] }}
+{% if name == 'database' %}
+    environment:
+      PGDATA: /var/lib/postgresql
+    volumes: !override
+      - type: volume
+        source: postgresql-14
+        target: /var/lib/postgresql
+        volume:
+          nocopy: true
+{% endif %}
+{% endfor %}
+{% if component.value.gateway_network is defined %}
+networks:
+  gateways:
+    name: {{ component.value.gateway_network | to_json }}
+    external: true
+{% endif %}
+secrets:
+{% for name in ['postgres_password', 'memcached_password', 'rabbitmq_password', 'redis_password', 'secret_key', 'email_password'] %}
+  zulip__{{ name }}:
+    file: {{ (component_root + '/' + name) | to_json }}
+{% endfor %}

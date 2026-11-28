@@ -1,0 +1,8 @@
+---
+- name: Validate inventory and selected component capabilities
+  hosts: agent_stack
+  gather_facts: true
+  vars_files:
+    - ../../catalog/components.yml
+  roles:
+    - preflight

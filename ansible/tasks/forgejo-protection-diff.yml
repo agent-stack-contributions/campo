@@ -1,0 +1,21 @@
+---
+- name: Reset native protection differences
+  ansible.builtin.set_fact:
+    forgejo_protection_differences: []
+
+- name: Find missing or changed native protection settings
+  ansible.builtin.set_fact:
+    forgejo_protection_differences: "{{ forgejo_protection_differences + [forgejo_setting.key] }}"
+  loop: "{{ forgejo_protection | dict2items }}"
+  loop_control:
+    loop_var: forgejo_setting
+  when: >-
+    forgejo_setting.key not in forgejo_actual_protection or
+    (
+      (
+        forgejo_actual_protection[forgejo_setting.key] is not sequence or
+        forgejo_actual_protection[forgejo_setting.key] is string or
+        forgejo_setting.value | sort != forgejo_actual_protection[forgejo_setting.key] | sort
+      ) if (forgejo_setting.value is sequence and forgejo_setting.value is not string)
+      else forgejo_setting.value != forgejo_actual_protection[forgejo_setting.key]
+    )

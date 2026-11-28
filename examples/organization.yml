@@ -1,0 +1,29 @@
+---
+# Human-readable native configuration input; UUIDs are returned by Paperclip on creation.
+# Use Paperclip's UI/API and Hermes native profile/cron commands; this is not a second roster database.
+organization:
+  name: Example Organization
+  owner_approves:
+    - first_publication
+    - authority_expansion
+    - permanent_erasure
+  roles:
+    - profile: chief-of-staff
+      title: Chief of Staff
+      responsibility: Coordinate strategy and explain context in plain English.
+    - profile: head-engineering
+      title: Head of Engineering
+      responsibility: Own engineering outcomes, delegate work and assess results.
+    - profile: head-security
+      title: Head of Security
+      responsibility: Independently assess security and challenge unsafe proposals.
+    - profile: secretary
+      title: Board Secretary
+      responsibility:
+        Record actual decisions and follow-ups without rewriting participants.
+  presets:
+    advisor: [memory, session_search, own_task_reporting]
+    project-lead: [memory, session_search, own_task_reporting]
+    developer:
+      [memory, session_search, own_task_reporting, private_terminal, private_files]
+    reviewer: [memory, session_search, own_task_reporting]

@@ -1,0 +1,20 @@
+---
+ls:
+  .py: snake_case
+  .mjs: kebab-case
+  .dir: snake_case | kebab-case | regex:LICENSES
+ignore:
+  - .git
+  - .ansible
+  - .mise
+  - .github
+  - .vale
+  - .venv
+  - .pytest_cache
+  - .ruff_cache
+  - .mypy_cache
+  - .import_linter_cache
+  - node_modules
+  - build
+  - dist
+  - qualification

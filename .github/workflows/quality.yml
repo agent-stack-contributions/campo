@@ -1,0 +1,65 @@
+name: Deterministic quality
+"on":
+  pull_request: {}
+  workflow_dispatch: {}
+  push:
+    branches:
+      - main
+permissions:
+  contents: read
+concurrency:
+  group: quality-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  quality:
+    name: quality
+    if: ${{ github.event_name != 'workflow_dispatch' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db
+        with:
+          version: 2026.11.10
+          install: true
+          install_args: --locked
+      - name: Install pinned tools
+        run: mise run setup
+      - name: Code formatting and lint
+        run: mise run quality:code
+      - name: Architecture checks
+        run: mise run quality:architecture
+      - name: Documentation checks
+        run: mise run quality:docs
+      - name: Secret and dependency checks
+        run: mise run quality:security
+  quality-regressions:
+    name: quality-regressions
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db
+        with:
+          version: 2026.11.10
+          install: true
+          install_args: --locked
+      - name: Install pinned tools
+        run: mise run setup
+      - name: Prove native negative and positive cases
+        run: mise run quality:regressions
+      - name: Retain every tool refusal and correction
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: quality-regressions
+          path: artifacts/quality-regressions.xml
+          if-no-files-found: error
+          retention-days: 14

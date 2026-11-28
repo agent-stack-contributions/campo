@@ -1,0 +1,81 @@
+# Installation and recovery checks
+
+## Tested setups
+
+| Check                | What ran                                                                                                                                                                                                                                                                                                                             |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Native Linux install | Fresh Debian 12 and Ubuntu 24.04 guests installed Paperclip, Zulip, Forgejo and Grafana. Repeating the deploy and probing the services checked the recipes and the pinned images.                                                                                                                                                    |
+| Forgejo delivery     | A real Forgejo runner checked a fork pull request. The tests also exercised the independent review and protected merge rules with test identities.                                                                                                                                                                                   |
+| Managed hires        | Both Paperclip hire paths reached a native Hermes gateway, reported tasks and revoked the keys on retirement. A manager hired a lead, the lead hired a worker, and Paperclip refused a change across reporting lines.                                                                                                                |
+| Slot reuse           | After retirement, a second hire used the same slot and port. The first hire's key and store were absent from the new profile.                                                                                                                                                                                                        |
+| Multi-host operation | Paperclip and Zulip ran on one Linux guest and Hermes on another. A Zulip message reached Hermes and received a reply. Paperclip dispatched a task over TLS and tied the worker's report to its current run. Paperclip refused the worker's write to another project's issue. A separate two-host run exercised Forgejo and Grafana. |
+| Grafana restore      | The fixture upgraded Grafana and restored its backup to a fresh instance.                                                                                                                                                                                                                                                            |
+| Hermes sessions      | Distinct profile keys, session stores and seeded memory files survived a restart.                                                                                                                                                                                                                                                    |
+
+The hire and multi-host checks used a deterministic local model. The Hermes session
+check ran without model calls.
+
+The [first release results](../qualification/first-release-results.json) record the
+tested source, run IDs, test counts and security checks.
+
+## Whole-stack restore
+
+The rehearsal took backups of a test stack and restored its data into empty volumes.
+Both deployments ran in disposable Compose projects on one Linux host. The source and
+target used matching versions.
+
+| Service                        | What the rehearsal checked                                                                                                                                       |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Paperclip                      | The original task and attachment bytes. Paperclip used a restored encrypted secret to authenticate to a test Hermes endpoint.                                    |
+| Zulip                          | The realm, user and bot accounts, a message and its uploaded file. The restored accounts could authenticate.                                                     |
+| Forgejo                        | A private repository, its original branch tip and its review and check requirements.                                                                             |
+| Hermes and Hindsight           | The same profile history and memory record. A fresh Hermes session recalled the restored fact with a real model. The gateway and the bank rejected foreign keys. |
+| MLflow, Grafana and Prometheus | A run, metric and artifact in MLflow, a saved Grafana dashboard and a historical Prometheus sample.                                                              |
+
+Use the [operations guide](operations.md) to rehearse recovery with your own backups
+before upgrading. The restore run covered matching versions. Earlier tests covered the
+Grafana upgrade and multi-host operation.
+
+## Memory across Desktop, Zulip and scheduled tasks
+
+One existing Hermes profile opened three new sessions and recalled the same synthetic
+fact from its Hindsight bank using Qwen. The requests described the fact without giving
+its value. Desktop and the scheduled task called the Hindsight recall tool. Zulip
+supplied the fact to the model through automatic recall. The scheduled task ran once at
+its due time.
+
+The [restore and recall results](../qualification/recovery-results.json) record the
+recipe revision from the rehearsal. It predates this evidence. All three native session
+records came from the same profile store and matched its name and model endpoint. The
+endpoint resolved to private addresses. The
+[evidence manifest](../qualification/recovery-manifest.sha256) contains checksums for
+the private readbacks.
+
+## Remaining coverage
+
+- Rehearse upgrades between versions for the full stack. The restore above used matching
+  versions.
+- Test first enrollment of a Hermes profile in Desktop before repeating the three recall
+  checks. The run above used an existing enrollment and three fresh sessions.
+- For optional telemetry, send new data through the shared setup and read it back from
+  MLflow and Prometheus.
+
+## Run the checks
+
+Routine CI runs the fast checks. It skips the jobs that exercise native installs,
+recovery, and distributed setups. Breaks in those native test paths can go undetected
+between manual runs. Start **Release qualification** on demand because it boots Linux
+guests and runs real services. Run the affected jobs when you change the workflow, guest
+setup in `qualification/ci/`, or native tests. Run all jobs for a release, and attach
+the results to the candidate commit.
+
+Use the [managed profile test guide](../qualification/native-hermes-hire/README.md) for
+hire, reporting, retirement and slot reuse. An executed review needs a test run of the
+exact source and a separate review of the changes and test output.
+
+To check the reporting proxy, preload the HAProxy image from its Compose file and the
+curl image pinned in the test. On a disposable Linux Docker host, run:
+
+```sh
+RUN_NATIVE_PAPERCLIP_REPORTING=1 mise exec -- pytest -q -s tests/test_paperclip_reporting_native.py
+```

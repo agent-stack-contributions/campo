@@ -1,0 +1,29 @@
+{
+  "checked_at": "2026-11-22",
+  "status": "private-pr-pending-independent-review",
+  "production_updated": false,
+  "findings": [
+    {
+      "package": "ansible-core",
+      "previous": "2.19.5",
+      "candidate": "2.19.11",
+      "advisory": "https://github.com/advisories/GHSA-w8p5-mx5w-cpqj",
+      "reachability": "Ansible Galaxy role install dependency argument handling; this stack uses collection install, but the vulnerable operator tool is replaced."
+    },
+    {
+      "package": "pytest",
+      "previous": "8.4.2",
+      "candidate": "9.0.3",
+      "advisory": "https://github.com/advisories/GHSA-6w46-j5rx-g56g",
+      "reachability": "Development/CI temporary directories on Unix."
+    },
+    {
+      "package": "mlflow official container",
+      "candidate": "3.17.2",
+      "candidate_digest": "sha256:2cc40b3208991940d824d04f339833a0b69507569012aa5ec545690608602fc0",
+      "advisory": "https://github.com/advisories/GHSA-wqmh-qccw-pqwf",
+      "reachability": "Managed MLflow server template. Updating the reference pin does not update an existing production server."
+    }
+  ],
+  "validation": "All 54 default tests across three repositories pass with pytest 9.0.3 and ansible-core 2.19.11. Native installation checks run separately in GitHub Actions. Optional MLflow end-to-end publisher and existing production upgrades are not qualified by this result."
+}

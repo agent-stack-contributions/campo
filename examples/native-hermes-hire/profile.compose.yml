@@ -1,0 +1,69 @@
+services:
+  store:
+    image: ${HERMES_PROFILE_IMAGE:?Set the reviewed Hermes image digest}
+    entrypoint:
+      - install
+      - -d
+      - -m
+      - "0700"
+      - -o
+      - "${HERMES_PROFILE_UID:?Set the profile UID}"
+      - -g
+      - "${HERMES_PROFILE_GID:?Set the profile GID}"
+      - /var/lib/hermes-slot/active
+      - /var/lib/hermes-slot/retired
+    network_mode: none
+    volumes:
+      - hermes:/var/lib/hermes-slot
+  hermes:
+    image: ${HERMES_PROFILE_IMAGE:?Set the reviewed Hermes image digest}
+    command: [sleep, infinity]
+    network_mode: none
+    environment:
+      HERMES_DISABLE_LAZY_INSTALLS: "1"
+      HERMES_DASHBOARD: "0"
+      HERMES_UID: ${HERMES_PROFILE_UID:?Assign this profile a dedicated non-root UID}
+      HERMES_GID: ${HERMES_PROFILE_GID:?Assign this profile a dedicated non-root GID}
+    security_opt: [no-new-privileges:true]
+    depends_on:
+      store:
+        condition: service_completed_successfully
+    volumes:
+      - &active-store
+        type: volume
+        source: hermes
+        target: /opt/data
+        volume:
+          subpath: active
+      - supervisor:/run/hermes-service
+      - ./report.py:/opt/native-hire/report.py:ro
+      - ${PAPERCLIP_TASK_BRIDGE_FILE:?Set the pinned task
+        helper}:/opt/native-hire/paperclip-task.mjs:ro
+  dashboard:
+    image: ${HERMES_PROFILE_IMAGE:?Set the reviewed Hermes image digest}
+    entrypoint: [/opt/hermes/.venv/bin/hermes]
+    init: true
+    command: [dashboard, --host, 127.0.0.1, --no-open]
+    network_mode: service:hermes
+    user:
+      "${HERMES_PROFILE_UID:?Set the profile UID}:${HERMES_PROFILE_GID:?Set the profile
+      GID}"
+    environment:
+      HOME: /opt/data
+      HERMES_HOME: /opt/data
+      HERMES_DASHBOARD_SESSION_TOKEN: file:/run/secrets/hermes-admin
+      HERMES_EXTERNAL_S6_CONTROLLER: "1"
+      HERMES_SLOT_ARCHIVE: /var/lib/hermes-slot/retired
+      GATEWAY_HEALTH_URL:
+        http://127.0.0.1:${HERMES_PROFILE_GATEWAY_PORT:?Set the slot gateway
+        port}/health
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - *active-store
+      - hermes:/var/lib/hermes-slot
+      - supervisor:/run/hermes-service
+      - ${HERMES_ADMIN_TOKEN_FILE:?Set the Dashboard-only token
+        file}:/run/secrets/hermes-admin:ro
+volumes:
+  hermes:
+  supervisor:

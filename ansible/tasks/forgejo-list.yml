@@ -1,0 +1,66 @@
+---
+- name: Read the first native API page
+  ansible.builtin.uri:
+    url: >-
+      {{ forgejo_list_url }}{{ '?limit=' ~ forgejo_page_size ~ '&page=1'
+      if forgejo_list_paginated | default(true) else '' }}
+  register: forgejo_list_first
+  no_log: true
+
+- name: Select native records without changing their pagination authority
+  ansible.builtin.set_fact:
+    forgejo_list_first_rows: >-
+      {{ forgejo_list_first.json[forgejo_list_result_key] if forgejo_list_result_key | default('')
+      else forgejo_list_first.json }}
+
+- name: Select the native count from its documented response location
+  ansible.builtin.set_fact:
+    forgejo_list_reported_count: >-
+      {{ forgejo_list_first.json.total_count
+      if forgejo_list_result_key | default('') and forgejo_list_first.json.total_count is defined
+      else forgejo_list_first.x_total_count | default('missing') }}
+
+- name: Require an array and reliable native pagination metadata
+  ansible.builtin.assert:
+    that:
+      - forgejo_list_first_rows is sequence
+      - forgejo_list_first_rows is not string
+      - forgejo_list_first_rows is not mapping
+      - >-
+        not (forgejo_list_paginated | default(true)) or
+        (forgejo_list_reported_count | string is match('^[0-9]+$'))
+
+- name: Bound the complete audit before requesting more pages
+  ansible.builtin.set_fact:
+    forgejo_list_count: >-
+      {{ forgejo_list_reported_count | int if forgejo_list_paginated | default(true)
+      else forgejo_list_first_rows | length }}
+
+- name: Refuse excessive or inconsistent native counts
+  ansible.builtin.assert:
+    that:
+      - forgejo_list_count >= forgejo_list_first_rows | length
+      - forgejo_list_count <= stack_forgejo_audit_limit | default(10000) | int
+
+- name: Read the remaining native pages
+  ansible.builtin.uri:
+    url: "{{ forgejo_list_url }}?limit={{ forgejo_page_size }}&page={{ item }}"
+  loop: "{{ range(2, ((forgejo_list_count + forgejo_page_size - 1) // forgejo_page_size) + 1) | list }}"
+  when: forgejo_list_paginated | default(true)
+  register: forgejo_list_more
+  no_log: true
+
+- name: Assemble complete native records
+  ansible.builtin.set_fact:
+    forgejo_list_rows: >-
+      {{ forgejo_list_first_rows + (forgejo_list_more.results | default([]) |
+      selectattr('json', 'defined') |
+      map(attribute='json' ~ ('.' ~ forgejo_list_result_key if forgejo_list_result_key | default('') else '')) |
+      flatten(levels=1))
+      }}
+
+- name: Refuse missing records or duplicate identities
+  ansible.builtin.assert:
+    that:
+      - forgejo_list_rows | length == forgejo_list_count
+      - forgejo_list_rows | map(attribute=forgejo_list_identity | default('id')) | unique | length == forgejo_list_count

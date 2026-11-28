@@ -1,0 +1,69 @@
+---
+- name: Read the current Nginx configuration
+  ansible.builtin.slurp:
+    src: /etc/nginx/nginx.conf
+  register: zulip_ingress_nginx_main
+  no_log: true
+
+- name: Find the sites enabled in Nginx
+  ansible.builtin.find:
+    paths: /etc/nginx/sites-enabled
+    file_type: any
+  register: zulip_ingress_enabled_sites
+
+- name: Check the expected include and site before creating a temporary config
+  ansible.builtin.assert:
+    that:
+      - (zulip_ingress_nginx_main.content | b64decode).count('include /etc/nginx/sites-enabled/*;') == 1
+      - zulip_ingress_enabled_sites.files | map(attribute='path') | map('basename') | select('equalto', zulip_ingress.legacy_site) | list | length == 1
+
+- name: Create a private directory for native config validation
+  ansible.builtin.tempfile:
+    state: directory
+    prefix: zulip-nginx-check.
+  register: zulip_ingress_check_dir
+
+- name: Compile the live layout without touching the active site
+  block:
+    - name: Create an isolated directory for enabled sites
+      ansible.builtin.file:
+        path: "{{ zulip_ingress_check_dir.path }}/sites-enabled"
+        state: directory
+        mode: "0700"
+
+    - name: Link other enabled sites into the check directory
+      ansible.builtin.file:
+        src: "{{ item.path }}"
+        path: "{{ zulip_ingress_check_dir.path }}/sites-enabled/{{ item.path | basename }}"
+        state: link
+      loop: "{{ zulip_ingress_enabled_sites.files }}"
+      loop_control:
+        label: "{{ item.path }}"
+      when: item.path | basename != zulip_ingress.legacy_site
+
+    - name: Render the candidate at the live site position
+      ansible.builtin.template:
+        src: nginx.conf.j2
+        dest: "{{ zulip_ingress_check_dir.path }}/sites-enabled/{{ zulip_ingress.legacy_site }}"
+        mode: "0600"
+      vars:
+        zulip_ingress_live: true
+
+    - name: Copy the main config with the check directory as its site source
+      ansible.builtin.copy:
+        content: >-
+          {{ (zulip_ingress_nginx_main.content | b64decode) | replace('include /etc/nginx/sites-enabled/*;',
+          'include ' + zulip_ingress_check_dir.path + '/sites-enabled/*;') }}
+        dest: "{{ zulip_ingress_check_dir.path }}/nginx.conf"
+        mode: "0600"
+      no_log: true
+
+    - name: Run the native Nginx syntax check against the replacement layout
+      ansible.builtin.command:
+        argv: [nginx, -t, -c, "{{ zulip_ingress_check_dir.path }}/nginx.conf"]
+      changed_when: false
+  always:
+    - name: Remove the temporary Nginx check directory
+      ansible.builtin.file:
+        path: "{{ zulip_ingress_check_dir.path }}"
+        state: absent

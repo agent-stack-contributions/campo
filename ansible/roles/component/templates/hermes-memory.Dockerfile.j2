@@ -1,0 +1,23 @@
+FROM {{ component_hermes_memory_base }}
+COPY hindsight/ /opt/agent-plugins/hindsight/
+{% if component.value.hindsight_viewer_checkout is defined %}
+COPY hermes-memory-ui/ /opt/agent-plugins/hermes-memory-ui/
+{% endif %}
+COPY hindsight_client-1.1.0-py3-none-any.whl aiohttp_retry-2.9.1-py3-none-any.whl /tmp/hindsight-wheels/
+# Hermes loads the app root with either the bundled or the profile's selected environment.
+RUN printf '%s\n' \
+    'hindsight-client==1.1.0 --hash=sha256:7c25761b9731a6c322986479eb21987e221073b313dcac12b4cbf6c82d9ca2f2' \
+    'aiohttp-retry==2.9.1 --hash=sha256:66d2759d1921838256a05a3f80ad7e724936f083e35be5abb5e16eed6be6dc54' \
+    > /tmp/hindsight-requirements.txt \
+    && /usr/local/bin/python3 -m pip install --no-cache-dir --no-index --no-deps --only-binary=:all: --require-hashes \
+        --find-links /tmp/hindsight-wheels \
+        --target /opt/hermes \
+        -r /tmp/hindsight-requirements.txt \
+    && /opt/hermes/.venv/bin/python -c 'import hindsight_client' \
+    && printf '\npython_runtime: external\n' >> /opt/agent-plugins/hindsight/plugin.yaml \
+    && rm -r /tmp/hindsight-wheels /tmp/hindsight-requirements.txt
+{% if component.value.hindsight_tool_cache is defined %}
+COPY tool-cache/ /opt/hermes/tools/
+RUN HERMES_HOME=/opt/hermes /opt/hermes/.venv/bin/hermes pm install pnpm \
+    && chmod 0644 /opt/hermes/tools/facts.json
+{% endif %}

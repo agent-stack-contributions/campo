@@ -1,0 +1,26 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+.env
+.env.*
+!.env.example
+inventory/private/
+artifacts/
+*.retry
+
+# Native quality tool state
+.venv/
+node_modules/
+.mypy_cache/
+.import_linter_cache/
+.ansible/
+.mise/
+src/*.egg-info/
+
+# Native quality qualification output
+artifacts/

@@ -1,0 +1,44 @@
+{
+  "companyId": "00000000-0000-4000-8000-000000000001",
+  "projectId": "00000000-0000-4000-8000-000000000002",
+  "gatewayHost": "http://127.0.0.1",
+  "slots": [
+    {
+      "port": 18642,
+      "adminUrl": "http://127.0.0.1:9119",
+      "adminTokenFile": "/run/secrets/hermes-admin"
+    }
+  ],
+  "paperclipApiUrl": "http://127.0.0.1:3100",
+  "profileConfig": {
+    "model": {
+      "provider": "custom",
+      "default": "local-model",
+      "base_url": "https://inference.example.test/v1",
+      "context_length": 65536
+    },
+    "platform_toolsets": {
+      "api_server": ["memory", "mcp-paperclip"]
+    },
+    "mcp_servers": {
+      "paperclip": {
+        "command": "/opt/hermes/.venv/bin/python",
+        "args": ["/opt/native-hire/report.py"],
+        "env": {
+          "PAPERCLIP_API_URL": "${PAPERCLIP_API_URL}",
+          "PAPERCLIP_BRIDGE_API_KEY": "${PAPERCLIP_BRIDGE_API_KEY}"
+        },
+        "tools": {
+          "include": ["report_task"],
+          "resources": false,
+          "prompts": false
+        }
+      }
+    },
+    "tools": {
+      "tool_search": {
+        "enabled": "off"
+      }
+    }
+  }
+}

@@ -1,0 +1,44 @@
+---
+- name: Check the staged viewer revision
+  ansible.builtin.command:
+    argv: [git, -C, "{{ component.value.hindsight_viewer_checkout }}", rev-parse, HEAD]
+  register: component_memory_viewer_revision
+  changed_when: false
+  failed_when: >-
+    component_memory_viewer_revision.rc != 0 or
+    component_memory_viewer_revision.stdout != stack_catalog.hindsight.hermes_viewer_revision
+  check_mode: false
+
+- name: Check that the viewer checkout matches its revision
+  ansible.builtin.command:
+    argv:
+      - git
+      - -C
+      - "{{ component.value.hindsight_viewer_checkout }}"
+      - status
+      - --porcelain
+      - --untracked-files=all
+      - --ignored
+      - --
+      - plugin.yaml
+      - __init__.py
+      - dashboard
+  register: component_memory_viewer_status
+  changed_when: false
+  failed_when: component_memory_viewer_status.rc != 0 or component_memory_viewer_status.stdout | length > 0
+  check_mode: false
+
+- name: Create the viewer build directory
+  ansible.builtin.file:
+    path: "{{ component_root }}/memory-image/hermes-memory-ui"
+    state: directory
+    mode: "0755"
+
+- name: Copy the native viewer backend into the build context
+  ansible.builtin.copy:
+    src: "{{ component.value.hindsight_viewer_checkout }}/{{ item }}"
+    dest: "{{ component_root }}/memory-image/hermes-memory-ui/"
+    remote_src: true
+    mode: preserve
+  loop: [plugin.yaml, __init__.py, dashboard]
+  register: component_memory_viewer_copy

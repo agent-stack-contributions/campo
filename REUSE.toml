@@ -1,0 +1,42 @@
+version = 1
+
+[[annotations]]
+path = ["**"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 Stefan Henss and contributors"
+SPDX-License-Identifier = "Apache-2.0"
+
+[[annotations]]
+path = [".vale/styles/Microsoft/**"]
+precedence = "override"
+SPDX-FileCopyrightText = "2018-2019 Joseph Kato"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = [".vale/styles/write-good/**"]
+precedence = "override"
+SPDX-FileCopyrightText = "2019 errata.ai"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = [".vale/styles/Readability/**"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 Joseph Kato"
+SPDX-License-Identifier = "MIT"
+[[annotations]]
+path = [".vale/styles/Quality/**"]
+precedence = "override"
+SPDX-FileCopyrightText = ["2026 Joseph Kato", "2026 Stefan Henss and contributors"]
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ["recipes/runtime-images/paperclip-*.patch"]
+precedence = "override"
+SPDX-FileCopyrightText = ["2025 Paperclip AI", "2026 Stefan Henss and contributors"]
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ["recipes/runtime-images/hermes-*.patch"]
+precedence = "override"
+SPDX-FileCopyrightText = ["2025 Nous Research", "2026 Stefan Henss and contributors"]
+SPDX-License-Identifier = "MIT"

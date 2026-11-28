@@ -1,0 +1,53 @@
+---
+- name: Capture native Forgejo policy with read-only API requests
+  hosts: agent_stack
+  gather_facts: false
+  module_defaults:
+    ansible.builtin.uri:
+      headers:
+        Authorization: "token {{ lookup('ansible.builtin.file', stack_forgejo_operator_token_file) | trim }}"
+      validate_certs: true
+      follow_redirects: none
+      return_content: true
+      status_code: 200
+  tasks:
+    - name: Validate the private snapshot boundary
+      ansible.builtin.assert:
+        that:
+          - stack_forgejo_origin is match('^(https://|http://127[.]0[.]0[.]1:)')
+          - "'@' not in stack_forgejo_origin"
+          - "'?' not in stack_forgejo_origin"
+          - "'#' not in stack_forgejo_origin"
+          - stack_forgejo_operator_token_file is defined
+          - stack_forgejo_snapshot_directory is match('^/')
+          - stack_forgejo_repositories | length > 0
+    - name: Read the native server identity
+      ansible.builtin.uri:
+        url: "{{ stack_forgejo_origin }}/api/v1/version"
+      register: forgejo_snapshot_version
+      no_log: true
+    - name: Read the native page limit
+      ansible.builtin.uri:
+        url: "{{ stack_forgejo_origin }}/api/v1/settings/api"
+      register: forgejo_snapshot_settings
+      no_log: true
+    - name: Require the qualified native server
+      ansible.builtin.assert:
+        that:
+          - forgejo_snapshot_version.json.version is match('^15[.]0[.]12([+].*)?$')
+          - forgejo_snapshot_settings.json.max_response_items is integer
+          - forgejo_snapshot_settings.json.max_response_items > 0
+    - name: Bound native audit pages
+      ansible.builtin.set_fact:
+        forgejo_page_size: "{{ [100, forgejo_snapshot_settings.json.max_response_items] | min }}"
+    - name: Create a private directory on the control machine
+      ansible.builtin.file:
+        path: "{{ stack_forgejo_snapshot_directory }}"
+        state: directory
+        mode: "0700"
+      delegate_to: localhost
+    - name: Capture only explicitly listed repositories
+      ansible.builtin.include_tasks: ../tasks/forgejo-snapshot.yml
+      loop: "{{ stack_forgejo_repositories }}"
+      loop_control:
+        loop_var: forgejo_repository

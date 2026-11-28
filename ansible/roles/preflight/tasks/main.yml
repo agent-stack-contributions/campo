@@ -1,0 +1,110 @@
+---
+- name: Check supported host and explicit configuration
+  ansible.builtin.assert:
+    that:
+      - stack_id is match('^[a-z][a-z0-9-]{0,39}$')
+      - stack_root is match('^/')
+      - stack_root != '/'
+      - stack_components is mapping
+      - ansible_facts.architecture in ['x86_64']
+      - (ansible_facts.distribution == 'Ubuntu' and ansible_facts.distribution_version in ['24.04', '26.04']) or (ansible_facts.distribution == 'Debian' and
+        ansible_facts.distribution_major_version in ['12', '13'])
+    fail_msg: "Use an explicit stack ID, absolute dedicated root and a supported Linux host."
+
+- name: Validate component modes and endpoint privacy
+  ansible.builtin.assert:
+    that:
+      - item.key in stack_catalog
+      - item.value.mode in ['managed', 'external', 'disabled']
+      - item.value.mode == 'disabled' or item.value.endpoint is defined
+      - item.value.mode == 'disabled' or item.value.endpoint is match('^(https://|http://127[.]0[.]0[.]1[:/]|http://localhost[:/])')
+      - item.value.mode == 'disabled' or '@' not in item.value.endpoint
+      - item.value.health_url is not defined or item.value.health_url is match('^(https://|http://127[.]0[.]0[.]1[:/]|http://localhost[:/])')
+      - item.value.health_url is not defined or '@' not in item.value.health_url
+    fail_msg: "Components require an explicit mode and credential-free TLS or loopback endpoints."
+  loop: "{{ stack_components | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+
+- name: Require immutable images for locally built component releases
+  ansible.builtin.assert:
+    that:
+      - item.key in ['paperclip', 'hermes']
+      - item.value.image is match('^[a-zA-Z0-9._:/-]+@sha256:[a-f0-9]{64}$')
+    fail_msg: "Paperclip and Hermes image overrides must use a registry image pinned by digest."
+  loop: "{{ stack_components | dict2items | selectattr('value.image', 'defined') | list }}"
+  loop_control:
+    label: "{{ item.key }}"
+
+- name: Require acknowledgement before adopting existing managed installations
+  ansible.builtin.assert:
+    that:
+      - item.value.mode != 'managed' or item.value.installation in ['new', 'adopt']
+      - item.value.mode != 'managed' or item.value.installation != 'adopt' or item.value.adoption_reviewed | default(false) | bool
+    fail_msg: "Managed installations need installation: new, or a reviewed adoption. External mode never adopts."
+  loop: "{{ stack_components | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+
+- name: Validate optional Compose project names
+  ansible.builtin.assert:
+    that:
+      - item.value.installation == 'adopt'
+      - item.value.compose_project is match('^[a-z0-9][a-z0-9_-]{0,62}$')
+  loop: "{{ stack_components | dict2items | selectattr('value.compose_project', 'defined') | list }}"
+  loop_control:
+    label: "{{ item.key }}"
+
+- name: Require an immutable runtime and a private site overlay for Hermes adoption
+  ansible.builtin.assert:
+    that:
+      - stack_components.hermes.installation == 'adopt'
+      - stack_components.hermes.runtime_image is match('^sha256:[a-f0-9]{64}$')
+      - stack_sensitive.hermes.compose_overlay is defined
+  when: stack_components.hermes.preserve_profile_state | default(false)
+
+- name: Require a local image ID when selecting a prebuilt Hermes runtime
+  ansible.builtin.assert:
+    that:
+      - stack_components.hermes.runtime_image is match('^sha256:[a-f0-9]{64}$')
+  when: stack_components.hermes.runtime_image is defined
+
+- name: Check the pinned Hermes runtime is available locally
+  ansible.builtin.command:
+    argv: [docker, image, inspect, "{{ stack_components.hermes.runtime_image }}"]
+  changed_when: false
+  no_log: true
+  when: stack_components.hermes.runtime_image is defined
+
+- name: Verify a Docker Compose installation exists for managed services
+  ansible.builtin.command: docker compose version --short
+  register: preflight_compose_version
+  changed_when: false
+  when: >-
+    stack_components | dict2items | rejectattr('key', 'equalto', 'hindsight')
+    | selectattr('value.mode', 'equalto', 'managed') | list | length > 0
+
+- name: Require Compose override support
+  ansible.builtin.assert:
+    that:
+      - preflight_compose_version.stdout is version('2.24.4', '>=')
+  when: not preflight_compose_version.skipped | default(false)
+
+- name: Inspect declared internal gateway networks
+  ansible.builtin.command:
+    argv:
+      - docker
+      - network
+      - inspect
+      - --format
+      - "{% raw %}{{.Driver}} {{.Internal}}{% endraw %}"
+      - --
+      - "{{ item.value.gateway_network }}"
+  changed_when: false
+  check_mode: false
+  register: preflight_gateway_network
+  failed_when: preflight_gateway_network.rc != 0 or preflight_gateway_network.stdout != 'bridge true'
+  loop: "{{ stack_components | dict2items | selectattr('value.gateway_network', 'defined') | list }}"
+  loop_control:
+    label: "{{ item.key }}"
+  when: item.value.mode == 'managed' and item.key in ['paperclip', 'zulip', 'hermes']
