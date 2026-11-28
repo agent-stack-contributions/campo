@@ -366,17 +366,55 @@ def require_guest() -> None:
         raise RuntimeError("Run the sandbox installer inside its Campo Lima VM.")
 
 
-def prepared_inputs(inventory: dict[str, Any]) -> str | None:
+def prepared_image(*, required: bool) -> str | None:
     from sandbox.cache import PREPARED, input_digest
 
     marker = PREPARED / "manifest.json"
     if not marker.is_file():
+        if required:
+            raise RuntimeError(
+                "The selected disk is missing the prepared Campo inputs."
+            )
         return None
     metadata = json.loads(marker.read_text())
     if metadata["inputs"] != input_digest(ROOT):
         raise RuntimeError(
             "The prepared guest does not match this checkout's pinned inputs."
         )
+    return str(metadata["hermes_image"])
+
+
+def require_empty_disk(*, prepared: bool) -> None:
+    if PRIVATE.exists() or STATE.exists():
+        raise RuntimeError("The selected disk already contains a Campo sandbox.")
+    if prepared and (
+        run("docker", "ps", "-aq", capture=True).strip()
+        or run("docker", "volume", "ls", "-q", capture=True).strip()
+    ):
+        raise RuntimeError(
+            "A prepared disk must have no containers or service volumes."
+        )
+
+
+def admit_instance(instance_id: str, *, prepared: bool) -> None:
+    # Launch records from before instance IDs can still resume their existing data.
+    if not instance_id:
+        return
+    marker = ROOT.parent / "instance-id"
+    refusal = "The selected disk already contains a Campo sandbox."
+    if marker.is_file():
+        if marker.read_text().strip() != instance_id:
+            raise RuntimeError(refusal)
+        return
+    require_empty_disk(prepared=prepared)
+    pending = marker.with_suffix(".tmp")
+    pending.write_text(instance_id + "\n")
+    pending.replace(marker)
+
+
+def stage_prepared_sources(inventory: dict[str, Any]) -> None:
+    from sandbox.cache import PREPARED
+
     for name in ("paperclip", "zulip"):
         root = STATE / name
         root.mkdir(parents=True, exist_ok=True)
@@ -384,21 +422,23 @@ def prepared_inputs(inventory: dict[str, Any]) -> str | None:
         if not (root / "upstream").exists():
             shutil.copytree(PREPARED / name, root / "upstream", symlinks=True)
         inventory["stack_components"][name]["offline"] = True
-    return str(metadata["hermes_image"])
 
 
 def main(ports: dict[str, int]) -> None:
     os.umask(0o077)
     require_guest()
+    image = prepared_image(required=os.environ.get("CAMPO_REQUIRE_PREPARED") == "1")
+    admit_instance(os.environ.get("CAMPO_INSTANCE_ID", ""), prepared=image is not None)
+    if (PRIVATE / "proof.json").is_file():
+        print(
+            "Reusing the existing sandbox. Use sandbox status to see its initial task and chat."
+        )
+        return
     PRIVATE.mkdir(mode=0o700, exist_ok=True)
     prepare_files()
     inventory = config(ports)
-    if (PRIVATE / "proof.json").is_file():
-        print((PRIVATE / "proof.json").read_text())
-        return
-    image = prepared_inputs(inventory)
-    if image is None and os.environ.get("CAMPO_REQUIRE_PREPARED") == "1":
-        raise RuntimeError("The selected disk is missing the prepared Campo inputs.")
+    if image is not None:
+        stage_prepared_sources(inventory)
     prepare_guest(cached=image is not None)
     prepare_dispatch()
     play(inventory)
@@ -439,6 +479,7 @@ if __name__ == "__main__":
             ).strip()
         )
         if (PRIVATE / "proof.json").exists():
+            print("Initial task and chat results")
             print((PRIVATE / "proof.json").read_text())
         else:
             print(

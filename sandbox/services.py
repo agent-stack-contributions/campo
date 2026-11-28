@@ -88,6 +88,9 @@ def wait(
                 return result
         except (URLError, ConnectionError, TimeoutError):
             pass
+        except ApiError as error:
+            if error.status not in (502, 503, 504):
+                raise
         time.sleep(2)
     raise RuntimeError(f"Timed out waiting for {label}.")
 

@@ -10,6 +10,9 @@ import socket
 import subprocess
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
+
+from sandbox.health import check_forwarded
 
 REPO = Path(__file__).resolve().parent.parent
 GUEST = "/home/campo.guest/.local/share/campo"
@@ -166,6 +169,7 @@ class Sandbox:
         elif status != "Running":
             self.run("start", "--tty=false", self.name)
         self.install()
+        self.check_ready()
         self.urls()
 
     def create(self, revision: str, image: Path | None) -> None:
@@ -177,6 +181,7 @@ class Sandbox:
                     "revision": revision,
                     "ports": bindings,
                     "base": str(image) if image else None,
+                    "instance_id": uuid4().hex,
                 }
             )
             + "\n"
@@ -195,11 +200,18 @@ class Sandbox:
             "env",
             f"PYTHONPATH={GUEST}/source",
             f"CAMPO_REQUIRE_PREPARED={int(bool(config.get('base')))}",
+            f"CAMPO_INSTANCE_ID={config.get('instance_id', '')}",
             "python3",
             "-m",
             "sandbox.install",
             json.dumps(config["ports"]),
         )
+
+    def check_ready(self) -> None:
+        certificate = self.guest(
+            "cat", GUEST + "/private/zulip.crt", capture=True
+        ).decode()
+        check_forwarded(self.read()["ports"], certificate)
 
     def urls(self) -> None:
         bindings = self.read()["ports"]

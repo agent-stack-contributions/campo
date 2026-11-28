@@ -1,11 +1,12 @@
 """Preload a disposable guest before it has any service data or credentials."""
 
+import argparse
 import hashlib
 import json
 from pathlib import Path
 from typing import Any
 
-from sandbox.install import PRIVATE, ROOT, STATE, prepare_guest, require_guest, run
+from sandbox.install import ROOT, prepare_guest, require_empty_disk, require_guest, run
 
 PREPARED = ROOT.parent / "prepared"
 INPUTS = (
@@ -80,10 +81,7 @@ def build_hermes(spec: dict[str, Any]) -> str:
 
 def main() -> None:
     require_guest()
-    if PRIVATE.exists() or STATE.exists():
-        raise RuntimeError(
-            "Prepare the base in a guest that has never hosted a Campo stack."
-        )
+    require_empty_disk(prepared=True)
     prepare_guest()
     specs, proxy = manifests()
     images = {
@@ -106,5 +104,32 @@ def main() -> None:
     print(json.dumps(metadata))
 
 
+def seal() -> None:
+    require_guest()
+    require_empty_disk(prepared=True)
+    if not (PREPARED / "manifest.json").is_file():
+        raise RuntimeError("Prepare the cache before sealing this guest.")
+    if (ROOT.parent / "instance-id").exists():
+        raise RuntimeError("Seal a new builder before starting a Campo sandbox.")
+    run("sudo", "cloud-init", "clean", "--logs", "--machine-id", "--seed")
+    run(
+        "sudo",
+        "python3",
+        "-c",
+        "from pathlib import Path\n"
+        "for p in (*Path('/etc/ssh').glob('ssh_host_*_key*'),"
+        " Path('/home/campo.guest/.ssh/authorized_keys'),"
+        " Path('/root/.ssh/authorized_keys')):\n"
+        "    p.unlink(missing_ok=True)\n",
+    )
+
+
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--seal", action="store_true", help="reset the builder's machine identity"
+    )
+    if parser.parse_args().seal:
+        seal()
+    else:
+        main()
