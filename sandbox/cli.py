@@ -44,7 +44,7 @@ def ports() -> dict[str, int]:
             sock.close()
 
 
-def lima_config(bindings: dict[str, int]) -> str:
+def lima_config(bindings: dict[str, int], image: Path | None = None) -> str:
     # JSON is also YAML. Only forward the three declared user-facing listeners.
     forwards = [
         {
@@ -61,6 +61,28 @@ def lima_config(bindings: dict[str, int]) -> str:
         "\n  - mode: system\n    script: |\n"
         "      #!/bin/sh\n      printf '%s\\n' lima > /etc/campo-sandbox\nprobes:\n",
     )
+    if image is not None:
+        fields = image.with_suffix(image.suffix + ".sha256").read_text().split()
+        if (
+            not image.is_file()
+            or not fields
+            or not re.fullmatch(r"[a-f0-9]{64}", fields[0])
+        ):
+            raise RuntimeError("A prepared disk needs its SHA-256 file beside it.")
+        images = [
+            {
+                "location": image.as_uri(),
+                "arch": "x86_64",
+                "digest": "sha256:" + fields[0],
+            }
+        ]
+        base = (
+            base.split("\nimages:", 1)[0]
+            + "\nimages: "
+            + json.dumps(images)
+            + "\nmounts: []\ncontainerd: {system: false, user: false}\nprobes:"
+            + base.split("\nprobes:", 1)[1]
+        )
     return (
         base + "\nuser: {name: campo, uid: 1000, shell: /bin/bash}\n"
         "propagateProxyEnv: false\nportForwards: "
@@ -111,7 +133,7 @@ class Sandbox:
         value: dict[str, Any] = json.loads(self.state.read_text())
         return value
 
-    def up(self) -> None:
+    def up(self, image: Path | None = None) -> None:
         if not self.state.exists():
             if shutil.disk_usage(self.state.parent).free < 28 * 1024**3:
                 raise RuntimeError(
@@ -123,7 +145,10 @@ class Sandbox:
             revision = (
                 command([git, "rev-parse", "HEAD"], capture=True).decode().strip()
             )
-            self.create(revision)
+            self.create(revision, image)
+        elif image is not None and self.read().get("base") != str(image):
+            raise RuntimeError("Use a new sandbox name to select another base.")
+        prepared = bool(self.read().get("base"))
         status = self.instance_status()
         if status is None:
             self.run(
@@ -134,19 +159,27 @@ class Sandbox:
                 self.name,
                 str(self.template),
             )
-            # Reopen Lima's SSH session with the Docker group that cloud-init granted.
-            self.run("stop", self.name)
-            self.run("start", "--tty=false", self.name)
+            if not prepared:
+                # Reopen SSH with the Docker group that cloud-init granted.
+                self.run("stop", self.name)
+                self.run("start", "--tty=false", self.name)
         elif status != "Running":
             self.run("start", "--tty=false", self.name)
         self.install()
         self.urls()
 
-    def create(self, revision: str) -> None:
+    def create(self, revision: str, image: Path | None) -> None:
         bindings = ports()
-        self.template.write_text(lima_config(bindings))
+        self.template.write_text(lima_config(bindings, image))
         self.state.write_text(
-            json.dumps({"revision": revision, "ports": bindings}) + "\n"
+            json.dumps(
+                {
+                    "revision": revision,
+                    "ports": bindings,
+                    "base": str(image) if image else None,
+                }
+            )
+            + "\n"
         )
 
     def install(self) -> None:
@@ -161,6 +194,7 @@ class Sandbox:
         self.guest(
             "env",
             f"PYTHONPATH={GUEST}/source",
+            f"CAMPO_REQUIRE_PREPARED={int(bool(config.get('base')))}",
             "python3",
             "-m",
             "sandbox.install",
@@ -204,7 +238,12 @@ def main() -> None:
     parser.add_argument(
         "--yes", action="store_true", help="confirm VM and data deletion"
     )
+    parser.add_argument(
+        "--base", type=Path, help="use a prepared Campo guest disk for up"
+    )
     args = parser.parse_args()
+    if args.base is not None and args.action != "up":
+        parser.error("--base applies to sandbox up")
     if not re.fullmatch(r"[a-z][a-z0-9-]{0,15}", args.name):
         parser.error("Use a name with 1 to 16 lowercase letters, digits or hyphens.")
     lima = shutil.which("limactl")
@@ -226,7 +265,7 @@ def main() -> None:
 
 def dispatch(lab: Sandbox, args: argparse.Namespace) -> None:
     if args.action == "up":
-        lab.up()
+        lab.up(args.base.resolve() if args.base is not None else None)
         return
     if not lab.state.is_file():
         raise RuntimeError(f"No Campo sandbox named {args.name}.")

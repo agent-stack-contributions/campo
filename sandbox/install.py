@@ -3,6 +3,7 @@
 import json
 import os
 import secrets
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -237,7 +238,7 @@ def play(variables: dict[str, Any]) -> None:
     )
 
 
-def prepare_guest() -> None:
+def prepare_guest(*, cached: bool = False) -> None:
     guarded_network()
     if not run(
         "docker",
@@ -250,9 +251,11 @@ def prepare_guest() -> None:
     ).strip():
         run("docker", "network", "create", "--internal", NETWORK)
     venv = ROOT.parent / "venv"
+    os.environ["ANSIBLE_COLLECTIONS_PATH"] = str(ROOT.parent / "collections")
+    if cached:
+        return
     run("python3", "-m", "venv", str(venv))
     run(str(venv / "bin/pip"), "install", "--require-hashes", "-r", "requirements.lock")
-    os.environ["ANSIBLE_COLLECTIONS_PATH"] = str(ROOT.parent / "collections")
     run(
         str(venv / "bin/ansible-galaxy"),
         "collection",
@@ -358,17 +361,45 @@ def demo_model() -> None:
     )
 
 
-def main(ports: dict[str, int]) -> None:
-    os.umask(0o077)
+def require_guest() -> None:
     if Path("/etc/campo-sandbox").read_text().strip() != "lima":
         raise RuntimeError("Run the sandbox installer inside its Campo Lima VM.")
+
+
+def prepared_inputs(inventory: dict[str, Any]) -> str | None:
+    from sandbox.cache import PREPARED, input_digest
+
+    marker = PREPARED / "manifest.json"
+    if not marker.is_file():
+        return None
+    metadata = json.loads(marker.read_text())
+    if metadata["inputs"] != input_digest(ROOT):
+        raise RuntimeError(
+            "The prepared guest does not match this checkout's pinned inputs."
+        )
+    for name in ("paperclip", "zulip"):
+        root = STATE / name
+        root.mkdir(parents=True, exist_ok=True)
+        (root / ".stack-owner").write_text(inventory["stack_id"] + "\n")
+        if not (root / "upstream").exists():
+            shutil.copytree(PREPARED / name, root / "upstream", symlinks=True)
+        inventory["stack_components"][name]["offline"] = True
+    return str(metadata["hermes_image"])
+
+
+def main(ports: dict[str, int]) -> None:
+    os.umask(0o077)
+    require_guest()
     PRIVATE.mkdir(mode=0o700, exist_ok=True)
     prepare_files()
     inventory = config(ports)
     if (PRIVATE / "proof.json").is_file():
         print((PRIVATE / "proof.json").read_text())
         return
-    prepare_guest()
+    image = prepared_inputs(inventory)
+    if image is None and os.environ.get("CAMPO_REQUIRE_PREPARED") == "1":
+        raise RuntimeError("The selected disk is missing the prepared Campo inputs.")
+    prepare_guest(cached=image is not None)
     prepare_dispatch()
     play(inventory)
     configured = owner_setup(
@@ -380,6 +411,8 @@ def main(ports: dict[str, int]) -> None:
     )
     demo_model()
     hermes_config(inventory, ports["paperclip"], configured.bridge_key, configured.bot)
+    if image is not None:
+        inventory["stack_components"]["hermes"]["runtime_image"] = image
     play(inventory)
     wait_for_http(configured.paperclip, "/api/health")
     gateway_state = (

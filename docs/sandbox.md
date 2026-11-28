@@ -36,6 +36,20 @@ first run. Use a new name to try another Campo revision. `destroy` deletes that 
 and its disk. Omit `--yes` for a confirmation prompt. Lima may keep the downloaded
 Ubuntu image in its cache.
 
+## Start from a prepared disk
+
+If you have a prepared Campo disk and its matching `.sha256` file, put them in the same
+directory and use a new sandbox name.
+
+```sh
+./campo sandbox up demo --base /path/to/campo-base.qcow2
+```
+
+The prepared disk contains the Linux tools, pinned source and container images. Campo
+checks that the cached inputs match the checkout. Each new sandbox still creates its own
+service databases and credentials and runs the sample task and chat. You can use the
+same base for another sandbox after destroying the first.
+
 Each VM has its own Docker daemon and data. Lima forwards web ports to host loopback.
 Campo creates the sandbox's credentials inside the VM and stages tracked Git source
 without mounting the checkout or importing site settings. Paperclip, Hermes and the demo
