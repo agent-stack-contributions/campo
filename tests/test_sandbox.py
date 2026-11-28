@@ -79,6 +79,18 @@ def test_staged_checkout_preserves_symlinks(guest):
     assert link.read_text() == "synthetic fixture"
 
 
+def test_paperclip_and_its_database_restart_after_guest_boot(guest, monkeypatch):
+    install.PRIVATE.mkdir()
+    (install.PRIVATE / "hermes.pem").touch()
+    monkeypatch.setattr(install, "run", lambda *args, **kwargs: "fixture/image")
+
+    install.prepare_dispatch()
+
+    overlay = json.loads((install.PRIVATE / "paperclip.compose.json").read_text())
+    for service in ("server", "db"):
+        assert overlay["services"][service]["restart"] == "unless-stopped"
+
+
 def test_up_checks_forwarded_services_even_when_vm_is_running(tmp_path, monkeypatch):
     lab = cli.Sandbox("limactl", tmp_path, "campo-test")
     lab.state.write_text(json.dumps({"ports": {"zulip": 34567}}))

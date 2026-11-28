@@ -168,11 +168,13 @@ def prepare_dispatch() -> None:
         json.dumps(
             {
                 "services": {
+                    "db": {"restart": "unless-stopped"},
                     "server": {
+                        "restart": "unless-stopped",
                         "environment": {
                             "PAPERCLIP_TELEMETRY_DISABLED": "1",
                             "PAPERCLIP_DB_MIGRATE": "1",
-                        }
+                        },
                     },
                     "hermes-dispatch": {
                         "image": image,
