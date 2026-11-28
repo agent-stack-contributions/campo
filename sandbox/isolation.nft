@@ -1,0 +1,24 @@
+#!/usr/sbin/nft -f
+
+# Keep Linux and Docker defaults. These rules apply to traffic leaving this guest.
+table inet campo_sandbox {
+    chain private_destinations {
+        # Lima may translate its DNS endpoint to a dynamic host-side port.
+        meta l4proto { tcp, udp } ct original ip daddr 192.168.5.3 ct original proto-dst 53 return
+        ip daddr { 10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16 } counter reject
+        ip6 daddr { fc00::/7, fe80::/10 } counter reject
+    }
+
+    chain output {
+        type filter hook output priority -5; policy accept;
+        oifname "lo" return
+        ct state established,related return
+        oifname @uplinks jump private_destinations
+    }
+
+    chain forward {
+        type filter hook forward priority -5; policy accept;
+        ct state established,related return
+        oifname @uplinks jump private_destinations
+    }
+}

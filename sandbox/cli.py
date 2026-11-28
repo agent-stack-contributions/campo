@@ -1,0 +1,245 @@
+"""Manage a named Campo-owned Lima guest from the release checkout."""
+
+import argparse
+import fcntl
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+from pathlib import Path
+from typing import Any
+
+REPO = Path(__file__).resolve().parent.parent
+GUEST = "/home/campo.guest/.local/share/campo"
+
+
+def command(
+    args: list[str], *, capture: bool = False, data: bytes | None = None
+) -> bytes:
+    return (
+        subprocess.run(  # noqa: S603 -- fixed executables and argument lists, no shell
+            args, cwd=REPO, check=True, capture_output=capture, input=data, timeout=2700
+        ).stdout
+        or b""
+    )
+
+
+def ports() -> dict[str, int]:
+    reserved = []
+    try:
+        for _ in range(3):
+            sock = socket.socket()
+            reserved.append(sock)
+            sock.bind(("127.0.0.1", 0))
+        return {
+            label: sock.getsockname()[1]
+            for label, sock in zip(
+                ("paperclip", "zulip", "forgejo"), reserved, strict=True
+            )
+        }
+    finally:
+        for sock in reserved:
+            sock.close()
+
+
+def lima_config(bindings: dict[str, int]) -> str:
+    # JSON is also YAML. Only forward the three declared user-facing listeners.
+    forwards = [
+        {
+            "guestIP": "127.0.0.1",
+            "hostIP": "127.0.0.1",
+            "guestPort": port,
+            "hostPort": port,
+        }
+        for port in bindings.values()
+    ]
+    base = (REPO / "qualification/ci/ubuntu-24.04.yaml").read_text()
+    base = base.replace(
+        "\nprobes:\n",
+        "\n  - mode: system\n    script: |\n"
+        "      #!/bin/sh\n      printf '%s\\n' lima > /etc/campo-sandbox\nprobes:\n",
+    )
+    return (
+        base + "\nuser: {name: campo, uid: 1000, shell: /bin/bash}\n"
+        "propagateProxyEnv: false\nportForwards: "
+        + json.dumps(
+            [*forwards, {"guestIP": "0.0.0.0", "proto": "any", "ignore": True}]  # noqa: S104 -- ignore rule, not a listener
+        )
+        + "\n"
+    )
+
+
+class Sandbox:
+    def __init__(self, lima: str, home: Path, name: str) -> None:
+        self.lima = lima
+        self.name = name
+        self.state = home / (name + ".json")
+        self.template = self.state.with_suffix(".yaml")
+
+    def run(
+        self, *args: str, capture: bool = False, data: bytes | None = None
+    ) -> bytes:
+        return command([self.lima, *args], capture=capture, data=data)
+
+    def guest(
+        self, *args: str, capture: bool = False, data: bytes | None = None
+    ) -> bytes:
+        return self.run(
+            "shell",
+            "--workdir=/home/campo.guest",
+            self.name,
+            *args,
+            capture=capture,
+            data=data,
+        )
+
+    def instance_status(self) -> str | None:
+        return next(
+            (
+                str(row["status"])
+                for row in map(
+                    json.loads, self.run("list", "--json", capture=True).splitlines()
+                )
+                if row["name"] == self.name
+            ),
+            None,
+        )
+
+    def read(self) -> dict[str, Any]:
+        value: dict[str, Any] = json.loads(self.state.read_text())
+        return value
+
+    def up(self) -> None:
+        if not self.state.exists():
+            if shutil.disk_usage(self.state.parent).free < 28 * 1024**3:
+                raise RuntimeError(
+                    "The first boot needs at least 28 GiB free for the guest and images."
+                )
+            git = shutil.which("git")
+            if not git:
+                raise RuntimeError("Git is needed to read the release checkout.")
+            revision = (
+                command([git, "rev-parse", "HEAD"], capture=True).decode().strip()
+            )
+            self.create(revision)
+        status = self.instance_status()
+        if status is None:
+            self.run(
+                "start",
+                "--tty=false",
+                "--arch=x86_64",
+                "--name",
+                self.name,
+                str(self.template),
+            )
+            # Reopen Lima's SSH session with the Docker group that cloud-init granted.
+            self.run("stop", self.name)
+            self.run("start", "--tty=false", self.name)
+        elif status != "Running":
+            self.run("start", "--tty=false", self.name)
+        self.install()
+        self.urls()
+
+    def create(self, revision: str) -> None:
+        bindings = ports()
+        self.template.write_text(lima_config(bindings))
+        self.state.write_text(
+            json.dumps({"revision": revision, "ports": bindings}) + "\n"
+        )
+
+    def install(self) -> None:
+        config = self.read()
+        git = shutil.which("git")
+        if not git:
+            raise RuntimeError("Git is needed to read the release checkout.")
+        # Stage the exact revision with no host mounts, .git or untracked site inputs.
+        payload = command([git, "archive", config["revision"]], capture=True)
+        self.guest("mkdir", "-p", GUEST + "/source")
+        self.guest("tar", "-xf", "-", "-C", GUEST + "/source", data=payload)
+        self.guest(
+            "env",
+            f"PYTHONPATH={GUEST}/source",
+            "python3",
+            "-m",
+            "sandbox.install",
+            json.dumps(config["ports"]),
+        )
+
+    def urls(self) -> None:
+        bindings = self.read()["ports"]
+        print(f"Paperclip  http://127.0.0.1:{bindings['paperclip']}")
+        print(f"Zulip      https://chat.campo.localhost:{bindings['zulip']}")
+        print(f"Forgejo    http://127.0.0.1:{bindings['forgejo']}")
+
+    def status(self) -> None:
+        status = self.instance_status()
+        print(f"{self.name}: {status or 'VM not created'}")
+        if status == "Running":
+            self.urls()
+            self.guest(
+                "env",
+                f"PYTHONPATH={GUEST}/source",
+                "python3",
+                "-m",
+                "sandbox.install",
+                "--status",
+            )
+
+    def destroy(self) -> None:
+        if self.instance_status() is not None:
+            self.run("delete", "--force", self.name)
+        self.template.unlink(missing_ok=True)
+        self.state.unlink()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="campo", description=__doc__)
+    parser.add_argument("scope", choices=["sandbox"])
+    parser.add_argument(
+        "action", choices=["up", "status", "credentials", "stop", "destroy"]
+    )
+    parser.add_argument("name")
+    parser.add_argument(
+        "--yes", action="store_true", help="confirm VM and data deletion"
+    )
+    args = parser.parse_args()
+    if not re.fullmatch(r"[a-z][a-z0-9-]{0,15}", args.name):
+        parser.error("Use a name with 1 to 16 lowercase letters, digits or hyphens.")
+    lima = shutil.which("limactl")
+    if not lima:
+        parser.error("Install Lima 2.3 or later and QEMU before running this command.")
+    os.umask(0o077)
+    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+    home = state / "campo"
+    home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.environ["LIMA_HOME"] = str(home / "vm")
+    lab = Sandbox(lima, home, "campo-" + args.name)
+    with (home / ".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            dispatch(lab, args)
+        except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+            parser.exit(1, f"Campo: {error}\n")
+
+
+def dispatch(lab: Sandbox, args: argparse.Namespace) -> None:
+    if args.action == "up":
+        lab.up()
+        return
+    if not lab.state.is_file():
+        raise RuntimeError(f"No Campo sandbox named {args.name}.")
+    match args.action:
+        case "status":
+            lab.status()
+        case "credentials":
+            lab.guest("cat", GUEST + "/private/credentials.txt")
+        case "stop":
+            lab.run("stop", lab.name)
+        case "destroy":
+            if (
+                args.yes
+                or input(f"Delete {args.name} and all its sandbox data? [y/N] ") == "y"
+            ):
+                lab.destroy()
