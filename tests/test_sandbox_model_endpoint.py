@@ -84,17 +84,16 @@ def test_authenticated_hermes_probe_sends_the_endpoint_bearer(monkeypatch):
             self.end_headers()
             self.wfile.write(b'{"data":[{"id":"selected-model"}]}')
 
-    def run_probe(*args, data=None):
-        return subprocess.check_output(  # noqa: S603 -- run our fixed probe directly
-            [sys.executable, *args[args.index("-c") :]],
-            input=data,
-            text=True,
-            timeout=5,
-        )
+    run = subprocess.run
+
+    def run_probe(args, **kwargs):
+        assert args[:3] == ["docker", "exec", "-i"]
+        assert kwargs["input"] == "fixture-key\n"
+        return run([sys.executable, *args[args.index("-c") :]], **kwargs)
 
     monkeypatch.setattr(health, "MODEL_HOST", "127.0.0.1")
     monkeypatch.setattr(health, "container", lambda *_: "worker")
-    monkeypatch.setattr(health, "docker", run_probe)
+    monkeypatch.setattr(subprocess, "run", run_probe)
     with ThreadingHTTPServer(("127.0.0.1", 0), ModelEndpoint) as server:
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -249,14 +248,23 @@ def test_resume_uses_stored_endpoint_key(guest, monkeypatch):
         install.main({}, {"name": "gpt-5", "port": 4000}, "replacement-key")
 
 
-def test_up_uses_the_guest_key_after_removing_the_host_key(guest, monkeypatch):
+@pytest.mark.parametrize("saved_file_exists", [True, False])
+def test_up_uses_the_guest_key_after_removing_the_host_key(
+    guest, monkeypatch, saved_file_exists
+):
     (cache.PREPARED / "manifest.json").write_text(
         json.dumps({"inputs": "current", "hermes_image": "unused"})
     )
     install.PRIVATE.mkdir()
     (guest / "instance-id").write_text("new-instance")
     (install.PRIVATE / "installed").touch()
-    (install.PRIVATE / "model-key").write_text("stored-secret\n")
+    saved_key = install.PRIVATE / "model-key"
+    if saved_file_exists:
+        saved_key.write_text("stored-secret\n")
+    else:
+        (install.PRIVATE / "hermes.env").write_text(
+            f"{install.MODEL_KEY_ENV}=stored-secret\n"
+        )
 
     lab = cli.Sandbox("limactl", guest, "campo-test")
     lab.state.write_text(
@@ -287,7 +295,10 @@ def test_up_uses_the_guest_key_after_removing_the_host_key(guest, monkeypatch):
     def call_guest(*args, capture=False, data=None):
         if args[0] == "sh":
             assert capture
-            assert args[-1] == f"{cli.GUEST}/private/model-key"
+            assert args[-2:] == (
+                f"{cli.GUEST}/private/model-key",
+                f"{cli.GUEST}/private/installed",
+            )
             return b"saved"
         if args[0] == "env":
             model = json.loads(args[-1])
@@ -301,6 +312,9 @@ def test_up_uses_the_guest_key_after_removing_the_host_key(guest, monkeypatch):
     monkeypatch.setattr(lab, "guest", call_guest)
     lab.up()
     assert probes == [("campo-agent", "selected-model", 4000, "stored-secret")]
+    assert saved_key.read_text() == "stored-secret\n"
+    if not saved_file_exists:
+        assert stat.S_IMODE(saved_key.stat().st_mode) == 0o600
 
 
 def test_build_model_records_transport_and_key_file(tmp_path):

@@ -99,6 +99,32 @@ def read_model_key() -> str | None:
     return path.read_text().strip() or None
 
 
+def resume_model_key(api_key: str | None) -> str | None:
+    model_key = read_model_key()
+    saved_key = model_key
+    env = PRIVATE / "hermes.env"
+    prefix = f"{MODEL_KEY_ENV}="
+    if saved_key is None and env.is_file():
+        saved_key = (
+            next(
+                (
+                    line[len(prefix) :]
+                    for line in env.read_text().splitlines()
+                    if line.startswith(prefix)
+                ),
+                None,
+            )
+            or None
+        )
+    if api_key is not None and api_key != saved_key:
+        raise RuntimeError("Use a new sandbox name to change the model endpoint key.")
+    if saved_key and model_key is None:
+        path = PRIVATE / "model-key"
+        path.write_text(saved_key + "\n")
+        path.chmod(0o600)
+    return saved_key
+
+
 def token(name: str) -> str:
     path = PRIVATE / name
     if not path.exists():
@@ -449,12 +475,9 @@ def main(
     admit_instance(os.environ.get("CAMPO_INSTANCE_ID", ""), prepared=image is not None)
     if (PRIVATE / "installed").is_file():
         if model is not None:
-            saved_key = read_model_key()
-            if api_key is not None and api_key != saved_key:
-                raise RuntimeError(
-                    "Use a new sandbox name to change the model endpoint key."
-                )
-            check_hermes_model(PROFILE, model["name"], model["port"], saved_key)
+            check_hermes_model(
+                PROFILE, model["name"], model["port"], resume_model_key(api_key)
+            )
         return
     PRIVATE.mkdir(mode=0o700, exist_ok=True)
     if model is not None:

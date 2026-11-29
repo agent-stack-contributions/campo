@@ -322,13 +322,14 @@ class Sandbox:
         )
         api_key = None
         if model and model.get("api_key_file"):
-            # A prior install may already have saved the key, even if it was interrupted.
+            # An installed guest can read the key from its own Hermes configuration.
             saved = self.guest(
                 "sh",
                 "-c",
-                'if [ -s "$1" ]; then printf saved; fi',
+                'if [ -s "$1" ] || [ -f "$2" ]; then printf saved; fi',
                 "sh",
                 f"{GUEST}/private/model-key",
+                f"{GUEST}/private/installed",
                 capture=True,
             )
             if saved != b"saved":
