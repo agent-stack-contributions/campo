@@ -2,6 +2,7 @@
 
 import json
 import re
+import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -27,10 +28,12 @@ class Model(BaseHTTPRequestHandler):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         messages = request["messages"]
         prompt = "\n".join(str(message.get("content")) for message in messages)
-        issue = re.search(r"Fixture issue ([A-Z]+-\d+)", prompt)
+        issue = re.search(r"(?:Fixture issue|Campo task) ([A-Z]+-\d+)", prompt)
         run = re.search(r"Run ID: ([a-f0-9-]{36})", prompt)
         tools = {entry["function"]["name"] for entry in request.get("tools", [])}
         message = {"role": "assistant", "content": "Fixture finished."}
+        if "Campo sandbox hello" in prompt:
+            message["content"] = "Campo sandbox received your message."
         tool_calls = [
             call["function"]["name"]
             for entry in messages
@@ -57,7 +60,11 @@ class Model(BaseHTTPRequestHandler):
                     {
                         "issue": issue[1],
                         "status": "done",
-                        "comment": "native-hire-fixture-report",
+                        "comment": (
+                            "I completed the sample task and reported the result from Hermes."
+                            if "Campo task" in prompt
+                            else "native-hire-fixture-report"
+                        ),
                         "run_id": run[1],
                     },
                 )
@@ -140,4 +147,5 @@ class Model(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    ThreadingHTTPServer(("127.0.0.1", 18765), Model).serve_forever()
+    address = "0.0.0.0" if sys.argv[1:] == ["--listen-all"] else "127.0.0.1"  # noqa: S104 -- disposable internal Docker bridge only
+    ThreadingHTTPServer((address, 18765), Model).serve_forever()

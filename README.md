@@ -49,6 +49,23 @@ and which service checks access.
 
 ## Installation
 
+### Try Campo in a disposable sandbox
+
+On a Linux x86-64 host with hardware virtualization, install Git, Python 3.11 or newer,
+[Lima](https://lima-vm.io/docs/installation/) 2.3 or newer and QEMU. With at least 28
+GiB of free disk space, run this from a Campo checkout.
+
+```sh
+./campo sandbox up demo
+```
+
+Campo boots Ubuntu, installs Paperclip, Hermes, Zulip and Forgejo, and prints local URLs
+after a sample task and chat exchange pass. The demo model responds to the sample task
+and greeting without a model account. See the [sandbox guide](docs/sandbox.md) for
+sign-in and teardown.
+
+### Install on your own hosts
+
 Inspect the locked tool definitions before you install them.
 
 ```sh

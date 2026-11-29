@@ -1,0 +1,62 @@
+"""Check the host endpoints before announcing that a sandbox is ready."""
+
+import http.client
+import json
+import socket
+import ssl
+
+from sandbox.services import ApiError, wait
+
+CHAT = "chat.campo.localhost"
+ENDPOINTS = {
+    "paperclip": ("/api/health", "status", "ok"),
+    "zulip": ("/api/v1/server_settings", "zulip_version", None),
+    "forgejo": ("/api/v1/version", "version", None),
+}
+
+
+def read_endpoint(
+    host: str, port: int, path: str, context: ssl.SSLContext | None
+) -> dict[str, object]:
+    connection = http.client.HTTPConnection(host, port, timeout=5)
+    if context is not None:
+        # Route locally while checking the real Zulip hostname and guest certificate.
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as plain:
+            connection.sock = context.wrap_socket(plain, server_hostname=host)
+    try:
+        connection.request("GET", path)
+        with connection.getresponse() as response:
+            if response.status != 200:
+                raise ApiError(path, response.status)
+            try:
+                value = json.loads(response.read(128 * 1024))
+            except (json.JSONDecodeError, UnicodeDecodeError) as error:
+                raise RuntimeError(
+                    f"Unexpected response on local port {port}."
+                ) from error
+            if not isinstance(value, dict):
+                raise RuntimeError(f"Unexpected response on local port {port}.")
+            return value
+    finally:
+        connection.close()
+
+
+def wait_endpoint(service: str, port: int, context: ssl.SSLContext | None) -> None:
+    path, key, expected = ENDPOINTS[service]
+    host = CHAT if context else "127.0.0.1"
+    wait(
+        f"{service} on host port {port}",
+        lambda: read_endpoint(host, port, path, context),
+        lambda result: result.get(key) == expected
+        if expected
+        else bool(result.get(key)),
+        timeout=90,
+    )
+
+
+def check_forwarded(bindings: dict[str, int], certificate: str) -> None:
+    context = ssl.create_default_context(cadata=certificate)
+    for service in ENDPOINTS:
+        wait_endpoint(
+            service, bindings[service], context if service == "zulip" else None
+        )

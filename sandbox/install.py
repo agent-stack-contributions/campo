@@ -1,0 +1,491 @@
+"""Prepare the sandbox's inventory and run the existing Campo playbooks in its VM."""
+
+import json
+import os
+import secrets
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+from sandbox.services import owner_setup, proof, wait, wait_for_http
+
+ROOT = Path(__file__).resolve().parent.parent
+PRIVATE = ROOT.parent / "private"
+STATE = ROOT.parent / "stack"
+NETWORK = "campo-demo"
+PROFILE = "campo-agent"
+CHAT = "chat.campo.localhost"
+EMAIL = "owner@example.test"
+MODEL = "campo-demo-model"
+ZULIP_SECRETS = (
+    "postgres_password",
+    "memcached_password",
+    "rabbitmq_password",
+    "redis_password",
+    "secret_key",
+    "email_password",
+)
+
+
+def run(*argv: str, capture: bool = False, data: str | None = None) -> str:
+    return (
+        subprocess.run(  # noqa: S603 -- fixed tool arguments in the Lima guest
+            argv,
+            cwd=ROOT,
+            input=data,
+            text=True,
+            capture_output=capture,
+            check=True,
+            timeout=1800,
+        ).stdout
+        or ""
+    )
+
+
+def guarded_network() -> None:
+    run("sudo", "apt-get", "install", "-y", "--no-install-recommends", "nftables")
+    uplinks = {
+        row["dev"]
+        for family in ("-4", "-6")
+        for row in json.loads(
+            run("ip", family, "-json", "route", "show", "default", capture=True)
+        )
+    }
+    if not uplinks or any(not item.replace("-", "").isalnum() for item in uplinks):
+        raise RuntimeError("Could not identify the guest's outbound interfaces.")
+    rules = (
+        (ROOT / "sandbox/isolation.nft")
+        .read_text()
+        .replace(
+            "table inet campo_sandbox {",
+            "table inet campo_sandbox {\n    set uplinks { type ifname; elements = "
+            + json.dumps(sorted(uplinks)).replace("[", "{").replace("]", "}")
+            + "; }",
+        )
+    )
+    # Persist only our table. Do not flush Docker's rules on load.
+    rules = "destroy table inet campo_sandbox\n" + rules
+    run("sudo", "nft", "--check", "-f", "-", data=rules)
+    run("sudo", "nft", "-f", "-", data=rules)
+    run("sudo", "tee", "/etc/nftables.conf", data=rules, capture=True)
+    run("sudo", "systemctl", "enable", "nftables.service")
+    hosts = Path("/etc/hosts").read_text()
+    if CHAT not in hosts:
+        run("sudo", "tee", "-a", "/etc/hosts", data=f"127.0.0.1 {CHAT}\n", capture=True)
+
+
+def token(name: str) -> str:
+    path = PRIVATE / name
+    if not path.exists():
+        path.write_text(secrets.token_hex(24) + "\n")
+    return path.read_text().strip()
+
+
+def config(ports: dict[str, int]) -> dict[str, Any]:
+    origin = f"http://127.0.0.1:{ports['paperclip']}"
+    chat = f"https://{CHAT}:{ports['zulip']}"
+    git = f"http://127.0.0.1:{ports['forgejo']}"
+    components = {
+        "paperclip": {
+            "endpoint": origin,
+            "health_url": origin + "/api/health",
+            "port": ports["paperclip"],
+            "gateway_network": NETWORK,
+            "start_timeout": 900,
+            "ca_bundle_file": str(PRIVATE / "hermes.crt"),
+        },
+        "zulip": {
+            "endpoint": chat,
+            "hostname": f"{CHAT}:{ports['zulip']}",
+            "administrator": EMAIL,
+            "port": ports["zulip"],
+            "email_host": "disabled.invalid",
+            "gateway_network": NETWORK,
+            "start_timeout": 900,
+        },
+        "forgejo": {
+            "endpoint": git,
+            "port": ports["forgejo"],
+            "health_url": git + "/api/v1/version",
+        },
+    }
+    for component in components.values():
+        component.update(mode="managed", installation="new")
+    return {
+        "ansible_connection": "local",
+        "ansible_python_interpreter": sys.executable,
+        "stack_id": "campo-demo",
+        "stack_root": str(STATE),
+        "stack_components": components,
+        "stack_sensitive": {
+            "paperclip": {
+                "env_file": str(PRIVATE / "paperclip.env"),
+                "compose_overlay": str(PRIVATE / "paperclip.compose.json"),
+            },
+            "zulip": {"secret_directory": str(PRIVATE / "zulip")},
+            "forgejo": {"env_file": str(PRIVATE / "forgejo.env")},
+        },
+    }
+
+
+def prepare_dispatch() -> None:
+    pem = PRIVATE / "hermes.pem"
+    cert = PRIVATE / "hermes.crt"
+    if not pem.is_file():
+        key = PRIVATE / "hermes.key"
+        run(
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-noenc",
+            "-days",
+            "365",
+            "-subj",
+            "/CN=campo-hermes",
+            "-addext",
+            "subjectAltName=DNS:campo-hermes",
+            "-keyout",
+            str(key),
+            "-out",
+            str(cert),
+            capture=True,
+        )
+        pem.write_bytes(cert.read_bytes() + key.read_bytes())
+        key.unlink()
+    python = ROOT.parent / "venv/bin/python"
+    image = run(
+        str(python),
+        "-c",
+        "import yaml; print(yaml.safe_load(open('recipes/paperclip-reporting/compose.yml'))"
+        "['services']['reporting']['image'])",
+        capture=True,
+    ).strip()
+    (PRIVATE / "paperclip.compose.json").write_text(
+        json.dumps(
+            {
+                "services": {
+                    "db": {"restart": "unless-stopped"},
+                    "server": {
+                        "restart": "unless-stopped",
+                        "environment": {
+                            "PAPERCLIP_TELEMETRY_DISABLED": "1",
+                            "PAPERCLIP_DB_MIGRATE": "1",
+                        },
+                    },
+                    "hermes-dispatch": {
+                        "image": image,
+                        "read_only": True,
+                        "user": "1000:1000",
+                        "cap_drop": ["ALL"],
+                        "security_opt": ["no-new-privileges:true"],
+                        "networks": {"gateways": {"aliases": ["campo-hermes"]}},
+                        "volumes": [
+                            f"{ROOT}/sandbox/dispatch.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro",
+                            f"{pem}:/run/hermes.pem:ro",
+                        ],
+                        "restart": "unless-stopped",
+                    },
+                }
+            }
+        )
+    )
+
+
+def prepare_files() -> None:
+    password = token("database-password")
+    (PRIVATE / "paperclip.env").write_text(
+        f"BETTER_AUTH_SECRET={token('paperclip-auth')}\nPAPERCLIP_DB_PASSWORD={password}\n"
+        f"PAPERCLIP_DATABASE_URL=postgresql://paperclip:{password}@db:5432/paperclip\n"
+    )
+    (PRIVATE / "forgejo.env").write_text(
+        "FORGEJO__database__DB_TYPE=sqlite3\nFORGEJO__security__INSTALL_LOCK=true\n"
+    )
+    (PRIVATE / "zulip").mkdir(exist_ok=True)
+    for name in ZULIP_SECRETS:
+        token("zulip/" + name)
+
+
+def play(variables: dict[str, Any]) -> None:
+    inventory = PRIVATE / "inventory.json"
+    for name in ("paperclip", "zulip", "hermes"):
+        if (
+            name in variables["stack_components"]
+            and (STATE / name / "release.json").is_file()
+        ):
+            # The shared recipe validates the exact previously fetched commit.
+            variables["stack_components"][name]["offline"] = True
+    inventory.write_text(
+        json.dumps(
+            {
+                "all": {
+                    "children": {
+                        "agent_stack": {
+                            "hosts": {"localhost": variables},
+                        }
+                    }
+                }
+            }
+        )
+    )
+    venv = ROOT.parent / "venv/bin"
+    run(
+        str(venv / "ansible-playbook"),
+        "-i",
+        str(inventory),
+        "ansible/playbooks/deploy.yml",
+    )
+
+
+def prepare_guest(*, cached: bool = False) -> None:
+    guarded_network()
+    if not run(
+        "docker",
+        "network",
+        "ls",
+        "--filter",
+        f"name=^{NETWORK}$",
+        "--quiet",
+        capture=True,
+    ).strip():
+        run("docker", "network", "create", "--internal", NETWORK)
+    venv = ROOT.parent / "venv"
+    os.environ["ANSIBLE_COLLECTIONS_PATH"] = str(ROOT.parent / "collections")
+    if cached:
+        return
+    run("python3", "-m", "venv", str(venv))
+    run(str(venv / "bin/pip"), "install", "--require-hashes", "-r", "requirements.lock")
+    run(
+        str(venv / "bin/ansible-galaxy"),
+        "collection",
+        "install",
+        "-r",
+        "requirements.yml",
+    )
+
+
+def hermes_config(
+    inventory: dict[str, Any], paperclip_port: int, bridge_key: str, bot: dict[str, Any]
+) -> None:
+    files = PRIVATE / "hermes.compose.json"
+    files.write_text(
+        json.dumps(
+            {
+                "services": {
+                    PROFILE: {
+                        "volumes": [
+                            f"{ROOT}/examples/native-hermes-hire/report.py:/opt/native-hire/report.py:ro",
+                            f"{STATE}/paperclip/upstream/packages/adapters/hermes/skills/paperclip-task-bridge/"
+                            "paperclip-task.mjs:/opt/native-hire/paperclip-task.mjs:ro",
+                        ]
+                    }
+                }
+            }
+        )
+    )
+    env = PRIVATE / "hermes.env"
+    env.write_text(
+        f"API_SERVER_HOST=0.0.0.0\nAPI_SERVER_PORT=8642\nAPI_SERVER_KEY={token('gateway-key')}\n"
+        f"PAPERCLIP_API_URL=http://paperclip:{paperclip_port}\nPAPERCLIP_BRIDGE_API_KEY={bridge_key}\n"
+        f"ZULIP_EMAIL={bot['email']}\nZULIP_API_KEY={bot['api_key']}\nZULIP_SITE=https://{CHAT}\n"
+        f"ZULIP_ALLOWED_USERS={bot['owner_email']}\nZULIP_OWNER_EMAIL={bot['owner_email']}\n"
+        "ZULIP_CHATMODE=onmessage\nZULIP_DM_POLICY=allowlist\n"
+        "ZULIP_REQUIRE_MENTION=true\nOPENAI_API_KEY=campo-local-demo\n"
+    )
+    policy = json.loads(
+        (ROOT / "examples/native-hermes-hire/policy.example.json").read_text()
+    )
+    settings = policy["profileConfig"]
+    settings["plugins"] = {"enabled": ["zulip"]}
+    settings["gateway"] = {"platforms": {"zulip": {"enabled": True}}}
+    settings["model"].update(
+        default="fixture",
+        base_url=f"http://{MODEL}:18765/v1",
+        api_key="campo-local-demo",
+    )
+    inventory["stack_components"]["hermes"] = {
+        "mode": "managed",
+        "installation": "new",
+        "endpoint": "http://127.0.0.1:8642",
+        "gateway_network": NETWORK,
+        "ca_bundle_file": str(PRIVATE / "zulip.crt"),
+        "roles": [
+            {
+                "profile": PROFILE,
+                "env_file": str(env),
+                "configuration": settings,
+                "instructions": "Handle the Campo sample task and greet the owner in Zulip.",
+            }
+        ],
+    }
+    inventory["stack_sensitive"]["hermes"] = {"compose_overlay": str(files)}
+
+
+def demo_model() -> None:
+    if run("docker", "ps", "-aq", "--filter", f"name=^{MODEL}$", capture=True).strip():
+        run("docker", "start", MODEL)
+        return
+    # Use the pinned base already declared for the Hermes recipe.
+    jinja_python = str(ROOT.parent / "venv/bin/python")
+    image = run(
+        jinja_python,
+        "-c",
+        "import yaml; print(yaml.safe_load(open('catalog/components.yml'))['stack_catalog']['hermes']['image'])",
+        capture=True,
+    ).strip()
+    run(
+        "docker",
+        "run",
+        "-d",
+        "--name",
+        MODEL,
+        "--network",
+        NETWORK,
+        "--restart",
+        "unless-stopped",
+        "--read-only",
+        "--cap-drop",
+        "ALL",
+        "--security-opt",
+        "no-new-privileges:true",
+        "--user",
+        "1000:1000",
+        "--mount",
+        f"type=bind,src={ROOT}/tests/native_hermes_hire/model.py,dst=/demo.py,readonly",
+        "--entrypoint",
+        "/opt/hermes/.venv/bin/python",
+        image,
+        "/demo.py",
+        "--listen-all",
+    )
+
+
+def require_guest() -> None:
+    if Path("/etc/campo-sandbox").read_text().strip() != "lima":
+        raise RuntimeError("Run the sandbox installer inside its Campo Lima VM.")
+
+
+def prepared_image(*, required: bool) -> str | None:
+    from sandbox.cache import PREPARED, input_digest
+
+    marker = PREPARED / "manifest.json"
+    if not marker.is_file():
+        if required:
+            raise RuntimeError(
+                "The selected disk is missing the prepared Campo inputs."
+            )
+        return None
+    metadata = json.loads(marker.read_text())
+    if metadata["inputs"] != input_digest(ROOT):
+        raise RuntimeError(
+            "The prepared guest does not match this checkout's pinned inputs."
+        )
+    return str(metadata["hermes_image"])
+
+
+def require_empty_disk(*, prepared: bool) -> None:
+    if PRIVATE.exists() or STATE.exists():
+        raise RuntimeError("The selected disk already contains a Campo sandbox.")
+    if prepared and (
+        run("docker", "ps", "-aq", capture=True).strip()
+        or run("docker", "volume", "ls", "-q", capture=True).strip()
+    ):
+        raise RuntimeError(
+            "A prepared disk must have no containers or service volumes."
+        )
+
+
+def admit_instance(instance_id: str, *, prepared: bool) -> None:
+    # Launch records from before instance IDs can still resume their existing data.
+    if not instance_id:
+        return
+    marker = ROOT.parent / "instance-id"
+    refusal = "The selected disk already contains a Campo sandbox."
+    if marker.is_file():
+        if marker.read_text().strip() != instance_id:
+            raise RuntimeError(refusal)
+        return
+    require_empty_disk(prepared=prepared)
+    pending = marker.with_suffix(".tmp")
+    pending.write_text(instance_id + "\n")
+    pending.replace(marker)
+
+
+def stage_prepared_sources(inventory: dict[str, Any]) -> None:
+    from sandbox.cache import PREPARED
+
+    for name in ("paperclip", "zulip"):
+        root = STATE / name
+        root.mkdir(parents=True, exist_ok=True)
+        (root / ".stack-owner").write_text(inventory["stack_id"] + "\n")
+        if not (root / "upstream").exists():
+            shutil.copytree(PREPARED / name, root / "upstream", symlinks=True)
+        inventory["stack_components"][name]["offline"] = True
+
+
+def main(ports: dict[str, int]) -> None:
+    os.umask(0o077)
+    require_guest()
+    image = prepared_image(required=os.environ.get("CAMPO_REQUIRE_PREPARED") == "1")
+    admit_instance(os.environ.get("CAMPO_INSTANCE_ID", ""), prepared=image is not None)
+    if (PRIVATE / "proof.json").is_file():
+        print(
+            "Reusing the existing sandbox. Use sandbox status to see its initial task and chat."
+        )
+        return
+    PRIVATE.mkdir(mode=0o700, exist_ok=True)
+    prepare_files()
+    inventory = config(ports)
+    if image is not None:
+        stage_prepared_sources(inventory)
+    prepare_guest(cached=image is not None)
+    prepare_dispatch()
+    play(inventory)
+    configured = owner_setup(
+        ports,
+        PRIVATE,
+        EMAIL,
+        token,
+        CHAT,
+    )
+    demo_model()
+    hermes_config(inventory, ports["paperclip"], configured.bridge_key, configured.bot)
+    if image is not None:
+        inventory["stack_components"]["hermes"]["runtime_image"] = image
+    play(inventory)
+    wait_for_http(configured.paperclip, "/api/health")
+    gateway_state = (
+        STATE / f"hermes/roles/{PROFILE}/profiles/{PROFILE}/gateway_state.json"
+    )
+    wait(
+        "Hermes Zulip attachment",
+        lambda: json.loads(gateway_state.read_text())
+        if gateway_state.is_file()
+        else {},
+        lambda state: state.get("platforms", {}).get("zulip", {}).get("state")
+        == "connected",
+    )
+    evidence = proof(configured)
+    (PRIVATE / "proof.json").write_text(json.dumps(evidence, indent=2) + "\n")
+    print(json.dumps(evidence, indent=2))
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "--status":
+        print(
+            run(
+                "docker", "ps", "--format", "{{.Names}}: {{.Status}}", capture=True
+            ).strip()
+        )
+        if (PRIVATE / "proof.json").exists():
+            print("Initial task and chat results")
+            print((PRIVATE / "proof.json").read_text())
+        else:
+            print(
+                "Sample task and chat have not passed yet. Run sandbox up to finish setup."
+            )
+    else:
+        main(json.loads(sys.argv[1]))
