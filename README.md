@@ -49,20 +49,47 @@ and which service checks access.
 
 ## Installation
 
-### Try Campo in a disposable sandbox
+### Do your first task in a sandbox
 
-On a Linux x86-64 host with hardware virtualization, install Git, Python 3.11 or newer,
-[Lima](https://lima-vm.io/docs/installation/) 2.3 or newer and QEMU. With at least 28
-GiB of free disk space, run this from a Campo checkout.
+Start on a Linux x86-64 host with hardware virtualization, Git, Python 3.11 or newer,
+[Lima](https://lima-vm.io/docs/installation/) 2.3 or newer, QEMU and 28 GiB of free disk
+space. Run an OpenAI-compatible model server on the host's loopback address. This
+example uses Ollama on port 11434 with `qwen3:8b` already downloaded. Use the model name
+and port from your own server if they differ.
+
+From a Campo checkout, run the following. Replace `../example` with the path to a local
+Git repository you want to work on.
 
 ```sh
-./campo sandbox up demo
+./campo sandbox up work --model qwen3:8b --model-port 11434
+./campo sandbox credentials work
+./campo sandbox repo add work example ../example --ref HEAD
 ```
 
-Campo boots Ubuntu, installs Paperclip, Hermes, Zulip and Forgejo, and prints local URLs
-after a sample task and chat exchange pass. The demo model responds to the sample task
-and greeting without a model account. See the [sandbox guide](docs/sandbox.md) for
-sign-in and teardown.
+1. Open the printed Forgejo address and find **owner/example**. Copy the part of a file
+   you want the agent to work from. The starter agent has no Git credentials.
+2. In Paperclip, create an issue in the **Sandbox** project. Give it a brief such as
+   “Draft a shorter setup guide for this project. Keep the required steps and flag
+   anything a new user would have to look up.” Paste the source excerpt into the
+   description, assign **Campo Agent**, and set the issue to `Todo`. The agent posts its
+   result on that issue. You can also message **Campo Agent** in Zulip.
+3. See the [sandbox guide](docs/sandbox.md) to give Forgejo collaborators access, import
+   more repositories, or
+   [export a tested branch](docs/sandbox.md#collect-the-tested-commit).
+
+Pause the VM while keeping its data, resume it under the same name, or delete it when
+you finish.
+
+```sh
+./campo sandbox status work
+./campo sandbox stop work
+./campo sandbox up work
+./campo sandbox destroy work
+```
+
+Campo starts with an empty task list. With no model flags, it starts Paperclip, Zulip
+and Forgejo for use without an agent. See the [sandbox guide](docs/sandbox.md) for model
+access, sign-in and faster starts from a prepared disk.
 
 ### Install on your own hosts
 

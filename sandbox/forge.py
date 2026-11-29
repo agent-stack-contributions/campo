@@ -55,7 +55,7 @@ class Repository:
         return "Authorization: " + self.api.headers["Authorization"]
 
     def require_owned(self) -> dict[str, Any]:
-        saved: dict[str, Any] = self.api.call(self.route)
+        saved = self.api.object(self.route)
         if (
             saved.get("description") != self.marker
             or saved.get("full_name") != f"owner/{self.alias}"
@@ -97,14 +97,14 @@ class Repository:
     def protect(self, *, create: bool = False) -> None:
         endpoint = self.route + "/branch_protections/main"
         try:
-            saved = self.api.call(endpoint)
+            saved = self.api.object(endpoint)
         except ApiError as error:
             if error.status != 404 or not create:
                 raise
             self.api.call(
                 self.route + "/branch_protections", {"rule_name": "main", **PROTECTION}
             )
-            saved = self.api.call(endpoint)
+            saved = self.api.object(endpoint)
         if saved.get("rule_name") != "main" or any(
             saved.get(field) != expected for field, expected in PROTECTION.items()
         ):

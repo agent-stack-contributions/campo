@@ -28,12 +28,10 @@ class Model(BaseHTTPRequestHandler):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         messages = request["messages"]
         prompt = "\n".join(str(message.get("content")) for message in messages)
-        issue = re.search(r"(?:Fixture issue|Campo task) ([A-Z]+-\d+)", prompt)
+        issue = re.search(r"Fixture issue ([A-Z]+-\d+)", prompt)
         run = re.search(r"Run ID: ([a-f0-9-]{36})", prompt)
         tools = {entry["function"]["name"] for entry in request.get("tools", [])}
         message = {"role": "assistant", "content": "Fixture finished."}
-        if "Campo sandbox hello" in prompt:
-            message["content"] = "Campo sandbox received your message."
         tool_calls = [
             call["function"]["name"]
             for entry in messages
@@ -60,11 +58,7 @@ class Model(BaseHTTPRequestHandler):
                     {
                         "issue": issue[1],
                         "status": "done",
-                        "comment": (
-                            "I completed the sample task and reported the result from Hermes."
-                            if "Campo task" in prompt
-                            else "native-hire-fixture-report"
-                        ),
+                        "comment": "native-hire-fixture-report",
                         "run_id": run[1],
                     },
                 )

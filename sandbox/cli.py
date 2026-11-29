@@ -15,7 +15,7 @@ from typing import Any, BinaryIO
 from uuid import uuid4
 
 from sandbox import handoff
-from sandbox.health import check_forwarded
+from sandbox.health import check_forwarded, check_host_model
 
 REPO = Path(__file__).resolve().parent.parent
 GUEST = "/home/campo.guest/.local/share/campo"
@@ -132,7 +132,15 @@ def lima_config(bindings: dict[str, int], image: Path | None = None) -> str:
         base + probes + after + "\nuser: {name: campo, uid: 1000, shell: /bin/bash}\n"
         "propagateProxyEnv: false\nportForwards: "
         + json.dumps(
-            [*forwards, {"guestIP": "0.0.0.0", "proto": "any", "ignore": True}]  # noqa: S104 -- ignore rule, not a listener
+            [
+                *forwards,
+                {
+                    "guestIP": "0.0.0.0",  # noqa: S104 -- ignore rule, not a listener
+                    "guestIPMustBeZero": False,
+                    "proto": "any",
+                    "ignore": True,
+                },
+            ]
         )
         + "\n"
     )
@@ -225,7 +233,7 @@ class Sandbox:
         value: dict[str, Any] = json.loads(self.state.read_text())
         return value
 
-    def preflight(self, image: Path | None) -> None:
+    def preflight(self, image: Path | None, model: dict[str, Any] | None) -> None:
         if not self.state.exists():
             if shutil.disk_usage(self.state.parent).free < 28 * 1024**3:
                 raise RuntimeError(
@@ -237,12 +245,19 @@ class Sandbox:
             revision = (
                 command([git, "rev-parse", "HEAD"], capture=True).decode().strip()
             )
-            self.create(revision, image)
+            if model is not None:
+                check_host_model(model["name"], model["port"])
+            self.create(revision, image, model)
         elif image is not None and self.read().get("base") != str(image):
             raise RuntimeError("Use a new sandbox name to select another base.")
 
-    def up(self, image: Path | None = None) -> None:
-        self.preflight(image)
+        if model is not None and self.read().get("model") != model:
+            raise RuntimeError("Use a new sandbox name to select another model.")
+
+    def up(
+        self, image: Path | None = None, model: dict[str, Any] | None = None
+    ) -> None:
+        self.preflight(image, model)
         config = self.read()
         prepared = bool(config.get("base"))
         bindings = config["ports"]
@@ -274,7 +289,9 @@ class Sandbox:
         self.check_forwarding_conflicts(bindings, previous_log)
         self.urls()
 
-    def create(self, revision: str, image: Path | None) -> None:
+    def create(
+        self, revision: str, image: Path | None, model: dict[str, Any] | None
+    ) -> None:
         bindings = ports()
         self.template.write_text(lima_config(bindings, image))
         self.state.write_text(
@@ -284,6 +301,7 @@ class Sandbox:
                     "ports": bindings,
                     "base": str(image) if image else None,
                     "instance_id": uuid4().hex,
+                    "model": model,
                 }
             )
             + "\n"
@@ -307,6 +325,7 @@ class Sandbox:
             "-m",
             "sandbox.install",
             json.dumps(config["ports"]),
+            json.dumps(config.get("model")),
         )
 
     def check_ready(self) -> None:
@@ -414,7 +433,23 @@ def main() -> None:
     parser.add_argument(
         "--base", type=Path, help="use a prepared Campo guest disk for up"
     )
+    parser.add_argument(
+        "--model", help="model name from your local OpenAI-compatible server"
+    )
+    parser.add_argument(
+        "--model-port", type=int, help="port of the model server on host loopback"
+    )
     args = parser.parse_args()
+    if args.model is not None or args.model_port is not None:
+        if (
+            args.action != "up"
+            or not args.model
+            or args.model_port is None
+            or not 1 <= args.model_port <= 65535
+        ):
+            parser.error(
+                "Use --model and --model-port (1-65535) together with sandbox up."
+            )
     if args.base is not None and args.action != "up":
         parser.error("--base applies to sandbox up")
     operate(parser, args)
@@ -448,7 +483,8 @@ def operate(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
 
 def dispatch(lab: Sandbox, args: argparse.Namespace) -> None:
     if args.action == "up":
-        lab.up(args.base.resolve() if args.base is not None else None)
+        model = {"name": args.model, "port": args.model_port} if args.model else None
+        lab.up(args.base.resolve() if args.base is not None else None, model)
         return
     if not lab.state.is_file():
         raise RuntimeError(f"No Campo sandbox named {args.name}.")

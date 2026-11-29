@@ -261,3 +261,62 @@ def test_readiness_retries_a_premature_tls_close(monkeypatch):
         return value
 
     assert services.wait("health", read, bool) == {"status": "ok"}
+
+
+def test_model_route_is_opt_in_and_survives_import(guest, monkeypatch):
+    install.PRIVATE.mkdir()
+    (install.ROOT / "sandbox").mkdir()
+    for name in ("isolation.nft", "offline.nft"):
+        (install.ROOT / "sandbox" / name).write_bytes(
+            (cli.REPO / "sandbox" / name).read_bytes()
+        )
+    installed = []
+
+    def run(*args, data=None, **_kwargs):
+        if args[:3] == ("ip", "-4", "-json"):
+            return '[{"dev":"eth0"}]'
+        if args[:3] == ("ip", "-6", "-json"):
+            return "[]"
+        if args == ("sudo", "tee", "/etc/nftables.conf"):
+            installed.append(data)
+        return ""
+
+    monkeypatch.setattr(install, "run", run)
+    install.guarded_network(offline=True)
+    assert "192.168.5.2" not in installed[-1]
+    (install.PRIVATE / "model.json").write_text('{"name":"local","port":11434}')
+    for offline in (False, True):
+        install.guarded_network(offline=offline)
+        output, forward = installed[-1].split("chain forward {", 1)
+        assert "192.168.5.2" not in output
+        assert (
+            'iifname "campo-model" oifname @uplinks ip daddr 192.168.5.2 tcp dport 11434 return'
+            in forward
+        )
+        assert 'iifname "campo-model" oifname @uplinks counter reject' in forward
+
+
+def test_default_setup_provisions_no_agent_or_work(guest, monkeypatch):
+    (cache.PREPARED / "manifest.json").write_text(
+        json.dumps({"inputs": "current", "hermes_image": "unused"})
+    )
+    monkeypatch.setattr(install, "run", lambda *args, **kwargs: "")
+    monkeypatch.setattr(install, "stage_prepared_sources", lambda _inventory: None)
+    monkeypatch.setattr(install, "prepare_guest", lambda **kwargs: None)
+    deployed: list[dict[str, dict[str, object]]] = []
+    monkeypatch.setattr(install, "play", deployed.append)
+    owner_options = []
+
+    def setup(*_args, with_agent):
+        owner_options.append(with_agent)
+
+    monkeypatch.setattr(install, "owner_setup", setup)
+    install.main({"paperclip": 1234, "forgejo": 2345, "zulip": 3456})
+    assert (install.PRIVATE / "installed").is_file()
+    assert not (install.PRIVATE / "model.json").exists()
+    assert not (install.PRIVATE / "hermes.env").exists()
+    assert owner_options == [False]
+    assert set(deployed[0]["stack_components"]) == {"paperclip", "forgejo", "zulip"}
+    assert set(
+        json.loads((install.PRIVATE / "paperclip.compose.json").read_text())["services"]
+    ) == {"db", "server"}

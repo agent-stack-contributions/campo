@@ -1,41 +1,58 @@
-# Try Campo in a disposable sandbox
+# Work in a disposable Campo sandbox
 
 Install Git, Python 3.11 or newer, [Lima](https://lima-vm.io/docs/installation/) 2.3 or
 newer and QEMU on a Linux x86-64 machine with hardware virtualization. Keep at least 28
 GiB free. The Ubuntu guest has 3 CPUs, 8 GiB of memory and a 64 GiB disk that grows as
 needed. The first run needs internet access to download the guest, upstream packages and
-images. Use a Campo Git checkout.
+images. Run the commands from a Campo Git checkout.
+
+## Start and give the agent a brief
+
+Start an OpenAI-compatible model server on the sandbox host. Bind it to loopback and
+serve a model that supports tool calls. For Ollama, port 11434 is the default. Download
+your chosen model before you start. Pass its exact name and port.
 
 ```sh
-./campo sandbox up demo
-./campo sandbox credentials demo
+./campo sandbox up work --model qwen3:8b --model-port 11434
+./campo sandbox credentials work
 ```
 
-Open the Paperclip, Zulip or Forgejo address printed by the first command. The second
-command prints the three local sign-ins. Zulip uses a certificate created inside the
-guest. The browser may ask you to trust it for this local site. Trust the certificate
-for the local site when your browser prompts.
+The model server receives the prompts, file excerpts and task data you send to the
+agent. Use a local endpoint you trust. Campo connects to its `/v1` API without a
+provider credential. The guest firewall lets the Hermes container reach that host port
+through the guest firewall. The first repository import closes general outbound access
+and leaves that one route available. Without either model flag, Campo starts Paperclip,
+Zulip and Forgejo with no agent or model connection. Use a new sandbox name to choose a
+model or change the port.
 
-Paperclip contains the **Campo Sandbox** company and the completed **Try a Campo task**
-issue. Open its comments to see the report made by **Campo Agent**. In Zulip, open the
-**Campo** channel and mention **Campo Agent** with the text `Campo sandbox hello` to try
-the connection yourself. The model is a local test fixture with scripted responses. The
-task dispatch, report and Zulip messages all go through the actual services.
+Open the printed sign-in URLs with the credentials shown by the second command. Zulip
+uses a guest-generated certificate for `chat.campo.localhost`. Trust it for that local
+site when your browser prompts.
 
-## Keep or remove the sandbox
+Paperclip starts with the **Campo Sandbox** company and an empty task list. With a model
+configured it also creates a **Sandbox** project and **Campo Agent**. Create a task in
+that project, add a brief to the description, assign **Campo Agent** and set the status
+to `Todo`. Include the outcome you want, the relevant source text and any constraints
+the agent should keep. Open the task comments for the report. The starter agent can
+report in Paperclip and chat in Zulip. Give it source excerpts in the task. Importing a
+repository doesn't give the agent a checkout or Git access. To talk to it in Zulip, send
+**Campo Agent** a direct message from the owner account.
+
+## Pause, resume or remove the sandbox
 
 ```sh
-./campo sandbox status demo
-./campo sandbox stop demo
-./campo sandbox up demo
-./campo sandbox destroy demo --yes
+./campo sandbox status work
+./campo sandbox stop work
+./campo sandbox up work
+./campo sandbox destroy work
 ```
 
-`stop` keeps the sandbox state. `up` resumes the named VM using the revision from its
-first run and checks its local web addresses again. `status` shows the initial task and
-chat results as history. Use a new name to try another Campo revision. `destroy` deletes
-that sandbox and its disk. Omit `--yes` for a confirmation prompt. Lima may keep the
-downloaded Ubuntu image in its cache.
+`stop` keeps the disk. `up` resumes the VM using its original Campo revision and model
+selection and checks the local web addresses again. Keep the model server running if you
+want the agent to work. Use a new name to try another Campo revision. Export work you
+want to keep before `destroy`, which deletes the disk, repositories and credentials
+after confirmation. Add `--yes` to delete without a prompt. Lima may keep the downloaded
+Ubuntu image in its cache.
 
 ## Start from a prepared disk
 
@@ -43,13 +60,13 @@ If you have a prepared Campo disk and its matching `.sha256` file, put them in t
 directory and use a new sandbox name.
 
 ```sh
-./campo sandbox up demo --base /path/to/campo-base.qcow2
+./campo sandbox up work --base /path/to/campo-base.qcow2
 ```
 
 The prepared disk contains the Linux tools, pinned source and container images. Campo
 checks that the cached inputs match the checkout. Each new sandbox still creates its own
-service databases and credentials and runs the sample task and chat. You can use the
-same base for another sandbox after destroying the first.
+service databases and credentials. Pass `--model` and `--model-port` to use your model
+with a prepared disk. Reuse the same base for other sandboxes.
 
 ### Build a prepared disk
 
@@ -95,21 +112,19 @@ Each VM has its own Docker daemon and data. Lima forwards web ports to host loop
 Campo creates the sandbox's credentials inside the VM and stages tracked Git source
 without mounting the checkout or importing site settings. Paperclip connects to the
 Hermes gateway over HTTPS on an internal Docker network. The VM blocks outbound traffic
-to private networks while allowing downloads.
+to private networks while allowing downloads during setup. The model route is opt-in.
 
-This quickstart covers the four core services on Linux x86-64. For ARM hosts, real-model
-configuration, Hindsight or observability, see the
+For other deployment layouts, Hindsight or observability, see the
 [installation and configuration guide](configuration.md).
 
 ## Move repositories into and out of Forgejo
 
-Start a new sandbox from the Campo checkout that provides the handoff commands. Import a
-commit or branch from a local Git checkout. Repeat the import for each repository you
-want to work on.
+With the sandbox running, import the checked-out commit from a local Git repository. Use
+`--ref` to select another commit or branch. Repeat the import with a different name for
+each repository you want to work on.
 
 ```sh
-./campo sandbox up work
-./campo sandbox repo add work example ../example --ref main
+./campo sandbox repo add work example ../example --ref HEAD
 ```
 
 The import creates a private sandbox Forgejo repository with Actions disabled. It
@@ -118,9 +133,9 @@ add collaborators. Push work on separate branches and give each reviewer their o
 sandbox account. If an import stops partway through, repeat the same command. Use a new
 name for a different starting commit.
 
-The first import closes outbound network access on the guest's external interfaces
-before sending repository data. The sandbox's local services still work through their
-loopback ports. Use the base image or prepare dependencies before importing.
+The first import closes general outbound access on the guest's external interfaces
+before sending repository data. The local web addresses and the selected model port
+still work. Prepare any dependencies you need before importing.
 
 The import supports Git repositories with SHA-1 object IDs and complete history. A
 bundle includes all history reachable from the selected commit. Review that history

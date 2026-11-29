@@ -5,9 +5,8 @@ import json
 import socket
 import ssl
 
-from sandbox.services import ApiError, wait
+from sandbox.services import CHAT, ApiError, wait
 
-CHAT = "chat.campo.localhost"
 ENDPOINTS = {
     "paperclip": ("/api/health", "status", "ok"),
     "zulip": ("/api/v1/server_settings", "zulip_version", None),
@@ -59,4 +58,20 @@ def check_forwarded(bindings: dict[str, int], certificate: str) -> None:
     for service in ENDPOINTS:
         wait_endpoint(
             service, bindings[service], context if service == "zulip" else None
+        )
+
+
+def check_host_model(name: str, port: int) -> None:
+    try:
+        models = read_endpoint("127.0.0.1", port, "/v1/models", None).get("data")
+    except (RuntimeError, OSError, http.client.HTTPException) as error:
+        raise RuntimeError(
+            f"Start your OpenAI-compatible model server on 127.0.0.1:{port}."
+        ) from error
+    if not isinstance(models, list) or not any(
+        isinstance(model, dict) and model.get("id") == name for model in models
+    ):
+        raise RuntimeError(
+            f"127.0.0.1:{port}/v1/models does not list {name}. "
+            "Check the model name and port."
         )
