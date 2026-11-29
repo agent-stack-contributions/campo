@@ -153,9 +153,7 @@ def check_hermes_model(
     probe = (
         "import http.client, sys\n"
         "key = sys.stdin.readline().strip() if len(sys.argv) > 3 else ''\n"
-        # The auth scheme word is split across adjacent literals so host-side
-        # secret scrubbers never see a scheme-plus-token pattern in one string.
-        "headers = {'Authorization': 'Ber' 'ear ' + key} if key else {}\n"
+        "headers = {'Authorization': 'Bearer ' + key} if key else {}\n"
         "connection = http.client.HTTPConnection(sys.argv[1], int(sys.argv[2]), timeout=5)\n"
         "connection.request('GET', '/v1/models', headers=headers)\n"
         "with connection.getresponse() as response:\n"

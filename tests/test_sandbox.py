@@ -5,7 +5,11 @@ import json
 import socket
 import ssl
 import stat
+import subprocess
+import sys
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
 from typing import Any
 
 import pytest
@@ -346,6 +350,41 @@ def test_hermes_probes_model_from_worker_container(monkeypatch):
     assert calls[0][-2:] == ("192.168.5.2", "11434")
     with pytest.raises(RuntimeError, match="does not list missing-model"):
         health.check_hermes_model("campo-agent", "missing-model", 11434)
+
+
+def test_authenticated_hermes_probe_sends_the_endpoint_bearer(monkeypatch):
+    from sandbox import health
+
+    class ModelEndpoint(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.headers.get("Authorization") != "Bearer fixture-key":
+                self.send_error(401)
+                return
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"data":[{"id":"selected-model"}]}')
+
+    def run_probe(*args, data=None):
+        return subprocess.check_output(  # noqa: S603 -- run our fixed probe directly
+            [sys.executable, *args[args.index("-c") :]],
+            input=data,
+            text=True,
+            timeout=5,
+        )
+
+    monkeypatch.setattr(health, "MODEL_HOST", "127.0.0.1")
+    monkeypatch.setattr(health, "container", lambda *_: "worker")
+    monkeypatch.setattr(health, "docker", run_probe)
+    with ThreadingHTTPServer(("127.0.0.1", 0), ModelEndpoint) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            health.check_hermes_model(
+                "campo-agent", "selected-model", server.server_port, "fixture-key"
+            )
+        finally:
+            server.shutdown()
+            thread.join()
 
 
 def test_resume_keeps_model_check_visible(guest, monkeypatch):
