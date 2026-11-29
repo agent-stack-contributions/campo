@@ -72,6 +72,7 @@ def test_collect_multiple_repositories_and_refuse_mismatched_tree(tmp_path):
         assert handoff.git(review, "rev-parse", "candidate^{tree}") == record["tree"]
         assert handoff.git(review, "rev-parse", "main") == record["base"]
         assert handoff.git(review, "remote") == ""
+        assert handoff.git(review, "branch", "--list", "submission") == ""
 
     records["examples"]["tree"] = records["app"]["tree"]
     manifest.write_text(json.dumps({"version": 1, "repositories": records}))
@@ -79,6 +80,68 @@ def test_collect_multiple_repositories_and_refuse_mismatched_tree(tmp_path):
     with pytest.raises(ValueError, match="tree"):
         handoff.collect(source, refused)
     assert not refused.exists()
+
+
+def test_collect_submission_uses_host_author_and_keeps_original(tmp_path, monkeypatch):
+    checkout = repository(tmp_path / "sandbox")
+    author_checkout = repository(tmp_path / "owner")
+    handoff.git(author_checkout, "config", "user.name", "Repo owner")
+    handoff.git(author_checkout, "config", "user.email", "owner@example.test")
+    handoff.git(checkout, "switch", "-c", "candidate")
+    handoff.git(checkout, "commit", "--allow-empty", "-m", "Main change")
+    handoff.git(checkout, "switch", "-c", "side", "main")
+    (checkout / "README").write_text("Edited in the sandbox\n")
+    handoff.git(checkout, "commit", "-am", "Side change")
+    handoff.git(checkout, "switch", "candidate")
+    handoff.git(checkout, "merge", "--no-edit", "side")
+
+    source = tmp_path / "handoff"
+    source.mkdir()
+    handoff.git(
+        checkout, "bundle", "create", str(source / "app.bundle"), "main", "candidate"
+    )
+    record = {
+        "branch": "feature",
+        "base": handoff.git(checkout, "rev-parse", "main"),
+        "head": handoff.git(checkout, "rev-parse", "candidate"),
+        "tree": handoff.git(checkout, "rev-parse", "candidate^{tree}"),
+    }
+    (source / "repos.json").write_text(
+        json.dumps({"version": 1, "repositories": {"app": record}})
+    )
+    destination = tmp_path / "review"
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "campo",
+            "sandbox",
+            "repo",
+            "collect",
+            str(source),
+            "--into",
+            str(destination),
+            "--author-from",
+            str(author_checkout),
+        ],
+    )
+    cli.main()
+
+    review = destination / "app.git"
+    assert handoff.git(review, "rev-parse", "candidate") == record["head"]
+    assert handoff.git(review, "rev-parse", "submission^{tree}") == record["tree"]
+    assert handoff.git(review, "rev-parse", "main") == record["base"]
+    assert (
+        len(handoff.git(review, "show", "-s", "--format=%P", "submission").split()) == 2
+    )
+    assert handoff.git(
+        review, "log", "--format=%T%n%B", "main..submission"
+    ) == handoff.git(review, "log", "--format=%T%n%B", "main..candidate")
+    assert (
+        handoff.git(
+            review, "log", "--format=%an <%ae> / %cn <%ce>", "main..submission"
+        ).splitlines()
+        == ["Repo owner <owner@example.test> / Repo owner <owner@example.test>"] * 3
+    )
 
 
 def test_import_retry_keeps_the_same_admission(tmp_path, monkeypatch):
