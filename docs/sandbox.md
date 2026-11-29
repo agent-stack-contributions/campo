@@ -100,3 +100,48 @@ to private networks while allowing downloads.
 This quickstart covers the four core services on Linux x86-64. For ARM hosts, real-model
 configuration, Hindsight or observability, see the
 [installation and configuration guide](configuration.md).
+
+## Move repositories into and out of Forgejo
+
+Start a new sandbox from the Campo checkout that provides the handoff commands. Import a
+commit or branch from a local Git checkout. Repeat the import for each repository you
+want to work on.
+
+```sh
+./campo sandbox up work
+./campo sandbox repo add work example ../example --ref main
+```
+
+The import creates a private sandbox Forgejo repository with Actions disabled. It
+protects `main` with a pull request and an approval. Use the sandbox Forgejo account to
+add collaborators. Push work on separate branches and give each reviewer their own
+sandbox account. If an import stops partway through, repeat the same command. Use a new
+name for a different starting commit.
+
+The first import closes outbound network access on the guest's external interfaces
+before sending repository data. The sandbox's local services still work through their
+loopback ports. Use the base image or prepare dependencies before importing.
+
+The import supports Git repositories with SHA-1 object IDs and complete history. A
+bundle includes all history reachable from the selected commit. Review that history
+before importing private code. The import leaves uncommitted files, other refs and host
+Git credentials on the host. It doesn't fetch Git LFS objects or submodule contents.
+
+### Collect the tested commit
+
+Copy the full commit ID you tested from Forgejo. Select the branch that contains it.
+Export stops if the branch now points to another commit.
+
+```sh
+./campo sandbox repo export work --ref example=feature \
+  --expect "example=$TESTED_COMMIT" --out ../campo-handoff
+./campo sandbox repo collect ../campo-handoff --into ../campo-review
+git --git-dir=../campo-review/example.git diff main candidate
+```
+
+Pass one `--ref` and one `--expect` per repository. The handoff records each branch,
+starting commit, selected commit and tree. Uncommitted work stays in the sandbox.
+Collection checks the bundles and creates fresh bare Git repositories with `main` at the
+starting commit and `candidate` at the selected commit. When you're ready to use a
+change, fetch the local `candidate` branch into your normal checkout and follow its PR
+process.

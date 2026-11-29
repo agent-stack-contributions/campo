@@ -1,0 +1,139 @@
+"""Exercise Git handoff with real repositories and no network."""
+
+import json
+
+import pytest
+
+from sandbox import cli, handoff
+
+
+def repository(path):
+    path.mkdir()
+    handoff.git(path, "init", "--initial-branch=main")
+    handoff.git(path, "config", "user.name", "Local fixture")
+    handoff.git(path, "config", "user.email", "local@example.test")
+    (path / "README").write_text("Original revision\n")
+    handoff.git(path, "add", "README")
+    handoff.git(path, "commit", "-m", "Starting revision")
+    return path
+
+
+def test_import_bundle_uses_selected_history_without_local_files(tmp_path):
+    checkout = repository(tmp_path / "checkout")
+    base = handoff.git(checkout, "rev-parse", "HEAD")
+    handoff.git(checkout, "branch", "separate")
+    handoff.git(checkout, "remote", "add", "origin", "https://example.test/private")
+    (checkout / ".env").write_text("untracked-data")
+    bundle = tmp_path / "seed.bundle"
+
+    assert handoff.seed(checkout, base, bundle) == base
+    assert (
+        handoff.git(checkout, "bundle", "list-heads", str(bundle))
+        == f"{base} refs/heads/main"
+    )
+    target = tmp_path / "fresh"
+    target.mkdir()
+    handoff.git(target, "init", "--bare")
+    handoff.git(target, "fetch", "--", str(bundle), "refs/heads/main:refs/heads/main")
+    assert handoff.git(target, "ls-tree", "--name-only", base) == "README"
+    assert handoff.git(target, "remote") == ""
+
+
+def test_collect_multiple_repositories_and_refuse_mismatched_tree(tmp_path):
+    source = tmp_path / "handoff"
+    source.mkdir()
+    records = {}
+    for name in ("app", "examples"):
+        checkout = repository(tmp_path / name)
+        base = handoff.git(checkout, "rev-parse", "HEAD")
+        handoff.git(checkout, "switch", "-c", "candidate")
+        (checkout / "README").write_text(f"Updated {name}\n")
+        handoff.git(checkout, "commit", "-am", "Candidate revision")
+        head = handoff.git(checkout, "rev-parse", "HEAD")
+        tree = handoff.git(checkout, "rev-parse", "HEAD^{tree}")
+        handoff.git(
+            checkout,
+            "bundle",
+            "create",
+            str(source / f"{name}.bundle"),
+            "refs/heads/main",
+            "refs/heads/candidate",
+        )
+        records[name] = {"branch": "feature", "base": base, "head": head, "tree": tree}
+    manifest = source / "repos.json"
+    manifest.write_text(json.dumps({"version": 1, "repositories": records}))
+    destination = tmp_path / "review"
+
+    handoff.collect(source, destination)
+
+    for name, record in records.items():
+        review = destination / f"{name}.git"
+        assert handoff.git(review, "rev-parse", "candidate^{tree}") == record["tree"]
+        assert handoff.git(review, "rev-parse", "main") == record["base"]
+        assert handoff.git(review, "remote") == ""
+
+    records["examples"]["tree"] = records["app"]["tree"]
+    manifest.write_text(json.dumps({"version": 1, "repositories": records}))
+    refused = tmp_path / "refused"
+    with pytest.raises(ValueError, match="tree"):
+        handoff.collect(source, refused)
+    assert not refused.exists()
+
+
+def test_import_retry_keeps_the_same_admission(tmp_path, monkeypatch):
+    calls = []
+    checkout = repository(tmp_path / "checkout")
+    base = handoff.git(checkout, "rev-parse", "HEAD")
+
+    def transfer(action, alias, commit, operation, *, upload):
+        assert (action, alias, commit) == ("add", "app", base)
+        assert upload.is_file()
+        calls.append(operation)
+        if len(calls) == 1:
+            raise RuntimeError("interrupted before the Git push")
+
+    lab = cli.Sandbox("limactl", tmp_path, "campo-fixture")
+    lab.state.write_text(json.dumps({"instance_id": "fixture"}))
+    monkeypatch.setattr(lab, "repo", transfer)
+    with pytest.raises(RuntimeError, match="interrupted"):
+        handoff.add(lab, "app", checkout, "HEAD")
+    record = lab.repository_state / "app.json"
+    pending = json.loads(record.read_text())
+    assert pending == {"base": base, "operation": calls[0], "ready": False}
+    with pytest.raises(ValueError, match="Finish importing"):
+        handoff.export(lab, ["app=feature"], [f"app={base}"], tmp_path / "handoff")
+
+    handoff.add(lab, "app", checkout, "HEAD")
+    assert calls == [pending["operation"], pending["operation"]]
+    assert json.loads(record.read_text()) == {**pending, "ready": True}
+
+
+def test_export_refuses_a_different_head_even_when_the_bundle_is_valid(
+    tmp_path, monkeypatch
+):
+    checkout = repository(tmp_path / "checkout")
+    base = handoff.git(checkout, "rev-parse", "HEAD")
+    handoff.git(checkout, "switch", "-c", "candidate")
+    (checkout / "README").write_text("New revision\n")
+    handoff.git(checkout, "commit", "-am", "Candidate")
+
+    def transfer(*_args, download):
+        handoff.git(
+            checkout,
+            "bundle",
+            "create",
+            str(download),
+            handoff.BASE_REF,
+            handoff.RESULT_REF,
+        )
+
+    lab = cli.Sandbox("limactl", tmp_path, "campo-fixture")
+    lab.state.write_text(json.dumps({"instance_id": "fixture"}))
+    monkeypatch.setattr(lab, "repo", transfer)
+    lab.repository_state.mkdir()
+    record = lab.repository_state / "app.json"
+    record.write_text(json.dumps({"base": base, "operation": "fixture", "ready": True}))
+    destination = tmp_path / "handoff"
+    with pytest.raises(ValueError, match="Bundle refs do not match"):
+        handoff.export(lab, ["app=feature"], [f"app={base}"], destination)
+    assert not destination.exists()

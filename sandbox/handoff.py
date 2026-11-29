@@ -1,0 +1,276 @@
+"""Transfer selected Git revisions between the host and a sandbox."""
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING, Any
+from uuid import uuid4
+
+if TYPE_CHECKING:
+    from sandbox.cli import Sandbox
+
+BASE_REF = "refs/heads/main"
+RESULT_REF = "refs/heads/candidate"
+
+
+def name(value: str) -> str:
+    if not re.fullmatch(r"[a-z][a-z0-9-]{0,39}", value):
+        raise ValueError("Repository names use lowercase letters, digits and hyphens.")
+    return value
+
+
+def oid(value: str) -> str:
+    if not re.fullmatch(r"[0-9a-f]{40}", value):
+        raise ValueError("Expected a SHA-1 Git object ID.")
+    return value
+
+
+def git(directory: Path, *args: str, headers: str = "") -> str:
+    # Don't read user Git settings, invoke checkout filters, or use a credential helper.
+    env = {
+        "PATH": os.environ.get("PATH", os.defpath),
+        "HOME": str(Path.home()),
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_TERMINAL_PROMPT": "0",
+    }
+    if headers:
+        env.update(
+            GIT_CONFIG_COUNT="1",
+            GIT_CONFIG_KEY_0="http.extraHeader",
+            GIT_CONFIG_VALUE_0=headers,
+        )
+    executable = shutil.which("git")
+    if not executable:
+        raise RuntimeError("Git is required for repository handoff.")
+    result = subprocess.run(  # noqa: S603 -- Git, fixed argument arrays, no shell
+        [
+            executable,
+            "-C",
+            str(directory),
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "http.followRedirects=false",
+            "-c",
+            "transfer.fsckObjects=true",
+            *args,
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=300,
+        check=False,
+    )
+    if result.returncode:
+        raise RuntimeError(f"Git {args[0]} failed: {result.stderr.strip()}")
+    return result.stdout.strip()
+
+
+def seed(source: Path, revision: str, output: Path) -> str:
+    commit = oid(
+        git(source, "rev-parse", "--verify", "--end-of-options", revision + "^{commit}")
+    )
+    with TemporaryDirectory() as temp:
+        repo = Path(temp)
+        git(repo, "init", "--bare", "--initial-branch=main")
+        git(
+            repo,
+            "fetch",
+            "--no-tags",
+            "--",
+            str(source.resolve()),
+            f"{commit}:{BASE_REF}",
+        )
+        git(repo, "bundle", "create", str(output), BASE_REF)
+    return commit
+
+
+def validate_bundle(bundle: Path, base: str, head: str, destination: Path) -> str:
+    """Import a candidate branch into an empty bare repository, without a checkout."""
+    if bundle.is_symlink() or not bundle.is_file():
+        raise ValueError("Expected a regular Git bundle.")
+    git(destination, "init", "--bare", "--initial-branch=candidate")
+    git(destination, "bundle", "verify", str(bundle))
+    refs = git(destination, "bundle", "list-heads", str(bundle)).splitlines()
+    if sorted(refs) != sorted([f"{oid(base)} {BASE_REF}", f"{oid(head)} {RESULT_REF}"]):
+        raise ValueError("Bundle refs do not match the recorded revisions.")
+    git(
+        destination,
+        "fetch",
+        "--no-tags",
+        "--",
+        str(bundle),
+        f"{BASE_REF}:{BASE_REF}",
+        f"{RESULT_REF}:{RESULT_REF}",
+    )
+    git(destination, "merge-base", "--is-ancestor", base, head)
+    return oid(git(destination, "rev-parse", f"{head}^{{tree}}"))
+
+
+def collect(handoff: Path, destination: Path) -> None:
+    if destination.exists() or destination.is_symlink():
+        raise ValueError("Choose a new directory for the collected repositories.")
+    manifest = json.loads((handoff / "repos.json").read_text())
+    if not isinstance(manifest, dict) or manifest.get("version") != 1:
+        raise ValueError("Unrecognized handoff format.")
+    info = manifest.get("repositories")
+    if not isinstance(info, dict) or not info:
+        raise ValueError("The handoff contains no repositories.")
+    with TemporaryDirectory(dir=destination.parent) as temp:
+        stage = Path(temp) / "review"
+        stage.mkdir()
+        summaries = []
+        for key, record in info.items():
+            alias = name(key)
+            if not isinstance(record, dict) or not all(
+                isinstance(record.get(field), str)
+                for field in ("branch", "base", "head", "tree")
+            ):
+                raise ValueError(f"Invalid handoff entry for {alias}.")
+            target = stage / (alias + ".git")
+            target.mkdir()
+            tree = validate_bundle(
+                handoff / (alias + ".bundle"), record["base"], record["head"], target
+            )
+            if tree != record["tree"]:
+                raise ValueError(
+                    f"The imported tree for {alias} does not match the handoff."
+                )
+            summaries.append(
+                (
+                    f"{alias}  {record['base'][:12]}..{record['head'][:12]}",
+                    git(
+                        target, "diff", "--no-ext-diff", "--stat", BASE_REF, RESULT_REF
+                    ),
+                )
+            )
+        stage.rename(destination)
+    for heading, summary in summaries:
+        print(heading)
+        print(summary)
+
+
+def atomic_json(path: Path, record: dict[str, Any]) -> None:
+    pending = path.with_suffix(".new")
+    pending.write_text(json.dumps(record, indent=2) + "\n")
+    pending.replace(path)
+
+
+def add(lab: "Sandbox", alias: str, source: Path, revision: str) -> None:
+    name(alias)
+    record = lab.repository_state / (alias + ".json")
+    with TemporaryDirectory() as temp:
+        bundle = Path(temp) / "source.bundle"
+        commit = seed(source, revision, bundle)
+        if record.exists():
+            binding = json.loads(record.read_text())
+            if binding["base"] != commit:
+                raise ValueError(
+                    "Use a different name to import another base revision."
+                )
+        else:
+            binding = {"base": commit, "operation": uuid4().hex, "ready": False}
+            record.parent.mkdir(mode=0o700, exist_ok=True)
+            atomic_json(record, binding)
+        lab.repo("add", alias, commit, binding["operation"], upload=bundle)
+        atomic_json(record, {**binding, "ready": True})
+    print(f"Imported {alias} at {commit} into sandbox Forgejo.")
+
+
+def selections(entries: list[str], value_name: str) -> dict[str, str]:
+    selected = {}
+    for entry in entries:
+        alias, separator, value = entry.partition("=")
+        name(alias)
+        if not separator or not value or alias in selected:
+            raise ValueError(f"Specify each repository once as NAME={value_name}.")
+        selected[alias] = value
+    return selected
+
+
+def export(
+    lab: "Sandbox", references: list[str], expectations: list[str], destination: Path
+) -> None:
+    if destination.exists() or destination.is_symlink():
+        raise ValueError("Choose a new directory for the exported handoff.")
+    branches = selections(references, "BRANCH")
+    heads = {
+        alias: oid(sha) for alias, sha in selections(expectations, "COMMIT").items()
+    }
+    if branches.keys() != heads.keys():
+        raise ValueError("Supply one --expect NAME=COMMIT for every --ref NAME=BRANCH.")
+    records = {}
+    with TemporaryDirectory(dir=destination.parent) as temp:
+        stage = Path(temp) / "handoff"
+        stage.mkdir()
+        for alias, branch in branches.items():
+            record = lab.repository_state / (alias + ".json")
+            if not record.is_file():
+                raise ValueError(f"Import {alias} before exporting its branches.")
+            binding = json.loads(record.read_text())
+            if not binding["ready"]:
+                raise ValueError(
+                    f"Finish importing {alias} before exporting its branches."
+                )
+            base, head = oid(binding["base"]), heads[alias]
+            bundle = stage / (alias + ".bundle")
+            lab.repo(
+                "export",
+                alias,
+                base,
+                binding["operation"],
+                branch,
+                head,
+                download=bundle,
+            )
+            with TemporaryDirectory() as verify:
+                tree = validate_bundle(bundle, base, head, Path(verify))
+            records[alias] = {
+                "branch": branch,
+                "base": base,
+                "head": head,
+                "tree": tree,
+            }
+        atomic_json(stage / "repos.json", {"version": 1, "repositories": records})
+        stage.rename(destination)
+    print(f"Exported {len(records)} repositories to {destination}.")
+
+
+def dispatch(lab: "Sandbox", args: argparse.Namespace) -> None:
+    if args.repo_action == "add":
+        add(lab, args.alias, args.source.resolve(), args.ref)
+    else:
+        export(lab, args.ref, args.expect, args.out.absolute())
+
+
+def arguments(parser: argparse.ArgumentParser) -> None:
+    actions = parser.add_subparsers(dest="repo_action", required=True)
+    add_parser = actions.add_parser(
+        "add", help="Seed a private sandbox Forgejo repository"
+    )
+    add_parser.add_argument("name", help="sandbox name")
+    add_parser.add_argument("alias", help="repository name in Forgejo")
+    add_parser.add_argument("source", type=Path, help="local Git checkout")
+    add_parser.add_argument("--ref", required=True, help="commit or ref to import")
+    export_parser = actions.add_parser(
+        "export", help="Export committed Forgejo branches"
+    )
+    export_parser.add_argument("name", help="sandbox name")
+    export_parser.add_argument(
+        "--ref", action="append", required=True, metavar="NAME=BRANCH"
+    )
+    export_parser.add_argument(
+        "--expect", action="append", required=True, metavar="NAME=COMMIT"
+    )
+    export_parser.add_argument("--out", type=Path, required=True)
+    collect_parser = actions.add_parser(
+        "collect", help="Read a handoff into local bare Git repositories"
+    )
+    collect_parser.add_argument("handoff", type=Path)
+    collect_parser.add_argument("--into", type=Path, required=True)

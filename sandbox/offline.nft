@@ -1,0 +1,16 @@
+#!/usr/sbin/nft -f
+
+# Keep replies to inbound connections while closing guest-initiated uplink traffic.
+table inet campo_sandbox {
+    chain output {
+        type filter hook output priority -5; policy accept;
+        ct direction reply ct state established,related return
+        oifname @uplinks counter reject
+    }
+
+    chain forward {
+        type filter hook forward priority -5; policy accept;
+        ct direction reply ct state established,related return
+        oifname @uplinks counter reject
+    }
+}

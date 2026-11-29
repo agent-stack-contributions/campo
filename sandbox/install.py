@@ -44,8 +44,9 @@ def run(*argv: str, capture: bool = False, data: str | None = None) -> str:
     )
 
 
-def guarded_network() -> None:
-    run("sudo", "apt-get", "install", "-y", "--no-install-recommends", "nftables")
+def guarded_network(*, offline: bool = False) -> None:
+    if not offline:
+        run("sudo", "apt-get", "install", "-y", "--no-install-recommends", "nftables")
     uplinks = {
         row["dev"]
         for family in ("-4", "-6")
@@ -56,7 +57,7 @@ def guarded_network() -> None:
     if not uplinks or any(not item.replace("-", "").isalnum() for item in uplinks):
         raise RuntimeError("Could not identify the guest's outbound interfaces.")
     rules = (
-        (ROOT / "sandbox/isolation.nft")
+        (ROOT / ("sandbox/offline.nft" if offline else "sandbox/isolation.nft"))
         .read_text()
         .replace(
             "table inet campo_sandbox {",

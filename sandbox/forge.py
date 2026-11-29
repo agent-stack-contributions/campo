@@ -1,0 +1,223 @@
+"""Import and export commits through the sandbox Forgejo instance."""
+
+import argparse
+import json
+import os
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Any
+
+from sandbox.handoff import BASE_REF, RESULT_REF, git, name, oid
+from sandbox.install import PRIVATE, guarded_network, require_guest
+from sandbox.services import Api, ApiError, wait_for_http
+
+PROTECTION = {
+    "enable_push": False,
+    "enable_push_whitelist": False,
+    "required_approvals": 1,
+    "dismiss_stale_approvals": True,
+    "ignore_stale_approvals": False,
+    "block_on_rejected_reviews": True,
+    "apply_to_admins": True,
+}
+
+
+def local_forge(port: int) -> Api:
+    require_guest()
+    forge = Api(f"http://127.0.0.1:{port}")
+    forge.authenticate("owner", (PRIVATE / "forgejo-password").read_text().strip())
+    wait_for_http(forge, "/api/v1/user")
+    return forge
+
+
+@dataclass(frozen=True)
+class Repository:
+    api: Api
+    alias: str
+    operation: str
+
+    @property
+    def route(self) -> str:
+        return f"/api/v1/repos/owner/{self.alias}"
+
+    @property
+    def marker(self) -> str:
+        return f"Campo repository handoff {self.operation}"
+
+    @property
+    def origin(self) -> str:
+        return f"{self.api.origin}/owner/{self.alias}.git"
+
+    @property
+    def headers(self) -> str:
+        return "Authorization: " + self.api.headers["Authorization"]
+
+    def require_owned(self) -> dict[str, Any]:
+        saved: dict[str, Any] = self.api.call(self.route)
+        if (
+            saved.get("description") != self.marker
+            or saved.get("full_name") != f"owner/{self.alias}"
+            or saved.get("default_branch") != "main"
+            or saved.get("private") is not True
+            or saved.get("mirror") is not False
+            or saved.get("fork") is not False
+        ):
+            raise ValueError(
+                f"Forgejo repository {self.alias} does not belong to this import."
+            )
+        return saved
+
+    def prepare(self) -> None:
+        try:
+            saved = self.require_owned()
+        except ApiError as error:
+            if error.status != 404:
+                raise
+            self.api.call(
+                "/api/v1/user/repos",
+                {
+                    "name": self.alias,
+                    "description": self.marker,
+                    "default_branch": "main",
+                    "private": True,
+                    "auto_init": False,
+                },
+            )
+            saved = self.require_owned()
+        if saved.get("has_actions") is not False:
+            self.api.call(self.route, {"has_actions": False}, method="PATCH")
+        self.require_actions_disabled()
+
+    def require_actions_disabled(self) -> None:
+        if self.require_owned().get("has_actions") is not False:
+            raise RuntimeError(f"Forgejo Actions are still enabled for {self.alias}.")
+
+    def protect(self, *, create: bool = False) -> None:
+        endpoint = self.route + "/branch_protections/main"
+        try:
+            saved = self.api.call(endpoint)
+        except ApiError as error:
+            if error.status != 404 or not create:
+                raise
+            self.api.call(
+                self.route + "/branch_protections", {"rule_name": "main", **PROTECTION}
+            )
+            saved = self.api.call(endpoint)
+        if saved.get("rule_name") != "main" or any(
+            saved.get(field) != expected for field, expected in PROTECTION.items()
+        ):
+            raise RuntimeError(
+                f"Forgejo main protection does not match for {self.alias}."
+            )
+
+
+def add(repository: Repository, scratch: Path, base: str, bundle: Path) -> None:
+    git(scratch, "init", "--bare", "--initial-branch=main")
+    git(scratch, "bundle", "verify", str(bundle))
+    if git(scratch, "bundle", "list-heads", str(bundle)) != f"{base} {BASE_REF}":
+        raise ValueError("Import bundle does not match the selected revision.")
+    git(scratch, "fetch", "--no-tags", "--", str(bundle), f"{BASE_REF}:{BASE_REF}")
+
+    repository.prepare()
+    refs = git(
+        scratch,
+        "ls-remote",
+        "--refs",
+        "--",
+        repository.origin,
+        headers=repository.headers,
+    )
+    if not refs:
+        git(
+            scratch,
+            "push",
+            "--",
+            repository.origin,
+            f"{BASE_REF}:{BASE_REF}",
+            headers=repository.headers,
+        )
+    elif refs != f"{base}\t{BASE_REF}":
+        raise RuntimeError(
+            "The sandbox repository already contains refs beyond the imported base."
+        )
+    repository.require_actions_disabled()
+    repository.protect(create=True)
+    actual = git(
+        scratch,
+        "ls-remote",
+        "--refs",
+        "--",
+        repository.origin,
+        BASE_REF,
+        headers=repository.headers,
+    )
+    if actual != f"{base}\t{BASE_REF}":
+        raise RuntimeError(
+            f"Forgejo main does not match the imported commit for {repository.alias}."
+        )
+
+
+def export(
+    repository: Repository,
+    scratch: Path,
+    base: str,
+    selection: tuple[str, str],
+    bundle: Path,
+) -> None:
+    branch, expected = selection
+    repository.require_actions_disabled()
+    repository.protect()
+    git(scratch, "init", "--bare", "--initial-branch=candidate")
+    selected = f"refs/heads/{branch}"
+    git(scratch, "check-ref-format", selected)
+    git(
+        scratch,
+        "fetch",
+        "--no-tags",
+        "--",
+        repository.origin,
+        f"{selected}:{RESULT_REF}",
+        headers=repository.headers,
+    )
+    head = oid(git(scratch, "rev-parse", RESULT_REF))
+    if head != expected:
+        raise RuntimeError(
+            f"{repository.alias}:{branch} moved. Expected {expected}, fetched {head}."
+        )
+    git(scratch, "merge-base", "--is-ancestor", base, head)
+    git(scratch, "update-ref", BASE_REF, base)
+    git(scratch, "bundle", "create", str(bundle), BASE_REF, RESULT_REF)
+
+
+def lock() -> None:
+    require_guest()
+    guarded_network(offline=True)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=["add", "export"])
+    parser.add_argument("port", type=int)
+    parser.add_argument("alias", type=name)
+    parser.add_argument("base", type=oid)
+    parser.add_argument("bundle", type=Path)
+    args = parser.parse_args()
+    operation, *selection = json.load(sys.stdin)
+    os.umask(0o077)
+    repository = Repository(local_forge(args.port), args.alias, operation)
+    with TemporaryDirectory() as temp:
+        if args.action == "add":
+            add(repository, Path(temp), args.base, args.bundle)
+        else:
+            if len(selection) != 2:
+                parser.error("Export requires a branch and expected commit.")
+            branch, expected = selection
+            export(
+                repository, Path(temp), args.base, (branch, oid(expected)), args.bundle
+            )
+
+
+if __name__ == "__main__":
+    main()

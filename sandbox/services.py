@@ -72,7 +72,8 @@ class Api:
         )
         try:
             with self.opener.open(request, timeout=10) as response:
-                return json.load(response)
+                payload = response.read()
+                return json.loads(payload) if payload else None
         except HTTPError as error:
             raise ApiError(path.split("?")[0], error.code) from None
 
