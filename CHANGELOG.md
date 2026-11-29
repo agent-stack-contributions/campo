@@ -11,6 +11,8 @@ The owner must approve the first public release.
 - Add a starter inventory for one host. Document the tools and setup it needs.
 - Remove the retired staffing controller and its proxy route. Keep the Paperclip task
   reporting route and native lifecycle tests.
+- Start a Lima sandbox with an empty task list. Choose a local model to run an agent.
+  Import Git repositories into sandbox Forgejo and export tested commits.
 - Keep repeatable source checks separate from the full install, recovery, and real-model
   checks used to qualify a release.
 

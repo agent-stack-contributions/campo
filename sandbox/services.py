@@ -1,4 +1,4 @@
-"""Seed and exercise the native APIs of the disposable Campo services."""
+"""Create the owner accounts and optional Hermes agent in a Campo sandbox."""
 
 import base64
 import http.cookiejar
@@ -21,11 +21,10 @@ from urllib.request import (
 )
 
 T = TypeVar("T")
+STACK = "campo-sandbox"
+CHAT = "chat.campo.localhost"
 BOT_NAME = "Campo Agent"
 PROJECT_NAME = "Sandbox"
-REPORT = "I completed the sample task and reported the result from Hermes."
-GREETING = "Campo sandbox received your message."
-SAMPLE_TASK = "Try a Campo task"
 
 
 class ApiError(RuntimeError):
@@ -72,9 +71,16 @@ class Api:
         )
         try:
             with self.opener.open(request, timeout=10) as response:
-                return json.load(response)
+                payload = response.read()
+                return json.loads(payload) if payload else None
         except HTTPError as error:
             raise ApiError(path.split("?")[0], error.code) from None
+
+    def object(self, path: str) -> dict[str, Any]:
+        result = self.call(path)
+        if not isinstance(result, dict):
+            raise RuntimeError(f"{path} did not return a JSON object.")
+        return result
 
 
 def wait(
@@ -120,7 +126,7 @@ def container(project: str, service: str) -> str:
         "ps",
         "-q",
         "--filter",
-        f"label=com.docker.compose.project=campo-demo-{project}",
+        f"label=com.docker.compose.project={STACK}-{project}",
         "--filter",
         f"label=com.docker.compose.service={service}",
     ).splitlines()
@@ -162,7 +168,7 @@ def enroll_agent(
     api: Api, company: str, project: str, directory: Path, gateway_key: str
 ) -> tuple[str, str]:
     route = f"/api/companies/{company}"
-    key_name = "campo-demo-gateway"
+    key_name = "campo-gateway"
     saved_key = find_or_create(
         api, route + "/secrets", key_name, {"key": key_name, "value": gateway_key}
     )
@@ -196,7 +202,7 @@ def enroll_agent(
         key = api.call(
             f"/api/agents/{agent['id']}/keys",
             {
-                "name": "Campo sample task",
+                "name": "Sandbox project reporting",
                 "scope": {"kind": "task_bridge", "projectId": project},
             },
         )
@@ -235,10 +241,7 @@ def zulip_bot(api: Api) -> dict[str, Any]:
         )
         bots = api.call("/api/v1/bots")["bots"]
     bot = next(row for row in bots if row["full_name"] == BOT_NAME)
-    users: list[dict[str, Any]] = api.call("/api/v1/users")["members"]
-    email = bot["username"]
-    user_id = next(row["user_id"] for row in users if row["email"] == email)
-    return {"email": email, "api_key": bot["api_key"], "user_id": user_id}
+    return {"email": bot["username"], "api_key": bot["api_key"]}
 
 
 def forgejo_owner(api: Api, email: str, password: str) -> None:
@@ -269,11 +272,9 @@ def forgejo_owner(api: Api, email: str, password: str) -> None:
 
 
 @dataclass
-class Setup:
+class Agent:
     paperclip: Api
-    zulip: Api
     company: str
-    project: str
     agent: str
     bridge_key: str
     bot: dict[str, Any]
@@ -284,23 +285,13 @@ def owner_setup(
     directory: Path,
     email: str,
     token: Callable[[str], str],
-    chat_host: str,
-) -> Setup:
+    *,
+    with_agent: bool,
+) -> Agent | None:
     paperclip = Api(f"http://127.0.0.1:{ports['paperclip']}")
     wait_for_http(paperclip, "/api/health")
     paperclip_owner(paperclip, email, token("paperclip-password"))
-    company = find_or_create(
-        paperclip,
-        "/api/companies",
-        "Campo Sandbox",
-        {"requireBoardApprovalForNewAgents": False},
-    )["id"]
-    project = find_or_create(
-        paperclip, f"/api/companies/{company}/projects", PROJECT_NAME, {}
-    )["id"]
-    agent, bridge = enroll_agent(
-        paperclip, company, project, directory, token("gateway-key")
-    )
+    company = find_or_create(paperclip, "/api/companies", "Campo Sandbox", {})["id"]
     cert = directory / "zulip.crt"
     cert.write_text(
         docker(
@@ -310,14 +301,8 @@ def owner_setup(
             "/etc/ssl/certs/zulip.combined-chain.crt",
         )
     )
-    zulip = Api(f"https://{chat_host}:{ports['zulip']}", cert)
+    zulip = Api(f"https://{CHAT}:{ports['zulip']}", cert)
     zulip_owner(zulip, email, token("zulip-password"))
-    bot = zulip_bot(zulip)
-    bot_view = Api(zulip.origin, cert)
-    bot_view.authenticate(bot["email"], bot["api_key"])
-    owner_id = zulip.call("/api/v1/users/me")["user_id"]
-    # Zulip can mask an owner's login address in bot-visible events.
-    bot["owner_email"] = bot_view.call(f"/api/v1/users/{owner_id}")["user"]["email"]
     forgejo_owner(
         Api(f"http://127.0.0.1:{ports['forgejo']}"), email, token("forgejo-password")
     )
@@ -331,10 +316,32 @@ def owner_setup(
             )
         )
     )
-    return Setup(paperclip, zulip, company, project, agent, bridge, bot)
+    if not with_agent:
+        return None
+    return setup_agent(paperclip, zulip, company, directory, token("gateway-key"))
 
 
-def activate_agent(setup: Setup) -> None:
+def setup_agent(
+    paperclip: Api,
+    zulip: Api,
+    company: str,
+    directory: Path,
+    gateway_key: str,
+) -> Agent:
+    project = find_or_create(
+        paperclip, f"/api/companies/{company}/projects", PROJECT_NAME, {}
+    )["id"]
+    agent, bridge = enroll_agent(paperclip, company, project, directory, gateway_key)
+    bot = zulip_bot(zulip)
+    bot_view = Api(zulip.origin, directory / "zulip.crt")
+    bot_view.authenticate(bot["email"], bot["api_key"])
+    owner_id = zulip.call("/api/v1/users/me")["user_id"]
+    # Zulip can mask an owner's login address in bot-visible events.
+    bot["owner_email"] = bot_view.call(f"/api/v1/users/{owner_id}")["user"]["email"]
+    return Agent(paperclip, company, agent, bridge, bot)
+
+
+def activate_agent(setup: Agent) -> None:
     api = setup.paperclip
     path = f"/api/agents/{setup.agent}"
     agent = api.call(path)
@@ -359,120 +366,3 @@ def activate_agent(setup: Setup) -> None:
         lambda: api.call(path),
         lambda row: row["lifecycleState"] == "ready",
     )
-
-
-def task_proof(setup: Setup) -> dict[str, str]:
-    api = setup.paperclip
-    activate_agent(setup)
-    route = f"/api/companies/{setup.company}/issues"
-    issues: list[dict[str, Any]] = api.call(route)
-    issue = next((row for row in issues if row["title"] == SAMPLE_TASK), None)
-    if issue is None:
-        issue = api.call(
-            route,
-            {
-                "title": SAMPLE_TASK,
-                "projectId": setup.project,
-                "status": "backlog",
-            },
-        )
-    path = f"/api/issues/{issue['id']}"
-    if issue["status"] == "backlog":
-        api.call(
-            path,
-            {
-                "description": f"Campo task {issue['identifier']}. Open this issue and use the reporting tool to mark it done.",
-                "assigneeAgentId": setup.agent,
-                "status": "todo",
-            },
-            method="PATCH",
-        )
-    wait(
-        "Hermes task completion",
-        lambda: api.call(path),
-        lambda row: row["status"] == "done",
-    )
-    comment = next(
-        row
-        for row in api.call(path + "/comments")
-        if row["authorAgentId"] == setup.agent and row["body"] == REPORT
-    )
-    run_id = comment["createdByRunId"]
-    run = api.call(f"/api/heartbeat-runs/{run_id}")
-    if run["agentId"] != setup.agent or run["issueId"] != issue["id"]:
-        raise RuntimeError(
-            "Paperclip did not attribute the report to this agent's task run."
-        )
-    return {
-        "task": issue["identifier"],
-        "status": "done",
-        "comment": comment["id"],
-        "run": run_id,
-    }
-
-
-def chat_proof(setup: Setup) -> dict[str, int]:
-    api = setup.zulip
-    # Keep the example in its own topic and exercise the real inbound adapter.
-    topic = "Sandbox " + str(time.time_ns())
-    stream = "Campo"
-    api.call(
-        "/api/v1/users/me/subscriptions",
-        {
-            "subscriptions": json.dumps([{"name": stream}]),
-            "principals": json.dumps(
-                [api.call("/api/v1/users/me")["user_id"], setup.bot["user_id"]]
-            ),
-            "announce": "false",
-        },
-        form=True,
-    )
-    message = api.call(
-        "/api/v1/messages",
-        {
-            "type": "stream",
-            "to": stream,
-            "topic": topic,
-            "content": f"@**{BOT_NAME}** Campo sandbox hello",
-        },
-        form=True,
-    )
-    query = urlencode(
-        {
-            "anchor": "newest",
-            "num_before": 20,
-            "num_after": 0,
-            "narrow": json.dumps(
-                [
-                    {"operator": "stream", "operand": stream},
-                    {"operator": "topic", "operand": topic},
-                ]
-            ),
-        }
-    )
-
-    def reply() -> int:
-        messages = api.call("/api/v1/messages?" + query)["messages"]
-        return next(
-            (
-                row["id"]
-                for row in messages
-                if row["id"] > message["id"]
-                and row["sender_id"] == setup.bot["user_id"]
-                and GREETING in row["content"]
-            ),
-            0,
-        )
-
-    return {
-        "mention": message["id"],
-        "reply": wait("native Hermes Zulip reply", reply, bool),
-    }
-
-
-def proof(setup: Setup) -> dict[str, Any]:
-    return {
-        "paperclip": task_proof(setup),
-        "zulip": chat_proof(setup),
-        "forgejo": "owner authenticated",
-    }

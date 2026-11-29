@@ -9,22 +9,35 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 from uuid import uuid4
 
-from sandbox.health import check_forwarded
+from sandbox import handoff
+from sandbox.health import check_forwarded, check_host_model
 
 REPO = Path(__file__).resolve().parent.parent
 GUEST = "/home/campo.guest/.local/share/campo"
 
 
 def command(
-    args: list[str], *, capture: bool = False, data: bytes | None = None
+    args: list[str],
+    *,
+    capture: bool = False,
+    data: bytes | None = None,
+    source: BinaryIO | None = None,
+    output: BinaryIO | None = None,
 ) -> bytes:
     return (
         subprocess.run(  # noqa: S603 -- fixed executables and argument lists, no shell
-            args, cwd=REPO, check=True, capture_output=capture, input=data, timeout=2700
+            args,
+            cwd=REPO,
+            check=True,
+            stdin=source,
+            stdout=subprocess.PIPE if capture else output,
+            input=data,
+            timeout=2700,
         ).stdout
         or b""
     )
@@ -119,7 +132,15 @@ def lima_config(bindings: dict[str, int], image: Path | None = None) -> str:
         base + probes + after + "\nuser: {name: campo, uid: 1000, shell: /bin/bash}\n"
         "propagateProxyEnv: false\nportForwards: "
         + json.dumps(
-            [*forwards, {"guestIP": "0.0.0.0", "proto": "any", "ignore": True}]  # noqa: S104 -- ignore rule, not a listener
+            [
+                *forwards,
+                {
+                    "guestIP": "0.0.0.0",  # noqa: S104 -- ignore rule, not a listener
+                    "guestIPMustBeZero": False,
+                    "proto": "any",
+                    "ignore": True,
+                },
+            ]
         )
         + "\n"
     )
@@ -149,6 +170,53 @@ class Sandbox:
             data=data,
         )
 
+    def repo(
+        self,
+        action: str,
+        alias: str,
+        commit: str,
+        *extra: str,
+        upload: Path | None = None,
+        download: Path | None = None,
+    ) -> str:
+        if self.instance_status() != "Running":
+            raise RuntimeError("Start the sandbox before transferring a repository.")
+        if upload is not None:
+            self.guest(
+                "env",
+                f"PYTHONPATH={GUEST}/source",
+                "python3",
+                "-c",
+                "from sandbox.forge import lock; lock()",
+            )
+        directory = self.guest("mktemp", "-d", capture=True).decode().strip()
+        remote = directory + "/handoff.bundle"
+        shell = [self.lima, "shell", "--workdir=/tmp", self.name]
+        try:
+            if upload is not None:
+                with upload.open("rb") as source, open(os.devnull, "wb") as sink:
+                    command([*shell, "tee", remote], source=source, output=sink)
+            result = self.guest(
+                "env",
+                f"PYTHONPATH={GUEST}/source",
+                "python3",
+                "-m",
+                "sandbox.forge",
+                action,
+                str(self.read()["ports"]["forgejo"]),
+                alias,
+                commit,
+                remote,
+                capture=True,
+                data=json.dumps(extra).encode(),
+            )
+            if download is not None:
+                with download.open("wb") as output:
+                    command([*shell, "cat", remote], output=output)
+            return result.decode()
+        finally:
+            self.guest("rm", "-r", "--", directory)
+
     def instance_status(self) -> str | None:
         return next(
             (
@@ -165,7 +233,7 @@ class Sandbox:
         value: dict[str, Any] = json.loads(self.state.read_text())
         return value
 
-    def preflight(self, image: Path | None) -> None:
+    def preflight(self, image: Path | None, model: dict[str, Any] | None) -> None:
         if not self.state.exists():
             if shutil.disk_usage(self.state.parent).free < 28 * 1024**3:
                 raise RuntimeError(
@@ -177,12 +245,19 @@ class Sandbox:
             revision = (
                 command([git, "rev-parse", "HEAD"], capture=True).decode().strip()
             )
-            self.create(revision, image)
+            if model is not None:
+                check_host_model(model["name"], model["port"])
+            self.create(revision, image, model)
         elif image is not None and self.read().get("base") != str(image):
             raise RuntimeError("Use a new sandbox name to select another base.")
 
-    def up(self, image: Path | None = None) -> None:
-        self.preflight(image)
+        if model is not None and self.read().get("model") != model:
+            raise RuntimeError("Use a new sandbox name to select another model.")
+
+    def up(
+        self, image: Path | None = None, model: dict[str, Any] | None = None
+    ) -> None:
+        self.preflight(image, model)
         config = self.read()
         prepared = bool(config.get("base"))
         bindings = config["ports"]
@@ -214,7 +289,9 @@ class Sandbox:
         self.check_forwarding_conflicts(bindings, previous_log)
         self.urls()
 
-    def create(self, revision: str, image: Path | None) -> None:
+    def create(
+        self, revision: str, image: Path | None, model: dict[str, Any] | None
+    ) -> None:
         bindings = ports()
         self.template.write_text(lima_config(bindings, image))
         self.state.write_text(
@@ -224,6 +301,7 @@ class Sandbox:
                     "ports": bindings,
                     "base": str(image) if image else None,
                     "instance_id": uuid4().hex,
+                    "model": model,
                 }
             )
             + "\n"
@@ -247,6 +325,7 @@ class Sandbox:
             "-m",
             "sandbox.install",
             json.dumps(config["ports"]),
+            json.dumps(config.get("model")),
         )
 
     def check_ready(self) -> None:
@@ -305,14 +384,43 @@ class Sandbox:
                 "--status",
             )
 
+    @property
+    def repository_state(self) -> Path:
+        # Each instance gets its own admission records even when a name is reused.
+        return self.state.with_suffix(f".{self.read()['instance_id']}.repos")
+
     def destroy(self) -> None:
         if self.instance_status() is not None:
             self.run("delete", "--force", self.name)
         self.template.unlink(missing_ok=True)
+        if self.read().get("instance_id") and self.repository_state.is_dir():
+            shutil.rmtree(self.repository_state)
         self.state.unlink()
 
 
 def main() -> None:
+    if sys.argv[1:3] == ["sandbox", "repo"]:
+        parser = argparse.ArgumentParser(
+            prog="campo sandbox repo", description=handoff.__doc__
+        )
+        handoff.arguments(parser)
+        args = parser.parse_args(sys.argv[3:])
+        if args.repo_action == "collect":
+            os.umask(0o077)
+            try:
+                handoff.collect(args.handoff.resolve(), args.into.absolute())
+            except (
+                RuntimeError,
+                OSError,
+                ValueError,
+                KeyError,
+                subprocess.SubprocessError,
+            ) as error:
+                parser.exit(1, f"Campo: {error}\n")
+            return
+        args.action = "repo"
+        operate(parser, args)
+        return
     parser = argparse.ArgumentParser(prog="campo", description=__doc__)
     parser.add_argument("scope", choices=["sandbox"])
     parser.add_argument(
@@ -325,9 +433,29 @@ def main() -> None:
     parser.add_argument(
         "--base", type=Path, help="use a prepared Campo guest disk for up"
     )
+    parser.add_argument(
+        "--model", help="model name from your local OpenAI-compatible server"
+    )
+    parser.add_argument(
+        "--model-port", type=int, help="port of the model server on host loopback"
+    )
     args = parser.parse_args()
+    if args.model is not None or args.model_port is not None:
+        if (
+            args.action != "up"
+            or not args.model
+            or args.model_port is None
+            or not 1 <= args.model_port <= 65535
+        ):
+            parser.error(
+                "Use --model and --model-port (1-65535) together with sandbox up."
+            )
     if args.base is not None and args.action != "up":
         parser.error("--base applies to sandbox up")
+    operate(parser, args)
+
+
+def operate(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     if not re.fullmatch(r"[a-z][a-z0-9-]{0,15}", args.name):
         parser.error("Use a name with 1 to 16 lowercase letters, digits or hyphens.")
     lima = shutil.which("limactl")
@@ -343,17 +471,26 @@ def main() -> None:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
             dispatch(lab, args)
-        except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+        except (
+            RuntimeError,
+            OSError,
+            ValueError,
+            KeyError,
+            subprocess.SubprocessError,
+        ) as error:
             parser.exit(1, f"Campo: {error}\n")
 
 
 def dispatch(lab: Sandbox, args: argparse.Namespace) -> None:
     if args.action == "up":
-        lab.up(args.base.resolve() if args.base is not None else None)
+        model = {"name": args.model, "port": args.model_port} if args.model else None
+        lab.up(args.base.resolve() if args.base is not None else None, model)
         return
     if not lab.state.is_file():
         raise RuntimeError(f"No Campo sandbox named {args.name}.")
     match args.action:
+        case "repo":
+            handoff.dispatch(lab, args)
         case "status":
             lab.status()
         case "credentials":

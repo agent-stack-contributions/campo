@@ -9,16 +9,16 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from sandbox.services import owner_setup, proof, wait, wait_for_http
+from sandbox.health import MODEL_HOST, check_hermes_model
+from sandbox.services import CHAT, STACK, Agent, activate_agent, owner_setup, wait
 
 ROOT = Path(__file__).resolve().parent.parent
 PRIVATE = ROOT.parent / "private"
 STATE = ROOT.parent / "stack"
-NETWORK = "campo-demo"
+NETWORK = STACK
 PROFILE = "campo-agent"
-CHAT = "chat.campo.localhost"
 EMAIL = "owner@example.test"
-MODEL = "campo-demo-model"
+MODEL_BRIDGE = "campo-model"
 ZULIP_SECRETS = (
     "postgres_password",
     "memcached_password",
@@ -44,8 +44,9 @@ def run(*argv: str, capture: bool = False, data: str | None = None) -> str:
     )
 
 
-def guarded_network() -> None:
-    run("sudo", "apt-get", "install", "-y", "--no-install-recommends", "nftables")
+def guarded_network(*, offline: bool = False) -> None:
+    if not offline:
+        run("sudo", "apt-get", "install", "-y", "--no-install-recommends", "nftables")
     uplinks = {
         row["dev"]
         for family in ("-4", "-6")
@@ -56,7 +57,7 @@ def guarded_network() -> None:
     if not uplinks or any(not item.replace("-", "").isalnum() for item in uplinks):
         raise RuntimeError("Could not identify the guest's outbound interfaces.")
     rules = (
-        (ROOT / "sandbox/isolation.nft")
+        (ROOT / ("sandbox/offline.nft" if offline else "sandbox/isolation.nft"))
         .read_text()
         .replace(
             "table inet campo_sandbox {",
@@ -65,6 +66,17 @@ def guarded_network() -> None:
             + "; }",
         )
     )
+    model = PRIVATE / "model.json"
+    if model.is_file():
+        port = int(json.loads(model.read_text())["port"])
+        # Only the attached Hermes bridge can reach the chosen host port.
+        marker = "hook forward priority -5; policy accept;\n"
+        rules = rules.replace(
+            marker,
+            marker + f'        iifname "{MODEL_BRIDGE}" oifname @uplinks '
+            f"ip daddr {MODEL_HOST} tcp dport {port} return\n"
+            f'        iifname "{MODEL_BRIDGE}" oifname @uplinks counter reject\n',
+        )
     # Persist only our table. Do not flush Docker's rules on load.
     rules = "destroy table inet campo_sandbox\n" + rules
     run("sudo", "nft", "--check", "-f", "-", data=rules)
@@ -116,7 +128,7 @@ def config(ports: dict[str, int]) -> dict[str, Any]:
     return {
         "ansible_connection": "local",
         "ansible_python_interpreter": sys.executable,
-        "stack_id": "campo-demo",
+        "stack_id": STACK,
         "stack_root": str(STATE),
         "stack_components": components,
         "stack_sensitive": {
@@ -130,10 +142,10 @@ def config(ports: dict[str, int]) -> dict[str, Any]:
     }
 
 
-def prepare_dispatch() -> None:
+def prepare_dispatch(*, with_agent: bool = True) -> None:
     pem = PRIVATE / "hermes.pem"
     cert = PRIVATE / "hermes.crt"
-    if not pem.is_file():
+    if with_agent and not pem.is_file():
         key = PRIVATE / "hermes.key"
         run(
             "openssl",
@@ -156,43 +168,39 @@ def prepare_dispatch() -> None:
         )
         pem.write_bytes(cert.read_bytes() + key.read_bytes())
         key.unlink()
-    python = ROOT.parent / "venv/bin/python"
-    image = run(
-        str(python),
-        "-c",
-        "import yaml; print(yaml.safe_load(open('recipes/paperclip-reporting/compose.yml'))"
-        "['services']['reporting']['image'])",
-        capture=True,
-    ).strip()
-    (PRIVATE / "paperclip.compose.json").write_text(
-        json.dumps(
-            {
-                "services": {
-                    "db": {"restart": "unless-stopped"},
-                    "server": {
-                        "restart": "unless-stopped",
-                        "environment": {
-                            "PAPERCLIP_TELEMETRY_DISABLED": "1",
-                            "PAPERCLIP_DB_MIGRATE": "1",
-                        },
-                    },
-                    "hermes-dispatch": {
-                        "image": image,
-                        "read_only": True,
-                        "user": "1000:1000",
-                        "cap_drop": ["ALL"],
-                        "security_opt": ["no-new-privileges:true"],
-                        "networks": {"gateways": {"aliases": ["campo-hermes"]}},
-                        "volumes": [
-                            f"{ROOT}/sandbox/dispatch.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro",
-                            f"{pem}:/run/hermes.pem:ro",
-                        ],
-                        "restart": "unless-stopped",
-                    },
-                }
-            }
-        )
-    )
+    services: dict[str, Any] = {
+        "db": {"restart": "unless-stopped"},
+        "server": {
+            "restart": "unless-stopped",
+            "environment": {
+                "PAPERCLIP_TELEMETRY_DISABLED": "1",
+                "PAPERCLIP_DB_MIGRATE": "1",
+            },
+        },
+    }
+    if with_agent:
+        python = ROOT.parent / "venv/bin/python"
+        image = run(
+            str(python),
+            "-c",
+            "import yaml; print(yaml.safe_load(open('recipes/paperclip-reporting/compose.yml'))"
+            "['services']['reporting']['image'])",
+            capture=True,
+        ).strip()
+        services["hermes-dispatch"] = {
+            "image": image,
+            "read_only": True,
+            "user": "1000:1000",
+            "cap_drop": ["ALL"],
+            "security_opt": ["no-new-privileges:true"],
+            "networks": {"gateways": {"aliases": ["campo-hermes"]}},
+            "volumes": [
+                f"{ROOT}/sandbox/dispatch.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro",
+                f"{pem}:/run/hermes.pem:ro",
+            ],
+            "restart": "unless-stopped",
+        }
+    (PRIVATE / "paperclip.compose.json").write_text(json.dumps({"services": services}))
 
 
 def prepare_files() -> None:
@@ -268,7 +276,11 @@ def prepare_guest(*, cached: bool = False) -> None:
 
 
 def hermes_config(
-    inventory: dict[str, Any], paperclip_port: int, bridge_key: str, bot: dict[str, Any]
+    inventory: dict[str, Any],
+    paperclip_port: int,
+    bridge_key: str,
+    bot: dict[str, Any],
+    model: dict[str, Any],
 ) -> None:
     files = PRIVATE / "hermes.compose.json"
     files.write_text(
@@ -276,13 +288,20 @@ def hermes_config(
             {
                 "services": {
                     PROFILE: {
+                        "networks": {"model": {"gw_priority": 1}},
                         "volumes": [
                             f"{ROOT}/examples/native-hermes-hire/report.py:/opt/native-hire/report.py:ro",
                             f"{STATE}/paperclip/upstream/packages/adapters/hermes/skills/paperclip-task-bridge/"
                             "paperclip-task.mjs:/opt/native-hire/paperclip-task.mjs:ro",
-                        ]
+                        ],
                     }
-                }
+                },
+                "networks": {
+                    "model": {
+                        "driver": "bridge",
+                        "driver_opts": {"com.docker.network.bridge.name": MODEL_BRIDGE},
+                    }
+                },
             }
         )
     )
@@ -293,7 +312,7 @@ def hermes_config(
         f"ZULIP_EMAIL={bot['email']}\nZULIP_API_KEY={bot['api_key']}\nZULIP_SITE=https://{CHAT}\n"
         f"ZULIP_ALLOWED_USERS={bot['owner_email']}\nZULIP_OWNER_EMAIL={bot['owner_email']}\n"
         "ZULIP_CHATMODE=onmessage\nZULIP_DM_POLICY=allowlist\n"
-        "ZULIP_REQUIRE_MENTION=true\nOPENAI_API_KEY=campo-local-demo\n"
+        "ZULIP_REQUIRE_MENTION=true\n"
     )
     policy = json.loads(
         (ROOT / "examples/native-hermes-hire/policy.example.json").read_text()
@@ -302,9 +321,8 @@ def hermes_config(
     settings["plugins"] = {"enabled": ["zulip"]}
     settings["gateway"] = {"platforms": {"zulip": {"enabled": True}}}
     settings["model"].update(
-        default="fixture",
-        base_url=f"http://{MODEL}:18765/v1",
-        api_key="campo-local-demo",
+        default=model["name"],
+        base_url=f"http://{MODEL_HOST}:{model['port']}/v1",
     )
     inventory["stack_components"]["hermes"] = {
         "mode": "managed",
@@ -317,50 +335,16 @@ def hermes_config(
                 "profile": PROFILE,
                 "env_file": str(env),
                 "configuration": settings,
-                "instructions": "Handle the Campo sample task and greet the owner in Zulip.",
+                "instructions": (
+                    "Work from the owner's brief. Use the reporting tool to put the "
+                    "full result in a comment on the assigned Paperclip task and mark "
+                    "it done. Pass the task's short identifier by itself, for example "
+                    "CAM-1, without its title. Use the Run ID from this assignment."
+                ),
             }
         ],
     }
     inventory["stack_sensitive"]["hermes"] = {"compose_overlay": str(files)}
-
-
-def demo_model() -> None:
-    if run("docker", "ps", "-aq", "--filter", f"name=^{MODEL}$", capture=True).strip():
-        run("docker", "start", MODEL)
-        return
-    # Use the pinned base already declared for the Hermes recipe.
-    jinja_python = str(ROOT.parent / "venv/bin/python")
-    image = run(
-        jinja_python,
-        "-c",
-        "import yaml; print(yaml.safe_load(open('catalog/components.yml'))['stack_catalog']['hermes']['image'])",
-        capture=True,
-    ).strip()
-    run(
-        "docker",
-        "run",
-        "-d",
-        "--name",
-        MODEL,
-        "--network",
-        NETWORK,
-        "--restart",
-        "unless-stopped",
-        "--read-only",
-        "--cap-drop",
-        "ALL",
-        "--security-opt",
-        "no-new-privileges:true",
-        "--user",
-        "1000:1000",
-        "--mount",
-        f"type=bind,src={ROOT}/tests/native_hermes_hire/model.py,dst=/demo.py,readonly",
-        "--entrypoint",
-        "/opt/hermes/.venv/bin/python",
-        image,
-        "/demo.py",
-        "--listen-all",
-    )
 
 
 def require_guest() -> None:
@@ -426,37 +410,47 @@ def stage_prepared_sources(inventory: dict[str, Any]) -> None:
         inventory["stack_components"][name]["offline"] = True
 
 
-def main(ports: dict[str, int]) -> None:
+def main(ports: dict[str, int], model: dict[str, Any] | None = None) -> None:
     os.umask(0o077)
     require_guest()
     image = prepared_image(required=os.environ.get("CAMPO_REQUIRE_PREPARED") == "1")
     admit_instance(os.environ.get("CAMPO_INSTANCE_ID", ""), prepared=image is not None)
-    if (PRIVATE / "proof.json").is_file():
-        print(
-            "Reusing the existing sandbox. Use sandbox status to see its initial task and chat."
-        )
+    if (PRIVATE / "installed").is_file():
+        if model is not None:
+            check_hermes_model(PROFILE, model["name"], model["port"])
         return
     PRIVATE.mkdir(mode=0o700, exist_ok=True)
+    if model is not None:
+        (PRIVATE / "model.json").write_text(json.dumps(model) + "\n")
     prepare_files()
     inventory = config(ports)
     if image is not None:
         stage_prepared_sources(inventory)
     prepare_guest(cached=image is not None)
-    prepare_dispatch()
+    prepare_dispatch(with_agent=model is not None)
+    if model is None:
+        inventory["stack_components"]["paperclip"].pop("ca_bundle_file")
     play(inventory)
-    configured = owner_setup(
-        ports,
-        PRIVATE,
-        EMAIL,
-        token,
-        CHAT,
+    configured = owner_setup(ports, PRIVATE, EMAIL, token, with_agent=model is not None)
+    if model is not None and configured is not None:
+        start_hermes(inventory, ports["paperclip"], configured, model, image)
+    (PRIVATE / "installed").touch()
+
+
+def start_hermes(
+    inventory: dict[str, Any],
+    paperclip_port: int,
+    configured: Agent,
+    model: dict[str, Any],
+    image: str | None,
+) -> None:
+    hermes_config(
+        inventory, paperclip_port, configured.bridge_key, configured.bot, model
     )
-    demo_model()
-    hermes_config(inventory, ports["paperclip"], configured.bridge_key, configured.bot)
     if image is not None:
         inventory["stack_components"]["hermes"]["runtime_image"] = image
     play(inventory)
-    wait_for_http(configured.paperclip, "/api/health")
+    check_hermes_model(PROFILE, model["name"], model["port"])
     gateway_state = (
         STATE / f"hermes/roles/{PROFILE}/profiles/{PROFILE}/gateway_state.json"
     )
@@ -468,24 +462,17 @@ def main(ports: dict[str, int]) -> None:
         lambda state: state.get("platforms", {}).get("zulip", {}).get("state")
         == "connected",
     )
-    evidence = proof(configured)
-    (PRIVATE / "proof.json").write_text(json.dumps(evidence, indent=2) + "\n")
-    print(json.dumps(evidence, indent=2))
+    activate_agent(configured)
 
 
 if __name__ == "__main__":
     if sys.argv[1] == "--status":
+        if not (PRIVATE / "installed").exists():
+            print("Setup is incomplete. Run sandbox up to finish.")
         print(
             run(
                 "docker", "ps", "--format", "{{.Names}}: {{.Status}}", capture=True
             ).strip()
         )
-        if (PRIVATE / "proof.json").exists():
-            print("Initial task and chat results")
-            print((PRIVATE / "proof.json").read_text())
-        else:
-            print(
-                "Sample task and chat have not passed yet. Run sandbox up to finish setup."
-            )
     else:
-        main(json.loads(sys.argv[1]))
+        main(json.loads(sys.argv[1]), json.loads(sys.argv[2]))
