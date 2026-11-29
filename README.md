@@ -70,9 +70,10 @@ Git repository you want to work on.
    you want the agent to work from. The starter agent has no Git credentials.
 2. In Paperclip, create an issue in the **Sandbox** project. Give it a brief such as
    “Draft a shorter setup guide for this project. Keep the required steps and flag
-   anything a new user would have to look up.” Paste the source excerpt into the
-   description, assign **Campo Agent**, and set the issue to `Todo`. The agent posts its
-   result on that issue. You can also message **Campo Agent** in Zulip.
+   anything a new user would have to look up. Post the draft on this task.” Paste the
+   source excerpt into the description, assign **Campo Agent**, and set the issue to
+   `Todo`. The agent posts its result on that issue. You can also message **Campo
+   Agent** in Zulip.
 3. See the [sandbox guide](docs/sandbox.md) to give Forgejo collaborators access, import
    more repositories, or
    [export a tested branch](docs/sandbox.md#collect-the-tested-commit).

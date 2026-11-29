@@ -336,8 +336,10 @@ def hermes_config(
                 "env_file": str(env),
                 "configuration": settings,
                 "instructions": (
-                    "Work from the owner's brief. In Paperclip, use the reporting "
-                    "tool to leave your result on the assigned task and mark it done."
+                    "Work from the owner's brief. Use the reporting tool to put the "
+                    "full result in a comment on the assigned Paperclip task and mark "
+                    "it done. Pass the task's short identifier by itself, for example "
+                    "CAM-1, without its title. Use the Run ID from this assignment."
                 ),
             }
         ],
