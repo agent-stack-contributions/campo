@@ -7,6 +7,7 @@ from typing import Literal
 from uuid import UUID
 
 from mcp.server.mcpserver import MCPServer  # type: ignore[import-not-found]
+from mcp.server.mcpserver.exceptions import ToolError  # type: ignore[import-not-found]
 
 server = MCPServer("Paperclip reporting", log_level="WARNING")
 
@@ -44,14 +45,14 @@ def report_task(
         check=False,
     )
     if result.returncode:
-        return report_error(result.stdout)
+        raise ToolError(report_error(result.stdout))
     report = json.loads(result.stdout)
     if not isinstance(report, dict):
         raise RuntimeError("The Paperclip task helper returned an invalid report")
     return report
 
 
-def report_error(output: str) -> dict[str, object]:
+def report_error(output: str) -> str:
     # The native helper reports API failures as JSON on stdout. Forward the status
     # and a recovery hint without copying arbitrary server text into the tool result.
     try:
@@ -60,16 +61,16 @@ def report_error(output: str) -> dict[str, object]:
         failure = None
     status = failure.get("status") if isinstance(failure, dict) else None
     if status == 404:
-        return {
-            "status": status,
-            "error": "Paperclip could not find this issue. Use the exact issue ID (such as CAM-1) or UUID from the assignment, without the title.",
-        }
+        return (
+            "Paperclip could not find this issue (HTTP 404). "
+            "Use the issue ID or UUID from the assignment, without the title."
+        )
     if type(status) is int and 400 <= status < 600:
-        return {
-            "status": status,
-            "error": f"Paperclip rejected the report (HTTP {status}). Check your assignment, current run ID and requested status.",
-        }
-    return {"error": "The Paperclip task helper could not send the report."}
+        return (
+            f"Paperclip rejected the report (HTTP {status}). "
+            "Check your assignment, current run ID and requested status."
+        )
+    return "The Paperclip task helper could not send the report."
 
 
 if __name__ == "__main__":
