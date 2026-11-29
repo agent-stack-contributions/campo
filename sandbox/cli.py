@@ -317,6 +317,9 @@ class Sandbox:
         self.guest("mkdir", "-p", GUEST + "/source")
         self.guest("tar", "-xf", "-", "-C", GUEST + "/source", data=payload)
         model = config.get("model")
+        guest_model = (
+            {k: v for k, v in model.items() if k != "api_key_file"} if model else None
+        )
         self.guest(
             "env",
             f"PYTHONPATH={GUEST}/source",
@@ -326,9 +329,11 @@ class Sandbox:
             "-m",
             "sandbox.install",
             json.dumps(config["ports"]),
-            json.dumps(model),
+            json.dumps(guest_model),
             # The endpoint key travels over stdin only, never the guest's argv.
-            data=json.dumps({"api_key": endpoint_key(model) if model else None}).encode(),
+            data=json.dumps(
+                {"api_key": endpoint_key(model) if model else None}
+            ).encode(),
         )
 
     def check_ready(self) -> None:
@@ -475,7 +480,10 @@ def main() -> None:
             parser.error(
                 "Use --model and --model-port (1-65535) together with sandbox up."
             )
-        if args.model_api_key_file is not None and not args.model_api_key_file.is_file():
+        if (
+            args.model_api_key_file is not None
+            and not args.model_api_key_file.is_file()
+        ):
             parser.error(
                 f"--model-api-key-file {args.model_api_key_file} is not a readable "
                 "file. Point it at a file containing the model endpoint key."

@@ -2,6 +2,7 @@
 
 import http.client
 import json
+import re
 import socket
 import ssl
 import subprocess
@@ -36,6 +37,8 @@ def endpoint_key(model: dict[str, object]) -> str | None:
             f"The model endpoint key file {path} is empty. Write the endpoint "
             "key to it before launching the sandbox."
         )
+    if not re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", key):
+        raise RuntimeError("The model endpoint key must be a single bearer token.")
     return key
 
 
@@ -158,8 +161,10 @@ def check_hermes_model(
         "with connection.getresponse() as response:\n"
         "    if response.status in (401, 403):\n"
         "        sys.stdout.write('CAMPO_AUTH_' + str(response.status))\n"
+        "    elif response.status == 200:\n"
+        "        sys.stdout.buffer.write(response.read(128 * 1024))\n"
         "    else:\n"
-        "        sys.stdout.buffer.write(response.read(128 * 1024))"
+        "        sys.exit(1)"
     )
     argv = ["exec"]
     if api_key:
@@ -186,7 +191,7 @@ def check_hermes_model(
     ) as error:
         raise model_check_failure(address, port) from error
     if response.startswith("CAMPO_AUTH_"):
-        raise auth_failure(address, int(response[len("CAMPO_AUTH_"):]), api_key)
+        raise auth_failure(address, int(response[len("CAMPO_AUTH_") :]), api_key)
     try:
         models = json.loads(response)["data"]
     except (KeyError, TypeError, ValueError) as error:

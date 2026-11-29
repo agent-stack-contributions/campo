@@ -6,6 +6,7 @@ import socket
 import ssl
 import stat
 import time
+from typing import Any
 
 import pytest
 import yaml
@@ -367,7 +368,7 @@ def test_resume_keeps_model_check_visible(guest, monkeypatch):
 
 def hermes_guest(guest, monkeypatch, *, fresh=True):
     """Prepare the fake guest bits hermes_config reads; returns the guest tmp path."""
-    policy = (install.ROOT / "examples" / "native-hermes-hire")
+    policy = install.ROOT / "examples" / "native-hermes-hire"
     policy.mkdir(parents=True)
     (policy / "policy.example.json").write_bytes(
         (cli.REPO / "examples/native-hermes-hire/policy.example.json").read_bytes()
@@ -379,12 +380,17 @@ def hermes_guest(guest, monkeypatch, *, fresh=True):
 
 
 def hermes_configuration(model, api_key=None):
-    inventory = {"stack_components": {}, "stack_sensitive": {}}
+    inventory: dict[str, Any] = {"stack_components": {}, "stack_sensitive": {}}
     install.hermes_config(
         inventory,
         3100,
-        "bridge-key",
-        {"email": "bot@t", "api_key": "bot-key", "owner_email": "owner@t"},
+        services.Agent(
+            paperclip=services.Api("http://127.0.0.1"),
+            company="company",
+            agent="agent",
+            bridge_key="bridge-key",
+            bot={"email": "bot@t", "api_key": "bot-key", "owner_email": "owner@t"},
+        ),
         model,
         api_key,
     )
@@ -427,7 +433,7 @@ def test_endpoint_key_never_reaches_state_or_logs(guest, monkeypatch):
     hermes_guest(guest, monkeypatch, fresh=False)
     monkeypatch.setattr(install, "run", lambda *args, **kwargs: "")
     monkeypatch.setattr(install, "stage_prepared_sources", lambda _inventory: None)
-    written = {}
+    written: dict[str, Any] = {}
     monkeypatch.setattr(
         install, "play", lambda inventory: written.setdefault("inventory", inventory)
     )
@@ -439,7 +445,7 @@ def test_endpoint_key_never_reaches_state_or_logs(guest, monkeypatch):
         install,
         "owner_setup",
         lambda *_args, **_kwargs: services.Agent(
-            paperclip=None,
+            paperclip=services.Api("http://127.0.0.1"),
             company="c",
             agent="a",
             bridge_key="bk",
@@ -480,6 +486,8 @@ def test_resume_uses_stored_endpoint_key(guest, monkeypatch):
     )
     install.main({}, {"name": "gpt-5", "port": 4000})
     assert seen == ["stored-secret"]
+    with pytest.raises(RuntimeError, match="Use a new sandbox name"):
+        install.main({}, {"name": "gpt-5", "port": 4000}, "replacement-key")
 
 
 def test_build_model_records_transport_and_key_file(tmp_path):

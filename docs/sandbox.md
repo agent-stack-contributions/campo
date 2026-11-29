@@ -56,6 +56,28 @@ want to keep before `destroy`, which deletes the disk, repositories and credenti
 after confirmation. Add `--yes` to delete without a prompt. Lima may keep the downloaded
 Ubuntu image in its cache.
 
+## Use a Codex-compatible model gateway
+
+Campo uses Chat Completions by default. Choose Responses if your model gateway requires
+that protocol. The gateway must listen on the Lima host's loopback address, list the
+selected model at `/v1/models` and serve `/v1/responses`.
+
+For a ChatGPT subscription, sign in on the trusted gateway host using a supported
+integration such as
+[LiteLLM's ChatGPT provider](https://docs.litellm.ai/docs/providers/chatgpt). Give Campo
+a temporary gateway key with access to the selected model. Keep the ChatGPT login and
+any gateway admin key on the trusted host.
+
+```sh
+./campo sandbox up codex \
+  --model gpt-6.2-sol --model-port 4000 --model-transport responses \
+  --model-api-key-file /path/to/sandbox-model.key
+```
+
+Use the model name your gateway lists. Campo keeps the same Hermes runtime and tools.
+Billing and model access depend on the gateway you configure. Use a new sandbox name to
+switch models or change its endpoint key.
+
 ## Start from a prepared disk
 
 If you have a prepared Campo disk and its matching `.sha256` file, put them in the same

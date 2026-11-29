@@ -99,18 +99,6 @@ def read_model_key() -> str | None:
     return path.read_text().strip() or None
 
 
-def save_model_key(api_key: str | None) -> str | None:
-    """Keep the endpoint key in the private 0600 store so later launches can reuse it.
-
-    The key never enters model.json, the inventory or any committed file; only the
-    profile's private env file carries it, referenced as a key_env name in config.
-    """
-    if api_key:
-        (PRIVATE / "model-key").write_text(api_key + "\n")
-        return api_key
-    return read_model_key()
-
-
 def token(name: str) -> str:
     path = PRIVATE / name
     if not path.exists():
@@ -301,8 +289,7 @@ def prepare_guest(*, cached: bool = False) -> None:
 def hermes_config(
     inventory: dict[str, Any],
     paperclip_port: int,
-    bridge_key: str,
-    bot: dict[str, Any],
+    configured: Agent,
     model: dict[str, Any],
     api_key: str | None = None,
 ) -> None:
@@ -329,18 +316,18 @@ def hermes_config(
             }
         )
     )
+    bot = configured.bot
     env = PRIVATE / "hermes.env"
-    lines = [
+    env.write_text(
         f"API_SERVER_HOST=0.0.0.0\nAPI_SERVER_PORT=8642\nAPI_SERVER_KEY={token('gateway-key')}\n"
-        f"PAPERCLIP_API_URL=http://paperclip:{paperclip_port}\nPAPERCLIP_BRIDGE_API_KEY={bridge_key}\n"
+        f"PAPERCLIP_API_URL=http://paperclip:{paperclip_port}\nPAPERCLIP_BRIDGE_API_KEY={configured.bridge_key}\n"
         f"ZULIP_EMAIL={bot['email']}\nZULIP_API_KEY={bot['api_key']}\nZULIP_SITE=https://{CHAT}\n"
         f"ZULIP_ALLOWED_USERS={bot['owner_email']}\nZULIP_OWNER_EMAIL={bot['owner_email']}\n"
         "ZULIP_CHATMODE=onmessage\nZULIP_DM_POLICY=allowlist\n"
         "ZULIP_REQUIRE_MENTION=true"
         + (f"\n{MODEL_KEY_ENV}=" + api_key if api_key else "")
         + "\n"
-    ]
-    env.write_text(lines[0])
+    )
     policy = json.loads(
         (ROOT / "examples/native-hermes-hire/policy.example.json").read_text()
     )
@@ -462,13 +449,17 @@ def main(
     admit_instance(os.environ.get("CAMPO_INSTANCE_ID", ""), prepared=image is not None)
     if (PRIVATE / "installed").is_file():
         if model is not None:
-            check_hermes_model(
-                PROFILE, model["name"], model["port"], api_key or read_model_key()
-            )
+            saved_key = read_model_key()
+            if api_key is not None and api_key != saved_key:
+                raise RuntimeError(
+                    "Use a new sandbox name to change the model endpoint key."
+                )
+            check_hermes_model(PROFILE, model["name"], model["port"], saved_key)
         return
     PRIVATE.mkdir(mode=0o700, exist_ok=True)
     if model is not None:
-        api_key = save_model_key(api_key)
+        if api_key is not None:
+            (PRIVATE / "model-key").write_text(api_key + "\n")
         (PRIVATE / "model.json").write_text(json.dumps(model) + "\n")
     prepare_files()
     inventory = config(ports)
@@ -481,7 +472,7 @@ def main(
     play(inventory)
     configured = owner_setup(ports, PRIVATE, EMAIL, token, with_agent=model is not None)
     if model is not None and configured is not None:
-        start_hermes(inventory, ports["paperclip"], configured, model, image, api_key)
+        start_hermes(inventory, ports["paperclip"], configured, model, image)
     (PRIVATE / "installed").touch()
 
 
@@ -491,16 +482,9 @@ def start_hermes(
     configured: Agent,
     model: dict[str, Any],
     image: str | None,
-    api_key: str | None = None,
 ) -> None:
-    hermes_config(
-        inventory,
-        paperclip_port,
-        configured.bridge_key,
-        configured.bot,
-        model,
-        api_key,
-    )
+    api_key = read_model_key()
+    hermes_config(inventory, paperclip_port, configured, model, api_key)
     if image is not None:
         inventory["stack_components"]["hermes"]["runtime_image"] = image
     play(inventory)
@@ -530,9 +514,9 @@ if __name__ == "__main__":
         )
     else:
         # The endpoint credential travels over stdin only, never guest argv.
-        secrets = json.loads(sys.stdin.read() or "{}")
+        model_credentials = json.loads(sys.stdin.read() or "{}")
         main(
             json.loads(sys.argv[1]),
             json.loads(sys.argv[2]),
-            secrets.get("api_key"),
+            model_credentials.get("api_key"),
         )
