@@ -15,7 +15,7 @@ from typing import Any, BinaryIO
 from uuid import uuid4
 
 from sandbox import handoff
-from sandbox.health import check_forwarded, check_host_model
+from sandbox.health import check_forwarded, check_host_model, endpoint_key
 
 REPO = Path(__file__).resolve().parent.parent
 GUEST = "/home/campo.guest/.local/share/campo"
@@ -246,7 +246,7 @@ class Sandbox:
                 command([git, "rev-parse", "HEAD"], capture=True).decode().strip()
             )
             if model is not None:
-                check_host_model(model["name"], model["port"])
+                check_host_model(model["name"], model["port"], endpoint_key(model))
             self.create(revision, image, model)
         elif image is not None and self.read().get("base") != str(image):
             raise RuntimeError("Use a new sandbox name to select another base.")
@@ -316,6 +316,7 @@ class Sandbox:
         payload = command([git, "archive", config["revision"]], capture=True)
         self.guest("mkdir", "-p", GUEST + "/source")
         self.guest("tar", "-xf", "-", "-C", GUEST + "/source", data=payload)
+        model = config.get("model")
         self.guest(
             "env",
             f"PYTHONPATH={GUEST}/source",
@@ -325,7 +326,9 @@ class Sandbox:
             "-m",
             "sandbox.install",
             json.dumps(config["ports"]),
-            json.dumps(config.get("model")),
+            json.dumps(model),
+            # The endpoint key travels over stdin only, never the guest's argv.
+            data=json.dumps({"api_key": endpoint_key(model) if model else None}).encode(),
         )
 
     def check_ready(self) -> None:
@@ -439,8 +442,30 @@ def main() -> None:
     parser.add_argument(
         "--model-port", type=int, help="port of the model server on host loopback"
     )
+    parser.add_argument(
+        "--model-transport",
+        choices=("chat_completions", "responses"),
+        default="chat_completions",
+        help=(
+            "wire transport of the model endpoint: OpenAI Chat Completions "
+            "(default) or OpenAI Responses for a Codex-compatible gateway"
+        ),
+    )
+    parser.add_argument(
+        "--model-api-key-file",
+        type=Path,
+        help=(
+            "file holding the endpoint-scoped key for the model endpoint; "
+            "never pass a key directly on the command line"
+        ),
+    )
     args = parser.parse_args()
-    if args.model is not None or args.model_port is not None:
+    if (
+        args.model is not None
+        or args.model_port is not None
+        or args.model_transport != "chat_completions"
+        or args.model_api_key_file is not None
+    ):
         if (
             args.action != "up"
             or not args.model
@@ -449,6 +474,11 @@ def main() -> None:
         ):
             parser.error(
                 "Use --model and --model-port (1-65535) together with sandbox up."
+            )
+        if args.model_api_key_file is not None and not args.model_api_key_file.is_file():
+            parser.error(
+                f"--model-api-key-file {args.model_api_key_file} is not a readable "
+                "file. Point it at a file containing the model endpoint key."
             )
     if args.base is not None and args.action != "up":
         parser.error("--base applies to sandbox up")
@@ -481,9 +511,21 @@ def operate(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
             parser.exit(1, f"Campo: {error}\n")
 
 
+def build_model(args: argparse.Namespace) -> dict[str, Any] | None:
+    """Model selection persisted in sandbox state and handed to the guest."""
+    if not args.model:
+        return None
+    model: dict[str, Any] = {"name": args.model, "port": args.model_port}
+    if args.model_transport != "chat_completions":
+        model["transport"] = args.model_transport
+    if args.model_api_key_file is not None:
+        model["api_key_file"] = str(args.model_api_key_file.resolve())
+    return model
+
+
 def dispatch(lab: Sandbox, args: argparse.Namespace) -> None:
     if args.action == "up":
-        model = {"name": args.model, "port": args.model_port} if args.model else None
+        model = build_model(args)
         lab.up(args.base.resolve() if args.base is not None else None, model)
         return
     if not lab.state.is_file():

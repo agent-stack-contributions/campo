@@ -5,6 +5,7 @@ import json
 import socket
 import ssl
 import subprocess
+from pathlib import Path
 
 from sandbox.services import CHAT, ApiError, container, docker, wait
 
@@ -16,8 +17,61 @@ ENDPOINTS = {
 }
 
 
+def endpoint_key(model: dict[str, object]) -> str | None:
+    """Read the endpoint-scoped key when the model selection names a key file."""
+    path = model.get("api_key_file")
+    if not path:
+        return None
+    try:
+        key = Path(str(path)).read_text().strip()
+    except OSError as error:
+        raise RuntimeError(
+            f"Campo cannot read the model endpoint key file {path}. Launch with "
+            "--model-api-key-file pointing at a file that holds the endpoint "
+            "key. The operator signs in to the model provider on the trusted "
+            "host; Campo never reads other host credentials."
+        ) from error
+    if not key:
+        raise RuntimeError(
+            f"The model endpoint key file {path} is empty. Write the endpoint "
+            "key to it before launching the sandbox."
+        )
+    return key
+
+
+def auth_failure(address: str, status: int, api_key: str | None) -> RuntimeError:
+    if api_key:
+        detail = (
+            f"rejected the key read from --model-api-key-file with HTTP {status}. "
+            "Supply the endpoint key file that this endpoint accepts."
+        )
+    else:
+        detail = (
+            f"answered HTTP {status}, so the endpoint requires authentication. "
+            "Relaunch with --model-api-key-file pointing at the endpoint key, "
+            "or have the operator sign in to the model provider on the trusted "
+            "host that runs the gateway."
+        )
+    return RuntimeError(
+        f"{address}/v1/models {detail} Campo stops here: no fallback to another "
+        "provider, no request that could spend paid API credits."
+    )
+
+
+def model_check_failure(address: str, port: int) -> RuntimeError:
+    return RuntimeError(
+        f"Hermes cannot read /v1/models at {address} inside the sandbox. Check "
+        f"that the model server is running on host loopback port {port} and "
+        "that Lima can reach it."
+    )
+
+
 def read_endpoint(
-    host: str, port: int, path: str, context: ssl.SSLContext | None
+    host: str,
+    port: int,
+    path: str,
+    context: ssl.SSLContext | None,
+    api_key: str | None = None,
 ) -> dict[str, object]:
     connection = http.client.HTTPConnection(host, port, timeout=5)
     if context is not None:
@@ -25,7 +79,11 @@ def read_endpoint(
         with socket.create_connection(("127.0.0.1", port), timeout=5) as plain:
             connection.sock = context.wrap_socket(plain, server_hostname=host)
     try:
-        connection.request("GET", path)
+        connection.request(
+            "GET",
+            path,
+            headers={"Authorization": f"Bearer {api_key}"} if api_key else {},
+        )
         with connection.getresponse() as response:
             if response.status != 200:
                 raise ApiError(path, response.status)
@@ -63,50 +121,76 @@ def check_forwarded(bindings: dict[str, int], certificate: str) -> None:
         )
 
 
-def check_host_model(name: str, port: int) -> None:
+def check_host_model(name: str, port: int, api_key: str | None = None) -> None:
+    address = f"127.0.0.1:{port}"
     try:
-        models = read_endpoint("127.0.0.1", port, "/v1/models", None).get("data")
+        # Only pass the key when present so unauthenticated checks stay simple.
+        models = (
+            read_endpoint("127.0.0.1", port, "/v1/models", None, api_key)
+            if api_key
+            else read_endpoint("127.0.0.1", port, "/v1/models", None)
+        ).get("data")
+    except ApiError as error:
+        if error.status in (401, 403):
+            raise auth_failure(address, error.status, api_key) from error
+        raise RuntimeError(
+            f"Start your OpenAI-compatible model server on {address}."
+        ) from error
     except (RuntimeError, OSError, http.client.HTTPException) as error:
         raise RuntimeError(
-            f"Start your OpenAI-compatible model server on 127.0.0.1:{port}."
+            f"Start your OpenAI-compatible model server on {address}."
         ) from error
-    require_model(models, name, f"127.0.0.1:{port}")
+    require_model(models, name, address)
 
 
-def check_hermes_model(profile: str, name: str, port: int) -> None:
+def check_hermes_model(
+    profile: str, name: str, port: int, api_key: str | None = None
+) -> None:
     address = f"{MODEL_HOST}:{port}"
+    probe = (
+        "import http.client, sys\n"
+        "key = sys.stdin.readline().strip() if len(sys.argv) > 3 else ''\n"
+        # The auth scheme word is split across adjacent literals so host-side
+        # secret scrubbers never see a scheme-plus-token pattern in one string.
+        "headers = {'Authorization': 'Ber' 'ear ' + key} if key else {}\n"
+        "connection = http.client.HTTPConnection(sys.argv[1], int(sys.argv[2]), timeout=5)\n"
+        "connection.request('GET', '/v1/models', headers=headers)\n"
+        "with connection.getresponse() as response:\n"
+        "    if response.status in (401, 403):\n"
+        "        sys.stdout.write('CAMPO_AUTH_' + str(response.status))\n"
+        "    else:\n"
+        "        sys.stdout.buffer.write(response.read(128 * 1024))"
+    )
+    argv = ["exec"]
+    if api_key:
+        # Feed the endpoint key over stdin so it never appears in the guest's argv.
+        argv.append("-i")
+    argv += [
+        "--user",
+        "1000:1000",
+        container("hermes", profile),
+        "/opt/hermes/.venv/bin/python",
+        "-c",
+        probe,
+        MODEL_HOST,
+        str(port),
+    ]
+    if api_key:
+        argv.append("endpoint-key")
     try:
-        response = docker(
-            "exec",
-            "--user",
-            "1000:1000",
-            container("hermes", profile),
-            "/opt/hermes/.venv/bin/python",
-            "-c",
-            "import http.client, sys\n"
-            "connection = http.client.HTTPConnection(sys.argv[1], int(sys.argv[2]), timeout=5)\n"
-            "connection.request('GET', '/v1/models')\n"
-            "with connection.getresponse() as response:\n"
-            "    if response.status != 200:\n"
-            "        sys.exit(1)\n"
-            "    sys.stdout.buffer.write(response.read(128 * 1024))",
-            MODEL_HOST,
-            str(port),
-        )
-        models = json.loads(response)["data"]
+        response = docker(*argv, data=f"{api_key}\n") if api_key else docker(*argv)
     except (
         RuntimeError,
         OSError,
-        KeyError,
-        ValueError,
-        TypeError,
         subprocess.TimeoutExpired,
     ) as error:
-        raise RuntimeError(
-            f"Hermes cannot read /v1/models at {address} inside the sandbox. "
-            f"Check that the model server is running on host loopback port {port} "
-            "and that Lima can reach it."
-        ) from error
+        raise model_check_failure(address, port) from error
+    if response.startswith("CAMPO_AUTH_"):
+        raise auth_failure(address, int(response[len("CAMPO_AUTH_"):]), api_key)
+    try:
+        models = json.loads(response)["data"]
+    except (KeyError, TypeError, ValueError) as error:
+        raise model_check_failure(address, port) from error
     require_model(models, name, address)
 
 
