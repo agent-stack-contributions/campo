@@ -182,6 +182,7 @@ def enroll_agent(
             "adapterConfig": {
                 "apiBaseUrl": "https://campo-hermes:8443",
                 "sessionKeyStrategy": "run",
+                "timeoutSec": 3600,
                 "apiKey": {
                     "type": "secret_ref",
                     "secretId": saved_key["id"],

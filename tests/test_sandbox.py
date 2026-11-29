@@ -12,6 +12,23 @@ from ruamel.yaml import YAML
 from sandbox import cache, cli, install, services
 
 
+def test_starter_agent_has_one_hour_for_a_run(tmp_path, monkeypatch):
+    config = {}
+
+    def capture_agent(_api, _route, name, fields):
+        if name == services.BOT_NAME:
+            config.update(fields["adapterConfig"])
+        return {"id": "fixture"}
+
+    monkeypatch.setattr(services, "find_or_create", capture_agent)
+    (tmp_path / "paperclip-reporting-key").write_text("fixture")
+    services.enroll_agent(
+        services.Api("http://127.0.0.1"), "company", "project", tmp_path, "fixture"
+    )
+
+    assert config["timeoutSec"] == 3600
+
+
 def test_existing_proof_cannot_skip_incompatible_base(guest):
     (cache.PREPARED / "manifest.json").write_text(
         json.dumps({"inputs": "outdated", "hermes_image": "unused"})

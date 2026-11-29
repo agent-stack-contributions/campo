@@ -145,6 +145,10 @@ Configuration changes refuse to interrupt an active role. The operator drains an
 it first. Project admission, scoped task keys and approved Hermes slot settings remain
 separate from standing role reconciliation.
 
+The playbook gives each role one hour per Paperclip run. Override it with
+`task_timeout_seconds` on the role. If you create a Hermes Gateway agent directly in
+Paperclip, set **Timeout seconds** to `3600` to use the Campo default.
+
 Synthetic API tests cover the request and response shapes. To verify that a real hire
 reaches readiness, reports its task and retires, run the
 [managed profile test](../qualification/native-hermes-hire/README.md) against native
