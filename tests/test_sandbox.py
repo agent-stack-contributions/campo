@@ -1,9 +1,12 @@
 """Exercise sandbox startup and cache admission without starting a VM."""
 
+import argparse
 import json
+import socket
 import time
 
 import pytest
+import yaml
 
 from sandbox import cache, cli, install, services
 
@@ -89,6 +92,73 @@ def test_paperclip_and_its_database_restart_after_guest_boot(guest, monkeypatch)
     overlay = json.loads((install.PRIVATE / "paperclip.compose.json").read_text())
     for service in ("server", "db"):
         assert overlay["services"][service]["restart"] == "unless-stopped"
+
+
+def test_prints_guest_credentials_without_capturing_stdout(tmp_path, capfd):
+    lima = tmp_path / "limactl"
+    lima.write_text(
+        "#!/bin/sh\nset -eu\n"
+        'test "$1" = shell && test "$4" = cat\n'
+        "printf '%s\\n' 'Paperclip: sample sign-in' 'Zulip: sample sign-in' "
+        "'Forgejo: sample sign-in'\n"
+    )
+    lima.chmod(0o700)
+    lab = cli.Sandbox(str(lima), tmp_path, "campo-test")
+    lab.state.touch()
+
+    cli.dispatch(lab, argparse.Namespace(action="credentials", name="test"))
+
+    assert capfd.readouterr().out.splitlines() == [
+        "Paperclip: sample sign-in",
+        "Zulip: sample sign-in",
+        "Forgejo: sample sign-in",
+    ]
+
+
+def test_cold_lima_config_has_the_guest_marker_and_probe():
+    config = yaml.safe_load(cli.lima_config({"paperclip": 34567}))
+    assert any("/etc/campo-sandbox" in row["script"] for row in config["provision"])
+    assert "docker info" in config["probes"][0]["script"]
+    assert config["portForwards"][0]["hostIP"] == "127.0.0.1"
+
+
+def test_refuses_a_base_template_without_probes(tmp_path, monkeypatch):
+    template = tmp_path / "qualification/ci/ubuntu-24.04.yaml"
+    template.parent.mkdir(parents=True)
+    template.write_text("provision: []\n")
+    monkeypatch.setattr(cli, "REPO", tmp_path)
+
+    with pytest.raises(RuntimeError, match="missing its probes section"):
+        cli.lima_config({})
+
+
+def test_stopped_sandbox_refuses_an_occupied_port(tmp_path, monkeypatch):
+    lab = cli.Sandbox("limactl", tmp_path, "campo-test")
+    monkeypatch.setattr(lab, "instance_status", lambda: "Stopped")
+    monkeypatch.setattr(lab, "run", lambda *args: pytest.fail("VM must remain stopped"))
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        port = listener.getsockname()[1]
+        lab.state.write_text(json.dumps({"ports": {"zulip": port}}))
+        with pytest.raises(
+            RuntimeError, match=rf"zulip host port 127\.0\.0\.1:{port} is in use"
+        ):
+            lab.up()
+
+
+def test_lima_reports_conflict_after_initial_port_check(tmp_path):
+    lab = cli.Sandbox("limactl", tmp_path, "campo-test")
+    log = tmp_path / "vm" / "campo-test" / "ha.stderr.log"
+    log.parent.mkdir(parents=True)
+    log.write_text(
+        '"error":"listen tcp 127.0.0.1:34567: bind: address already in use"\n'
+    )
+
+    with pytest.raises(
+        RuntimeError, match=r"zulip host port 127\.0\.0\.1:34567 is in use"
+    ):
+        lab.check_forwarding_conflicts({"zulip": 34567})
 
 
 def test_up_checks_forwarded_services_even_when_vm_is_running(tmp_path, monkeypatch):

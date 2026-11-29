@@ -1,6 +1,7 @@
 """Manage a named Campo-owned Lima guest from the release checkout."""
 
 import argparse
+import errno
 import fcntl
 import json
 import os
@@ -47,6 +48,27 @@ def ports() -> dict[str, int]:
             sock.close()
 
 
+def port_conflict(service: str, port: int) -> RuntimeError:
+    return RuntimeError(
+        f"{service} host port 127.0.0.1:{port} is in use. "
+        "Free the port or use a new sandbox name."
+    )
+
+
+def require_free_ports(bindings: dict[str, int]) -> None:
+    for service, port in bindings.items():
+        with socket.socket() as sock:
+            # A previously stopped VM may still have closed connections in TIME_WAIT.
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                sock.bind(("127.0.0.1", port))
+                sock.listen()
+            except OSError as error:
+                if error.errno == errno.EADDRINUSE:
+                    raise port_conflict(service, port) from error
+                raise
+
+
 def lima_config(bindings: dict[str, int], image: Path | None = None) -> str:
     # JSON is also YAML. Only forward the three declared user-facing listeners.
     forwards = [
@@ -58,11 +80,15 @@ def lima_config(bindings: dict[str, int], image: Path | None = None) -> str:
         }
         for port in bindings.values()
     ]
-    base = (REPO / "qualification/ci/ubuntu-24.04.yaml").read_text()
-    base = base.replace(
-        "\nprobes:\n",
-        "\n  - mode: system\n    script: |\n"
-        "      #!/bin/sh\n      printf '%s\\n' lima > /etc/campo-sandbox\nprobes:\n",
+    template = (REPO / "qualification/ci/ubuntu-24.04.yaml").read_text()
+    before, probes, after = template.partition("\nprobes:\n")
+    if not probes:
+        raise RuntimeError("The Ubuntu Lima template is missing its probes section.")
+    base = (
+        before + "\n  - mode: system\n    script: |\n"
+        "      #!/bin/sh\n      printf '%s\\n' lima > /etc/campo-sandbox"
+        + probes
+        + after
     )
     if image is not None:
         fields = image.with_suffix(image.suffix + ".sha256").read_text().split()
@@ -136,7 +162,7 @@ class Sandbox:
         value: dict[str, Any] = json.loads(self.state.read_text())
         return value
 
-    def up(self, image: Path | None = None) -> None:
+    def preflight(self, image: Path | None) -> None:
         if not self.state.exists():
             if shutil.disk_usage(self.state.parent).free < 28 * 1024**3:
                 raise RuntimeError(
@@ -151,8 +177,15 @@ class Sandbox:
             self.create(revision, image)
         elif image is not None and self.read().get("base") != str(image):
             raise RuntimeError("Use a new sandbox name to select another base.")
-        prepared = bool(self.read().get("base"))
+
+    def up(self, image: Path | None = None) -> None:
+        self.preflight(image)
+        config = self.read()
+        prepared = bool(config.get("base"))
+        bindings = config["ports"]
         status = self.instance_status()
+        if status != "Running":
+            require_free_ports(bindings)
         if status is None:
             self.run(
                 "start",
@@ -168,8 +201,13 @@ class Sandbox:
                 self.run("start", "--tty=false", self.name)
         elif status != "Running":
             self.run("start", "--tty=false", self.name)
-        self.install()
-        self.check_ready()
+        try:
+            self.install()
+            self.check_ready()
+        except (RuntimeError, OSError, subprocess.SubprocessError):
+            self.check_forwarding_conflicts(bindings)
+            raise
+        self.check_forwarding_conflicts(bindings)
         self.urls()
 
     def create(self, revision: str, image: Path | None) -> None:
@@ -212,6 +250,19 @@ class Sandbox:
             "cat", GUEST + "/private/zulip.crt", capture=True
         ).decode()
         check_forwarded(self.read()["ports"], certificate)
+
+    def check_forwarding_conflicts(self, bindings: dict[str, int]) -> None:
+        # Lima reports forwarding bind errors in its per-start host-agent log.
+        log = self.state.parent / "vm" / self.name / "ha.stderr.log"
+        if not log.is_file():
+            return
+        with log.open(errors="replace") as source:
+            for line in source:
+                if "address already in use" not in line:
+                    continue
+                for service, port in bindings.items():
+                    if re.search(rf"127\.0\.0\.1:{port}\b", line):
+                        raise port_conflict(service, port)
 
     def urls(self) -> None:
         bindings = self.read()["ports"]
@@ -285,6 +336,7 @@ def dispatch(lab: Sandbox, args: argparse.Namespace) -> None:
         case "status":
             lab.status()
         case "credentials":
+            # Stream directly to stdout. Capturing would unnecessarily retain the secrets.
             lab.guest("cat", GUEST + "/private/credentials.txt")
         case "stop":
             lab.run("stop", lab.name)
