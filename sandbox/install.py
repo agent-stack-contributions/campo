@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from sandbox.health import MODEL_HOST, check_hermes_model
 from sandbox.services import CHAT, STACK, Agent, activate_agent, owner_setup, wait
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -18,7 +19,6 @@ NETWORK = STACK
 PROFILE = "campo-agent"
 EMAIL = "owner@example.test"
 MODEL_BRIDGE = "campo-model"
-MODEL_HOST = "192.168.5.2"
 ZULIP_SECRETS = (
     "postgres_password",
     "memcached_password",
@@ -416,6 +416,8 @@ def main(ports: dict[str, int], model: dict[str, Any] | None = None) -> None:
     image = prepared_image(required=os.environ.get("CAMPO_REQUIRE_PREPARED") == "1")
     admit_instance(os.environ.get("CAMPO_INSTANCE_ID", ""), prepared=image is not None)
     if (PRIVATE / "installed").is_file():
+        if model is not None:
+            check_hermes_model(PROFILE, model["name"], model["port"])
         return
     PRIVATE.mkdir(mode=0o700, exist_ok=True)
     if model is not None:
@@ -448,6 +450,7 @@ def start_hermes(
     if image is not None:
         inventory["stack_components"]["hermes"]["runtime_image"] = image
     play(inventory)
+    check_hermes_model(PROFILE, model["name"], model["port"])
     gateway_state = (
         STATE / f"hermes/roles/{PROFILE}/profiles/{PROFILE}/gateway_state.json"
     )

@@ -19,11 +19,13 @@ your chosen model before you start. Pass its exact name and port.
 
 The model server receives the prompts, file excerpts and task data you send to the
 agent. Use a local endpoint you trust. Campo connects to its `/v1` API without a
-provider credential. The guest firewall lets the Hermes container reach that host port
-through the guest firewall. The first repository import closes general outbound access
-and leaves that one route available. Without either model flag, Campo starts Paperclip,
-Zulip and Forgejo with no agent or model connection. Use a new sandbox name to choose a
-model or change the port.
+provider credential.
+[Lima maps host loopback](https://lima-vm.io/docs/config/network/user/#host-ip-19216852)
+to `192.168.5.2` inside the VM. Campo checks the model from Hermes on each `up`. The
+guest firewall admits that host port from the Hermes container. The first repository
+import closes general outbound access and keeps that one route available. Without either
+model flag, Campo starts Paperclip, Zulip and Forgejo with no agent or model connection.
+Use a new sandbox name to choose a model or change the port.
 
 Open the printed sign-in URLs with the credentials shown by the second command. Zulip
 uses a guest-generated certificate for `chat.campo.localhost`. Trust it for that local
@@ -141,6 +143,11 @@ The import supports Git repositories with SHA-1 object IDs and complete history.
 bundle includes all history reachable from the selected commit. Review that history
 before importing private code. The import leaves uncommitted files, other refs and host
 Git credentials on the host. It doesn't fetch Git LFS objects or submodule contents.
+
+Allow 28 GiB for the guest and service images. Leave extra disk space for repository
+history, Git bundles and temporary copies on the host and guest. Campo sets no fixed
+repository size cap. Each Git command can run for up to 15 minutes. A transfer inside
+the guest can run for up to 45 minutes.
 
 ### Collect the tested commit
 

@@ -320,3 +320,45 @@ def test_default_setup_provisions_no_agent_or_work(guest, monkeypatch):
     assert set(
         json.loads((install.PRIVATE / "paperclip.compose.json").read_text())["services"]
     ) == {"db", "server"}
+
+
+def test_hermes_probes_model_from_worker_container(monkeypatch):
+    from sandbox import health
+
+    calls: list[tuple[str, ...]] = []
+
+    def docker(*args):
+        calls.append(args)
+        return '{"data": [{"id": "selected-model"}]}'
+
+    monkeypatch.setattr(health, "container", lambda *_: "profile-container")
+    monkeypatch.setattr(health, "docker", docker)
+    health.check_hermes_model("campo-agent", "selected-model", 11434)
+    assert calls[0][:5] == (
+        "exec",
+        "--user",
+        "1000:1000",
+        "profile-container",
+        "/opt/hermes/.venv/bin/python",
+    )
+    assert calls[0][-2:] == ("192.168.5.2", "11434")
+    with pytest.raises(RuntimeError, match="does not list missing-model"):
+        health.check_hermes_model("campo-agent", "missing-model", 11434)
+
+
+def test_resume_keeps_model_check_visible(guest, monkeypatch):
+    (cache.PREPARED / "manifest.json").write_text(
+        json.dumps({"inputs": "current", "hermes_image": "unused"})
+    )
+    install.PRIVATE.mkdir()
+    (guest / "instance-id").write_text("new-instance")
+    (install.PRIVATE / "installed").touch()
+
+    def unavailable(profile, name, port):
+        assert (profile, name, port) == ("campo-agent", "local", 11434)
+        raise RuntimeError("Hermes cannot read /v1/models")
+
+    monkeypatch.setattr(install, "check_hermes_model", unavailable)
+    with pytest.raises(RuntimeError, match="Hermes cannot read"):
+        install.main({}, {"name": "local", "port": 11434})
+    install.main({})

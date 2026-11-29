@@ -4,9 +4,11 @@ import http.client
 import json
 import socket
 import ssl
+import subprocess
 
-from sandbox.services import CHAT, ApiError, wait
+from sandbox.services import CHAT, ApiError, container, docker, wait
 
+MODEL_HOST = "192.168.5.2"
 ENDPOINTS = {
     "paperclip": ("/api/health", "status", "ok"),
     "zulip": ("/api/v1/server_settings", "zulip_version", None),
@@ -68,10 +70,50 @@ def check_host_model(name: str, port: int) -> None:
         raise RuntimeError(
             f"Start your OpenAI-compatible model server on 127.0.0.1:{port}."
         ) from error
+    require_model(models, name, f"127.0.0.1:{port}")
+
+
+def check_hermes_model(profile: str, name: str, port: int) -> None:
+    address = f"{MODEL_HOST}:{port}"
+    try:
+        response = docker(
+            "exec",
+            "--user",
+            "1000:1000",
+            container("hermes", profile),
+            "/opt/hermes/.venv/bin/python",
+            "-c",
+            "import http.client, sys\n"
+            "connection = http.client.HTTPConnection(sys.argv[1], int(sys.argv[2]), timeout=5)\n"
+            "connection.request('GET', '/v1/models')\n"
+            "with connection.getresponse() as response:\n"
+            "    if response.status != 200:\n"
+            "        sys.exit(1)\n"
+            "    sys.stdout.buffer.write(response.read(128 * 1024))",
+            MODEL_HOST,
+            str(port),
+        )
+        models = json.loads(response)["data"]
+    except (
+        RuntimeError,
+        OSError,
+        KeyError,
+        ValueError,
+        TypeError,
+        subprocess.TimeoutExpired,
+    ) as error:
+        raise RuntimeError(
+            f"Hermes cannot read /v1/models at {address} inside the sandbox. "
+            f"Check that the model server is running on host loopback port {port} "
+            "and that Lima can reach it."
+        ) from error
+    require_model(models, name, address)
+
+
+def require_model(models: object, name: str, address: str) -> None:
     if not isinstance(models, list) or not any(
         isinstance(model, dict) and model.get("id") == name for model in models
     ):
         raise RuntimeError(
-            f"127.0.0.1:{port}/v1/models does not list {name}. "
-            "Check the model name and port."
+            f"{address}/v1/models does not list {name}. Check the model name and port."
         )

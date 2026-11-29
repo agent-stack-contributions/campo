@@ -16,6 +16,7 @@ if TYPE_CHECKING:
 
 BASE_REF = "refs/heads/main"
 RESULT_REF = "refs/heads/candidate"
+GIT_TIMEOUT_MINUTES = 15
 
 
 def name(value: str) -> str:
@@ -48,25 +49,31 @@ def git(directory: Path, *args: str, headers: str = "") -> str:
     executable = shutil.which("git")
     if not executable:
         raise RuntimeError("Git is required for repository handoff.")
-    result = subprocess.run(  # noqa: S603 -- Git, fixed argument arrays, no shell
-        [
-            executable,
-            "-C",
-            str(directory),
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-c",
-            "http.followRedirects=false",
-            "-c",
-            "transfer.fsckObjects=true",
-            *args,
-        ],
-        capture_output=True,
-        text=True,
-        env=env,
-        timeout=300,
-        check=False,
-    )
+    try:
+        result = subprocess.run(  # noqa: S603 -- Git, fixed argument arrays, no shell
+            [
+                executable,
+                "-C",
+                str(directory),
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "http.followRedirects=false",
+                "-c",
+                "transfer.fsckObjects=true",
+                *args,
+            ],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=GIT_TIMEOUT_MINUTES * 60,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError(
+            f"Git {args[0]} timed out after {GIT_TIMEOUT_MINUTES} minutes. "
+            "Check the repository size, available disk space and connection."
+        ) from error
     if result.returncode:
         raise RuntimeError(f"Git {args[0]} failed: {result.stderr.strip()}")
     return result.stdout.strip()

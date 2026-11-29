@@ -1,6 +1,7 @@
 """Exercise Git handoff with real repositories and no network."""
 
 import json
+import subprocess
 
 import pytest
 
@@ -137,3 +138,13 @@ def test_export_refuses_a_different_head_even_when_the_bundle_is_valid(
     with pytest.raises(ValueError, match="Bundle refs do not match"):
         handoff.export(lab, ["app=feature"], [f"app={base}"], destination)
     assert not destination.exists()
+
+
+def test_git_timeout_describes_operation_without_dumping_command(tmp_path, monkeypatch):
+    def slow(command, *, timeout, **_kwargs):
+        assert timeout == 900
+        raise subprocess.TimeoutExpired(command, timeout)
+
+    monkeypatch.setattr(subprocess, "run", slow)
+    with pytest.raises(RuntimeError, match="Git fetch timed out after 15 minutes"):
+        handoff.git(tmp_path, "fetch", "example")
