@@ -1,0 +1,106 @@
+"""The operator-facing sandbox YAML and its canonical, non-secret values."""
+
+import json
+import os
+import re
+from pathlib import Path
+from typing import Any
+
+DEFAULT_VM = {"cpus": 3, "memory_gib": 8, "disk_gib": 64, "base": None}
+
+
+def revision(value: object) -> str:
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{40}", value):
+        raise ValueError("revision must be a full, lowercase Git commit ID")
+    return value
+
+
+def mapping(value: object, keys: set[str], label: str) -> dict[str, Any]:
+    if not isinstance(value, dict) or value.keys() - keys:
+        raise ValueError(f"Invalid {label} mapping (unknown fields or not a mapping)")
+    return value
+
+
+def integer(value: object, low: int, high: int, label: str) -> None:
+    if type(value) is not int or not low <= value <= high:
+        raise ValueError(f"{label} must be an integer between {low} and {high}")
+
+
+def file_ref(value: object, directory: Path, label: str) -> str:
+    if not isinstance(value, str) or not value or any(ord(c) < 32 for c in value):
+        raise ValueError(f"{label} must be a file path")
+    return str((directory / value).absolute())
+
+
+def model_settings(value: object, directory: Path) -> dict[str, Any] | None:
+    if value is None:
+        return None
+    model = mapping(value, {"name", "port", "transport", "api_key_file"}, "model")
+    name = model.get("name")
+    if not isinstance(name, str) or not re.fullmatch(
+        r"[A-Za-z0-9._:/@+~-]{1,200}", name
+    ):
+        raise ValueError("model.name must be an endpoint model ID")
+    integer(model.get("port"), 1, 65535, "model.port")
+    transport = model.get("transport", "chat_completions")
+    if transport not in ("chat_completions", "responses"):
+        raise ValueError("model.transport must be chat_completions or responses")
+    result = {"name": name, "port": model["port"], "transport": transport}
+    if "api_key_file" in model:
+        result["api_key_file"] = file_ref(
+            model["api_key_file"], directory, "model.api_key_file"
+        )
+    return result
+
+
+def load(path: Path) -> dict[str, Any]:
+    try:
+        from ruamel.yaml import YAML
+        from ruamel.yaml.error import YAMLError
+    except ImportError as error:
+        raise RuntimeError(
+            "Install ruamel.yaml in Campo's host Python environment"
+        ) from error
+    try:
+        raw = YAML(typ="safe").load(path.read_text())
+    except YAMLError:
+        # YAML exceptions can quote the input; never log its contents.
+        raise ValueError("Invalid sandbox YAML (syntax or duplicate fields)") from None
+    conf = mapping(raw, {"revision", "vm", "model"}, "sandbox")
+    vm = DEFAULT_VM | mapping(conf.get("vm", {}), set(DEFAULT_VM), "vm")
+    for field, minimum, maximum in (
+        ("cpus", 1, 128),
+        ("memory_gib", 2, 512),
+        ("disk_gib", 32, 4096),
+    ):
+        integer(vm[field], minimum, maximum, "vm." + field)
+    if vm["base"] is not None:
+        vm["base"] = file_ref(vm["base"], path.parent, "vm.base")
+    return {
+        "revision": revision(conf.get("revision")),
+        "vm": vm,
+        "model": model_settings(conf.get("model"), path.parent),
+    }
+
+
+def applied(state: dict[str, Any]) -> dict[str, Any]:
+    vm = state.get("vm", DEFAULT_VM | {"base": state.get("base")})
+    model = model_settings(state.get("model"), Path.cwd())
+    return {"revision": revision(state["revision"]), "vm": vm, "model": model}
+
+
+def document(value: dict[str, Any]) -> str:
+    # JSON is a YAML subset; quote strings without interpolating operator inputs.
+    return json.dumps(value, indent=2) + "\n"
+
+
+def atomic_json(path: Path, value: dict[str, Any]) -> None:
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    fd = os.open(
+        temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600
+    )
+    with os.fdopen(fd, "w") as stream:
+        stream.write(document(value))
+        stream.flush()
+        os.fsync(stream.fileno())
+    temporary.replace(path)

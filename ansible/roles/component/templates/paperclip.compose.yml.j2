@@ -1,6 +1,6 @@
 services:
   db:
-    image: {{ component_spec.database_image }}
+    image: {{ (stack_local_images | default({})).get(component_spec.database_image, component_spec.database_image) }}
     ports: !reset []
     volumes: !override
       - type: volume
@@ -12,7 +12,7 @@ services:
       PGDATA: /var/lib/postgresql
       POSTGRES_PASSWORD: ${PAPERCLIP_DB_PASSWORD:?Set a private database password}
   server:
-    image: {{ component_spec.image }}
+    image: {{ (stack_local_images | default({})).get(component_spec.image, component_spec.image) }}
     build: !reset null
     ports: !override ["127.0.0.1:{{ component.value.port | default(3100) }}:{{ component.value.port | default(3100) }}"]
     environment:

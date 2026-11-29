@@ -3,6 +3,10 @@ services:
   {{ role.profile }}:
     image: {{ component_hermes_image }}
     pull_policy: never
+{% if role.config_generation is defined %}
+    labels:
+      org.campo.config-generation: {{ role.config_generation | to_json }}
+{% endif %}
     command: ["--profile", {{ role.profile | to_json }}, "gateway", "run"]
     read_only: true
     cap_drop: [ALL]

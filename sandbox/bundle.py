@@ -1,0 +1,170 @@
+"""Export or admit release inputs built in an empty, connected Lima builder."""
+
+import argparse
+import json
+import os
+import re
+import shutil
+import tarfile
+from pathlib import Path
+from typing import Any
+
+from sandbox import cache, install
+
+
+def image_refs(specs: dict[str, Any], proxy: str) -> set[str]:
+    return {
+        specs["paperclip"]["image"],
+        specs["paperclip"]["database_image"],
+        specs["forgejo"]["image"],
+        *specs["zulip"]["images"].values(),
+        proxy,
+    }
+
+
+def alias(ref: str) -> str:
+    if not re.fullmatch(r".+@sha256:[a-f0-9]{64}", ref):
+        raise RuntimeError("Offline images must be pinned by a registry digest.")
+    return "campo-offline/" + ref.split("@sha256:")[1] + ":pinned"
+
+
+def image_id(ref: str) -> str:
+    result = install.run(
+        "docker", "image", "inspect", "--format", "{{.Id}}", ref, capture=True
+    ).strip()
+    if not re.fullmatch(r"sha256:[a-f0-9]{64}", result):
+        raise RuntimeError("Unexpected Docker image ID.")
+    return result
+
+
+def export(destination: Path) -> None:
+    install.require_guest()
+    install.require_empty_disk(prepared=True)
+    metadata = json.loads((cache.PREPARED / "manifest.json").read_text())
+    if metadata["inputs"] != cache.input_digest(install.ROOT):
+        raise RuntimeError(
+            "Prepare the builder from the exact target before exporting."
+        )
+    directory = cache.PREPARED / "bundle"
+    directory.mkdir(exist_ok=True)
+    wheels = directory / "wheels"
+    wheels.mkdir(exist_ok=True)
+    install.run(
+        str(install.HOME / "venv/bin/pip"),
+        "download",
+        "--only-binary=:all:",
+        "--require-hashes",
+        "-r",
+        "requirements.lock",
+        "--dest",
+        str(wheels),
+    )
+    specs, proxy = cache.manifests()
+    images = {}
+    for ref in sorted(image_refs(specs, proxy)):
+        install.run("docker", "tag", ref, alias(ref))
+        images[ref] = image_id(ref)
+    runtime = "campo-prepared/hermes:local"
+    if image_id(runtime) != metadata["hermes_image"]:
+        raise RuntimeError(
+            "Prepared Hermes runtime does not match the builder manifest."
+        )
+    archive = directory / "images.tar"
+    install.run(
+        "docker",
+        "image",
+        "save",
+        "-o",
+        str(archive),
+        runtime,
+        *sorted({alias(ref) for ref in images}),
+    )
+    manifest = directory / "manifest.json"
+    manifest.write_text(json.dumps(metadata | {"images": images}) + "\n")
+    with tarfile.open(destination, "w") as output:
+        for name, path in {
+            "manifest.json": manifest,
+            "images.tar": archive,
+            "wheels": wheels,
+            "collections": install.HOME / "collections",
+            "paperclip": cache.PREPARED / "paperclip",
+            "zulip": cache.PREPARED / "zulip",
+        }.items():
+            output.add(path, arcname=name)
+
+
+def admit(directory: Path) -> tuple[dict[str, Any], Path, dict[str, Any], str]:
+    payload = directory / "inputs.tar"
+    stage = directory / "inputs"
+    if stage.exists() and not (stage / ".admitted").exists():
+        shutil.rmtree(stage)
+    if not stage.is_dir():
+        temporary = directory / "inputs.tmp"
+        if temporary.exists():
+            shutil.rmtree(temporary)
+        temporary.mkdir(mode=0o700)
+        with tarfile.open(payload) as archive:
+            archive.extractall(temporary, filter="data")
+        temporary.replace(stage)
+    metadata = json.loads((stage / "manifest.json").read_text())
+    if metadata["inputs"] != cache.input_digest(install.ROOT):
+        raise RuntimeError(
+            "Offline dependency bundle does not match the target release pins."
+        )
+    interpreter = stage / "venv/bin/python"
+    install.run("python3", "-m", "venv", str(stage / "venv"))
+    install.run(
+        str(interpreter),
+        "-m",
+        "pip",
+        "install",
+        "--no-index",
+        "--require-hashes",
+        "--find-links",
+        str(stage / "wheels"),
+        "-r",
+        "requirements.lock",
+    )
+    specs, proxy = cache.manifests(interpreter)
+    validate_sources(stage, specs)
+    refs = image_refs(specs, proxy)
+    if set(metadata["images"]) != refs:
+        raise RuntimeError("Offline archive does not cover the pinned service images.")
+    install.run("docker", "image", "load", "-i", str(stage / "images.tar"))
+    for ref in refs:
+        if image_id(alias(ref)) != metadata["images"][ref]:
+            raise RuntimeError(
+                "Loaded image does not match the offline builder receipt."
+            )
+    image_id(metadata["hermes_image"])
+    (stage / ".admitted").touch()
+    payload.unlink(missing_ok=True)
+    return metadata, stage, specs, proxy
+
+
+def validate_sources(stage: Path, specs: dict[str, Any]) -> None:
+    for name in ("paperclip", "zulip"):
+        source = stage / name
+        head = install.run(
+            "git", "-C", str(source), "rev-parse", "HEAD", capture=True
+        ).strip()
+        dirty = install.run(
+            "git",
+            "-C",
+            str(source),
+            "status",
+            "--porcelain",
+            "--untracked-files=no",
+            capture=True,
+        )
+        if head != specs[name]["revision"] or dirty:
+            raise RuntimeError(
+                f"Offline {name} checkout does not match its pinned revision."
+            )
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output", type=Path)
+    os.umask(0o077)
+    export(parser.parse_args().output)

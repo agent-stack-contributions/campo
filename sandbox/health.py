@@ -2,9 +2,11 @@
 
 import http.client
 import json
+import os
 import re
 import socket
 import ssl
+import stat
 import subprocess
 from pathlib import Path
 
@@ -24,11 +26,17 @@ def endpoint_key(model: dict[str, object]) -> str | None:
     if not path:
         return None
     try:
-        key = Path(str(path)).read_text().strip()
+        with Path(str(path)).open() as key_file:
+            mode = os.fstat(key_file.fileno()).st_mode
+            if not stat.S_ISREG(mode) or mode & 0o077:
+                raise RuntimeError(
+                    "model.api_key_file must be a private regular file (chmod 600)."
+                )
+            key = key_file.read(8193).strip()
     except OSError as error:
         raise RuntimeError(
             f"Campo cannot read the model endpoint key file {path}. Launch with "
-            "--model-api-key-file pointing at a file that holds the endpoint "
+            "model.api_key_file pointing at a file that holds the endpoint "
             "key. The operator signs in to the model provider on the trusted "
             "host; Campo never reads other host credentials."
         ) from error
@@ -37,7 +45,7 @@ def endpoint_key(model: dict[str, object]) -> str | None:
             f"The model endpoint key file {path} is empty. Write the endpoint "
             "key to it before launching the sandbox."
         )
-    if not re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", key):
+    if len(key) > 8192 or not re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", key):
         raise RuntimeError("The model endpoint key must be a single bearer token.")
     return key
 
@@ -45,13 +53,13 @@ def endpoint_key(model: dict[str, object]) -> str | None:
 def auth_failure(address: str, status: int, api_key: str | None) -> RuntimeError:
     if api_key:
         detail = (
-            f"rejected the key read from --model-api-key-file with HTTP {status}. "
+            f"rejected the key read from model.api_key_file with HTTP {status}. "
             "Supply the endpoint key file that this endpoint accepts."
         )
     else:
         detail = (
             f"answered HTTP {status}, so the endpoint requires authentication. "
-            "Relaunch with --model-api-key-file pointing at the endpoint key, "
+            "Set model.api_key_file in the sandbox YAML, "
             "or have the operator sign in to the model provider on the trusted "
             "host that runs the gateway."
         )
