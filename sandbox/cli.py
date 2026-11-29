@@ -320,6 +320,19 @@ class Sandbox:
         guest_model = (
             {k: v for k, v in model.items() if k != "api_key_file"} if model else None
         )
+        api_key = None
+        if model and model.get("api_key_file"):
+            # A prior install may already have saved the key, even if it was interrupted.
+            saved = self.guest(
+                "sh",
+                "-c",
+                'if [ -s "$1" ]; then printf saved; fi',
+                "sh",
+                f"{GUEST}/private/model-key",
+                capture=True,
+            )
+            if saved != b"saved":
+                api_key = endpoint_key(model)
         self.guest(
             "env",
             f"PYTHONPATH={GUEST}/source",
@@ -331,9 +344,7 @@ class Sandbox:
             json.dumps(config["ports"]),
             json.dumps(guest_model),
             # The endpoint key travels over stdin only, never the guest's argv.
-            data=json.dumps(
-                {"api_key": endpoint_key(model) if model else None}
-            ).encode(),
+            data=json.dumps({"api_key": api_key}).encode(),
         )
 
     def check_ready(self) -> None:

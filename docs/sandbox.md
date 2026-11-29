@@ -75,8 +75,9 @@ any gateway admin key on the trusted host.
 ```
 
 Use the model name your gateway lists. Campo keeps the same Hermes runtime and tools.
-Billing and model access depend on the gateway you configure. Use a new sandbox name to
-switch models or change its endpoint key.
+Billing and model access depend on the gateway you configure. After Campo saves the key
+in the guest, `sandbox up codex` reuses that copy. Use a new sandbox name to switch
+models or change its endpoint key.
 
 ## Start from a prepared disk
 

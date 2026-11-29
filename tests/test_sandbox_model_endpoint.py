@@ -1,0 +1,358 @@
+"""Exercise sandbox model transport, credentials and endpoint checks."""
+
+import argparse
+import json
+import stat
+import subprocess
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
+from typing import Any
+
+import pytest
+import yaml
+
+from sandbox import cache, cli, install, services
+
+
+def test_model_route_is_opt_in_and_survives_import(guest, monkeypatch):
+    install.PRIVATE.mkdir()
+    (install.ROOT / "sandbox").mkdir()
+    for name in ("isolation.nft", "offline.nft"):
+        (install.ROOT / "sandbox" / name).write_bytes(
+            (cli.REPO / "sandbox" / name).read_bytes()
+        )
+    installed = []
+
+    def run(*args, data=None, **_kwargs):
+        if args[:3] == ("ip", "-4", "-json"):
+            return '[{"dev":"eth0"}]'
+        if args[:3] == ("ip", "-6", "-json"):
+            return "[]"
+        if args == ("sudo", "tee", "/etc/nftables.conf"):
+            installed.append(data)
+        return ""
+
+    monkeypatch.setattr(install, "run", run)
+    install.guarded_network(offline=True)
+    assert "192.168.5.2" not in installed[-1]
+    (install.PRIVATE / "model.json").write_text('{"name":"local","port":11434}')
+    for offline in (False, True):
+        install.guarded_network(offline=offline)
+        output, forward = installed[-1].split("chain forward {", 1)
+        assert "192.168.5.2" not in output
+        assert (
+            'iifname "campo-model" oifname @uplinks ip daddr 192.168.5.2 tcp dport 11434 return'
+            in forward
+        )
+        assert 'iifname "campo-model" oifname @uplinks counter reject' in forward
+
+
+def test_hermes_probes_model_from_worker_container(monkeypatch):
+    from sandbox import health
+
+    calls: list[tuple[str, ...]] = []
+
+    def docker(*args):
+        calls.append(args)
+        return '{"data": [{"id": "selected-model"}]}'
+
+    monkeypatch.setattr(health, "container", lambda *_: "profile-container")
+    monkeypatch.setattr(health, "docker", docker)
+    health.check_hermes_model("campo-agent", "selected-model", 11434)
+    assert calls[0][:5] == (
+        "exec",
+        "--user",
+        "1000:1000",
+        "profile-container",
+        "/opt/hermes/.venv/bin/python",
+    )
+    assert calls[0][-2:] == ("192.168.5.2", "11434")
+    with pytest.raises(RuntimeError, match="does not list missing-model"):
+        health.check_hermes_model("campo-agent", "missing-model", 11434)
+
+
+def test_authenticated_hermes_probe_sends_the_endpoint_bearer(monkeypatch):
+    from sandbox import health
+
+    class ModelEndpoint(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.headers.get("Authorization") != "Bearer fixture-key":
+                self.send_error(401)
+                return
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"data":[{"id":"selected-model"}]}')
+
+    def run_probe(*args, data=None):
+        return subprocess.check_output(  # noqa: S603 -- run our fixed probe directly
+            [sys.executable, *args[args.index("-c") :]],
+            input=data,
+            text=True,
+            timeout=5,
+        )
+
+    monkeypatch.setattr(health, "MODEL_HOST", "127.0.0.1")
+    monkeypatch.setattr(health, "container", lambda *_: "worker")
+    monkeypatch.setattr(health, "docker", run_probe)
+    with ThreadingHTTPServer(("127.0.0.1", 0), ModelEndpoint) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            health.check_hermes_model(
+                "campo-agent", "selected-model", server.server_port, "fixture-key"
+            )
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def test_resume_keeps_model_check_visible(guest, monkeypatch):
+    (cache.PREPARED / "manifest.json").write_text(
+        json.dumps({"inputs": "current", "hermes_image": "unused"})
+    )
+    install.PRIVATE.mkdir()
+    (guest / "instance-id").write_text("new-instance")
+    (install.PRIVATE / "installed").touch()
+
+    def unavailable(profile, name, port, api_key=None):
+        assert (profile, name, port) == ("campo-agent", "local", 11434)
+        raise RuntimeError("Hermes cannot read /v1/models")
+
+    monkeypatch.setattr(install, "check_hermes_model", unavailable)
+    with pytest.raises(RuntimeError, match="Hermes cannot read"):
+        install.main({}, {"name": "local", "port": 11434})
+    install.main({})
+
+
+def hermes_guest(guest, monkeypatch, *, fresh=True):
+    """Prepare the fake guest bits hermes_config reads; returns the guest tmp path."""
+    policy = install.ROOT / "examples" / "native-hermes-hire"
+    policy.mkdir(parents=True)
+    (policy / "policy.example.json").write_bytes(
+        (cli.REPO / "examples/native-hermes-hire/policy.example.json").read_bytes()
+    )
+    if fresh:
+        install.PRIVATE.mkdir()
+    monkeypatch.setattr(install, "token", lambda _name: "synthetic")
+    return guest
+
+
+def hermes_configuration(model, api_key=None):
+    inventory: dict[str, Any] = {"stack_components": {}, "stack_sensitive": {}}
+    install.hermes_config(
+        inventory,
+        3100,
+        services.Agent(
+            paperclip=services.Api("http://127.0.0.1"),
+            company="company",
+            agent="agent",
+            bridge_key="bridge-key",
+            bot={"email": "bot@t", "api_key": "bot-key", "owner_email": "owner@t"},
+        ),
+        model,
+        api_key,
+    )
+    return inventory, inventory["stack_components"]["hermes"]["roles"][0][
+        "configuration"
+    ]
+
+
+def test_responses_transport_uses_named_codex_provider(guest, monkeypatch):
+    hermes_guest(guest, monkeypatch)
+    _inventory, settings = hermes_configuration(
+        {"name": "gpt-5", "port": 4000, "transport": "responses"}, "endpoint-secret"
+    )
+    gateway = settings["providers"]["campo-gateway"]
+    assert gateway["api_mode"] == "codex_responses"
+    assert gateway["api"] == "http://192.168.5.2:4000/v1"
+    assert gateway["key_env"] == "CAMPO_MODEL_API_KEY"
+    assert settings["model"]["provider"] == "campo-gateway"
+    assert settings["model"]["default"] == "gpt-5"
+    # The bearer lives only in the profile's private env file.
+    assert "endpoint-secret" in (install.PRIVATE / "hermes.env").read_text()
+    rendered = yaml.safe_dump(settings) + json.dumps(_inventory)
+    assert "endpoint-secret" not in rendered
+
+
+def test_default_transport_profile_config_stays_on_chat_completions(guest, monkeypatch):
+    hermes_guest(guest, monkeypatch)
+    _inventory, settings = hermes_configuration({"name": "local", "port": 11434})
+    assert "providers" not in settings
+    assert settings["model"]["provider"] == "custom"
+    assert settings["model"]["base_url"] == "http://192.168.5.2:11434/v1"
+    assert "key_env" not in settings["model"]
+    assert "CAMPO_MODEL_API_KEY" not in (install.PRIVATE / "hermes.env").read_text()
+
+
+def test_endpoint_key_never_reaches_state_or_logs(guest, monkeypatch):
+    (cache.PREPARED / "manifest.json").write_text(
+        json.dumps({"inputs": "current", "hermes_image": "unused"})
+    )
+    hermes_guest(guest, monkeypatch, fresh=False)
+    monkeypatch.setattr(install, "run", lambda *args, **kwargs: "")
+    monkeypatch.setattr(install, "stage_prepared_sources", lambda _inventory: None)
+    written: dict[str, Any] = {}
+    monkeypatch.setattr(
+        install, "play", lambda inventory: written.setdefault("inventory", inventory)
+    )
+    monkeypatch.setattr(install, "prepare_guest", lambda **_kwargs: None)
+    monkeypatch.setattr(install, "prepare_files", lambda: None)
+    monkeypatch.setattr(install, "prepare_dispatch", lambda **_kwargs: None)
+    monkeypatch.setattr(install, "guarded_network", lambda **_kwargs: None)
+    monkeypatch.setattr(
+        install,
+        "owner_setup",
+        lambda *_args, **_kwargs: services.Agent(
+            paperclip=services.Api("http://127.0.0.1"),
+            company="c",
+            agent="a",
+            bridge_key="bk",
+            bot={"email": "bot@t", "api_key": "bot-key", "owner_email": "owner@t"},
+        ),
+    )
+    monkeypatch.setattr(install, "wait", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(install, "activate_agent", lambda *_args: None)
+    checked = []
+    monkeypatch.setattr(
+        install,
+        "check_hermes_model",
+        lambda *_args, **_kwargs: checked.append(_args),
+    )
+    monkeypatch.setattr(install, "STATE", guest / "state")
+    model = {"name": "gpt-5", "port": 4000, "transport": "responses"}
+    install.main({"paperclip": 1, "zulip": 2, "forgejo": 3}, model, "endpoint-secret")
+    assert (install.PRIVATE / "model-key").read_text() == "endpoint-secret\n"
+    assert stat.S_IMODE((install.PRIVATE / "model-key").stat().st_mode) == 0o600
+    assert "endpoint-secret" not in (install.PRIVATE / "model.json").read_text()
+    assert "endpoint-secret" not in json.dumps(written["inventory"])
+    assert checked == [("campo-agent", "gpt-5", 4000, "endpoint-secret")]
+
+
+def test_resume_uses_stored_endpoint_key(guest, monkeypatch):
+    (cache.PREPARED / "manifest.json").write_text(
+        json.dumps({"inputs": "current", "hermes_image": "unused"})
+    )
+    install.PRIVATE.mkdir()
+    (guest / "instance-id").write_text("new-instance")
+    (install.PRIVATE / "installed").touch()
+    (install.PRIVATE / "model-key").write_text("stored-secret\n")
+    seen = []
+    monkeypatch.setattr(
+        install,
+        "check_hermes_model",
+        lambda profile, name, port, api_key=None: seen.append(api_key),
+    )
+    install.main({}, {"name": "gpt-5", "port": 4000})
+    assert seen == ["stored-secret"]
+    with pytest.raises(RuntimeError, match="Use a new sandbox name"):
+        install.main({}, {"name": "gpt-5", "port": 4000}, "replacement-key")
+
+
+def test_up_uses_the_guest_key_after_removing_the_host_key(guest, monkeypatch):
+    (cache.PREPARED / "manifest.json").write_text(
+        json.dumps({"inputs": "current", "hermes_image": "unused"})
+    )
+    install.PRIVATE.mkdir()
+    (guest / "instance-id").write_text("new-instance")
+    (install.PRIVATE / "installed").touch()
+    (install.PRIVATE / "model-key").write_text("stored-secret\n")
+
+    lab = cli.Sandbox("limactl", guest, "campo-test")
+    lab.state.write_text(
+        json.dumps(
+            {
+                "revision": "original",
+                "ports": {},
+                "instance_id": "new-instance",
+                "model": {
+                    "name": "selected-model",
+                    "port": 4000,
+                    "transport": "responses",
+                    "api_key_file": str(guest / "removed.key"),
+                },
+            }
+        )
+    )
+    monkeypatch.setattr(cli, "command", lambda *args, **kwargs: b"archive")
+    monkeypatch.setattr(lab, "instance_status", lambda: "Stopped")
+    monkeypatch.setattr(lab, "run", lambda *args: b"")
+    monkeypatch.setattr(lab, "check_ready", lambda: None)
+    monkeypatch.setattr(lab, "urls", lambda: None)
+    probes = []
+    monkeypatch.setattr(
+        install, "check_hermes_model", lambda *args: probes.append(args)
+    )
+
+    def call_guest(*args, capture=False, data=None):
+        if args[0] == "sh":
+            assert capture
+            assert args[-1] == f"{cli.GUEST}/private/model-key"
+            return b"saved"
+        if args[0] == "env":
+            model = json.loads(args[-1])
+            assert "api_key_file" not in model
+            assert data is not None
+            key = json.loads(data)["api_key"]
+            assert key is None
+            install.main(json.loads(args[-2]), model, key)
+        return b""
+
+    monkeypatch.setattr(lab, "guest", call_guest)
+    lab.up()
+    assert probes == [("campo-agent", "selected-model", 4000, "stored-secret")]
+
+
+def test_build_model_records_transport_and_key_file(tmp_path):
+    key_file = tmp_path / "endpoint.key"
+    key_file.write_text("secret\n")
+    args = argparse.Namespace(
+        model="gpt-5",
+        model_port=4000,
+        model_transport="responses",
+        model_api_key_file=key_file,
+    )
+    model = cli.build_model(args)
+    assert model == {
+        "name": "gpt-5",
+        "port": 4000,
+        "transport": "responses",
+        "api_key_file": str(key_file.resolve()),
+    }
+    default = cli.build_model(
+        argparse.Namespace(
+            model="local",
+            model_port=11434,
+            model_transport="chat_completions",
+            model_api_key_file=None,
+        )
+    )
+    assert default == {"name": "local", "port": 11434}
+
+
+def test_health_reports_endpoint_authentication(monkeypatch):
+    from sandbox import health
+
+    def reject(*_args, **_kwargs):
+        raise services.ApiError("/v1/models", 401)
+
+    monkeypatch.setattr(health, "read_endpoint", reject)
+    with pytest.raises(RuntimeError, match="requires authentication"):
+        health.check_host_model("gpt-5", 4000)
+    with pytest.raises(RuntimeError, match="--model-api-key-file"):
+        health.check_host_model("gpt-5", 4000, "endpoint-secret")
+
+
+def test_endpoint_key_file_errors_are_actionable(tmp_path):
+    from sandbox import health
+
+    assert health.endpoint_key({}) is None
+    with pytest.raises(RuntimeError, match="model-api-key-file"):
+        health.endpoint_key({"api_key_file": str(tmp_path / "absent")})
+    empty = tmp_path / "empty.key"
+    empty.write_text("  \n")
+    with pytest.raises(RuntimeError, match="empty"):
+        health.endpoint_key({"api_key_file": str(empty)})
+    filled = tmp_path / "filled.key"
+    filled.write_text("secret\n")
+    assert health.endpoint_key({"api_key_file": str(filled)}) == "secret"
