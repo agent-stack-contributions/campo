@@ -1,5 +1,7 @@
-# Native owner review protects trust, publication and quality controls.
-# Ordinary source changes retain the independent executed-review gate.
+# The maintainer reviews every change to Campo.
+* @henss
+
+# Keep review and delivery policy ownership explicit.
 /.github/ @henss
 /SECURITY.md @henss
 /LICENSE @henss
