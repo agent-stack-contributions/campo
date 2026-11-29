@@ -18,7 +18,7 @@ def report_task(
     comment: str,
     run_id: UUID,
 ) -> dict[str, object]:
-    """Report the disposition and result of a Paperclip issue assigned to this agent."""
+    """Report a result on your assigned issue. Use its short ID or UUID, without the title."""
     environment = {
         key: os.environ[key]
         for key in ("PATH", "PAPERCLIP_API_URL", "PAPERCLIP_BRIDGE_API_KEY")
@@ -44,11 +44,32 @@ def report_task(
         check=False,
     )
     if result.returncode:
-        raise RuntimeError("Paperclip rejected the task report")
+        return report_error(result.stdout)
     report = json.loads(result.stdout)
     if not isinstance(report, dict):
         raise RuntimeError("The Paperclip task helper returned an invalid report")
     return report
+
+
+def report_error(output: str) -> dict[str, object]:
+    # The native helper reports API failures as JSON on stdout. Forward the status
+    # and a recovery hint without copying arbitrary server text into the tool result.
+    try:
+        failure = json.loads(output)
+    except ValueError:
+        failure = None
+    status = failure.get("status") if isinstance(failure, dict) else None
+    if status == 404:
+        return {
+            "status": status,
+            "error": "Paperclip could not find this issue. Use the exact issue ID (such as CAM-1) or UUID from the assignment, without the title.",
+        }
+    if type(status) is int and 400 <= status < 600:
+        return {
+            "status": status,
+            "error": f"Paperclip rejected the report (HTTP {status}). Check your assignment, current run ID and requested status.",
+        }
+    return {"error": "The Paperclip task helper could not send the report."}
 
 
 if __name__ == "__main__":
