@@ -132,6 +132,34 @@ def test_refuses_a_base_template_without_probes(tmp_path, monkeypatch):
         cli.lima_config({})
 
 
+def test_prepared_lima_config_keeps_the_digest_and_native_probe(tmp_path):
+    image = tmp_path / "campo-base.qcow2"
+    digest = "a" * 64
+    image.touch()
+    image.with_suffix(".qcow2.sha256").write_text(f"{digest}  {image.name}\n")
+
+    rendered = cli.lima_config({"paperclip": 34567}, image)
+    config = yaml.safe_load(rendered)
+
+    assert rendered.count("\nimages:") == rendered.count("\nprobes:") == 1
+    assert config["images"] == [
+        {"location": image.as_uri(), "arch": "x86_64", "digest": f"sha256:{digest}"}
+    ]
+    assert "docker info" in config["probes"][0]["script"]
+    assert "provision" not in config
+    assert config["mounts"] == []
+
+
+def test_refuses_a_prepared_template_without_images(tmp_path, monkeypatch):
+    template = tmp_path / "qualification/ci/ubuntu-24.04.yaml"
+    template.parent.mkdir(parents=True)
+    template.write_text("vmType: qemu\nprobes:\n  - script: test\n")
+    monkeypatch.setattr(cli, "REPO", tmp_path)
+
+    with pytest.raises(RuntimeError, match="missing its images section"):
+        cli.lima_config({}, tmp_path / "campo-base.qcow2")
+
+
 def test_stopped_sandbox_refuses_an_occupied_port(tmp_path, monkeypatch):
     lab = cli.Sandbox("limactl", tmp_path, "campo-test")
     monkeypatch.setattr(lab, "instance_status", lambda: "Stopped")
@@ -159,6 +187,24 @@ def test_lima_reports_conflict_after_initial_port_check(tmp_path):
         RuntimeError, match=r"zulip host port 127\.0\.0\.1:34567 is in use"
     ):
         lab.check_forwarding_conflicts({"zulip": 34567})
+
+
+def test_old_lima_conflict_does_not_block_resume(tmp_path, monkeypatch):
+    lab = cli.Sandbox("limactl", tmp_path, "campo-test")
+    lab.state.write_text(json.dumps({"ports": {"zulip": 34567}}))
+    lab.forwarding_log.parent.mkdir(parents=True)
+    lab.forwarding_log.write_text("127.0.0.1:34567: address already in use\n")
+    monkeypatch.setattr(lab, "instance_status", lambda: "Stopped")
+    monkeypatch.setattr(cli, "require_free_ports", lambda _ports: None)
+    monkeypatch.setattr(lab, "run", lambda *args: b"")
+    monkeypatch.setattr(lab, "install", lambda: None)
+    monkeypatch.setattr(lab, "check_ready", lambda: None)
+    announced = []
+    monkeypatch.setattr(lab, "urls", lambda: announced.append(True))
+
+    lab.up()
+
+    assert announced == [True]
 
 
 def test_up_checks_forwarded_services_even_when_vm_is_running(tmp_path, monkeypatch):

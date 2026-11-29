@@ -84,13 +84,17 @@ def lima_config(bindings: dict[str, int], image: Path | None = None) -> str:
     before, probes, after = template.partition("\nprobes:\n")
     if not probes:
         raise RuntimeError("The Ubuntu Lima template is missing its probes section.")
-    base = (
-        before + "\n  - mode: system\n    script: |\n"
-        "      #!/bin/sh\n      printf '%s\\n' lima > /etc/campo-sandbox"
-        + probes
-        + after
-    )
-    if image is not None:
+    if image is None:
+        base = (
+            before + "\n  - mode: system\n    script: |\n"
+            "      #!/bin/sh\n      printf '%s\\n' lima > /etc/campo-sandbox"
+        )
+    else:
+        header, images_key, _ = before.partition("\nimages:\n")
+        if not images_key:
+            raise RuntimeError(
+                "The Ubuntu Lima template is missing its images section."
+            )
         fields = image.with_suffix(image.suffix + ".sha256").read_text().split()
         if (
             not image.is_file()
@@ -106,14 +110,13 @@ def lima_config(bindings: dict[str, int], image: Path | None = None) -> str:
             }
         ]
         base = (
-            base.split("\nimages:", 1)[0]
+            header
             + "\nimages: "
             + json.dumps(images)
-            + "\nmounts: []\ncontainerd: {system: false, user: false}\nprobes:"
-            + base.split("\nprobes:", 1)[1]
+            + "\nmounts: []\ncontainerd: {system: false, user: false}"
         )
     return (
-        base + "\nuser: {name: campo, uid: 1000, shell: /bin/bash}\n"
+        base + probes + after + "\nuser: {name: campo, uid: 1000, shell: /bin/bash}\n"
         "propagateProxyEnv: false\nportForwards: "
         + json.dumps(
             [*forwards, {"guestIP": "0.0.0.0", "proto": "any", "ignore": True}]  # noqa: S104 -- ignore rule, not a listener
@@ -184,6 +187,7 @@ class Sandbox:
         prepared = bool(config.get("base"))
         bindings = config["ports"]
         status = self.instance_status()
+        previous_log = self.forwarding_log_position()
         if status != "Running":
             require_free_ports(bindings)
         if status is None:
@@ -205,9 +209,9 @@ class Sandbox:
             self.install()
             self.check_ready()
         except (RuntimeError, OSError, subprocess.SubprocessError):
-            self.check_forwarding_conflicts(bindings)
+            self.check_forwarding_conflicts(bindings, previous_log)
             raise
-        self.check_forwarding_conflicts(bindings)
+        self.check_forwarding_conflicts(bindings, previous_log)
         self.urls()
 
     def create(self, revision: str, image: Path | None) -> None:
@@ -251,15 +255,32 @@ class Sandbox:
         ).decode()
         check_forwarded(self.read()["ports"], certificate)
 
-    def check_forwarding_conflicts(self, bindings: dict[str, int]) -> None:
-        # Lima reports forwarding bind errors in its per-start host-agent log.
-        log = self.state.parent / "vm" / self.name / "ha.stderr.log"
+    @property
+    def forwarding_log(self) -> Path:
+        return self.state.parent / "vm" / self.name / "ha.stderr.log"
+
+    def forwarding_log_position(self) -> tuple[int, int] | None:
+        try:
+            info = self.forwarding_log.stat()
+        except FileNotFoundError:
+            return None
+        return info.st_ino, info.st_size
+
+    def check_forwarding_conflicts(
+        self, bindings: dict[str, int], previous: tuple[int, int] | None = None
+    ) -> None:
+        log = self.forwarding_log
         if not log.is_file():
             return
-        with log.open(errors="replace") as source:
-            for line in source:
-                if "address already in use" not in line:
+        with log.open("rb") as source:
+            # A start can recreate the log. Follow the saved offset only on the same file.
+            info = os.fstat(source.fileno())
+            if previous and previous[0] == info.st_ino and previous[1] <= info.st_size:
+                source.seek(previous[1])
+            for raw_line in source:
+                if b"address already in use" not in raw_line:
                     continue
+                line = raw_line.decode(errors="replace")
                 for service, port in bindings.items():
                     if re.search(rf"127\.0\.0\.1:{port}\b", line):
                         raise port_conflict(service, port)
