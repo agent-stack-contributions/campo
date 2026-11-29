@@ -12,22 +12,6 @@ import yaml
 from sandbox import cache, cli, install, services
 
 
-@pytest.fixture
-def guest(tmp_path, monkeypatch):
-    root = tmp_path / "source"
-    root.mkdir()
-    monkeypatch.setattr(install, "ROOT", root)
-    monkeypatch.setattr(install, "PRIVATE", tmp_path / "private")
-    monkeypatch.setattr(install, "STATE", tmp_path / "stack")
-    monkeypatch.setattr(cache, "PREPARED", tmp_path / "prepared")
-    monkeypatch.setattr(cache, "input_digest", lambda _source: "current")
-    monkeypatch.setattr(install, "require_guest", lambda: None)
-    monkeypatch.setenv("CAMPO_REQUIRE_PREPARED", "1")
-    monkeypatch.setenv("CAMPO_INSTANCE_ID", "new-instance")
-    cache.PREPARED.mkdir()
-    return tmp_path
-
-
 def test_existing_proof_cannot_skip_incompatible_base(guest):
     (cache.PREPARED / "manifest.json").write_text(
         json.dumps({"inputs": "outdated", "hermes_image": "unused"})
@@ -263,39 +247,6 @@ def test_readiness_retries_a_premature_tls_close(monkeypatch):
     assert services.wait("health", read, bool) == {"status": "ok"}
 
 
-def test_model_route_is_opt_in_and_survives_import(guest, monkeypatch):
-    install.PRIVATE.mkdir()
-    (install.ROOT / "sandbox").mkdir()
-    for name in ("isolation.nft", "offline.nft"):
-        (install.ROOT / "sandbox" / name).write_bytes(
-            (cli.REPO / "sandbox" / name).read_bytes()
-        )
-    installed = []
-
-    def run(*args, data=None, **_kwargs):
-        if args[:3] == ("ip", "-4", "-json"):
-            return '[{"dev":"eth0"}]'
-        if args[:3] == ("ip", "-6", "-json"):
-            return "[]"
-        if args == ("sudo", "tee", "/etc/nftables.conf"):
-            installed.append(data)
-        return ""
-
-    monkeypatch.setattr(install, "run", run)
-    install.guarded_network(offline=True)
-    assert "192.168.5.2" not in installed[-1]
-    (install.PRIVATE / "model.json").write_text('{"name":"local","port":11434}')
-    for offline in (False, True):
-        install.guarded_network(offline=offline)
-        output, forward = installed[-1].split("chain forward {", 1)
-        assert "192.168.5.2" not in output
-        assert (
-            'iifname "campo-model" oifname @uplinks ip daddr 192.168.5.2 tcp dport 11434 return'
-            in forward
-        )
-        assert 'iifname "campo-model" oifname @uplinks counter reject' in forward
-
-
 def test_default_setup_provisions_no_agent_or_work(guest, monkeypatch):
     (cache.PREPARED / "manifest.json").write_text(
         json.dumps({"inputs": "current", "hermes_image": "unused"})
@@ -320,45 +271,3 @@ def test_default_setup_provisions_no_agent_or_work(guest, monkeypatch):
     assert set(
         json.loads((install.PRIVATE / "paperclip.compose.json").read_text())["services"]
     ) == {"db", "server"}
-
-
-def test_hermes_probes_model_from_worker_container(monkeypatch):
-    from sandbox import health
-
-    calls: list[tuple[str, ...]] = []
-
-    def docker(*args):
-        calls.append(args)
-        return '{"data": [{"id": "selected-model"}]}'
-
-    monkeypatch.setattr(health, "container", lambda *_: "profile-container")
-    monkeypatch.setattr(health, "docker", docker)
-    health.check_hermes_model("campo-agent", "selected-model", 11434)
-    assert calls[0][:5] == (
-        "exec",
-        "--user",
-        "1000:1000",
-        "profile-container",
-        "/opt/hermes/.venv/bin/python",
-    )
-    assert calls[0][-2:] == ("192.168.5.2", "11434")
-    with pytest.raises(RuntimeError, match="does not list missing-model"):
-        health.check_hermes_model("campo-agent", "missing-model", 11434)
-
-
-def test_resume_keeps_model_check_visible(guest, monkeypatch):
-    (cache.PREPARED / "manifest.json").write_text(
-        json.dumps({"inputs": "current", "hermes_image": "unused"})
-    )
-    install.PRIVATE.mkdir()
-    (guest / "instance-id").write_text("new-instance")
-    (install.PRIVATE / "installed").touch()
-
-    def unavailable(profile, name, port):
-        assert (profile, name, port) == ("campo-agent", "local", 11434)
-        raise RuntimeError("Hermes cannot read /v1/models")
-
-    monkeypatch.setattr(install, "check_hermes_model", unavailable)
-    with pytest.raises(RuntimeError, match="Hermes cannot read"):
-        install.main({}, {"name": "local", "port": 11434})
-    install.main({})

@@ -19,6 +19,10 @@ NETWORK = STACK
 PROFILE = "campo-agent"
 EMAIL = "owner@example.test"
 MODEL_BRIDGE = "campo-model"
+# Named Hermes provider for an operator-run Responses gateway; the profile's
+# model.provider selects it and the entry pins the codex_responses wire.
+MODEL_PROVIDER = "campo-gateway"
+MODEL_KEY_ENV = "CAMPO_MODEL_API_KEY"
 ZULIP_SECRETS = (
     "postgres_password",
     "memcached_password",
@@ -86,6 +90,39 @@ def guarded_network(*, offline: bool = False) -> None:
     hosts = Path("/etc/hosts").read_text()
     if CHAT not in hosts:
         run("sudo", "tee", "-a", "/etc/hosts", data=f"127.0.0.1 {CHAT}\n", capture=True)
+
+
+def read_model_key() -> str | None:
+    path = PRIVATE / "model-key"
+    if not path.is_file():
+        return None
+    return path.read_text().strip() or None
+
+
+def resume_model_key(api_key: str | None) -> str | None:
+    model_key = read_model_key()
+    saved_key = model_key
+    env = PRIVATE / "hermes.env"
+    prefix = f"{MODEL_KEY_ENV}="
+    if saved_key is None and env.is_file():
+        saved_key = (
+            next(
+                (
+                    line[len(prefix) :]
+                    for line in env.read_text().splitlines()
+                    if line.startswith(prefix)
+                ),
+                None,
+            )
+            or None
+        )
+    if api_key is not None and api_key != saved_key:
+        raise RuntimeError("Use a new sandbox name to change the model endpoint key.")
+    if saved_key and model_key is None:
+        path = PRIVATE / "model-key"
+        path.write_text(saved_key + "\n")
+        path.chmod(0o600)
+    return saved_key
 
 
 def token(name: str) -> str:
@@ -278,9 +315,9 @@ def prepare_guest(*, cached: bool = False) -> None:
 def hermes_config(
     inventory: dict[str, Any],
     paperclip_port: int,
-    bridge_key: str,
-    bot: dict[str, Any],
+    configured: Agent,
     model: dict[str, Any],
+    api_key: str | None = None,
 ) -> None:
     files = PRIVATE / "hermes.compose.json"
     files.write_text(
@@ -305,14 +342,17 @@ def hermes_config(
             }
         )
     )
+    bot = configured.bot
     env = PRIVATE / "hermes.env"
     env.write_text(
         f"API_SERVER_HOST=0.0.0.0\nAPI_SERVER_PORT=8642\nAPI_SERVER_KEY={token('gateway-key')}\n"
-        f"PAPERCLIP_API_URL=http://paperclip:{paperclip_port}\nPAPERCLIP_BRIDGE_API_KEY={bridge_key}\n"
+        f"PAPERCLIP_API_URL=http://paperclip:{paperclip_port}\nPAPERCLIP_BRIDGE_API_KEY={configured.bridge_key}\n"
         f"ZULIP_EMAIL={bot['email']}\nZULIP_API_KEY={bot['api_key']}\nZULIP_SITE=https://{CHAT}\n"
         f"ZULIP_ALLOWED_USERS={bot['owner_email']}\nZULIP_OWNER_EMAIL={bot['owner_email']}\n"
         "ZULIP_CHATMODE=onmessage\nZULIP_DM_POLICY=allowlist\n"
-        "ZULIP_REQUIRE_MENTION=true\n"
+        "ZULIP_REQUIRE_MENTION=true"
+        + (f"\n{MODEL_KEY_ENV}=" + api_key if api_key else "")
+        + "\n"
     )
     policy = json.loads(
         (ROOT / "examples/native-hermes-hire/policy.example.json").read_text()
@@ -320,10 +360,24 @@ def hermes_config(
     settings = policy["profileConfig"]
     settings["plugins"] = {"enabled": ["zulip"]}
     settings["gateway"] = {"platforms": {"zulip": {"enabled": True}}}
-    settings["model"].update(
-        default=model["name"],
-        base_url=f"http://{MODEL_HOST}:{model['port']}/v1",
-    )
+    base_url = f"http://{MODEL_HOST}:{model['port']}/v1"
+    transport = model.get("transport", "chat_completions")
+    if transport == "responses":
+        # A named Hermes provider pins the endpoint to the OpenAI Responses wire;
+        # the credential lives only in the profile's private env file.
+        gateway: dict[str, Any] = {
+            "name": MODEL_PROVIDER,
+            "api": base_url,
+            "api_mode": "codex_responses",
+        }
+        if api_key:
+            gateway["key_env"] = MODEL_KEY_ENV
+        settings["providers"] = {MODEL_PROVIDER: gateway}
+        settings["model"].update(default=model["name"], provider=MODEL_PROVIDER)
+    else:
+        settings["model"].update(default=model["name"], base_url=base_url)
+        if api_key:
+            settings["model"]["key_env"] = MODEL_KEY_ENV
     inventory["stack_components"]["hermes"] = {
         "mode": "managed",
         "installation": "new",
@@ -410,17 +464,25 @@ def stage_prepared_sources(inventory: dict[str, Any]) -> None:
         inventory["stack_components"][name]["offline"] = True
 
 
-def main(ports: dict[str, int], model: dict[str, Any] | None = None) -> None:
+def main(
+    ports: dict[str, int],
+    model: dict[str, Any] | None = None,
+    api_key: str | None = None,
+) -> None:
     os.umask(0o077)
     require_guest()
     image = prepared_image(required=os.environ.get("CAMPO_REQUIRE_PREPARED") == "1")
     admit_instance(os.environ.get("CAMPO_INSTANCE_ID", ""), prepared=image is not None)
     if (PRIVATE / "installed").is_file():
         if model is not None:
-            check_hermes_model(PROFILE, model["name"], model["port"])
+            check_hermes_model(
+                PROFILE, model["name"], model["port"], resume_model_key(api_key)
+            )
         return
     PRIVATE.mkdir(mode=0o700, exist_ok=True)
     if model is not None:
+        if api_key is not None:
+            (PRIVATE / "model-key").write_text(api_key + "\n")
         (PRIVATE / "model.json").write_text(json.dumps(model) + "\n")
     prepare_files()
     inventory = config(ports)
@@ -444,13 +506,12 @@ def start_hermes(
     model: dict[str, Any],
     image: str | None,
 ) -> None:
-    hermes_config(
-        inventory, paperclip_port, configured.bridge_key, configured.bot, model
-    )
+    api_key = read_model_key()
+    hermes_config(inventory, paperclip_port, configured, model, api_key)
     if image is not None:
         inventory["stack_components"]["hermes"]["runtime_image"] = image
     play(inventory)
-    check_hermes_model(PROFILE, model["name"], model["port"])
+    check_hermes_model(PROFILE, model["name"], model["port"], api_key)
     gateway_state = (
         STATE / f"hermes/roles/{PROFILE}/profiles/{PROFILE}/gateway_state.json"
     )
@@ -475,4 +536,10 @@ if __name__ == "__main__":
             ).strip()
         )
     else:
-        main(json.loads(sys.argv[1]), json.loads(sys.argv[2]))
+        # The endpoint credential travels over stdin only, never guest argv.
+        model_credentials = json.loads(sys.stdin.read() or "{}")
+        main(
+            json.loads(sys.argv[1]),
+            json.loads(sys.argv[2]),
+            model_credentials.get("api_key"),
+        )
