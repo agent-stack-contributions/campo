@@ -57,11 +57,14 @@ space. Run an OpenAI-compatible model server on the host's loopback address. Thi
 example uses Ollama on port 11434 with `qwen3:8b` already downloaded. Use the model name
 and port from your own server if they differ.
 
-From a Campo checkout, run the following. Replace `../example` with the path to a local
-Git repository you want to work on.
+From a Campo checkout, install `ruamel.yaml` in the Python environment that runs Campo.
+Copy and review the example settings, then apply them to the named VM. Replace
+`../example` with the path to a local Git repository you want to work on.
 
 ```sh
-./campo sandbox up work --model qwen3:8b --model-port 11434
+cp examples/sandbox/local-model.yml ../work.yml
+./campo sandbox review work ../work.yml
+./campo sandbox apply work ../work.yml
 ./campo sandbox credentials work
 ./campo sandbox repo add work example ../example --ref HEAD
 ```
@@ -88,9 +91,10 @@ you finish.
 ./campo sandbox destroy work
 ```
 
-Campo starts with an empty task list. With no model flags, it starts Paperclip, Zulip
-and Forgejo for use without an agent. See the [sandbox guide](docs/sandbox.md) for model
-access, sign-in and faster starts from a prepared disk.
+Campo starts with an empty task list. Omit `model` in YAML to start Paperclip, Zulip and
+Forgejo without an agent. Edit, review and apply the same YAML to change settings; `up`
+uses the last applied settings. See the [sandbox guide](docs/sandbox.md) for model
+access, in-place upgrades and faster starts from a prepared disk.
 
 ### Install on your own hosts
 
