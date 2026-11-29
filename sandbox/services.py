@@ -86,7 +86,7 @@ def wait(
             result = read()
             if ready(result):
                 return result
-        except (URLError, ConnectionError, TimeoutError):
+        except (URLError, ConnectionError, TimeoutError, ssl.SSLEOFError):
             pass
         except ApiError as error:
             if error.status not in (502, 503, 504):

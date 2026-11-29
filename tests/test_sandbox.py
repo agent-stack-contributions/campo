@@ -3,6 +3,7 @@
 import argparse
 import json
 import socket
+import ssl
 import time
 
 import pytest
@@ -247,3 +248,16 @@ def test_readiness_returns_authentication_error_immediately():
 
     with pytest.raises(services.ApiError, match="403"):
         services.wait("health", read, bool)
+
+
+def test_readiness_retries_a_premature_tls_close(monkeypatch):
+    monkeypatch.setattr(time, "sleep", lambda _seconds: None)
+    attempts = iter([ssl.SSLEOFError("listener still starting"), {"status": "ok"}])
+
+    def read():
+        value = next(attempts)
+        if isinstance(value, ssl.SSLEOFError):
+            raise value
+        return value
+
+    assert services.wait("health", read, bool) == {"status": "ok"}
