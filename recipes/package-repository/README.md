@@ -31,9 +31,11 @@ endpoint.
 
 The administration API stays on its own loopback port. Nexus grants the anonymous
 identity read access to two public proxy repositories. The TLS port only serves those
-two paths and only admits GET and HEAD. It binds to host loopback and trusts the sandbox
-firewall to restrict access to the port. Any process on that host can use the public
-package cache. The operator owns the credentials, certificate renewal and backups.
+two paths and only admits GET and HEAD.
+[Lima's default network](https://lima-vm.io/docs/config/network/user/) maps the host's
+loopback to `192.168.5.2` inside the guest. The sandbox firewall allows its workers to
+reach the TLS port. Any process on the host can use the public package cache. The
+operator owns the credentials, certificate renewal and backups.
 
 ## Connect a sandbox
 
@@ -49,10 +51,10 @@ packages:
 
 Campo configures the lead and managed workers. Use `uv`, `pip`, `npm`, or `pnpm` in
 their terminal sessions. Campo keeps general guest internet traffic closed once setup is
-complete. The model endpoint keeps its own route. Existing sites can serve compatible
-npm and PyPI endpoints on the trusted host's loopback TLS port. Set `npm_path` and
-`pypi_path` in the same YAML if they differ from `/repository/campo-npm/` and
-`/repository/campo-pypi/simple/`.
+complete. The model endpoint keeps its own route. The Nexus recipe serves npm at
+`/repository/campo-npm/` and PyPI at `/repository/campo-pypi/simple/`. The optional
+`npm_path` and `pypi_path` settings describe an existing registry that you manage
+separately. They change the sandbox's client URLs.
 
 ## Fill the cache or work offline
 
@@ -65,10 +67,11 @@ a later import or a return to read-through. This setting applies to all sandboxe
 the same endpoint.
 
 Package client settings delay new releases and disable npm and pnpm install scripts by
-default. These settings are defaults for compatible clients. Use an approved feed with
-server-side rules for mandatory restrictions. A direct Git dependency or an installer
-that fetches a browser from a separate website needs its own trusted source. Keep site
-URLs and credentials out of Git.
+default. With pip 26.2.2, Campo sets `PIP_UPLOADED_PRIOR_TO=P3D` for the three-day
+delay. Use a package index that provides upload timestamps and a client that supports
+the setting. Use an approved feed with server-side rules for mandatory restrictions. A
+direct Git dependency or an installer that fetches a browser from a separate website
+needs its own trusted source. Keep site URLs and credentials out of Git.
 
 For new npm locks, Campo omits registry URLs from registry entries. The lock still holds
 versions and integrity hashes. For a portable Python install, use a hashed requirements
