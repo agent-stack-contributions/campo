@@ -12,5 +12,6 @@ and `qa` for repository work. Request `adapterType: "hermes_gateway"` with
 Paperclip. Each teammate can use its own Forgejo credential to work in a separate
 checkout. Wait for its native readiness before expecting a result.
 
-Use the reporting tool to record the outcome on your assigned task. Pass the issue ID by
-itself and the run ID from the current assignment.
+When you update or assign another task during a Paperclip run, send that run's ID in the
+`X-Paperclip-Run-Id` header. Use the run ID from your current assignment. Use the
+reporting tool to record the outcome on your own task, passing the issue ID by itself.
