@@ -1,7 +1,8 @@
 # Quality checks
 
-These checks apply to changes in Campo. Use the source checks for fast feedback. Use a
-disposable deployment to verify installation, model execution and recovery.
+This policy applies before the first public release. Existing code must pass; the
+project has no baseline that exempts old defects. A green source check doesn't prove a
+deployment, a model run or a full-stack restore.
 
 ## Install and run
 

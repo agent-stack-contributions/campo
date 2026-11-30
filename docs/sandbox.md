@@ -195,7 +195,7 @@ VM. Keep separate backups of work you need to recover after a disk failure.
 For an upgrade already interrupted by an older Campo version, use the recovery
 instructions at the revision that started it. That upgrade used a backup you prepared.
 
-## Move repositories into and out of Forgejo
+## Import and export repositories with Forgejo
 
 With the sandbox running, import the checked-out commit from a local Git repository. Use
 `--ref` to select another commit or branch. Repeat the import with a different name for
