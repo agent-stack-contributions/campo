@@ -10,6 +10,8 @@ import tempfile
 import time
 from pathlib import Path
 
+from tests.native_hermes_hire import reporting
+
 HERE = Path(__file__).resolve().parent
 RECIPE = HERE.parents[1] / "examples" / "native-hermes-hire"
 PYTHON = "/opt/hermes/.venv/bin/python"
@@ -346,13 +348,8 @@ networks:
         return caller
 
     def report(self, agent: str, project: str, status: str = "done") -> None:
-        issue = self.board.expect(
-            f"/api/companies/{self.company}/issues",
-            {
-                "title": f"Fixture {status} assignment for {agent[:8]}",
-                "projectId": project,
-            },
-            status=201,
+        issue = reporting.create_issue(
+            self.board, self.company, project, f"Fixture {status} for {agent[:8]}"
         )
         path = f"/api/issues/{issue['id']}"
         self.board.expect(
@@ -385,31 +382,6 @@ networks:
         assert run["issueId"] == issue["id"]
         evidence = {"status": status, "issue": issue["id"], "comment": comment["id"]}
         print(json.dumps(evidence | {"run": comment["createdByRunId"]}), flush=True)
-
-    def check_operator_unblock_notification(self, agent: str, project: str) -> None:
-        issue = self.board.expect(
-            f"/api/companies/{self.company}/issues",
-            {"title": f"Fixture operator report for {agent[:8]}", "projectId": project},
-            status=201,
-        )
-        path = f"/api/issues/{issue['id']}"
-        report = self.board.expect(
-            path,
-            {
-                "status": "blocked",
-                "unblockDescriptor": {
-                    "owner": {"agentId": agent},
-                    "action": "Check the fixture mirror.",
-                },
-            },
-            method="PATCH",
-        )
-        assert report["blockedOwnerNotifiedAt"] is not None
-        assert (
-            self.board.expect(path)["blockedOwnerNotifiedAt"]
-            == report["blockedOwnerNotifiedAt"]
-        )
-        print("Operator report notified the assigned unblock owner.", flush=True)
 
     def key(self, profile: str, name: str) -> str:
         env = str(
@@ -513,7 +485,9 @@ def main() -> None:
                 fixture.check_isolation(profile)
                 fixture.report(agent, project)
                 fixture.report(agent, project, "blocked")
-                fixture.check_operator_unblock_notification(agent, project)
+                reporting.check_operator_unblock_notification(
+                    fixture.board, fixture.company, agent, project
+                )
                 fixture.retire(agent, profile)
                 fixture.check_retired_memory(profile)
         finally:
