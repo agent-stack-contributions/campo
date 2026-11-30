@@ -93,3 +93,48 @@ def test_blocked_report_passes_action_to_native_helper(report_tool, monkeypatch)
     assert report_tool(
         "CAM-1", "blocked", "The mirror is unavailable.", run_id, action
     ) == {"issue": {"status": "blocked"}}
+
+
+def test_stage_helper_is_idempotent_and_preserves_output_on_source_drift(tmp_path):
+    recipe = REPORT_TOOL.parents[2] / "recipes/paperclip-reporting"
+    source = tmp_path / "source"
+    helper_path = (
+        "packages/adapters/hermes/skills/paperclip-task-bridge/paperclip-task.mjs"
+    )
+    helper = source / helper_path
+    helper.parent.mkdir(parents=True)
+    helper.write_text("before\n")
+    patch = tmp_path / "fixture.patch"
+    patch.write_text(
+        f"diff --git a/{helper_path} b/{helper_path}\n"
+        f"--- a/{helper_path}\n"
+        f"+++ b/{helper_path}\n"
+        "@@ -1 +1 @@\n-before\n+after\n"
+    )
+    destination = tmp_path / "staged"
+    command = [
+        "sh",
+        str(recipe / "stage-helper.sh"),
+        str(source),
+        str(destination),
+        str(patch),
+    ]
+
+    first = subprocess.run(  # noqa: S603 -- only synthetic paths and content
+        command, check=True, capture_output=True, text=True, timeout=10
+    )
+    second = subprocess.run(  # noqa: S603 -- the same inputs must converge
+        command, check=True, capture_output=True, text=True, timeout=10
+    )
+    staged = destination / helper.name
+    assert first.stdout.strip() == "updated"
+    assert second.stdout == ""
+    assert staged.read_bytes() == b"after\n"
+    assert helper.read_bytes() == b"before\n"
+
+    helper.write_text("unrelated content\n")
+    drift = subprocess.run(  # noqa: S603 -- exercise the synthetic context mismatch
+        command, check=False, capture_output=True, timeout=10
+    )
+    assert drift.returncode != 0
+    assert staged.read_bytes() == b"after\n"
