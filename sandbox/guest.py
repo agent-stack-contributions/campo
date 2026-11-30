@@ -2,7 +2,6 @@
 
 import json
 import os
-import re
 import shutil
 import sys
 from pathlib import Path
@@ -11,17 +10,7 @@ from uuid import uuid4
 
 from sandbox import bundle, cache, install, settings
 from sandbox.health import check_hermes_model
-from sandbox.services import FORGEJO_HEALTH_PATH
-
-FILES = (
-    "inventory.json",
-    "model.json",
-    "model-key",
-    "hermes.env",
-    "hermes.compose.json",
-    "paperclip.compose.json",
-    "verified-model.json",
-)
+from sandbox.services import FORGEJO_HEALTH_PATH, Api, wait_for_http
 
 
 def inventory() -> dict[str, Any]:
@@ -136,24 +125,10 @@ def model_only(request: dict[str, Any]) -> None:
     settings.atomic_json(verified, model)
 
 
-def snapshot(transaction: str) -> Path:
-    if not re.fullmatch(r"[0-9a-f]{32}", transaction):
-        raise RuntimeError("Invalid sandbox transaction identifier.")
-    return install.ROOT.parent / f"rollback-{transaction}"
-
-
 def stage_upgrade(request: dict[str, Any]) -> None:
-    before = snapshot(request["transaction"])
     tools = install.ROOT.parent / "inputs"
     metadata = json.loads((tools / "manifest.json").read_text())
     _, proxy = cache.manifests(tools / "venv/bin/python")
-    temporary = before.with_suffix(".tmp")
-    temporary.mkdir(exist_ok=True, mode=0o700)
-    for name in FILES:
-        path = install.PRIVATE / name
-        if path.is_file():
-            shutil.copy2(path, temporary / name)
-    temporary.replace(before)
     model = request.get("model")
     vars_ = inventory()
     vars_["stack_local_images"] = {ref: bundle.alias(ref) for ref in metadata["images"]}
@@ -162,9 +137,11 @@ def stage_upgrade(request: dict[str, Any]) -> None:
         "paperclip_image"
     ]
     for name in ("paperclip", "zulip"):
-        # Keep both the native Compose project directory and the previous checkout.
         live = install.STATE / name / "upstream"
-        live.rename(before / f"{name}-upstream")
+        if live.is_symlink():
+            live.unlink()
+        else:
+            shutil.rmtree(live)
         live.symlink_to(tools / name, target_is_directory=True)
         vars_["stack_components"][name]["offline"] = True
     vars_["stack_components"]["forgejo"]["offline"] = True
@@ -183,59 +160,43 @@ def stage_upgrade(request: dict[str, Any]) -> None:
         settings.atomic_json(overlay, data)
     install.prepare_dispatch(with_agent=model is not None, proxy=bundle.alias(proxy))
     install.play(
-        vars_ | {"stack_backup_receipt": request["receipt"]},
-        "upgrade",
+        vars_,
+        "deploy",
         tools=tools,
         inventory=install.PRIVATE / "upgrade.json",
     )
-    check_model(model, request.get("api_key"))
+    verify(vars_, request)
     install.save_inventory(vars_, install.PRIVATE / "inventory.json")
     if model:
         settings.atomic_json(install.PRIVATE / "verified-model.json", model)
 
 
-def recover(request: dict[str, Any]) -> None:
-    old_source = Path(request["previous_source"])
-    before = snapshot(request["transaction"])
-    if before.is_dir():
-        for name in ("paperclip", "zulip"):
-            saved = before / f"{name}-upstream"
-            live = install.STATE / name / "upstream"
-            if saved.exists():
-                if live.is_symlink():
-                    live.unlink()
-                saved.rename(live)
-        for name in FILES:
-            saved = before / name
-            path = install.PRIVATE / name
-            if saved.is_file():
-                write_private(path, saved.read_text())
-            else:
-                path.unlink(missing_ok=True)
-        install.guarded_network(offline=offline(), install_tools=False)
-        vars_ = inventory()
-        vars_.pop("stack_backup_receipt", None)
-        install.play(
-            vars_ | {"stack_restore_receipt": request["receipt"]},
-            "recover",
-            root=old_source,
-            tools=tools_for(old_source),
-            inventory=install.PRIVATE / "restore.json",
-        )
-    else:
-        # Staging failed before any service configuration or data could change.
-        install.play(
-            inventory(),
-            "verify",
-            root=old_source,
-            tools=tools_for(old_source),
-            inventory=install.PRIVATE / "verify.json",
-        )
-    model_path = install.PRIVATE / "model.json"
-    check_model(
-        json.loads(model_path.read_text()) if model_path.exists() else None,
-        install.resume_model_key(None),
+def require_idle(ports: dict[str, int]) -> None:
+    api = Api(f"http://127.0.0.1:{ports['paperclip']}")
+    wait_for_http(api, "/api/health")
+    api.call(
+        "/api/auth/sign-in/email",
+        {
+            "email": install.EMAIL,
+            "password": (install.PRIVATE / "paperclip-password").read_text().strip(),
+        },
     )
+    for company in api.call("/api/companies"):
+        if api.call(f"/api/companies/{company['id']}/live-runs"):
+            raise RuntimeError(
+                "Wait for active Paperclip runs to finish before upgrading."
+            )
+
+
+def install_sandbox(request: dict[str, Any]) -> None:
+    os.environ.update(
+        CAMPO_REQUIRE_PREPARED=str(int(request["prepared"])),
+        CAMPO_INSTANCE_ID=request["instance_id"],
+    )
+    install.main(request["ports"], request.get("model"), request.get("api_key"))
+    verify(inventory(), request)
+    if request.get("model"):
+        settings.atomic_json(install.PRIVATE / "verified-model.json", request["model"])
 
 
 def main(mode: str, request: dict[str, Any]) -> None:
@@ -243,26 +204,21 @@ def main(mode: str, request: dict[str, Any]) -> None:
     install.require_guest()
     match mode:
         case "install":
-            os.environ.update(
-                CAMPO_REQUIRE_PREPARED=str(int(request["prepared"])),
-                CAMPO_INSTANCE_ID=request["instance_id"],
-            )
-            install.main(request["ports"], request.get("model"), request.get("api_key"))
-            verify(inventory(), request)
-            if request.get("model"):
-                settings.atomic_json(
-                    install.PRIVATE / "verified-model.json", request["model"]
-                )
+            install_sandbox(request)
         case "resume":
             check_model(request.get("model"), install.resume_model_key(None))
         case "model":
             model_only(request)
+        case "reuse-inputs":
+            previous = Path(request["previous_source"]).parent / "inputs"
+            if bundle.reuse(install.ROOT.parent, previous):
+                print("ready")
+        case "idle":
+            require_idle(request["ports"])
         case "preflight":
             bundle.admit(install.ROOT.parent)
         case "upgrade":
             stage_upgrade(request)
-        case "recover":
-            recover(request)
         case _:
             raise RuntimeError("Unknown guest operation.")
 

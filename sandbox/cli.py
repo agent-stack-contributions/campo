@@ -10,6 +10,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any, BinaryIO
 from uuid import uuid4
@@ -86,6 +87,8 @@ def lima_config(
     bindings: dict[str, int],
     image: Path | None = None,
     vm: dict[str, Any] | None = None,
+    *,
+    template: str | None = None,
 ) -> str:
     # JSON is also YAML. Only forward the three declared user-facing listeners.
     forwards = [
@@ -97,7 +100,8 @@ def lima_config(
         }
         for port in bindings.values()
     ]
-    template = (REPO / "qualification/ci/ubuntu-24.04.yaml").read_text()
+    if template is None:
+        template = (REPO / "qualification/ci/ubuntu-24.04.yaml").read_text()
     if vm:
         for field, value in (
             ("cpus", vm["cpus"]),
@@ -302,6 +306,17 @@ class Sandbox:
         elif status != "Running":
             self.run("start", "--tty=false", self.name)
 
+    def shutdown_for_snapshot(self) -> None:
+        self.guest("sudo", "-n", "systemctl", "poweroff", "--no-block")
+        deadline = time.monotonic() + 180
+        while time.monotonic() < deadline:
+            if self.instance_status() == "Stopped":
+                return
+            time.sleep(2)
+        raise RuntimeError(
+            "The guest is still shutting down. Retry once it has stopped."
+        )
+
     def resize(self, vm: dict[str, Any]) -> None:
         path = self.state.parent / "vm" / self.name / "lima.yaml"
         if not path.is_file():
@@ -385,14 +400,13 @@ class Sandbox:
         mode: str,
         *,
         key: str | None = None,
-        attestation: dict[str, Any] | None = None,
-        transaction: str | None = None,
-    ) -> None:
+        capture: bool = False,
+    ) -> bytes:
         model = config.get("model")
         public_model = (
             {k: v for k, v in model.items() if k != "api_key_file"} if model else None
         )
-        self.guest(
+        return self.guest(
             "env",
             f"PYTHONPATH={self.source(config)}",
             f"CAMPO_GUEST_HOME={GUEST}",
@@ -400,6 +414,7 @@ class Sandbox:
             "-m",
             "sandbox.guest",
             mode,
+            capture=capture,
             data=json.dumps(
                 {
                     "ports": config["ports"],
@@ -407,8 +422,6 @@ class Sandbox:
                     "api_key": key,
                     "prepared": bool(settings.applied(config)["vm"]["base"]),
                     "instance_id": config.get("instance_id", ""),
-                    "receipt": attestation,
-                    "transaction": transaction,
                     "previous_source": self.source(self.read())
                     if self.state.exists()
                     else None,
@@ -573,7 +586,7 @@ def main() -> None:
         "up": "Start or resume the last applied settings",
         "review": "Show applied settings or compare a YAML file",
         "apply": "Apply a reviewed YAML file",
-        "recover": "Reconcile after a native restore",
+        "recover": "Restore an interrupted upgrade",
         "status": "Show VM and apply status",
         "credentials": "Print the private sign-in details",
         "stop": "Stop the VM without deleting data",
@@ -586,9 +599,6 @@ def main() -> None:
             sub.add_argument("file", nargs="?", type=Path)
         if action == "apply":
             sub.add_argument("file", type=Path)
-            sub.add_argument("--backup-receipt", type=Path)
-        if action == "recover":
-            sub.add_argument("--restore-receipt", required=True, type=Path)
         if action == "destroy":
             sub.add_argument(
                 "--yes", action="store_true", help="confirm VM and data deletion"
@@ -630,10 +640,10 @@ def dispatch(lab: Sandbox, args: argparse.Namespace) -> None:
             lifecycle.review(lab, args.file)
             return
         case "apply":
-            lifecycle.apply(lab, args.file, args.backup_receipt)
+            lifecycle.apply(lab, args.file)
             return
         case "recover":
-            lifecycle.recover(lab, args.restore_receipt)
+            lifecycle.recover(lab)
             return
         case "up":
             lab.up()

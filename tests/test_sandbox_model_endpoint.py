@@ -297,7 +297,8 @@ def test_up_uses_the_guest_key_after_removing_the_host_key(
         guest_ops, "check_hermes_model", lambda *args: probes.append(args)
     )
 
-    def call_guest(*args, data=None):
+    def call_guest(*args, capture=False, data=None):
+        assert not capture
         request = json.loads(data)
         assert args[-1] == "resume"
         assert request["api_key"] is None
