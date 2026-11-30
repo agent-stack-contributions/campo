@@ -55,7 +55,7 @@ jobs:
     timeout-minutes: 2
     permissions:
       contents: write
-      pull-requests: write
+      pull-requests: read
     steps:
       # Use only GitHub metadata. This job never checks out or runs a pull request.
       - name: Enable GitHub auto-merge
