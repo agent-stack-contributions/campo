@@ -512,6 +512,32 @@ class Sandbox:
         self.pending.unlink(missing_ok=True)
 
 
+def git_author(checkout: Path) -> tuple[str, str]:
+    identity = (
+        command(
+            [
+                "git",
+                "-C",
+                str(checkout),
+                "-c",
+                "user.useConfigOnly=true",
+                "var",
+                "GIT_AUTHOR_IDENT",
+            ],
+            capture=True,
+        )
+        .decode()
+        .strip()
+    )
+    author, separator, _date = identity.rpartition("> ")
+    name, email_separator, email = author.rpartition(" <")
+    if not (separator and email_separator and name and email):
+        raise ValueError(
+            "Set your Git user.name and user.email in the author checkout."
+        )
+    return name, email
+
+
 def main() -> None:
     if sys.argv[1:3] == ["sandbox", "repo"]:
         parser = argparse.ArgumentParser(
@@ -522,7 +548,12 @@ def main() -> None:
         if args.repo_action == "collect":
             os.umask(0o077)
             try:
-                handoff.collect(args.handoff.resolve(), args.into.absolute())
+                author = (
+                    git_author(args.author_from.resolve()) if args.author_from else None
+                )
+                handoff.collect(
+                    args.handoff.resolve(), args.into.absolute(), author=author
+                )
             except (
                 RuntimeError,
                 OSError,
