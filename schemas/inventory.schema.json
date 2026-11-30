@@ -48,6 +48,9 @@
           "offline": {
             "type": "boolean"
           },
+          "stage_task_helper": {
+            "type": "boolean"
+          },
           "run_scheduler": {
             "type": "boolean"
           },

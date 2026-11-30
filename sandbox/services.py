@@ -284,6 +284,7 @@ class Agent:
     agent: str
     bridge_key: str
     bot: dict[str, Any]
+    lead_key: str | None = None
 
 
 def owner_setup(
@@ -344,7 +345,29 @@ def setup_agent(
     owner_id = zulip.call("/api/v1/users/me")["user_id"]
     # Zulip can mask an owner's login address in bot-visible events.
     bot["owner_email"] = bot_view.call(f"/api/v1/users/{owner_id}")["user"]["email"]
-    return Agent(paperclip, company, agent, bridge, bot)
+    key_file = directory / "paperclip-lead-key"
+    if (directory / "team").is_dir() and not key_file.is_file():
+        paperclip.call(
+            f"/api/companies/{company}",
+            {
+                "requireBoardApprovalForNewAgents": False,
+                "reportingLineHiringPolicy": {"enabled": True},
+            },
+            method="PATCH",
+        )
+        paperclip.call(
+            f"/api/projects/{project}", {"leadAgentId": agent}, method="PATCH"
+        )
+        paperclip.call(
+            f"/api/agents/{agent}/permissions",
+            {"canCreateAgents": True, "canAssignTasks": True},
+            method="PATCH",
+        )
+        issued = paperclip.call(f"/api/agents/{agent}/keys", {"name": "Sandbox lead"})
+        key_file.write_text(issued["token"] + "\n")
+        key_file.chmod(0o600)
+    lead_key = key_file.read_text().strip() if key_file.is_file() else None
+    return Agent(paperclip, company, agent, bridge, bot, lead_key)
 
 
 def activate_agent(setup: Agent) -> None:

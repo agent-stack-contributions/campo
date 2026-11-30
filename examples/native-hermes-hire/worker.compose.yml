@@ -1,0 +1,21 @@
+services:
+  hermes:
+    image: ${HERMES_PROFILE_IMAGE:?Set the reviewed Hermes image digest}
+    command: [sleep, infinity]
+    network_mode: none
+    environment:
+      HERMES_DISABLE_LAZY_INSTALLS: "1"
+      HERMES_DASHBOARD: "0"
+      HERMES_UID: ${HERMES_PROFILE_UID:?Assign this profile a dedicated non-root UID}
+      HERMES_GID: ${HERMES_PROFILE_GID:?Assign this profile a dedicated non-root GID}
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - type: volume
+        source: hermes
+        target: /opt/data
+        volume:
+          subpath: active
+      - supervisor:/run/hermes-service
+      - ./report.py:/opt/native-hire/report.py:ro
+      - ${PAPERCLIP_TASK_BRIDGE_FILE:?Set the pinned task
+        helper}:/opt/native-hire/paperclip-task.mjs:ro

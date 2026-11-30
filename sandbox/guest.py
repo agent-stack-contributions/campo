@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from sandbox import bundle, cache, install, settings
+from sandbox import bundle, cache, install, settings, team
 from sandbox.health import check_hermes_model
 from sandbox.services import FORGEJO_HEALTH_PATH, Api, wait_for_http
 
@@ -97,6 +97,44 @@ def check_model(model: dict[str, Any] | None, key: str | None) -> None:
         check_hermes_model(install.PROFILE, model["name"], model["port"], key)
 
 
+def change_team_model(model: dict[str, Any], key: str | None) -> bool:
+    directory = install.PRIVATE / "team"
+    policy = directory / "hermes-profile-policy.json"
+    if not policy.is_file():
+        return False
+    current = json.loads((install.PRIVATE / "model.json").read_text())
+    if current == model and install.read_model_key() == key:
+        return True
+    managed = json.loads(policy.read_text())
+    api = team.paperclip_owner(directory, managed)
+    company = managed["companyId"]
+    if any(
+        (agent.get("adapterConfig") or {}).get("managedProfile")
+        and agent["lifecycleState"] != "terminated"
+        for agent in api.call(f"/api/companies/{company}/agents")
+    ):
+        raise RuntimeError(
+            "Retire the managed teammates before changing the team's model or key."
+        )
+    managed["profileConfig"] = install.team_profile_config(model, key)
+    settings.atomic_json(policy, managed)
+    install.save_team_model_key(key)
+    return True
+
+
+def apply_slot_settings(vars_: dict[str, Any], tools: Path) -> None:
+    scoped = vars_ | {
+        "stack_components": {"paperclip": vars_["stack_components"]["paperclip"]},
+        "stack_sensitive": {"paperclip": vars_["stack_sensitive"]["paperclip"]},
+        "stack_apply_services": [
+            f"slot-{uid}{suffix}"
+            for uid, _, _ in team.SLOTS
+            for suffix in ("", "-dashboard")
+        ],
+    }
+    install.play(scoped, tools=tools, inventory=install.PRIVATE / "team-inventory.json")
+
+
 def model_only(request: dict[str, Any]) -> None:
     vars_ = inventory()
     model = request["model"]
@@ -109,6 +147,7 @@ def model_only(request: dict[str, Any]) -> None:
     ):
         verify(vars_, request)
         return
+    slots_changed = change_team_model(model, key)
     verified.unlink(missing_ok=True)
     scoped = vars_ | {
         "stack_components": {"hermes": vars_["stack_components"]["hermes"]},
@@ -119,6 +158,8 @@ def model_only(request: dict[str, Any]) -> None:
     install.play(
         scoped, tools=tools, inventory=install.PRIVATE / "model-inventory.json"
     )
+    if slots_changed:
+        apply_slot_settings(vars_, tools)
     verify(vars_, request)
     # Save the native inventory for the next upgrade, but never publish it on the host.
     install.save_inventory(vars_, install.PRIVATE / "inventory.json")
@@ -146,6 +187,7 @@ def stage_upgrade(request: dict[str, Any]) -> None:
         vars_["stack_components"][name]["offline"] = True
     vars_["stack_components"]["forgejo"]["offline"] = True
     if model:
+        change_team_model(model, request.get("api_key"))
         apply_model(vars_, tools, model, request.get("api_key"))
         vars_["stack_components"]["hermes"].update(
             runtime_image=metadata["hermes_image"], offline=True
@@ -159,6 +201,12 @@ def stage_upgrade(request: dict[str, Any]) -> None:
         ]
         settings.atomic_json(overlay, data)
     install.prepare_dispatch(with_agent=model is not None, proxy=bundle.alias(proxy))
+    if model and (install.PRIVATE / "team").is_dir():
+        install.prepare_team(
+            metadata["managed_hermes_image"],
+            model,
+            request.get("api_key"),
+        )
     install.play(
         vars_,
         "deploy",

@@ -61,24 +61,24 @@ and port from your own server if they differ.
 From a Campo checkout, install `ruamel.yaml` in the Python environment that runs Campo.
 Copy the example settings and apply them to a named VM. The first apply uses the commit
 checked out here. Use `sandbox review work ../work.yml` if you want to preview the
-settings first.
+settings first. Replace `../example` with the path to a local Git repository you want to
+work on.
 
 ```sh
 cp examples/sandbox/local-model.yml ../work.yml
 ./campo sandbox apply work ../work.yml
 ./campo sandbox credentials work
+./campo sandbox repo add work example ../example --ref HEAD
 ```
 
-Open Paperclip and create a task in the **Sandbox** project. Assign it to **Campo
-Agent** and set the status to `Todo`. Try “Draft a short release note from these
-changes,” then paste the changes into the task. The agent posts its draft in the task
-comments. You can also message it in Zulip.
+Campo links the imported repository to the **Sandbox** project. In Paperclip, open
+**Sandbox**, describe the work and assign it to **Campo Agent**. Ask the lead to hand
+off implementation and review. It can hire teammates with their own Hermes profiles and
+Forgejo credentials.
 
-Import a repository with
-[`sandbox repo add`](docs/sandbox.md#import-and-export-repositories-with-forgejo) when
-you want to share commits through sandbox Forgejo. The starter agent works from the task
-description. See the [managed-profile recipe](examples/native-hermes-hire/README.md) for
-teams that need agents with their own Forgejo access.
+Follow the work in Paperclip and the pull request in Forgejo. You can talk to the lead
+in Zulip. Once the change is ready, follow the
+[export instructions](docs/sandbox.md#collect-the-tested-commit).
 
 Pause the VM while keeping its data, resume it under the same name, or delete it when
 you finish.

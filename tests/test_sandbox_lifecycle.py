@@ -189,8 +189,21 @@ def test_reuses_only_admitted_inputs_with_matching_pins(guest):
     settings.atomic_json(manifest, {"inputs": "different"})
     assert not bundle.reuse(target, previous)
     settings.atomic_json(manifest, {"inputs": "current"})
+    assert not bundle.reuse(target, previous)
+    settings.atomic_json(
+        manifest, {"inputs": "current", "managed_hermes_image": "fixture"}
+    )
     assert bundle.reuse(target, previous)
     assert (target / "inputs").resolve() == previous
+
+
+def test_admit_explains_stale_bundle_before_loading_images(guest):
+    stage = guest / "inputs"
+    stage.mkdir()
+    (stage / ".admitted").touch()
+    settings.atomic_json(stage / "manifest.json", {"inputs": "current"})
+    with pytest.raises(RuntimeError, match=r"predates managed Hermes.*Rebuild"):
+        bundle.admit(guest)
 
 
 def test_model_change_only_deploys_hermes_and_keeps_native_files(guest, monkeypatch):

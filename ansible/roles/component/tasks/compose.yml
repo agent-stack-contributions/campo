@@ -89,6 +89,14 @@
   failed_when: component_offline_changes.rc != 0 or component_offline_changes.stdout | length > 0
   when: component_offline_revision is not skipped
 
+- name: Stage the pinned task helper for isolated Hermes users
+  ansible.builtin.copy:
+    src: "{{ component_root }}/upstream/packages/adapters/hermes/skills/paperclip-task-bridge/paperclip-task.mjs"
+    dest: "{{ component_root }}/paperclip-task.mjs"
+    remote_src: true
+    mode: "0644"
+  when: component.key == 'paperclip' and component.value.stage_task_helper | default(false)
+
 - name: Install the approved gateway CA bundle
   ansible.builtin.copy:
     src: "{{ component.value.ca_bundle_file }}"

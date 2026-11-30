@@ -40,10 +40,13 @@ def test_model_route_is_opt_in_and_survives_import(guest, monkeypatch):
         output, forward = installed[-1].split("chain forward {", 1)
         assert "192.168.5.2" not in output
         assert (
-            'iifname "campo-model" oifname @uplinks ip daddr 192.168.5.2 tcp dport 11434 return'
+            'iifname { "campo-model", "campo-team" } oifname @uplinks ip daddr 192.168.5.2 tcp dport 11434 return'
             in forward
         )
-        assert 'iifname "campo-model" oifname @uplinks counter reject' in forward
+        assert (
+            'iifname { "campo-model", "campo-team" } oifname @uplinks counter reject'
+            in forward
+        )
 
 
 def test_hermes_probes_model_from_worker_container(monkeypatch):
@@ -198,14 +201,35 @@ def test_endpoint_key_never_reaches_state_or_logs(guest, monkeypatch):
         cache, "paperclip_runtime", lambda _spec, **_kw: "sha256:" + "a" * 64
     )
     monkeypatch.setattr(install, "prepare_guest", lambda **_kwargs: None)
-    monkeypatch.setattr(install, "prepare_files", lambda: None)
+    overlay = install.PRIVATE / "paperclip.compose.json"
+
+    def prepare_files():
+        (install.PRIVATE / "paperclip.env").touch()
+        overlay.write_text(
+            json.dumps(
+                {
+                    "services": {
+                        "server": {"environment": {}},
+                        "hermes-dispatch": {"networks": {}},
+                    }
+                }
+            )
+        )
+
+    monkeypatch.setattr(install, "prepare_files", prepare_files)
     monkeypatch.setattr(install, "prepare_dispatch", lambda **_kwargs: None)
+    monkeypatch.setattr(cache, "managed_hermes", lambda **_kwargs: "sha256:" + "b" * 64)
+    paperclip = services.Api("http://127.0.0.1")
+    monkeypatch.setattr(
+        paperclip, "call", lambda _route: [{"id": "project", "name": "Sandbox"}]
+    )
+
     monkeypatch.setattr(install, "guarded_network", lambda **_kwargs: None)
     monkeypatch.setattr(
         install,
         "owner_setup",
         lambda *_args, **_kwargs: services.Agent(
-            paperclip=services.Api("http://127.0.0.1"),
+            paperclip=paperclip,
             company="c",
             agent="a",
             bridge_key="bk",
@@ -227,6 +251,10 @@ def test_endpoint_key_never_reaches_state_or_logs(guest, monkeypatch):
     assert stat.S_IMODE((install.PRIVATE / "model-key").stat().st_mode) == 0o600
     assert "endpoint-secret" not in (install.PRIVATE / "model.json").read_text()
     assert "endpoint-secret" not in json.dumps(written["inventory"])
+    assert "endpoint-secret" not in overlay.read_text()
+    assert (
+        install.PRIVATE / "team/model.env"
+    ).read_text() == "CAMPO_MODEL_API_KEY=endpoint-secret\n"
     assert checked == [("campo-agent", "gpt-5", 4000, "endpoint-secret")]
 
 

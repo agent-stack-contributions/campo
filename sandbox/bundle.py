@@ -28,10 +28,20 @@ def alias(ref: str) -> str:
     return "campo-offline/" + ref.split("@sha256:")[1] + ":pinned"
 
 
+def read_manifest(path: Path) -> dict[str, Any]:
+    metadata: dict[str, Any] = json.loads(path.read_text())
+    if not metadata.get("managed_hermes_image"):
+        raise RuntimeError(
+            "This offline dependency bundle predates managed Hermes. "
+            "Rebuild it for the target Campo revision."
+        )
+    return metadata
+
+
 def export(destination: Path) -> None:
     install.require_guest()
     install.require_empty_disk(prepared=True)
-    metadata = json.loads((cache.PREPARED / "manifest.json").read_text())
+    metadata = read_manifest(cache.PREPARED / "manifest.json")
     if metadata["inputs"] != cache.input_digest(install.ROOT):
         raise RuntimeError(
             "Prepare the builder from the exact target before exporting."
@@ -56,6 +66,10 @@ def export(destination: Path) -> None:
         install.run("docker", "tag", ref, alias(ref))
         images[ref] = image_id(ref)
     runtime = "campo-prepared/hermes:local"
+    if cache.managed_hermes(cached=True) != metadata["managed_hermes_image"]:
+        raise RuntimeError(
+            "Prepared managed Hermes does not match the builder manifest."
+        )
     if image_id(runtime) != metadata["hermes_image"]:
         raise RuntimeError(
             "Prepared Hermes runtime does not match the builder manifest."
@@ -76,6 +90,7 @@ def export(destination: Path) -> None:
         str(archive),
         runtime,
         cache.PAPERCLIP_RUNTIME_TAG,
+        cache.MANAGED_HERMES_TAG,
         *sorted({alias(ref) for ref in images}),
     )
     manifest = directory / "manifest.json"
@@ -99,7 +114,7 @@ def reuse(directory: Path, previous: Path) -> bool:
         if not (candidate / ".admitted").is_file():
             continue
         manifest = json.loads((candidate / "manifest.json").read_text())
-        if manifest["inputs"] != expected:
+        if manifest["inputs"] != expected or not manifest.get("managed_hermes_image"):
             continue
         if candidate != stage:
             if stage.exists():
@@ -128,7 +143,7 @@ def admit(directory: Path) -> tuple[dict[str, Any], Path, dict[str, Any], str]:
     admitted = (stage / ".admitted").is_file()
     if not admitted:
         prepare_inputs(directory, stage)
-    metadata = json.loads((stage / "manifest.json").read_text())
+    metadata = read_manifest(stage / "manifest.json")
     if metadata["inputs"] != cache.input_digest(install.ROOT):
         raise RuntimeError(
             "Offline dependency bundle does not match the target release pins."
@@ -160,7 +175,18 @@ def admit(directory: Path) -> tuple[dict[str, Any], Path, dict[str, Any], str]:
             raise RuntimeError(
                 "Loaded image does not match the offline builder receipt."
             )
+    validate_runtimes(metadata, specs)
+    if not admitted:
+        (stage / ".admitted").touch()
+        (stage / "images.tar").unlink()
+    (directory / "inputs.tar").unlink(missing_ok=True)
+    return metadata, stage, specs, proxy
+
+
+def validate_runtimes(metadata: dict[str, Any], specs: dict[str, Any]) -> None:
     image_id(metadata["hermes_image"])
+    if cache.managed_hermes(cached=True) != metadata["managed_hermes_image"]:
+        raise RuntimeError("Loaded managed Hermes does not match the builder manifest.")
     if (
         cache.paperclip_runtime(specs["paperclip"], cached=True)
         != metadata["paperclip_image"]
@@ -168,11 +194,6 @@ def admit(directory: Path) -> tuple[dict[str, Any], Path, dict[str, Any], str]:
         raise RuntimeError(
             "Loaded Paperclip runtime does not match the builder manifest."
         )
-    if not admitted:
-        (stage / ".admitted").touch()
-        (stage / "images.tar").unlink()
-    (directory / "inputs.tar").unlink(missing_ok=True)
-    return metadata, stage, specs, proxy
 
 
 def validate_sources(stage: Path, specs: dict[str, Any]) -> None:

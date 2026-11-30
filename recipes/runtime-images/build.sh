@@ -16,6 +16,8 @@ variant=$2
 tag=$3
 case "$variant" in baseline|managed|reporting-line) ;; *) usage ;; esac
 
+umask 077
+
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 context=$work/context
@@ -70,12 +72,6 @@ case "$component" in
         checkout "$work/source" "$HERMES_SOURCE" "$HERMES_BASE_REVISION"
         checkout "$work/adapter" "$HERMES_ADAPTER_SOURCE" "$HERMES_ADAPTER_REVISION"
         cp -R "$work/adapter/zulip" "$work/adapter/LICENSE" "$context/"
-        git init -q --bare "$context/hermes-otel.git"
-        git -C "$context/hermes-otel.git" fetch -q --depth=1 --no-tags "$HERMES_OTEL_SOURCE" "$HERMES_OTEL_REVISION"
-        git -C "$context/hermes-otel.git" tag "$HERMES_OTEL_TAG" "$HERMES_OTEL_REVISION"
-        git -C "$context/hermes-otel.git" update-ref refs/heads/main "$HERMES_OTEL_REVISION"
-        git -C "$context/hermes-otel.git" symbolic-ref HEAD refs/heads/main
-        rm "$context/hermes-otel.git/FETCH_HEAD"
         overlay "$work/source" hermes-readiness.patch
         if [ "$variant" = managed ]; then
             target=managed
@@ -84,6 +80,25 @@ case "$component" in
         ;;
     *) usage ;;
 esac
+
+# COPY preserves the staged modes. Normalize only the public inputs in the
+# private context to match the modes used to record the image digests.
+find "$context" -type d -exec chmod 0775 {} +
+find "$context" -type f -exec chmod g+rwX,o+rX {} +
+
+if [ "$component" = hermes ]; then
+    (
+        # Git generates its own mix of regular and read-only files for this
+        # vendored repository. Keep their recorded creation modes.
+        umask 002
+        git init -q --bare "$context/hermes-otel.git"
+        git -C "$context/hermes-otel.git" fetch -q --depth=1 --no-tags "$HERMES_OTEL_SOURCE" "$HERMES_OTEL_REVISION"
+        git -C "$context/hermes-otel.git" tag "$HERMES_OTEL_TAG" "$HERMES_OTEL_REVISION"
+        git -C "$context/hermes-otel.git" update-ref refs/heads/main "$HERMES_OTEL_REVISION"
+        git -C "$context/hermes-otel.git" symbolic-ref HEAD refs/heads/main
+        rm "$context/hermes-otel.git/FETCH_HEAD"
+    )
+fi
 
 docker buildx build \
     --platform linux/amd64 \

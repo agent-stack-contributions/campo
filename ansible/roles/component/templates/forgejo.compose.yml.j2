@@ -80,6 +80,16 @@ services:
     ports: ["127.0.0.1:{{ component.value.port | default(3001) }}:3000"]
     volumes: ["data:/var/lib/gitea", "config:/etc/gitea"]
     restart: unless-stopped
+{% if component.value.gateway_network is defined %}
+    networks:
+      default: {}
+      gateways:
+        aliases: [forgejo]
+networks:
+  gateways:
+    name: {{ component.value.gateway_network | to_json }}
+    external: true
+{% endif %}
 volumes:
   data:
   config:
