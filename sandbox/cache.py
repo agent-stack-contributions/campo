@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -27,9 +28,13 @@ INPUTS = (
 
 
 def input_digest(source: Path) -> str:
+    return digest_inputs(lambda path: (source / path).read_bytes())
+
+
+def digest_inputs(read: Callable[[str], bytes]) -> str:
     digest = hashlib.sha256()
     for path in INPUTS:
-        digest.update(hashlib.sha256((source / path).read_bytes()).digest())
+        digest.update(hashlib.sha256(read(path)).digest())
     return digest.hexdigest()
 
 

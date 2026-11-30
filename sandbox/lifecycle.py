@@ -2,11 +2,13 @@
 
 import difflib
 import json
+import re
+import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from sandbox import settings
+from sandbox import settings, upgrade
 from sandbox.health import check_host_model, endpoint_key
 
 if TYPE_CHECKING:
@@ -35,33 +37,6 @@ def review(lab: "Sandbox", file: Path | None) -> None:
         delta or "No YAML settings changed (apply also checks the private key file).",
         end="" if delta else "\n",
     )
-
-
-def receipt(path: Path | None, action: str) -> dict[str, Any]:
-    if path is None:
-        raise RuntimeError(
-            f"Supply a private --{action}-receipt JSON file; see docs/operations.md."
-        )
-    if path.stat().st_mode & 0o077:
-        raise RuntimeError("Receipt file must not be accessible to group or others.")
-    try:
-        data = json.loads(path.read_text())
-    except ValueError:
-        raise RuntimeError("Receipt must be a JSON object") from None
-    required = (
-        ("verified", "restore_tested")
-        if action == "backup"
-        else ("native_restore_complete",)
-    )
-    if (
-        not isinstance(data, dict)
-        or set(data) != {"id", *required}
-        or not isinstance(data.get("id"), str)
-        or not data["id"].strip()
-        or any(data[key] is not True for key in required)
-    ):
-        raise RuntimeError(f"Incomplete {action} receipt. See docs/operations.md.")
-    return data
 
 
 def operation(lab: "Sandbox", desired: dict[str, Any]) -> tuple[str, dict[str, Any]]:
@@ -95,17 +70,6 @@ def operation(lab: "Sandbox", desired: dict[str, Any]) -> tuple[str, dict[str, A
     return mode, old | desired
 
 
-def dependency_bundle(lab: "Sandbox", revision: str, mode: str) -> Path | None:
-    if mode != "upgrade":
-        return None
-    bundle = lab.state.parent / "bundles" / f"{revision}.tar"
-    if not bundle.is_file():
-        raise RuntimeError(
-            f"Missing offline dependency bundle {bundle}. Build it outside this VM; see docs/sandbox.md."
-        )
-    return bundle
-
-
 def pending_target(
     lab: "Sandbox", mode: str, target: dict[str, Any], desired: dict[str, Any]
 ) -> dict[str, Any]:
@@ -113,7 +77,7 @@ def pending_target(
         pending = json.loads(lab.pending.read_text())
         if pending["mode"] in ("upgrade", "recover"):
             raise RuntimeError(
-                "An upgrade or recovery may have changed data. Use sandbox recover with a native restore receipt."
+                "An earlier upgrade is incomplete. Run sandbox recover before applying again."
             )
         if pending["mode"] == "install":
             if settings.applied(pending["target"]) != desired:
@@ -128,7 +92,54 @@ def pending_target(
     return target
 
 
-def apply(lab: "Sandbox", file: Path, backup: Path | None) -> None:
+UPGRADE_ERRORS = (
+    RuntimeError,
+    OSError,
+    ValueError,
+    KeyError,
+    subprocess.SubprocessError,
+)
+
+
+def snapshot_tag(value: str) -> str:
+    if not re.fullmatch(r"campo-[0-9a-f]{32}", value):
+        raise ValueError("Invalid Campo upgrade snapshot name.")
+    return value
+
+
+def snapshot_before_upgrade(
+    lab: "Sandbox", target: dict[str, Any], journal: dict[str, Any]
+) -> None:
+    old = lab.read()
+    upgrade.inputs(lab, target)
+    lab.manage(target, "idle")
+    print("Saving a recovery snapshot of the sandbox.", flush=True)
+    lab.run("stop", lab.name)
+    tag = snapshot_tag("campo-" + uuid4().hex)
+    try:
+        lab.run("snapshot", "create", lab.name, "--tag", tag)
+    except UPGRADE_ERRORS:
+        lab.boot(old)
+        raise
+    target["recovery_snapshot"] = tag
+    journal["snapshot"] = tag
+    settings.atomic_json(lab.pending, journal)
+
+
+def activate(
+    lab: "Sandbox", target: dict[str, Any], mode: str, key: str | None
+) -> None:
+    lab.boot(target, resize=mode != "install")
+    if mode == "install":
+        lab.stage_source(target)
+    if mode == "resume":
+        lab.resume(target)
+    else:
+        lab.manage(target, mode, key=key)
+    lab.check_ready(target)
+
+
+def apply(lab: "Sandbox", file: Path) -> None:
     desired = settings.load(file.absolute())
     clear_completed(lab)
     mode, proposed = operation(lab, desired)
@@ -136,38 +147,38 @@ def apply(lab: "Sandbox", file: Path, backup: Path | None) -> None:
     if mode in ("install", "upgrade"):
         lab.validate_revision(target["revision"])
         target["source"] = lab.release_source(target["revision"])
-    attestation = receipt(backup, "backup") if mode == "upgrade" else None
-    bundle = dependency_bundle(lab, target["revision"], mode)
     model = desired["model"]
     key = endpoint_key(model) if model and mode != "resume" else None
     if model and mode != "resume":
         check_host_model(model["name"], model["port"], key)
-    transaction = uuid4().hex if mode == "upgrade" else None
-    # Validate dependencies before crossing the migration boundary. A staging error
-    # must not require the operator to perform (or attest to) a database restore.
-    if bundle is not None:
-        lab.boot(lab.read())
-        lab.stage_source(target)
-        lab.upload_bundle(target, bundle)
-        lab.manage(target, "preflight")
-    journal = {
-        "mode": mode,
-        "target": target,
-        "transaction": transaction,
-        "backup_id": attestation["id"] if attestation else None,
-    }
-    settings.atomic_json(lab.pending, journal)
-    lab.boot(target, resize=mode != "install")
-    if mode in ("install", "upgrade"):
-        lab.stage_source(target)
-
-    if mode == "resume":
-        lab.resume(target)
+    journal: dict[str, Any] = {"mode": mode, "target": target}
+    previous_snapshot = (
+        lab.read().get("recovery_snapshot") if mode == "upgrade" else None
+    )
+    if mode == "upgrade":
+        snapshot_before_upgrade(lab, target, journal)
     else:
-        lab.manage(
-            target, mode, key=key, attestation=attestation, transaction=transaction
-        )
-    lab.check_ready(target)
+        settings.atomic_json(lab.pending, journal)
+    try:
+        if previous_snapshot:
+            lab.run(
+                "snapshot", "delete", lab.name, "--tag", snapshot_tag(previous_snapshot)
+            )
+        activate(lab, target, mode, key)
+    except UPGRADE_ERRORS as error:
+        if mode != "upgrade":
+            raise
+        print("Upgrade failed. Restoring the previous sandbox.", flush=True)
+        try:
+            recover_snapshot(lab, journal["snapshot"])
+        except UPGRADE_ERRORS as restore_error:
+            raise RuntimeError(
+                f"Upgrade failed: {error}. Recovery also failed: {restore_error}. "
+                "Run sandbox recover to retry the restore."
+            ) from restore_error
+        raise RuntimeError(
+            f"The previous sandbox was restored after the upgrade failed: {error}"
+        ) from error
     settings.atomic_json(lab.pending, journal | {"publish_ready": True})
     settings.atomic_json(lab.state, target)
     lab.pending.unlink()
@@ -182,27 +193,30 @@ def clear_completed(lab: "Sandbox") -> None:
             lab.pending.unlink()
 
 
-def recover(lab: "Sandbox", restore: Path | None) -> None:
+def recover_snapshot(lab: "Sandbox", tag: str) -> None:
+    old = lab.read()
+    if lab.instance_status() == "Running":
+        lab.run("stop", lab.name)
+    lab.run("snapshot", "apply", lab.name, "--tag", snapshot_tag(tag))
+    lab.boot(old, resize=True)
+    lab.resume(old)
+    lab.check_ready(old)
+    settings.atomic_json(lab.state, old | {"recovery_snapshot": tag})
+    lab.pending.unlink()
+
+
+def recover(lab: "Sandbox") -> None:
     clear_completed(lab)
     if not lab.state.exists() or not lab.pending.exists():
         raise RuntimeError("No interrupted upgrade to recover.")
     pending = json.loads(lab.pending.read_text())
-    if pending["mode"] not in ("upgrade", "recover"):
+    if pending["mode"] != "upgrade":
         raise RuntimeError(
             "This was not an upgrade. Retry apply with the reviewed YAML."
         )
-    old = lab.read()
-    target = pending["target"]
-    attestation = receipt(restore, "restore")
-    if attestation["id"] != pending["backup_id"]:
+    if not pending.get("snapshot"):
         raise RuntimeError(
-            "Restore receipt must identify the backup selected for this upgrade."
+            "Use the Campo version that started this upgrade to restore its backup."
         )
-    lab.boot(old, resize=True)
-    lab.stage_source(target)
-    lab.manage(
-        target, "recover", attestation=attestation, transaction=pending["transaction"]
-    )
-    lab.check_ready(old)
-    lab.pending.unlink()
+    recover_snapshot(lab, pending["snapshot"])
     lab.urls()

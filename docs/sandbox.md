@@ -163,80 +163,30 @@ the machine identity and SSH host keys. Stop the builder before exporting its di
 boot a new sandbox from the exported copy. Move the disk and checksum together to the
 directory where you keep prepared images. Use a base from a builder you trust.
 
-## Upgrade without reopening guest internet access
+## Update an existing sandbox
 
-Fetch the exact target commit into the host checkout and set `revision` in your YAML to
-its full commit ID. Choose a release that supports `sandbox apply`. Build dependency
-bundles in a separate, internet-connected disposable x86-64 Ubuntu Lima guest, never the
-VM containing imported repositories. Use the prepared-disk builder commands through
-`sandbox.cache` above, but archive the target commit instead of `HEAD`. Before sealing
-or stopping the builder, export and copy the bundle over Lima SSH:
+Fetch the Campo revision you want and set `revision` in your YAML to its full commit ID.
+Use a revision that supports automatic upgrades. Apply the same file to the same sandbox
+name.
 
 ```sh
-target=$(git rev-parse HEAD) # Must match the commit archived into this builder.
-root=${XDG_STATE_HOME:-$HOME/.local/state}/campo
-install -d -m 700 "$root/bundles"
-limactl shell --workdir=/tmp campo-base env "PYTHONPATH=$guest" \
-  python3 -m sandbox.bundle /tmp/campo-inputs.tar
-(umask 077; limactl shell --workdir=/tmp campo-base cat /tmp/campo-inputs.tar \
-  > "$root/bundles/$target.tar")
+./campo sandbox apply work ../work.yml
 ```
 
-Keep the builder's `LIMA_HOME` and `guest` settings from the earlier commands. Skip
-sealing if you're building a bundle. Stop and remove the builder when finished. Use a
-trusted builder because bundles carry executable dependencies. Keep free space for the
-archive, extracted inputs, and previous release. The disconnected guest checks the
-target's input pins, wheels, sources and loaded image IDs before deployment.
+Campo reuses inputs when the pins match. If it needs new dependencies, it builds them in
+a temporary Lima VM with internet access. The work VM keeps its network settings and
+never sends its projects or credentials to the builder. The first update takes longer
+when the cache is empty.
 
-Before upgrading, follow the shared [backup and recovery procedure](operations.md):
-quiesce writes, back up native data, credentials and profile state, and verify a restore
-in isolation. Resume the guest but keep it idle for the upgrade. Put the real backup ID
-and attestations in a private JSON file with mode `0600`:
-`{"id":"your-backup-id","verified":true,"restore_tested":true}`. The flags attest to
-work you performed. Follow the backup and restore procedure before setting them.
+Finish active tasks before updating. Campo checks for active Paperclip runs, then stops
+the VM for a disk snapshot, and checks the new deployment before recording the new
+revision. If the update fails, Campo restores the snapshot and checks the previous
+revision. After an interruption, `./campo sandbox status work` shows the pending update
+and `./campo sandbox recover work` retries recovery. The snapshot is on the same disk as
+the VM. Keep separate backups of work you need to recover after a disk failure.
 
-```sh
-./campo sandbox review work ../work.yml
-./campo sandbox apply work ../work.yml --backup-receipt ../backup.json
-./campo sandbox status work
-```
-
-Missing or inadmissible inputs fail before migrations. Correct the bundle and retry; the
-previous configuration is still applied. An interrupted deployment leaves a journal and
-the previous applied revision. Stop affected services and restore the matching native
-data first; never downgrade a migrated database in place. Write a private mode `0600`
-receipt `{"id":"your-backup-id","native_restore_complete":true}` after that restore.
-Then run `./campo sandbox recover work --restore-receipt ../restore.json`. This
-reconciles and verifies the previous release. If a change to the model settings fails,
-retry the reviewed YAML or export and apply the last applied settings to revert it.
-
-### Rehearse in a disposable sandbox
-
-Use a fresh name such as `rehearsal` in all the commands above. Install with
-`examples/sandbox/local-model.yml`, make a Paperclip task, import a local fixture and
-push a fixture branch to sandbox Forgejo. Create a Hermes session and record a harmless
-memory marker. Record the task ID, branch tip, and profile, session and memory before
-the next steps.
-
-1. Switch to the authenticated Responses YAML with an endpoint-scoped synthetic key and
-   a reachable Responses gateway. Keep the same `revision`. Apply, make an actual
-   model-backed turn, and verify the profile and the unrelated service identities.
-2. Change `revision` to a different pinned commit with sandbox apply support. Build its
-   bundle, take and attest a tested backup, then apply and compare the recorded task,
-   branch, profile, session and memory. Stop and resume without the host key file.
-3. Before doing the successful upgrade, try that target with no bundle and confirm
-   `status` still shows the original revision. Correct the bundle and retry. For the
-   migration failure path, fault-inject a failed verification on a separate disposable
-   copy, restore real native data and verify with `recover` and `status`.
-
-Each VM has its own Docker daemon and data. Lima forwards web ports to host loopback.
-Campo creates the sandbox's credentials inside the VM and stages tracked Git source
-without mounting the checkout or importing site settings. Paperclip connects to the
-Hermes gateway over HTTPS on an internal Docker network. The VM blocks outbound traffic
-to private networks while allowing downloads during setup. The model route is opt-in.
-
-For other deployment layouts, Hindsight or observability, see the
-[installation and configuration guide](configuration.md).
+For an upgrade already interrupted by an older Campo version, use the recovery
+instructions at the revision that started it. That upgrade used a backup you prepared.
 
 ## Move repositories into and out of Forgejo
 

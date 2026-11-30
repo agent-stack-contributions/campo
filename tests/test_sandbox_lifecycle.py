@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 
-from sandbox import cli, install, lifecycle, settings
+from sandbox import bundle, cli, install, lifecycle, settings, upgrade
 from sandbox import guest as guest_ops
 
 OLD = "a" * 40
@@ -64,72 +64,98 @@ def test_legacy_review_and_apply_keep_identity(lab, tmp_path, capsys):
     lifecycle.review(lab, None)
     proposed = tmp_path / "exported.yaml"
     proposed.write_text(capsys.readouterr().out)
-    lifecycle.apply(lab, proposed, None)
+    lifecycle.apply(lab, proposed)
     assert lab.read()["instance_id"] == "original"
     assert lab.read()["ports"] == legacy["ports"]
     assert not lab.pending.exists()
 
 
-def test_upgrade_missing_inputs_fails_before_boot(lab, tmp_path, monkeypatch):
+def test_upgrade_dependency_failure_leaves_running_sandbox_untouched(
+    lab, tmp_path, monkeypatch
+):
     settings.atomic_json(lab.state, {"revision": OLD})
     proposal = yaml_file(tmp_path / "target.yaml", NEW)
-    backup = tmp_path / "backup.json"
-    settings.atomic_json(
-        backup, {"id": "test", "verified": True, "restore_tested": True}
-    )
+
+    def fail(_lab, _target):
+        raise RuntimeError("fixture builder failure")
+
+    monkeypatch.setattr(upgrade, "inputs", fail)
     monkeypatch.setattr(
-        lab, "boot", lambda *args, **kwargs: pytest.fail("not a staging-ready upgrade")
+        lab, "run", lambda *args: pytest.fail("do not stop before staging")
     )
-    with pytest.raises(RuntimeError, match="Missing offline dependency bundle"):
-        lifecycle.apply(lab, proposal, backup)
+    with pytest.raises(RuntimeError, match="fixture builder failure"):
+        lifecycle.apply(lab, proposal)
     assert not lab.pending.exists()
     assert lab.read()["revision"] == OLD
 
 
-def test_verification_failure_then_recovery_and_retry(lab, tmp_path, monkeypatch):
+def test_verification_failure_restores_snapshot_and_can_retry(
+    lab, tmp_path, monkeypatch
+):
     original = {"revision": OLD, "instance_id": "stable", "ports": {"forgejo": 3300}}
     settings.atomic_json(lab.state, original)
     proposal = yaml_file(tmp_path / "target.yaml", NEW)
-    backup = tmp_path / "backup.json"
-    restore = tmp_path / "restore.json"
-    settings.atomic_json(
-        backup, {"id": "test", "verified": True, "restore_tested": True}
-    )
-    settings.atomic_json(restore, {"id": "wrong", "native_restore_complete": True})
-    bundles = tmp_path / "bundles"
-    bundles.mkdir()
-    (bundles / f"{NEW}.tar").touch()
-    calls = []
+    calls: list[str | tuple[str, ...]] = []
+    monkeypatch.setattr(upgrade, "inputs", lambda _lab, _target: calls.append("inputs"))
     monkeypatch.setattr(
-        lab,
-        "manage",
-        lambda target, mode, **kwargs: calls.append((target, mode, kwargs)),
+        lab, "manage", lambda _target, mode, **kwargs: calls.append(mode)
     )
+    monkeypatch.setattr(lab, "run", lambda *args: calls.append(args[:2]))
+    monkeypatch.setattr(lab, "resume", lambda config: calls.append(config["revision"]))
 
     def fail_target(config):
         if config["revision"] == NEW:
             raise RuntimeError("fixture health failure")
 
     monkeypatch.setattr(lab, "check_ready", fail_target)
-    with pytest.raises(RuntimeError, match="fixture health failure"):
-        lifecycle.apply(lab, proposal, backup)
-    assert lab.read() == original
-    assert [mode for _, mode, _ in calls] == ["preflight", "upgrade"]
-    with pytest.raises(RuntimeError, match="identify the backup"):
-        lifecycle.recover(lab, restore)
-    settings.atomic_json(restore, {"id": "test", "native_restore_complete": True})
-    lifecycle.recover(lab, restore)
-    assert calls[2][1] == "recover"
-    assert calls[2][2]["transaction"] == calls[1][2]["transaction"]
-    assert lab.read() == original
+    with pytest.raises(RuntimeError, match=r"restored.*fixture health failure"):
+        lifecycle.apply(lab, proposal)
+    assert lab.read()["revision"] == OLD
+    assert calls == [
+        "inputs",
+        "idle",
+        ("stop", lab.name),
+        ("snapshot", "create"),
+        "upgrade",
+        ("stop", lab.name),
+        ("snapshot", "apply"),
+        OLD,
+    ]
     assert not lab.pending.exists()
 
     monkeypatch.setattr(lab, "check_ready", lambda config: None)
-    lifecycle.apply(lab, proposal, backup)
+    lifecycle.apply(lab, proposal)
     assert lab.read()["instance_id"] == original["instance_id"]
     assert lab.read()["ports"] == original["ports"]
     assert lab.read()["revision"] == NEW
+    assert ("snapshot", "delete") in calls
     assert not lab.pending.exists()
+
+
+def test_recover_interrupted_snapshot_restores_last_applied_revision(lab, monkeypatch):
+    tag = "campo-" + "a" * 32
+    settings.atomic_json(lab.state, {"revision": OLD})
+    settings.atomic_json(lab.pending, {"mode": "upgrade", "snapshot": tag})
+    calls = []
+    monkeypatch.setattr(lab, "run", lambda *args: calls.append(args))
+    lifecycle.recover(lab)
+    assert calls[-1] == ("snapshot", "apply", lab.name, "--tag", tag)
+    assert lab.read()["revision"] == OLD
+    assert not lab.pending.exists()
+
+
+def test_reuses_only_admitted_inputs_with_matching_pins(guest):
+    previous = guest / "previous/inputs"
+    previous.mkdir(parents=True)
+    (previous / ".admitted").touch()
+    manifest = previous / "manifest.json"
+    target = guest / "target"
+    target.mkdir()
+    settings.atomic_json(manifest, {"inputs": "different"})
+    assert not bundle.reuse(target, previous)
+    settings.atomic_json(manifest, {"inputs": "current"})
+    assert bundle.reuse(target, previous)
+    assert (target / "inputs").resolve() == previous
 
 
 def test_model_change_only_deploys_hermes_and_keeps_native_files(guest, monkeypatch):
