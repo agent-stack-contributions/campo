@@ -11,7 +11,7 @@ from sandbox.settings import atomic_json
 ORGANIZATION = "campo-team"
 FORGE_ORIGIN = "http://127.0.0.1:3300"
 GIT_ORIGIN = "http://forgejo:3000"
-MODEL_BRIDGE = "campo-team-model"
+MODEL_BRIDGE = "campo-team"
 BRIDGE = Path(
     "packages/adapters/hermes/skills/paperclip-task-bridge/paperclip-task.mjs"
 )
@@ -225,6 +225,18 @@ def team_ids(api: Api, name: str) -> dict[str, int]:
                 "can_create_org_repo": False,
             },
         )
+        if (
+            team["permission"] != code
+            or team["units_map"] != {"repo.code": code, "repo.pulls": "write"}
+            or team["includes_all_repositories"]
+            or team["can_create_org_repo"]
+        ):
+            raise RuntimeError(f"Forgejo team {name}-{role} has different permissions.")
+        linked = api.call(f"/api/v1/teams/{team['id']}/repos")
+        if linked and [repo["full_name"] for repo in linked] != [
+            f"{ORGANIZATION}/{name}"
+        ]:
+            raise RuntimeError(f"Forgejo team {name}-{role} covers another repository.")
         api.call(
             f"/api/v1/teams/{team['id']}/repos/{ORGANIZATION}/{name}", {}, method="PUT"
         )

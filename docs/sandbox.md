@@ -41,15 +41,18 @@ guest-generated certificate for `chat.campo.localhost`. Trust it for that local 
 when your browser prompts.
 
 Paperclip starts with the **Campo Sandbox** company and an empty task list. With a model
-configured it also creates a **Sandbox** project and **Campo Agent**. Create a task in
-that project, add a brief to the description, assign **Campo Agent** and set the status
-to `Todo`. Include the outcome you want, the relevant source text and any constraints
-the agent should keep. Open the task comments for the report. The starter agent can
-report in Paperclip and chat in Zulip. Give it source excerpts in the task. Importing a
-repository doesn't give the agent a checkout or Git access. To talk to it in Zulip, send
-**Campo Agent** a direct message from the owner account.
+configured, a new sandbox creates the **Sandbox** project and its lead, **Campo Agent**.
+The lead can hire teammates in its own reporting line. The sandbox provides two isolated
+Hermes slots, one for a developer and one for a reviewer on a typical coding task. To
+talk to the lead, send **Campo Agent** a direct message in Zulip.
 
-The starter agent gets one hour per Paperclip run from the
+Import a repository, create a task in the **Sandbox** project, assign it to **Campo
+Agent**, and set the status to `Todo`. Describe the outcome, constraints and how you
+want it checked. Paperclip includes the workspace repository and branch when it sends
+work to Hermes. The lead can delegate implementation and review, and you can read the
+task trail in Paperclip. The model decides how to handle the brief.
+
+The lead gets one hour per Paperclip run from the
 [shared timeout default](configuration.md#native-organization-reconciliation). To change
 it, set **Timeout seconds** in the agent's Hermes Gateway settings.
 
@@ -205,11 +208,17 @@ each repository you want to work on.
 ./campo sandbox repo add work example ../example --ref HEAD
 ```
 
-The import creates a private sandbox Forgejo repository with Actions disabled. It
-protects `main` with a pull request and an approval. Use the sandbox Forgejo account to
-add collaborators. Push work on separate branches and give each reviewer their own
-sandbox account. If an import stops partway through, repeat the same command. Use a new
-name for a different starting commit.
+The import creates a private sandbox Forgejo repository with Actions off and a protected
+`main` branch. In a new sandbox with a model, the first import goes under **campo-team**
+and becomes the workspace for **Sandbox**. Campo sets up the developer and reviewer
+roles when you import it. Each hire receives its own repository credential before it can
+receive work. Developers can push a branch and open a pull request. Reviewers can pull
+code and review the change.
+
+Later imports go under **owner**. Give people access through Forgejo when you need to
+work on those repositories. A sandbox without a model uses that same owner flow. If an
+import stops partway through, repeat the command with the same name and commit. Use a
+new name for a different starting commit.
 
 The first import closes general outbound access on the guest's external interfaces
 before sending repository data. The local web addresses and the selected model port

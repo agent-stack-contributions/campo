@@ -10,8 +10,7 @@ services:
       HERMES_GID: ${HERMES_PROFILE_GID:?Assign this profile a dedicated non-root GID}
     security_opt: [no-new-privileges:true]
     volumes:
-      -
-        type: volume
+      - type: volume
         source: hermes
         target: /opt/data
         volume:
