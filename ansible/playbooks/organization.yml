@@ -2,6 +2,8 @@
 - name: Reconcile native Paperclip roles without enabling work or changing grants
   hosts: agent_stack
   gather_facts: false
+  vars_files:
+    - ../vars/hermes-gateway.json
   tasks:
     - name: Require explicit operator-owned organization inputs
       ansible.builtin.assert:

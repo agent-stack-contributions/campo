@@ -43,9 +43,9 @@ report in Paperclip and chat in Zulip. Give it source excerpts in the task. Impo
 repository doesn't give the agent a checkout or Git access. To talk to it in Zulip, send
 **Campo Agent** a direct message from the owner account.
 
-Campo gives the starter agent one hour per Paperclip run. Set **Timeout seconds** in the
-agent's Hermes Gateway settings if a run needs more time. This limit covers the whole
-run, including tool calls and any time spent waiting for approvals.
+The starter agent gets one hour per Paperclip run from the
+[shared timeout default](configuration.md#native-organization-reconciliation). To change
+it, set **Timeout seconds** in the agent's Hermes Gateway settings.
 
 ## Pause, resume or remove the sandbox
 
