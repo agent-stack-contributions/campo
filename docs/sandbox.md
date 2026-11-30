@@ -78,8 +78,7 @@ reads keys.
 
 For a sandbox created by the prior CLI, export the saved settings as YAML and apply them
 to the same name. This keeps the existing VM and service ports without changing the
-release or needing the original key file. Take a native backup and upgrade to a
-YAML-capable release before changing its model.
+release or needing the original key file.
 
 ```sh
 ./campo sandbox review work > ../work.yml
@@ -178,12 +177,14 @@ a temporary Lima VM with internet access. The work VM keeps its network settings
 never sends its projects or credentials to the builder. The first update takes longer
 when the cache is empty.
 
-Finish active tasks before updating. Campo checks for active Paperclip runs, then stops
-the VM for a disk snapshot, and checks the new deployment before recording the new
-revision. If the update fails, Campo restores the snapshot and checks the previous
-revision. After an interruption, `./campo sandbox status work` shows the pending update
-and `./campo sandbox recover work` retries recovery. The snapshot is on the same disk as
-the VM. Keep separate backups of work you need to recover after a disk failure.
+Finish active tasks before updating and wait for the update to finish before starting
+new work. Campo checks for active Paperclip runs, then stops the VM for a
+[Lima disk snapshot](https://lima-vm.io/docs/config/snapshots/). It checks the
+deployment before recording the new revision. If the update fails, Campo restores the
+snapshot and checks the previous revision. After an interruption,
+`./campo sandbox status work` shows the pending update and
+`./campo sandbox recover work` retries recovery. The snapshot is on the same disk as the
+VM. Keep separate backups of work you need to recover after a disk failure.
 
 For an upgrade already interrupted by an older Campo version, use the recovery
 instructions at the revision that started it. That upgrade used a backup you prepared.
