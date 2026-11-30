@@ -134,8 +134,10 @@ def test_collect_submission_uses_host_author_and_keeps_original(tmp_path, monkey
         len(handoff.git(review, "show", "-s", "--format=%P", "submission").split()) == 2
     )
     assert handoff.git(
-        review, "log", "--format=%T%n%B", "main..submission"
-    ) == handoff.git(review, "log", "--format=%T%n%B", "main..candidate")
+        review, "log", "--topo-order", "--format=%T%n%B", "main..submission"
+    ) == handoff.git(
+        review, "log", "--topo-order", "--format=%T%n%B", "main..candidate"
+    )
     assert (
         handoff.git(
             review, "log", "--format=%an <%ae> / %cn <%ce>", "main..submission"
