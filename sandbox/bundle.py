@@ -28,10 +28,20 @@ def alias(ref: str) -> str:
     return "campo-offline/" + ref.split("@sha256:")[1] + ":pinned"
 
 
+def read_manifest(path: Path) -> dict[str, Any]:
+    metadata: dict[str, Any] = json.loads(path.read_text())
+    if not metadata.get("managed_hermes_image"):
+        raise RuntimeError(
+            "This offline dependency bundle predates managed Hermes. "
+            "Rebuild it for the target Campo revision."
+        )
+    return metadata
+
+
 def export(destination: Path) -> None:
     install.require_guest()
     install.require_empty_disk(prepared=True)
-    metadata = json.loads((cache.PREPARED / "manifest.json").read_text())
+    metadata = read_manifest(cache.PREPARED / "manifest.json")
     if metadata["inputs"] != cache.input_digest(install.ROOT):
         raise RuntimeError(
             "Prepare the builder from the exact target before exporting."
@@ -104,7 +114,7 @@ def reuse(directory: Path, previous: Path) -> bool:
         if not (candidate / ".admitted").is_file():
             continue
         manifest = json.loads((candidate / "manifest.json").read_text())
-        if manifest["inputs"] != expected:
+        if manifest["inputs"] != expected or not manifest.get("managed_hermes_image"):
             continue
         if candidate != stage:
             if stage.exists():
@@ -133,7 +143,7 @@ def admit(directory: Path) -> tuple[dict[str, Any], Path, dict[str, Any], str]:
     admitted = (stage / ".admitted").is_file()
     if not admitted:
         prepare_inputs(directory, stage)
-    metadata = json.loads((stage / "manifest.json").read_text())
+    metadata = read_manifest(stage / "manifest.json")
     if metadata["inputs"] != cache.input_digest(install.ROOT):
         raise RuntimeError(
             "Offline dependency bundle does not match the target release pins."

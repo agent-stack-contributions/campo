@@ -43,8 +43,10 @@ when your browser prompts.
 Paperclip starts with the **Campo Sandbox** company and an empty task list. With a model
 configured, a new sandbox creates the **Sandbox** project and its lead, **Campo Agent**.
 The lead can hire teammates in its own reporting line. The sandbox provides two isolated
-Hermes slots, one for a developer and one for a reviewer on a typical coding task. To
-talk to the lead, send **Campo Agent** a direct message in Zulip.
+Hermes slots, one for a developer and one for a reviewer on a typical coding task. Each
+slot has a separate profile store. Slots share Paperclip's network namespace. The
+Gateway and Dashboard require their own credentials for protected endpoints. To talk to
+the lead, send **Campo Agent** a direct message in Zulip.
 
 Import a repository, create a task in the **Sandbox** project, assign it to **Campo
 Agent**, and set the status to `Todo`. Describe the outcome, constraints and how you
