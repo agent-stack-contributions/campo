@@ -75,8 +75,8 @@ changes,” then paste the changes into the task. The agent posts its draft in t
 comments. You can also message it in Zulip.
 
 Import a repository with
-[`sandbox repo add`](docs/sandbox.md#import-and-export-repositories-with-forgejo) when you
-want to share commits through sandbox Forgejo. The starter agent works from the task
+[`sandbox repo add`](docs/sandbox.md#import-and-export-repositories-with-forgejo) when
+you want to share commits through sandbox Forgejo. The starter agent works from the task
 description. See the [managed-profile recipe](examples/native-hermes-hire/README.md) for
 teams that need agents with their own Forgejo access.
 
