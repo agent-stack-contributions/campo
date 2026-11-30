@@ -1,5 +1,4 @@
 ---
-revision: "58b1523c2a1e03f162155ba035c6964fe4ac38ce"
 model:
   name: gpt-6.2-sol
   port: 4000

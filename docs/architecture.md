@@ -22,6 +22,31 @@ flowchart LR
   Prometheus --> Grafana
 ```
 
+## Reference deployment
+
+The default Campo install should give a team a working deployment of this architecture.
+The sandbox is the quickest way to get there. The sandbox and host deployments use the
+same component pins and recipes. Sites supply their network layout, model endpoint,
+credentials and data. An operator can also use an existing service or disable a feature
+through configuration. For example, a team can keep its repositories on GitHub.
+
+Use a native integration if the component already supports it. When enabling a feature
+requires a plugin or other companion component, install it through the same apply path
+and check the inputs before letting work start. For example, the managed Forgejo access
+recipe loads its plugin when the operator configures repository access. The operator
+decides which repositories and teams to grant.
+
+An ordinary start or update should use the same command and YAML. Keep the precise
+revision in the applied state. Use the recovery path if an update fails. Keep the host
+and production-specific configuration outside the shared recipes.
+
+The sandbox creates one standing Hermes agent when you supply a model. The
+[managed-profile recipe](../examples/native-hermes-hire/README.md) handles hiring and
+Forgejo credentials. The sandbox still needs to use that recipe for the full team
+workflow.
+
+## Access and credentials
+
 A manager with Paperclip's **Can create new agents** permission can use the
 reporting-line policy to hire within its own branch. Managers must use approved presets
 and projects within their existing grants. The operator sets those grants and the pool

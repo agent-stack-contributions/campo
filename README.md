@@ -4,10 +4,10 @@
 
 **Open-source recipes for self-hosted AI teams.**
 
-Give your agents a place to track work, a runtime with memory, and a shared chat. Use
-these Ansible recipes to install Paperclip, Hermes, Zulip and Forgejo on your own hosts.
-You can add private memory with Hindsight and connect telemetry to MLflow, Prometheus
-and Grafana.
+Campo sets up Paperclip, Hermes, Zulip and Forgejo so agents can track work, run with
+their own identity, and talk to each other. Try it in a sandbox or run it on your own
+hosts. You can add private memory with Hindsight and connect telemetry to MLflow,
+Prometheus and Grafana.
 
 ## Why use it
 
@@ -28,9 +28,10 @@ host.
 | MLflow                 | Optional execution traces and quality records                 |
 | Prometheus and Grafana | Optional metrics and dashboards                               |
 
-Ansible applies native service configuration. Docker Compose runs managed services.
-Choose **managed** to create a service or take over a reviewed installation,
-**external** to check a service you already run, or **disabled** to leave it alone.
+Campo uses shared recipes for sandbox and host deployments. Ansible applies native
+service configuration, and Docker Compose runs managed services. Choose **managed** to
+create a service or take over a reviewed installation, **external** to check a service
+you already run, or **disabled** to leave it alone.
 
 The [architecture guide](docs/architecture.md) shows which services talk to each other
 and which service checks access.
@@ -58,28 +59,26 @@ example uses Ollama on port 11434 with `qwen3:8b` already downloaded. Use the mo
 and port from your own server if they differ.
 
 From a Campo checkout, install `ruamel.yaml` in the Python environment that runs Campo.
-Copy and review the example settings, then apply them to the named VM. Replace
-`../example` with the path to a local Git repository you want to work on.
+Copy the example settings and apply them to a named VM. The first apply uses the commit
+checked out here. Use `sandbox review work ../work.yml` if you want to preview the
+settings first.
 
 ```sh
 cp examples/sandbox/local-model.yml ../work.yml
-./campo sandbox review work ../work.yml
 ./campo sandbox apply work ../work.yml
 ./campo sandbox credentials work
-./campo sandbox repo add work example ../example --ref HEAD
 ```
 
-1. Open the printed Forgejo address and find **owner/example**. Copy the part of a file
-   you want the agent to work from. The starter agent has no Git credentials.
-2. In Paperclip, create an issue in the **Sandbox** project. Give it a brief such as
-   “Draft a shorter setup guide for this project. Keep the required steps and flag
-   anything a new user would have to look up. Post the draft on this task.” Paste the
-   source excerpt into the description, assign **Campo Agent**, and set the issue to
-   `Todo`. The agent posts its result on that issue. You can also message **Campo
-   Agent** in Zulip.
-3. See the [sandbox guide](docs/sandbox.md) to give Forgejo collaborators access, import
-   more repositories, or
-   [export a tested branch](docs/sandbox.md#collect-the-tested-commit).
+Open Paperclip and create a task in the **Sandbox** project. Assign it to **Campo
+Agent** and set the status to `Todo`. Try “Draft a short release note from these
+changes,” then paste the changes into the task. The agent posts its draft in the task
+comments. You can also message it in Zulip.
+
+Import a repository with
+[`sandbox repo add`](docs/sandbox.md#move-repositories-into-and-out-of-forgejo) when you
+want to share commits through sandbox Forgejo. The starter agent works from the task
+description. See the [managed-profile recipe](examples/native-hermes-hire/README.md) for
+teams that need agents with their own Forgejo access.
 
 Pause the VM while keeping its data, resume it under the same name, or delete it when
 you finish.
@@ -92,11 +91,11 @@ you finish.
 ```
 
 Campo starts with an empty task list. Omit `model` in YAML to start Paperclip, Zulip and
-Forgejo without an agent. Edit, review and apply the same YAML to change settings; `up`
-uses the last applied settings. See the [sandbox guide](docs/sandbox.md) for model
-access and faster starts from a prepared disk. To update the same sandbox, set the new
-Campo revision in your YAML and rerun `./campo sandbox apply work ../work.yml`. Campo
-prepares the dependencies and makes a recovery snapshot for you.
+Forgejo without an agent. Edit and apply the same YAML to change settings. `up` uses the
+last applied settings. See the [sandbox guide](docs/sandbox.md) for model access and
+faster starts from a prepared disk. To update the same sandbox, set the new Campo
+revision in your YAML and rerun `./campo sandbox apply work ../work.yml`. Campo prepares
+the dependencies and makes a recovery snapshot for you.
 
 ### Install on your own hosts
 

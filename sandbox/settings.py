@@ -3,6 +3,7 @@
 import json
 import os
 import re
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -53,7 +54,7 @@ def model_settings(value: object, directory: Path) -> dict[str, Any] | None:
     return result
 
 
-def load(path: Path) -> dict[str, Any]:
+def load(path: Path, *, default_revision: Callable[[], str]) -> dict[str, Any]:
     try:
         from ruamel.yaml import YAML
         from ruamel.yaml.error import YAMLError
@@ -77,7 +78,9 @@ def load(path: Path) -> dict[str, Any]:
     if vm["base"] is not None:
         vm["base"] = file_ref(vm["base"], path.parent, "vm.base")
     return {
-        "revision": revision(conf.get("revision")),
+        "revision": revision(
+            conf["revision"] if "revision" in conf else default_revision()
+        ),
         "vm": vm,
         "model": model_settings(conf.get("model"), path.parent),
     }

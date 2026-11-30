@@ -263,6 +263,18 @@ class Sandbox:
         return desired | {"ports": ports(), "instance_id": uuid4().hex}
 
     @staticmethod
+    def checkout_revision() -> str:
+        try:
+            commit = command(
+                ["git", "rev-parse", "--verify", "HEAD^{commit}"], capture=True
+            )
+        except subprocess.CalledProcessError as error:
+            raise RuntimeError(
+                "Run Campo from a Git checkout or set an exact revision."
+            ) from error
+        return settings.revision(commit.decode().strip())
+
+    @staticmethod
     def validate_revision(revision: str) -> None:
         try:
             kind = command(
@@ -585,7 +597,7 @@ def main() -> None:
     descriptions = {
         "up": "Start or resume the last applied settings",
         "review": "Show applied settings or compare a YAML file",
-        "apply": "Apply a reviewed YAML file",
+        "apply": "Create or update a sandbox from YAML",
         "recover": "Restore an interrupted upgrade",
         "status": "Show VM and apply status",
         "credentials": "Print the private sign-in details",

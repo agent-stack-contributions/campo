@@ -2,8 +2,6 @@
 
 ## Unreleased
 
-The owner must approve the first public release.
-
 - Use Paperclip's native hire and retirement paths for managed Hermes profiles.
 - Run Forgejo checks, independent review and protected merges through native branch
   rules. The hosting recipe supports PostgreSQL.
@@ -13,6 +11,8 @@ The owner must approve the first public release.
   reporting route and native lifecycle tests.
 - Start a Lima sandbox with an empty task list. Choose a local model to run an agent.
   Import Git repositories into sandbox Forgejo and export tested commits.
+- Sandbox examples use the checked-out commit on first apply. Existing sandboxes keep
+  their applied commit unless the YAML selects a different one.
 - Keep repeatable source checks separate from the full install, recovery, and real-model
   checks used to qualify a release.
 

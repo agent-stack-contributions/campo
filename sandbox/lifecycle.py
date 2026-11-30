@@ -15,16 +15,30 @@ if TYPE_CHECKING:
     from sandbox.cli import Sandbox
 
 
+def default_revision(lab: "Sandbox") -> str:
+    if lab.state.is_file():
+        return settings.revision(lab.read()["revision"])
+    if lab.pending.is_file():
+        pending = json.loads(lab.pending.read_text())
+        if pending["mode"] == "install":
+            return settings.revision(pending["target"]["revision"])
+    return lab.checkout_revision()
+
+
 def review(lab: "Sandbox", file: Path | None) -> None:
     before = (
         settings.document(settings.applied(lab.read())) if lab.state.exists() else ""
     )
     if file is None:
         if not before:
-            raise RuntimeError("No applied configuration; review a YAML file first.")
+            raise RuntimeError(
+                "No applied configuration. Give review a YAML file to preview."
+            )
         print(before, end="")
         return
-    after = settings.document(settings.load(file.absolute()))
+    after = settings.document(
+        settings.load(file.absolute(), default_revision=lambda: default_revision(lab))
+    )
     delta = "".join(
         difflib.unified_diff(
             before.splitlines(True),
@@ -140,7 +154,9 @@ def activate(
 
 
 def apply(lab: "Sandbox", file: Path) -> None:
-    desired = settings.load(file.absolute())
+    desired = settings.load(
+        file.absolute(), default_revision=lambda: default_revision(lab)
+    )
     clear_completed(lab)
     mode, proposed = operation(lab, desired)
     target = pending_target(lab, mode, proposed, desired)
