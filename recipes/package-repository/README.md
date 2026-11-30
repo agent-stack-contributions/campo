@@ -86,3 +86,13 @@ runtime environment.
 Back up the two service volumes and the private inputs if you need to restore the cache
 as well as the repository settings. Track storage and request volume against the limits
 of Community Edition.
+
+## Check the package repository
+
+On the trusted host, run the smoke test against an onboarded test cache. It uses real
+package downloads and switches both proxies to cache-only. The test needs two uncached
+packages and restores read-through mode on exit.
+
+```sh
+sh recipes/package-repository/check.sh /private/packages/site.yml 18443 /private/packages/ca.pem
+```

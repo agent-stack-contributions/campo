@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from jinja2 import Environment, StrictUndefined
 
 from sandbox import guest, install, packages, settings, team
 
@@ -129,3 +130,23 @@ def test_offline_firewall_admits_packages_before_rejecting_uplink(
     assert output.index(target) < output.index(reject)
     bridge = f'iifname {{ "{install.MODEL_BRIDGE}", "{team.MODEL_BRIDGE}" }} '
     assert forward.index(bridge + target) < forward.index(bridge + reject)
+
+
+def test_rendered_listener_routes_reads_only_to_package_repositories():
+    template = (
+        install.ROOT / "recipes/package-repository/packages.conf.j2"
+    ).read_text()
+    rendered = (
+        Environment(undefined=StrictUndefined, autoescape=True)
+        .from_string(template)
+        .render(package_port=18443)
+    )
+    for ecosystem in ("npm", "pypi"):
+        path = f"/repository/campo-{ecosystem}/"
+        assert (
+            f"location ^~ {path} {{\n"
+            f"        limit_except GET {{ deny all; }}\n"
+            f"        proxy_pass http://nexus:8081{path};"
+        ) in rendered
+    assert rendered.count("proxy_pass ") == 2
+    assert "location / { return 404; }" in rendered
