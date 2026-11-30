@@ -62,11 +62,12 @@ Paperclip's service account. The slot Dashboard tokens mounted in Paperclip must
 use mode `0600`. If the Dashboard runs under a different user, keep its credential mount
 separate.
 
-In Paperclip's plugin installer, install the local package at
-`/app/server/campo-plugins/forgejo-agent-access`. This uses the SDK and Python shipped
-in the pinned Paperclip image. The package installs from the mount without contacting a
-package registry. Check that the plugin is ready before you hire. Enable it for the
-company that uses the policy.
+When you start Paperclip with this overlay, it installs the bundled plugin and loads it
+through its normal plugin lifecycle. The overlay makes the plugin mandatory for managed
+hires. Paperclip refuses a hire before reserving a slot if the plugin is unavailable,
+the role has no approved Forgejo team, or the setup credentials fail validation. Check
+the hire error for the missing input. Forgejo hosting on its own doesn't use the
+overlay.
 
 An authorized manager uses Paperclip's normal hire flow and chooses an approved role
 such as Engineer or QA. The account name is `pc-` followed by the agent's UUID without
@@ -86,7 +87,7 @@ revokes the token and removes the saved Forgejo team grant, then clears the Herm
 credential. If the Dashboard is unavailable, the Forgejo grant is still revoked and
 retirement waits for the Dashboard to recover before archiving the profile. The Forgejo
 account remains for attribution. Retry an incomplete lifecycle operation through
-Paperclip.
+Paperclip. Retire the profiles that use this policy before removing the overlay.
 
 ## Test the lifecycle
 
