@@ -39,4 +39,7 @@ def check_operator_unblock_notification(
         paperclip.expect(path)["blockedOwnerNotifiedAt"]
         == report["blockedOwnerNotifiedAt"]
     )
-    print("Operator report notified the assigned unblock owner.", flush=True)
+    print(
+        f"Operator report notified the unblock owner at {report['blockedOwnerNotifiedAt']}.",
+        flush=True,
+    )

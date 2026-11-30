@@ -186,6 +186,7 @@ def stage_upgrade(request: dict[str, Any]) -> None:
         live.symlink_to(tools / name, target_is_directory=True)
         vars_["stack_components"][name]["offline"] = True
     vars_["stack_components"]["forgejo"]["offline"] = True
+    # The request carries the selected model even when its settings are unchanged.
     if model:
         vars_["stack_components"]["paperclip"]["stage_task_helper"] = True
         change_team_model(model, request.get("api_key"))

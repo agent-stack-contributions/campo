@@ -552,11 +552,11 @@ def main(
     inventory["stack_components"]["paperclip"]["runtime_image"] = (
         cache.paperclip_runtime(specs["paperclip"], cached=image is not None)
     )
+    inventory["stack_components"]["paperclip"]["stage_task_helper"] = model is not None
     prepare_dispatch(with_agent=model is not None)
     if model is not None:
         inventory["stack_components"]["forgejo"]["gateway_network"] = NETWORK
         managed = cache.managed_hermes(cached=image is not None)
-        inventory["stack_components"]["paperclip"]["stage_task_helper"] = True
         prepare_team(managed, model, api_key)
     if model is None:
         inventory["stack_components"]["paperclip"].pop("ca_bundle_file")
