@@ -71,14 +71,14 @@ cp examples/sandbox/local-model.yml ../work.yml
 ./campo sandbox repo add work example ../example --ref HEAD
 ```
 
-1. Import a local Git repository. Campo links the first import to the **Sandbox**
-   project and sets up Forgejo access for its teammates.
-2. In Paperclip, open **Sandbox**, describe the work and assign it to **Campo Agent**.
-   Ask the lead to hand off implementation and review. The lead can hire teammates with
-   their own Hermes profiles and repository credentials.
-3. Follow the work in Paperclip and the pull request in Forgejo. You can talk to the
-   lead in Zulip. Once the change is ready, follow the
-   [export instructions](docs/sandbox.md#collect-the-tested-commit).
+Campo links the imported repository to the **Sandbox** project. In Paperclip, open
+**Sandbox**, describe the work and assign it to **Campo Agent**. Ask the lead to hand
+off implementation and review. It can hire teammates with their own Hermes profiles and
+Forgejo credentials.
+
+Follow the work in Paperclip and the pull request in Forgejo. You can talk to the lead
+in Zulip. Once the change is ready, follow the
+[export instructions](docs/sandbox.md#collect-the-tested-commit).
 
 Pause the VM while keeping its data, resume it under the same name, or delete it when
 you finish.
