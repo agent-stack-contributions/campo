@@ -94,7 +94,9 @@ you finish.
 Campo starts with an empty task list. Omit `model` in YAML to start Paperclip, Zulip and
 Forgejo without an agent. Edit, review and apply the same YAML to change settings; `up`
 uses the last applied settings. See the [sandbox guide](docs/sandbox.md) for model
-access, in-place upgrades and faster starts from a prepared disk.
+access and faster starts from a prepared disk. To update the same sandbox, set the new
+Campo revision in your YAML and rerun `./campo sandbox apply work ../work.yml`. Campo
+prepares the dependencies and makes a recovery snapshot for you.
 
 ### Install on your own hosts
 
