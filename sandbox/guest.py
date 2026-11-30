@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from sandbox import bundle, cache, install, settings
 from sandbox.health import check_hermes_model
+from sandbox.services import FORGEJO_HEALTH_PATH
 
 FILES = (
     "inventory.json",
@@ -26,6 +27,9 @@ FILES = (
 def inventory() -> dict[str, Any]:
     data: dict[str, Any] = json.loads((install.PRIVATE / "inventory.json").read_text())
     host: dict[str, Any] = data["all"]["children"]["agent_stack"]["hosts"]["localhost"]
+    forgejo = host["stack_components"].get("forgejo")
+    if forgejo and forgejo.get("health_url") == forgejo["endpoint"] + "/api/v1/version":
+        forgejo["health_url"] = forgejo["endpoint"] + FORGEJO_HEALTH_PATH
     return host
 
 

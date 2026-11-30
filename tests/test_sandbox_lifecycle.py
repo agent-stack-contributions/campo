@@ -190,6 +190,28 @@ def test_model_change_only_deploys_hermes_and_keeps_native_files(guest, monkeypa
     assert "new-fixture-key" not in path.read_text()
 
 
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [("/api/v1/version", "/api/healthz"), ("/custom-health", "/custom-health")],
+)
+def test_saved_forgejo_probe_migrates_only_the_old_default(guest, path, expected):
+    install.PRIVATE.mkdir()
+    endpoint = "http://127.0.0.1:40001"
+    install.save_inventory(
+        {
+            "stack_components": {
+                "forgejo": {"endpoint": endpoint, "health_url": endpoint + path}
+            }
+        },
+        install.PRIVATE / "inventory.json",
+    )
+
+    assert (
+        guest_ops.inventory()["stack_components"]["forgejo"]["health_url"]
+        == endpoint + expected
+    )
+
+
 @pytest.mark.parametrize("network", ["isolation", "offline"])
 def test_model_apply_preserves_network_policy(guest, monkeypatch, network):
     install.PRIVATE.mkdir()

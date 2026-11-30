@@ -9,7 +9,7 @@ import time
 import pytest
 from ruamel.yaml import YAML
 
-from sandbox import cache, cli, install, services
+from sandbox import cache, cli, health, install, services
 
 
 def test_starter_agent_has_one_hour_for_a_run(tmp_path, monkeypatch):
@@ -189,6 +189,15 @@ def test_lima_reports_conflict_after_initial_port_check(tmp_path):
         RuntimeError, match=r"zulip host port 127\.0\.0\.1:34567 is in use"
     ):
         lab.check_forwarding_conflicts({"zulip": 34567})
+
+
+def test_forgejo_readiness_uses_the_health_endpoint(monkeypatch):
+    def read(host, port, path, context):
+        assert (host, port, path, context) == ("127.0.0.1", 40001, "/api/healthz", None)
+        return {"status": "pass"}
+
+    monkeypatch.setattr(health, "read_endpoint", read)
+    health.wait_endpoint("forgejo", 40001, None)
 
 
 def test_old_lima_conflict_does_not_block_resume(tmp_path, monkeypatch):
