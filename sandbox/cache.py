@@ -6,9 +6,16 @@ import json
 from pathlib import Path
 from typing import Any
 
-from sandbox.install import ROOT, prepare_guest, require_empty_disk, require_guest, run
+from sandbox.install import (
+    HOME,
+    ROOT,
+    prepare_guest,
+    require_empty_disk,
+    require_guest,
+    run,
+)
 
-PREPARED = ROOT.parent / "prepared"
+PREPARED = HOME / "prepared"
 INPUTS = (
     "catalog/components.yml",
     "qualification/ci/ubuntu-24.04.yaml",
@@ -42,8 +49,7 @@ def fetch_source(spec: dict[str, Any], target: Path) -> None:
     run("git", "-C", str(target), "checkout", "--detach", "FETCH_HEAD")
 
 
-def manifests() -> tuple[dict[str, Any], str]:
-    python = ROOT.parent / "venv/bin/python"
+def manifests(python: Path = HOME / "venv/bin/python") -> tuple[dict[str, Any], str]:
     raw = run(
         str(python),
         "-c",
@@ -59,7 +65,7 @@ def manifests() -> tuple[dict[str, Any], str]:
 
 def build_hermes(spec: dict[str, Any]) -> str:
     context = PREPARED / "hermes"
-    python = ROOT.parent / "venv/bin/python"
+    python = HOME / "venv/bin/python"
     recipe = "ansible/roles/component/templates/hermes.Dockerfile.j2"
     dockerfile = run(
         str(python),
@@ -109,7 +115,7 @@ def seal() -> None:
     require_empty_disk(prepared=True)
     if not (PREPARED / "manifest.json").is_file():
         raise RuntimeError("Prepare the cache before sealing this guest.")
-    if (ROOT.parent / "instance-id").exists():
+    if (HOME / "instance-id").exists():
         raise RuntimeError("Seal a new builder before starting a Campo sandbox.")
     run("sudo", "cloud-init", "clean", "--logs", "--machine-id", "--seed")
     run(

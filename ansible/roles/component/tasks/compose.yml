@@ -192,7 +192,8 @@
     services: "{{ stack_apply_services | default(omit) }}"
     dependencies: "{{ stack_apply_services is not defined }}"
     state: present
-    build: policy
+    build: "{{ 'never' if (stack_local_images | default({})) else 'policy' }}"
+    pull: "{{ 'never' if (stack_local_images | default({})) else omit }}"
     remove_orphans: false
     recreate: auto
     wait: true

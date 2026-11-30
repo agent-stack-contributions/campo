@@ -13,8 +13,9 @@ from sandbox.health import MODEL_HOST, check_hermes_model
 from sandbox.services import CHAT, STACK, Agent, activate_agent, owner_setup, wait
 
 ROOT = Path(__file__).resolve().parent.parent
-PRIVATE = ROOT.parent / "private"
-STATE = ROOT.parent / "stack"
+HOME = Path(os.environ.get("CAMPO_GUEST_HOME", str(ROOT.parent)))
+PRIVATE = HOME / "private"
+STATE = HOME / "stack"
 NETWORK = STACK
 PROFILE = "campo-agent"
 EMAIL = "owner@example.test"
@@ -48,8 +49,8 @@ def run(*argv: str, capture: bool = False, data: str | None = None) -> str:
     )
 
 
-def guarded_network(*, offline: bool = False) -> None:
-    if not offline:
+def guarded_network(*, offline: bool = False, install_tools: bool = True) -> None:
+    if not offline and install_tools:
         run("sudo", "apt-get", "install", "-y", "--no-install-recommends", "nftables")
     uplinks = {
         row["dev"]
@@ -87,6 +88,8 @@ def guarded_network(*, offline: bool = False) -> None:
     run("sudo", "nft", "-f", "-", data=rules)
     run("sudo", "tee", "/etc/nftables.conf", data=rules, capture=True)
     run("sudo", "systemctl", "enable", "nftables.service")
+    if offline:
+        (PRIVATE / "offline").touch(mode=0o600)
     hosts = Path("/etc/hosts").read_text()
     if CHAT not in hosts:
         run("sudo", "tee", "-a", "/etc/hosts", data=f"127.0.0.1 {CHAT}\n", capture=True)
@@ -179,7 +182,7 @@ def config(ports: dict[str, int]) -> dict[str, Any]:
     }
 
 
-def prepare_dispatch(*, with_agent: bool = True) -> None:
+def prepare_dispatch(*, with_agent: bool = True, proxy: str | None = None) -> None:
     pem = PRIVATE / "hermes.pem"
     cert = PRIVATE / "hermes.crt"
     if with_agent and not pem.is_file():
@@ -216,14 +219,17 @@ def prepare_dispatch(*, with_agent: bool = True) -> None:
         },
     }
     if with_agent:
-        python = ROOT.parent / "venv/bin/python"
-        image = run(
-            str(python),
-            "-c",
-            "import yaml; print(yaml.safe_load(open('recipes/paperclip-reporting/compose.yml'))"
-            "['services']['reporting']['image'])",
-            capture=True,
-        ).strip()
+        python = HOME / "venv/bin/python"
+        image = (
+            proxy
+            or run(
+                str(python),
+                "-c",
+                "import yaml; print(yaml.safe_load(open('recipes/paperclip-reporting/compose.yml'))"
+                "['services']['reporting']['image'])",
+                capture=True,
+            ).strip()
+        )
         services["hermes-dispatch"] = {
             "image": image,
             "read_only": True,
@@ -254,8 +260,25 @@ def prepare_files() -> None:
         token("zulip/" + name)
 
 
-def play(variables: dict[str, Any]) -> None:
-    inventory = PRIVATE / "inventory.json"
+def save_inventory(variables: dict[str, Any], path: Path) -> None:
+    from sandbox.settings import atomic_json
+
+    atomic_json(
+        path,
+        {"all": {"children": {"agent_stack": {"hosts": {"localhost": variables}}}}},
+    )
+
+
+def play(
+    variables: dict[str, Any],
+    recipe: str = "deploy",
+    *,
+    root: Path = ROOT,
+    tools: Path | None = None,
+    inventory: Path | None = None,
+) -> None:
+    inventory = inventory or PRIVATE / "inventory.json"
+    tools = tools or HOME
     for name in ("paperclip", "zulip", "hermes"):
         if (
             name in variables["stack_components"]
@@ -263,25 +286,21 @@ def play(variables: dict[str, Any]) -> None:
         ):
             # The shared recipe validates the exact previously fetched commit.
             variables["stack_components"][name]["offline"] = True
-    inventory.write_text(
-        json.dumps(
-            {
-                "all": {
-                    "children": {
-                        "agent_stack": {
-                            "hosts": {"localhost": variables},
-                        }
-                    }
-                }
-            }
-        )
-    )
-    venv = ROOT.parent / "venv/bin"
-    run(
-        str(venv / "ansible-playbook"),
-        "-i",
-        str(inventory),
-        "ansible/playbooks/deploy.yml",
+    save_inventory(variables, inventory)
+    venv = tools / "venv/bin"
+    # Execute the target's recipes and ansible.cfg, including when restoring an older release.
+    environment = os.environ | {"ANSIBLE_COLLECTIONS_PATH": str(tools / "collections")}
+    subprocess.run(  # noqa: S603 -- fixed executable and reviewed local inventory
+        [
+            str(venv / "ansible-playbook"),
+            "-i",
+            str(inventory),
+            f"ansible/playbooks/{recipe}.yml",
+        ],
+        cwd=root,
+        env=environment,
+        check=True,
+        timeout=1800,
     )
 
 
@@ -297,8 +316,8 @@ def prepare_guest(*, cached: bool = False) -> None:
         capture=True,
     ).strip():
         run("docker", "network", "create", "--internal", NETWORK)
-    venv = ROOT.parent / "venv"
-    os.environ["ANSIBLE_COLLECTIONS_PATH"] = str(ROOT.parent / "collections")
+    venv = HOME / "venv"
+    os.environ["ANSIBLE_COLLECTIONS_PATH"] = str(HOME / "collections")
     if cached:
         return
     run("python3", "-m", "venv", str(venv))
@@ -358,26 +377,9 @@ def hermes_config(
         (ROOT / "examples/native-hermes-hire/policy.example.json").read_text()
     )
     settings = policy["profileConfig"]
+    settings = model_configuration(settings, model, api_key)
     settings["plugins"] = {"enabled": ["zulip"]}
     settings["gateway"] = {"platforms": {"zulip": {"enabled": True}}}
-    base_url = f"http://{MODEL_HOST}:{model['port']}/v1"
-    transport = model.get("transport", "chat_completions")
-    if transport == "responses":
-        # A named Hermes provider pins the endpoint to the OpenAI Responses wire;
-        # the credential lives only in the profile's private env file.
-        gateway: dict[str, Any] = {
-            "name": MODEL_PROVIDER,
-            "api": base_url,
-            "api_mode": "codex_responses",
-        }
-        if api_key:
-            gateway["key_env"] = MODEL_KEY_ENV
-        settings["providers"] = {MODEL_PROVIDER: gateway}
-        settings["model"].update(default=model["name"], provider=MODEL_PROVIDER)
-    else:
-        settings["model"].update(default=model["name"], base_url=base_url)
-        if api_key:
-            settings["model"]["key_env"] = MODEL_KEY_ENV
     inventory["stack_components"]["hermes"] = {
         "mode": "managed",
         "installation": "new",
@@ -399,6 +401,41 @@ def hermes_config(
         ],
     }
     inventory["stack_sensitive"]["hermes"] = {"compose_overlay": str(files)}
+
+
+def model_configuration(
+    settings: dict[str, Any], model: dict[str, Any], api_key: str | None
+) -> dict[str, Any]:
+    # Preserve unrelated native settings, including additional providers.
+    current = settings.get("model", {})
+    settings["model"] = current if isinstance(current, dict) else {}
+    for field in ("default", "provider", "base_url", "key_env", "api_mode", "api_key"):
+        settings["model"].pop(field, None)
+    providers = settings.setdefault("providers", {})
+    providers.pop(MODEL_PROVIDER, None)
+    base_url = f"http://{MODEL_HOST}:{model['port']}/v1"
+    transport = model.get("transport", "chat_completions")
+    if transport == "responses":
+        # A named Hermes provider pins the endpoint to the OpenAI Responses wire;
+        # the credential lives only in the profile's private env file.
+        gateway: dict[str, Any] = {
+            "name": MODEL_PROVIDER,
+            "api": base_url,
+            "api_mode": "codex_responses",
+        }
+        if api_key:
+            gateway["key_env"] = MODEL_KEY_ENV
+        providers[MODEL_PROVIDER] = gateway
+        settings["model"].update(default=model["name"], provider=MODEL_PROVIDER)
+    else:
+        settings["model"].update(
+            default=model["name"], provider="custom", base_url=base_url
+        )
+        if api_key:
+            settings["model"]["key_env"] = MODEL_KEY_ENV
+    if not providers:
+        settings.pop("providers", None)
+    return settings
 
 
 def require_guest() -> None:
@@ -440,7 +477,7 @@ def admit_instance(instance_id: str, *, prepared: bool) -> None:
     # Launch records from before instance IDs can still resume their existing data.
     if not instance_id:
         return
-    marker = ROOT.parent / "instance-id"
+    marker = HOME / "instance-id"
     refusal = "The selected disk already contains a Campo sandbox."
     if marker.is_file():
         if marker.read_text().strip() != instance_id:
@@ -529,7 +566,7 @@ def start_hermes(
 if __name__ == "__main__":
     if sys.argv[1] == "--status":
         if not (PRIVATE / "installed").exists():
-            print("Setup is incomplete. Run sandbox up to finish.")
+            print("Setup is incomplete. Retry sandbox apply to finish.")
         print(
             run(
                 "docker", "ps", "--format", "{{.Names}}: {{.Status}}", capture=True

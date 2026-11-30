@@ -14,8 +14,8 @@ from pathlib import Path
 from typing import Any, BinaryIO
 from uuid import uuid4
 
-from sandbox import handoff
-from sandbox.health import check_forwarded, check_host_model, endpoint_key
+from sandbox import handoff, lifecycle, settings
+from sandbox.health import check_forwarded
 
 REPO = Path(__file__).resolve().parent.parent
 GUEST = "/home/campo.guest/.local/share/campo"
@@ -82,7 +82,11 @@ def require_free_ports(bindings: dict[str, int]) -> None:
                 raise
 
 
-def lima_config(bindings: dict[str, int], image: Path | None = None) -> str:
+def lima_config(
+    bindings: dict[str, int],
+    image: Path | None = None,
+    vm: dict[str, Any] | None = None,
+) -> str:
     # JSON is also YAML. Only forward the three declared user-facing listeners.
     forwards = [
         {
@@ -94,6 +98,13 @@ def lima_config(bindings: dict[str, int], image: Path | None = None) -> str:
         for port in bindings.values()
     ]
     template = (REPO / "qualification/ci/ubuntu-24.04.yaml").read_text()
+    if vm:
+        for field, value in (
+            ("cpus", vm["cpus"]),
+            ("memory", f"{vm['memory_gib']}GiB"),
+            ("disk", f"{vm['disk_gib']}GiB"),
+        ):
+            template = re.sub(rf"(?m)^{field}: .+$", f"{field}: {value}", template)
     before, probes, after = template.partition("\nprobes:\n")
     if not probes:
         raise RuntimeError("The Ubuntu Lima template is missing its probes section.")
@@ -152,6 +163,7 @@ class Sandbox:
         self.name = name
         self.state = home / (name + ".json")
         self.template = self.state.with_suffix(".yaml")
+        self.pending = self.state.with_suffix(".pending.json")
 
     def run(
         self, *args: str, capture: bool = False, data: bytes | None = None
@@ -184,7 +196,8 @@ class Sandbox:
         if upload is not None:
             self.guest(
                 "env",
-                f"PYTHONPATH={GUEST}/source",
+                f"PYTHONPATH={self.source(self.read())}",
+                f"CAMPO_GUEST_HOME={GUEST}",
                 "python3",
                 "-c",
                 "from sandbox.forge import lock; lock()",
@@ -198,7 +211,8 @@ class Sandbox:
                     command([*shell, "tee", remote], source=source, output=sink)
             result = self.guest(
                 "env",
-                f"PYTHONPATH={GUEST}/source",
+                f"PYTHONPATH={self.source(self.read())}",
+                f"CAMPO_GUEST_HOME={GUEST}",
                 "python3",
                 "-m",
                 "sandbox.forge",
@@ -233,39 +247,47 @@ class Sandbox:
         value: dict[str, Any] = json.loads(self.state.read_text())
         return value
 
-    def preflight(self, image: Path | None, model: dict[str, Any] | None) -> None:
-        if not self.state.exists():
+    @staticmethod
+    def release_source(revision: str) -> str:
+        return f"{GUEST}/releases/{settings.revision(revision)}/source"
+
+    @staticmethod
+    def source(config: dict[str, Any]) -> str:
+        return str(config.get("source", GUEST + "/source"))
+
+    def new_record(self, desired: dict[str, Any]) -> dict[str, Any]:
+        return desired | {"ports": ports(), "instance_id": uuid4().hex}
+
+    @staticmethod
+    def validate_revision(revision: str) -> None:
+        try:
+            kind = command(
+                ["git", "cat-file", "-t", settings.revision(revision)], capture=True
+            )
+            command(["git", "cat-file", "-e", f"{revision}:sandbox/guest.py"])
+        except subprocess.CalledProcessError as error:
+            raise RuntimeError(
+                "Fetch the exact Campo revision with sandbox apply support first."
+            ) from error
+        if kind != b"commit\n":
+            raise RuntimeError("The selected revision must be a commit.")
+
+    def boot(self, config: dict[str, Any], *, resize: bool = False) -> None:
+        vm = config.get("vm", settings.DEFAULT_VM | {"base": config.get("base")})
+        bindings = config["ports"]
+        status = self.instance_status()
+        if resize:
+            self.resize(vm)
+            status = self.instance_status()
+        if status != "Running":
+            require_free_ports(bindings)
+        if status is None:
             if shutil.disk_usage(self.state.parent).free < 28 * 1024**3:
                 raise RuntimeError(
                     "The first boot needs at least 28 GiB free for the guest and images."
                 )
-            git = shutil.which("git")
-            if not git:
-                raise RuntimeError("Git is needed to read the release checkout.")
-            revision = (
-                command([git, "rev-parse", "HEAD"], capture=True).decode().strip()
-            )
-            if model is not None:
-                check_host_model(model["name"], model["port"], endpoint_key(model))
-            self.create(revision, image, model)
-        elif image is not None and self.read().get("base") != str(image):
-            raise RuntimeError("Use a new sandbox name to select another base.")
-
-        if model is not None and self.read().get("model") != model:
-            raise RuntimeError("Use a new sandbox name to select another model.")
-
-    def up(
-        self, image: Path | None = None, model: dict[str, Any] | None = None
-    ) -> None:
-        self.preflight(image, model)
-        config = self.read()
-        prepared = bool(config.get("base"))
-        bindings = config["ports"]
-        status = self.instance_status()
-        previous_log = self.forwarding_log_position()
-        if status != "Running":
-            require_free_ports(bindings)
-        if status is None:
+            image = Path(vm["base"]) if vm["base"] else None
+            self.template.write_text(lima_config(bindings, image, vm))
             self.run(
                 "start",
                 "--tty=false",
@@ -274,85 +296,147 @@ class Sandbox:
                 self.name,
                 str(self.template),
             )
-            if not prepared:
-                # Reopen SSH with the Docker group that cloud-init granted.
+            if image is None:
                 self.run("stop", self.name)
                 self.run("start", "--tty=false", self.name)
         elif status != "Running":
             self.run("start", "--tty=false", self.name)
+
+    def resize(self, vm: dict[str, Any]) -> None:
+        path = self.state.parent / "vm" / self.name / "lima.yaml"
+        if not path.is_file():
+            raise RuntimeError(
+                "The existing Lima VM is missing; refusing to recreate it."
+            )
+        from ruamel.yaml import YAML
+
+        live = YAML(typ="safe").load(path.read_text())
+        memory = f"{vm['memory_gib']}GiB"
+        if live.get("cpus", 3) == vm["cpus"] and live.get("memory", "8GiB") == memory:
+            return
+        if self.instance_status() == "Running":
+            self.run("stop", self.name)
+        self.run(
+            "edit",
+            "--tty=false",
+            "--set",
+            f'.cpus = {vm["cpus"]} | .memory = "{memory}"',
+            self.name,
+        )
+
+    def up(self) -> None:
+        lifecycle.clear_completed(self)
+        if self.pending.exists():
+            raise RuntimeError(
+                "An apply is incomplete. Use sandbox status, then retry apply or recover."
+            )
+        if not self.state.exists():
+            raise RuntimeError(
+                "No applied settings. Run sandbox apply NAME FILE first."
+            )
+        config = self.read()
+        if self.instance_status() is None:
+            raise RuntimeError(
+                "The existing Lima VM is missing; refusing to recreate it."
+            )
+        previous_log = self.forwarding_log_position()
+        self.boot(config)
         try:
-            self.install()
-            self.check_ready()
-        except (RuntimeError, OSError, subprocess.SubprocessError):
-            self.check_forwarding_conflicts(bindings, previous_log)
-            raise
-        self.check_forwarding_conflicts(bindings, previous_log)
+            self.resume(config)
+            self.check_ready(config)
+        finally:
+            self.check_forwarding_conflicts(config["ports"], previous_log)
         self.urls()
 
-    def create(
-        self, revision: str, image: Path | None, model: dict[str, Any] | None
-    ) -> None:
-        bindings = ports()
-        self.template.write_text(lima_config(bindings, image))
-        self.state.write_text(
-            json.dumps(
-                {
-                    "revision": revision,
-                    "ports": bindings,
-                    "base": str(image) if image else None,
-                    "instance_id": uuid4().hex,
-                    "model": model,
-                }
-            )
-            + "\n"
+    def stage_source(self, config: dict[str, Any]) -> None:
+        destination = self.source(config)
+        payload = command(["git", "archive", config["revision"]], capture=True)
+        self.guest(
+            "sh",
+            "-c",
+            'set -eu; if [ -d "$1" ]; then cat >/dev/null; exit; fi; mkdir -p "$1.tmp"; tar -xf - -C "$1.tmp"; mv -T "$1.tmp" "$1"',
+            "sh",
+            destination,
+            data=payload,
         )
 
-    def install(self) -> None:
-        config = self.read()
-        git = shutil.which("git")
-        if not git:
-            raise RuntimeError("Git is needed to read the release checkout.")
-        # Stage the exact revision with no host mounts, .git or untracked site inputs.
-        payload = command([git, "archive", config["revision"]], capture=True)
-        self.guest("mkdir", "-p", GUEST + "/source")
-        self.guest("tar", "-xf", "-", "-C", GUEST + "/source", data=payload)
+    def upload_bundle(self, config: dict[str, Any], bundle: Path) -> None:
+        hub = f"{GUEST}/releases/{config['revision']}"
+        # Pipe over Lima SSH; don't mount the host or put multi-GiB artifacts in RAM.
+        with bundle.open("rb") as source:
+            command(
+                [
+                    self.lima,
+                    "shell",
+                    "--workdir=/tmp",
+                    self.name,
+                    "sh",
+                    "-c",
+                    'set -eu; umask 077; cat > "$1.tmp"; mv -T "$1.tmp" "$1"',
+                    "sh",
+                    hub + "/inputs.tar",
+                ],
+                source=source,
+            )
+
+    def manage(
+        self,
+        config: dict[str, Any],
+        mode: str,
+        *,
+        key: str | None = None,
+        attestation: dict[str, Any] | None = None,
+        transaction: str | None = None,
+    ) -> None:
         model = config.get("model")
-        guest_model = (
+        public_model = (
             {k: v for k, v in model.items() if k != "api_key_file"} if model else None
         )
-        api_key = None
-        if model and model.get("api_key_file"):
-            # An installed guest can read the key from its own Hermes configuration.
-            saved = self.guest(
-                "sh",
-                "-c",
-                'if [ -s "$1" ] || [ -f "$2" ]; then printf saved; fi',
-                "sh",
-                f"{GUEST}/private/model-key",
-                f"{GUEST}/private/installed",
-                capture=True,
-            )
-            if saved != b"saved":
-                api_key = endpoint_key(model)
         self.guest(
             "env",
-            f"PYTHONPATH={GUEST}/source",
-            f"CAMPO_REQUIRE_PREPARED={int(bool(config.get('base')))}",
-            f"CAMPO_INSTANCE_ID={config.get('instance_id', '')}",
+            f"PYTHONPATH={self.source(config)}",
+            f"CAMPO_GUEST_HOME={GUEST}",
             "python3",
             "-m",
-            "sandbox.install",
-            json.dumps(config["ports"]),
-            json.dumps(guest_model),
-            # The endpoint key travels over stdin only, never the guest's argv.
-            data=json.dumps({"api_key": api_key}).encode(),
+            "sandbox.guest",
+            mode,
+            data=json.dumps(
+                {
+                    "ports": config["ports"],
+                    "model": public_model,
+                    "api_key": key,
+                    "prepared": bool(settings.applied(config)["vm"]["base"]),
+                    "instance_id": config.get("instance_id", ""),
+                    "receipt": attestation,
+                    "transaction": transaction,
+                    "previous_source": self.source(self.read())
+                    if self.state.exists()
+                    else None,
+                }
+            ).encode(),
         )
 
-    def check_ready(self) -> None:
+    def resume(self, config: dict[str, Any]) -> None:
+        if config.get("source"):
+            self.manage(config, "resume")
+        elif config.get("model"):
+            model = {k: v for k, v in config["model"].items() if k != "api_key_file"}
+            self.guest(
+                "env",
+                f"PYTHONPATH={GUEST}/source",
+                "python3",
+                "-m",
+                "sandbox.install",
+                json.dumps(config["ports"]),
+                json.dumps(model),
+                data=b"{}",
+            )
+
+    def check_ready(self, config: dict[str, Any]) -> None:
         certificate = self.guest(
             "cat", GUEST + "/private/zulip.crt", capture=True
         ).decode()
-        check_forwarded(self.read()["ports"], certificate)
+        check_forwarded(config["ports"], certificate)
 
     @property
     def forwarding_log(self) -> Path:
@@ -393,11 +477,16 @@ class Sandbox:
     def status(self) -> None:
         status = self.instance_status()
         print(f"{self.name}: {status or 'VM not created'}")
-        if status == "Running":
+        if self.pending.exists():
+            print(f"Unfinished apply: {json.loads(self.pending.read_text())['mode']}")
+        if self.state.exists():
+            print(f"Last applied revision: {self.read()['revision']}")
+        if status == "Running" and self.state.exists():
             self.urls()
             self.guest(
                 "env",
-                f"PYTHONPATH={GUEST}/source",
+                f"PYTHONPATH={self.source(self.read())}",
+                f"CAMPO_GUEST_HOME={GUEST}",
                 "python3",
                 "-m",
                 "sandbox.install",
@@ -413,9 +502,14 @@ class Sandbox:
         if self.instance_status() is not None:
             self.run("delete", "--force", self.name)
         self.template.unlink(missing_ok=True)
-        if self.read().get("instance_id") and self.repository_state.is_dir():
+        if (
+            self.state.exists()
+            and self.read().get("instance_id")
+            and self.repository_state.is_dir()
+        ):
             shutil.rmtree(self.repository_state)
-        self.state.unlink()
+        self.state.unlink(missing_ok=True)
+        self.pending.unlink(missing_ok=True)
 
 
 def git_author(checkout: Path) -> tuple[str, str]:
@@ -474,80 +568,48 @@ def main() -> None:
         return
     parser = argparse.ArgumentParser(prog="campo", description=__doc__)
     parser.add_argument("scope", choices=["sandbox"])
-    parser.add_argument(
-        "action", choices=["up", "status", "credentials", "stop", "destroy"]
-    )
-    parser.add_argument("name")
-    parser.add_argument(
-        "--yes", action="store_true", help="confirm VM and data deletion"
-    )
-    parser.add_argument(
-        "--base", type=Path, help="use a prepared Campo guest disk for up"
-    )
-    parser.add_argument(
-        "--model", help="model name from your local OpenAI-compatible server"
-    )
-    parser.add_argument(
-        "--model-port", type=int, help="port of the model server on host loopback"
-    )
-    parser.add_argument(
-        "--model-transport",
-        choices=("chat_completions", "responses"),
-        default="chat_completions",
-        help=(
-            "wire transport of the model endpoint: OpenAI Chat Completions "
-            "(default) or OpenAI Responses for a Codex-compatible gateway"
-        ),
-    )
-    parser.add_argument(
-        "--model-api-key-file",
-        type=Path,
-        help=(
-            "file holding the endpoint-scoped key for the model endpoint; "
-            "never pass a key directly on the command line"
-        ),
-    )
-    args = parser.parse_args()
-    if (
-        args.model is not None
-        or args.model_port is not None
-        or args.model_transport != "chat_completions"
-        or args.model_api_key_file is not None
-    ):
-        if (
-            args.action != "up"
-            or not args.model
-            or args.model_port is None
-            or not 1 <= args.model_port <= 65535
-        ):
-            parser.error(
-                "Use --model and --model-port (1-65535) together with sandbox up."
+    actions = parser.add_subparsers(dest="action", required=True)
+    descriptions = {
+        "up": "Start or resume the last applied settings",
+        "review": "Show applied settings or compare a YAML file",
+        "apply": "Apply a reviewed YAML file",
+        "recover": "Reconcile after a native restore",
+        "status": "Show VM and apply status",
+        "credentials": "Print the private sign-in details",
+        "stop": "Stop the VM without deleting data",
+        "destroy": "Delete the VM and its data",
+    }
+    for action, description in descriptions.items():
+        sub = actions.add_parser(action, help=description)
+        sub.add_argument("name")
+        if action == "review":
+            sub.add_argument("file", nargs="?", type=Path)
+        if action == "apply":
+            sub.add_argument("file", type=Path)
+            sub.add_argument("--backup-receipt", type=Path)
+        if action == "recover":
+            sub.add_argument("--restore-receipt", required=True, type=Path)
+        if action == "destroy":
+            sub.add_argument(
+                "--yes", action="store_true", help="confirm VM and data deletion"
             )
-        if (
-            args.model_api_key_file is not None
-            and not args.model_api_key_file.is_file()
-        ):
-            parser.error(
-                f"--model-api-key-file {args.model_api_key_file} is not a readable "
-                "file. Point it at a file containing the model endpoint key."
-            )
-    if args.base is not None and args.action != "up":
-        parser.error("--base applies to sandbox up")
-    operate(parser, args)
+    repo = actions.add_parser("repo", help="Import and export repository handoffs")
+    handoff.arguments(repo)
+    operate(parser, parser.parse_args())
 
 
 def operate(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     if not re.fullmatch(r"[a-z][a-z0-9-]{0,15}", args.name):
         parser.error("Use a name with 1 to 16 lowercase letters, digits or hyphens.")
     lima = shutil.which("limactl")
-    if not lima:
+    if not lima and args.action != "review":
         parser.error("Install Lima 2.3 or later and QEMU before running this command.")
     os.umask(0o077)
     state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
     home = state / "campo"
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.environ["LIMA_HOME"] = str(home / "vm")
-    lab = Sandbox(lima, home, "campo-" + args.name)
+    lab = Sandbox(lima or "limactl", home, "campo-" + args.name)
     with (home / ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
@@ -562,24 +624,29 @@ def operate(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
             parser.exit(1, f"Campo: {error}\n")
 
 
-def build_model(args: argparse.Namespace) -> dict[str, Any] | None:
-    """Model selection persisted in sandbox state and handed to the guest."""
-    if not args.model:
-        return None
-    model: dict[str, Any] = {"name": args.model, "port": args.model_port}
-    if args.model_transport != "chat_completions":
-        model["transport"] = args.model_transport
-    if args.model_api_key_file is not None:
-        model["api_key_file"] = str(args.model_api_key_file.resolve())
-    return model
-
-
 def dispatch(lab: Sandbox, args: argparse.Namespace) -> None:
-    if args.action == "up":
-        model = build_model(args)
-        lab.up(args.base.resolve() if args.base is not None else None, model)
-        return
-    if not lab.state.is_file():
+    match args.action:
+        case "review":
+            lifecycle.review(lab, args.file)
+            return
+        case "apply":
+            lifecycle.apply(lab, args.file, args.backup_receipt)
+            return
+        case "recover":
+            lifecycle.recover(lab, args.restore_receipt)
+            return
+        case "up":
+            lab.up()
+            return
+    dispatch_existing(lab, args)
+
+
+def dispatch_existing(lab: Sandbox, args: argparse.Namespace) -> None:
+    if lab.pending.exists() and args.action in ("repo", "credentials"):
+        raise RuntimeError(
+            "Complete the outstanding apply or recover before accessing the sandbox."
+        )
+    if not lab.state.is_file() and not lab.pending.is_file():
         raise RuntimeError(f"No Campo sandbox named {args.name}.")
     match args.action:
         case "repo":

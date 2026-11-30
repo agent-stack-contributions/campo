@@ -1,6 +1,5 @@
 """Exercise sandbox model transport, credentials and endpoint checks."""
 
-import argparse
 import json
 import stat
 import subprocess
@@ -10,7 +9,6 @@ from threading import Thread
 from typing import Any
 
 import pytest
-import yaml
 
 from sandbox import cache, cli, install, services
 
@@ -170,7 +168,7 @@ def test_responses_transport_uses_named_codex_provider(guest, monkeypatch):
     assert settings["model"]["default"] == "gpt-5"
     # The bearer lives only in the profile's private env file.
     assert "endpoint-secret" in (install.PRIVATE / "hermes.env").read_text()
-    rendered = yaml.safe_dump(settings) + json.dumps(_inventory)
+    rendered = json.dumps(settings) + json.dumps(_inventory)
     assert "endpoint-secret" not in rendered
 
 
@@ -270,9 +268,10 @@ def test_up_uses_the_guest_key_after_removing_the_host_key(
     lab.state.write_text(
         json.dumps(
             {
-                "revision": "original",
+                "revision": "a" * 40,
                 "ports": {},
                 "instance_id": "new-instance",
+                "source": "/fixture/source",
                 "model": {
                     "name": "selected-model",
                     "port": 4000,
@@ -285,29 +284,21 @@ def test_up_uses_the_guest_key_after_removing_the_host_key(
     monkeypatch.setattr(cli, "command", lambda *args, **kwargs: b"archive")
     monkeypatch.setattr(lab, "instance_status", lambda: "Stopped")
     monkeypatch.setattr(lab, "run", lambda *args: b"")
-    monkeypatch.setattr(lab, "check_ready", lambda: None)
+    monkeypatch.setattr(lab, "check_ready", lambda _config: None)
     monkeypatch.setattr(lab, "urls", lambda: None)
+    from sandbox import guest as guest_ops
+
     probes = []
     monkeypatch.setattr(
-        install, "check_hermes_model", lambda *args: probes.append(args)
+        guest_ops, "check_hermes_model", lambda *args: probes.append(args)
     )
 
-    def call_guest(*args, capture=False, data=None):
-        if args[0] == "sh":
-            assert capture
-            assert args[-2:] == (
-                f"{cli.GUEST}/private/model-key",
-                f"{cli.GUEST}/private/installed",
-            )
-            return b"saved"
-        if args[0] == "env":
-            model = json.loads(args[-1])
-            assert "api_key_file" not in model
-            assert data is not None
-            key = json.loads(data)["api_key"]
-            assert key is None
-            install.main(json.loads(args[-2]), model, key)
-        return b""
+    def call_guest(*args, data=None):
+        request = json.loads(data)
+        assert args[-1] == "resume"
+        assert request["api_key"] is None
+        assert "api_key_file" not in request["model"]
+        guest_ops.main("resume", request)
 
     monkeypatch.setattr(lab, "guest", call_guest)
     lab.up()
@@ -315,33 +306,6 @@ def test_up_uses_the_guest_key_after_removing_the_host_key(
     assert saved_key.read_text() == "stored-secret\n"
     if not saved_file_exists:
         assert stat.S_IMODE(saved_key.stat().st_mode) == 0o600
-
-
-def test_build_model_records_transport_and_key_file(tmp_path):
-    key_file = tmp_path / "endpoint.key"
-    key_file.write_text("secret\n")
-    args = argparse.Namespace(
-        model="gpt-5",
-        model_port=4000,
-        model_transport="responses",
-        model_api_key_file=key_file,
-    )
-    model = cli.build_model(args)
-    assert model == {
-        "name": "gpt-5",
-        "port": 4000,
-        "transport": "responses",
-        "api_key_file": str(key_file.resolve()),
-    }
-    default = cli.build_model(
-        argparse.Namespace(
-            model="local",
-            model_port=11434,
-            model_transport="chat_completions",
-            model_api_key_file=None,
-        )
-    )
-    assert default == {"name": "local", "port": 11434}
 
 
 def test_health_reports_endpoint_authentication(monkeypatch):
@@ -353,7 +317,7 @@ def test_health_reports_endpoint_authentication(monkeypatch):
     monkeypatch.setattr(health, "read_endpoint", reject)
     with pytest.raises(RuntimeError, match="requires authentication"):
         health.check_host_model("gpt-5", 4000)
-    with pytest.raises(RuntimeError, match="--model-api-key-file"):
+    with pytest.raises(RuntimeError, match="api_key_file"):
         health.check_host_model("gpt-5", 4000, "endpoint-secret")
 
 
@@ -361,12 +325,14 @@ def test_endpoint_key_file_errors_are_actionable(tmp_path):
     from sandbox import health
 
     assert health.endpoint_key({}) is None
-    with pytest.raises(RuntimeError, match="model-api-key-file"):
+    with pytest.raises(RuntimeError, match="api_key_file"):
         health.endpoint_key({"api_key_file": str(tmp_path / "absent")})
     empty = tmp_path / "empty.key"
     empty.write_text("  \n")
+    empty.chmod(0o600)
     with pytest.raises(RuntimeError, match="empty"):
         health.endpoint_key({"api_key_file": str(empty)})
     filled = tmp_path / "filled.key"
     filled.write_text("secret\n")
+    filled.chmod(0o600)
     assert health.endpoint_key({"api_key_file": str(filled)}) == "secret"

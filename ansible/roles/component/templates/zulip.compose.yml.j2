@@ -1,6 +1,6 @@
 services:
   zulip:
-    image: {{ component_spec.images.zulip }}
+    image: {{ (stack_local_images | default({})).get(component_spec.images.zulip, component_spec.images.zulip) }}
     ports: !override ["127.0.0.1:{{ component.value.port | default(8443) }}:443"]
     environment:
       SETTING_EXTERNAL_HOST: {{ component.value.hostname | to_json }}
@@ -18,7 +18,7 @@ services:
 {% endif %}
 {% for name in ['database', 'memcached', 'rabbitmq', 'redis'] %}
   {{ name }}:
-    image: {{ component_spec.images[name] }}
+    image: {{ (stack_local_images | default({})).get(component_spec.images[name], component_spec.images[name]) }}
 {% if name == 'database' %}
     environment:
       PGDATA: /var/lib/postgresql

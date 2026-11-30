@@ -7,7 +7,7 @@ import ssl
 import time
 
 import pytest
-import yaml
+from ruamel.yaml import YAML
 
 from sandbox import cache, cli, install, services
 
@@ -101,7 +101,7 @@ def test_prints_guest_credentials_without_capturing_stdout(tmp_path, capfd):
 
 
 def test_cold_lima_config_has_the_guest_marker_and_probe():
-    config = yaml.safe_load(cli.lima_config({"paperclip": 34567}))
+    config = YAML(typ="safe").load(cli.lima_config({"paperclip": 34567}))
     assert any("/etc/campo-sandbox" in row["script"] for row in config["provision"])
     assert "docker info" in config["probes"][0]["script"]
     assert config["portForwards"][0]["hostIP"] == "127.0.0.1"
@@ -124,7 +124,7 @@ def test_prepared_lima_config_keeps_the_digest_and_native_probe(tmp_path):
     image.with_suffix(".qcow2.sha256").write_text(f"{digest}  {image.name}\n")
 
     rendered = cli.lima_config({"paperclip": 34567}, image)
-    config = yaml.safe_load(rendered)
+    config = YAML(typ="safe").load(rendered)
 
     assert rendered.count("\nimages:") == rendered.count("\nprobes:") == 1
     assert config["images"] == [
@@ -182,8 +182,7 @@ def test_old_lima_conflict_does_not_block_resume(tmp_path, monkeypatch):
     monkeypatch.setattr(lab, "instance_status", lambda: "Stopped")
     monkeypatch.setattr(cli, "require_free_ports", lambda _ports: None)
     monkeypatch.setattr(lab, "run", lambda *args: b"")
-    monkeypatch.setattr(lab, "install", lambda: None)
-    monkeypatch.setattr(lab, "check_ready", lambda: None)
+    monkeypatch.setattr(lab, "check_ready", lambda _config: None)
     announced = []
     monkeypatch.setattr(lab, "urls", lambda: announced.append(True))
 
@@ -196,7 +195,7 @@ def test_up_checks_forwarded_services_even_when_vm_is_running(tmp_path, monkeypa
     lab = cli.Sandbox("limactl", tmp_path, "campo-test")
     lab.state.write_text(json.dumps({"ports": {"zulip": 34567}}))
     monkeypatch.setattr(lab, "instance_status", lambda: "Running")
-    monkeypatch.setattr(lab, "install", lambda: None)
+
     monkeypatch.setattr(lab, "guest", lambda *args, **kw: b"synthetic cert")
     urls_printed = []
     monkeypatch.setattr(lab, "urls", lambda: urls_printed.append(True))

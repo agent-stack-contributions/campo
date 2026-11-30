@@ -10,6 +10,7 @@ def guest(tmp_path, monkeypatch):
     root = tmp_path / "source"
     root.mkdir()
     monkeypatch.setattr(install, "ROOT", root)
+    monkeypatch.setattr(install, "HOME", tmp_path)
     monkeypatch.setattr(install, "PRIVATE", tmp_path / "private")
     monkeypatch.setattr(install, "STATE", tmp_path / "stack")
     monkeypatch.setattr(cache, "PREPARED", tmp_path / "prepared")

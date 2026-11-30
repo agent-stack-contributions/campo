@@ -71,7 +71,7 @@ secrets:
 {% else %}
 services:
   forgejo:
-    image: {{ component_spec.image }}
+    image: {{ (stack_local_images | default({})).get(component_spec.image, component_spec.image) }}
     env_file: [.env]
     environment:
       FORGEJO__service__DISABLE_REGISTRATION: 'true'
