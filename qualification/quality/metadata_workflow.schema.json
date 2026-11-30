@@ -81,6 +81,54 @@
               }
             }
           }
+        },
+        "arm-auto-merge": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["if", "runs-on", "timeout-minutes", "permissions", "steps"],
+          "properties": {
+            "if": {
+              "const": "github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.path == '.github/workflows/owner-approval.yml' && (github.event.workflow_run.event == 'pull_request' || github.event.workflow_run.event == 'pull_request_review')"
+            },
+            "runs-on": {
+              "const": "ubuntu-24.04"
+            },
+            "timeout-minutes": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2
+            },
+            "permissions": {
+              "const": {
+                "contents": "write",
+                "pull-requests": "write"
+              }
+            },
+            "steps": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 1,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["name", "env", "run"],
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "env": {
+                    "const": {
+                      "GH_TOKEN": "${{ github.token }}"
+                    }
+                  },
+                  "run": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          }
         }
       }
     }
