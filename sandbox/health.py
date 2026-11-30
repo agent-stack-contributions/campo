@@ -10,13 +10,20 @@ import stat
 import subprocess
 from pathlib import Path
 
-from sandbox.services import CHAT, ApiError, container, docker, wait
+from sandbox.services import (
+    CHAT,
+    FORGEJO_HEALTH_PATH,
+    ApiError,
+    container,
+    docker,
+    wait,
+)
 
 MODEL_HOST = "192.168.5.2"
 ENDPOINTS = {
     "paperclip": ("/api/health", "status", "ok"),
     "zulip": ("/api/v1/server_settings", "zulip_version", None),
-    "forgejo": ("/api/v1/version", "version", None),
+    "forgejo": (FORGEJO_HEALTH_PATH, "status", "pass"),
 }
 
 

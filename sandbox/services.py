@@ -25,6 +25,7 @@ STACK = "campo-sandbox"
 CHAT = "chat.campo.localhost"
 BOT_NAME = "Campo Agent"
 PROJECT_NAME = "Sandbox"
+FORGEJO_HEALTH_PATH = "/api/healthz"
 GATEWAY_DEFAULTS = (
     Path(__file__).resolve().parent.parent / "ansible/vars/hermes-gateway.json"
 )
@@ -250,7 +251,7 @@ def zulip_bot(api: Api) -> dict[str, Any]:
 
 
 def forgejo_owner(api: Api, email: str, password: str) -> None:
-    wait_for_http(api, "/api/v1/version")
+    wait_for_http(api, FORGEJO_HEALTH_PATH)
     api.authenticate("owner", password)
     try:
         api.call("/api/v1/user")

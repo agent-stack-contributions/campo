@@ -10,7 +10,15 @@ from pathlib import Path
 from typing import Any
 
 from sandbox.health import MODEL_HOST, check_hermes_model
-from sandbox.services import CHAT, STACK, Agent, activate_agent, owner_setup, wait
+from sandbox.services import (
+    CHAT,
+    FORGEJO_HEALTH_PATH,
+    STACK,
+    Agent,
+    activate_agent,
+    owner_setup,
+    wait,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 HOME = Path(os.environ.get("CAMPO_GUEST_HOME", str(ROOT.parent)))
@@ -160,7 +168,7 @@ def config(ports: dict[str, int]) -> dict[str, Any]:
         "forgejo": {
             "endpoint": git,
             "port": ports["forgejo"],
-            "health_url": git + "/api/v1/version",
+            "health_url": git + FORGEJO_HEALTH_PATH,
         },
     }
     for component in components.values():
