@@ -58,6 +58,7 @@ case "$component" in
         if [ "$variant" = reporting-line ]; then
             target=reporting-line
             overlay "$work/source" paperclip-reporting-line.patch
+            overlay "$work/source" paperclip-workspace-handoff.patch
         fi
         ;;
     hermes)

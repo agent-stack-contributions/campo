@@ -8,6 +8,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
+from unittest.mock import Mock
 
 import pytest
 from ruamel.yaml import YAML
@@ -30,6 +31,38 @@ def test_starter_agent_has_one_hour_for_a_run(tmp_path, monkeypatch):
     )
 
     assert config["timeoutSec"] == 3600
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_paperclip_runtime_uses_the_cumulative_image(cached, monkeypatch):
+    expected = "sha256:" + "a" * 64
+    calls = []
+    monkeypatch.setattr(cache, "run", lambda *args: calls.append(args))
+    inspect_image = Mock(return_value=expected)
+    monkeypatch.setattr(cache, "image_id", inspect_image)
+    assert (
+        cache.paperclip_runtime({"sandbox_image_id": expected}, cached=cached)
+        == expected
+    )
+    inspect_image.assert_called_once_with(cache.PAPERCLIP_RUNTIME_TAG)
+    assert calls == (
+        []
+        if cached
+        else [
+            (
+                "recipes/runtime-images/build.sh",
+                "paperclip",
+                "reporting-line",
+                cache.PAPERCLIP_RUNTIME_TAG,
+            )
+        ]
+    )
+
+
+def test_paperclip_runtime_rejects_an_unexpected_cached_image(monkeypatch):
+    monkeypatch.setattr(cache, "image_id", lambda _tag: "sha256:" + "b" * 64)
+    with pytest.raises(RuntimeError, match="the sandbox pin"):
+        cache.paperclip_runtime({"sandbox_image_id": "sha256:" + "a" * 64}, cached=True)
 
 
 def test_existing_proof_cannot_skip_incompatible_base(guest):
@@ -300,6 +333,10 @@ def test_default_setup_provisions_no_agent_or_work(guest, monkeypatch):
     )
     monkeypatch.setattr(install, "run", lambda *args, **kwargs: "")
     monkeypatch.setattr(install, "stage_prepared_sources", lambda _inventory: None)
+    monkeypatch.setattr(cache, "manifests", lambda: ({"paperclip": {}}, "fixture"))
+    monkeypatch.setattr(
+        cache, "paperclip_runtime", lambda _spec, **_kw: "sha256:" + "a" * 64
+    )
     monkeypatch.setattr(install, "prepare_guest", lambda **kwargs: None)
     deployed: list[dict[str, dict[str, object]]] = []
     monkeypatch.setattr(install, "play", deployed.append)
@@ -314,6 +351,9 @@ def test_default_setup_provisions_no_agent_or_work(guest, monkeypatch):
     assert not (install.PRIVATE / "model.json").exists()
     assert not (install.PRIVATE / "hermes.env").exists()
     assert owner_options == [False]
+    paperclip = deployed[0]["stack_components"]["paperclip"]
+    assert isinstance(paperclip, dict)
+    assert paperclip["runtime_image"] == "sha256:" + "a" * 64
     assert set(deployed[0]["stack_components"]) == {"paperclip", "forgejo", "zulip"}
     assert set(
         json.loads((install.PRIVATE / "paperclip.compose.json").read_text())["services"]

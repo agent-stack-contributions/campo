@@ -63,18 +63,21 @@
       - stack_sensitive.hermes.compose_overlay is defined
   when: stack_components.hermes.preserve_profile_state | default(false)
 
-- name: Require a local image ID when selecting a prebuilt Hermes runtime
+- name: Require a local image ID when selecting a prebuilt runtime
   ansible.builtin.assert:
     that:
-      - stack_components.hermes.runtime_image is match('^sha256:[a-f0-9]{64}$')
-  when: stack_components.hermes.runtime_image is defined
+      - item.key in ['paperclip', 'hermes']
+      - item.value.runtime_image is match('^sha256:[a-f0-9]{64}$')
+  loop: "{{ stack_components | dict2items | selectattr('value.runtime_image', 'defined') | list }}"
+  loop_control:
+    label: "{{ item.key }}"
 
-- name: Check the pinned Hermes runtime is available locally
+- name: Check the pinned runtime is available locally
   ansible.builtin.command:
-    argv: [docker, image, inspect, "{{ stack_components.hermes.runtime_image }}"]
+    argv: [docker, image, inspect, "{{ item.value.runtime_image }}"]
   changed_when: false
   no_log: true
-  when: stack_components.hermes.runtime_image is defined
+  loop: "{{ stack_components | dict2items | selectattr('value.runtime_image', 'defined') | list }}"
 
 - name: Verify a Docker Compose installation exists for managed services
   ansible.builtin.command: docker compose version --short

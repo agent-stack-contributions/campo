@@ -10,11 +10,11 @@ from pathlib import Path
 from typing import Any
 
 from sandbox import cache, install
+from sandbox.cache import image_id
 
 
 def image_refs(specs: dict[str, Any], proxy: str) -> set[str]:
     return {
-        specs["paperclip"]["image"],
         specs["paperclip"]["database_image"],
         specs["forgejo"]["image"],
         *specs["zulip"]["images"].values(),
@@ -26,15 +26,6 @@ def alias(ref: str) -> str:
     if not re.fullmatch(r".+@sha256:[a-f0-9]{64}", ref):
         raise RuntimeError("Offline images must be pinned by a registry digest.")
     return "campo-offline/" + ref.split("@sha256:")[1] + ":pinned"
-
-
-def image_id(ref: str) -> str:
-    result = install.run(
-        "docker", "image", "inspect", "--format", "{{.Id}}", ref, capture=True
-    ).strip()
-    if not re.fullmatch(r"sha256:[a-f0-9]{64}", result):
-        raise RuntimeError("Unexpected Docker image ID.")
-    return result
 
 
 def export(destination: Path) -> None:
@@ -69,6 +60,13 @@ def export(destination: Path) -> None:
         raise RuntimeError(
             "Prepared Hermes runtime does not match the builder manifest."
         )
+    if (
+        cache.paperclip_runtime(specs["paperclip"], cached=True)
+        != metadata["paperclip_image"]
+    ):
+        raise RuntimeError(
+            "Prepared Paperclip runtime does not match the builder manifest."
+        )
     archive = directory / "images.tar"
     install.run(
         "docker",
@@ -77,6 +75,7 @@ def export(destination: Path) -> None:
         "-o",
         str(archive),
         runtime,
+        cache.PAPERCLIP_RUNTIME_TAG,
         *sorted({alias(ref) for ref in images}),
     )
     manifest = directory / "manifest.json"
@@ -162,6 +161,13 @@ def admit(directory: Path) -> tuple[dict[str, Any], Path, dict[str, Any], str]:
                 "Loaded image does not match the offline builder receipt."
             )
     image_id(metadata["hermes_image"])
+    if (
+        cache.paperclip_runtime(specs["paperclip"], cached=True)
+        != metadata["paperclip_image"]
+    ):
+        raise RuntimeError(
+            "Loaded Paperclip runtime does not match the builder manifest."
+        )
     if not admitted:
         (stage / ".admitted").touch()
         (stage / "images.tar").unlink()

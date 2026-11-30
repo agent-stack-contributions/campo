@@ -9,6 +9,11 @@ host Python environment. You can install it from `requirements.lock`.
 
 ## Start and give the agent a brief
 
+Campo builds its pinned Paperclip image from the
+[shared runtime recipe](../recipes/runtime-images/README.md). The image includes the
+Hermes Gateway workspace handoff and managed profile updates. The first install builds
+it locally. A prepared disk or upgrade bundle includes it.
+
 Start an OpenAI-compatible model server on the sandbox host. Bind it to loopback and
 serve a model that supports tool calls. For Ollama, port 11434 is the default. Download
 your chosen model before you start. Set its exact name and port in the YAML.
