@@ -75,11 +75,12 @@ Ubuntu image in its cache.
 ## Change settings or adopt an older sandbox
 
 Edit and apply your YAML. Use `review` if you want to preview the diff. CPU and memory
-changes restart the VM; choose the disk size and optional `vm.base` when you create the
-VM. Changing the model settings reloads Hermes and leaves the other services running.
-For an authenticated endpoint, reapplying with the same path checks for a rotated key.
-The review diff never reads keys. Omitting `revision` keeps the applied commit. If the
-first apply stops partway through, retrying uses the commit it saved for that install.
+changes restart the VM. Choose the disk size and optional `vm.base` when you create the
+VM. Changing the model settings reloads Hermes. Retire managed teammates before changing
+the team's model or key. For an authenticated endpoint, reapplying with the same path
+checks for a rotated key. The review diff never reads keys. Omitting `revision` keeps the
+applied commit. If the first apply stops partway through, retrying uses the commit it
+saved for that install.
 
 ```sh
 ./campo sandbox review work ../work.yml

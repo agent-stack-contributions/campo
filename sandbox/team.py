@@ -255,19 +255,24 @@ def admitted_repository(directory: Path) -> str | None:
     return None
 
 
-def admit_repository(directory: Path, forge: Api, repository: str) -> None:
-    from sandbox.install import EMAIL, PRIVATE
+def paperclip_owner(directory: Path, managed: dict[str, Any]) -> Api:
+    from sandbox.install import EMAIL
 
-    managed = json.loads((directory / "hermes-profile-policy.json").read_text())
-    company, project = managed["companyId"], managed["projectId"]
     paperclip = Api(managed["paperclipApiUrl"])
     paperclip.call(
         "/api/auth/sign-in/email",
         {
             "email": EMAIL,
-            "password": (PRIVATE / "paperclip-password").read_text().strip(),
+            "password": (directory.parent / "paperclip-password").read_text().strip(),
         },
     )
+    return paperclip
+
+
+def admit_repository(directory: Path, forge: Api, repository: str) -> None:
+    managed = json.loads((directory / "hermes-profile-policy.json").read_text())
+    company, project = managed["companyId"], managed["projectId"]
+    paperclip = paperclip_owner(directory, managed)
     workspace = f"/api/projects/{project}/workspaces"
     repository_url = f"{GIT_ORIGIN}/{ORGANIZATION}/{repository}.git"
     entries = paperclip.call(workspace)

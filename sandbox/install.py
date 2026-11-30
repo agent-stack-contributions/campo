@@ -418,6 +418,12 @@ def managed_profile_config(model: dict[str, Any], key: str | None) -> dict[str, 
     return model_configuration(policy["profileConfig"], model, key)
 
 
+def team_profile_config(model: dict[str, Any], key: str | None) -> dict[str, Any]:
+    profile = managed_profile_config(model, key)
+    profile["platform_toolsets"]["api_server"].append("terminal")
+    return profile
+
+
 def model_configuration(
     settings: dict[str, Any], model: dict[str, Any], api_key: str | None
 ) -> dict[str, Any]:
@@ -578,8 +584,13 @@ def prepare_team(
     overlay["services"].update(addition.pop("services"))
     overlay.update(addition)
     file.write_text(json.dumps(overlay))
+    save_team_model_key(key)
+
+
+def save_team_model_key(key: str | None) -> None:
     environment = PRIVATE / "team/model.env"
     environment.write_text(f"{MODEL_KEY_ENV}={key}\n" if key else "")
+    environment.chmod(0o600)
 
 
 def start_hermes(
@@ -590,8 +601,7 @@ def start_hermes(
     image: str | None,
 ) -> None:
     api_key = read_model_key()
-    policy = managed_profile_config(model, api_key)
-    policy["platform_toolsets"]["api_server"].append("terminal")
+    policy = team_profile_config(model, api_key)
     projects = configured.paperclip.call(
         f"/api/companies/{configured.company}/projects"
     )
