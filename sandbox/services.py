@@ -25,6 +25,9 @@ STACK = "campo-sandbox"
 CHAT = "chat.campo.localhost"
 BOT_NAME = "Campo Agent"
 PROJECT_NAME = "Sandbox"
+GATEWAY_DEFAULTS = (
+    Path(__file__).resolve().parent.parent / "ansible/vars/hermes-gateway.json"
+)
 
 
 class ApiError(RuntimeError):
@@ -172,6 +175,7 @@ def enroll_agent(
     saved_key = find_or_create(
         api, route + "/secrets", key_name, {"key": key_name, "value": gateway_key}
     )
+    defaults = json.loads(GATEWAY_DEFAULTS.read_text())
     agent = find_or_create(
         api,
         route + "/agents",
@@ -182,6 +186,7 @@ def enroll_agent(
             "adapterConfig": {
                 "apiBaseUrl": "https://campo-hermes:8443",
                 "sessionKeyStrategy": "run",
+                "timeoutSec": defaults["stack_hermes_gateway_timeout_seconds"],
                 "apiKey": {
                     "type": "secret_ref",
                     "secretId": saved_key["id"],
