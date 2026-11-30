@@ -128,6 +128,7 @@ def append_slot(
             "service": "hermes",
         },
         "network_mode": "service:server",
+        "restart": "unless-stopped",
         "environment": {"HERMES_UID": str(uid), "HERMES_GID": str(uid)},
         "env_file": [str(team / "model.env")],
         "depends_on": {store: {"condition": "service_completed_successfully"}},
@@ -140,6 +141,7 @@ def append_slot(
     services[prefix + "-dashboard"] = {
         "extends": {"file": str(base), "service": "dashboard"},
         "network_mode": f"service:{prefix}",
+        "restart": "unless-stopped",
         "user": f"{uid}:{uid}",
         "command": [
             "dashboard",

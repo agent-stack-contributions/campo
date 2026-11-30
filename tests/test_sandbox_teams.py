@@ -55,6 +55,7 @@ def test_default_team_composes_two_isolated_slots(tmp_path):
         dashboard_mounts = {
             mount["target"]: mount["source"] for mount in dashboard["volumes"]
         }
+        assert worker["restart"] == dashboard["restart"] == "unless-stopped"
         assert worker["environment"]["HERMES_UID"] == str(uid)
         assert worker["depends_on"].keys() == {slot + "-store", "server"}
         assert "/run/secrets/hermes-admin" not in worker_mounts
