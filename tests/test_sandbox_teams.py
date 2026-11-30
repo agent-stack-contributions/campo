@@ -9,7 +9,7 @@ import pytest
 
 from sandbox import forge, install, team
 from sandbox import guest as sandbox_guest
-from sandbox.services import Api
+from sandbox.services import Api, ApiError
 
 
 def test_default_team_composes_two_isolated_slots(tmp_path):
@@ -88,14 +88,20 @@ def test_first_repository_uses_team_and_later_import_uses_owner(tmp_path, monkey
     directory.mkdir()
     (directory / "hermes-profile-policy.json").write_text("{}")
     api = Mock(spec=Api)
-    api.object.return_value = {
-        "visibility": "private",
-        "description": "Campo sandbox managed repository access",
-    }
+    api.object.side_effect = [
+        ApiError("/api/v1/repos/owner/example", 404),
+        {
+            "visibility": "private",
+            "description": "Campo sandbox managed repository access",
+        },
+    ]
 
     first = forge.admission(api, "example", "seed", importing=True)
     assert first.route == "/api/v1/repos/campo-team/example"
-    api.object.assert_called_once_with("/api/v1/orgs/campo-team")
+    assert [call.args[0] for call in api.object.call_args_list] == [
+        "/api/v1/repos/owner/example",
+        "/api/v1/orgs/campo-team",
+    ]
     (directory / "forgejo-agent-access.json").write_text(
         json.dumps({"companies": {"company": {"project": {"repo": "example"}}}})
     )
@@ -107,6 +113,31 @@ def test_first_repository_uses_team_and_later_import_uses_owner(tmp_path, monkey
     exported = forge.admission(api, "example", "seed", importing=False)
     assert exported.route == first.route
     api.object.assert_not_called()
+
+
+@pytest.mark.parametrize("importing", [True, False])
+def test_legacy_import_keeps_owner_with_empty_team_policy(
+    tmp_path, monkeypatch, importing
+):
+    monkeypatch.setattr(forge, "PRIVATE", tmp_path)
+    directory = tmp_path / "team"
+    directory.mkdir()
+    (directory / "hermes-profile-policy.json").write_text("{}")
+    (directory / "forgejo-agent-access.json").write_text("{}")
+    api = Mock(spec=Api)
+    api.object.return_value = {
+        "description": "Campo repository handoff seed",
+        "full_name": "owner/legacy",
+        "default_branch": "main",
+        "private": True,
+        "mirror": False,
+        "fork": False,
+    }
+    assert forge.admission(api, "legacy", "seed", importing=importing).route == (
+        "/api/v1/repos/owner/legacy"
+    )
+    api.object.assert_called_once_with("/api/v1/repos/owner/legacy")
+    api.call.assert_not_called()
 
 
 @pytest.mark.parametrize(

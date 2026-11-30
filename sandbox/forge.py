@@ -206,6 +206,17 @@ def admission(api: Api, alias: str, operation: str, *, importing: bool) -> Repos
     admitted = team.admitted_repository(directory)
     if admitted not in (None, alias):
         return repository
+    if admitted is None:
+        # Keep a matching legacy import in its existing namespace.
+        try:
+            repository.require_owned()
+        except ApiError as error:
+            if error.status != 404:
+                raise
+            if not importing:
+                return repository
+        else:
+            return repository
     if importing:
         team.organization(api)
     return Repository(api, alias, operation, owner=team.ORGANIZATION)
