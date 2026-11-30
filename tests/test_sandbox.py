@@ -5,6 +5,9 @@ import json
 import socket
 import ssl
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from threading import Thread
 
 import pytest
 from ruamel.yaml import YAML
@@ -191,13 +194,32 @@ def test_lima_reports_conflict_after_initial_port_check(tmp_path):
         lab.check_forwarding_conflicts({"zulip": 34567})
 
 
-def test_forgejo_readiness_uses_the_health_endpoint(monkeypatch):
-    def read(host, port, path, context):
-        assert (host, port, path, context) == ("127.0.0.1", 40001, "/api/healthz", None)
-        return {"status": "pass"}
+def test_forgejo_readiness_accepts_the_recorded_health_response(monkeypatch):
+    # Captured from the private Campo sandbox with no credentials.
+    body = (Path(__file__).parent / "fixtures/forgejo-health.json").read_bytes()
 
-    monkeypatch.setattr(health, "read_endpoint", read)
-    health.wait_endpoint("forgejo", 40001, None)
+    class ForgejoEndpoint(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path != "/api/healthz" or "Authorization" in self.headers:
+                self.send_error(403)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/health+json")
+            self.end_headers()
+            self.wfile.write(body)
+
+    def bounded_wait(label, read, ready, timeout):
+        return services.wait(label, read, ready, timeout=min(timeout, 2))
+
+    monkeypatch.setattr(health, "wait", bounded_wait)
+    with ThreadingHTTPServer(("127.0.0.1", 0), ForgejoEndpoint) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            health.wait_endpoint("forgejo", server.server_port, None)
+        finally:
+            server.shutdown()
+            thread.join()
 
 
 def test_old_lima_conflict_does_not_block_resume(tmp_path, monkeypatch):
