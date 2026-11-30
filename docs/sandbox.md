@@ -190,3 +190,16 @@ Collection checks the bundles and creates fresh bare Git repositories with `main
 starting commit and `candidate` at the selected commit. When you're ready to use a
 change, fetch the local `candidate` branch into your normal checkout and follow its PR
 process.
+
+To use your own Git identity for a pull request, collect with `--author-from` and point
+it at a trusted local checkout where you've set your Git name and email.
+
+```sh
+./campo sandbox repo collect ../campo-handoff --into ../campo-review \
+  --author-from /path/to/your/checkout
+git fetch ../campo-review/example.git submission
+```
+
+The `submission` branch has new commit IDs and the same file contents as `candidate`.
+The original `candidate` keeps the sandbox authors and any commit signatures. Review
+`submission` before opening a pull request through your usual Git hosting account.

@@ -16,6 +16,7 @@ if TYPE_CHECKING:
 
 BASE_REF = "refs/heads/main"
 RESULT_REF = "refs/heads/candidate"
+SUBMISSION_REF = "refs/heads/submission"
 GIT_TIMEOUT_MINUTES = 15
 
 
@@ -31,7 +32,13 @@ def oid(value: str) -> str:
     return value
 
 
-def git(directory: Path, *args: str, headers: str = "") -> str:
+def git(
+    directory: Path,
+    *args: str,
+    headers: str = "",
+    message: str | None = None,
+    raw: bool = False,
+) -> str:
     # Don't read user Git settings, invoke checkout filters, or use a credential helper.
     env = {
         "PATH": os.environ.get("PATH", os.defpath),
@@ -64,7 +71,9 @@ def git(directory: Path, *args: str, headers: str = "") -> str:
                 *args,
             ],
             capture_output=True,
-            text=True,
+            input=message.encode("utf-8", "surrogateescape")
+            if message is not None
+            else None,
             env=env,
             timeout=GIT_TIMEOUT_MINUTES * 60,
             check=False,
@@ -75,8 +84,11 @@ def git(directory: Path, *args: str, headers: str = "") -> str:
             "Check the repository size, available disk space and connection."
         ) from error
     if result.returncode:
-        raise RuntimeError(f"Git {args[0]} failed: {result.stderr.strip()}")
-    return result.stdout.strip()
+        raise RuntimeError(
+            f"Git {args[0]} failed: {result.stderr.decode(errors='replace').strip()}"
+        )
+    stdout = result.stdout.decode("utf-8", "surrogateescape")
+    return stdout if raw else stdout.strip()
 
 
 def seed(source: Path, revision: str, output: Path) -> str:
@@ -120,7 +132,48 @@ def validate_bundle(bundle: Path, base: str, head: str, destination: Path) -> st
     return oid(git(destination, "rev-parse", f"{head}^{{tree}}"))
 
 
-def collect(handoff: Path, destination: Path) -> None:
+def write_submission(
+    repository: Path, base: str, head: str, tree: str, author: tuple[str, str]
+) -> str:
+    revisions = git(
+        repository,
+        "rev-list",
+        "--reverse",
+        "--topo-order",
+        "--parents",
+        f"{base}..{head}",
+    )
+    rewritten: dict[str, str] = {}
+    for revision in revisions.splitlines():
+        commit, *parents = revision.split()
+        parent_arguments: list[str] = []
+        for parent in parents:
+            parent_arguments.extend(("-p", rewritten.get(parent, parent)))
+        rewritten[commit] = git(
+            repository,
+            "-c",
+            f"user.name={author[0]}",
+            "-c",
+            f"user.email={author[1]}",
+            "commit-tree",
+            git(repository, "rev-parse", f"{commit}^{{tree}}"),
+            *parent_arguments,
+            "-F",
+            "-",
+            message=git(
+                repository, "show", "-s", "--format=format:%B", commit, raw=True
+            ),
+        )
+    submission = rewritten.get(head, head)
+    if git(repository, "rev-parse", f"{submission}^{{tree}}") != tree:
+        raise ValueError("The submission tree does not match the handoff.")
+    git(repository, "update-ref", SUBMISSION_REF, submission)
+    return submission
+
+
+def collect(
+    handoff: Path, destination: Path, author: tuple[str, str] | None = None
+) -> None:
     if destination.exists() or destination.is_symlink():
         raise ValueError("Choose a new directory for the collected repositories.")
     manifest = json.loads((handoff / "repos.json").read_text())
@@ -149,9 +202,15 @@ def collect(handoff: Path, destination: Path) -> None:
                 raise ValueError(
                     f"The imported tree for {alias} does not match the handoff."
                 )
+            heading = f"{alias}  {record['base'][:12]}..{record['head'][:12]}"
+            if author is not None:
+                submission = write_submission(
+                    target, record["base"], record["head"], tree, author
+                )
+                heading += f"  (submission {submission[:12]})"
             summaries.append(
                 (
-                    f"{alias}  {record['base'][:12]}..{record['head'][:12]}",
+                    heading,
                     git(
                         target, "diff", "--no-ext-diff", "--stat", BASE_REF, RESULT_REF
                     ),
@@ -281,3 +340,9 @@ def arguments(parser: argparse.ArgumentParser) -> None:
     )
     collect_parser.add_argument("handoff", type=Path)
     collect_parser.add_argument("--into", type=Path, required=True)
+    collect_parser.add_argument(
+        "--author-from",
+        type=Path,
+        metavar="CHECKOUT",
+        help="create a submission branch using a trusted local checkout's Git identity",
+    )
