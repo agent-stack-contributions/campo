@@ -273,8 +273,12 @@ def test_publication_policy_defaults_private_and_grants_no_visibility_admin():
     assert p["upstream"]["routine_bugfix"]["submission"] == "delegated"
     for workflow in (ROOT / ".github/workflows").glob("*.yml"):
         raw = workflow.read_text()
-        assert "contents: write" not in raw
         assert "packages: write" not in raw
+        if workflow.name == "owner-review-handoff.yml":
+            schema = ROOT / "qualification/quality/metadata_workflow.schema.json"
+            jsonschema.validate(yaml.safe_load(raw), json.loads(schema.read_text()))
+        else:
+            assert "contents: write" not in raw
 
 
 def test_upgrade_and_restore_do_not_treat_image_rollback_as_database_restore():

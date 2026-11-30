@@ -45,3 +45,43 @@ jobs:
               await github.rest.actions.reRunWorkflow({ ...context.repo, run_id: run.id });
             }
             core.info(`Requested ${earlier.length} native reruns; no check result was overwritten`);
+  arm-auto-merge:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.path == '.github/workflows/owner-approval.yml' &&
+      (github.event.workflow_run.event == 'pull_request' ||
+      github.event.workflow_run.event == 'pull_request_review')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      # Use only GitHub metadata. This job never checks out or runs a pull request.
+      - name: Enable GitHub auto-merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          head=$(jq -er '.workflow_run.head_sha' "$GITHUB_EVENT_PATH")
+          branch=$(jq -er '.workflow_run.head_branch' "$GITHUB_EVENT_PATH")
+          source=$(jq -er '.workflow_run.head_repository.full_name' "$GITHUB_EVENT_PATH")
+          event=$(jq -er '.workflow_run.event' "$GITHUB_EVENT_PATH")
+
+          prs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls?state=open&base=main&per_page=100" |
+            jq -r --arg head "$head" --arg branch "$branch" --arg source "$source" \
+              --arg event "$event" --arg repo "$GITHUB_REPOSITORY" '
+                .[] | select(
+                  .draft == false and .auto_merge == null and .head.repo != null and
+                  .head.sha == $head and .head.ref == $branch and
+                  (.head.repo.full_name == $source or
+                    ($event == "pull_request_review" and $source == $repo))
+                ) | .number
+              ')
+
+          while IFS= read -r pr; do
+            if [[ -n "$pr" ]]; then
+              gh pr merge "$pr" --repo "$GITHUB_REPOSITORY" --merge --auto --match-head-commit "$head"
+              echo "Auto-merge requested for pull request #$pr at $head"
+            fi
+          done <<< "$prs"
