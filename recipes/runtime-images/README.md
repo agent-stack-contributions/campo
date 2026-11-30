@@ -25,7 +25,9 @@ partition is small.
 [pins.env](pins.env) records public base images, upstream source revisions, contribution
 tips, and the observed image digests. The patches are backports: the contribution
 branches target newer upstream source than the pinned release. The baseline produces the
-same readiness changes as the live images.
+same readiness changes as the live images. The unblock notification backport comes from
+[Paperclip commit 738c1011](https://github.com/henss/paperclip/commit/738c1011ffd9da9dddd68e788f5fe05b3028a90a).
+The build applies the checked-in patch to the pinned base.
 
 For the reporting-line image, `PAPERCLIP_REPORTING_LINE_MANIFEST` records the result
 from Buildx 0.39.1 and BuildKit 0.35.0. `PAPERCLIP_PRODUCTION_MANIFEST` records the
