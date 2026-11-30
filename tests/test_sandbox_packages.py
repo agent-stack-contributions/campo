@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from sandbox import packages, settings
+from sandbox import guest, install, packages, settings, team
 
 
 def configured(path: Path) -> dict[str, Any]:
@@ -83,3 +83,49 @@ def test_bundle_keeps_zulip_trusted_after_owner_setup(tmp_path, monkeypatch):
         == "system certificate\npackage certificate\nchat certificate"
     )
     assert not packages.configure(tmp_path, config)
+
+
+def test_package_removal_updates_existing_overlays_without_model(tmp_path, monkeypatch):
+    monkeypatch.setattr(install, "PRIVATE", tmp_path)
+    monkeypatch.setattr(install, "guarded_network", lambda **_: None)
+    (tmp_path / "packages.json").write_text(json.dumps(configured(tmp_path)))
+    hermes = tmp_path / "hermes.compose.json"
+    initial = {"services": {install.PROFILE: {"environment": {"HOME": "/opt/data"}}}}
+    hermes.write_text(json.dumps(initial))
+    assert packages.update_overlay(hermes, [install.PROFILE], tmp_path)
+    paperclip = tmp_path / "paperclip.compose.json"
+    paperclip.write_text('{"services":{"server":{"image":"test"}}}')
+
+    assert guest.configure_packages({})
+    assert json.loads(hermes.read_text())["services"][install.PROFILE] == {
+        "environment": {"HOME": "/opt/data"},
+        "volumes": [],
+    }
+    assert paperclip.read_text() == '{"services":{"server":{"image":"test"}}}'
+
+
+def test_offline_firewall_admits_packages_before_rejecting_uplink(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(install, "PRIVATE", tmp_path)
+    (tmp_path / "packages.json").write_text(json.dumps(configured(tmp_path)))
+    (tmp_path / "model.json").write_text('{"port":18765}')
+    applied = []
+
+    def capture(*args, capture=False, data=None):
+        if args[0] == "ip":
+            return '[{"dev":"ens3"}]' if args[1] == "-4" else "[]"
+        if args == ("sudo", "nft", "-f", "-"):
+            applied.append(data)
+        return ""
+
+    monkeypatch.setattr(install, "run", capture)
+    install.guarded_network(offline=True, install_tools=False)
+
+    assert len(applied) == 1
+    output, forward = applied[0].split("chain forward", maxsplit=1)
+    target = "oifname @uplinks ip daddr 192.168.5.2 tcp dport 18443 return"
+    reject = "oifname @uplinks counter reject"
+    assert output.index(target) < output.index(reject)
+    bridge = f'iifname {{ "{install.MODEL_BRIDGE}", "{team.MODEL_BRIDGE}" }} '
+    assert forward.index(bridge + target) < forward.index(bridge + reject)

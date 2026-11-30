@@ -228,16 +228,15 @@ def configure_packages(request: dict[str, Any]) -> bool:
     # Reconcile a previously interrupted apply as well as a changed file.
     if configured or changed:
         install.guarded_network(offline=True, install_tools=False)
-    if request.get("model"):
-        for filename, services in (
-            ("hermes.compose.json", [install.PROFILE]),
-            ("paperclip.compose.json", team.WORKERS),
-        ):
-            path = install.PRIVATE / filename
-            if path.exists():
-                changed = (
-                    packages.update_overlay(path, services, install.PRIVATE) or changed
-                )
+    for filename, services in (
+        ("hermes.compose.json", [install.PROFILE]),
+        ("paperclip.compose.json", team.WORKERS),
+    ):
+        path = install.PRIVATE / filename
+        if path.exists():
+            changed = (
+                packages.update_overlay(path, services, install.PRIVATE) or changed
+            )
     return changed
 
 

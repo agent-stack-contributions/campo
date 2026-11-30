@@ -83,6 +83,8 @@ def guarded_network(*, offline: bool = False, install_tools: bool = True) -> Non
     package_port = packages.saved(PRIVATE).get("port")
     if package_port is not None:
         output = "hook output priority -5; policy accept;\n"
+        if rules.count(output) != 1:
+            raise RuntimeError("Could not locate the sandbox output firewall hook.")
         rules = rules.replace(
             output,
             output
@@ -93,6 +95,8 @@ def guarded_network(*, offline: bool = False, install_tools: bool = True) -> Non
         port = int(json.loads(model.read_text())["port"])
         # Only the attached Hermes bridge can reach the chosen host port.
         marker = "hook forward priority -5; policy accept;\n"
+        if rules.count(marker) != 1:
+            raise RuntimeError("Could not locate the sandbox forward firewall hook.")
         bridge = (
             f'iifname {{ "{MODEL_BRIDGE}", "{team.MODEL_BRIDGE}" }} oifname @uplinks'
         )

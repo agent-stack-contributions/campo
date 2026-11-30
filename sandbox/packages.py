@@ -118,7 +118,9 @@ def update_overlay(path: Path, services: list[str], private: Path) -> bool:
     mount = f"{private / 'packages'}:{TARGET}:ro"
     touched = False
     for name in services:
-        service = data["services"][name]
+        service = data["services"].get(name)
+        if service is None:
+            continue
         original = service.copy()
         env = service.get("environment", {})
         volumes = service.get("volumes", [])
