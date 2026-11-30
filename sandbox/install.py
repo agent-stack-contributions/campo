@@ -557,9 +557,8 @@ def main(
     if model is not None:
         inventory["stack_components"]["forgejo"]["gateway_network"] = NETWORK
         managed = cache.managed_hermes(cached=image is not None)
-        prepare_team(
-            managed, STATE / "paperclip/upstream" / team.BRIDGE, model, api_key
-        )
+        inventory["stack_components"]["paperclip"]["stage_task_helper"] = True
+        prepare_team(managed, model, api_key)
     if model is None:
         inventory["stack_components"]["paperclip"].pop("ca_bundle_file")
     play(inventory)
@@ -569,12 +568,12 @@ def main(
     (PRIVATE / "installed").touch()
 
 
-def prepare_team(
-    image: str, bridge: Path, model: dict[str, Any], key: str | None
-) -> None:
+def prepare_team(image: str, model: dict[str, Any], key: str | None) -> None:
     file = PRIVATE / "paperclip.compose.json"
     overlay = json.loads(file.read_text())
-    addition = team.compose(ROOT, PRIVATE, image, bridge)
+    addition = team.compose(
+        ROOT, PRIVATE, image, STATE / "paperclip/paperclip-task.mjs"
+    )
     server = overlay["services"]["server"]
     server["environment"].update(addition["services"]["server"].pop("environment"))
     server.update(addition["services"].pop("server"))

@@ -12,9 +12,6 @@ ORGANIZATION = "campo-team"
 FORGE_ORIGIN = "http://127.0.0.1:3300"
 GIT_ORIGIN = "http://forgejo:3000"
 MODEL_BRIDGE = "campo-team"
-BRIDGE = Path(
-    "packages/adapters/hermes/skills/paperclip-task-bridge/paperclip-task.mjs"
-)
 TEAM_ROLES = {"engineer": "developer", "qa": "reviewer"}
 SLOTS = ((11001, 18642, 9119), (11002, 18643, 9120))
 

@@ -204,7 +204,6 @@ def stage_upgrade(request: dict[str, Any]) -> None:
     if model and (install.PRIVATE / "team").is_dir():
         install.prepare_team(
             metadata["managed_hermes_image"],
-            tools / "paperclip" / team.BRIDGE,
             model,
             request.get("api_key"),
         )
