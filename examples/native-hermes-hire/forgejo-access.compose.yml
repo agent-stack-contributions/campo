@@ -1,0 +1,10 @@
+services:
+  server:
+    volumes:
+      - ../../recipes/forgejo-agent-access:/app/server/campo-plugins/forgejo-agent-access:ro
+      - ${CAMPO_FORGEJO_POLICY_FILE:?Set the Forgejo access
+        policy}:/etc/paperclip/forgejo-agent-access.json:ro
+      - ${CAMPO_FORGEJO_SECRET_DIR:?Set the operator-only secret
+        directory}:/run/secrets/campo-forgejo:ro
+      - ${CAMPO_FORGEJO_STATE_DIR:?Set the private enrollment state
+        directory}:/var/lib/campo/forgejo-access

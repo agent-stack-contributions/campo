@@ -1,0 +1,13 @@
+{
+  "name": "@campo/forgejo-agent-access",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "paperclipPlugin": {
+    "manifest": "./manifest.mjs",
+    "worker": "./worker.mjs"
+  },
+  "peerDependencies": {
+    "@paperclipai/plugin-sdk": "1.0.0"
+  }
+}
