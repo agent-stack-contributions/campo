@@ -114,7 +114,7 @@ def snapshot_before_upgrade(
     upgrade.inputs(lab, target)
     lab.manage(target, "idle")
     print("Saving a recovery snapshot of the sandbox.", flush=True)
-    lab.run("stop", lab.name)
+    lab.shutdown_for_snapshot()
     tag = snapshot_tag("campo-" + uuid4().hex)
     try:
         lab.run("snapshot", "create", lab.name, "--tag", tag)
@@ -196,7 +196,7 @@ def clear_completed(lab: "Sandbox") -> None:
 def recover_snapshot(lab: "Sandbox", tag: str) -> None:
     old = lab.read()
     if lab.instance_status() == "Running":
-        lab.run("stop", lab.name)
+        lab.shutdown_for_snapshot()
     lab.run("snapshot", "apply", lab.name, "--tag", snapshot_tag(tag))
     lab.boot(old, resize=True)
     lab.resume(old)

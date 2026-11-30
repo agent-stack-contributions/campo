@@ -10,6 +10,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any, BinaryIO
 from uuid import uuid4
@@ -304,6 +305,17 @@ class Sandbox:
                 self.run("start", "--tty=false", self.name)
         elif status != "Running":
             self.run("start", "--tty=false", self.name)
+
+    def shutdown_for_snapshot(self) -> None:
+        self.guest("sudo", "-n", "systemctl", "poweroff", "--no-block")
+        deadline = time.monotonic() + 180
+        while time.monotonic() < deadline:
+            if self.instance_status() == "Stopped":
+                return
+            time.sleep(2)
+        raise RuntimeError(
+            "The guest is still shutting down. Retry once it has stopped."
+        )
 
     def resize(self, vm: dict[str, Any]) -> None:
         path = self.state.parent / "vm" / self.name / "lima.yaml"
