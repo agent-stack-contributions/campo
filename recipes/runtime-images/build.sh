@@ -16,6 +16,10 @@ variant=$2
 tag=$3
 case "$variant" in baseline|managed|reporting-line) ;; *) usage ;; esac
 
+# Keep the staged COPY layer modes independent of the calling process.
+# mktemp keeps the build directory private.
+umask 022
+
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 context=$work/context
