@@ -89,10 +89,20 @@ of Community Edition.
 
 ## Check the package repository
 
-On the trusted host, run the smoke test against an onboarded test cache. It uses real
-package downloads and switches both proxies to cache-only. The test needs two uncached
-packages and restores read-through mode on exit.
+Run the smoke test on a test repository set to read-through. It checks both package
+routes, denies writes and administration, and warms two package files.
 
 ```sh
-sh recipes/package-repository/check.sh /private/packages/site.yml 18443 /private/packages/ca.pem
+sh recipes/package-repository/check.sh read-through 18443 /private/packages/ca.pem
 ```
+
+Apply `package_upstream: cache-only` using the deployment recipe. The cache-only check
+requests the same files plus two packages that must still be uncached
+(`string-width-cjs` and `rfc3339-validator`).
+
+```sh
+sh recipes/package-repository/check.sh cache-only 18443 /private/packages/ca.pem
+```
+
+The check only makes HTTP requests. Apply the original site configuration when you
+finish.

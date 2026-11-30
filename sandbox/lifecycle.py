@@ -84,6 +84,8 @@ def update_operation(
     if previous["revision"] != desired["revision"]:
         return "upgrade"
     if old.get("source"):
+        # A sandbox with workers reconciles their Compose settings through this path,
+        # even when the model stays the same and only package settings change.
         if desired["model"]:
             return "model"
         return (

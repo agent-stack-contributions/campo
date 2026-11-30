@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 from jinja2 import Environment, StrictUndefined
 
-from sandbox import guest, install, packages, settings, team
+from sandbox import guest, install, lifecycle, packages, settings, team
 
 
 def configured(path: Path) -> dict[str, Any]:
@@ -150,3 +150,12 @@ def test_rendered_listener_routes_reads_only_to_package_repositories():
         ) in rendered
     assert rendered.count("proxy_pass ") == 2
     assert "location / { return 404; }" in rendered
+
+
+def test_package_change_with_workers_uses_the_compose_apply(tmp_path):
+    previous = {"revision": "a" * 40, "model": {"name": "fixture"}}
+    desired = previous | {"packages": configured(tmp_path)}
+    record = {"source": "/fixture/source"}
+
+    assert lifecycle.update_operation(record, previous, desired) == "model"
+    assert lifecycle.update_operation(record, desired, previous) == "model"
