@@ -3,21 +3,22 @@
 import json
 import subprocess
 from pathlib import Path
+from unittest.mock import Mock
 
-from sandbox import team
+import pytest
+
+from sandbox import forge, install, team
+from sandbox import guest as sandbox_guest
+from sandbox.services import Api
 
 
 def test_default_team_composes_two_isolated_slots(tmp_path):
     source = Path(__file__).resolve().parents[1]
+    bridge = tmp_path / "bridge"
     env = tmp_path / "paperclip.env"
     env.write_text("UNCHANGED=fixture\n")
-    overlay = team.compose(
-        source, tmp_path, "fixture/hermes:local", tmp_path / "bridge"
-    )
-    assert (
-        team.compose(source, tmp_path, "fixture/hermes:local", tmp_path / "bridge")
-        == overlay
-    )
+    overlay = team.compose(source, tmp_path, "fixture/hermes:local", bridge)
+    assert team.compose(source, tmp_path, "fixture/hermes:local", bridge) == overlay
     assert env.read_text().count("HERMES_PROFILE_IMAGE=") == 1
     overlay["services"]["server"]["image"] = "fixture/paperclip:local"
     overlay["networks"]["gateways"] = {"external": True}
@@ -58,6 +59,13 @@ def test_default_team_composes_two_isolated_slots(tmp_path):
         assert worker["depends_on"].keys() == {slot + "-store", "server"}
         assert "/run/secrets/hermes-admin" not in worker_mounts
         assert "/etc/paperclip" not in worker_mounts
+        bridge_mount = next(
+            mount
+            for mount in worker["volumes"]
+            if mount["target"] == "/opt/native-hire/paperclip-task.mjs"
+        )
+        assert bridge_mount["source"] == str(bridge)
+        assert bridge_mount["read_only"] is True
         assert worker_mounts["/opt/data"] == dashboard_mounts["/opt/data"]
         assert worker_mounts["/opt/data"] not in stores
         stores.add(worker_mounts["/opt/data"])
@@ -72,3 +80,114 @@ def test_managed_policy_keeps_slots_private_and_admits_reporting_line(tmp_path):
     assert [slot["port"] for slot in policy["slots"]] == [18642, 18643]
     keys = [slot["adminTokenFile"] for slot in policy["slots"]]
     assert len(set(keys)) == 2
+
+
+def test_first_repository_uses_team_and_later_import_uses_owner(tmp_path, monkeypatch):
+    monkeypatch.setattr(forge, "PRIVATE", tmp_path)
+    directory = tmp_path / "team"
+    directory.mkdir()
+    (directory / "hermes-profile-policy.json").write_text("{}")
+    api = Mock(spec=Api)
+    api.object.return_value = {
+        "visibility": "private",
+        "description": "Campo sandbox managed repository access",
+    }
+
+    first = forge.admission(api, "example", "seed", importing=True)
+    assert first.route == "/api/v1/repos/campo-team/example"
+    api.object.assert_called_once_with("/api/v1/orgs/campo-team")
+    (directory / "forgejo-agent-access.json").write_text(
+        json.dumps({"companies": {"company": {"project": {"repo": "example"}}}})
+    )
+
+    api.reset_mock()
+    second = forge.admission(api, "additional", "seed", importing=True)
+    assert second.route == "/api/v1/repos/owner/additional"
+    api.object.assert_not_called()
+    exported = forge.admission(api, "example", "seed", importing=False)
+    assert exported.route == first.route
+    api.object.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("field", "value"), [("visibility", "public"), ("description", "other")]
+)
+def test_existing_organization_must_match_team(field, value):
+    api = Mock(spec=Api)
+    api.object.return_value = {
+        "visibility": "private",
+        "description": "Campo sandbox managed repository access",
+        field: value,
+    }
+    with pytest.raises(RuntimeError, match="not the Campo team organization"):
+        team.organization(api)
+    api.call.assert_not_called()
+
+
+def test_ambiguous_team_admission_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr(forge, "PRIVATE", tmp_path)
+    directory = tmp_path / "team"
+    directory.mkdir()
+    (directory / "hermes-profile-policy.json").write_text("{}")
+    (directory / "forgejo-agent-access.json").write_text(
+        json.dumps(
+            {
+                "companies": {
+                    "company": {
+                        "project-a": {"repo": "first"},
+                        "project-b": {"repo": "second"},
+                    }
+                }
+            }
+        )
+    )
+    api = Mock(spec=Api)
+    with pytest.raises(RuntimeError, match="admits more than one repository"):
+        forge.admission(api, "first", "seed", importing=True)
+    api.object.assert_not_called()
+    api.call.assert_not_called()
+
+
+@pytest.mark.parametrize("state", ["ready", "terminated"])
+def test_model_key_changes_only_after_managed_teammates_retire(
+    guest, monkeypatch, state
+):
+    directory = install.PRIVATE / "team"
+    directory.mkdir(parents=True)
+    team.configure(
+        directory, "company", "project", 53100, {"model": {"default": "local"}}
+    )
+    policy = directory / "hermes-profile-policy.json"
+    model = {"name": "local", "port": 11434}
+    (install.PRIVATE / "model.json").write_text(json.dumps(model))
+    (install.PRIVATE / "model-key").write_text("old-fixture-key\n")
+    (directory / "model.env").write_text("CAMPO_MODEL_API_KEY=old-fixture-key\n")
+    previous = policy.read_bytes()
+
+    api = Mock(spec=Api)
+    api.call.return_value = [
+        {"adapterConfig": {"managedProfile": True}, "lifecycleState": state},
+        {"adapterConfig": {}, "lifecycleState": "ready"},
+    ]
+    monkeypatch.setattr(team, "paperclip_owner", lambda *_: api)
+    monkeypatch.setattr(
+        install, "team_profile_config", lambda model, key: {"model": model, "key": key}
+    )
+
+    if state == "ready":
+        with pytest.raises(RuntimeError, match="Retire the managed teammates"):
+            sandbox_guest.change_team_model(model, "new-fixture-key")
+        assert policy.read_bytes() == previous
+        assert (
+            directory / "model.env"
+        ).read_text() == "CAMPO_MODEL_API_KEY=old-fixture-key\n"
+    else:
+        assert sandbox_guest.change_team_model(model, "new-fixture-key") is True
+        assert json.loads(policy.read_text())["profileConfig"] == {
+            "model": model,
+            "key": "new-fixture-key",
+        }
+        assert (
+            directory / "model.env"
+        ).read_text() == "CAMPO_MODEL_API_KEY=new-fixture-key\n"
+    api.call.assert_called_once_with("/api/companies/company/agents")

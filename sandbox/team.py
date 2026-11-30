@@ -246,10 +246,14 @@ def admitted_repository(directory: Path) -> str | None:
     if not policy.is_file():
         return None
     approved = json.loads(policy.read_text()).get("companies", {})
-    for projects in approved.values():
-        for project in projects.values():
-            return str(project["repo"])
-    return None
+    repositories = {
+        str(project["repo"])
+        for projects in approved.values()
+        for project in projects.values()
+    }
+    if len(repositories) > 1:
+        raise RuntimeError("The sandbox team policy admits more than one repository.")
+    return next(iter(repositories), None)
 
 
 def paperclip_owner(directory: Path, managed: dict[str, Any]) -> Api:
