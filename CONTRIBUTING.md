@@ -26,3 +26,6 @@ sets, limits and exceptions.
 
 Keep the independent review and delivery checks in place. Changes to permissions or
 review rules need owner approval. Record breaking changes in `CHANGELOG.md`.
+
+The repository owner approves publication of the exact source tree in a separate step.
+CI and pull request approval cover changes to the repository.
