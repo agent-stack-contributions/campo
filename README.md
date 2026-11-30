@@ -61,8 +61,8 @@ and port from your own server if they differ.
 From a Campo checkout, install `ruamel.yaml` in the Python environment that runs Campo.
 Copy the example settings and apply them to a named VM. The first apply uses the commit
 checked out here. Use `sandbox review work ../work.yml` if you want to preview the
-settings first. Replace `../example` with the path to a local Git repository you want
-to work on.
+settings first. Replace `../example` with the path to a local Git repository you want to
+work on.
 
 ```sh
 cp examples/sandbox/local-model.yml ../work.yml
