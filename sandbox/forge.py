@@ -9,6 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
+from sandbox import team
 from sandbox.handoff import BASE_REF, RESULT_REF, git, name, oid
 from sandbox.install import PRIVATE, guarded_network, require_guest
 from sandbox.services import Api, ApiError, wait_for_http
@@ -37,10 +38,11 @@ class Repository:
     api: Api
     alias: str
     operation: str
+    owner: str = "owner"
 
     @property
     def route(self) -> str:
-        return f"/api/v1/repos/owner/{self.alias}"
+        return f"/api/v1/repos/{self.owner}/{self.alias}"
 
     @property
     def marker(self) -> str:
@@ -48,7 +50,7 @@ class Repository:
 
     @property
     def origin(self) -> str:
-        return f"{self.api.origin}/owner/{self.alias}.git"
+        return f"{self.api.origin}/{self.owner}/{self.alias}.git"
 
     @property
     def headers(self) -> str:
@@ -58,7 +60,7 @@ class Repository:
         saved = self.api.object(self.route)
         if (
             saved.get("description") != self.marker
-            or saved.get("full_name") != f"owner/{self.alias}"
+            or saved.get("full_name") != f"{self.owner}/{self.alias}"
             or saved.get("default_branch") != "main"
             or saved.get("private") is not True
             or saved.get("mirror") is not False
@@ -75,8 +77,13 @@ class Repository:
         except ApiError as error:
             if error.status != 404:
                 raise
+            route = (
+                "/api/v1/user/repos"
+                if self.owner == "owner"
+                else f"/api/v1/orgs/{self.owner}/repos"
+            )
             self.api.call(
-                "/api/v1/user/repos",
+                route,
                 {
                     "name": self.alias,
                     "description": self.marker,
@@ -191,6 +198,19 @@ def export(
     git(scratch, "bundle", "create", str(bundle), BASE_REF, RESULT_REF)
 
 
+def admission(api: Api, alias: str, operation: str, *, importing: bool) -> Repository:
+    directory = PRIVATE / "team"
+    repository = Repository(api, alias, operation)
+    if not (directory / "hermes-profile-policy.json").is_file():
+        return repository
+    admitted = team.admitted_repository(directory)
+    if admitted not in (None, alias):
+        return repository
+    if importing:
+        team.organization(api)
+    return Repository(api, alias, operation, owner=team.ORGANIZATION)
+
+
 def lock() -> None:
     require_guest()
     guarded_network(offline=True)
@@ -206,10 +226,14 @@ def main() -> None:
     args = parser.parse_args()
     operation, *selection = json.load(sys.stdin)
     os.umask(0o077)
-    repository = Repository(local_forge(args.port), args.alias, operation)
+    forge = local_forge(args.port)
+    repository = admission(forge, args.alias, operation, importing=args.action == "add")
     with TemporaryDirectory() as temp:
         if args.action == "add":
             add(repository, Path(temp), args.base, args.bundle)
+            if repository.owner == team.ORGANIZATION:
+                team.admit_repository(PRIVATE / "team", forge, args.alias)
+                print(f"Linked {repository.owner}/{args.alias} to the Sandbox project.")
         else:
             if len(selection) != 2:
                 parser.error("Export requires a branch and expected commit.")

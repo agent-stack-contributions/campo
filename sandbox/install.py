@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from sandbox import team
 from sandbox.health import MODEL_HOST, check_hermes_model
 from sandbox.services import (
     CHAT,
@@ -86,9 +87,10 @@ def guarded_network(*, offline: bool = False, install_tools: bool = True) -> Non
         marker = "hook forward priority -5; policy accept;\n"
         rules = rules.replace(
             marker,
-            marker + f'        iifname "{MODEL_BRIDGE}" oifname @uplinks '
+            marker
+            + f'        iifname {{ "{MODEL_BRIDGE}", "{team.MODEL_BRIDGE}" }} oifname @uplinks '
             f"ip daddr {MODEL_HOST} tcp dport {port} return\n"
-            f'        iifname "{MODEL_BRIDGE}" oifname @uplinks counter reject\n',
+            f'        iifname {{ "{MODEL_BRIDGE}", "{team.MODEL_BRIDGE}" }} oifname @uplinks counter reject\n',
         )
     # Persist only our table. Do not flush Docker's rules on load.
     rules = "destroy table inet campo_sandbox\n" + rules
@@ -378,14 +380,13 @@ def hermes_config(
         f"ZULIP_ALLOWED_USERS={bot['owner_email']}\nZULIP_OWNER_EMAIL={bot['owner_email']}\n"
         "ZULIP_CHATMODE=onmessage\nZULIP_DM_POLICY=allowlist\n"
         "ZULIP_REQUIRE_MENTION=true"
+        + (f"\nPAPERCLIP_API_KEY={configured.lead_key}" if configured.lead_key else "")
         + (f"\n{MODEL_KEY_ENV}=" + api_key if api_key else "")
         + "\n"
     )
-    policy = json.loads(
-        (ROOT / "examples/native-hermes-hire/policy.example.json").read_text()
-    )
-    settings = policy["profileConfig"]
-    settings = model_configuration(settings, model, api_key)
+    settings = managed_profile_config(model, api_key)
+    if configured.lead_key:
+        settings["platform_toolsets"]["api_server"].append("terminal")
     settings["plugins"] = {"enabled": ["zulip"]}
     settings["gateway"] = {"platforms": {"zulip": {"enabled": True}}}
     inventory["stack_components"]["hermes"] = {
@@ -400,15 +401,21 @@ def hermes_config(
                 "env_file": str(env),
                 "configuration": settings,
                 "instructions": (
-                    "Work from the owner's brief. Use the reporting tool to put the "
-                    "full result in a comment on the assigned Paperclip task and mark "
-                    "it done. Pass the task's short identifier by itself, for example "
-                    "CAM-1, without its title. Use the Run ID from this assignment."
+                    (ROOT / "sandbox/team-lead.md").read_text()
+                    if configured.lead_key
+                    else "Work on assigned tasks and record the result in Paperclip."
                 ),
             }
         ],
     }
     inventory["stack_sensitive"]["hermes"] = {"compose_overlay": str(files)}
+
+
+def managed_profile_config(model: dict[str, Any], key: str | None) -> dict[str, Any]:
+    policy = json.loads(
+        (ROOT / "examples/native-hermes-hire/policy.example.json").read_text()
+    )
+    return model_configuration(policy["profileConfig"], model, key)
 
 
 def model_configuration(
@@ -541,6 +548,12 @@ def main(
         cache.paperclip_runtime(specs["paperclip"], cached=image is not None)
     )
     prepare_dispatch(with_agent=model is not None)
+    if model is not None:
+        inventory["stack_components"]["forgejo"]["gateway_network"] = NETWORK
+        managed = cache.managed_hermes(cached=image is not None)
+        prepare_team(
+            managed, STATE / "paperclip/upstream" / team.BRIDGE, model, api_key
+        )
     if model is None:
         inventory["stack_components"]["paperclip"].pop("ca_bundle_file")
     play(inventory)
@@ -548,6 +561,25 @@ def main(
     if model is not None and configured is not None:
         start_hermes(inventory, ports["paperclip"], configured, model, image)
     (PRIVATE / "installed").touch()
+
+
+def prepare_team(
+    image: str, bridge: Path, model: dict[str, Any], key: str | None
+) -> None:
+    file = PRIVATE / "paperclip.compose.json"
+    overlay = json.loads(file.read_text())
+    addition = team.compose(ROOT, PRIVATE, image, bridge)
+    server = overlay["services"]["server"]
+    server["environment"].update(addition["services"]["server"].pop("environment"))
+    server.update(addition["services"].pop("server"))
+    dispatch = overlay["services"]["hermes-dispatch"]
+    dispatch.pop("networks")
+    dispatch["network_mode"] = "service:server"
+    overlay["services"].update(addition.pop("services"))
+    overlay.update(addition)
+    file.write_text(json.dumps(overlay))
+    environment = PRIVATE / "team/model.env"
+    environment.write_text(f"{MODEL_KEY_ENV}={key}\n" if key else "")
 
 
 def start_hermes(
@@ -558,6 +590,15 @@ def start_hermes(
     image: str | None,
 ) -> None:
     api_key = read_model_key()
+    policy = managed_profile_config(model, api_key)
+    policy["platform_toolsets"]["api_server"].append("terminal")
+    projects = configured.paperclip.call(
+        f"/api/companies/{configured.company}/projects"
+    )
+    project = next(item["id"] for item in projects if item["name"] == "Sandbox")
+    team.configure(
+        PRIVATE / "team", configured.company, project, paperclip_port, policy
+    )
     hermes_config(inventory, paperclip_port, configured, model, api_key)
     if image is not None:
         inventory["stack_components"]["hermes"]["runtime_image"] = image

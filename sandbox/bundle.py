@@ -56,6 +56,10 @@ def export(destination: Path) -> None:
         install.run("docker", "tag", ref, alias(ref))
         images[ref] = image_id(ref)
     runtime = "campo-prepared/hermes:local"
+    if cache.managed_hermes(cached=True) != metadata["managed_hermes_image"]:
+        raise RuntimeError(
+            "Prepared managed Hermes does not match the builder manifest."
+        )
     if image_id(runtime) != metadata["hermes_image"]:
         raise RuntimeError(
             "Prepared Hermes runtime does not match the builder manifest."
@@ -76,6 +80,7 @@ def export(destination: Path) -> None:
         str(archive),
         runtime,
         cache.PAPERCLIP_RUNTIME_TAG,
+        cache.MANAGED_HERMES_TAG,
         *sorted({alias(ref) for ref in images}),
     )
     manifest = directory / "manifest.json"
@@ -160,7 +165,18 @@ def admit(directory: Path) -> tuple[dict[str, Any], Path, dict[str, Any], str]:
             raise RuntimeError(
                 "Loaded image does not match the offline builder receipt."
             )
+    validate_runtimes(metadata, specs)
+    if not admitted:
+        (stage / ".admitted").touch()
+        (stage / "images.tar").unlink()
+    (directory / "inputs.tar").unlink(missing_ok=True)
+    return metadata, stage, specs, proxy
+
+
+def validate_runtimes(metadata: dict[str, Any], specs: dict[str, Any]) -> None:
     image_id(metadata["hermes_image"])
+    if cache.managed_hermes(cached=True) != metadata["managed_hermes_image"]:
+        raise RuntimeError("Loaded managed Hermes does not match the builder manifest.")
     if (
         cache.paperclip_runtime(specs["paperclip"], cached=True)
         != metadata["paperclip_image"]
@@ -168,11 +184,6 @@ def admit(directory: Path) -> tuple[dict[str, Any], Path, dict[str, Any], str]:
         raise RuntimeError(
             "Loaded Paperclip runtime does not match the builder manifest."
         )
-    if not admitted:
-        (stage / ".admitted").touch()
-        (stage / "images.tar").unlink()
-    (directory / "inputs.tar").unlink(missing_ok=True)
-    return metadata, stage, specs, proxy
 
 
 def validate_sources(stage: Path, specs: dict[str, Any]) -> None:

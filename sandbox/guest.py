@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from sandbox import bundle, cache, install, settings
+from sandbox import bundle, cache, install, settings, team
 from sandbox.health import check_hermes_model
 from sandbox.services import FORGEJO_HEALTH_PATH, Api, wait_for_http
 
@@ -159,6 +159,13 @@ def stage_upgrade(request: dict[str, Any]) -> None:
         ]
         settings.atomic_json(overlay, data)
     install.prepare_dispatch(with_agent=model is not None, proxy=bundle.alias(proxy))
+    if model and (install.PRIVATE / "team").is_dir():
+        install.prepare_team(
+            metadata["managed_hermes_image"],
+            tools / "paperclip" / team.BRIDGE,
+            model,
+            request.get("api_key"),
+        )
     install.play(
         vars_,
         "deploy",
