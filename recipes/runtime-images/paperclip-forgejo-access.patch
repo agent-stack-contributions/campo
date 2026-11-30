@@ -1,0 +1,142 @@
+diff --git a/server/src/app.ts b/server/src/app.ts
+index 238a5bad..9f4af3ac 100644
+--- a/server/src/app.ts
++++ b/server/src/app.ts
+@@ -169,6 +169,7 @@ import {
+   resolveBundledCatalogRoot,
+   resolveBundledPluginInstalls,
+ } from "./services/bundled-plugins.js";
++import { forgejoAccessBundle, forgejoAccessPolicy } from "./services/forgejo-access.js";
+ import { readDistributionPluginCatalog, distributionPluginActivationGuard } from "./services/distribution-plugin-catalog.js";
+ import {
+   createPluginWorkerManager,
+@@ -709,6 +710,7 @@ export async function createApp(
+       distributionPlugins,
+     },
+   );
++  if (forgejoAccessPolicy()) bundledPluginInstalls.push(forgejoAccessBundle);
+   const managedBundledPluginKeys =
+     managedAutoInstallKeys !== null
+       ? bundledPluginInstalls.map((install) => install.pluginKey)
+@@ -1381,7 +1383,11 @@ export async function createApp(
+   // runs — can sequence on it. It never rejects.
+   const bundledPluginsStartup = ensureBundledPlugins(
+     bundledPluginInstalls,
+-    { registry: pluginRegistry, loader, lifecycle, logger },
++    {
++      registry: pluginRegistry, loader, lifecycle, logger,
++      bundleManifestExists: (localPath) => fs.existsSync(path.join(localPath,
++        localPath === forgejoAccessBundle.localPath ? "manifest.mjs" : "dist/manifest.js")),
++    },
+     // Managed mode reinstalls soft-uninstalled bundles (the control plane
+     // owns provisioning); self-hosted leaves an operator's uninstall alone.
+     // Disabled plugins never start automatically. Added distribution permissions
+diff --git a/server/src/services/agent-hiring.ts b/server/src/services/agent-hiring.ts
+index 47921b08..e6ca6ba9 100644
+--- a/server/src/services/agent-hiring.ts
++++ b/server/src/services/agent-hiring.ts
+@@ -1,3 +1,4 @@
++import { forgejoAccessPolicy, requireForgejoAccess } from "./forgejo-access.js";
+ import { usesManagedHermesProfile } from "../lib/hermes-gateway-binding.js";
+ import { approvedManagedHermesPolicy, assertManagedHermesReportingLine } from "./hermes-gateway-policy.js";
+ import { accessService } from "./access.js";
+@@ -77,6 +78,9 @@ export async function prepareAgentHire(db: Db, companyId: string, data: CreateAg
+     { userId: options?.managedHermesApproverUserId ?? options?.createdByUserId,
+       agentId: options?.createdByAgentId, manager: data.reportsTo },
+   );
++  if (usesManagedHermesProfile(adapterType, adapterConfig)) {
++    await requireForgejoAccess(db, companyId, role);
++  }
+   await agentCredentialService(db).enforceClaudeOAuthBindingClaim(db, {
+     companyId, consume: true, environmentId: data.defaultEnvironmentId ?? null,
+     childAdapterConfig: adapterConfig, claudeLogin: options?.claudeLogin,
+@@ -163,6 +167,10 @@ export async function prepareAgentHireApproval(txDb: Db, existing: AgentHireReco
+         : { userId: approverUserId },
+     );
+   }
++  if (forgejoAccessPolicy() && usesManagedHermesProfile(effectiveType, effectiveConfig)) {
++    const [current] = await txDb.select({ role: agents.role }).from(agents).where(eq(agents.id, existing.id));
++    await requireForgejoAccess(txDb, existing.companyId, patch.role ?? current?.role ?? "general");
++  }
+   if (patch.permissions !== undefined) {
+     // The pending-approval activation replays the original hire
+     // request, so the new-agent creation default applies.
+diff --git a/server/src/services/agent-lifecycle-driver.ts b/server/src/services/agent-lifecycle-driver.ts
+index d054c69d..dd1406c2 100644
+--- a/server/src/services/agent-lifecycle-driver.ts
++++ b/server/src/services/agent-lifecycle-driver.ts
+@@ -1,3 +1,5 @@
++import { usesManagedHermesProfile } from "../lib/hermes-gateway-binding.js";
++import { forgejoAccessBundle, forgejoAccessPolicy } from "./forgejo-access.js";
+ import { and, eq, inArray } from "drizzle-orm";
+ import { agents, plugins, pluginCompanySettings, type Db } from "@paperclipai/db";
+ import { heartbeatService } from "./heartbeat.js";
+@@ -19,8 +21,17 @@ export function createLifecycleDriver(db: Db, manager: PluginWorkerManager): Lif
+       const installed = await db.select().from(plugins).where(inArray(plugins.status, ["ready", "error", "installed", "upgrade_pending"]));
+       const disabled = await db.select({ pluginId: pluginCompanySettings.pluginId }).from(pluginCompanySettings)
+         .where(and(eq(pluginCompanySettings.companyId, agent.companyId), eq(pluginCompanySettings.enabled, false)));
+-      return installed.filter(plugin => !disabled.some(row => row.pluginId === plugin.id) &&
+-        plugin.manifestJson.agentLifecycle && plugin.manifestJson.capabilities.includes("agents.lifecycle.manage")).map(plugin => plugin.id);
++      const required = installed.filter(plugin => !disabled.some(row => row.pluginId === plugin.id) &&
++        plugin.manifestJson.agentLifecycle && plugin.manifestJson.capabilities.includes("agents.lifecycle.manage"));
++      if (forgejoAccessPolicy() && agent.lifecycleState === "preparing" &&
++          !required.some(plugin => plugin.pluginKey === forgejoAccessBundle.pluginKey && plugin.packagePath === forgejoAccessBundle.localPath)) {
++        const [record] = await db.select({ config: agents.adapterConfig, type: agents.adapterType })
++          .from(agents).where(eq(agents.id, agent.id));
++        if (record && usesManagedHermesProfile(record.type, record.config)) {
++          throw Object.assign(new Error("The required Campo Forgejo access plugin is unavailable"), { code: "required_plugin_unavailable" });
++        }
++      }
++      return required.map(plugin => plugin.id);
+     },
+     async runPlugin(agent, pluginId) {
+       const [plugin] = await db.select().from(plugins).where(eq(plugins.id, pluginId));
+diff --git a/server/src/services/forgejo-access.ts b/server/src/services/forgejo-access.ts
+new file mode 100644
+index 00000000..14e98d16
+--- /dev/null
++++ b/server/src/services/forgejo-access.ts
+@@ -0,0 +1,43 @@
++import { execFile } from "node:child_process";
++import { promisify } from "node:util";
++import { and, eq } from "drizzle-orm";
++import { pluginCompanySettings, type Db } from "@paperclipai/db";
++import { conflict } from "../errors.js";
++import { pluginRegistryService } from "./plugin-registry.js";
++
++const execute = promisify(execFile);
++
++export const forgejoAccessBundle = {
++  key: "campo-forgejo-access",
++  pluginKey: "campo.forgejo-agent-access",
++  localPath: "/app/server/campo-plugins/forgejo-agent-access",
++};
++
++export function forgejoAccessPolicy() {
++  return process.env.CAMPO_FORGEJO_ACCESS_POLICY_FILE;
++}
++
++/** Keep a configuration error out of the managed-profile and port allocator. */
++export async function requireForgejoAccess(db: Db, companyId: string, role: string) {
++  const policy = forgejoAccessPolicy();
++  if (!policy) return;
++  const plugin = await pluginRegistryService(db).getByKey(forgejoAccessBundle.pluginKey);
++  if (plugin?.status !== "ready" || plugin.packagePath !== forgejoAccessBundle.localPath) {
++    throw conflict("Campo Forgejo access is configured, but its bundled Paperclip plugin is not ready.");
++  }
++  const [settings] = await db.select({ enabled: pluginCompanySettings.enabled }).from(pluginCompanySettings)
++    .where(and(eq(pluginCompanySettings.companyId, companyId), eq(pluginCompanySettings.pluginId, plugin.id)));
++  if (settings?.enabled === false) {
++    throw conflict("Campo Forgejo access is configured, but its Paperclip plugin is disabled for this company.");
++  }
++  let error: string | null;
++  try {
++    const { stdout } = await execute("/usr/bin/python3",
++      [forgejoAccessBundle.localPath + "/reconcile.py", "--policy", policy, "--check", companyId, role],
++      { timeout: 10_000, maxBuffer: 4096, env: { PATH: "/usr/bin:/bin" } });
++    ({ error } = JSON.parse(stdout));
++  } catch {
++    throw conflict("Campo could not check Forgejo access. Check the Paperclip server and its Forgejo configuration.");
++  }
++  if (error) throw conflict("Campo Forgejo access setup: " + error);
++}

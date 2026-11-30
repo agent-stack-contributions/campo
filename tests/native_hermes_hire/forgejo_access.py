@@ -16,7 +16,7 @@ ROOT = RECIPE.parents[1]
 ENV_KEY = "CAMPO_FORGEJO_TOKEN"
 ORIGIN = "http://127.0.0.1:3300"
 REPO = "/api/v1/repos/fixture-org/project"
-PLUGIN = "/app/server/campo-plugins/forgejo-agent-access"
+PLUGIN = "campo.forgejo-agent-access"
 
 CHECK = """
 import json, sys
@@ -207,11 +207,30 @@ services:
                 }
             )
         )
-        plugin = self.board.expect(
-            "/api/plugins/install", {"packageName": PLUGIN, "isLocalPath": True}
+        eventually(
+            "automatic Forgejo plugin installation",
+            lambda: self.board.expect("/api/plugins?status=ready"),
+            lambda rows: sum(row["pluginKey"] == PLUGIN for row in rows) == 1,
         )
-        assert plugin["pluginKey"] == "campo.forgejo-agent-access"
-        assert plugin["status"] == "ready", plugin["status"]
+        print(
+            "Paperclip installed the bundled Forgejo plugin during startup.", flush=True
+        )
+
+    def require_setup_denial(self, manager, message, role="engineer"):
+        before = self.admin.expect("/api/profiles")["profiles"]
+        for endpoint in ("agents", "agent-hires"):
+            body = manager.expect(
+                f"/api/companies/{self.company}/{endpoint}",
+                {
+                    "name": "Hire without Forgejo setup",
+                    "role": role,
+                    "adapterType": "hermes_gateway",
+                    "adapterConfig": {"managedProfile": True},
+                },
+                status=409,
+            )
+            assert message in body["error"]
+        assert self.admin.expect("/api/profiles")["profiles"] == before
 
     def check_worker(self, worker, uid, own, peer, writes):
         response = json.loads(
@@ -253,6 +272,15 @@ services:
         project = self.enroll()
         self.install_access(project, self.create_repo())
         manager = self.manager()
+        self.require_setup_denial(manager, "no approved Forgejo team", role="general")
+        operator = self.secrets_dir / "operator"
+        operator.chmod(0o644)
+        self.require_setup_denial(manager, "must not be accessible")
+        operator.chmod(0o600)
+        print(
+            "Both hire routes refused invalid setup before creating a profile.",
+            flush=True,
+        )
         first, developer = self.hire(manager, "agents", "engineer")
         _, reviewer = self.hire(manager, "agent-hires", "qa")
         second = docker(*self.compose, "ps", "-q", "second-worker")
@@ -274,6 +302,11 @@ services:
         print(
             "A different agent received its own credential in the recycled slot.",
             flush=True,
+        )
+        self.board.expect(f"/api/plugins/{PLUGIN}/disable", {})
+        self.require_setup_denial(manager, "bundled Paperclip plugin is not ready")
+        print(
+            "Both hire routes refused to proceed with the plugin disabled.", flush=True
         )
 
 

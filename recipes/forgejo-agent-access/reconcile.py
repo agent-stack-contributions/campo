@@ -447,6 +447,19 @@ def save(path: Path, row: dict[str, Any]) -> None:
             tmp.unlink(missing_ok=True)
 
 
+def managed_slots(managed: dict[str, Any]) -> list[dict[str, Any]]:
+    slots = managed.get("slots")
+    if slots is None:
+        slots = [
+            {
+                "port": managed["ports"][0],
+                "adminUrl": managed["adminUrl"],
+                "adminTokenFile": managed["adminTokenFile"],
+            }
+        ]
+    return slots
+
+
 def choose_grant(policy: dict[str, Any], event: Event) -> Grant:
     binding = event.binding
     if binding is None:
@@ -470,15 +483,7 @@ def choose_grant(policy: dict[str, Any], event: Event) -> Grant:
         or binding["profile"] != enrollment.profile
     ):
         raise Refusal("Paperclip did not reserve the expected named gateway")
-    slots = managed.get("slots")
-    if slots is None:
-        slots = [
-            {
-                "port": managed["ports"][0],
-                "adminUrl": managed["adminUrl"],
-                "adminTokenFile": managed["adminTokenFile"],
-            }
-        ]
+    slots = managed_slots(managed)
     matching = [item for item in slots if item["port"] == gateway.port]
     if len(matching) != 1:
         raise Refusal("The named gateway does not match an admitted slot")
@@ -544,25 +549,68 @@ def apply_event(
     return "complete"
 
 
-def lifecycle(policy: dict[str, Any], event: Event) -> str:
-    if event.phase not in ("preparing", "terminating"):
-        return "complete"
+def state_directory(policy: dict[str, Any]) -> Path:
     directory = Path(policy["stateDirectory"])
     info = directory.stat(follow_symlinks=False)
     if info.st_uid != os.geteuid() or info.st_mode & 0o077 or not S_ISDIR(info.st_mode):
         raise Refusal(
             "State directory must be private and owned by the lifecycle account"
         )
+    return directory
+
+
+def lifecycle(policy: dict[str, Any], event: Event) -> str:
+    if event.phase not in ("preparing", "terminating"):
+        return "complete"
+    directory = state_directory(policy)
     path = directory / f"{event.company}.{event.agent}"
     with (directory / f"{path.name}.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         return reconcile_event(policy, event, path)
 
 
+def check_setup(path: Path, company: str, paperclip_role: str) -> str | None:
+    """Check the project before a hire can reserve a slot or create an account."""
+    try:
+        policy = json.loads(path.read_text())
+        state_directory(policy)
+        managed = json.loads(Path(policy["hermesPolicyFile"]).read_text())
+        if uuid(managed["companyId"]) != uuid(company):
+            return "The Forgejo access policy must match the managed Hermes company."
+        project = uuid(managed["projectId"])
+        roles = policy["companies"][company][project]["roles"]
+        if paperclip_role not in roles:
+            return "The hire's Paperclip role has no approved Forgejo team."
+        enrollment = Enrollment.approved(
+            policy, company, project, str(UUID(int=0)), roles[paperclip_role]
+        )
+        operator = read_secret(policy["operatorTokenFile"]).decode()
+        seed = read_secret(policy["setupSeedFile"])
+        for slot in managed_slots(managed):
+            read_secret(slot["adminTokenFile"])
+        forge = Api(policy["forgejoOrigin"], "Authorization", "token " + operator)
+        _, owner = forge.call("GET", "/api/v1/user")
+        if owner.get("is_admin") is not True:
+            return (
+                "The Forgejo setup credential must belong to an instance administrator."
+            )
+        Reconciler(forge, None, enrollment, seed).check_team()
+    except Refusal as error:
+        return str(error)
+    except (AttributeError, KeyError, OSError, TypeError, ValueError):
+        return "Check the Forgejo project policy, private credential files and state directory."
+    return None
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--policy", required=True, type=Path)
-    return lifecycle_main(parser.parse_args().policy)
+    parser.add_argument("--check", nargs=2, metavar=("COMPANY", "ROLE"))
+    args = parser.parse_args()
+    if args.check:
+        print(json.dumps({"error": check_setup(args.policy, *args.check)}))
+        return 0
+    return lifecycle_main(args.policy)
 
 
 def lifecycle_main(path: Path) -> int:

@@ -54,6 +54,7 @@ case "$component" in
         if [ "$variant" != baseline ]; then
             dockerfile=paperclip-managed.Dockerfile
             overlay "$work/source" paperclip-managed-profile.patch
+            overlay "$work/source" paperclip-forgejo-access.patch
         fi
         if [ "$variant" = reporting-line ]; then
             target=reporting-line

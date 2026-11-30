@@ -28,11 +28,12 @@ branches target newer upstream source than the pinned release. The baseline prod
 same readiness changes as the live images.
 
 For the reporting-line image, `PAPERCLIP_REPORTING_LINE_MANIFEST` records the result
-from the build tools above. `PAPERCLIP_PRODUCTION_MANIFEST` records the prior deployed
-registry image. The [component catalog](../../catalog/components.yml) pins the local
-image ID that the sandbox builds and selects by default. The sandbox uses Docker 29.10.0
-and its BuildKit 0.35.0. Both builds have the same image configuration; their manifest
-digests differ.
+from Buildx 0.39.1 and BuildKit 0.35.0. `PAPERCLIP_PRODUCTION_MANIFEST` records the
+prior deployed registry image. The [component catalog](../../catalog/components.yml)
+pins the local image ID that the sandbox builds and selects by default. The sandbox uses
+Docker 29.10.0 and its BuildKit 0.35.0. The managed and reporting-line builds load the
+Forgejo access plugin when you enable it in the
+[managed profile recipe](../forgejo-agent-access/README.md).
 
 ## Build and select the images
 
