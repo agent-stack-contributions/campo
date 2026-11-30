@@ -47,8 +47,10 @@ The staged helper includes
 [Paperclip PR #23317](https://github.com/paperclipai/paperclip/pull/23317) until the
 pinned Paperclip revision includes that change.
 
-Set `PAPERCLIP_TASK_BRIDGE_DIR` to the output directory. Campo mounts this directory
-read-only in each worker.
+Ansible stages the helper at `paperclip/task-helper` inside the stack directory. Sandbox
+setup sets `PAPERCLIP_TASK_BRIDGE_DIR` to that directory before applying the worker
+Compose file. When running the standalone Compose example, set the same variable to the
+directory you staged. Each worker mounts it read-only.
 
 ## Report from a current run
 

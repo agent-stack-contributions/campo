@@ -14,12 +14,13 @@ from sandbox.services import Api, ApiError
 
 def test_default_team_composes_two_isolated_slots(tmp_path):
     source = Path(__file__).resolve().parents[1]
-    bridge = tmp_path / "bridge"
+    bridge = tmp_path / "paperclip" / "task-helper"
     env = tmp_path / "paperclip.env"
     env.write_text("UNCHANGED=fixture\n")
     overlay = team.compose(source, tmp_path, "fixture/hermes:local", bridge)
     assert team.compose(source, tmp_path, "fixture/hermes:local", bridge) == overlay
     assert env.read_text().count("HERMES_PROFILE_IMAGE=") == 1
+    assert f"PAPERCLIP_TASK_BRIDGE_DIR={bridge}" in env.read_text().splitlines()
     overlay["services"]["server"]["image"] = "fixture/paperclip:local"
     overlay["networks"]["gateways"] = {"external": True}
     composition = tmp_path / "compose.json"
