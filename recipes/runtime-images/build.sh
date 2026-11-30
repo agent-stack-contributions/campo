@@ -53,17 +53,19 @@ case "$component" in
         target=paperclip
         checkout "$work/source" "$PAPERCLIP_SOURCE" "$PAPERCLIP_BASE_REVISION"
         overlay "$work/source" paperclip-readiness.patch
-        if [ "$variant" != baseline ]; then
-            dockerfile=paperclip-managed.Dockerfile
-            overlay "$work/source" paperclip-managed-profile.patch
-            overlay "$work/source" paperclip-forgejo-access.patch
-            overlay "$work/source" paperclip-unblock-notification.patch
-        fi
-        if [ "$variant" = reporting-line ]; then
-            target=reporting-line
-            overlay "$work/source" paperclip-reporting-line.patch
-            overlay "$work/source" paperclip-workspace-handoff.patch
-        fi
+        case "$variant" in
+            managed|reporting-line)
+                dockerfile=paperclip-managed.Dockerfile
+                overlay "$work/source" paperclip-managed-profile.patch
+                overlay "$work/source" paperclip-forgejo-access.patch
+                overlay "$work/source" paperclip-unblock-notification.patch
+                if [ "$variant" = reporting-line ]; then
+                    target=reporting-line
+                    overlay "$work/source" paperclip-reporting-line.patch
+                    overlay "$work/source" paperclip-workspace-handoff.patch
+                fi
+                ;;
+        esac
         ;;
     hermes)
         [ "$variant" != reporting-line ] || usage
