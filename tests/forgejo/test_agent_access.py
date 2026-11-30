@@ -1,0 +1,190 @@
+"""Opt-in live checks against the pinned disposable Forgejo fixture."""
+
+import base64
+import os
+import subprocess
+
+from tests.test_forgejo_agent_access import (
+    COMPANY,
+    DEVELOPER,
+    KEY,
+    PROJECT,
+    REVIEWER,
+    Api,
+    Enrollment,
+    Reconciler,
+    service,  # noqa: F401 -- pytest fixture registration
+)
+
+
+def git(agent, token, *args, cwd=None, denied=False):
+    auth = base64.b64encode(f"{agent}:{token}".encode()).decode()
+    env = {
+        **os.environ,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_COUNT": "2",
+        "GIT_CONFIG_KEY_0": "http.extraHeader",
+        "GIT_CONFIG_VALUE_0": "Authorization: Basic " + auth,
+        "GIT_CONFIG_KEY_1": "credential.helper",
+        "GIT_CONFIG_VALUE_1": "",
+        "GIT_TERMINAL_PROMPT": "0",
+    }
+    result = subprocess.run(  # noqa: S603 -- disposable fixture and fixed Git arguments
+        ["git", *args],  # noqa: S607 -- qualification Git from PATH
+        env=env,
+        cwd=cwd,
+        capture_output=True,
+        timeout=30,
+        check=False,
+    )
+    assert (result.returncode != 0) is denied, "Unexpected disposable Git result"
+
+
+def test_agent_credential_with_git_and_pr_api(forge, service, tmp_path):  # noqa: F811 -- pytest fixture
+    hermes_fixture, hermes_origin = service
+    repo = "/repos/sample-studio/example-project"
+    status, _ = forge.api(
+        "owner",
+        "POST",
+        repo + "/branch_protections",
+        {
+            "rule_name": "main",
+            "enable_push": False,
+            "enable_force_push": False,
+        },
+    )
+    assert status == 201
+    teams = {}
+    for role, code in (("developer", "write"), ("reviewer", "read")):
+        status, team = forge.api(
+            "owner",
+            "POST",
+            "/orgs/sample-studio/teams",
+            {
+                "name": "campo-" + role,
+                "permission": code,
+                "units": ["repo.code", "repo.pulls"],
+                "units_map": {"repo.code": code, "repo.pulls": "write"},
+                "includes_all_repositories": False,
+                "can_create_org_repo": False,
+            },
+        )
+        assert status == 201
+        teams[role] = team["id"]
+        assert forge.api("owner", "PUT", f"/teams/{team['id']}" + repo)[0] == 204
+    policy = {
+        "companies": {
+            COMPANY: {
+                PROJECT: {
+                    "owner": "sample-studio",
+                    "repo": "example-project",
+                    "teams": teams,
+                }
+            }
+        }
+    }
+    reconciler = {}
+    for role, agent in (("developer", DEVELOPER), ("reviewer", REVIEWER)):
+        enrollment = Enrollment.approved(policy, COMPANY, PROJECT, agent, role)
+        hermes_fixture.profiles[enrollment.profile] = (enrollment.marker, {})
+        reconciler[role] = Reconciler(
+            Api(forge.origin, "Authorization", "token " + forge.tokens["owner"]),
+            Api(hermes_origin, "X-Hermes-Session-Token", "synthetic-hermes"),
+            enrollment,
+            b"disposable native contract test seed",
+        )
+        reconciler[role].enroll()
+    dev, rev = reconciler["developer"], reconciler["reviewer"]
+    dev_token = hermes_fixture.profiles[dev.e.profile][1][KEY]
+    rev_token = hermes_fixture.profiles[rev.e.profile][1][KEY]
+    assert dev_token != rev_token
+    dev.enroll()
+    assert hermes_fixture.profiles[dev.e.profile][1][KEY] == dev_token
+    dev_dir, rev_dir = tmp_path / "developer", tmp_path / "reviewer"
+    url = forge.origin + "/sample-studio/example-project.git"
+    git(dev.e.login, dev_token, "clone", url, str(dev_dir))
+    git(dev.e.login, dev_token, "switch", "-c", "agent-feature", cwd=dev_dir)
+    git(
+        dev.e.login,
+        dev_token,
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.org",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "Synthetic agent feature",
+        cwd=dev_dir,
+    )
+    git(
+        dev.e.login,
+        dev_token,
+        "push",
+        "origin",
+        "HEAD:refs/heads/agent-feature",
+        cwd=dev_dir,
+    )
+    git(
+        dev.e.login,
+        dev_token,
+        "push",
+        "origin",
+        "HEAD:refs/heads/main",
+        cwd=dev_dir,
+        denied=True,
+    )
+    _, pull = dev.forge.call(
+        "POST",
+        "/api/v1" + repo + "/pulls",
+        {
+            "title": "Synthetic feature",
+            "base": "main",
+            "head": "agent-feature",
+        },
+        ok=(201,),
+        authorization="token " + dev_token,
+    )
+    git(rev.e.login, rev_token, "clone", url, str(rev_dir))
+    git(
+        rev.e.login,
+        rev_token,
+        "push",
+        "origin",
+        "HEAD:refs/heads/reviewer-write",
+        cwd=rev_dir,
+        denied=True,
+    )
+    rev.forge.call(
+        "POST",
+        f"/api/v1{repo}/pulls/{pull['number']}/reviews",
+        {
+            "body": "Synthetic review",
+            "event": "APPROVED",
+        },
+        ok=(200, 201),
+        authorization="token " + rev_token,
+    )
+    git(
+        dev.e.login,
+        dev_token,
+        "ls-remote",
+        forge.origin + "/sample-studio/unrelated-project.git",
+        denied=True,
+    )
+    status, _ = dev.forge.call(
+        "GET",
+        "/api/v1/repos/sample-studio/unrelated-project/contents",
+        ok=(403, 404),
+        authorization="token " + dev_token,
+    )
+    assert status in (403, 404)
+    dev.retire()
+    assert KEY not in hermes_fixture.profiles[dev.e.profile][1]
+    status, _ = dev.forge.call(
+        "GET", "/api/v1" + repo, ok=(401,), authorization="token " + dev_token
+    )
+    assert status == 401
+    git(dev.e.login, dev_token, "ls-remote", url, denied=True)
+    assert rev.usable(rev_token)

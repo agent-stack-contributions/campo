@@ -85,6 +85,10 @@ data at the root of the volume stays outside the new worker mount.
 The provided preset gives the worker memory and reporting tools. Production admission
 also requires proof that the worker cannot read the Dashboard management credential.
 
+To give managed agents access to a Forgejo repository, install the optional
+[Forgejo access plugin](../../recipes/forgejo-agent-access/README.md). Approve the
+repository and teams once for the project.
+
 The [disposable qualification](../../qualification/native-hermes-hire/README.md) uses
 synthetic credentials and a deterministic local model on a Docker network with no
 external route.

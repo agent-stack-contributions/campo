@@ -215,12 +215,14 @@ networks:
         self.policy.write_text(json.dumps(policy))
         return project
 
-    def hire(self, actor: Http, endpoint: str) -> tuple[str, str]:
+    def hire(
+        self, actor: Http, endpoint: str, role: str = "general"
+    ) -> tuple[str, str]:
         reply = actor.expect(
             f"/api/companies/{self.company}/{endpoint}",
             {
                 "name": f"Managed fixture {endpoint}",
-                "role": "general",
+                "role": role,
                 "adapterType": "hermes_gateway",
                 "adapterConfig": {"managedProfile": True},
                 "runtimeConfig": {
@@ -288,7 +290,6 @@ networks:
             lambda row: row["lifecycleState"] == "terminated",
         )
         assert historical["adapterConfig"]["apiBaseUrl"] == url
-        print("Terminated agent retains the only admitted gateway URL", flush=True)
 
     def manager(self) -> Http:
         route = f"/api/companies/{self.company}/agents"
