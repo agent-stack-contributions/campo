@@ -158,6 +158,9 @@ def stage_upgrade(request: dict[str, Any]) -> None:
     vars_ = inventory()
     vars_["stack_local_images"] = {ref: bundle.alias(ref) for ref in metadata["images"]}
     vars_["ansible_python_interpreter"] = str(tools / "venv/bin/python")
+    vars_["stack_components"]["paperclip"]["runtime_image"] = metadata[
+        "paperclip_image"
+    ]
     for name in ("paperclip", "zulip"):
         # Keep both the native Compose project directory and the previous checkout.
         live = install.STATE / name / "upstream"

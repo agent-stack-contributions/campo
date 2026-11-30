@@ -3,7 +3,8 @@
   ansible.builtin.set_fact:
     component_spec: >-
       {{ stack_catalog[component.key]
-      | combine({'image': component.value.image} if component.value.image is defined else {}) }}
+      | combine({'image': component.value.image} if component.value.image is defined else {})
+      | combine({'image': component.value.runtime_image} if component.key == 'paperclip' and component.value.runtime_image is defined else {}) }}
     component_root: "{{ stack_root }}/{{ component.key }}"
     component_site_overlay: "{{ (stack_sensitive | default({})).get(component.key, {}).get('compose_overlay', '') }}"
 

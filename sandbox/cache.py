@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,7 @@ from sandbox.install import (
 )
 
 PREPARED = HOME / "prepared"
+PAPERCLIP_RUNTIME_TAG = "campo-prepared/paperclip:local"
 INPUTS = (
     "catalog/components.yml",
     "qualification/ci/ubuntu-24.04.yaml",
@@ -23,6 +25,13 @@ INPUTS = (
     "requirements.yml",
     "ansible/roles/component/templates/hermes.Dockerfile.j2",
     "recipes/paperclip-reporting/compose.yml",
+    "recipes/runtime-images/build.sh",
+    "recipes/runtime-images/pins.env",
+    "recipes/runtime-images/paperclip-managed.Dockerfile",
+    "recipes/runtime-images/paperclip-readiness.patch",
+    "recipes/runtime-images/paperclip-managed-profile.patch",
+    "recipes/runtime-images/paperclip-reporting-line.patch",
+    "recipes/runtime-images/paperclip-workspace-handoff.patch",
 )
 
 
@@ -63,6 +72,32 @@ def manifests(python: Path = HOME / "venv/bin/python") -> tuple[dict[str, Any], 
     return specs, proxy
 
 
+def image_id(ref: str) -> str:
+    result = run(
+        "docker", "image", "inspect", "--format", "{{.Id}}", ref, capture=True
+    ).strip()
+    if not re.fullmatch(r"sha256:[a-f0-9]{64}", result):
+        raise RuntimeError("Unexpected Docker image ID.")
+    return result
+
+
+def paperclip_runtime(spec: dict[str, Any], *, cached: bool = False) -> str:
+    if not cached:
+        run(
+            "recipes/runtime-images/build.sh",
+            "paperclip",
+            "reporting-line",
+            PAPERCLIP_RUNTIME_TAG,
+        )
+    expected = str(spec["sandbox_image_id"])
+    actual = image_id(PAPERCLIP_RUNTIME_TAG)
+    if actual != expected:
+        raise RuntimeError(
+            f"Campo Paperclip image is {actual}; the sandbox pin is {expected}."
+        )
+    return actual
+
+
 def build_hermes(spec: dict[str, Any]) -> str:
     context = PREPARED / "hermes"
     python = HOME / "venv/bin/python"
@@ -91,7 +126,6 @@ def main() -> None:
     prepare_guest()
     specs, proxy = manifests()
     images = {
-        specs["paperclip"]["image"],
         specs["paperclip"]["database_image"],
         specs["forgejo"]["image"],
         specs["hermes"]["image"],
@@ -105,6 +139,7 @@ def main() -> None:
     metadata = {
         "inputs": input_digest(ROOT),
         "hermes_image": build_hermes(specs["hermes"]),
+        "paperclip_image": paperclip_runtime(specs["paperclip"]),
     }
     (PREPARED / "manifest.json").write_text(json.dumps(metadata) + "\n")
     print(json.dumps(metadata))

@@ -193,6 +193,10 @@ def test_endpoint_key_never_reaches_state_or_logs(guest, monkeypatch):
     monkeypatch.setattr(
         install, "play", lambda inventory: written.setdefault("inventory", inventory)
     )
+    monkeypatch.setattr(cache, "manifests", lambda: ({"paperclip": {}}, "fixture"))
+    monkeypatch.setattr(
+        cache, "paperclip_runtime", lambda _spec, **_kw: "sha256:" + "a" * 64
+    )
     monkeypatch.setattr(install, "prepare_guest", lambda **_kwargs: None)
     monkeypatch.setattr(install, "prepare_files", lambda: None)
     monkeypatch.setattr(install, "prepare_dispatch", lambda **_kwargs: None)

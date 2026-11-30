@@ -534,6 +534,12 @@ def main(
     if image is not None:
         stage_prepared_sources(inventory)
     prepare_guest(cached=image is not None)
+    from sandbox import cache
+
+    specs, _ = cache.manifests()
+    inventory["stack_components"]["paperclip"]["runtime_image"] = (
+        cache.paperclip_runtime(specs["paperclip"], cached=image is not None)
+    )
     prepare_dispatch(with_agent=model is not None)
     if model is None:
         inventory["stack_components"]["paperclip"].pop("ca_bundle_file")
