@@ -18,6 +18,21 @@ check ran without model calls.
 The [first release results](../qualification/first-release-results.json) record the
 tested source, run IDs, test counts and security checks.
 
+## Sandbox quickstart
+
+Use a fresh sandbox to qualify changes to the quickstart. Apply the shipped YAML with a
+reachable model, complete a task in Paperclip, and confirm the agent can reply in Zulip.
+Apply the same settings again and check that the task and profile are still there. For
+an upgrade change, select the new commit in YAML and apply it to the same sandbox. Check
+that you can still open the existing task and continue the work.
+
+For the managed team path, the
+[managed-profile recipe](../examples/native-hermes-hire/README.md) has its own tests.
+Before promoting team development to the quickstart, rehearse the full path in a
+disposable sandbox. Import a repository, give the lead a brief in Paperclip, and have a
+hired teammate work in Forgejo with its own credentials. Export the tested commit and
+check that it still builds on the imported base.
+
 ## Whole-stack restore
 
 The rehearsal took backups of a test stack and restored its data into empty volumes.

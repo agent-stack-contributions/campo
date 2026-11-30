@@ -21,17 +21,17 @@ def test_yaml_rejects_inline_credentials_and_duplicate_keys(tmp_path):
     path = tmp_path / "sandbox.yaml"
     yaml_file(path, OLD, "model: {name: local, port: 4000, api_key: synthetic}\n")
     with pytest.raises(ValueError, match="Invalid model mapping") as rejected:
-        settings.load(path)
+        settings.load(path, default_revision=lambda: OLD)
     assert "synthetic" not in str(rejected.value)
     yaml_file(path, OLD, "vm: {cpus: 3, cpus: 4}\n")
     with pytest.raises(ValueError, match="duplicate"):
-        settings.load(path)
+        settings.load(path, default_revision=lambda: OLD)
     yaml_file(
         path,
         OLD,
         "model: {name: fixture, port: 4000, transport: responses, api_key_file: endpoint.key}\n",
     )
-    config = settings.load(path)
+    config = settings.load(path, default_revision=lambda: OLD)
     assert config["model"]["api_key_file"] == str(tmp_path / "endpoint.key")
     assert config["vm"] == settings.DEFAULT_VM
 
@@ -52,6 +52,39 @@ def lab(tmp_path, monkeypatch):
         monkeypatch.setattr(sandbox, name, lambda *args, **kwargs: None)
     monkeypatch.setattr(sandbox, "instance_status", lambda: "Running")
     return sandbox
+
+
+@pytest.mark.parametrize("example", ["local-model.yml", "responses.yml"])
+def test_quickstart_uses_the_checked_out_commit(example, capsys, lab, monkeypatch):
+    monkeypatch.setattr(lab, "checkout_revision", lambda: NEW)
+    path = cli.REPO / "examples/sandbox" / example
+    lifecycle.review(lab, path)
+    assert f'"revision": "{NEW}"' in capsys.readouterr().out
+    config = settings.load(path, default_revision=lambda: OLD)
+    assert config["revision"] == OLD
+    assert config["model"]
+    assert config["vm"] == settings.DEFAULT_VM
+
+
+def test_apply_without_revision_keeps_the_install_target(lab, tmp_path, monkeypatch):
+    path = tmp_path / "quickstart.yml"
+    path.write_text("vm: {}\n")
+    monkeypatch.setattr(lab, "instance_status", lambda: None)
+    monkeypatch.setattr(lab, "checkout_revision", lambda: OLD)
+
+    def interrupt(*args, **kwargs):
+        raise RuntimeError("interrupted fixture install")
+
+    monkeypatch.setattr(lab, "manage", interrupt)
+    with pytest.raises(RuntimeError, match="interrupted fixture install"):
+        lifecycle.apply(lab, path)
+    monkeypatch.setattr(lab, "checkout_revision", lambda: NEW)
+    monkeypatch.setattr(lab, "manage", lambda *args, **kwargs: None)
+    lifecycle.apply(lab, path)
+    assert lab.read()["revision"] == OLD
+    lifecycle.apply(lab, path)
+    assert lab.read()["revision"] == OLD
+    assert not lab.pending.exists()
 
 
 def test_legacy_review_and_apply_keep_identity(lab, tmp_path, capsys):

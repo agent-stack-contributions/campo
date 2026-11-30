@@ -1,0 +1,14 @@
+# Working on Campo
+
+Read the [reference architecture](docs/architecture.md#reference-deployment) and
+[contributor guide](CONTRIBUTING.md) before changing how Campo installs or runs.
+
+- Keep the sandbox and host deployments on the shared recipes and component pins.
+- Use native platform settings and integrations. When someone enables a feature, its
+  dependencies belong in the same apply path.
+- Put site choices in YAML and keep credentials in private files or secret stores. Keep
+  the existing access boundaries when changing defaults.
+- For setup and upgrade changes, test the default path and update the instructions
+  people follow. Explain any step they still need to do by hand.
+- Use disposable environments to qualify changes. See the
+  [quality guide](docs/quality.md) for the existing checks.

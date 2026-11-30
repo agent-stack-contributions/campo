@@ -20,7 +20,6 @@ your chosen model before you start. Set its exact name and port in the YAML.
 
 ```sh
 cp examples/sandbox/local-model.yml ../work.yml
-./campo sandbox review work ../work.yml
 ./campo sandbox apply work ../work.yml
 ./campo sandbox credentials work
 ```
@@ -35,9 +34,11 @@ import closes general outbound access and keeps that route available. Omit `mode
 create a sandbox without an agent. Use a separate sandbox if you want to add or remove
 the agent. You can change the endpoint, model, port or credential in place.
 
-Open the printed sign-in URLs with the credentials shown by the second command. Zulip
-uses a guest-generated certificate for `chat.campo.localhost`. Trust it for that local
-site when your browser prompts.
+The first apply uses the current checkout's exact commit unless you specify `revision`
+in YAML. Use `sandbox review work ../work.yml` to preview the settings first. Open the
+printed sign-in URLs using the output from `sandbox credentials work`. Zulip uses a
+guest-generated certificate for `chat.campo.localhost`. Trust it for that local site
+when your browser prompts.
 
 Paperclip starts with the **Campo Sandbox** company and an empty task list. With a model
 configured it also creates a **Sandbox** project and **Campo Agent**. Create a task in
@@ -70,11 +71,12 @@ Ubuntu image in its cache.
 
 ## Change settings or adopt an older sandbox
 
-Edit your YAML, review the diff, then apply it. CPU and memory changes restart the VM;
-choose the disk size and optional `vm.base` when you create the VM. Changing the model
-settings reloads Hermes and leaves the other services running. For an authenticated
-endpoint, reapplying with the same path checks for a rotated key. The review diff never
-reads keys.
+Edit and apply your YAML. Use `review` if you want to preview the diff. CPU and memory
+changes restart the VM; choose the disk size and optional `vm.base` when you create the
+VM. Changing the model settings reloads Hermes and leaves the other services running.
+For an authenticated endpoint, reapplying with the same path checks for a rotated key.
+The review diff never reads keys. Omitting `revision` keeps the applied commit. If the
+first apply stops partway through, retrying uses the commit it saved for that install.
 
 ```sh
 ./campo sandbox review work ../work.yml
@@ -105,7 +107,6 @@ any gateway admin key on the trusted host.
 ```sh
 cp examples/sandbox/responses.yml ../codex.yml
 # Edit the model ID, port and api_key_file to match your gateway.
-./campo sandbox review codex ../codex.yml
 ./campo sandbox apply codex ../codex.yml
 ```
 
@@ -194,7 +195,7 @@ VM. Keep separate backups of work you need to recover after a disk failure.
 For an upgrade already interrupted by an older Campo version, use the recovery
 instructions at the revision that started it. That upgrade used a backup you prepared.
 
-## Move repositories into and out of Forgejo
+## Import and export repositories with Forgejo
 
 With the sandbox running, import the checked-out commit from a local Git repository. Use
 `--ref` to select another commit or branch. Repeat the import with a different name for
