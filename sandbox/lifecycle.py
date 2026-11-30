@@ -71,17 +71,33 @@ def operation(lab: "Sandbox", desired: dict[str, Any]) -> tuple[str, dict[str, A
         raise RuntimeError(
             "Adding or removing the agent changes the deployment topology; use a separate sandbox."
         )
+    mode = update_operation(old, previous, desired)
+    target = old | desired
+    if "packages" not in desired:
+        target.pop("packages", None)
+    return mode, target
+
+
+def update_operation(
+    old: dict[str, Any], previous: dict[str, Any], desired: dict[str, Any]
+) -> str:
     if previous["revision"] != desired["revision"]:
-        mode = "upgrade"
-    elif old.get("source"):
-        mode = "model" if desired["model"] else "resume"
-    elif previous["model"] != desired["model"]:
-        raise RuntimeError(
-            "Upgrade this legacy VM to a release supporting YAML apply before changing its model."
+        return "upgrade"
+    if old.get("source"):
+        if desired["model"]:
+            return "model"
+        return (
+            "packages"
+            if previous.get("packages") or desired.get("packages")
+            else "resume"
         )
-    else:
-        mode = "resume"
-    return mode, old | desired
+    if previous["model"] != desired["model"] or previous.get("packages") != desired.get(
+        "packages"
+    ):
+        raise RuntimeError(
+            "Upgrade this legacy VM before changing its model or package settings."
+        )
+    return "resume"
 
 
 def pending_target(

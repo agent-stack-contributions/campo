@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from sandbox import team
+from sandbox import packages, team
 from sandbox.health import MODEL_HOST, check_hermes_model
 from sandbox.services import (
     CHAT,
@@ -80,17 +80,29 @@ def guarded_network(*, offline: bool = False, install_tools: bool = True) -> Non
             + "; }",
         )
     )
+    package_port = packages.saved(PRIVATE).get("port")
+    if package_port is not None:
+        output = "hook output priority -5; policy accept;\n"
+        rules = rules.replace(
+            output,
+            output
+            + f"        oifname @uplinks ip daddr {MODEL_HOST} tcp dport {int(package_port)} return\n",
+        )
     model = PRIVATE / "model.json"
     if model.is_file():
         port = int(json.loads(model.read_text())["port"])
         # Only the attached Hermes bridge can reach the chosen host port.
         marker = "hook forward priority -5; policy accept;\n"
+        bridge = (
+            f'iifname {{ "{MODEL_BRIDGE}", "{team.MODEL_BRIDGE}" }} oifname @uplinks'
+        )
+        ports = {port} if package_port is None else {port, int(package_port)}
+        allow = "".join(
+            f"        {bridge} ip daddr {MODEL_HOST} tcp dport {target} return\n"
+            for target in sorted(ports)
+        )
         rules = rules.replace(
-            marker,
-            marker
-            + f'        iifname {{ "{MODEL_BRIDGE}", "{team.MODEL_BRIDGE}" }} oifname @uplinks '
-            f"ip daddr {MODEL_HOST} tcp dport {port} return\n"
-            f'        iifname {{ "{MODEL_BRIDGE}", "{team.MODEL_BRIDGE}" }} oifname @uplinks counter reject\n',
+            marker, marker + allow + f"        {bridge} counter reject\n"
         )
     # Persist only our table. Do not flush Docker's rules on load.
     rules = "destroy table inet campo_sandbox\n" + rules
@@ -371,6 +383,7 @@ def hermes_config(
             }
         )
     )
+    packages.update_overlay(files, [PROFILE], PRIVATE)
     bot = configured.bot
     env = PRIVATE / "hermes.env"
     env.write_text(
@@ -526,6 +539,7 @@ def main(
     ports: dict[str, int],
     model: dict[str, Any] | None = None,
     api_key: str | None = None,
+    package_config: dict[str, Any] | None = None,
 ) -> None:
     os.umask(0o077)
     require_guest()
@@ -543,6 +557,7 @@ def main(
             (PRIVATE / "model-key").write_text(api_key + "\n")
         (PRIVATE / "model.json").write_text(json.dumps(model) + "\n")
     prepare_files()
+    packages.configure(PRIVATE, package_config)
     inventory = config(ports)
     if image is not None:
         stage_prepared_sources(inventory)
@@ -564,7 +579,11 @@ def main(
     play(inventory)
     configured = owner_setup(ports, PRIVATE, EMAIL, token, with_agent=model is not None)
     if model is not None and configured is not None:
+        # Owner setup exports the sandbox's Zulip certificate.
+        packages.configure(PRIVATE, package_config)
         start_hermes(inventory, ports["paperclip"], configured, model, image)
+    if packages.saved(PRIVATE):
+        guarded_network(offline=True, install_tools=False)
     (PRIVATE / "installed").touch()
 
 
@@ -583,6 +602,7 @@ def prepare_team(image: str, model: dict[str, Any], key: str | None) -> None:
     overlay["services"].update(addition.pop("services"))
     overlay.update(addition)
     file.write_text(json.dumps(overlay))
+    packages.update_overlay(file, team.WORKERS, PRIVATE)
     save_team_model_key(key)
 
 

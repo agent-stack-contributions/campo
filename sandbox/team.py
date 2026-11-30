@@ -14,6 +14,7 @@ GIT_ORIGIN = "http://forgejo:3000"
 MODEL_BRIDGE = "campo-team"
 TEAM_ROLES = {"engineer": "developer", "qa": "reviewer"}
 SLOTS = ((11001, 18642, 9119), (11002, 18643, 9120))
+WORKERS = [f"slot-{uid}" for uid, _, _ in SLOTS]
 
 
 def compose(root: Path, private: Path, image: str, bridge: Path) -> dict[str, Any]:

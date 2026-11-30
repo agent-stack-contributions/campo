@@ -1,0 +1,85 @@
+# Shared packages for Campo sandboxes
+
+Campo sandboxes can install Python and Node packages from one repository on the trusted
+host. The packages stay in a shared cache. Each agent has its own files and package
+manager. Use this service for public packages.
+
+## Deploy once on the sandbox host
+
+This recipe uses Nexus Repository Community Edition, PostgreSQL, and Nginx. Run it on a
+trusted Linux host with Docker Compose and Campo's Ansible tools. Copy
+[site.example.yml](site.example.yml) outside the checkout. Use a dedicated directory and
+two free loopback ports.
+
+Set the two password files to private random values. Use letters and numbers in the
+database password. Set the TLS certificate and key paths. The certificate needs an IP
+SAN for `192.168.5.2`, the address Lima uses for the host. Keep the key in the operator
+environment and give sandboxes the public CA certificate.
+
+```sh
+ansible-playbook -i 'package_repository,' -c local \
+  recipes/package-repository/deploy.yml -e @/private/packages/site.yml
+```
+
+On the first run, deploy stops until an operator accepts the
+[Community Edition license](https://www.sonatype.com/dnt/usage/community-edition-eula).
+Open the Nexus administration UI at `http://127.0.0.1:18791` (or your configured
+`package_admin_port`), sign in as `admin` with the password from the site file's
+`package_admin_password_file`, and accept the license. Use an SSH local port forward
+when administering a remote host. Run the same playbook again to publish the package
+endpoint.
+
+The administration API stays on its own loopback port. Nexus grants the anonymous
+identity read access to two public proxy repositories. The TLS port only serves those
+two paths and only admits GET and HEAD. It binds to host loopback and trusts the sandbox
+firewall to restrict access to the port. Any process on that host can use the public
+package cache. The operator owns the credentials, certificate renewal and backups.
+
+## Connect a sandbox
+
+Add the following to the sandbox YAML and run `campo sandbox apply` as usual. The same
+shared service can supply any number of sandboxes on this host.
+
+```yaml
+packages:
+  port: 18443
+  ca_file: /private/packages/ca.pem
+  minimum_age_days: 3
+```
+
+Campo configures the lead and managed workers. Use `uv`, `pip`, `npm`, or `pnpm` in
+their terminal sessions. Campo keeps general guest internet traffic closed once setup is
+complete. The model endpoint keeps its own route. Existing sites can serve compatible
+npm and PyPI endpoints on the trusted host's loopback TLS port. Set `npm_path` and
+`pypi_path` in the same YAML if they differ from `/repository/campo-npm/` and
+`/repository/campo-pypi/simple/`.
+
+## Fill the cache or work offline
+
+With `package_upstream: read-through`, Nexus fetches missing files from npm or PyPI.
+Upstreams can learn which package names were requested. Run a locked install on a
+trusted machine to fill the cache for the intended platform. Then set
+`package_upstream: cache-only` and rerun the playbook. Nexus keeps serving cached files
+and stops contacting upstream for those repositories. A missing file in this mode needs
+a later import or a return to read-through. This setting applies to all sandboxes using
+the same endpoint.
+
+Package client settings delay new releases and disable npm and pnpm install scripts by
+default. These settings are defaults for compatible clients. Use an approved feed with
+server-side rules for mandatory restrictions. A direct Git dependency or an installer
+that fetches a browser from a separate website needs its own trusted source. Keep site
+URLs and credentials out of Git.
+
+For new npm locks, Campo omits registry URLs from registry entries. The lock still holds
+versions and integrity hashes. For a portable Python install, use a hashed requirements
+file from your project's lock or produce one with `uv pip compile --generate-hashes`. A
+`uv.lock` that selects the private mirror can contain its URL. Keep that URL out of
+public changes. Validate exported locks against the intended registry.
+
+Use the Python and Node clients available in your worker image. For example, use
+`python -m venv .venv` and `.venv/bin/python -m pip` when the image keeps pip out of its
+runtime environment.
+
+Back up the two service volumes and the private inputs if you need to restore the cache
+as well as the repository settings. Track storage and request volume against the limits
+of Community Edition.
