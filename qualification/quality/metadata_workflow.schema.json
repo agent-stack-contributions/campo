@@ -28,7 +28,7 @@
     "jobs": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["rerun-earlier-checks"],
+      "required": ["rerun-earlier-checks", "arm-auto-merge"],
       "properties": {
         "rerun-earlier-checks": {
           "type": "object",
