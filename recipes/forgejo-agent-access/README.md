@@ -91,7 +91,7 @@ Paperclip.
 ## Test the lifecycle
 
 On a disposable Linux Docker host, use the pinned Forgejo and PostgreSQL images and
-build the managed Paperclip and Hermes images with the
+build the Paperclip `reporting-line` and Hermes `managed` images with the
 [shared build recipe](../runtime-images/README.md). From the repository root, run:
 
 ```sh
@@ -103,3 +103,6 @@ python3 -m tests.native_hermes_hire.forgejo_access \
 
 Use the task helper from the pinned Paperclip checkout. The test uses both ordinary
 Paperclip hire paths with two isolated slots and checks credential cleanup and reuse.
+The on-demand
+[release qualification workflow](../../.github/workflows/release-qualification.yml) runs
+the same test in its `profiles` lane and saves the output with the run.

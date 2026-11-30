@@ -271,6 +271,26 @@ jobs:
           compare_to_earlier_commit: false
           action_fail: true
           action_fail_on_inconclusive: true
+      - name: Exercise Forgejo access through live managed Hermes hires
+        run: |
+          set -euo pipefail
+          recipes/runtime-images/build.sh paperclip reporting-line campo-release/paperclip:managed
+          recipes/runtime-images/build.sh hermes managed campo-release/hermes:managed
+          # shellcheck source=recipes/runtime-images/pins.env
+          . recipes/runtime-images/pins.env
+          task_source=$(mktemp -d)
+          trap 'rm -rf "$task_source"' EXIT
+          git -C "$task_source" init --quiet
+          git -C "$task_source" fetch --quiet --depth=1 "$PAPERCLIP_SOURCE" "$PAPERCLIP_BASE_REVISION"
+          git -C "$task_source" checkout --quiet --detach FETCH_HEAD
+          task_bridge="$task_source/packages/adapters/hermes/skills/paperclip-task-bridge/paperclip-task.mjs"
+          printf 'Campo commit %s\n' "$(git rev-parse HEAD)" | tee qualification-output/forgejo-access.txt
+          docker image inspect --format '{{.Id}}' campo-release/paperclip:managed campo-release/hermes:managed \
+            | tee -a qualification-output/forgejo-access.txt
+          python -m tests.native_hermes_hire.forgejo_access \
+            --paperclip-image campo-release/paperclip:managed \
+            --hermes-image campo-release/hermes:managed \
+            --task-bridge "$task_bridge" 2>&1 | tee -a qualification-output/forgejo-access.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
