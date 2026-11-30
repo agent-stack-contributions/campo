@@ -357,8 +357,7 @@ def hermes_config(
                         "networks": {"model": {"gw_priority": 1}},
                         "volumes": [
                             f"{ROOT}/examples/native-hermes-hire/report.py:/opt/native-hire/report.py:ro",
-                            f"{STATE}/paperclip/upstream/packages/adapters/hermes/skills/paperclip-task-bridge/"
-                            "paperclip-task.mjs:/opt/native-hire/paperclip-task.mjs:ro",
+                            f"{STATE}/paperclip/task-helper:/opt/native-hire/task-helper:ro",
                         ],
                     }
                 },
@@ -571,9 +570,7 @@ def main(
 def prepare_team(image: str, model: dict[str, Any], key: str | None) -> None:
     file = PRIVATE / "paperclip.compose.json"
     overlay = json.loads(file.read_text())
-    addition = team.compose(
-        ROOT, PRIVATE, image, STATE / "paperclip/paperclip-task.mjs"
-    )
+    addition = team.compose(ROOT, PRIVATE, image, STATE / "paperclip/task-helper")
     server = overlay["services"]["server"]
     server["environment"].update(addition["services"]["server"].pop("environment"))
     server.update(addition["services"].pop("server"))

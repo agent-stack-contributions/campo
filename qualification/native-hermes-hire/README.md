@@ -2,8 +2,8 @@
 
 Build the two managed images using the
 [shared build recipe](../../recipes/runtime-images/README.md). Check out the
-Paperclip base revision in its build pins and use the task helper from that
-checkout.
+Paperclip base revision in its build pins and stage the task helper with the
+[reporting recipe](../../recipes/paperclip-reporting/README.md#stage-the-task-helper).
 
 On a disposable Linux Docker host with the pinned PostgreSQL image loaded,
 run from this repository:
@@ -23,7 +23,7 @@ reports a task and retires.
 The fixture launches the managed-profile Compose example with fresh volumes,
 synthetic credentials and no external route. A deterministic local model uses
 the actual report tool. The test checks named-profile readiness with the saved
-key, records the real task status and comment run ID, and checks that retirement
+key, reads back completed and blocked reports with their run IDs, and checks that retirement
 stops the gateway, revokes both credentials and keeps memory.
 
 Run the separate two-profile check using the same Hermes build:

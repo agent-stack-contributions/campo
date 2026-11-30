@@ -52,16 +52,22 @@ class Model(BaseHTTPRequestHandler):
                 (name for name in tools if name.endswith("_report_task")), None
             )
             if report and report not in tool_calls:
-                self.tool(
-                    message,
-                    report,
-                    {
-                        "issue": issue[1],
-                        "status": "done",
-                        "comment": "native-hire-fixture-report",
-                        "run_id": run[1],
-                    },
+                status = (
+                    "blocked"
+                    if f"Fixture issue {issue[1]}. Report blocked." in prompt
+                    else "done"
                 )
+                arguments = {
+                    "issue": issue[1],
+                    "status": status,
+                    "comment": "native-hire-fixture-report",
+                    "run_id": run[1],
+                }
+                if status == "blocked":
+                    arguments["unblock_action"] = (
+                        "Retry after the fixture mirror is back online."
+                    )
+                self.tool(message, report, arguments)
         completion = {
             "id": "fixture-completion",
             "object": "chat.completion",

@@ -36,6 +36,7 @@ INPUTS = (
     "recipes/runtime-images/paperclip-readiness.patch",
     "recipes/runtime-images/paperclip-managed-profile.patch",
     "recipes/runtime-images/paperclip-forgejo-access.patch",
+    "recipes/runtime-images/paperclip-unblock-notification.patch",
     "recipes/runtime-images/paperclip-reporting-line.patch",
     "recipes/runtime-images/paperclip-workspace-handoff.patch",
 )

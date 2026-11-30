@@ -30,6 +30,26 @@ request, which tasks they can write, and which run made the report.
    The network check should return `true`. Compose publishes no host port. Hermes
    profiles on the bridge use `http://paperclip-reporting:18610` as `PAPERCLIP_API_URL`.
 
+## Stage the task helper
+
+Campo stages the pinned Paperclip helper when it applies a sandbox. If you run the
+standalone managed-profile example, build the
+[managed Paperclip image](../runtime-images/README.md) from this revision. Stage the
+helper from the pinned Paperclip checkout. Run this command from the Campo root.
+
+```sh
+sh recipes/paperclip-reporting/stage-helper.sh \
+  /path/to/pinned-paperclip /path/to/task-helper \
+  recipes/paperclip-reporting/task-helper-unblock.patch
+```
+
+The staged helper includes
+[Paperclip PR #23317](https://github.com/paperclipai/paperclip/pull/23317) until the
+pinned Paperclip revision includes that change.
+
+Set `PAPERCLIP_TASK_BRIDGE_DIR` to the output directory. Campo mounts this directory
+read-only in each worker.
+
 ## Report from a current run
 
 Issue a distinct Paperclip `task_bridge` key scoped to the reporting project. Give each
@@ -37,7 +57,9 @@ profile only its own key. Pass the current Paperclip run ID to the task helper a
 `PAPERCLIP_RUN_ID`. The
 [managed-profile example](../../examples/native-hermes-hire/README.md) exposes the
 helper as a report-only tool. Existing profiles can use the same helper with their own
-restricted tool configuration.
+restricted tool configuration. To mark a task blocked, name the action you need to take
+before work can resume, or use an existing unresolved blocker or pending decision.
+Paperclip still requires a review path for `in_review`.
 
 Before switching a profile, post to its assigned issue during a current run. Read back
 the comment's author and `createdByRunId` from Paperclip. Try an out-of-scope write

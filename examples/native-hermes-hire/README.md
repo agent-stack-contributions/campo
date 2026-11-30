@@ -17,9 +17,9 @@ unauthenticated requests, and that both gateways start and retire.
 ## Pin the components
 
 Build the `managed` variant of both images with the
-[shared recipe](../../recipes/runtime-images/README.md). Use the pinned Paperclip base
-checkout for the `paperclip-task.mjs` helper under
-`packages/adapters/hermes/skills/paperclip-task-bridge/`.
+[shared recipe](../../recipes/runtime-images/README.md). Stage the pinned Paperclip
+helper using the [reporting recipe](../../recipes/paperclip-reporting/README.md). Set
+`PAPERCLIP_TASK_BRIDGE_DIR` to the directory holding the staged helper.
 
 An instance administrator can authorize a managed hire directly. Set
 `allowReportingLineHires` to `true` in the operator-owned policy to permit managers with

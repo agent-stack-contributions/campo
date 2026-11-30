@@ -79,6 +79,7 @@ out of the reporting-line image.
 - [Paperclip managed profile lifecycle](https://github.com/henss/paperclip/commit/1c3dedbf8b7b0427e50d4912a84d7bd1bd33c357)
 - [Paperclip reporting-line hiring](https://github.com/henss/paperclip/commit/4c5e49380d7448f59d056c5efb79bc707362ebc8)
 - [Paperclip workspace handoff](https://github.com/paperclipai/paperclip/pull/23217)
+- [Paperclip blocked reports](https://github.com/paperclipai/paperclip/pull/23317)
 - [Hermes s6 retirement](https://github.com/henss/hermes-agent/commit/a26a9f11e9e3d0ea087f5928abfe84696eeeb94d)
 
 The Hermes managed patch also lets a separate Dashboard process reach the worker's s6

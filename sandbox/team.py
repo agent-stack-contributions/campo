@@ -38,7 +38,7 @@ def compose(root: Path, private: Path, image: str, bridge: Path) -> dict[str, An
         "HERMES_PROFILE_UID": "11001",
         "HERMES_PROFILE_GID": "11001",
         "HERMES_PROFILE_GATEWAY_PORT": "18642",
-        "PAPERCLIP_TASK_BRIDGE_FILE": str(bridge),
+        "PAPERCLIP_TASK_BRIDGE_DIR": str(bridge),
         "HERMES_ADMIN_TOKEN_FILE": str(secrets / "dashboard-11001"),
     }
     env = private / "paperclip.env"

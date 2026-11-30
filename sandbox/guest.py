@@ -187,6 +187,7 @@ def stage_upgrade(request: dict[str, Any]) -> None:
         vars_["stack_components"][name]["offline"] = True
     vars_["stack_components"]["forgejo"]["offline"] = True
     if model:
+        vars_["stack_components"]["paperclip"]["stage_task_helper"] = True
         change_team_model(model, request.get("api_key"))
         apply_model(vars_, tools, model, request.get("api_key"))
         vars_["stack_components"]["hermes"].update(
@@ -197,7 +198,7 @@ def stage_upgrade(request: dict[str, Any]) -> None:
         profile = data["services"][install.PROFILE]
         profile["volumes"] = [
             f"{install.ROOT}/examples/native-hermes-hire/report.py:/opt/native-hire/report.py:ro",
-            f"{tools}/paperclip/packages/adapters/hermes/skills/paperclip-task-bridge/paperclip-task.mjs:/opt/native-hire/paperclip-task.mjs:ro",
+            f"{install.STATE}/paperclip/task-helper:/opt/native-hire/task-helper:ro",
         ]
         settings.atomic_json(overlay, data)
     install.prepare_dispatch(with_agent=model is not None, proxy=bundle.alias(proxy))

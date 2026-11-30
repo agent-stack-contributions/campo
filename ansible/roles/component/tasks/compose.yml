@@ -89,13 +89,25 @@
   failed_when: component_offline_changes.rc != 0 or component_offline_changes.stdout | length > 0
   when: component_offline_revision is not skipped
 
-- name: Stage the pinned task helper for isolated Hermes users
-  ansible.builtin.copy:
-    src: "{{ component_root }}/upstream/packages/adapters/hermes/skills/paperclip-task-bridge/paperclip-task.mjs"
-    dest: "{{ component_root }}/paperclip-task.mjs"
-    remote_src: true
-    mode: "0644"
+- name: Stage the Paperclip task helper for isolated Hermes users
   when: component.key == 'paperclip' and component.value.stage_task_helper | default(false)
+  block:
+    - name: Copy the upstream task helper backport
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../recipes/paperclip-reporting/task-helper-unblock.patch"
+        dest: "{{ component_root }}/.task-helper-unblock.patch"
+        mode: "0600"
+
+    - name: Stage the pinned helper with the upstream backport
+      ansible.builtin.script:
+        cmd: >-
+          {{ (playbook_dir ~ '/../../recipes/paperclip-reporting/stage-helper.sh') | quote }}
+          {{ (component_root ~ '/upstream') | quote }}
+          {{ (component_root ~ '/task-helper') | quote }}
+          {{ (component_root ~ '/.task-helper-unblock.patch') | quote }}
+        executable: /bin/sh
+      register: component_task_helper
+      changed_when: "'updated' in component_task_helper.stdout_lines"
 
 - name: Install the approved gateway CA bundle
   ansible.builtin.copy:

@@ -63,7 +63,7 @@ def test_default_team_composes_two_isolated_slots(tmp_path):
         bridge_mount = next(
             mount
             for mount in worker["volumes"]
-            if mount["target"] == "/opt/native-hire/paperclip-task.mjs"
+            if mount["target"] == "/opt/native-hire/task-helper"
         )
         assert bridge_mount["source"] == str(bridge)
         assert bridge_mount["read_only"] is True

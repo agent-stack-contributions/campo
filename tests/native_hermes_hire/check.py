@@ -130,7 +130,7 @@ class Fixture:
                     f"HERMES_PROFILE_POLICY_FILE={self.policy}",
                     f"HERMES_ADMIN_TOKEN_FILE={token}",
                     f"PAPERCLIP_HERMES_ADMIN_TOKEN_FILE={token}",
-                    f"PAPERCLIP_TASK_BRIDGE_FILE={args.task_bridge.resolve()}",
+                    f"PAPERCLIP_TASK_BRIDGE_DIR={args.task_bridge.resolve().parent}",
                 )
             )
             + "\n"
@@ -345,7 +345,7 @@ networks:
         )
         return caller
 
-    def report(self, agent: str, project: str) -> None:
+    def report(self, agent: str, project: str, status: str = "done") -> None:
         issue = self.board.expect(
             f"/api/companies/{self.company}/issues",
             {
@@ -358,17 +358,23 @@ networks:
         self.board.expect(
             path,
             {
-                "description": f"Fixture issue {issue['identifier']}. Store the memory marker and report the result.",
+                "description": f"Fixture issue {issue['identifier']}. Report {status}. Store the memory marker.",
                 "assigneeAgentId": agent,
                 "status": "todo",
             },
             method="PATCH",
         )
-        eventually(
+        reported = eventually(
             "reported issue",
             lambda: self.board.expect(path),
-            lambda row: row["status"] == "done",
+            lambda row: row["status"] == status,
         )
+        if status == "blocked":
+            assert reported["blockedOwnerNotifiedAt"] is None
+            assert reported["unblockDescriptor"] == {
+                "owner": {"agentId": agent},
+                "action": "Retry after the fixture mirror is back online.",
+            }
         comment = next(
             c
             for c in self.board.expect(path + "/comments")
@@ -377,17 +383,8 @@ networks:
         run = self.board.expect(f"/api/heartbeat-runs/{comment['createdByRunId']}")
         assert run["agentId"] == agent
         assert run["issueId"] == issue["id"]
-        print(
-            json.dumps(
-                {
-                    "status": "done",
-                    "issue": issue["id"],
-                    "comment": comment["id"],
-                    "run": comment["createdByRunId"],
-                }
-            ),
-            flush=True,
-        )
+        evidence = {"status": status, "issue": issue["id"], "comment": comment["id"]}
+        print(json.dumps(evidence | {"run": comment["createdByRunId"]}), flush=True)
 
     def key(self, profile: str, name: str) -> str:
         env = str(
@@ -490,6 +487,7 @@ def main() -> None:
                 agent, profile = fixture.hire(caller, endpoint)
                 fixture.check_isolation(profile)
                 fixture.report(agent, project)
+                fixture.report(agent, project, "blocked")
                 fixture.retire(agent, profile)
                 fixture.check_retired_memory(profile)
         finally:

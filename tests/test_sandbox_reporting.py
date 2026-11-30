@@ -38,10 +38,17 @@ def report_tool(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("status", "hint"),
-    [(404, "without the title"), (409, "current run ID")],
+    ("status", "disposition", "hint"),
+    [
+        (404, "done", "without the title"),
+        (409, "done", "current run ID"),
+        (422, "blocked", "Supply a next action"),
+        (422, "in_review", "Set up a review in Paperclip"),
+    ],
 )
-def test_rejection_tells_agent_how_to_recover(report_tool, monkeypatch, status, hint):
+def test_rejection_tells_agent_how_to_recover(
+    report_tool, monkeypatch, status, disposition, hint
+):
     def rejected(command, *, env, **_kwargs):
         assert command[command.index("--issue") + 1] == "CAM-1 Task title"
         assert env["PAPERCLIP_RUN_ID"] == "00000000-0000-4000-8000-000000000001"
@@ -55,9 +62,34 @@ def test_rejection_tells_agent_how_to_recover(report_tool, monkeypatch, status, 
     with pytest.raises(ToolError, match=f"HTTP {status}") as error:
         report_tool(
             "CAM-1 Task title",
-            "done",
+            disposition,
             "Result",
             UUID("00000000-0000-4000-8000-000000000001"),
         )
     assert hint in str(error.value)
     assert "arbitrary server text" not in str(error.value)
+
+
+def test_blocked_report_passes_action_to_native_helper(report_tool, monkeypatch):
+    action = "Retry after the package mirror is back online."
+    run_id = UUID("00000000-0000-4000-8000-000000000001")
+
+    def update(command, *, env, **kwargs):
+        assert command[2:7] == [
+            "update-status",
+            "--issue",
+            "CAM-1",
+            "--status",
+            "blocked",
+        ]
+        assert command[-1] == f"--unblock-action={action}"
+        assert env["PAPERCLIP_RUN_ID"] == str(run_id)
+        assert kwargs["input"] == "The mirror is unavailable."
+        return subprocess.CompletedProcess(
+            command, 0, stdout='{"issue":{"status":"blocked"}}'
+        )
+
+    monkeypatch.setattr(subprocess, "run", update)
+    assert report_tool(
+        "CAM-1", "blocked", "The mirror is unavailable.", run_id, action
+    ) == {"issue": {"status": "blocked"}}

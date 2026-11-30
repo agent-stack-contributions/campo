@@ -57,6 +57,7 @@ case "$component" in
             dockerfile=paperclip-managed.Dockerfile
             overlay "$work/source" paperclip-managed-profile.patch
             overlay "$work/source" paperclip-forgejo-access.patch
+            overlay "$work/source" paperclip-unblock-notification.patch
         fi
         if [ "$variant" = reporting-line ]; then
             target=reporting-line
