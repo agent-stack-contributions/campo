@@ -1,0 +1,44 @@
+---
+- name: Read the current package proxy
+  ansible.builtin.uri:
+    url: "{{ package_proxy_api }}/{{ package_source.name }}"
+    status_code: [200, 404]
+  register: package_proxy
+  vars:
+    package_proxy_api:
+      "{{ package_admin_api }}/repositories/{{ package_source.format }}/proxy"
+
+- name: Reconcile the package proxy and its upstream mode
+  ansible.builtin.uri:
+    url:
+      "{{ package_proxy_api }}{{ '/' + package_source.name if package_proxy.status ==
+      200 else '' }}"
+    method: "{{ 'PUT' if package_proxy.status == 200 else 'POST' }}"
+    status_code: [201, 204]
+    body:
+      name: "{{ package_source.name }}"
+      online: true
+      storage: { blobStoreName: default, strictContentTypeValidation: true }
+      proxy:
+        remoteUrl: "{{ package_source.upstream }}"
+        contentMaxAge: -1
+        metadataMaxAge: 60
+      negativeCache: { enabled: true, timeToLive: 5 }
+      httpClient:
+        blocked: "{{ package_upstream == 'cache-only' }}"
+        autoBlock: true
+        connection: { timeout: 10, retries: 1 }
+  vars:
+    package_proxy_api:
+      "{{ package_admin_api }}/repositories/{{ package_source.format }}/proxy"
+  changed_when: true
+  when: >-
+    package_proxy.status == 404 or not package_proxy.json.online or
+    package_proxy.json.proxy.remoteUrl | regex_replace('/$', '') !=
+    package_source.upstream or not package_proxy.json.httpClient.autoBlock or not
+    package_proxy.json.storage.strictContentTypeValidation or
+    package_proxy.json.proxy.contentMaxAge != -1 or
+    package_proxy.json.proxy.metadataMaxAge != 60 or not
+    package_proxy.json.negativeCache.enabled or
+    package_proxy.json.negativeCache.timeToLive != 5 or
+    package_proxy.json.httpClient.blocked != (package_upstream == 'cache-only')

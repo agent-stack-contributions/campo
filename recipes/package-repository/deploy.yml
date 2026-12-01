@@ -1,0 +1,113 @@
+---
+- name: Deploy the Campo package repository on its trusted Linux host
+  hosts: package_repository
+  gather_facts: false
+  vars:
+    package_admin_api: "http://127.0.0.1:{{ package_admin_port }}/service/rest/v1"
+    package_reader: campo-package-reader
+    package_sources:
+      - { format: npm, name: campo-npm, upstream: "https://registry.npmjs.org" }
+      - { format: pypi, name: campo-pypi, upstream: "https://pypi.org" }
+  tasks:
+    - name: Validate the private site inputs
+      ansible.builtin.assert:
+        that:
+          - package_root is match('^/[^/]+')
+          - package_project is match('^campo-[a-z0-9-]+$')
+          - package_admin_port | int >= 1024 and package_admin_port | int <= 65535
+          - package_port | int >= 1024 and package_port | int <= 65535
+          - package_port | int != package_admin_port | int
+          - package_upstream in ['read-through', 'cache-only']
+
+    - name: Create the private deployment directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0700"
+      loop: ["{{ package_root }}", "{{ package_root }}/tls"]
+
+    - name: Install the Compose definition
+      ansible.builtin.copy:
+        src: compose.yml
+        dest: "{{ package_root }}/compose.yml"
+        mode: "0600"
+
+    - name: Set the package listener and its canonical authority
+      ansible.builtin.template:
+        src: packages.conf.j2
+        dest: "{{ package_root }}/packages.conf"
+        mode: "0600"
+      register: package_listener
+
+    - name: Install TLS files
+      ansible.builtin.copy:
+        src: "{{ item.source }}"
+        dest: "{{ package_root }}/tls/{{ item.target }}"
+        mode: "0600"
+      loop:
+        - { source: "{{ package_tls_certificate }}", target: cert.pem }
+        - { source: "{{ package_tls_key }}", target: key.pem }
+      register: package_tls
+
+    - name: Render the database password and loopback ports
+      ansible.builtin.copy:
+        dest: "{{ package_root }}/.env"
+        mode: "0600"
+        content: |
+          NEXUS_DATABASE_PASSWORD={{ lookup('ansible.builtin.file', package_database_password_file) }}
+          NEXUS_ADMIN_PORT={{ package_admin_port }}
+          NEXUS_PACKAGE_PORT={{ package_port }}
+      no_log: true
+
+    - name: Start the database and Nexus
+      community.docker.docker_compose_v2:
+        project_src: "{{ package_root }}"
+        project_name: "{{ package_project }}"
+        services: [nexus]
+
+    - name: Wait for the loopback Nexus administration API
+      ansible.builtin.uri:
+        url: "{{ package_admin_api }}/status"
+        status_code: 200
+        timeout: 5
+      register: package_status
+      until: package_status.status == 200
+      retries: 40
+      delay: 3
+
+    - name: Configure the admitted repositories and read-only identity
+      ansible.builtin.include_tasks: nexus.yml
+
+    - name: Require completed Nexus onboarding
+      ansible.builtin.assert:
+        that: package_license.json.accepted
+        fail_msg: >-
+          Accept the Community Edition license from the loopback Nexus administration UI
+          and run this play again. See https://help.sonatype.com/en/ce-onboarding.html.
+
+    - name: Check the package listener configuration
+      ansible.builtin.command:
+        argv:
+          [
+            docker,
+            compose,
+            --project-name,
+            "{{ package_project }}",
+            run,
+            --no-deps,
+            --rm,
+            packages,
+            nginx,
+            -t,
+          ]
+        chdir: "{{ package_root }}"
+      changed_when: false
+
+    - name: Publish the loopback package listener
+      community.docker.docker_compose_v2:
+        project_src: "{{ package_root }}"
+        project_name: "{{ package_project }}"
+        services: [packages]
+        dependencies: false
+        recreate:
+          "{{ 'always' if package_listener.changed or package_tls.changed else 'auto' }}"
