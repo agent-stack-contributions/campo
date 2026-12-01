@@ -1,0 +1,6 @@
+---
+access:
+  domain: sandbox.example.com
+  port: 8443
+  caddy_directory: /srv/campo-browser
+# Add the model block from local-model.yml or responses.yml for agent work.

@@ -118,9 +118,11 @@ def read_endpoint(
         connection.close()
 
 
-def wait_endpoint(service: str, port: int, context: ssl.SSLContext | None) -> None:
+def wait_endpoint(
+    service: str, port: int, context: ssl.SSLContext | None, zulip_host: str = CHAT
+) -> None:
     path, key, expected = ENDPOINTS[service]
-    host = CHAT if context else "127.0.0.1"
+    host = zulip_host if context else "127.0.0.1"
     wait(
         f"{service} on host port {port}",
         lambda: read_endpoint(host, port, path, context),
@@ -131,12 +133,17 @@ def wait_endpoint(service: str, port: int, context: ssl.SSLContext | None) -> No
     )
 
 
-def check_forwarded(bindings: dict[str, int], certificate: str) -> None:
+def check_forwarded(
+    bindings: dict[str, int], certificate: str, zulip_host: str | None = None
+) -> None:
     context = ssl.create_default_context(cadata=certificate)
     for service in ENDPOINTS:
-        wait_endpoint(
-            service, bindings[service], context if service == "zulip" else None
-        )
+        if service == "zulip" and zulip_host:
+            wait_endpoint(service, bindings[service], context, zulip_host)
+        else:
+            wait_endpoint(
+                service, bindings[service], context if service == "zulip" else None
+            )
 
 
 def check_host_model(name: str, port: int, api_key: str | None = None) -> None:

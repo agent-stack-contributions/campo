@@ -288,14 +288,14 @@ class Agent:
 
 
 def owner_setup(
-    ports: dict[str, int],
+    origins: dict[str, str],
     directory: Path,
     email: str,
     token: Callable[[str], str],
     *,
     with_agent: bool,
 ) -> Agent | None:
-    paperclip = Api(f"http://127.0.0.1:{ports['paperclip']}")
+    paperclip = Api(origins["paperclip"])
     wait_for_http(paperclip, "/api/health")
     paperclip_owner(paperclip, email, token("paperclip-password"))
     company = find_or_create(paperclip, "/api/companies", "Campo Sandbox", {})["id"]
@@ -308,11 +308,9 @@ def owner_setup(
             "/etc/ssl/certs/zulip.combined-chain.crt",
         )
     )
-    zulip = Api(f"https://{CHAT}:{ports['zulip']}", cert)
+    zulip = Api(origins["zulip"], cert)
     zulip_owner(zulip, email, token("zulip-password"))
-    forgejo_owner(
-        Api(f"http://127.0.0.1:{ports['forgejo']}"), email, token("forgejo-password")
-    )
+    forgejo_owner(Api(origins["forgejo"]), email, token("forgejo-password"))
     (directory / "credentials.txt").write_text(
         "".join(
             f"{label}: {user} / {token(key)}\n"

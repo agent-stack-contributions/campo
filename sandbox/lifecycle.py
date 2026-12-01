@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from sandbox import settings, upgrade
+from sandbox import access, settings, upgrade
 from sandbox.health import check_host_model, endpoint_key
 
 if TYPE_CHECKING:
@@ -67,6 +67,10 @@ def operation(lab: "Sandbox", desired: dict[str, Any]) -> tuple[str, dict[str, A
             raise RuntimeError(
                 f"vm.{field} is fixed at creation; this VM will not be replaced."
             )
+    if previous.get("access") != desired.get("access"):
+        raise RuntimeError(
+            "Browser hostnames are fixed at creation; use a new sandbox."
+        )
     if bool(previous["model"]) != bool(desired["model"]):
         raise RuntimeError(
             "Adding or removing the agent changes the deployment topology; use a separate sandbox."
@@ -169,12 +173,16 @@ def activate(
     else:
         lab.manage(target, mode, key=key)
     lab.check_ready(target)
+    if target.get("access"):
+        lab.publish_access(target)
 
 
 def apply(lab: "Sandbox", file: Path) -> None:
     desired = settings.load(
         file.absolute(), default_revision=lambda: default_revision(lab)
     )
+    if desired.get("access"):
+        access.directory(desired["access"])
     clear_completed(lab)
     mode, proposed = operation(lab, desired)
     target = pending_target(lab, mode, proposed, desired)
@@ -235,6 +243,8 @@ def recover_snapshot(lab: "Sandbox", tag: str) -> None:
     lab.boot(old, resize=True)
     lab.resume(old)
     lab.check_ready(old)
+    if old.get("access"):
+        lab.publish_access(old)
     settings.atomic_json(lab.state, old | {"recovery_snapshot": tag})
     lab.pending.unlink()
 

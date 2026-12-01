@@ -78,6 +78,10 @@ Hermes worker if needed. Paperclip controls who can hire. Each teammate gets a F
 credential for the project and can push branches, open pull requests and review them.
 Merges to `main` follow Forgejo's branch protection.
 
+For a sandbox on a headless host,
+[enable private browser access](docs/sandbox.md#open-a-sandbox-from-another-device) when
+you create it. Campo prints one HTTPS page with links to the apps.
+
 Follow the work in Paperclip and the pull request in Forgejo. You can talk to the lead
 in Zulip. Once the change is ready, follow the
 [export instructions](docs/sandbox.md#collect-the-tested-commit).

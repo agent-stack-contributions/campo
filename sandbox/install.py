@@ -8,6 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from sandbox import capacity, packages, team
 from sandbox.health import MODEL_HOST, check_hermes_model
@@ -116,9 +117,12 @@ def guarded_network(*, offline: bool = False, install_tools: bool = True) -> Non
     run("sudo", "systemctl", "enable", "nftables.service")
     if offline:
         (PRIVATE / "offline").touch(mode=0o600)
-    hosts = Path("/etc/hosts").read_text()
-    if CHAT not in hosts:
-        run("sudo", "tee", "-a", "/etc/hosts", data=f"127.0.0.1 {CHAT}\n", capture=True)
+    ensure_loopback_name(CHAT)
+
+
+def ensure_loopback_name(host: str) -> None:
+    if host not in Path("/etc/hosts").read_text().split():
+        run("sudo", "tee", "-a", "/etc/hosts", data=f"127.0.0.1 {host}\n", capture=True)
 
 
 def read_model_key() -> str | None:
@@ -161,9 +165,18 @@ def token(name: str) -> str:
     return path.read_text().strip()
 
 
-def config(ports: dict[str, int]) -> dict[str, Any]:
+def config(
+    ports: dict[str, int], browser_urls: dict[str, str] | None = None
+) -> dict[str, Any]:
+    browser_urls = browser_urls or {}
     origin = f"http://127.0.0.1:{ports['paperclip']}"
-    chat = f"https://{CHAT}:{ports['zulip']}"
+    chat_authority = (
+        urlsplit(browser_urls["zulip"]).netloc
+        if browser_urls
+        else f"{CHAT}:{ports['zulip']}"
+    )
+    chat_host = chat_authority.partition(":")[0]
+    chat = f"https://{chat_host}:{ports['zulip']}"
     git = f"http://127.0.0.1:{ports['forgejo']}"
     components = {
         "paperclip": {
@@ -176,7 +189,7 @@ def config(ports: dict[str, int]) -> dict[str, Any]:
         },
         "zulip": {
             "endpoint": chat,
-            "hostname": f"{CHAT}:{ports['zulip']}",
+            "hostname": chat_authority,
             "administrator": EMAIL,
             "port": ports["zulip"],
             "email_host": "disabled.invalid",
@@ -189,6 +202,9 @@ def config(ports: dict[str, int]) -> dict[str, Any]:
             "health_url": git + FORGEJO_HEALTH_PATH,
         },
     }
+    for name in ("paperclip", "forgejo"):
+        if name in browser_urls:
+            components[name]["browser_endpoint"] = browser_urls[name]
     for component in components.values():
         component.update(mode="managed", installation="new")
     return {
@@ -388,11 +404,12 @@ def hermes_config(
     )
     packages.update_overlay(files, [PROFILE], PRIVATE)
     bot = configured.bot
+    chat_host = inventory["stack_components"]["zulip"]["hostname"].partition(":")[0]
     env = PRIVATE / "hermes.env"
     env.write_text(
         f"API_SERVER_HOST=0.0.0.0\nAPI_SERVER_PORT=8642\nAPI_SERVER_KEY={token('gateway-key')}\n"
         f"PAPERCLIP_API_URL=http://paperclip:{paperclip_port}\nPAPERCLIP_BRIDGE_API_KEY={configured.bridge_key}\n"
-        f"ZULIP_EMAIL={bot['email']}\nZULIP_API_KEY={bot['api_key']}\nZULIP_SITE=https://{CHAT}\n"
+        f"ZULIP_EMAIL={bot['email']}\nZULIP_API_KEY={bot['api_key']}\nZULIP_SITE=https://{chat_host}\n"
         f"ZULIP_ALLOWED_USERS={bot['owner_email']}\nZULIP_OWNER_EMAIL={bot['owner_email']}\n"
         "ZULIP_CHATMODE=onmessage\nZULIP_DM_POLICY=allowlist\n"
         "ZULIP_REQUIRE_MENTION=true"
@@ -543,6 +560,7 @@ def main(
     model: dict[str, Any] | None = None,
     api_key: str | None = None,
     package_config: dict[str, Any] | None = None,
+    browser_urls: dict[str, str] | None = None,
 ) -> None:
     os.umask(0o077)
     require_guest()
@@ -561,7 +579,14 @@ def main(
         (PRIVATE / "model.json").write_text(json.dumps(model) + "\n")
     prepare_files()
     packages.configure(PRIVATE, package_config)
-    inventory = config(ports)
+    inventory = config(ports, browser_urls)
+    native = {
+        name: values["endpoint"]
+        for name, values in inventory["stack_components"].items()
+    }
+    ensure_loopback_name(
+        inventory["stack_components"]["zulip"]["hostname"].partition(":")[0]
+    )
     if image is not None:
         stage_prepared_sources(inventory)
     prepare_guest(cached=image is not None)
@@ -580,7 +605,9 @@ def main(
     if model is None:
         inventory["stack_components"]["paperclip"].pop("ca_bundle_file")
     play(inventory)
-    configured = owner_setup(ports, PRIVATE, EMAIL, token, with_agent=model is not None)
+    configured = owner_setup(
+        native, PRIVATE, EMAIL, token, with_agent=model is not None
+    )
     if model is not None and configured is not None:
         # Owner setup exports the sandbox's Zulip certificate.
         packages.configure(PRIVATE, package_config)

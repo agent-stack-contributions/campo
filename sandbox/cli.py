@@ -13,9 +13,10 @@ import sys
 import time
 from pathlib import Path
 from typing import Any, BinaryIO
+from urllib.parse import urlsplit
 from uuid import uuid4
 
-from sandbox import handoff, lifecycle, packages, settings
+from sandbox import access, handoff, lifecycle, packages, settings
 from sandbox.health import check_forwarded
 
 REPO = Path(__file__).resolve().parent.parent
@@ -373,6 +374,7 @@ class Sandbox:
             self.check_ready(config)
         finally:
             self.check_forwarding_conflicts(config["ports"], previous_log)
+        self.publish_access(config)
         self.urls()
 
     def stage_source(self, config: dict[str, Any]) -> None:
@@ -430,6 +432,9 @@ class Sandbox:
             data=json.dumps(
                 {
                     "ports": config["ports"],
+                    "browser_urls": access.urls(
+                        self.name.removeprefix("campo-"), config.get("access")
+                    ),
                     "model": public_model,
                     "packages": packages.request(config.get("packages"))
                     if mode in {"install", "upgrade", "model", "packages"}
@@ -464,7 +469,41 @@ class Sandbox:
         certificate = self.guest(
             "cat", GUEST + "/private/zulip.crt", capture=True
         ).decode()
-        check_forwarded(config["ports"], certificate)
+        links = access.urls(self.name.removeprefix("campo-"), config.get("access"))
+        if links:
+            check_forwarded(
+                config["ports"], certificate, urlsplit(links["zulip"]).hostname
+            )
+        else:
+            check_forwarded(config["ports"], certificate)
+
+    def publish_access(self, config: dict[str, Any]) -> None:
+        if config.get("access"):
+            cert = self.guest(
+                "cat", GUEST + "/private/zulip.crt", capture=True
+            ).decode()
+            access.sync(
+                self.name.removeprefix("campo-"),
+                config["access"],
+                config["instance_id"],
+                config["ports"],
+                cert,
+            )
+
+    def unpublish_access(self) -> None:
+        if self.state.is_file():
+            config = self.read()
+        elif self.pending.is_file():
+            config = json.loads(self.pending.read_text())["target"]
+        else:
+            return
+        if config.get("access"):
+            access.sync(
+                self.name.removeprefix("campo-"),
+                config["access"],
+                config["instance_id"],
+                config["ports"],
+            )
 
     @property
     def forwarding_log(self) -> Path:
@@ -497,7 +536,12 @@ class Sandbox:
                         raise port_conflict(service, port)
 
     def urls(self) -> None:
-        bindings = self.read()["ports"]
+        config = self.read()
+        links = access.urls(self.name.removeprefix("campo-"), config.get("access"))
+        if links:
+            print(f"Sandbox   {links['home']}")
+            return
+        bindings = config["ports"]
         print(f"Paperclip  http://127.0.0.1:{bindings['paperclip']}")
         print(f"Zulip      https://chat.campo.localhost:{bindings['zulip']}")
         print(f"Forgejo    http://127.0.0.1:{bindings['forgejo']}")
@@ -527,6 +571,7 @@ class Sandbox:
         return self.state.with_suffix(f".{self.read()['instance_id']}.repos")
 
     def destroy(self) -> None:
+        self.unpublish_access()
         if self.instance_status() is not None:
             self.run("delete", "--force", self.name)
         self.template.unlink(missing_ok=True)
@@ -682,6 +727,7 @@ def dispatch_existing(lab: Sandbox, args: argparse.Namespace) -> None:
             # Stream directly to stdout. Capturing would unnecessarily retain the secrets.
             lab.guest("cat", GUEST + "/private/credentials.txt")
         case "stop":
+            lab.unpublish_access()
             lab.run("stop", lab.name)
         case "destroy":
             if (

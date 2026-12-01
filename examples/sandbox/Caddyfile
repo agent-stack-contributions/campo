@@ -1,0 +1,22 @@
+{
+	admin unix//srv/campo-browser/admin.sock
+	auto_https disable_redirects
+	persist_config off
+	servers {
+		protocols h1 h2
+	}
+}
+
+(campo_browser) {
+	bind 192.0.2.10 100.64.0.10
+	tls /srv/campo-browser/fullchain.pem /srv/campo-browser/tls.key
+	@other not remote_ip 192.0.2.20 100.64.0.20
+	respond @other 403
+}
+
+import /srv/campo-browser/sites/*.caddy
+
+https://:8443 {
+	import campo_browser
+	respond 404
+}

@@ -59,6 +59,72 @@ The lead gets one hour per Paperclip run from the
 [shared timeout default](configuration.md#native-organization-reconciliation). To change
 it, set **Timeout seconds** in the agent's Hermes Gateway settings.
 
+## Open a sandbox from another device
+
+Browser access is optional. Set it in the YAML when you create the sandbox. Apply prints
+one HTTPS landing page with links to Paperclip, Forgejo and Zulip. Sign in to each app
+with the credentials from `campo sandbox credentials NAME`. Save them under the
+corresponding hostnames in your password manager.
+
+Set up [Caddy 2.11 or newer](https://caddyserver.com/docs/install) once on the Linux
+host running Campo. Run it as the trusted operator who runs the sandbox CLI. Copy the
+[example `Caddyfile`](../examples/sandbox/Caddyfile) to a private directory with mode
+`0700` and create its `sites` subdirectory. Edit the example with the host's private
+listen addresses, the allowed operator addresses and a TLS certificate for the sandbox
+DNS suffix. Start it with `caddy run --config /srv/campo-browser/Caddyfile` or run that
+command under your service manager. Keep its Unix admin socket inside the same
+directory. This is a shared listener for all sandboxes on the host.
+
+Copy [the browser YAML example](../examples/sandbox/browser.yml) and set the DNS suffix,
+HTTPS port and Caddy directory. Point private DNS for the suffix at the listener. A
+wildcard certificate for `*.sandbox.example.com` covers the landing page at
+`open-work.sandbox.example.com` and the app names, such as
+`paperclip-work.sandbox.example.com`. Use a certificate your devices trust. Set `port`
+to an available high port when another service owns `443` or when Caddy runs without
+permission to bind a low port. Use the same port in the fallback site in your
+`Caddyfile`.
+
+```sh
+./campo sandbox apply work ../browser.yml
+./campo sandbox credentials work
+```
+
+Every app uses the same destination port and its own hostname. Keep the application
+ports on loopback. Browser access also works over a private LAN without Tailscale.
+
+For Tailscale, point private DNS at the ingress host's Tailscale address. If your
+Tailscale policy needs a grant, add one for the operator group and ingress host. This
+example uses a group and a tag. Replace them with your own selectors, or use the ingress
+host's Tailscale IP for `dst`.
+
+```json
+{
+  "src": ["group:campo-operators"],
+  "dst": ["tag:campo-ingress"],
+  "ip": ["tcp:8443"]
+}
+```
+
+The same grant covers every sandbox hostname on that listener. If you also use the Caddy
+source allowlist, include the operator devices' Tailscale IPs there.
+[Tailscale grants](https://tailscale.com/docs/reference/syntax/grants)
+
+`stop` removes the routes and `up` restores the same URLs. `destroy` also removes the
+routes. If Caddy is offline, Campo removes the saved routes so Caddy can start without
+them. Choose browser origins when you create the sandbox. The apps store these URLs for
+sign-in and links. Use a fresh sandbox to adopt browser access. Hermes provisioning
+endpoints and the Hindsight data plane stay on their internal routes.
+
+On resume, Hermes can start before Zulip accepts connections. If you configured a model
+and the lead stops replying in Zulip, wait until you can sign in to Zulip and any active
+Paperclip tasks finish. Then restart the lead's Hermes container from the Lima host and
+send a fresh message in Zulip. Replace `work` with your sandbox name.
+
+```sh
+LIMA_HOME="${XDG_STATE_HOME:-$HOME/.local/state}/campo/vm" \
+  limactl shell campo-work docker restart campo-sandbox-hermes-campo-agent-1
+```
+
 ## Pause, resume or remove the sandbox
 
 ```sh

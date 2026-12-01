@@ -79,6 +79,27 @@ def package_settings(value: object, directory: Path) -> dict[str, Any] | None:
     return config
 
 
+def browser_access(value: object, directory: Path) -> dict[str, Any]:
+    config = mapping(value, {"domain", "port", "caddy_directory"}, "access")
+    domain = config.get("domain")
+    label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+    if (
+        not isinstance(domain, str)
+        or len(domain) > 189
+        or not re.fullmatch(rf"{label}(?:\.{label})+", domain)
+    ):
+        raise ValueError("access.domain must be a DNS suffix in lowercase")
+    port = config.get("port", 443)
+    integer(port, 1, 65535, "access.port")
+    return {
+        "domain": domain,
+        "port": port,
+        "caddy_directory": file_ref(
+            config.get("caddy_directory"), directory, "access.caddy_directory"
+        ),
+    }
+
+
 def load(path: Path, *, default_revision: Callable[[], str]) -> dict[str, Any]:
     try:
         from ruamel.yaml import YAML
@@ -92,7 +113,7 @@ def load(path: Path, *, default_revision: Callable[[], str]) -> dict[str, Any]:
     except YAMLError:
         # YAML exceptions can quote the input; never log its contents.
         raise ValueError("Invalid sandbox YAML (syntax or duplicate fields)") from None
-    conf = mapping(raw, {"revision", "vm", "model", "packages"}, "sandbox")
+    conf = mapping(raw, {"revision", "vm", "model", "packages", "access"}, "sandbox")
     vm = DEFAULT_VM | mapping(conf.get("vm", {}), set(DEFAULT_VM), "vm")
     for field, minimum, maximum in (
         ("cpus", 1, 128),
@@ -109,6 +130,11 @@ def load(path: Path, *, default_revision: Callable[[], str]) -> dict[str, Any]:
         "vm": vm,
         "model": model_settings(conf.get("model"), path.parent),
         **(
+            {"access": browser_access(conf["access"], path.parent)}
+            if "access" in conf
+            else {}
+        ),
+        **(
             {"packages": package_settings(conf.get("packages"), path.parent)}
             if "packages" in conf
             else {}
@@ -122,6 +148,8 @@ def applied(state: dict[str, Any]) -> dict[str, Any]:
     config = {"revision": revision(state["revision"]), "vm": vm, "model": model}
     if "packages" in state:
         config["packages"] = package_settings(state["packages"], Path.cwd())
+    if "access" in state:
+        config["access"] = browser_access(state["access"], Path.cwd())
     return config
 
 

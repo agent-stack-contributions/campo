@@ -139,7 +139,7 @@ def hermes_guest(guest, monkeypatch, *, fresh=True):
 
 
 def hermes_configuration(model, api_key=None):
-    inventory: dict[str, Any] = {"stack_components": {}, "stack_sensitive": {}}
+    inventory = install.config({"paperclip": 3100, "zulip": 8443, "forgejo": 3300})
     install.hermes_config(
         inventory,
         3100,

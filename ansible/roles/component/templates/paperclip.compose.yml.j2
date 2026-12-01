@@ -18,9 +18,14 @@ services:
     environment:
       PORT: "{{ component.value.port | default(3100) }}"
       DATABASE_URL: ${PAPERCLIP_DATABASE_URL:?Set the matching private database URL}
-      PAPERCLIP_PUBLIC_URL: {{ component.value.endpoint | to_json }}
+      PAPERCLIP_PUBLIC_URL: {{ component.value.browser_endpoint | default(component.value.endpoint) | to_json }}
       PAPERCLIP_AUTH_BASE_URL_MODE: explicit
-      PAPERCLIP_AUTH_PUBLIC_BASE_URL: {{ component.value.endpoint | to_json }}
+      PAPERCLIP_AUTH_PUBLIC_BASE_URL: {{ component.value.browser_endpoint | default(component.value.endpoint) | to_json }}
+{% if component.value.browser_endpoint is defined %}
+      PAPERCLIP_MANAGED_RUNTIME_PUBLIC_URL: {{ component.value.browser_endpoint | to_json }}
+      # Paperclip trusts the public auth URL above. Also admit the sandbox CLI on loopback.
+      BETTER_AUTH_TRUSTED_ORIGINS: {{ component.value.endpoint | to_json }}
+{% endif %}
       PAPERCLIP_DEPLOYMENT_MODE: authenticated
       PAPERCLIP_DEPLOYMENT_EXPOSURE: private
       HEARTBEAT_SCHEDULER_ENABLED: "{{ 'true' if component.value.run_scheduler | default(true) else 'false' }}"

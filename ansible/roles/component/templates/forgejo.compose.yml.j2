@@ -75,7 +75,7 @@ services:
     env_file: [.env]
     environment:
       FORGEJO__service__DISABLE_REGISTRATION: 'true'
-      FORGEJO__server__ROOT_URL: {{ component.value.endpoint | to_json }}
+      FORGEJO__server__ROOT_URL: {{ component.value.browser_endpoint | default(component.value.endpoint) | to_json }}
     # The starter's Forgejo HTTP port is reachable through loopback.
     ports: ["127.0.0.1:{{ component.value.port | default(3001) }}:3000"]
     volumes: ["data:/var/lib/gitea", "config:/etc/gitea"]

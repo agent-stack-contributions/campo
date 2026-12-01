@@ -272,6 +272,7 @@ def install_sandbox(request: dict[str, Any]) -> None:
         request.get("model"),
         request.get("api_key"),
         request.get("packages"),
+        request.get("browser_urls"),
     )
     verify(inventory(), request)
     if request.get("model"):
