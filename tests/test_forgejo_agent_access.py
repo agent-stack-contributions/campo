@@ -275,6 +275,30 @@ def test_hire_without_a_repository_does_not_need_forgejo_credentials(tmp_path):
     assert MODULE["check_setup"](policy, COMPANY, "general") is None
 
 
+def test_setup_returns_json_when_role_has_no_forgejo_team(service, tmp_path):
+    _, origin = service
+    policy = lifecycle_policy(tmp_path, origin)
+    result = subprocess.run(  # noqa: S603 -- local setup check with synthetic inputs
+        [
+            sys.executable,
+            str(RECIPE),
+            "--policy",
+            str(policy),
+            "--check",
+            COMPANY,
+            "general",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=True,
+    )
+
+    assert json.loads(result.stdout) == {
+        "error": "The hire's Paperclip role has no approved Forgejo team."
+    }
+
+
 def test_rejects_unapproved_project_profile_collision_and_team_drift(service):
     fixture, _ = service
     with pytest.raises(KeyError):
