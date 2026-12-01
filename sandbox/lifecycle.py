@@ -71,6 +71,8 @@ def operation(lab: "Sandbox", desired: dict[str, Any]) -> tuple[str, dict[str, A
         raise RuntimeError(
             "Browser hostnames are fixed at creation; use a new sandbox."
         )
+    if previous.get("organization") != desired.get("organization"):
+        raise RuntimeError("The organization seed applies to a new sandbox.")
     if bool(previous["model"]) != bool(desired["model"]):
         raise RuntimeError(
             "Adding or removing the agent changes the deployment topology; use a separate sandbox."

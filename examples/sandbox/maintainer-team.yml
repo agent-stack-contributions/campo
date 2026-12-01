@@ -1,0 +1,22 @@
+---
+# Select the model and port offered by your host gateway.
+model:
+  name: local-model
+  port: 18768
+organization:
+  lead_instructions: |
+    Coordinate a maintenance backlog. Describe outcomes in Paperclip and
+    delegate implementation and review. Keep routine changes small.
+  peers:
+    - id: maintenance
+      name: Maintenance
+      can_hire: true
+      instructions: |
+        Own maintenance changes. Read the issue and the upstream docs before you
+        change behavior. Keep the patch focused and record how you tested it.
+    - id: review
+      name: Review
+      can_hire: false
+      instructions: |
+        Review from your own checkout. Check correctness, tests and ease of
+        maintenance. Record the reviewed commit and any changes needed.

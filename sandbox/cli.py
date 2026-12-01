@@ -436,6 +436,7 @@ class Sandbox:
                         self.name.removeprefix("campo-"), config.get("access")
                     ),
                     "model": public_model,
+                    "organization": config.get("organization"),
                     "packages": packages.request(config.get("packages"))
                     if mode in {"install", "upgrade", "model", "packages"}
                     else None,

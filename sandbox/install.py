@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from sandbox import capacity, packages, team
+from sandbox import capacity, organization, packages, team
 from sandbox.health import MODEL_HOST, check_hermes_model
 from sandbox.services import (
     CHAT,
@@ -434,7 +434,9 @@ def hermes_config(
                 "env_file": str(env),
                 "configuration": settings,
                 "instructions": (
-                    (ROOT / "sandbox/team-lead.md").read_text()
+                    organization.coordinator_instructions(
+                        PRIVATE / "team", (ROOT / "sandbox/team-lead.md").read_text()
+                    )
                     if configured.lead_key
                     else "Work on assigned tasks and record the result in Paperclip."
                 ),
@@ -560,7 +562,7 @@ def main(
     model: dict[str, Any] | None = None,
     api_key: str | None = None,
     package_config: dict[str, Any] | None = None,
-    browser_urls: dict[str, str] | None = None,
+    deployment: dict[str, Any] | None = None,
 ) -> None:
     os.umask(0o077)
     require_guest()
@@ -579,7 +581,8 @@ def main(
         (PRIVATE / "model.json").write_text(json.dumps(model) + "\n")
     prepare_files()
     packages.configure(PRIVATE, package_config)
-    inventory = config(ports, browser_urls)
+    deployment = deployment or {}
+    inventory = config(ports, deployment.get("browser_urls"))
     native = {
         name: values["endpoint"]
         for name, values in inventory["stack_components"].items()
@@ -601,7 +604,7 @@ def main(
     if model is not None:
         inventory["stack_components"]["forgejo"]["gateway_network"] = NETWORK
         managed = cache.managed_hermes(cached=image is not None)
-        prepare_team(managed, model, api_key)
+        prepare_team(managed, model, api_key, deployment.get("organization"))
     if model is None:
         inventory["stack_components"]["paperclip"].pop("ca_bundle_file")
     play(inventory)
@@ -617,7 +620,12 @@ def main(
     (PRIVATE / "installed").touch()
 
 
-def prepare_team(image: str, model: dict[str, Any], key: str | None) -> None:
+def prepare_team(
+    image: str,
+    model: dict[str, Any],
+    key: str | None,
+    seed: dict[str, Any] | None = None,
+) -> None:
     file = PRIVATE / "paperclip.compose.json"
     overlay = json.loads(file.read_text())
     addition = team.compose(ROOT, PRIVATE, image, STATE / "paperclip/task-helper")
@@ -633,6 +641,8 @@ def prepare_team(image: str, model: dict[str, Any], key: str | None) -> None:
     packages.update_overlay(file, team.workers(PRIVATE), PRIVATE)
     capacity.enable(ROOT, PRIVATE, STATE)
     save_team_model_key(key)
+    if seed is not None:
+        organization.save(PRIVATE / "team", seed)
 
 
 def save_team_model_key(key: str | None) -> None:
