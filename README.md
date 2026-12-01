@@ -73,8 +73,10 @@ cp examples/sandbox/local-model.yml ../work.yml
 
 Campo links the imported repository to the **Sandbox** project. In Paperclip, open
 **Sandbox**, describe the work and assign it to **Campo Agent**. Ask the lead to hand
-off implementation and review. It can hire teammates with their own Hermes profiles and
-Forgejo credentials.
+off implementation and review. When the lead hires a teammate, Campo starts a private
+Hermes worker if needed. Paperclip controls who can hire. Each teammate gets a Forgejo
+credential for the project. Engineers can push branches. Other roles can read the code
+and review pull requests.
 
 Follow the work in Paperclip and the pull request in Forgejo. You can talk to the lead
 in Zulip. Once the change is ready, follow the

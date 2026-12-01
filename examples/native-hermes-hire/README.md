@@ -48,7 +48,8 @@ The example gives each profile a key scoped to one project.
    the agent to use its report tool with the issue ID and current run ID. To retire
    after work settles, use Paperclip's native termination action.
 
-Use [profile.compose.yml](profile.compose.yml) once per simultaneously running managed
+Campo sandboxes start isolated workers as needed. For a standalone deployment, use
+[profile.compose.yml](profile.compose.yml) once per simultaneously running managed
 profile. Use Docker Compose and Docker Engine versions that support volume subpaths.
 Give each slot its own Compose project, worker and Dashboard, non-root UID and GID,
 profile volume, and supervisor volume. List each slot in `slots` with its gateway port,

@@ -278,11 +278,12 @@ index 533cf186..20aa11ed 100644
    rootAgentId: string,
 diff --git a/server/src/services/hermes-gateway-lifecycle.ts b/server/src/services/hermes-gateway-lifecycle.ts
 new file mode 100644
-index 00000000..c676ea9f
+index 00000000..7565465e
 --- /dev/null
 +++ b/server/src/services/hermes-gateway-lifecycle.ts
-@@ -0,0 +1,274 @@
+@@ -0,0 +1,307 @@
 +import { randomBytes } from "node:crypto";
++import { createConnection } from "node:net";
 +import { readFile } from "node:fs/promises";
 +import { and, eq, ne, sql } from "drizzle-orm";
 +import { agents, projects, type Db } from "@paperclipai/db";
@@ -372,13 +373,37 @@ index 00000000..c676ea9f
 +  });
 +}
 +
++// Only the sandbox's trusted deployment process owns this socket. The request asks
++// for one more standard worker and supplies no image, paths or Docker arguments.
++function addRuntime(socketPath: string, count: number): Promise<void> {
++  return new Promise((resolve, reject) => {
++    const socket = createConnection(socketPath);
++    socket.setEncoding("utf8");
++    socket.setTimeout(75_000);
++    let response = "";
++    socket.on("error", reject);
++    socket.on("timeout", () => socket.destroy(new Error("Timed out starting a Hermes worker")));
++    socket.on("connect", () => socket.end(`${count}\n`));
++    socket.on("data", (chunk: string) => {
++      response += chunk;
++      if (response.length > 32) socket.destroy(new Error("Invalid Hermes capacity response"));
++    });
++    socket.on("end", () => {
++      if (response.trim() === "ready") resolve();
++      else reject(new Error("The sandbox could not start another Hermes worker"));
++    });
++  });
++}
++
 +async function reserveConnection(
-+  db: Db, snapshot: LifecycleAgent, { policy, digest }: Awaited<ReturnType<typeof loadManagedHermesPolicy>>,
++  db: Db, snapshot: LifecycleAgent, gatewayHost: string,
 +): Promise<boolean> {
 +  return db.transaction(async transaction => {
 +    const tx = transaction as unknown as Db;
 +    // All Paperclip processes sharing this database reserve from the same port pool.
-+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${origin(policy.gatewayHost).origin}, 0))`);
++    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${origin(gatewayHost).origin}, 0))`);
++    const { policy, digest } = await loadManagedHermesPolicy(snapshot.companyId);
++    if (policy.gatewayHost !== gatewayHost) return false;
 +    const agent = await lockedAgent(tx, snapshot);
 +    if (!agent) return false;
 +    const { managedProfileAuthorizedBy: requester, managedProfilePolicyDigest } = agent.adapterConfig;
@@ -411,7 +436,13 @@ index 00000000..c676ea9f
 +      .map(value => URL.canParse(value) ? new URL(value) : null)
 +      .filter(url => url?.hostname === origin(policy.gatewayHost).hostname)
 +      .map(url => Number(url?.port)));
-+    const slot = policy.slots.find(candidate => !occupied.has(candidate.port));
++    let slot = policy.slots.find(candidate => !occupied.has(candidate.port));
++    if (!slot && process.env.PAPERCLIP_HERMES_CAPACITY_SOCKET) {
++      await addRuntime(process.env.PAPERCLIP_HERMES_CAPACITY_SOCKET, policy.slots.length + 1);
++      const refreshed = await loadManagedHermesPolicy(snapshot.companyId);
++      if (refreshed.digest !== digest || !await lockedAgent(tx, snapshot)) return false;
++      slot = refreshed.policy.slots.find(candidate => !occupied.has(candidate.port));
++    }
 +    if (!slot) throw new Error("No managed Hermes gateway port is available");
 +
 +    const profile = profileFor(agent);
@@ -540,9 +571,11 @@ index 00000000..c676ea9f
 +  const [row] = await db.select({ type: agents.adapterType, config: agents.adapterConfig }).from(agents)
 +    .where(and(eq(agents.companyId, snapshot.companyId), eq(agents.id, snapshot.id)));
 +  if (row?.type !== "hermes_gateway" || row.config.managedProfile !== true) return "complete" as const;
-+  const binding = await loadManagedHermesPolicy(snapshot.companyId);
-+  if (snapshot.lifecycleState === "preparing" && !await reserveConnection(db, snapshot, binding)) return "pending" as const;
-+  const { policy } = binding;
++  let { policy } = await loadManagedHermesPolicy(snapshot.companyId);
++  if (snapshot.lifecycleState === "preparing") {
++    if (!await reserveConnection(db, snapshot, policy.gatewayHost)) return "pending" as const;
++    ({ policy } = await loadManagedHermesPolicy(snapshot.companyId));
++  }
 +
 +  return db.transaction(async transaction => {
 +    const tx = transaction as unknown as Db;
@@ -558,10 +591,10 @@ index 00000000..c676ea9f
 +}
 diff --git a/server/src/services/hermes-gateway-policy.ts b/server/src/services/hermes-gateway-policy.ts
 new file mode 100644
-index 00000000..500f84c3
+index 00000000..c82a3397
 --- /dev/null
 +++ b/server/src/services/hermes-gateway-policy.ts
-@@ -0,0 +1,94 @@
+@@ -0,0 +1,102 @@
 +import { createHash } from "node:crypto";
 +import { readFile } from "node:fs/promises";
 +import type { Db } from "@paperclipai/db";
@@ -585,7 +618,7 @@ index 00000000..500f84c3
 +  allowReportingLineHires: z.boolean().default(false),
 +}).and(z.union([
 +  z.object({
-+    slots: z.array(slotSchema).min(1).max(256),
++    slots: z.array(slotSchema),
 +    ports: z.never().optional(),
 +    adminUrl: z.never().optional(),
 +    adminTokenFile: z.never().optional(),
@@ -613,6 +646,14 @@ index 00000000..500f84c3
 +  if (!file) throw new Error("No managed Hermes profile policy is configured");
 +  const contents = await readFile(file, "utf8");
 +  const policy = policySchema.parse(JSON.parse(contents));
++  // The trusted sandbox process can append capacity without changing what the
++  // manager was authorized to hire. The digest covers the approved profile policy.
++  const registry = process.env.PAPERCLIP_HERMES_RUNTIME_REGISTRY;
++  if (registry) {
++    policy.slots.push(...z.array(slotSchema).parse(JSON.parse(await readFile(registry, "utf8"))));
++  } else if (policy.slots.length === 0) {
++    throw new Error("No managed Hermes gateway is configured");
++  }
 +  if (policy.companyId !== companyId) throw new Error("Managed Hermes profiles are unavailable for this company");
 +  const ports = new Set<number>();
 +  const managementOrigins = new Set<string>();

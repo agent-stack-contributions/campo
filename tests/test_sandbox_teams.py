@@ -7,16 +7,21 @@ from unittest.mock import Mock
 
 import pytest
 
-from sandbox import forge, install, team
+from sandbox import capacity, forge, install, team
 from sandbox import guest as sandbox_guest
 from sandbox.services import Api, ApiError
 
 
-def test_default_team_composes_two_isolated_slots(tmp_path):
+def test_team_starts_empty_and_keeps_registered_workers_isolated(tmp_path):
     source = Path(__file__).resolve().parents[1]
     bridge = tmp_path / "paperclip" / "task-helper"
     env = tmp_path / "paperclip.env"
     env.write_text("UNCHANGED=fixture\n")
+    empty = team.compose(source, tmp_path, "fixture/hermes:local", bridge)
+    assert list(empty["services"]) == ["server"]
+    registered = [(11001, 18642, 18643), (11002, 18644, 18645)]
+    registry = tmp_path / "team" / team.REGISTRY
+    registry.write_text(json.dumps([team.slot_entry(slot) for slot in registered]))
     overlay = team.compose(source, tmp_path, "fixture/hermes:local", bridge)
     assert team.compose(source, tmp_path, "fixture/hermes:local", bridge) == overlay
     assert env.read_text().count("HERMES_PROFILE_IMAGE=") == 1
@@ -46,7 +51,7 @@ def test_default_team_composes_two_isolated_slots(tmp_path):
         "/etc/paperclip/forgejo-agent-access.json"
     )
     stores = set()
-    for uid, _, _ in team.SLOTS:
+    for uid, _, _ in registered:
         slot = f"slot-{uid}"
         worker = services[slot]
         dashboard = services[slot + "-dashboard"]
@@ -79,9 +84,32 @@ def test_managed_policy_keeps_slots_private_and_admits_reporting_line(tmp_path):
     assert policy["allowReportingLineHires"] is True
     assert policy["paperclipApiUrl"] == "http://127.0.0.1:53100"
     assert policy["projectId"] == "fixture-project"
-    assert [slot["port"] for slot in policy["slots"]] == [18642, 18643]
-    keys = [slot["adminTokenFile"] for slot in policy["slots"]]
-    assert len(set(keys)) == 2
+    assert policy["slots"] == []
+
+
+def test_capacity_grows_and_retries_without_changing_hire_policy(tmp_path, monkeypatch):
+    directory = tmp_path / "team"
+    directory.mkdir()
+    original = team.slot_entry((11001, 18642, 9119))
+    policy = directory / team.POLICY
+    policy.write_text(
+        json.dumps({"slots": [original], "paperclipApiUrl": "http://127.0.0.1:18644"})
+    )
+    digest_input = policy.read_bytes()
+    deploy = Mock()
+    monkeypatch.setattr(capacity, "deploy", deploy)
+
+    for target in (2, 2, 3, 4):
+        capacity.grow(tmp_path, tmp_path, tmp_path, target)
+
+    assert deploy.call_count == 3
+    assert policy.read_bytes() == digest_input
+    slots = team.slots(tmp_path)
+    assert len(slots) == 4
+    ports = [port for _, gateway, dashboard in slots for port in (gateway, dashboard)]
+    assert len(set(ports)) == 8
+    assert 18644 not in ports
+    assert slots[0] == (11001, 18642, 9119)
 
 
 def test_first_repository_uses_team_and_later_import_uses_owner(tmp_path, monkeypatch):

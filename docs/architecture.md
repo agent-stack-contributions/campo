@@ -40,18 +40,18 @@ An ordinary start or update should use the same command and YAML. Keep the preci
 revision in the applied state. Use the recovery path if an update fails. Keep the host
 and production-specific configuration outside the shared recipes.
 
-The sandbox creates one standing Hermes agent when you supply a model. The
-[managed-profile recipe](../examples/native-hermes-hire/README.md) handles hiring and
-Forgejo credentials. The sandbox still needs to use that recipe for the full team
-workflow.
+The sandbox creates a standing Hermes lead when you supply a model. Paperclip authorizes
+hires and the [managed-profile recipe](../examples/native-hermes-hire/README.md) sets up
+their identities and Forgejo credentials. The sandbox uses its existing Compose project
+to start workers as needed.
 
 ## Access and credentials
 
 A manager with Paperclip's **Can create new agents** permission can use the
 reporting-line policy to hire within its own branch. Managers must use approved presets
-and projects within their existing grants. The operator sets those grants and the pool
-of slots that Paperclip can reserve. Each managed profile has its own store and
-credentials. The role policy sets which tools, models and projects the agent may use.
+and projects within their existing grants. The operator sets those grants. Each managed
+profile has its own store and credentials. The role policy sets which tools, models and
+projects the agent may use.
 
 Forgejo records checks and independent reviews on the proposed commit. A separate
 delivery account merges through native branch protection. Keep the Docker socket,

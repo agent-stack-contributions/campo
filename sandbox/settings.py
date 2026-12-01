@@ -125,12 +125,12 @@ def applied(state: dict[str, Any]) -> dict[str, Any]:
     return config
 
 
-def document(value: dict[str, Any]) -> str:
+def document(value: dict[str, Any] | list[dict[str, Any]]) -> str:
     # JSON is a YAML subset; quote strings without interpolating operator inputs.
     return json.dumps(value, indent=2) + "\n"
 
 
-def atomic_json(path: Path, value: dict[str, Any]) -> None:
+def atomic_json(path: Path, value: dict[str, Any] | list[dict[str, Any]]) -> None:
     temporary = path.with_suffix(path.suffix + ".tmp")
     fd = os.open(
         temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600

@@ -20,9 +20,11 @@ members outside its configured list. Forgejo combines access from all teams, so 
 plugin's accounts out of unrelated teams.
 
 The access policy pairs a Paperclip company and project with one Forgejo repository. Its
-`roles` map pairs native Paperclip roles with the approved Forgejo roles. The managed
-Hermes policy supplies the project and the reserved gateway and Dashboard. The request
-body and task workspace can't select a grant.
+`roles` map pairs native Paperclip roles with the approved Forgejo roles. Set
+`defaultRole` to give other Paperclip roles access to the same repo. The sandbox uses
+the reviewer team for this default. The managed Hermes policy supplies the project and
+the reserved gateway and Dashboard. The request body and task workspace can't select a
+grant.
 
 ```json
 {
@@ -37,7 +39,8 @@ body and task workspace can't select a grant.
         "owner": "example-org",
         "repo": "example-project",
         "teams": { "developer": 101, "reviewer": 102 },
-        "roles": { "engineer": "developer", "qa": "reviewer" }
+        "roles": { "engineer": "developer", "qa": "reviewer" },
+        "defaultRole": "reviewer"
       }
     }
   }
@@ -65,9 +68,8 @@ separate.
 When you start Paperclip with this overlay, it installs the bundled plugin and loads it
 through its normal plugin lifecycle. The overlay makes the plugin mandatory for managed
 hires. Paperclip refuses a hire before reserving a slot if the plugin is unavailable,
-the role has no approved Forgejo team, or the setup credentials fail validation. Check
-the hire error for the missing input. Forgejo hosting on its own doesn't use the
-overlay.
+the policy gives the role no team, or the setup credentials fail validation. Check the
+hire error for the missing input. Forgejo hosting on its own doesn't use the overlay.
 
 An authorized manager uses Paperclip's normal hire flow and chooses an approved role
 such as Engineer or QA. The account name is `pc-` followed by the agent's UUID without
