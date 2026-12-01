@@ -373,8 +373,7 @@ def hermes_config(
                         "networks": {"model": {"gw_priority": 1}},
                         "volumes": [
                             f"{ROOT}/examples/native-hermes-hire/report.py:/opt/native-hire/report.py:ro",
-                            f"{STATE}/paperclip/upstream/packages/adapters/hermes/skills/paperclip-task-bridge/"
-                            "paperclip-task.mjs:/opt/native-hire/paperclip-task.mjs:ro",
+                            f"{STATE}/paperclip/task-helper:/opt/native-hire/task-helper:ro",
                         ],
                     }
                 },
@@ -572,11 +571,11 @@ def main(
     inventory["stack_components"]["paperclip"]["runtime_image"] = (
         cache.paperclip_runtime(specs["paperclip"], cached=image is not None)
     )
+    inventory["stack_components"]["paperclip"]["stage_task_helper"] = model is not None
     prepare_dispatch(with_agent=model is not None)
     if model is not None:
         inventory["stack_components"]["forgejo"]["gateway_network"] = NETWORK
         managed = cache.managed_hermes(cached=image is not None)
-        inventory["stack_components"]["paperclip"]["stage_task_helper"] = True
         prepare_team(managed, model, api_key)
     if model is None:
         inventory["stack_components"]["paperclip"].pop("ca_bundle_file")
@@ -594,9 +593,7 @@ def main(
 def prepare_team(image: str, model: dict[str, Any], key: str | None) -> None:
     file = PRIVATE / "paperclip.compose.json"
     overlay = json.loads(file.read_text())
-    addition = team.compose(
-        ROOT, PRIVATE, image, STATE / "paperclip/paperclip-task.mjs"
-    )
+    addition = team.compose(ROOT, PRIVATE, image, STATE / "paperclip/task-helper")
     server = overlay["services"]["server"]
     server["environment"].update(addition["services"]["server"].pop("environment"))
     server.update(addition["services"].pop("server"))

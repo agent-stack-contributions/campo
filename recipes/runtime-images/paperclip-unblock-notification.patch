@@ -1,0 +1,32 @@
+diff --git a/server/src/routes/issues.ts b/server/src/routes/issues.ts
+index 16879efb..8596d4fb 100644
+--- a/server/src/routes/issues.ts
++++ b/server/src/routes/issues.ts
+@@ -16116,6 +16116,7 @@ export function issueRoutes(
+         let ownerNotifiedAt: Date | null = null;
+         await deliverAgentUnblockNotification({
+           issue: blockedIssue,
++          actorAgentId: actor.agentId,
+           wakeup: heartbeat.wakeup,
+           markNotified: async (blockedOwnerNotifiedAt) => {
+             ownerNotifiedAt = blockedOwnerNotifiedAt;
+diff --git a/server/src/services/routable-blocked.ts b/server/src/services/routable-blocked.ts
+index d2b91b77..75e00df6 100644
+--- a/server/src/services/routable-blocked.ts
++++ b/server/src/services/routable-blocked.ts
+@@ -22,6 +22,7 @@ export function isProspectiveBlockedTransition(issue: RoutableBlockedIssue): iss
+ 
+ export async function deliverAgentUnblockNotification(input: {
+   issue: RoutableBlockedIssue;
++  actorAgentId?: string | null;
+   wakeup: (agentId: string, options: {
+     source: "automation";
+     triggerDetail: "system";
+@@ -40,6 +41,7 @@ export async function deliverAgentUnblockNotification(input: {
+ 
+   const owner = issue.unblockDescriptor.owner;
+   if (owner === "board" || !("agentId" in owner)) return false;
++  if (owner.agentId === input.actorAgentId) return false;
+ 
+   await input.wakeup(owner.agentId, {
+     source: "automation",

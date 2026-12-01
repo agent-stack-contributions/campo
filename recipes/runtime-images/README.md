@@ -25,7 +25,9 @@ partition is small.
 [pins.env](pins.env) records public base images, upstream source revisions, contribution
 tips, and the observed image digests. The patches are backports: the contribution
 branches target newer upstream source than the pinned release. The baseline produces the
-same readiness changes as the live images.
+same readiness changes as the live images. The unblock notification backport comes from
+[Paperclip commit 738c1011](https://github.com/henss/paperclip/commit/738c1011ffd9da9dddd68e788f5fe05b3028a90a).
+The build applies the checked-in patch to the pinned base.
 
 For the reporting-line image, `PAPERCLIP_REPORTING_LINE_MANIFEST` records the result
 from Buildx 0.39.1 and BuildKit 0.35.0. `PAPERCLIP_PRODUCTION_MANIFEST` records the
@@ -79,6 +81,7 @@ out of the reporting-line image.
 - [Paperclip managed profile lifecycle](https://github.com/henss/paperclip/commit/1c3dedbf8b7b0427e50d4912a84d7bd1bd33c357)
 - [Paperclip reporting-line hiring](https://github.com/henss/paperclip/commit/4c5e49380d7448f59d056c5efb79bc707362ebc8)
 - [Paperclip workspace handoff](https://github.com/paperclipai/paperclip/pull/23217)
+- [Paperclip blocked reports](https://github.com/paperclipai/paperclip/pull/23317)
 - [Hermes s6 retirement](https://github.com/henss/hermes-agent/commit/a26a9f11e9e3d0ea087f5928abfe84696eeeb94d)
 
 The Hermes managed patch also lets a separate Dashboard process reach the worker's s6

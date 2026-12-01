@@ -164,7 +164,7 @@ def main():
                         f"HERMES_PROFILE_GID={uid}",
                         "HERMES_PROFILE_GATEWAY_PORT=18642",
                         f"HERMES_ADMIN_TOKEN_FILE={token}",
-                        f"PAPERCLIP_TASK_BRIDGE_FILE={args.task_bridge.resolve()}",
+                        f"PAPERCLIP_TASK_BRIDGE_DIR={args.task_bridge.resolve().parent}",
                         "",
                     ]
                 )

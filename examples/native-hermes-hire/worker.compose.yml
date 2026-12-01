@@ -17,5 +17,5 @@ services:
           subpath: active
       - supervisor:/run/hermes-service
       - ./report.py:/opt/native-hire/report.py:ro
-      - ${PAPERCLIP_TASK_BRIDGE_FILE:?Set the pinned task
-        helper}:/opt/native-hire/paperclip-task.mjs:ro
+      - ${PAPERCLIP_TASK_BRIDGE_DIR:?Set the directory holding the pinned task
+        helper}:/opt/native-hire/task-helper:ro

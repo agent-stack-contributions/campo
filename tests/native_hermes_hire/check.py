@@ -10,6 +10,8 @@ import tempfile
 import time
 from pathlib import Path
 
+from tests.native_hermes_hire import reporting
+
 HERE = Path(__file__).resolve().parent
 RECIPE = HERE.parents[1] / "examples" / "native-hermes-hire"
 PYTHON = "/opt/hermes/.venv/bin/python"
@@ -130,7 +132,7 @@ class Fixture:
                     f"HERMES_PROFILE_POLICY_FILE={self.policy}",
                     f"HERMES_ADMIN_TOKEN_FILE={token}",
                     f"PAPERCLIP_HERMES_ADMIN_TOKEN_FILE={token}",
-                    f"PAPERCLIP_TASK_BRIDGE_FILE={args.task_bridge.resolve()}",
+                    f"PAPERCLIP_TASK_BRIDGE_DIR={args.task_bridge.resolve().parent}",
                 )
             )
             + "\n"
@@ -345,30 +347,31 @@ networks:
         )
         return caller
 
-    def report(self, agent: str, project: str) -> None:
-        issue = self.board.expect(
-            f"/api/companies/{self.company}/issues",
-            {
-                "title": "Fixture assignment",
-                "projectId": project,
-            },
-            status=201,
+    def report(self, agent: str, project: str, status: str = "done") -> None:
+        issue = reporting.create_issue(
+            self.board, self.company, project, f"Fixture {status} for {agent[:8]}"
         )
         path = f"/api/issues/{issue['id']}"
         self.board.expect(
             path,
             {
-                "description": f"Fixture issue {issue['identifier']}. Store the memory marker and report the result.",
+                "description": f"Fixture issue {issue['identifier']}. Report {status}. Store the memory marker.",
                 "assigneeAgentId": agent,
                 "status": "todo",
             },
             method="PATCH",
         )
-        eventually(
+        reported = eventually(
             "reported issue",
             lambda: self.board.expect(path),
-            lambda row: row["status"] == "done",
+            lambda row: row["status"] == status,
         )
+        if status == "blocked":
+            assert reported["blockedOwnerNotifiedAt"] is None
+            assert reported["unblockDescriptor"] == {
+                "owner": {"agentId": agent},
+                "action": "Retry after the fixture mirror is back online.",
+            }
         comment = next(
             c
             for c in self.board.expect(path + "/comments")
@@ -377,17 +380,8 @@ networks:
         run = self.board.expect(f"/api/heartbeat-runs/{comment['createdByRunId']}")
         assert run["agentId"] == agent
         assert run["issueId"] == issue["id"]
-        print(
-            json.dumps(
-                {
-                    "status": "done",
-                    "issue": issue["id"],
-                    "comment": comment["id"],
-                    "run": comment["createdByRunId"],
-                }
-            ),
-            flush=True,
-        )
+        evidence = {"status": status, "issue": issue["id"], "comment": comment["id"]}
+        print(json.dumps(evidence | {"run": comment["createdByRunId"]}), flush=True)
 
     def key(self, profile: str, name: str) -> str:
         env = str(
@@ -490,6 +484,10 @@ def main() -> None:
                 agent, profile = fixture.hire(caller, endpoint)
                 fixture.check_isolation(profile)
                 fixture.report(agent, project)
+                fixture.report(agent, project, "blocked")
+                reporting.check_operator_unblock_notification(
+                    fixture.board, fixture.company, agent, project
+                )
                 fixture.retire(agent, profile)
                 fixture.check_retired_memory(profile)
         finally:
