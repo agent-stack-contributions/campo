@@ -4,9 +4,9 @@ Use this design when Campo develops Campo across projects. It gives the team sta
 perspectives on product, design, implementation and testing. Keep the people and tools
 that can challenge a change separate from the people building it.
 
-The [sandbox quick start](sandbox.md) creates one lead when you configure a model. This
-guide proposes a team for longer-lived development. The owner seeds the five standing
-roles and selects their permissions before starting the first project.
+The [sandbox quick start](sandbox.md) creates one lead when you configure a model. Use
+the [Campo development seed](../examples/sandbox/campo-development.yml) for work on
+Campo over time. The owner selects the seed and its grants before starting a project.
 
 ## Standing roles
 
@@ -90,26 +90,43 @@ decisions and accepted changes in Paperclip or the repository. Keep credentials 
 private memory out of the source tree. Make any memory transfer between sandboxes an
 explicit operator choice.
 
-## Seed the next sandbox
+## Start the team
 
-1. Start a fresh sandbox from the protected `main` branch, then import Campo as its
-   Paperclip project workspace. Use the existing sandbox recipes for the model, package
-   access and browser routes. Keep external Git and production credentials on the host.
-2. Use the seeded lead for coordination and create the four peer heads through native
-   Paperclip administration. Give them approved Hermes profiles and separate Forgejo
-   identities. Verify that a head can hire in its own line and can't change a peer's
-   teammate. Confirm an agent can push a project branch, an independent review counts
-   and a branch writer without merge authority can't merge to `main`.
-3. Give the Project Lead a real feature brief. Watch who challenges the design, who
-   writes the code and who verifies it. Check that the team records decisions and tests
-   the documented path. Adjust the charters or permissions when evidence shows a gap.
-4. Export the reviewed revision through the
-   [sandbox handoff](sandbox.md#collect-the-tested-commit). Open the public PR from the
-   trusted host through the usual Campo delivery path.
+Copy the [Campo development seed](../examples/sandbox/campo-development.yml). For a
+smaller group, use the [maintenance team seed](../examples/sandbox/maintainer-team.yml).
+Set the model and port for your host. Keep site-specific settings and secret references
+in your deployment copy.
+
+```sh
+cp examples/sandbox/campo-development.yml ../campo-dev.yml
+# Edit the model name and port.
+./campo sandbox apply work ../campo-dev.yml
+./campo sandbox repo add work campo . --ref HEAD
+```
+
+In the YAML, `organization.lead_instructions` adds a charter to the standing **Campo
+Agent** lead. Each entry under `organization.peers` gives a peer a stable seed `id`, a
+display `name`, `instructions` and a `can_hire` setting. Omit `organization` for the
+one-lead quick start.
+
+The first repository import creates the peers as top-level Paperclip agents. The managed
+worker recipe provides separate Hermes stores, reporting keys and project Forgejo
+access. Campo writes each charter to the role's native Hermes profile. It gives each
+peer a Paperclip key with that agent's own permissions. The lead retains its existing
+Zulip identity.
+
+For these seeds, the sandbox owner starts as the sole account on the merge allowlist.
+Native branch protection still requires an independent approval. You can admit a
+separate delivery identity in Forgejo when you need one.
+
+If an import stops partway through, repeat it with the same repository and commit. Campo
+reuses peers from the same seed. A completed seed leaves the roster and merge rules to
+the team and owner. To change the seed, use a fresh sandbox.
+
+Give the lead a real feature brief in Paperclip. Watch who challenges the design, writes
+the code and verifies it. Export the reviewed revision through the
+[sandbox handoff](sandbox.md#collect-the-tested-commit) and open the public PR from the
+trusted host through the usual Campo delivery path.
 
 Before removing the previous sandbox, collect any candidate commits and decisions that
 still matter. Decide which agent memories to carry over.
-
-After the first run, turn the parts worth repeating into an example configuration that
-the shared recipes can apply. Use native setup and review controls. Keep the choice of
-roles and the way they collaborate open to the team.
