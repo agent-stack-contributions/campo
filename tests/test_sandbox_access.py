@@ -1,11 +1,14 @@
 """Sandbox browser URLs, native origins and transactional route updates."""
 
+import io
+import socket
+import ssl
 import subprocess
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
 import pytest
 
-from sandbox import access, install, settings
+from sandbox import access, health, install, settings
 
 
 def test_browser_urls_keep_app_origins_and_internal_bindings_separate(tmp_path):
@@ -39,6 +42,31 @@ def test_untrusted_domain_is_rejected(tmp_path):
         )
 
 
+def test_forwarded_zulip_uses_loopback_with_browser_tls_name(monkeypatch):
+    browser_host = "zulip-work.sandbox.example.com"
+    plain = MagicMock()
+    plain.__enter__.return_value = plain
+    connect = Mock(return_value=plain)
+    tls = Mock()
+    tls.makefile.return_value = io.BytesIO(
+        b'HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{"zulip_version":"1"}'
+    )
+    context = Mock()
+    context.wrap_socket.return_value = tls
+    monkeypatch.setattr(socket, "create_connection", connect)
+    monkeypatch.setattr(ssl, "create_default_context", Mock(return_value=context))
+    monkeypatch.setattr(health, "ENDPOINTS", {"zulip": health.ENDPOINTS["zulip"]})
+
+    health.check_forwarded({"zulip": 45000}, "guest cert", browser_host)
+
+    connect.assert_called_once_with(("127.0.0.1", 45000), timeout=5)
+    context.wrap_socket.assert_called_once_with(plain, server_hostname=browser_host)
+    assert (
+        b"Host: zulip-work.sandbox.example.com:45000\r\n"
+        in tls.sendall.call_args.args[0]
+    )
+
+
 def test_routes_reload_once_and_restore_files_when_reload_fails(tmp_path, monkeypatch):
     sites = tmp_path / "sites"
     sites.mkdir()
@@ -49,6 +77,7 @@ def test_routes_reload_once_and_restore_files_when_reload_fails(tmp_path, monkey
     }
     ports = {"paperclip": 3100, "forgejo": 3300, "zulip": 45000}
     monkeypatch.setattr(access, "directory", lambda _config: tmp_path)
+    monkeypatch.setattr(access, "admin_available", lambda _root: True)
     reload_ = Mock()
     monkeypatch.setattr(subprocess, "run", reload_)
     access.sync("work", config, "original", ports, "sandbox cert")
@@ -67,3 +96,31 @@ def test_routes_reload_once_and_restore_files_when_reload_fails(tmp_path, monkey
     reload_.side_effect = None
     access.sync("work", config, "original", ports)
     assert not list(sites.iterdir())
+
+
+@pytest.mark.parametrize("stale_socket", [False, True])
+def test_withdraw_routes_with_caddy_offline(
+    tmp_path, monkeypatch, capsys, stale_socket
+):
+    monkeypatch.chdir(tmp_path)
+    sites = tmp_path / "sites"
+    sites.mkdir()
+    (sites / "campo-work.caddy").write_text("# Campo sandbox original\n")
+    (sites / "campo-work.crt").write_text("sandbox cert")
+    if stale_socket:
+        with socket.socket(socket.AF_UNIX) as admin:
+            admin.bind("admin.sock")
+    reload_ = Mock()
+    monkeypatch.setattr(subprocess, "run", reload_)
+    config = {"caddy_directory": ".", "domain": "sandbox.example.com", "port": 8443}
+
+    access.sync("work", config, "original", {})
+
+    assert not list(sites.iterdir())
+    assert "Removed the saved browser routes" in capsys.readouterr().err
+    reload_.assert_not_called()
+
+
+def test_withdraw_routes_after_caddy_directory_removal(tmp_path):
+    config = {"caddy_directory": str(tmp_path / "removed")}
+    access.sync("work", config, "original", {})

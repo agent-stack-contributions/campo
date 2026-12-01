@@ -3,8 +3,10 @@
 import fcntl
 import json
 import shutil
+import socket
 import stat
 import subprocess
+import sys
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
@@ -88,6 +90,26 @@ def write(path: Path, contents: str | None) -> None:
     tmp.replace(path)
 
 
+def admin_available(root: Path) -> bool:
+    with socket.socket(socket.AF_UNIX) as admin:
+        admin.settimeout(1)
+        try:
+            admin.connect(str(root / "admin.sock"))
+        except (FileNotFoundError, ConnectionRefusedError):
+            return False
+    return True
+
+
+def unpublish_offline(fragment: Path, ca: Path) -> None:
+    fragment.unlink(missing_ok=True)
+    ca.unlink(missing_ok=True)
+    print(
+        "Removed the saved browser routes. If Caddy is still running, "
+        "restart it to clear its live routes before starting another sandbox.",
+        file=sys.stderr,
+    )
+
+
 def sync(
     name: str,
     config: dict[str, Any] | None,
@@ -97,12 +119,12 @@ def sync(
 ) -> None:
     if not config:
         return
-    sites = Path(config["caddy_directory"]) / "sites"
+    root = Path(config["caddy_directory"])
+    sites = root / "sites"
     fragment = sites / f"campo-{name}.caddy"
     ca = sites / f"campo-{name}.crt"
     if certificate is None and not fragment.exists():
         return
-    root = directory(config)
     owner = f"# Campo sandbox {instance}\n"
     with (root / "routes.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -111,6 +133,10 @@ def sync(
             raise RuntimeError(
                 f"The Caddy route for {name} belongs to another sandbox."
             )
+        if certificate is None and not admin_available(root):
+            unpublish_offline(fragment, ca)
+            return
+        directory(config)
         prior_cert = ca.read_text() if ca.is_file() else None
         after = (
             owner + render(name, urls(name, config), ports, ca)

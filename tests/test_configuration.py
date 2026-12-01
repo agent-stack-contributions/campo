@@ -205,6 +205,30 @@ def test_rendered_recipes_expose_only_loopback_ports(name):
         assert not any("docker.sock" in mount for mount in service.get("volumes", []))
 
 
+def test_paperclip_proxy_sets_public_auth_url_and_keeps_cli_origin():
+    browser = "https://paperclip-work.sandbox.example.com:8443"
+    loopback = "http://127.0.0.1:3100"
+    # Compose's merge tags do not change the values in this file.
+    rendered = yaml.safe_load(
+        re.sub(
+            r": !(?:reset|override)(?=\s)",
+            ":",
+            render("paperclip", browser_endpoint=browser, endpoint=loopback),
+        )
+    )
+    server = rendered["services"]["server"]
+    assert server["ports"] == ["127.0.0.1:3100:3100"]
+    environment = server["environment"]
+    assert environment["PAPERCLIP_AUTH_BASE_URL_MODE"] == "explicit"
+    for key in (
+        "PAPERCLIP_PUBLIC_URL",
+        "PAPERCLIP_AUTH_PUBLIC_BASE_URL",
+        "PAPERCLIP_MANAGED_RUNTIME_PUBLIC_URL",
+    ):
+        assert environment[key] == browser
+    assert environment["BETTER_AUTH_TRUSTED_ORIGINS"] == loopback
+
+
 def test_two_roles_do_not_share_profile_stores_or_ports():
     services = yaml.safe_load(render("hermes"))["services"]
     assert len(services) == 2

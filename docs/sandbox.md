@@ -110,10 +110,20 @@ source allowlist, include the operator devices' Tailscale IPs there.
 [Tailscale grants](https://tailscale.com/docs/reference/syntax/grants)
 
 `stop` removes the routes and `up` restores the same URLs. `destroy` also removes the
-routes. Choose browser origins when you create the sandbox. The apps store these URLs
-for sign-in and links. Use a fresh sandbox to adopt browser access. The first version
-links the three apps above. Hermes provisioning endpoints and the Hindsight data plane
-stay on their internal routes.
+routes. If Caddy is offline, Campo removes the saved routes so Caddy can start without
+them. Choose browser origins when you create the sandbox. The apps store these URLs for
+sign-in and links. Use a fresh sandbox to adopt browser access. Hermes provisioning
+endpoints and the Hindsight data plane stay on their internal routes.
+
+On resume, Hermes can start before Zulip accepts connections. If you configured a model
+and the lead stops replying in Zulip, wait until you can sign in to Zulip and any active
+Paperclip tasks finish. Then restart the lead's Hermes container from the Lima host and
+send a fresh message in Zulip. Replace `work` with your sandbox name.
+
+```sh
+LIMA_HOME="${XDG_STATE_HOME:-$HOME/.local/state}/campo/vm" \
+  limactl shell campo-work docker restart campo-sandbox-hermes-campo-agent-1
+```
 
 ## Pause, resume or remove the sandbox
 
