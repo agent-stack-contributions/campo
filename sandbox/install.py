@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from sandbox import packages, team
+from sandbox import capacity, packages, team
 from sandbox.health import MODEL_HOST, check_hermes_model
 from sandbox.services import (
     CHAT,
@@ -603,7 +603,8 @@ def prepare_team(image: str, model: dict[str, Any], key: str | None) -> None:
     overlay["services"].update(addition.pop("services"))
     overlay.update(addition)
     file.write_text(json.dumps(overlay))
-    packages.update_overlay(file, team.WORKERS, PRIVATE)
+    packages.update_overlay(file, team.workers(PRIVATE), PRIVATE)
+    capacity.enable(ROOT, PRIVATE, STATE)
     save_team_model_key(key)
 
 

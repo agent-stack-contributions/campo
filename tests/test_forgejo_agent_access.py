@@ -244,6 +244,37 @@ def test_failed_delivery_reuses_account_and_revokes_orphan(service):
     assert not dev.usable(orphan)
 
 
+def test_repository_default_and_explicit_role_overrides():
+    role = MODULE["repository_role"]
+    roles: dict[str, str] = {}
+    approved = {"roles": roles, "defaultRole": "developer"}
+    assert role(approved, "engineer") == "developer"
+    assert role(approved, "general") == "developer"
+    roles["qa"] = "reviewer"
+    assert role(approved, "qa") == "reviewer"
+    del approved["defaultRole"]
+    with pytest.raises(Refusal, match="no approved Forgejo team"):
+        role(approved, "general")
+
+
+def test_hire_without_a_repository_does_not_need_forgejo_credentials(tmp_path):
+    managed = tmp_path / "managed.json"
+    managed.write_text(json.dumps({"companyId": COMPANY, "projectId": PROJECT}))
+    state = tmp_path / "state"
+    state.mkdir(mode=0o700)
+    policy = tmp_path / "forgejo.json"
+    policy.write_text(
+        json.dumps(
+            {
+                "stateDirectory": str(state),
+                "hermesPolicyFile": str(managed),
+                "companies": {},
+            }
+        )
+    )
+    assert MODULE["check_setup"](policy, COMPANY, "general") is None
+
+
 def test_rejects_unapproved_project_profile_collision_and_team_drift(service):
     fixture, _ = service
     with pytest.raises(KeyError):

@@ -447,7 +447,9 @@ def save(path: Path, row: dict[str, Any]) -> None:
             tmp.unlink(missing_ok=True)
 
 
-def managed_slots(managed: dict[str, Any]) -> list[dict[str, Any]]:
+def managed_slots(
+    managed: dict[str, Any], registry: str | None = None
+) -> list[dict[str, Any]]:
     slots = managed.get("slots")
     if slots is None:
         slots = [
@@ -457,7 +459,16 @@ def managed_slots(managed: dict[str, Any]) -> list[dict[str, Any]]:
                 "adminTokenFile": managed["adminTokenFile"],
             }
         ]
+    if registry:
+        slots = slots + json.loads(Path(registry).read_text())
     return slots
+
+
+def repository_role(approved: dict[str, Any], paperclip_role: str) -> str:
+    role = approved["roles"].get(paperclip_role, approved.get("defaultRole"))
+    if not isinstance(role, str):
+        raise Refusal("The hire's Paperclip role has no approved Forgejo team.")
+    return role
 
 
 def choose_grant(policy: dict[str, Any], event: Event) -> Grant:
@@ -469,7 +480,7 @@ def choose_grant(policy: dict[str, Any], event: Event) -> Grant:
         raise Refusal("The managed profile belongs to another company policy")
     project = uuid(managed["projectId"])
     approved = policy["companies"][event.company][project]
-    role = approved["roles"][binding["role"]]
+    role = repository_role(approved, binding["role"])
     enrollment = Enrollment.approved(policy, event.company, project, event.agent, role)
     gateway = urlsplit(binding["gateway"])
     expected = urlsplit(managed["gatewayHost"])
@@ -483,7 +494,7 @@ def choose_grant(policy: dict[str, Any], event: Event) -> Grant:
         or binding["profile"] != enrollment.profile
     ):
         raise Refusal("Paperclip did not reserve the expected named gateway")
-    slots = managed_slots(managed)
+    slots = managed_slots(managed, policy.get("hermesRuntimeRegistryFile"))
     matching = [item for item in slots if item["port"] == gateway.port]
     if len(matching) != 1:
         raise Refusal("The named gateway does not match an admitted slot")
@@ -578,16 +589,14 @@ def check_setup(path: Path, company: str, paperclip_role: str) -> str | None:
         if uuid(managed["companyId"]) != uuid(company):
             return "The Forgejo access policy must match the managed Hermes company."
         project = uuid(managed["projectId"])
-        roles = policy["companies"][company][project]["roles"]
-        if paperclip_role not in roles:
-            return "The hire's Paperclip role has no approved Forgejo team."
+        if not policy["companies"]:
+            return None
+        role = repository_role(policy["companies"][company][project], paperclip_role)
         enrollment = Enrollment.approved(
-            policy, company, project, str(UUID(int=0)), roles[paperclip_role]
+            policy, company, project, str(UUID(int=0)), role
         )
         operator = read_secret(policy["operatorTokenFile"]).decode()
         seed = read_secret(policy["setupSeedFile"])
-        for slot in managed_slots(managed):
-            read_secret(slot["adminTokenFile"])
         forge = Api(policy["forgejoOrigin"], "Authorization", "token " + operator)
         _, owner = forge.call("GET", "/api/v1/user")
         if owner.get("is_admin") is not True:

@@ -128,11 +128,14 @@ def apply_slot_settings(vars_: dict[str, Any], tools: Path) -> None:
         "stack_sensitive": {"paperclip": vars_["stack_sensitive"]["paperclip"]},
         "stack_apply_services": [
             f"slot-{uid}{suffix}"
-            for uid, _, _ in team.SLOTS
+            for uid, _, _ in team.slots(install.PRIVATE)
             for suffix in ("", "-dashboard")
         ],
     }
-    install.play(scoped, tools=tools, inventory=install.PRIVATE / "team-inventory.json")
+    if scoped["stack_apply_services"]:
+        install.play(
+            scoped, tools=tools, inventory=install.PRIVATE / "team-inventory.json"
+        )
 
 
 def model_only(request: dict[str, Any]) -> None:
@@ -232,7 +235,7 @@ def configure_packages(request: dict[str, Any]) -> bool:
         install.guarded_network(offline=True, install_tools=False)
     for filename, services in (
         ("hermes.compose.json", [install.PROFILE]),
-        ("paperclip.compose.json", team.WORKERS),
+        ("paperclip.compose.json", team.workers(install.PRIVATE)),
     ):
         path = install.PRIVATE / filename
         if path.exists():
@@ -284,9 +287,11 @@ def main(mode: str, request: dict[str, Any]) -> None:
         case "resume":
             check_model(request.get("model"), install.resume_model_key(None))
         case "packages":
-            configure_packages(request)
+            with team.deployment_lock(install.PRIVATE):
+                configure_packages(request)
         case "model":
-            model_only(request)
+            with team.deployment_lock(install.PRIVATE):
+                model_only(request)
         case "reuse-inputs":
             previous = Path(request["previous_source"]).parent / "inputs"
             if bundle.reuse(install.ROOT.parent, previous):
@@ -296,7 +301,8 @@ def main(mode: str, request: dict[str, Any]) -> None:
         case "preflight":
             bundle.admit(install.ROOT.parent)
         case "upgrade":
-            stage_upgrade(request)
+            with team.deployment_lock(install.PRIVATE):
+                stage_upgrade(request)
         case _:
             raise RuntimeError("Unknown guest operation.")
 

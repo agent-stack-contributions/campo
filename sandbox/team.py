@@ -1,9 +1,13 @@
-"""Connect the sandbox lead, managed Hermes slots and its project repository."""
+"""Connect the sandbox lead, managed Hermes workers and the project repository."""
 
+import fcntl
 import json
 import secrets
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from sandbox.services import Api, ApiError, find_or_create
 from sandbox.settings import atomic_json
@@ -12,9 +16,53 @@ ORGANIZATION = "campo-team"
 FORGE_ORIGIN = "http://127.0.0.1:3300"
 GIT_ORIGIN = "http://forgejo:3000"
 MODEL_BRIDGE = "campo-team"
-TEAM_ROLES = {"engineer": "developer", "qa": "reviewer"}
-SLOTS = ((11001, 18642, 9119), (11002, 18643, 9120))
-WORKERS = [f"slot-{uid}" for uid, _, _ in SLOTS]
+POLICY = "hermes-profile-policy.json"
+REGISTRY = "hermes-runtimes.json"
+CAPACITY_SOCKET = "hermes-capacity.sock"
+FIRST_UID = 11001
+GATEWAY_PORT = 18642
+Slot = tuple[int, int, int]
+
+
+@contextmanager
+def deployment_lock(private: Path) -> Iterator[None]:
+    with (private / "team-deployment.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def entries(directory: Path, name: str) -> list[dict[str, Any]]:
+    path = directory / name
+    if not path.is_file():
+        return []
+    value = json.loads(path.read_text())
+    rows: list[dict[str, Any]] = value.get("slots", []) if name == POLICY else value
+    return rows
+
+
+def slot_entry(slot: Slot) -> dict[str, Any]:
+    uid, gateway, dashboard = slot
+    return {
+        "port": gateway,
+        "adminUrl": f"http://127.0.0.1:{dashboard}",
+        "adminTokenFile": f"/etc/paperclip/secrets/dashboard-{uid}",
+    }
+
+
+def slots(private: Path) -> list[Slot]:
+    directory = private / "team"
+    output = []
+    for row in entries(directory, POLICY) + entries(directory, REGISTRY):
+        uid = int(Path(row["adminTokenFile"]).name.removeprefix("dashboard-"))
+        dashboard = urlsplit(row["adminUrl"]).port
+        if dashboard is None:
+            raise RuntimeError("The Hermes Dashboard needs a port.")
+        output.append((uid, int(row["port"]), dashboard))
+    return output
+
+
+def workers(private: Path) -> list[str]:
+    return [f"slot-{uid}" for uid, _, _ in slots(private)]
 
 
 def compose(root: Path, private: Path, image: str, bridge: Path) -> dict[str, Any]:
@@ -28,19 +76,33 @@ def compose(root: Path, private: Path, image: str, bridge: Path) -> dict[str, An
     state.mkdir(mode=0o700, exist_ok=True)
     for filename in (
         "forgejo-agent-access.json",
-        "hermes-profile-policy.json",
+        POLICY,
         "model.env",
     ):
         path = team / filename
         if not path.exists():
             path.write_text("{}\n" if path.suffix == ".json" else "")
+    registry = team / REGISTRY
+    if not registry.exists():
+        atomic_json(registry, [])
+    access = team / "forgejo-agent-access.json"
+    grants = json.loads(access.read_text())
+    grants["hermesRuntimeRegistryFile"] = f"/etc/paperclip/{REGISTRY}"
+    grants.update(
+        hermesPolicyFile=f"/etc/paperclip/{POLICY}",
+        stateDirectory="/var/lib/campo/forgejo-access",
+    )
+    for projects in grants.setdefault("companies", {}).values():
+        for project in projects.values():
+            project.update(roles={}, defaultRole="developer")
+    atomic_json(access, grants)
     settings = {
         "HERMES_PROFILE_IMAGE": image,
-        "HERMES_PROFILE_UID": "11001",
-        "HERMES_PROFILE_GID": "11001",
-        "HERMES_PROFILE_GATEWAY_PORT": "18642",
+        "HERMES_PROFILE_UID": str(FIRST_UID),
+        "HERMES_PROFILE_GID": str(FIRST_UID),
+        "HERMES_PROFILE_GATEWAY_PORT": str(GATEWAY_PORT),
         "PAPERCLIP_TASK_BRIDGE_DIR": str(bridge),
-        "HERMES_ADMIN_TOKEN_FILE": str(secrets / "dashboard-11001"),
+        "HERMES_ADMIN_TOKEN_FILE": str(secrets / f"dashboard-{FIRST_UID}"),
     }
     env = private / "paperclip.env"
     existing = [
@@ -53,7 +115,9 @@ def compose(root: Path, private: Path, image: str, bridge: Path) -> dict[str, An
     )
     server = {
         "environment": {
-            "PAPERCLIP_HERMES_PROFILE_POLICY_FILE": "/etc/paperclip/hermes-profile-policy.json",
+            "PAPERCLIP_HERMES_PROFILE_POLICY_FILE": f"/etc/paperclip/{POLICY}",
+            "PAPERCLIP_HERMES_RUNTIME_REGISTRY": f"/etc/paperclip/{REGISTRY}",
+            "PAPERCLIP_HERMES_CAPACITY_SOCKET": f"/etc/paperclip/{CAPACITY_SOCKET}",
             "CAMPO_FORGEJO_ACCESS_POLICY_FILE": "/etc/paperclip/forgejo-agent-access.json",
         },
         "volumes": [
@@ -69,9 +133,8 @@ def compose(root: Path, private: Path, image: str, bridge: Path) -> dict[str, An
     }
     services: dict[str, Any] = {"server": server}
     volumes: dict[str, dict[str, Any]] = {}
-    for uid, port, admin_port in SLOTS:
-        append_slot(services, base, team, (uid, port, admin_port))
-        volumes.update({f"slot-{uid}-store": {}, f"slot-{uid}-supervisor": {}})
+    for slot in slots(private):
+        register_services(services, volumes, base, team, slot)
     return {
         "services": services,
         "volumes": volumes,
@@ -84,13 +147,18 @@ def compose(root: Path, private: Path, image: str, bridge: Path) -> dict[str, An
     }
 
 
-def append_slot(
-    services: dict[str, Any], base: Path, team: Path, slot: tuple[int, int, int]
+def register_services(
+    services: dict[str, Any],
+    volumes: dict[str, Any],
+    base: Path,
+    team: Path,
+    slot: Slot,
 ) -> None:
     uid, port, admin_port = slot
     prefix = f"slot-{uid}"
     store = prefix + "-store"
     supervisor = prefix + "-supervisor"
+    volumes.update({store: {}, supervisor: {}})
     data = {
         "type": "volume",
         "source": store,
@@ -152,6 +220,18 @@ def append_slot(
             str(admin_port),
             "--no-open",
         ],
+        "healthcheck": {
+            "test": [
+                "CMD",
+                "/opt/hermes/.venv/bin/python",
+                "-c",
+                "import socket; "
+                f"socket.create_connection(('127.0.0.1', {admin_port}), timeout=1).close()",
+            ],
+            "interval": "1s",
+            "timeout": "2s",
+            "retries": 30,
+        },
         "environment": {"GATEWAY_HEALTH_URL": f"http://127.0.0.1:{port}/health"},
         "volumes": [
             data,
@@ -174,14 +254,7 @@ def configure(
             "paperclipApiUrl": f"http://127.0.0.1:{port}",
             "allowReportingLineHires": True,
             "profileConfig": profile,
-            "slots": [
-                {
-                    "port": gateway,
-                    "adminUrl": f"http://127.0.0.1:{dashboard}",
-                    "adminTokenFile": f"/etc/paperclip/secrets/dashboard-{uid}",
-                }
-                for uid, gateway, dashboard in SLOTS
-            ],
+            "slots": entries(directory, POLICY),
         },
     )
 
@@ -209,39 +282,36 @@ def organization(api: Api) -> None:
         )
 
 
-def team_ids(api: Api, name: str) -> dict[str, int]:
-    route = f"/api/v1/orgs/{ORGANIZATION}/teams"
-    output = {}
-    for role, code in (("developer", "write"), ("reviewer", "read")):
-        team = find_or_create(
-            api,
-            route,
-            f"{name}-{role}",
-            {
-                "permission": code,
-                "units": ["repo.code", "repo.pulls"],
-                "units_map": {"repo.code": code, "repo.pulls": "write"},
-                "includes_all_repositories": False,
-                "can_create_org_repo": False,
-            },
-        )
-        if (
-            team["permission"] != code
-            or team["units_map"] != {"repo.code": code, "repo.pulls": "write"}
-            or team["includes_all_repositories"]
-            or team["can_create_org_repo"]
-        ):
-            raise RuntimeError(f"Forgejo team {name}-{role} has different permissions.")
-        linked = api.call(f"/api/v1/teams/{team['id']}/repos")
-        if linked and [repo["full_name"] for repo in linked] != [
-            f"{ORGANIZATION}/{name}"
-        ]:
-            raise RuntimeError(f"Forgejo team {name}-{role} covers another repository.")
-        api.call(
-            f"/api/v1/teams/{team['id']}/repos/{ORGANIZATION}/{name}", {}, method="PUT"
-        )
-        output[role] = team["id"]
-    return output
+def repository_team(api: Api, repository: str) -> int:
+    units = {"repo.code": "write", "repo.pulls": "write"}
+    # Reuse the repository team from older sandboxes regardless of Paperclip role.
+    name = f"{repository}-developer"
+    row = find_or_create(
+        api,
+        f"/api/v1/orgs/{ORGANIZATION}/teams",
+        name,
+        {
+            "permission": "write",
+            "units": list(units),
+            "units_map": units,
+            "includes_all_repositories": False,
+            "can_create_org_repo": False,
+        },
+    )
+    if (
+        row["permission"] != "write"
+        or row["units_map"] != units
+        or row["includes_all_repositories"]
+        or row["can_create_org_repo"]
+    ):
+        raise RuntimeError(f"Forgejo team {name} has different permissions.")
+    route = f"/api/v1/teams/{row['id']}/repos"
+    linked = api.call(route)
+    full_name = f"{ORGANIZATION}/{repository}"
+    if linked and [repo["full_name"] for repo in linked] != [full_name]:
+        raise RuntimeError(f"Forgejo team {name} covers another repository.")
+    api.call(f"{route}/{full_name}", {}, method="PUT")
+    return int(row["id"])
 
 
 def admitted_repository(directory: Path) -> str | None:
@@ -274,7 +344,7 @@ def paperclip_owner(directory: Path, managed: dict[str, Any]) -> Api:
 
 
 def admit_repository(directory: Path, forge: Api, repository: str) -> None:
-    managed = json.loads((directory / "hermes-profile-policy.json").read_text())
+    managed = json.loads((directory / POLICY).read_text())
     company, project = managed["companyId"], managed["projectId"]
     paperclip = paperclip_owner(directory, managed)
     workspace = f"/api/projects/{project}/workspaces"
@@ -319,15 +389,17 @@ def admit_repository(directory: Path, forge: Api, repository: str) -> None:
             "forgejoOrigin": FORGE_ORIGIN,
             "operatorTokenFile": "/etc/paperclip/secrets/operator",
             "setupSeedFile": "/etc/paperclip/secrets/seed",
-            "hermesPolicyFile": "/etc/paperclip/hermes-profile-policy.json",
+            "hermesPolicyFile": f"/etc/paperclip/{POLICY}",
+            "hermesRuntimeRegistryFile": f"/etc/paperclip/{REGISTRY}",
             "stateDirectory": "/var/lib/campo/forgejo-access",
             "companies": {
                 company: {
                     project: {
                         "owner": ORGANIZATION,
                         "repo": repository,
-                        "teams": team_ids(forge, repository),
-                        "roles": TEAM_ROLES,
+                        "teams": {"developer": repository_team(forge, repository)},
+                        "roles": {},
+                        "defaultRole": "developer",
                     }
                 }
             },
