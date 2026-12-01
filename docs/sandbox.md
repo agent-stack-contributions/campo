@@ -224,10 +224,10 @@ each repository you want to work on.
 
 The import creates a private sandbox Forgejo repository with Actions off and a protected
 `main` branch. In a new sandbox with a model, the first import goes under **campo-team**
-and becomes the workspace for **Sandbox**. Campo sets up the developer and reviewer
-roles when you import it. Each hire receives its own repository credential before it can
-receive work. Developers can push a branch and open a pull request. Reviewers can pull
-code and review the change.
+and becomes the workspace for **Sandbox**. Each new teammate gets its own project
+credential and can push branches and open or review pull requests. Forgejo blocks direct
+pushes to `main` and requires an independent approval to merge. Use Forgejo's branch
+settings to limit merge authority to selected users or teams.
 
 Later imports go under **owner**. Give people access through Forgejo when you need to
 work on those repositories. A sandbox without a model uses that same owner flow. If an

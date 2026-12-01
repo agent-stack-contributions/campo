@@ -16,7 +16,6 @@ ORGANIZATION = "campo-team"
 FORGE_ORIGIN = "http://127.0.0.1:3300"
 GIT_ORIGIN = "http://forgejo:3000"
 MODEL_BRIDGE = "campo-team"
-TEAM_ROLES = {"engineer": "developer"}
 POLICY = "hermes-profile-policy.json"
 REGISTRY = "hermes-runtimes.json"
 CAPACITY_SOCKET = "hermes-capacity.sock"
@@ -95,7 +94,7 @@ def compose(root: Path, private: Path, image: str, bridge: Path) -> dict[str, An
     )
     for projects in grants.setdefault("companies", {}).values():
         for project in projects.values():
-            project.setdefault("defaultRole", "reviewer")
+            project.update(roles={}, defaultRole="developer")
     atomic_json(access, grants)
     settings = {
         "HERMES_PROFILE_IMAGE": image,
@@ -271,39 +270,36 @@ def organization(api: Api) -> None:
         )
 
 
-def team_ids(api: Api, name: str) -> dict[str, int]:
-    route = f"/api/v1/orgs/{ORGANIZATION}/teams"
-    output = {}
-    for role, code in (("developer", "write"), ("reviewer", "read")):
-        team = find_or_create(
-            api,
-            route,
-            f"{name}-{role}",
-            {
-                "permission": code,
-                "units": ["repo.code", "repo.pulls"],
-                "units_map": {"repo.code": code, "repo.pulls": "write"},
-                "includes_all_repositories": False,
-                "can_create_org_repo": False,
-            },
-        )
-        if (
-            team["permission"] != code
-            or team["units_map"] != {"repo.code": code, "repo.pulls": "write"}
-            or team["includes_all_repositories"]
-            or team["can_create_org_repo"]
-        ):
-            raise RuntimeError(f"Forgejo team {name}-{role} has different permissions.")
-        linked = api.call(f"/api/v1/teams/{team['id']}/repos")
-        if linked and [repo["full_name"] for repo in linked] != [
-            f"{ORGANIZATION}/{name}"
-        ]:
-            raise RuntimeError(f"Forgejo team {name}-{role} covers another repository.")
-        api.call(
-            f"/api/v1/teams/{team['id']}/repos/{ORGANIZATION}/{name}", {}, method="PUT"
-        )
-        output[role] = team["id"]
-    return output
+def repository_team(api: Api, repository: str) -> int:
+    units = {"repo.code": "write", "repo.pulls": "write"}
+    # Reuse the repository team from older sandboxes regardless of Paperclip role.
+    name = f"{repository}-developer"
+    row = find_or_create(
+        api,
+        f"/api/v1/orgs/{ORGANIZATION}/teams",
+        name,
+        {
+            "permission": "write",
+            "units": list(units),
+            "units_map": units,
+            "includes_all_repositories": False,
+            "can_create_org_repo": False,
+        },
+    )
+    if (
+        row["permission"] != "write"
+        or row["units_map"] != units
+        or row["includes_all_repositories"]
+        or row["can_create_org_repo"]
+    ):
+        raise RuntimeError(f"Forgejo team {name} has different permissions.")
+    route = f"/api/v1/teams/{row['id']}/repos"
+    linked = api.call(route)
+    full_name = f"{ORGANIZATION}/{repository}"
+    if linked and [repo["full_name"] for repo in linked] != [full_name]:
+        raise RuntimeError(f"Forgejo team {name} covers another repository.")
+    api.call(f"{route}/{full_name}", {}, method="PUT")
+    return int(row["id"])
 
 
 def admitted_repository(directory: Path) -> str | None:
@@ -389,9 +385,9 @@ def admit_repository(directory: Path, forge: Api, repository: str) -> None:
                     project: {
                         "owner": ORGANIZATION,
                         "repo": repository,
-                        "teams": team_ids(forge, repository),
-                        "roles": TEAM_ROLES,
-                        "defaultRole": "reviewer",
+                        "teams": {"developer": repository_team(forge, repository)},
+                        "roles": {},
+                        "defaultRole": "developer",
                     }
                 }
             },

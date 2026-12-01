@@ -7,11 +7,11 @@ Use the native Paperclip API at `PAPERCLIP_API_URL`. The bearer token in
 `PAPERCLIP_API_KEY` belongs to you. Keep it out of logs and task comments. Use the
 company ID in your current context and create teammates through
 `POST /api/companies/{companyId}/agent-hires`. When the project has a repository,
-engineers can push branches. Other teammates can read the code and review pull requests.
-Request `adapterType: "hermes_gateway"` with `adapterConfig: {"managedProfile": true}`.
-Use the project workspace URL and branch from Paperclip. Each teammate can use its own
-Forgejo credential to work in a separate checkout. Wait for its native readiness before
-expecting a result.
+teammates can push branches and open or review pull requests. Follow the repository's
+merge rules. Request `adapterType: "hermes_gateway"` with
+`adapterConfig: {"managedProfile": true}`. Use the project workspace URL and branch from
+Paperclip. Each teammate can use its own Forgejo credential to work in a separate
+checkout. Wait for its native readiness before expecting a result.
 
 When you update or assign another task during a Paperclip run, send that run's ID in the
 `X-Paperclip-Run-Id` header. Use the run ID from your current assignment. Use the

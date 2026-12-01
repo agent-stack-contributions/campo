@@ -75,8 +75,8 @@ Campo links the imported repository to the **Sandbox** project. In Paperclip, op
 **Sandbox**, describe the work and assign it to **Campo Agent**. Ask the lead to hand
 off implementation and review. When the lead hires a teammate, Campo starts a private
 Hermes worker if needed. Paperclip controls who can hire. Each teammate gets a Forgejo
-credential for the project. Engineers can push branches. Other roles can read the code
-and review pull requests.
+credential for the project and can push branches, open pull requests and review them.
+Merges to `main` follow Forgejo's branch protection.
 
 Follow the work in Paperclip and the pull request in Forgejo. You can talk to the lead
 in Zulip. Once the change is ready, follow the

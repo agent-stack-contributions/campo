@@ -244,11 +244,14 @@ def test_failed_delivery_reuses_account_and_revokes_orphan(service):
     assert not dev.usable(orphan)
 
 
-def test_sandbox_repository_default_preserves_role_overrides():
+def test_repository_default_and_explicit_role_overrides():
     role = MODULE["repository_role"]
-    approved = {"roles": {"engineer": "developer"}, "defaultRole": "reviewer"}
+    roles: dict[str, str] = {}
+    approved = {"roles": roles, "defaultRole": "developer"}
     assert role(approved, "engineer") == "developer"
-    assert role(approved, "general") == "reviewer"
+    assert role(approved, "general") == "developer"
+    roles["qa"] = "reviewer"
+    assert role(approved, "qa") == "reviewer"
     del approved["defaultRole"]
     with pytest.raises(Refusal, match="no approved Forgejo team"):
         role(approved, "general")
