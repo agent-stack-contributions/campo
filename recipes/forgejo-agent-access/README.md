@@ -22,9 +22,9 @@ plugin's accounts out of unrelated teams.
 The access policy pairs a Paperclip company and project with one Forgejo repository. Its
 `roles` map pairs native Paperclip roles with the approved Forgejo roles. Set
 `defaultRole` to give other Paperclip roles access to the same repo. The sandbox uses
-the reviewer team for this default. The managed Hermes policy supplies the project and
-the reserved gateway and Dashboard. The request body and task workspace can't select a
-grant.
+the team that can push branches for all roles. The managed Hermes policy supplies the
+project and the reserved gateway and Dashboard. The request body and task workspace
+can't select a grant.
 
 ```json
 {
@@ -71,11 +71,11 @@ hires. Paperclip refuses a hire before reserving a slot if the plugin is unavail
 the policy gives the role no team, or the setup credentials fail validation. Check the
 hire error for the missing input. Forgejo hosting on its own doesn't use the overlay.
 
-An authorized manager uses Paperclip's normal hire flow and chooses an approved role
-such as Engineer or QA. The account name is `pc-` followed by the agent's UUID without
-hyphens. The plugin stores the repo key as `CAMPO_FORGEJO_TOKEN` in the agent's own
-Hermes profile. Use the token as a Git HTTPS password or an API authorization token.
-Keep it out of remote URLs, command arguments, logs, and persistent Git configuration.
+An authorized manager uses Paperclip's normal hire flow and chooses a role such as
+Engineer or QA. The account name is `pc-` followed by the agent's UUID without hyphens.
+The plugin stores the repo key as `CAMPO_FORGEJO_TOKEN` in the agent's own Hermes
+profile. Use the token as a Git HTTPS password or an API authorization token. Keep it
+out of remote URLs, command arguments, logs, and persistent Git configuration.
 
 ## Retirement and recovery
 
