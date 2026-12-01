@@ -93,17 +93,27 @@ def deploy(private: Path, state: Path, source: Path, slot: team.Slot) -> None:
         settings.atomic_json(compose, values)
         packages.update_overlay(compose, [worker], private)
         subprocess.run(  # noqa: S603 -- only the sandbox operator's fixed Compose files
-            [*command, "run", "--rm", "--no-deps", f"{worker}-store"],
+            [
+                *command,
+                "run",
+                "--rm",
+                "--no-deps",
+                "--pull",
+                "never",
+                f"{worker}-store",
+            ],
             cwd=paperclip,
             check=True,
             stdout=sys.stderr,
-            timeout=30,
+            timeout=20,
         )
         subprocess.run(  # noqa: S603 -- start precisely the new worker and Dashboard
             [
                 *command,
                 "up",
-                "-d",
+                "--wait",
+                "--wait-timeout",
+                "30",
                 "--no-deps",
                 "--no-build",
                 "--pull",
@@ -114,7 +124,7 @@ def deploy(private: Path, state: Path, source: Path, slot: team.Slot) -> None:
             cwd=paperclip,
             check=True,
             stdout=sys.stderr,
-            timeout=30,
+            timeout=45,
         )
         settings.atomic_json(overlay, json.loads(compose.read_text()))
     except (OSError, ValueError, subprocess.SubprocessError):

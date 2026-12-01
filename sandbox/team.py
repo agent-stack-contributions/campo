@@ -220,6 +220,18 @@ def register_services(
             str(admin_port),
             "--no-open",
         ],
+        "healthcheck": {
+            "test": [
+                "CMD",
+                "/opt/hermes/.venv/bin/python",
+                "-c",
+                "import socket; "
+                f"socket.create_connection(('127.0.0.1', {admin_port}), timeout=1).close()",
+            ],
+            "interval": "1s",
+            "timeout": "2s",
+            "retries": 30,
+        },
         "environment": {"GATEWAY_HEALTH_URL": f"http://127.0.0.1:{port}/health"},
         "volumes": [
             data,
