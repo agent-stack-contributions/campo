@@ -54,6 +54,31 @@ def model_settings(value: object, directory: Path) -> dict[str, Any] | None:
     return result
 
 
+PACKAGE_PATHS = {
+    "npm_path": "/repository/campo-npm/",
+    "pypi_path": "/repository/campo-pypi/simple/",
+}
+
+
+def package_settings(value: object, directory: Path) -> dict[str, Any] | None:
+    if value is None:
+        return None
+    keys = {"port", "ca_file", "minimum_age_days", *PACKAGE_PATHS}
+    config = PACKAGE_PATHS | mapping(value, keys, "packages")
+    integer(config.get("port"), 1024, 65535, "packages.port")
+    config.setdefault("minimum_age_days", 3)
+    integer(config["minimum_age_days"], 0, 365, "packages.minimum_age_days")
+    config["ca_file"] = file_ref(config.get("ca_file"), directory, "packages.ca_file")
+    for field in PACKAGE_PATHS:
+        if not isinstance(config[field], str) or not re.fullmatch(
+            r"/(?:[a-zA-Z0-9_-]+/)+", config[field]
+        ):
+            raise ValueError(
+                f"packages.{field} must be an absolute registry path ending in /"
+            )
+    return config
+
+
 def load(path: Path, *, default_revision: Callable[[], str]) -> dict[str, Any]:
     try:
         from ruamel.yaml import YAML
@@ -67,7 +92,7 @@ def load(path: Path, *, default_revision: Callable[[], str]) -> dict[str, Any]:
     except YAMLError:
         # YAML exceptions can quote the input; never log its contents.
         raise ValueError("Invalid sandbox YAML (syntax or duplicate fields)") from None
-    conf = mapping(raw, {"revision", "vm", "model"}, "sandbox")
+    conf = mapping(raw, {"revision", "vm", "model", "packages"}, "sandbox")
     vm = DEFAULT_VM | mapping(conf.get("vm", {}), set(DEFAULT_VM), "vm")
     for field, minimum, maximum in (
         ("cpus", 1, 128),
@@ -83,13 +108,21 @@ def load(path: Path, *, default_revision: Callable[[], str]) -> dict[str, Any]:
         ),
         "vm": vm,
         "model": model_settings(conf.get("model"), path.parent),
+        **(
+            {"packages": package_settings(conf.get("packages"), path.parent)}
+            if "packages" in conf
+            else {}
+        ),
     }
 
 
 def applied(state: dict[str, Any]) -> dict[str, Any]:
     vm = state.get("vm", DEFAULT_VM | {"base": state.get("base")})
     model = model_settings(state.get("model"), Path.cwd())
-    return {"revision": revision(state["revision"]), "vm": vm, "model": model}
+    config = {"revision": revision(state["revision"]), "vm": vm, "model": model}
+    if "packages" in state:
+        config["packages"] = package_settings(state["packages"], Path.cwd())
+    return config
 
 
 def document(value: dict[str, Any]) -> str:

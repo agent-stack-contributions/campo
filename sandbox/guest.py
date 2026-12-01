@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from sandbox import bundle, cache, install, settings, team
+from sandbox import bundle, cache, install, packages, settings, team
 from sandbox.health import check_hermes_model
 from sandbox.services import FORGEJO_HEALTH_PATH, Api, wait_for_http
 
@@ -137,11 +137,13 @@ def apply_slot_settings(vars_: dict[str, Any], tools: Path) -> None:
 
 def model_only(request: dict[str, Any]) -> None:
     vars_ = inventory()
+    packages_changed = configure_packages(request)
     model = request["model"]
     key = request.get("api_key")
     verified = install.PRIVATE / "verified-model.json"
     if (
-        verified.is_file()
+        not packages_changed
+        and verified.is_file()
         and json.loads(verified.read_text()) == model
         and install.read_model_key() == key
     ):
@@ -158,7 +160,7 @@ def model_only(request: dict[str, Any]) -> None:
     install.play(
         scoped, tools=tools, inventory=install.PRIVATE / "model-inventory.json"
     )
-    if slots_changed:
+    if slots_changed or packages_changed:
         apply_slot_settings(vars_, tools)
     verify(vars_, request)
     # Save the native inventory for the next upgrade, but never publish it on the host.
@@ -209,6 +211,7 @@ def stage_upgrade(request: dict[str, Any]) -> None:
             model,
             request.get("api_key"),
         )
+    configure_packages(request)
     install.play(
         vars_,
         "deploy",
@@ -219,6 +222,24 @@ def stage_upgrade(request: dict[str, Any]) -> None:
     install.save_inventory(vars_, install.PRIVATE / "inventory.json")
     if model:
         settings.atomic_json(install.PRIVATE / "verified-model.json", model)
+
+
+def configure_packages(request: dict[str, Any]) -> bool:
+    configured = request.get("packages") or packages.saved(install.PRIVATE)
+    changed = packages.configure(install.PRIVATE, request.get("packages"))
+    # Reconcile a previously interrupted apply as well as a changed file.
+    if configured or changed:
+        install.guarded_network(offline=True, install_tools=False)
+    for filename, services in (
+        ("hermes.compose.json", [install.PROFILE]),
+        ("paperclip.compose.json", team.WORKERS),
+    ):
+        path = install.PRIVATE / filename
+        if path.exists():
+            changed = (
+                packages.update_overlay(path, services, install.PRIVATE) or changed
+            )
+    return changed
 
 
 def require_idle(ports: dict[str, int]) -> None:
@@ -243,7 +264,12 @@ def install_sandbox(request: dict[str, Any]) -> None:
         CAMPO_REQUIRE_PREPARED=str(int(request["prepared"])),
         CAMPO_INSTANCE_ID=request["instance_id"],
     )
-    install.main(request["ports"], request.get("model"), request.get("api_key"))
+    install.main(
+        request["ports"],
+        request.get("model"),
+        request.get("api_key"),
+        request.get("packages"),
+    )
     verify(inventory(), request)
     if request.get("model"):
         settings.atomic_json(install.PRIVATE / "verified-model.json", request["model"])
@@ -257,6 +283,8 @@ def main(mode: str, request: dict[str, Any]) -> None:
             install_sandbox(request)
         case "resume":
             check_model(request.get("model"), install.resume_model_key(None))
+        case "packages":
+            configure_packages(request)
         case "model":
             model_only(request)
         case "reuse-inputs":

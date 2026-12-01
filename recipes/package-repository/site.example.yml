@@ -1,0 +1,10 @@
+# Copy this file outside the repository and set paths for the trusted host.
+package_root: /srv/campo/packages
+package_project: campo-site-packages
+package_admin_port: 18791
+package_port: 18443
+package_upstream: read-through
+package_admin_password_file: /private/packages/admin-password
+package_database_password_file: /private/packages/database-password
+package_tls_certificate: /private/packages/cert.pem
+package_tls_key: /private/packages/key.pem

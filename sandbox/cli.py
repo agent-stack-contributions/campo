@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, BinaryIO
 from uuid import uuid4
 
-from sandbox import handoff, lifecycle, settings
+from sandbox import handoff, lifecycle, packages, settings
 from sandbox.health import check_forwarded
 
 REPO = Path(__file__).resolve().parent.parent
@@ -431,6 +431,9 @@ class Sandbox:
                 {
                     "ports": config["ports"],
                     "model": public_model,
+                    "packages": packages.request(config.get("packages"))
+                    if mode in {"install", "upgrade", "model", "packages"}
+                    else None,
                     "api_key": key,
                     "prepared": bool(settings.applied(config)["vm"]["base"]),
                     "instance_id": config.get("instance_id", ""),

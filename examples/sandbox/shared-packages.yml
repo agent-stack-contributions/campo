@@ -1,0 +1,8 @@
+---
+model:
+  name: qwen3:8b
+  port: 11434
+packages:
+  port: 18443
+  ca_file: /private/packages/ca.pem
+  minimum_age_days: 3

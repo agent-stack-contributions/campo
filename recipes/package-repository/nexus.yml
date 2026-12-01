@@ -1,0 +1,140 @@
+---
+- name: Reconcile Nexus through its local administration API
+  module_defaults:
+    ansible.builtin.uri:
+      url_username: admin
+      url_password: "{{ package_admin_password }}"
+      force_basic_auth: true
+      follow_redirects: none
+      body_format: json
+      timeout: 10
+  vars:
+    package_admin_password:
+      "{{ lookup('ansible.builtin.file', package_admin_password_file) }}"
+    package_reader_privileges:
+      - nx-repository-view-npm-campo-npm-browse
+      - nx-repository-view-npm-campo-npm-read
+      - nx-repository-view-pypi-campo-pypi-browse
+      - nx-repository-view-pypi-campo-pypi-read
+  no_log: true
+  block:
+    - name: Check the configured admin password
+      ansible.builtin.uri:
+        url: "{{ package_admin_api }}/security/users?userId=admin"
+        status_code: [200, 401, 403]
+      register: package_admin_login
+
+    - name: Set the admin password on a new installation
+      when: package_admin_login.status != 200
+      block:
+        - name: Read Nexus's one-time admin password
+          ansible.builtin.command:
+            argv:
+              [
+                docker,
+                compose,
+                --project-name,
+                "{{ package_project }}",
+                exec,
+                -T,
+                nexus,
+                cat,
+                /nexus-data/admin.password,
+              ]
+            chdir: "{{ package_root }}"
+          register: package_initial_password
+          changed_when: false
+
+        - name: Replace the one-time password
+          ansible.builtin.uri:
+            url: "{{ package_admin_api }}/security/users/admin/change-password"
+            url_password: "{{ package_initial_password.stdout }}"
+            method: PUT
+            body_format: raw
+            headers: { Content-Type: text/plain }
+            body: "{{ package_admin_password }}"
+            status_code: 204
+          changed_when: true
+
+    - name: Reconcile npm and PyPI proxies
+      ansible.builtin.include_tasks: repository.yml
+      loop: "{{ package_sources }}"
+      loop_control:
+        loop_var: package_source
+
+    - name: Read the package reader role
+      ansible.builtin.uri:
+        url: "{{ package_admin_api }}/security/roles/{{ package_reader }}"
+        status_code: [200, 404]
+      register: package_role
+
+    - name: Set the exact repository read permissions
+      ansible.builtin.uri:
+        url:
+          "{{ package_admin_api }}/security/roles{{ '/' + package_reader if
+          package_role.status == 200 else '' }}"
+        method: "{{ 'PUT' if package_role.status == 200 else 'POST' }}"
+        status_code: [200, 201, 204]
+        body:
+          id: "{{ package_reader }}"
+          name: "{{ package_reader }}"
+          description: Read public packages through the Campo proxies
+          privileges: "{{ package_reader_privileges }}"
+          roles: []
+      changed_when: true
+      when: >-
+        package_role.status == 404 or package_role.json.privileges | sort !=
+        package_reader_privileges | sort or package_role.json.roles | length > 0
+
+    - name: Read the package reader identity
+      ansible.builtin.uri:
+        url: "{{ package_admin_api }}/security/users?userId={{ package_reader }}"
+      register: package_users
+
+    - name: Create the Nexus identity for anonymous package reads
+      ansible.builtin.uri:
+        url: "{{ package_admin_api }}/security/users"
+        method: POST
+        status_code: 200
+        body:
+          userId: "{{ package_reader }}"
+          firstName: Campo
+          lastName: Package Reader
+          emailAddress: packages@example.invalid
+          password: "{{ lookup('ansible.builtin.password', '/dev/null', length=40) }}"
+          status: active
+          roles: ["{{ package_reader }}"]
+      changed_when: true
+      when: package_users.json | length == 0
+
+    - name: Refuse a reader identity with extra permissions
+      ansible.builtin.assert:
+        that:
+          - package_users.json | length == 0 or package_users.json[0].roles ==
+            [package_reader]
+          - package_users.json | length == 0 or package_users.json[0].externalRoles |
+            default([]) | length == 0
+
+    - name: Read the anonymous access settings
+      ansible.builtin.uri:
+        url: "{{ package_admin_api }}/security/anonymous"
+      register: package_anonymous
+
+    - name: Enable the limited anonymous identity
+      ansible.builtin.uri:
+        url: "{{ package_admin_api }}/security/anonymous"
+        method: PUT
+        status_code: [200, 204]
+        body:
+          enabled: true
+          userId: "{{ package_reader }}"
+          realmName: NexusAuthorizingRealm
+      changed_when: true
+      when: >-
+        not package_anonymous.json.enabled or package_anonymous.json.userId !=
+        package_reader or package_anonymous.json.realmName != 'NexusAuthorizingRealm'
+
+    - name: Read Nexus license acceptance
+      ansible.builtin.uri:
+        url: "{{ package_admin_api }}/system/eula"
+      register: package_license

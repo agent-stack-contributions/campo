@@ -80,6 +80,9 @@ Follow the work in Paperclip and the pull request in Forgejo. You can talk to th
 in Zulip. Once the change is ready, follow the
 [export instructions](docs/sandbox.md#collect-the-tested-commit).
 
+To install project dependencies inside the sandbox, connect the
+[shared package repository](recipes/package-repository/README.md).
+
 Pause the VM while keeping its data, resume it under the same name, or delete it when
 you finish.
 
