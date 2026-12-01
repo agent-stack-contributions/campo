@@ -64,11 +64,11 @@ it, set **Timeout seconds** in the agent's Hermes Gateway settings.
 Browser access is optional. Set it in the YAML when you create the sandbox. Apply prints
 one HTTPS landing page with links to Paperclip, Forgejo and Zulip. Sign in to each app
 with the credentials from `campo sandbox credentials NAME`. Save them under the
-corresponding hostnames in your password manager. The landing page contains only links.
+corresponding hostnames in your password manager.
 
 Set up [Caddy 2.11 or newer](https://caddyserver.com/docs/install) once on the Linux
 host running Campo. Run it as the trusted operator who runs the sandbox CLI. Copy the
-[Caddyfile example](../examples/sandbox/Caddyfile) to a private directory with mode
+[example `Caddyfile`](../examples/sandbox/Caddyfile) to a private directory with mode
 `0700` and create its `sites` subdirectory. Edit the example with the host's private
 listen addresses, the allowed operator addresses and a TLS certificate for the sandbox
 DNS suffix. Start it with `caddy run --config /srv/campo-browser/Caddyfile` or run that
@@ -81,7 +81,8 @@ wildcard certificate for `*.sandbox.example.com` covers the landing page at
 `open-work.sandbox.example.com` and the app names, such as
 `paperclip-work.sandbox.example.com`. Use a certificate your devices trust. Set `port`
 to an available high port when another service owns `443` or when Caddy runs without
-permission to bind a low port. Use the same port in the Caddyfile's fallback site.
+permission to bind a low port. Use the same port in the fallback site in your
+`Caddyfile`.
 
 ```sh
 ./campo sandbox apply work ../browser.yml
@@ -92,7 +93,7 @@ Every app uses the same destination port and its own hostname. Keep the applicat
 ports on loopback. Browser access also works over a private LAN without Tailscale.
 
 For Tailscale, point private DNS at the ingress host's Tailscale address. If your
-tailnet policy needs a grant, add one for the operator group and ingress host. This
+Tailscale policy needs a grant, add one for the operator group and ingress host. This
 example uses a group and a tag. Replace them with your own selectors, or use the ingress
 host's Tailscale IP for `dst`.
 
@@ -109,10 +110,10 @@ source allowlist, include the operator devices' Tailscale IPs there.
 [Tailscale grants](https://tailscale.com/docs/reference/syntax/grants)
 
 `stop` removes the routes and `up` restores the same URLs. `destroy` also removes the
-routes. Browser origins are fixed at creation because the apps store their login and
-link URLs. Use a fresh sandbox to adopt browser access. The first version links the
-three apps above. Hermes provisioning endpoints and the Hindsight data plane stay on
-their internal routes.
+routes. Choose browser origins when you create the sandbox. The apps store these URLs
+for sign-in and links. Use a fresh sandbox to adopt browser access. The first version
+links the three apps above. Hermes provisioning endpoints and the Hindsight data plane
+stay on their internal routes.
 
 ## Pause, resume or remove the sandbox
 
