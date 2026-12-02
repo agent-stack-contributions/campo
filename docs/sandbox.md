@@ -30,9 +30,19 @@ Start an OpenAI-compatible model server on the sandbox host. Bind it to loopback
 serve a model that supports tool calls. For Ollama, port 11434 is the default. Download
 your chosen model before you start. Set its exact name and port in the YAML.
 
+Save the settings outside the Campo checkout so you can keep them when you update Campo.
+
 ```sh
-cp examples/sandbox/local-model.yml ../work.yml
-./campo sandbox apply work ../work.yml
+mkdir -p "$HOME/.config/campo/sandboxes"
+cp examples/sandbox/local-model.yml "$HOME/.config/campo/sandboxes/work.yml"
+```
+
+Edit `work.yml` to match your model server. Preview the settings if you like, then
+create the sandbox and get the sign-in details.
+
+```sh
+./campo sandbox review work "$HOME/.config/campo/sandboxes/work.yml"
+./campo sandbox apply work "$HOME/.config/campo/sandboxes/work.yml"
 ./campo sandbox credentials work
 ```
 
@@ -46,11 +56,9 @@ import closes general outbound access and keeps that route available. Omit `mode
 create a sandbox without an agent. Use a separate sandbox if you want to add or remove
 the agent. You can change the endpoint, model, port or credential in place.
 
-The first apply uses the current checkout's exact commit unless you specify `revision`
-in YAML. Use `sandbox review work ../work.yml` to preview the settings first. Open the
-printed sign-in URLs using the output from `sandbox credentials work`. Zulip uses a
-guest-generated certificate for `chat.campo.localhost`. Trust it for that local site
-when your browser prompts.
+Open the printed sign-in URLs using the output from `./campo sandbox credentials work`.
+Zulip uses a guest-generated certificate for `chat.campo.localhost`. Trust it for that
+local site when your browser prompts.
 
 Paperclip starts with the **Campo Sandbox** company and an empty task list. With a model
 configured, a new sandbox creates the **Sandbox** project and its lead, **Campo Agent**.
@@ -60,12 +68,12 @@ needs one and reuses freed workers after retirement. Each worker has its own pro
 store and credentials. To talk to the lead, send **Campo Agent** a direct message in
 Zulip.
 
-Import the repository before hiring teammates who need access to it. Create a task in
-the **Sandbox** project, assign it to **Campo Agent**, and set the status to `Todo`.
-Describe the outcome, constraints and how you want it checked. Paperclip includes the
-workspace repository and branch when it sends work to Hermes. The lead can delegate
-implementation and review, and you can read the task trail in Paperclip. The model
-decides how to handle the brief.
+Import your [project repository](#import-and-export-repositories-with-forgejo) before
+hiring teammates who need access to it. Create a task in the **Sandbox** project, assign
+it to **Campo Agent**, and set the status to `Todo`. Describe the outcome, constraints
+and how you want it checked. Paperclip includes the workspace repository and branch when
+it sends work to Hermes. The lead can delegate implementation and review, and you can
+read the task trail in Paperclip. The model decides how to handle the brief.
 
 For ongoing work on Campo itself or a maintenance project, use one of the
 [organization seeds](development-organization.md#start-the-team).
@@ -90,17 +98,17 @@ DNS suffix. Start it with `caddy run --config /srv/campo-browser/Caddyfile` or r
 command under your service manager. Keep its Unix admin socket inside the same
 directory. This is a shared listener for all sandboxes on the host.
 
-Copy [the browser YAML example](../examples/sandbox/browser.yml) and set the DNS suffix,
-HTTPS port and Caddy directory. Point private DNS for the suffix at the listener. A
-wildcard certificate for `*.sandbox.example.com` covers the landing page at
-`open-work.sandbox.example.com` and the app names, such as
-`paperclip-work.sandbox.example.com`. Use a certificate your devices trust. Set `port`
-to an available high port when another service owns `443` or when Caddy runs without
-permission to bind a low port. Use the same port in the fallback site in your
-`Caddyfile`.
+Copy [the browser YAML example](../examples/sandbox/browser.yml) to
+`$HOME/.config/campo/sandboxes/browser.yml` and set the DNS suffix, HTTPS port and Caddy
+directory. Point private DNS for the suffix at the listener. A wildcard certificate for
+`*.sandbox.example.com` covers the landing page at `open-work.sandbox.example.com` and
+the app names, such as `paperclip-work.sandbox.example.com`. Use a certificate your
+devices trust. Set `port` to an available high port when another service owns `443` or
+when Caddy runs without permission to bind a low port. Use the same port in the fallback
+site in your `Caddyfile`.
 
 ```sh
-./campo sandbox apply work ../browser.yml
+./campo sandbox apply work "$HOME/.config/campo/sandboxes/browser.yml"
 ./campo sandbox credentials work
 ```
 
@@ -170,17 +178,18 @@ the applied commit. If the first apply stops partway through, retrying uses the 
 it saved for that install.
 
 ```sh
-./campo sandbox review work ../work.yml
-./campo sandbox apply work ../work.yml
+./campo sandbox review work "$HOME/.config/campo/sandboxes/work.yml"
+./campo sandbox apply work "$HOME/.config/campo/sandboxes/work.yml"
 ```
 
-For a sandbox created by the prior CLI, export the saved settings as YAML and apply them
-to the same name. This keeps the existing VM and service ports without changing the
+If an older sandbox has no settings file, export its saved settings as YAML and apply
+them to the same name. This keeps the existing VM and service ports without changing the
 release or needing the original key file.
 
 ```sh
-./campo sandbox review work > ../work.yml
-./campo sandbox apply work ../work.yml
+mkdir -p "$HOME/.config/campo/sandboxes"
+./campo sandbox review work > "$HOME/.config/campo/sandboxes/work.yml"
+./campo sandbox apply work "$HOME/.config/campo/sandboxes/work.yml"
 ```
 
 ## Use a Codex-compatible model gateway
@@ -196,9 +205,10 @@ a temporary gateway key with access to the selected model. Keep the ChatGPT logi
 any gateway admin key on the trusted host.
 
 ```sh
-cp examples/sandbox/responses.yml ../codex.yml
+mkdir -p "$HOME/.config/campo/sandboxes"
+cp examples/sandbox/responses.yml "$HOME/.config/campo/sandboxes/codex.yml"
 # Edit the model ID, port and api_key_file to match your gateway.
-./campo sandbox apply codex ../codex.yml
+./campo sandbox apply codex "$HOME/.config/campo/sandboxes/codex.yml"
 ```
 
 Use the model name your gateway lists. Keep the key in a private file (`chmod 600`),
@@ -268,12 +278,13 @@ agent's package clients and keeps general guest internet access closed.
 
 ## Update an existing sandbox
 
-Fetch the Campo revision you want and set `revision` in your YAML to its full commit ID.
-Use a revision that supports automatic upgrades. Apply the same file to the same sandbox
-name.
+A new sandbox uses the commit checked out in the Campo repository unless you set
+`revision` in YAML. To update an existing sandbox, fetch the Campo revision you want and
+set `revision` to its full commit ID. Use a revision that supports automatic upgrades.
+Apply the same file to the same sandbox name.
 
 ```sh
-./campo sandbox apply work ../work.yml
+./campo sandbox apply work "$HOME/.config/campo/sandboxes/work.yml"
 ```
 
 Campo reuses inputs when the pins match. If it needs new dependencies, it builds them in
@@ -295,12 +306,13 @@ instructions at the revision that started it. That upgrade used a backup you pre
 
 ## Import and export repositories with Forgejo
 
-With the sandbox running, import the checked-out commit from a local Git repository. Use
-`--ref` to select another commit or branch. Repeat the import with a different name for
-each repository you want to work on.
+With the sandbox running, import a local Git repository that you want the team to work
+on. This example copies the current commit from `$HOME/projects/my-app` into Forgejo as
+`my-app`. Use `--ref` to select another commit or branch. Give each imported repository
+a different Forgejo name.
 
 ```sh
-./campo sandbox repo add work example ../example --ref HEAD
+./campo sandbox repo add work my-app "$HOME/projects/my-app" --ref HEAD
 ```
 
 The import creates a private sandbox Forgejo repository with Actions off and a protected
@@ -335,10 +347,10 @@ Copy the full commit ID you tested from Forgejo. Select the branch that contains
 Export stops if the branch now points to another commit.
 
 ```sh
-./campo sandbox repo export work --ref example=feature \
-  --expect "example=$TESTED_COMMIT" --out ../campo-handoff
+./campo sandbox repo export work --ref my-app=feature \
+  --expect "my-app=$TESTED_COMMIT" --out ../campo-handoff
 ./campo sandbox repo collect ../campo-handoff --into ../campo-review
-git --git-dir=../campo-review/example.git diff main candidate
+git --git-dir=../campo-review/my-app.git diff main candidate
 ```
 
 Pass one `--ref` and one `--expect` per repository. The handoff records each branch,
@@ -354,7 +366,7 @@ it at a trusted local checkout where you've set your Git name and email.
 ```sh
 ./campo sandbox repo collect ../campo-handoff --into ../campo-review \
   --author-from /path/to/your/checkout
-git fetch ../campo-review/example.git submission
+git fetch ../campo-review/my-app.git submission
 ```
 
 The `submission` branch has new commit IDs and the same file contents as `candidate`.

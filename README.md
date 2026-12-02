@@ -55,8 +55,7 @@ and which service checks access.
 Start on a Linux x86-64 host with hardware virtualization, Git, Python 3.11 or newer,
 [Lima](https://lima-vm.io/docs/installation/) 2.3 or newer, QEMU and 28 GiB of free disk
 space. Run an OpenAI-compatible model server on the host's loopback address. This
-example uses Ollama on port 11434 with `qwen3:8b` already downloaded. Use the model name
-and port from your own server if they differ.
+example uses Ollama on port 11434 with `qwen3:8b` already downloaded.
 
 Make sure `limactl` is on your normal command path. From a Campo checkout, set up the
 host Python environment once.
@@ -66,22 +65,35 @@ python3 -m venv .venv
 .venv/bin/python -m pip install --require-hashes -r requirements-sandbox.txt
 ```
 
-`./campo` uses that environment and looks up sandboxes in `~/.local/state/campo` by
-default. Copy the example settings and apply them to a named VM. The first apply uses
-the commit checked out here. Use `./campo sandbox review work ../work.yml` to preview
-the settings. Replace `../example` with the path to the Git repository you want to use.
+`./campo` uses that Python environment automatically. Run the commands below from the
+Campo checkout. Save the sandbox settings under `~/.config/campo/sandboxes`.
 
 ```sh
-cp examples/sandbox/local-model.yml ../work.yml
-./campo sandbox apply work ../work.yml
-./campo sandbox credentials work
-./campo sandbox repo add work example ../example --ref HEAD
+mkdir -p "$HOME/.config/campo/sandboxes"
+cp examples/sandbox/local-model.yml "$HOME/.config/campo/sandboxes/work.yml"
 ```
 
-Campo links the imported repository to the **Sandbox** project. In Paperclip, open
-**Sandbox**, describe the work and assign it to **Campo Agent**. Ask the lead to hand
-off implementation and review. When the lead hires a teammate, Campo starts a private
-Hermes worker if needed. Paperclip controls who can hire. Each teammate gets a Forgejo
+If you use a different model or port, edit `work.yml` first. Then start a sandbox named
+`work` and get the sign-in details for its apps.
+
+```sh
+./campo sandbox apply work "$HOME/.config/campo/sandboxes/work.yml"
+./campo sandbox credentials work
+```
+
+Now give the team a project to work on. The command below copies the current Git commit
+of a project you already have on this machine into the sandbox. Replace
+`$HOME/projects/my-app` with the path to your project's checkout and `my-app` with the
+name you want for its copy in Forgejo.
+
+```sh
+./campo sandbox repo add work my-app "$HOME/projects/my-app" --ref HEAD
+```
+
+Campo links the Forgejo copy to the **Sandbox** project. In Paperclip, open **Sandbox**,
+describe the work and assign it to **Campo Agent**. Ask the lead to hand off
+implementation and review. When the lead hires a teammate, Campo starts a private Hermes
+worker if needed. Paperclip controls who can hire. Each teammate gets a Forgejo
 credential for the project and can push branches, open pull requests and review them.
 Merges to `main` follow Forgejo's branch protection.
 
@@ -108,10 +120,8 @@ you finish.
 
 Campo starts with an empty task list. Omit `model` in YAML to start Paperclip, Zulip and
 Forgejo without an agent. Edit and apply the same YAML to change settings. `up` uses the
-last applied settings. See the [sandbox guide](docs/sandbox.md) for model access and
-faster starts from a prepared disk. To update the same sandbox, set the new Campo
-revision in your YAML and rerun `./campo sandbox apply work ../work.yml`. Campo prepares
-the dependencies and makes a recovery snapshot for you.
+last applied settings. See the [sandbox guide](docs/sandbox.md) for model access, faster
+starts and [updating an existing sandbox](docs/sandbox.md#update-an-existing-sandbox).
 
 ### Install on your own hosts
 
