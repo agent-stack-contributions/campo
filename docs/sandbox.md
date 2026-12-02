@@ -151,11 +151,15 @@ LIMA_HOME="${XDG_STATE_HOME:-$HOME/.local/state}/campo/vm" \
 ## Pause, resume or remove the sandbox
 
 ```sh
+./campo sandbox list
 ./campo sandbox status work
 ./campo sandbox stop work
 ./campo sandbox up work
 ./campo sandbox destroy work
 ```
+
+`list` shows the sandboxes in your local Campo registry, including stopped VMs and those
+with unfinished changes. Use `status NAME` for details about one sandbox.
 
 `stop` keeps the disk. `up` resumes the VM using its last applied revision and model
 settings and checks the local web addresses again. It uses the key stored in the VM.

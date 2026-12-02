@@ -108,10 +108,11 @@ in Zulip. Once the change is ready, follow the
 To install project dependencies inside the sandbox, connect the
 [shared package repository](recipes/package-repository/README.md).
 
-Pause the VM while keeping its data, resume it under the same name, or delete it when
-you finish.
+List your sandboxes, check their status, or pause and resume them while keeping their
+data. Delete a sandbox when you finish.
 
 ```sh
+./campo sandbox list
 ./campo sandbox status work
 ./campo sandbox stop work
 ./campo sandbox up work
