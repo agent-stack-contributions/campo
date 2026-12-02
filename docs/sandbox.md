@@ -55,6 +55,9 @@ workspace repository and branch when it sends work to Hermes. The lead can deleg
 implementation and review, and you can read the task trail in Paperclip. The model
 decides how to handle the brief.
 
+For ongoing work on Campo itself or a maintenance project, use one of the
+[organization seeds](development-organization.md#start-the-team).
+
 The lead gets one hour per Paperclip run from the
 [shared timeout default](configuration.md#native-organization-reconciliation). To change
 it, set **Timeout seconds** in the agent's Hermes Gateway settings.

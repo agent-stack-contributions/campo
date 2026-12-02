@@ -9,7 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from sandbox import team
+from sandbox import organization, team
 from sandbox.handoff import BASE_REF, RESULT_REF, git, name, oid
 from sandbox.install import PRIVATE, guarded_network, require_guest
 from sandbox.services import Api, ApiError, wait_for_http
@@ -244,6 +244,7 @@ def main() -> None:
             add(repository, Path(temp), args.base, args.bundle)
             if repository.owner == team.ORGANIZATION:
                 team.admit_repository(PRIVATE / "team", forge, args.alias)
+                organization.enroll(PRIVATE / "team", forge, args.alias)
                 print(f"Linked {repository.owner}/{args.alias} to the Sandbox project.")
         else:
             if len(selection) != 2:

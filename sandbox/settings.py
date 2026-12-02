@@ -100,6 +100,43 @@ def browser_access(value: object, directory: Path) -> dict[str, Any]:
     }
 
 
+def organization_seed(value: object) -> dict[str, Any]:
+    seed = mapping(value, {"lead_instructions", "peers"}, "organization")
+    lead = seed.get("lead_instructions")
+    peers = seed.get("peers")
+    if not isinstance(lead, str) or not lead.strip() or not isinstance(peers, list):
+        raise ValueError("organization needs lead_instructions and a peers list")
+    ids, names = set(), {"campo agent"}
+    for item in peers:
+        peer = mapping(
+            item, {"id", "name", "instructions", "can_hire"}, "organization peer"
+        )
+        role_id, name, instructions = (
+            peer.get(key) for key in ("id", "name", "instructions")
+        )
+        if not isinstance(role_id, str) or not re.fullmatch(
+            r"[a-z][a-z0-9-]{0,39}", role_id
+        ):
+            raise ValueError("organization peer IDs must be lowercase slugs")
+        if not isinstance(name, str) or not name.strip() or name != name.strip():
+            raise ValueError(
+                "organization peers need a name without surrounding spaces"
+            )
+        if not isinstance(instructions, str) or not instructions.strip():
+            raise ValueError("organization peers need instructions")
+        if (
+            role_id in ids
+            or name.casefold() in names
+            or type(peer.get("can_hire")) is not bool
+        ):
+            raise ValueError(
+                "organization peers need unique IDs and names and a boolean can_hire"
+            )
+        ids.add(role_id)
+        names.add(name.casefold())
+    return seed
+
+
 def load(path: Path, *, default_revision: Callable[[], str]) -> dict[str, Any]:
     try:
         from ruamel.yaml import YAML
@@ -113,7 +150,14 @@ def load(path: Path, *, default_revision: Callable[[], str]) -> dict[str, Any]:
     except YAMLError:
         # YAML exceptions can quote the input; never log its contents.
         raise ValueError("Invalid sandbox YAML (syntax or duplicate fields)") from None
-    conf = mapping(raw, {"revision", "vm", "model", "packages", "access"}, "sandbox")
+    conf = mapping(
+        raw,
+        {"revision", "vm", "model", "packages", "access", "organization"},
+        "sandbox",
+    )
+    model = model_settings(conf.get("model"), path.parent)
+    if "organization" in conf and model is None:
+        raise ValueError("organization requires a model")
     vm = DEFAULT_VM | mapping(conf.get("vm", {}), set(DEFAULT_VM), "vm")
     for field, minimum, maximum in (
         ("cpus", 1, 128),
@@ -128,7 +172,12 @@ def load(path: Path, *, default_revision: Callable[[], str]) -> dict[str, Any]:
             conf["revision"] if "revision" in conf else default_revision()
         ),
         "vm": vm,
-        "model": model_settings(conf.get("model"), path.parent),
+        "model": model,
+        **(
+            {"organization": organization_seed(conf["organization"])}
+            if "organization" in conf
+            else {}
+        ),
         **(
             {"access": browser_access(conf["access"], path.parent)}
             if "access" in conf
@@ -150,6 +199,8 @@ def applied(state: dict[str, Any]) -> dict[str, Any]:
         config["packages"] = package_settings(state["packages"], Path.cwd())
     if "access" in state:
         config["access"] = browser_access(state["access"], Path.cwd())
+    if "organization" in state:
+        config["organization"] = organization_seed(state["organization"])
     return config
 
 
