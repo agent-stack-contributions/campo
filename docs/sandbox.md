@@ -4,8 +4,20 @@ Install Git, Python 3.11 or newer, [Lima](https://lima-vm.io/docs/installation/)
 newer and QEMU on a Linux x86-64 machine with hardware virtualization. Keep at least 28
 GiB free. The Ubuntu guest has 3 CPUs, 8 GiB of memory and a 64 GiB disk that grows as
 needed. The first run needs internet access to download the guest, upstream packages and
-images. Run the commands from a Campo Git checkout with `ruamel.yaml` installed in the
-host Python environment. You can install it from `requirements.lock`.
+images. Install `limactl` on your normal command path. Set up Python once from the Campo
+Git checkout.
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install --require-hashes -r requirements-sandbox.txt
+```
+
+Run `./campo` from the checkout. It uses `.venv` when present. Campo looks up a sandbox
+by name in `~/.local/state/campo` and sets Lima's state path. If your system sets
+`XDG_STATE_HOME`, Campo uses its `campo` subdirectory.
+
+If you keep Campo state on a separate disk, a directory link from `~/.local/state/campo`
+can point to the existing state directory. Keep the saved settings and VM data together.
 
 ## Start and give the agent a brief
 

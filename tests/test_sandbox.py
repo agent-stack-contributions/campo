@@ -2,9 +2,13 @@
 
 import argparse
 import json
+import shutil
 import socket
 import ssl
+import subprocess
+import sys
 import time
+import venv
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
@@ -14,6 +18,32 @@ import pytest
 from ruamel.yaml import YAML
 
 from sandbox import cache, cli, health, install, services
+
+
+def test_launcher_uses_checkout_venv_without_activation(tmp_path):
+    checkout = tmp_path / "example checkout"
+    package = checkout / "sandbox"
+    package.mkdir(parents=True)
+    shutil.copyfile(cli.REPO / "campo", checkout / "campo")
+    (package / "cli.py").write_text(
+        "import json, os, sys\n"
+        "def main():\n"
+        "    print(json.dumps([sys.prefix, os.getcwd(), sys.argv[1:]]))\n"
+    )
+    environment = checkout / ".venv"
+    venv.EnvBuilder(symlinks=True).create(environment)
+    finished = subprocess.run(  # noqa: S603 -- Python runs the fixture launcher
+        [sys.executable, str(checkout / "campo"), "sandbox", "status", "dev"],
+        cwd=tmp_path,
+        capture_output=True,
+        check=True,
+        text=True,
+        timeout=10,
+    )
+    prefix, cwd, arguments = json.loads(finished.stdout)
+    assert Path(prefix).resolve() == environment.resolve()
+    assert Path(cwd).resolve() == tmp_path.resolve()
+    assert arguments == ["sandbox", "status", "dev"]
 
 
 def test_starter_agent_has_one_hour_for_a_run(tmp_path, monkeypatch):

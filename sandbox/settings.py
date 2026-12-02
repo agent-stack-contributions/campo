@@ -143,7 +143,8 @@ def load(path: Path, *, default_revision: Callable[[], str]) -> dict[str, Any]:
         from ruamel.yaml.error import YAMLError
     except ImportError as error:
         raise RuntimeError(
-            "Install ruamel.yaml in Campo's host Python environment"
+            "Set up the checkout's Python environment using the sandbox guide "
+            "(docs/sandbox.md)."
         ) from error
     try:
         raw = YAML(typ="safe").load(path.read_text())

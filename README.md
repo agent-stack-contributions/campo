@@ -58,11 +58,18 @@ space. Run an OpenAI-compatible model server on the host's loopback address. Thi
 example uses Ollama on port 11434 with `qwen3:8b` already downloaded. Use the model name
 and port from your own server if they differ.
 
-From a Campo checkout, install `ruamel.yaml` in the Python environment that runs Campo.
-Copy the example settings and apply them to a named VM. The first apply uses the commit
-checked out here. Use `sandbox review work ../work.yml` if you want to preview the
-settings first. Replace `../example` with the path to a local Git repository you want to
-work on.
+Make sure `limactl` is on your normal command path. From a Campo checkout, set up the
+host Python environment once.
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install --require-hashes -r requirements-sandbox.txt
+```
+
+`./campo` uses that environment and looks up sandboxes in `~/.local/state/campo` by
+default. Copy the example settings and apply them to a named VM. The first apply uses
+the commit checked out here. Use `./campo sandbox review work ../work.yml` to preview
+the settings. Replace `../example` with the path to the Git repository you want to use.
 
 ```sh
 cp examples/sandbox/local-model.yml ../work.yml
