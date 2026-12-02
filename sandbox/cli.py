@@ -21,6 +21,7 @@ from sandbox.health import check_forwarded
 
 REPO = Path(__file__).resolve().parent.parent
 GUEST = "/home/campo.guest/.local/share/campo"
+SANDBOX_NAME = r"[a-z][a-z0-9-]{0,15}"
 
 
 def command(
@@ -43,6 +44,30 @@ def command(
         ).stdout
         or b""
     )
+
+
+def instance_statuses(lima: str) -> dict[str, str]:
+    output = command([lima, "list", "--json"], capture=True)
+    return {
+        str(row["name"]): str(row["status"])
+        for row in map(json.loads, output.splitlines())
+    }
+
+
+def list_sandboxes(home: Path, lima: str | None) -> None:
+    saved: dict[str, bool] = {}
+    for record in home.glob("campo-*.json"):
+        match = re.fullmatch(rf"campo-({SANDBOX_NAME})(\.pending)?\.json", record.name)
+        if match and record.is_file():
+            saved[match[1]] = bool(match[2]) or saved.get(match[1], False)
+    if not saved:
+        print("No sandboxes found.")
+        return
+    statuses = instance_statuses(lima) if lima else {}
+    unknown = "VM not created" if lima else "VM status unavailable"
+    for name, pending in sorted(saved.items()):
+        status = statuses.get(f"campo-{name}", unknown)
+        print(f"{name}: {status}" + (" (unfinished apply)" if pending else ""))
 
 
 def ports() -> dict[str, int]:
@@ -237,16 +262,7 @@ class Sandbox:
             self.guest("rm", "-r", "--", directory)
 
     def instance_status(self) -> str | None:
-        return next(
-            (
-                str(row["status"])
-                for row in map(
-                    json.loads, self.run("list", "--json", capture=True).splitlines()
-                )
-                if row["name"] == self.name
-            ),
-            None,
-        )
+        return instance_statuses(self.lima).get(self.name)
 
     def read(self) -> dict[str, Any]:
         value: dict[str, Any] = json.loads(self.state.read_text())
@@ -643,6 +659,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(prog="campo", description=__doc__)
     parser.add_argument("scope", choices=["sandbox"])
     actions = parser.add_subparsers(dest="action", required=True)
+    actions.add_parser("list", help="List saved sandboxes and their VM status")
     descriptions = {
         "up": "Start or resume the last applied settings",
         "review": "Show applied settings or compare a YAML file",
@@ -670,29 +687,31 @@ def main() -> None:
 
 
 def operate(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
-    if not re.fullmatch(r"[a-z][a-z0-9-]{0,15}", args.name):
+    if args.action != "list" and not re.fullmatch(SANDBOX_NAME, args.name):
         parser.error("Use a name with 1 to 16 lowercase letters, digits or hyphens.")
     lima = shutil.which("limactl")
-    if not lima and args.action != "review":
+    if not lima and args.action not in ("list", "review"):
         parser.error("Install Lima 2.3 or later and QEMU before running this command.")
-    os.umask(0o077)
     state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
     home = (state / "campo").resolve()
-    home.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.environ["LIMA_HOME"] = str(home / "vm")
-    lab = Sandbox(lima or "limactl", home, "campo-" + args.name)
-    with (home / ".lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        try:
-            dispatch(lab, args)
-        except (
-            RuntimeError,
-            OSError,
-            ValueError,
-            KeyError,
-            subprocess.SubprocessError,
-        ) as error:
-            parser.exit(1, f"Campo: {error}\n")
+    try:
+        if args.action == "list":
+            list_sandboxes(home, lima)
+            return
+        os.umask(0o077)
+        home.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with (home / ".lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            dispatch(Sandbox(lima or "limactl", home, "campo-" + args.name), args)
+    except (
+        RuntimeError,
+        OSError,
+        ValueError,
+        KeyError,
+        subprocess.SubprocessError,
+    ) as error:
+        parser.exit(1, f"Campo: {error}\n")
 
 
 def dispatch(lab: Sandbox, args: argparse.Namespace) -> None:

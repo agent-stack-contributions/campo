@@ -84,6 +84,59 @@ def test_status_finds_existing_vm_through_linked_xdg_registry(tmp_path):
     assert f"Last applied revision: {'a' * 40}" in finished.stdout
 
 
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        (
+            [
+                "campo-dev.json",
+                "campo-dev.pending.json",
+                "campo-archive.json",
+                "campo-setup.pending.json",
+                "unrelated.json",
+            ],
+            "/fixture/limactl",
+            [
+                "archive: Stopped",
+                "dev: Running (unfinished apply)",
+                "setup: VM not created (unfinished apply)",
+            ],
+        ),
+        (["campo-dev.json"], None, ["dev: VM status unavailable"]),
+        ([], "/fixture/limactl", ["No sandboxes found."]),
+    ],
+    ids=["saved-sandboxes", "no-lima", "empty-registry"],
+)
+def test_sandbox_list(scenario, tmp_path, monkeypatch, capsys):
+    records, lima, expected = scenario
+    registry = tmp_path / "campo"
+    registry.mkdir()
+    for name in records:
+        (registry / name).write_text("{}")
+    read_lima = Mock(
+        return_value=(
+            b'{"name":"campo-dev","status":"Running"}\n'
+            b'{"name":"campo-archive","status":"Stopped"}\n'
+            b'{"name":"campo-unregistered","status":"Running"}\n'
+        )
+    )
+    monkeypatch.setattr(cli, "command", read_lima)
+    monkeypatch.setattr(shutil, "which", lambda _: lima)
+    monkeypatch.setattr(sys, "argv", ["campo", "sandbox", "list"])
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setenv("LIMA_HOME", "/fixture/ignored")
+
+    cli.main()
+
+    assert capsys.readouterr().out.splitlines() == expected
+    assert os.environ["LIMA_HOME"] == str(registry.resolve() / "vm")
+    assert sorted(path.name for path in registry.iterdir()) == sorted(records)
+    if records and lima:
+        read_lima.assert_called_once_with([lima, "list", "--json"], capture=True)
+    else:
+        read_lima.assert_not_called()
+
+
 def test_starter_agent_has_one_hour_for_a_run(tmp_path, monkeypatch):
     config = {}
 
