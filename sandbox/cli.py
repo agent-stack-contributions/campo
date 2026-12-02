@@ -677,7 +677,7 @@ def operate(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
         parser.error("Install Lima 2.3 or later and QEMU before running this command.")
     os.umask(0o077)
     state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
-    home = state / "campo"
+    home = (state / "campo").resolve()
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.environ["LIMA_HOME"] = str(home / "vm")
     lab = Sandbox(lima or "limactl", home, "campo-" + args.name)

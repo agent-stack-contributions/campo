@@ -2,9 +2,14 @@
 
 import argparse
 import json
+import os
+import shutil
 import socket
 import ssl
+import subprocess
+import sys
 import time
+import venv
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
@@ -14,6 +19,69 @@ import pytest
 from ruamel.yaml import YAML
 
 from sandbox import cache, cli, health, install, services
+
+
+def test_launcher_uses_checkout_venv_without_activation(tmp_path):
+    checkout = tmp_path / "example checkout"
+    package = checkout / "sandbox"
+    package.mkdir(parents=True)
+    shutil.copyfile(cli.REPO / "campo", checkout / "campo")
+    (package / "cli.py").write_text(
+        "import json, os, sys\n"
+        "def main():\n"
+        "    print(json.dumps([sys.prefix, os.getcwd(), sys.argv[1:]]))\n"
+    )
+    environment = checkout / ".venv"
+    venv.EnvBuilder(symlinks=True).create(environment)
+    finished = subprocess.run(  # noqa: S603 -- Python runs the fixture launcher
+        [sys.executable, str(checkout / "campo"), "sandbox", "status", "dev"],
+        cwd=tmp_path,
+        capture_output=True,
+        check=True,
+        text=True,
+        timeout=10,
+    )
+    prefix, cwd, arguments = json.loads(finished.stdout)
+    assert Path(prefix).resolve() == environment.resolve()
+    assert Path(cwd).resolve() == tmp_path.resolve()
+    assert arguments == ["sandbox", "status", "dev"]
+
+
+def test_status_finds_existing_vm_through_linked_xdg_registry(tmp_path):
+    xdg_state = tmp_path / "xdg"
+    xdg_state.mkdir()
+    existing = tmp_path / "existing-campo"
+    vm = existing / "vm"
+    vm.mkdir(parents=True)
+    (xdg_state / "campo").symlink_to(existing, target_is_directory=True)
+    (existing / "campo-dev.json").write_text(json.dumps({"revision": "a" * 40}))
+    (vm / "instances.jsonl").write_text('{"name": "campo-dev", "status": "Stopped"}\n')
+
+    lima = tmp_path / "limactl"
+    lima.write_text(
+        "#!/bin/sh\n"
+        'test "$*" = "list --json" || exit 1\n'
+        'printf "%s\\n" "$LIMA_HOME" > "$LIMA_HOME_READBACK"\n'
+        'cat "$LIMA_HOME/instances.jsonl"\n'
+    )
+    lima.chmod(0o700)
+    readback = tmp_path / "lima-home"
+    finished = subprocess.run(  # noqa: S603 -- Python runs Campo with a fixture limactl
+        [sys.executable, str(cli.REPO / "campo"), "sandbox", "status", "dev"],
+        env=dict(
+            os.environ,
+            PATH=f"{tmp_path}{os.pathsep}{os.defpath}",
+            XDG_STATE_HOME=str(xdg_state),
+            LIMA_HOME_READBACK=str(readback),
+        ),
+        capture_output=True,
+        check=True,
+        text=True,
+        timeout=10,
+    )
+    assert Path(readback.read_text().strip()) == vm.resolve()
+    assert "campo-dev: Stopped" in finished.stdout
+    assert f"Last applied revision: {'a' * 40}" in finished.stdout
 
 
 def test_starter_agent_has_one_hour_for_a_run(tmp_path, monkeypatch):
