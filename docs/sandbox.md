@@ -245,9 +245,10 @@ local model for the lead and new hires, and Codex for review.
 
 The host file can share ports, endpoints, protocols and key-file paths. The sandbox owns
 each model ID, its `reasoning_effort`, and its `context_window` in tokens. Set those in
-the sandbox YAML. The model server must support the requested effort and context size. A
-larger sandbox setting can't raise the server's limit. Use a provider's versioned model
-ID where one is available.
+the sandbox YAML. Hermes needs a context window of at least 64,000 tokens. The model
+server must support the requested effort and context size. A larger sandbox setting
+can't raise the server's limit. Use a provider's versioned model ID where one is
+available.
 
 A model entry can override `port`, `endpoint`, `transport` or `api_key_file`. It can
 also supply the connection details directly. Key paths in the host file are relative to
