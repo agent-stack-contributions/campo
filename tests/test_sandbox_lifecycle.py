@@ -334,7 +334,7 @@ def test_model_change_only_deploys_hermes_and_keeps_native_files(guest, monkeypa
             (recipe, set(variables["stack_components"]))
         ),
     )
-    monkeypatch.setattr(guest_ops, "check_model", lambda *args: None)
+    monkeypatch.setattr(guest_ops, "verify_model", lambda *args: None)
     model = {"name": "new-model", "port": 4001, "transport": "responses"}
     request = {"model": model, "api_key": "new-fixture-key"}
     guest_ops.model_only(request)

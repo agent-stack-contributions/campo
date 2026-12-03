@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from sandbox import access, settings, upgrade
+from sandbox import access, models, settings, upgrade
 from sandbox.health import check_host_model, endpoint_key
 
 if TYPE_CHECKING:
@@ -96,8 +96,9 @@ def operation(lab: "Sandbox", desired: dict[str, Any]) -> tuple[str, dict[str, A
         )
     mode = update_operation(old, previous, desired)
     target = old | desired
-    if "packages" not in desired:
-        target.pop("packages", None)
+    for field in ("packages", "agent_models"):
+        if field not in desired:
+            target.pop(field, None)
     return mode, target
 
 
@@ -181,8 +182,25 @@ def snapshot_before_upgrade(
     settings.atomic_json(lab.pending, journal)
 
 
+def preflight_models(config: dict[str, Any]) -> dict[str, str | None]:
+    keys = {}
+    seen = set()
+    for role, model in models.assignments(config).items():
+        keys[role] = key = endpoint_key(model)
+        endpoint = model.get("endpoint")
+        port = models.address(model, guest=False)[2]
+        signature = (model["name"], endpoint, port, key)
+        if signature not in seen:
+            if endpoint:
+                check_host_model(model["name"], port, key, endpoint)
+            else:
+                check_host_model(model["name"], port, key)
+            seen.add(signature)
+    return keys
+
+
 def activate(
-    lab: "Sandbox", target: dict[str, Any], mode: str, key: str | None
+    lab: "Sandbox", target: dict[str, Any], mode: str, keys: dict[str, str | None]
 ) -> None:
     lab.boot(target, resize=mode != "install")
     if mode == "install":
@@ -190,7 +208,11 @@ def activate(
     if mode == "resume":
         lab.resume(target)
     else:
-        lab.manage(target, mode, key=key)
+        model_keys = {role: key for role, key in keys.items() if role != "default"}
+        if model_keys:
+            lab.manage(target, mode, key=keys.get("default"), model_keys=model_keys)
+        else:
+            lab.manage(target, mode, key=keys.get("default"))
     lab.check_ready(target)
     if target.get("access"):
         lab.publish_access(target)
@@ -227,10 +249,7 @@ def apply(lab: "Sandbox", file: Path) -> None:
     if mode in ("install", "upgrade"):
         lab.validate_revision(target["revision"])
         target["source"] = lab.release_source(target["revision"])
-    model = desired["model"]
-    key = endpoint_key(model) if model and mode != "resume" else None
-    if model and mode != "resume":
-        check_host_model(model["name"], model["port"], key)
+    keys = preflight_models(target) if mode != "resume" else {}
     journal: dict[str, Any] = {"mode": mode, "target": target}
     previous_snapshot = (
         lab.read().get("recovery_snapshot") if mode == "upgrade" else None
@@ -244,7 +263,7 @@ def apply(lab: "Sandbox", file: Path) -> None:
             lab.run(
                 "snapshot", "delete", lab.name, "--tag", snapshot_tag(previous_snapshot)
             )
-        activate(lab, target, mode, key)
+        activate(lab, target, mode, keys)
     except UPGRADE_ERRORS as error:
         if mode != "upgrade":
             raise

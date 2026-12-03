@@ -1,0 +1,21 @@
+---
+models:
+  local:
+    connection: local
+    name: your-local-model
+  review-model:
+    connection: codex
+    name: gpt-6.2-sol
+    reasoning_effort: medium
+
+default_model: local
+agent_models:
+  review: review-model
+
+organization:
+  lead_instructions: Coordinate work and ask for review before delivery.
+  peers:
+    - id: review
+      name: Review
+      instructions: Review the implementation and report what you checked.
+      can_hire: false

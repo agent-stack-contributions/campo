@@ -8,8 +8,8 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from sandbox import bundle, cache, install, packages, settings, team
-from sandbox.health import check_hermes_model
+from sandbox import bundle, cache, install, managed_models, packages, settings, team
+from sandbox.health import check_hermes_model, check_hermes_route
 from sandbox.services import FORGEJO_HEALTH_PATH, Api, wait_for_http
 
 
@@ -64,12 +64,6 @@ def apply_model(
     if key is not None:
         lines.append(prefix + key)
     write_private(env, "\n".join(lines) + "\n")
-    if key is not None:
-        write_private(install.PRIVATE / "model-key", key + "\n")
-    else:
-        (install.PRIVATE / "model-key").unlink(missing_ok=True)
-    settings.atomic_json(install.PRIVATE / "model.json", model)
-    install.guarded_network(offline=offline(), install_tools=False)
 
 
 def write_private(path: Path, text: str) -> None:
@@ -89,50 +83,116 @@ def verify(
         tools=tools_for(source),
         inventory=install.PRIVATE / "verify.json",
     )
-    check_model(request.get("model"), install.resume_model_key(None))
+    verify_model(request.get("model"))
 
 
-def check_model(model: dict[str, Any] | None, key: str | None) -> None:
-    if model:
-        check_hermes_model(install.PROFILE, model["name"], model["port"], key)
+def verify_model(default: dict[str, Any] | None) -> None:
+    if default:
+        routes, keys = install.saved_model_routes()
+        if "lead" in routes:
+            check_hermes_route(install.PROFILE, routes["lead"], keys.get("lead"))
+        elif default.get("endpoint"):
+            check_hermes_route(install.PROFILE, default, install.resume_model_key(None))
+        else:
+            check_hermes_model(
+                install.PROFILE,
+                default["name"],
+                default["port"],
+                install.resume_model_key(None),
+            )
 
 
 def change_team_model(model: dict[str, Any], key: str | None) -> bool:
     directory = install.PRIVATE / "team"
-    policy = directory / "hermes-profile-policy.json"
+    policy = directory / team.POLICY
     if not policy.is_file():
         return False
     current = json.loads((install.PRIVATE / "model.json").read_text())
     if current == model and install.read_model_key() == key:
-        return True
+        return False
     managed = json.loads(policy.read_text())
-    api = team.paperclip_owner(directory, managed)
-    company = managed["companyId"]
-    if any(
-        (agent.get("adapterConfig") or {}).get("managedProfile")
-        and agent["lifecycleState"] != "terminated"
-        for agent in api.call(f"/api/companies/{company}/agents")
-    ):
-        raise RuntimeError(
-            "Retire the managed teammates before changing the team's model or key."
-        )
     managed["profileConfig"] = install.team_profile_config(model, key)
     settings.atomic_json(policy, managed)
     install.save_team_model_key(key)
     return True
 
 
+def model_request(request: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
+    model = request["model"]
+    key = request.get("api_key")
+    settings.atomic_json(install.PRIVATE / "model.json", model)
+    install.save_model_routes(model, request)
+    if key is not None:
+        write_private(install.PRIVATE / "model-key", key + "\n")
+    else:
+        (install.PRIVATE / "model-key").unlink(missing_ok=True)
+    selected = request.get("agent_models", {})
+    return (
+        selected.get("lead", model),
+        request.get("model_keys", {}).get("lead") if "lead" in selected else key,
+    )
+
+
+def lead_changed(request: dict[str, Any]) -> bool:
+    routes, keys = install.saved_model_routes()
+    selected = request.get("agent_models", {})
+    previous = routes.get("lead") or managed_models.read(install.PRIVATE / "model.json")
+    previous_key = keys["lead"] if "lead" in keys else install.read_model_key()
+    return (previous, previous_key) != (
+        selected.get("lead", request["model"]),
+        request.get("model_keys", {}).get("lead")
+        if "lead" in selected
+        else request.get("api_key"),
+    )
+
+
+def configure_models(
+    vars_: dict[str, Any],
+    tools: Path,
+    request: dict[str, Any],
+    *,
+    packages_changed: bool,
+) -> None:
+    directory = install.PRIVATE / "team"
+    policy = managed_models.read(directory / team.POLICY)
+    api = team.paperclip_owner(directory, policy) if policy else None
+    if api is not None:
+        managed_models.require_idle(api, policy["companyId"])
+    key = request.get("api_key")
+    # Keep an interruption visible and retry changes to inheriting profiles on resume of apply.
+    updating = directory / "model-update-pending"
+    key_changed = install.read_model_key() != key
+    changed = change_team_model(request["model"], key)
+    if api and changed:
+        updating.touch(mode=0o600)
+    lead_pending = install.PRIVATE / "lead-model-pending"
+    if lead_changed(request) or lead_pending.is_file():
+        lead_pending.touch(mode=0o600)
+    selected, selected_key = model_request(request)
+    install.guarded_network(offline=offline(), install_tools=False)
+    if lead_pending.is_file():
+        apply_model(vars_, tools, selected, selected_key)
+    if key_changed or packages_changed or updating.is_file():
+        apply_slot_settings(inventory(), tools)
+    if api is not None:
+        managed_models.reconcile(
+            directory, policy, api, default_changed=updating.is_file()
+        )
+        updating.unlink(missing_ok=True)
+
+
 def apply_slot_settings(vars_: dict[str, Any], tools: Path) -> None:
-    scoped = vars_ | {
-        "stack_components": {"paperclip": vars_["stack_components"]["paperclip"]},
-        "stack_sensitive": {"paperclip": vars_["stack_sensitive"]["paperclip"]},
-        "stack_apply_services": [
-            f"slot-{uid}{suffix}"
-            for uid, _, _ in team.slots(install.PRIVATE)
-            for suffix in ("", "-dashboard")
-        ],
-    }
-    if scoped["stack_apply_services"]:
+    services = [
+        f"slot-{uid}{suffix}"
+        for uid, _, _ in team.slots(install.PRIVATE)
+        for suffix in ("", "-dashboard")
+    ]
+    if services:
+        scoped = vars_ | {
+            "stack_components": {"paperclip": vars_["stack_components"]["paperclip"]},
+            "stack_sensitive": {"paperclip": vars_["stack_sensitive"]["paperclip"]},
+            "stack_apply_services": services,
+        }
         install.play(
             scoped, tools=tools, inventory=install.PRIVATE / "team-inventory.json"
         )
@@ -144,30 +204,32 @@ def model_only(request: dict[str, Any]) -> None:
     model = request["model"]
     key = request.get("api_key")
     verified = install.PRIVATE / "verified-model.json"
+    routes, keys = install.saved_model_routes()
+    requested = {"default": model, **request.get("agent_models", {})}
     if (
         not packages_changed
         and verified.is_file()
         and json.loads(verified.read_text()) == model
         and install.read_model_key() == key
+        and (routes or {"default": model}) == requested
+        and keys == request.get("model_keys", {})
+        and not (install.PRIVATE / "team/model-update-pending").is_file()
     ):
         verify(vars_, request)
         return
-    slots_changed = change_team_model(model, key)
     verified.unlink(missing_ok=True)
     scoped = vars_ | {
         "stack_components": {"hermes": vars_["stack_components"]["hermes"]},
         "stack_sensitive": {"hermes": vars_["stack_sensitive"]["hermes"]},
     }
     tools = tools_for(install.ROOT)
-    apply_model(scoped, tools, model, key)
+    configure_models(scoped, tools, request, packages_changed=packages_changed)
     install.play(
         scoped, tools=tools, inventory=install.PRIVATE / "model-inventory.json"
     )
-    if slots_changed or packages_changed:
-        apply_slot_settings(vars_, tools)
     verify(vars_, request)
-    # Save the native inventory for the next upgrade, but never publish it on the host.
     install.save_inventory(vars_, install.PRIVATE / "inventory.json")
+    (install.PRIVATE / "lead-model-pending").unlink(missing_ok=True)
     settings.atomic_json(verified, model)
 
 
@@ -194,8 +256,9 @@ def stage_upgrade(request: dict[str, Any]) -> None:
     # The request carries the selected model even when its settings are unchanged.
     if model:
         vars_["stack_components"]["paperclip"]["stage_task_helper"] = True
-        change_team_model(model, request.get("api_key"))
-        apply_model(vars_, tools, model, request.get("api_key"))
+        changed = change_team_model(model, request.get("api_key"))
+        selected, selected_key = model_request(request)
+        apply_model(vars_, tools, selected, selected_key)
         vars_["stack_components"]["hermes"].update(
             runtime_image=metadata["hermes_image"], offline=True
         )
@@ -221,6 +284,13 @@ def stage_upgrade(request: dict[str, Any]) -> None:
         tools=tools,
         inventory=install.PRIVATE / "upgrade.json",
     )
+    if model:
+        directory = install.PRIVATE / "team"
+        policy = managed_models.read(directory / team.POLICY)
+        if policy:
+            install.guarded_network(offline=offline(), install_tools=False)
+            api = team.paperclip_owner(directory, policy)
+            managed_models.reconcile(directory, policy, api, default_changed=changed)
     verify(vars_, request)
     install.save_inventory(vars_, install.PRIVATE / "inventory.json")
     if model:
@@ -286,7 +356,7 @@ def main(mode: str, request: dict[str, Any]) -> None:
         case "install":
             install_sandbox(request)
         case "resume":
-            check_model(request.get("model"), install.resume_model_key(None))
+            verify_model(request.get("model"))
         case "packages":
             with team.deployment_lock(install.PRIVATE):
                 configure_packages(request)

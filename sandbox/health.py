@@ -9,7 +9,9 @@ import ssl
 import stat
 import subprocess
 from pathlib import Path
+from typing import Any
 
+from sandbox import models as model_routes
 from sandbox.services import (
     CHAT,
     FORGEJO_HEALTH_PATH,
@@ -66,7 +68,7 @@ def auth_failure(address: str, status: int, api_key: str | None) -> RuntimeError
     else:
         detail = (
             f"answered HTTP {status}, so the endpoint requires authentication. "
-            "Set model.api_key_file in the sandbox YAML, "
+            "Set api_key_file for the selected model, "
             "or have the operator sign in to the model provider on the trusted "
             "host that runs the gateway."
         )
@@ -76,11 +78,10 @@ def auth_failure(address: str, status: int, api_key: str | None) -> RuntimeError
     )
 
 
-def model_check_failure(address: str, port: int) -> RuntimeError:
+def model_check_failure(address: str) -> RuntimeError:
     return RuntimeError(
-        f"Hermes cannot read /v1/models at {address} inside the sandbox. Check "
-        f"that the model server is running on host loopback port {port} and "
-        "that Lima can reach it."
+        f"Hermes cannot read /v1/models at {address} inside the sandbox. "
+        "Check that the server is running and that Lima can reach it."
     )
 
 
@@ -146,14 +147,21 @@ def check_forwarded(
             )
 
 
-def check_host_model(name: str, port: int, api_key: str | None = None) -> None:
-    address = f"127.0.0.1:{port}"
+def check_host_model(
+    name: str, port: int, api_key: str | None = None, endpoint: str | None = None
+) -> None:
+    protocol, host, port = (
+        model_routes.origin(endpoint) if endpoint else ("http", "127.0.0.1", port)
+    )
+    address = f"{host}:{port}"
     try:
         # Only pass the key when present so unauthenticated checks stay simple.
         models = (
-            read_endpoint("127.0.0.1", port, "/v1/models", None, api_key)
+            check_tls_models(host, port, api_key)
+            if protocol == "https"
+            else read_endpoint(host, port, "/v1/models", None, api_key)
             if api_key
-            else read_endpoint("127.0.0.1", port, "/v1/models", None)
+            else read_endpoint(host, port, "/v1/models", None)
         ).get("data")
     except ApiError as error:
         if error.status in (401, 403):
@@ -168,15 +176,50 @@ def check_host_model(name: str, port: int, api_key: str | None = None) -> None:
     require_model(models, name, address)
 
 
+def check_tls_models(host: str, port: int, api_key: str | None) -> dict[str, Any]:
+    with_socket = http.client.HTTPSConnection(host, port, timeout=5)
+    try:
+        headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+        with_socket.request("GET", "/v1/models", headers=headers)
+        with with_socket.getresponse() as response:
+            if response.status != 200:
+                raise ApiError("/v1/models", response.status)
+            value = json.loads(response.read(128 * 1024))
+            if not isinstance(value, dict):
+                raise ValueError("Invalid model listing.")
+            return value
+    finally:
+        with_socket.close()
+
+
+def check_hermes_route(profile: str, model: dict[str, Any], key: str | None) -> None:
+    port = model_routes.address(model, guest=True)[2]
+    endpoint = model.get("endpoint")
+    if endpoint:
+        check_hermes_model(profile, model["name"], port, key, endpoint)
+    else:
+        check_hermes_model(profile, model["name"], port, key)
+
+
 def check_hermes_model(
-    profile: str, name: str, port: int, api_key: str | None = None
+    profile: str,
+    name: str,
+    port: int,
+    api_key: str | None = None,
+    endpoint: str | None = None,
 ) -> None:
-    address = f"{MODEL_HOST}:{port}"
+    protocol, host, port = (
+        model_routes.address({"endpoint": endpoint}, guest=True)
+        if endpoint
+        else ("http", MODEL_HOST, port)
+    )
+    address = f"{host}:{port}"
     probe = (
         "import http.client, sys\n"
-        "key = sys.stdin.readline().strip() if len(sys.argv) > 3 else ''\n"
+        "key = sys.stdin.readline().strip() if 'endpoint-key' in sys.argv[3:] else ''\n"
         "headers = {'Authorization': 'Bearer ' + key} if key else {}\n"
-        "connection = http.client.HTTPConnection(sys.argv[1], int(sys.argv[2]), timeout=5)\n"
+        "connect = http.client.HTTPSConnection if 'https' in sys.argv[3:] else http.client.HTTPConnection\n"
+        "connection = connect(sys.argv[1], int(sys.argv[2]), timeout=5)\n"
         "connection.request('GET', '/v1/models', headers=headers)\n"
         "with connection.getresponse() as response:\n"
         "    if response.status in (401, 403):\n"
@@ -197,9 +240,11 @@ def check_hermes_model(
         "/opt/hermes/.venv/bin/python",
         "-c",
         probe,
-        MODEL_HOST,
+        host,
         str(port),
     ]
+    if protocol == "https":
+        argv.append("https")
     if api_key:
         argv.append("endpoint-key")
     try:
@@ -209,13 +254,13 @@ def check_hermes_model(
         OSError,
         subprocess.TimeoutExpired,
     ) as error:
-        raise model_check_failure(address, port) from error
+        raise model_check_failure(address) from error
     if response.startswith("CAMPO_AUTH_"):
         raise auth_failure(address, int(response[len("CAMPO_AUTH_") :]), api_key)
     try:
         models = json.loads(response)["data"]
     except (KeyError, TypeError, ValueError) as error:
-        raise model_check_failure(address, port) from error
+        raise model_check_failure(address) from error
     require_model(models, name, address)
 
 

@@ -121,10 +121,11 @@ data. Delete a sandbox when you finish.
 ./campo sandbox destroy work
 ```
 
-Campo starts with an empty task list. Omit `model` in YAML to start Paperclip, Zulip and
-Forgejo without an agent. Edit and apply the same YAML to change settings. `up` uses the
-last applied settings. See the [sandbox guide](docs/sandbox.md) for model access, faster
-starts and [updating an existing sandbox](docs/sandbox.md#update-an-existing-sandbox).
+Campo starts with an empty task list. Leave out model settings to start Paperclip, Zulip
+and Forgejo without an agent. Edit and apply the same YAML to change settings. `up` uses
+the last applied settings. See how to
+[choose models for your team](docs/sandbox.md#choose-models-for-your-team) or
+[update an existing sandbox](docs/sandbox.md#update-an-existing-sandbox).
 
 ### Install on your own hosts
 

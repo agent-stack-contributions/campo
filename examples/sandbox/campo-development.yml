@@ -2,9 +2,11 @@
 # Select the model and port offered by your host gateway.
 vm:
   memory_gib: 12
-model:
-  name: local-model
-  port: 18768
+models:
+  local:
+    name: local-model
+    port: 18768
+default_model: local
 organization:
   lead_instructions: |
     You are the Project Lead. Own the brief, priorities and delivery. Keep one

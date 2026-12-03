@@ -155,15 +155,32 @@ def read_yaml(path: Path) -> object:
         ) from None
 
 
-def host_access() -> dict[str, Any] | None:
+def host_settings() -> dict[str, Any]:
+    from sandbox.models import connection
+
     config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
     file = config / "campo/host.yml"
     try:
         raw = read_yaml(file)
     except FileNotFoundError:
-        return None
-    settings = mapping(raw, {"access"}, "Campo host settings")
-    return browser_access(settings.get("access"), file.parent)
+        return {}
+    host = mapping(raw, {"access", "connections"}, "Campo host settings")
+    connections = host.get("connections", {})
+    if not isinstance(connections, dict):
+        raise ValueError("Campo host connections must be a mapping.")
+    result = {
+        "connections": {
+            name: connection(value, file.parent) for name, value in connections.items()
+        }
+    }
+    if "access" in host:
+        result["access"] = browser_access(host["access"], file.parent)
+    return result
+
+
+def host_access() -> dict[str, Any] | None:
+    value: dict[str, Any] | None = host_settings().get("access")
+    return value
 
 
 def load(
@@ -172,13 +189,27 @@ def load(
     default_revision: Callable[[], str],
     default_access: Callable[[], dict[str, Any] | None] | None = None,
 ) -> dict[str, Any]:
+    from sandbox.models import model_plan
+
     conf = mapping(
         read_yaml(path),
-        {"revision", "vm", "model", "packages", "access", "organization"},
+        {
+            "revision",
+            "vm",
+            "model",
+            "models",
+            "agent_models",
+            "default_model",
+            "packages",
+            "access",
+            "organization",
+        },
         "sandbox",
     )
-    model = model_settings(conf.get("model"), path.parent)
-    if "organization" in conf and model is None:
+    if "organization" in conf:
+        organization_seed(conf["organization"])
+    plan = model_plan(conf, path.parent)
+    if "organization" in conf and plan["model"] is None:
         raise ValueError("organization requires a model")
     vm = DEFAULT_VM | mapping(conf.get("vm", {}), set(DEFAULT_VM), "vm")
     for field, minimum, maximum in (
@@ -202,7 +233,7 @@ def load(
             conf["revision"] if "revision" in conf else default_revision()
         ),
         "vm": vm,
-        "model": model,
+        **plan,
         **(
             {"organization": organization_seed(conf["organization"])}
             if "organization" in conf
@@ -218,9 +249,20 @@ def load(
 
 
 def applied(state: dict[str, Any]) -> dict[str, Any]:
+    from sandbox.models import resolve_model
+
     vm = state.get("vm", DEFAULT_VM | {"base": state.get("base")})
-    model = model_settings(state.get("model"), Path.cwd())
-    config = {"revision": revision(state["revision"]), "vm": vm, "model": model}
+    model = state.get("model")
+    config = {
+        "revision": revision(state["revision"]),
+        "vm": vm,
+        "model": resolve_model(model, Path.cwd(), {}) if model else None,
+    }
+    if "agent_models" in state:
+        config["agent_models"] = {
+            role: resolve_model(route, Path.cwd(), {})
+            for role, route in state["agent_models"].items()
+        }
     if "packages" in state:
         config["packages"] = package_settings(state["packages"], Path.cwd())
     if "access" in state:

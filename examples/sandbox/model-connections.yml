@@ -1,0 +1,8 @@
+---
+connections:
+  local:
+    port: 11434
+  codex:
+    port: 4000
+    transport: responses
+    api_key_file: ./private/codex.key
