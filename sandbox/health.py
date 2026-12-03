@@ -68,7 +68,7 @@ def auth_failure(address: str, status: int, api_key: str | None) -> RuntimeError
     else:
         detail = (
             f"answered HTTP {status}, so the endpoint requires authentication. "
-            "Set model.api_key_file in the sandbox YAML, "
+            "Set api_key_file for the selected model, "
             "or have the operator sign in to the model provider on the trusted "
             "host that runs the gateway."
         )
@@ -78,11 +78,10 @@ def auth_failure(address: str, status: int, api_key: str | None) -> RuntimeError
     )
 
 
-def model_check_failure(address: str, port: int) -> RuntimeError:
+def model_check_failure(address: str) -> RuntimeError:
     return RuntimeError(
-        f"Hermes cannot read /v1/models at {address} inside the sandbox. Check "
-        f"that the model server is running on host loopback port {port} and "
-        "that Lima can reach it."
+        f"Hermes cannot read /v1/models at {address} inside the sandbox. "
+        "Check that the server is running and that Lima can reach it."
     )
 
 
@@ -255,13 +254,13 @@ def check_hermes_model(
         OSError,
         subprocess.TimeoutExpired,
     ) as error:
-        raise model_check_failure(address, port) from error
+        raise model_check_failure(address) from error
     if response.startswith("CAMPO_AUTH_"):
         raise auth_failure(address, int(response[len("CAMPO_AUTH_") :]), api_key)
     try:
         models = json.loads(response)["data"]
     except (KeyError, TypeError, ValueError) as error:
-        raise model_check_failure(address, port) from error
+        raise model_check_failure(address) from error
     require_model(models, name, address)
 
 
