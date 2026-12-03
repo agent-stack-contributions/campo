@@ -98,10 +98,10 @@ credential for the project and can push branches, open pull requests and review 
 Merges to `main` follow Forgejo's branch protection.
 
 For a sandbox on a headless host,
-[enable private browser access](docs/sandbox.md#open-a-sandbox-from-another-device) when
-you create it. Set `access` in your sandbox YAML to use the HTTPS landing page over your
-private LAN or Tailscale. Both `apply` and `credentials` show the landing page and app
-URLs.
+[set up private browser access](docs/sandbox.md#open-a-sandbox-from-another-device) once
+on the host. New sandboxes inherit it over your private LAN or Tailscale. Both `apply`
+and `credentials` show the landing page and app URLs. Set `access: false` in the sandbox
+YAML to keep the URLs on the sandbox host.
 
 Follow the work in Paperclip and the pull request in Forgejo. You can talk to the lead
 in Zulip. Once the change is ready, follow the

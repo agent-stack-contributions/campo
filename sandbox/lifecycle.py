@@ -25,6 +25,25 @@ def default_revision(lab: "Sandbox") -> str:
     return lab.checkout_revision()
 
 
+def default_access(lab: "Sandbox") -> dict[str, Any] | None:
+    if lab.state.is_file():
+        config = lab.read()
+    elif lab.pending.is_file():
+        config = json.loads(lab.pending.read_text())["target"]
+    else:
+        return settings.host_access()
+    access = config.get("access")
+    return settings.browser_access(access, lab.state.parent) if access else None
+
+
+def sandbox_settings(lab: "Sandbox", file: Path) -> dict[str, Any]:
+    return settings.load(
+        file.absolute(),
+        default_revision=lambda: default_revision(lab),
+        default_access=lambda: default_access(lab),
+    )
+
+
 def review(lab: "Sandbox", file: Path | None) -> None:
     before = (
         settings.document(settings.applied(lab.read())) if lab.state.exists() else ""
@@ -36,9 +55,7 @@ def review(lab: "Sandbox", file: Path | None) -> None:
             )
         print(before, end="")
         return
-    after = settings.document(
-        settings.load(file.absolute(), default_revision=lambda: default_revision(lab))
-    )
+    after = settings.document(sandbox_settings(lab, file))
     delta = "".join(
         difflib.unified_diff(
             before.splitlines(True),
@@ -187,7 +204,7 @@ def print_apply_result(lab: "Sandbox", target: dict[str, Any], mode: str) -> Non
         print(
             "\nThese addresses are local to the sandbox host. For private LAN or "
             "Tailscale access,\n"
-            "set access in the YAML before creating a sandbox.\n"
+            "set up the Campo host default or specify access in the sandbox YAML.\n"
             "See docs/sandbox.md#open-a-sandbox-from-another-device."
         )
     print(f"\nGet sign-in details\n  ./campo sandbox credentials {name}")
@@ -201,9 +218,7 @@ def print_apply_result(lab: "Sandbox", target: dict[str, Any], mode: str) -> Non
 
 
 def apply(lab: "Sandbox", file: Path) -> None:
-    desired = settings.load(
-        file.absolute(), default_revision=lambda: default_revision(lab)
-    )
+    desired = sandbox_settings(lab, file)
     if desired.get("access"):
         access.directory(desired["access"])
     clear_completed(lab)

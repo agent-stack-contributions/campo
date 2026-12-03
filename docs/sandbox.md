@@ -84,8 +84,8 @@ it, set **Timeout seconds** in the agent's Hermes Gateway settings.
 
 ## Open a sandbox from another device
 
-For access from another device, set `access` in the YAML before you create the sandbox.
-`apply` prints the HTTPS landing page and app URLs. Use
+Set up private browser access once on the Campo host. New sandboxes inherit the host
+settings. `apply` prints the HTTPS landing page and app URLs. Use
 `./campo sandbox credentials NAME` to see the same URLs and the sign-in details. Save
 each app's credentials under its hostname in your password manager.
 
@@ -98,19 +98,24 @@ DNS suffix. Start it with `caddy run --config /srv/campo-browser/Caddyfile` or r
 command under your service manager. Keep its Unix admin socket inside the same
 directory. This is a shared listener for all sandboxes on the host.
 
-Copy [the browser YAML example](../examples/sandbox/browser.yml) to
-`$HOME/.config/campo/sandboxes/browser.yml` and set the DNS suffix, HTTPS port and Caddy
-directory. Point private DNS for the suffix at the listener. A wildcard certificate for
-`*.sandbox.example.com` covers the landing page at `open-work.sandbox.example.com` and
-the app names, such as `paperclip-work.sandbox.example.com`. Use a certificate your
-devices trust. Set `port` to an available high port when another service owns `443` or
-when Caddy runs without permission to bind a low port. Use the same port in the fallback
-site in your `Caddyfile`.
+Save the `access` block from [the browser YAML example](../examples/sandbox/browser.yml)
+in `$HOME/.config/campo/host.yml`, or in `$XDG_CONFIG_HOME/campo/host.yml` if you set
+`XDG_CONFIG_HOME`. Fill in the DNS suffix, HTTPS port and Caddy directory. Point private
+DNS for the suffix at the listener. A wildcard certificate for `*.sandbox.example.com`
+covers the landing page at `open-work.sandbox.example.com` and the app names, such as
+`paperclip-work.sandbox.example.com`. Use a certificate your devices trust. Set `port`
+to an available high port when another service owns `443` or when Caddy runs without
+permission to bind a low port. Use the same port in the fallback site in your
+`Caddyfile`.
 
 ```sh
-./campo sandbox apply work "$HOME/.config/campo/sandboxes/browser.yml"
+./campo sandbox apply work "$HOME/.config/campo/sandboxes/work.yml"
 ./campo sandbox credentials work
 ```
+
+Use `access: false` in a sandbox's YAML to keep its URLs on the sandbox host. Set a full
+`access` block to use a different ingress. Campo keeps the browser addresses saved for
+existing sandboxes when you change the host default.
 
 Every app uses the same destination port and its own hostname. Keep the application
 ports on loopback. Browser access also works over a private LAN without Tailscale.

@@ -137,7 +137,7 @@ def organization_seed(value: object) -> dict[str, Any]:
     return seed
 
 
-def load(path: Path, *, default_revision: Callable[[], str]) -> dict[str, Any]:
+def read_yaml(path: Path) -> object:
     try:
         from ruamel.yaml import YAML
         from ruamel.yaml.error import YAMLError
@@ -147,12 +147,33 @@ def load(path: Path, *, default_revision: Callable[[], str]) -> dict[str, Any]:
             "(docs/sandbox.md)."
         ) from error
     try:
-        raw = YAML(typ="safe").load(path.read_text())
+        return YAML(typ="safe").load(path.read_text())
     except YAMLError:
         # YAML exceptions can quote the input; never log its contents.
-        raise ValueError("Invalid sandbox YAML (syntax or duplicate fields)") from None
+        raise ValueError(
+            f"Invalid YAML in {path} (syntax or duplicate fields)"
+        ) from None
+
+
+def host_access() -> dict[str, Any] | None:
+    config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    file = config / "campo/host.yml"
+    try:
+        raw = read_yaml(file)
+    except FileNotFoundError:
+        return None
+    settings = mapping(raw, {"access"}, "Campo host settings")
+    return browser_access(settings.get("access"), file.parent)
+
+
+def load(
+    path: Path,
+    *,
+    default_revision: Callable[[], str],
+    default_access: Callable[[], dict[str, Any] | None] | None = None,
+) -> dict[str, Any]:
     conf = mapping(
-        raw,
+        read_yaml(path),
         {"revision", "vm", "model", "packages", "access", "organization"},
         "sandbox",
     )
@@ -168,6 +189,14 @@ def load(path: Path, *, default_revision: Callable[[], str]) -> dict[str, Any]:
         integer(vm[field], minimum, maximum, "vm." + field)
     if vm["base"] is not None:
         vm["base"] = file_ref(vm["base"], path.parent, "vm.base")
+    if "access" in conf:
+        access = (
+            None
+            if conf["access"] is False
+            else browser_access(conf["access"], path.parent)
+        )
+    else:
+        access = default_access() if default_access else None
     return {
         "revision": revision(
             conf["revision"] if "revision" in conf else default_revision()
@@ -179,11 +208,7 @@ def load(path: Path, *, default_revision: Callable[[], str]) -> dict[str, Any]:
             if "organization" in conf
             else {}
         ),
-        **(
-            {"access": browser_access(conf["access"], path.parent)}
-            if "access" in conf
-            else {}
-        ),
+        **({"access": access} if access else {}),
         **(
             {"packages": package_settings(conf.get("packages"), path.parent)}
             if "packages" in conf
