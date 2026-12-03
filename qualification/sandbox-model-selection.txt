@@ -1,0 +1,116 @@
+Sandbox model selection qualification — 2026-12-03
+Source: a fresh, disposable Linux x86-64 Lima guest. The endpoints were
+local fixtures. The Responses fixture required a disposable bearer key.
+These are selected stdout excerpts from a separate native run, not Actions
+check summaries. The excerpts omit host paths, credentials and prompts.
+The sandbox and runtime recipes at the tested commit were used as shipped.
+
+Commands executed against the test checkout:
+  ./campo sandbox apply context-invalid ../invalid.yml
+  ./campo sandbox apply review-proof ../installed.yml
+  ./campo sandbox repo add review-proof fixture ../fixture --ref HEAD
+  ./campo sandbox apply review-proof ../switch.yml
+  ./campo sandbox destroy review-proof --yes
+
+The first command used 32,768 tokens. The harness checked for a nonzero
+exit and the absence of both a Lima instance and a pending apply record.
+For each completed task it required a report comment and read the linked
+Paperclip run back, checking the run's agent and issue. It compared both
+profiles before and after the second apply.
+
+Native Lima launch, Ansible deploy and verify excerpts (install.log)
+time="2026-12-03T16:28:21+01:00" level=info msg="Starting the instance `campo-review-proof` with internal VM driver `qemu`"
+time="2026-12-03T16:29:17+01:00" level=info msg="Starting the instance `campo-review-proof` with internal VM driver `qemu`"
+#13 exporting manifest sha256:932e8fad108536f66400b0c06c4986aa96dec00e31517ce8079313b51bffda1f 0.0s done
+#13 exporting manifest sha256:13b18f0142f64451cb5cc6628975ca8e4dd75e7e8d6f8535017e6bd4b3282907 0.0s done
+PLAY RECAP *********************************************************************
+localhost                  : ok=57   changed=24   unreachable=0    failed=0    skipped=52   rescued=0    ignored=0
+PLAY RECAP *********************************************************************
+localhost                  : ok=94   changed=20   unreachable=0    failed=0    skipped=60   rescued=0    ignored=0
+PLAY RECAP *********************************************************************
+localhost                  : ok=11   changed=0    unreachable=0    failed=0    skipped=3    rescued=0    ignored=0
+Sandbox review-proof is ready.
+
+Repository import and native profile provisioning (seed.log)
+Preparing a Git bundle for fixture...
+Sending fixture to the sandbox...
+Importing fixture into Forgejo...
+Connecting the repository to the Paperclip project...
+Setting up Engineering's Hermes profile...
+Seeded Engineering with a managed Hermes profile.
+Setting up Quality's Hermes profile...
+Quality now uses gpt-6.2-sol-fixture.
+Seeded Quality with a managed Hermes profile.
+Linked campo-team/fixture to the Sandbox project.
+Imported fixture at 752b22743b7811e883cf8a2e26c892a0cca195e1 into sandbox Forgejo.
+
+Application containers after provisioning (services.log)
+campo-sandbox-paperclip-slot-11002-dashboard-1 Up 30 seconds (healthy)
+campo-sandbox-paperclip-slot-11002-1 Up 30 seconds
+campo-sandbox-paperclip-slot-11001-dashboard-1 Up 52 seconds (healthy)
+campo-sandbox-paperclip-slot-11001-1 Up 52 seconds
+campo-sandbox-hermes-campo-agent-1 Up About a minute
+campo-sandbox-forgejo-forgejo-1 Up 2 minutes
+campo-sandbox-zulip-zulip-1 Up 3 minutes (healthy)
+campo-sandbox-zulip-database-1 Up 3 minutes
+campo-sandbox-zulip-rabbitmq-1 Up 3 minutes
+campo-sandbox-zulip-memcached-1 Up 3 minutes
+campo-sandbox-zulip-redis-1 Up 3 minutes
+campo-sandbox-paperclip-hermes-dispatch-1 Up 4 minutes
+campo-sandbox-paperclip-server-1 Up 4 minutes
+campo-sandbox-paperclip-db-1 Up 4 minutes (healthy)
+
+Second apply after removing the override (switch.log)
+Quality now uses local.
+PLAY RECAP *********************************************************************
+localhost                  : ok=42   changed=0    unreachable=0    failed=0    skipped=16   rescued=0    ignored=0
+PLAY RECAP *********************************************************************
+localhost                  : ok=11   changed=0    unreachable=0    failed=0    skipped=3    rescued=0    ignored=0
+Sandbox review-proof is ready.
+
+invalid.log
+Campo: model.context_window must be an integer between 64000 and 2147483647
+
+qualification.log
+installed_commit=eda1b78b3e93bf7d7fdbb7c4d5ff4831cfffb45b
+installed_tree=d39de2634abac1e98289f392e7a6e88373eef4a0
+/campo-sandbox-paperclip-server-1 sha256:932e8fad108536f66400b0c06c4986aa96dec00e31517ce8079313b51bffda1f
+/campo-sandbox-paperclip-slot-11002-1 sha256:13b18f0142f64451cb5cc6628975ca8e4dd75e7e8d6f8535017e6bd4b3282907
+Quality kept the same identity, store and memory hash. Its override key was removed.
+Authenticated Responses calls: 4. After override removal, Quality used Chat Completions.
+
+task-runs.log
+{"role": "engineering", "identity": "9227ac54-c024-47e0-8870-8887e216b15e", "binding": "http://127.0.0.1:18642/p/paperclip-9227ac54-c024-47e0-8870-8887e216b15e", "model": "local", "context": 65536, "effort": null, "protocol": "chat_completions"}
+{"role": "quality", "identity": "16cd8f18-e328-41af-9d5f-629a120164ba", "binding": "http://127.0.0.1:18644/p/paperclip-16cd8f18-e328-41af-9d5f-629a120164ba", "model": "gpt-6.2-sol-fixture", "context": 65536, "effort": "medium", "protocol": "codex_responses"}
+{"status": "done", "issue": "CAM-1", "run": "850ee5ce-b4c3-485c-b616-5e8161117b77", "agent": "9227ac54-c024-47e0-8870-8887e216b15e"}
+{"status": "done", "issue": "CAM-2", "run": "b048ca82-db84-4b5a-9898-009dd7250fd1", "agent": "16cd8f18-e328-41af-9d5f-629a120164ba"}
+
+before-switch.log
+{"role": "engineering", "profile": "9227ac54-c024-47e0-8870-8887e216b15e", "model": "local", "store": 270019, "override_key": false, "memory": "34e4fcbf6237ad078b5a5925e5ee01e06243571c8d409dd26a2c2b653463f6e6"}
+{"role": "quality", "profile": "16cd8f18-e328-41af-9d5f-629a120164ba", "model": "gpt-6.2-sol-fixture", "store": 270684, "override_key": true, "memory": "34e4fcbf6237ad078b5a5925e5ee01e06243571c8d409dd26a2c2b653463f6e6"}
+
+after-switch.log
+{"role": "engineering", "profile": "9227ac54-c024-47e0-8870-8887e216b15e", "model": "local", "store": 270019, "override_key": false, "memory": "34e4fcbf6237ad078b5a5925e5ee01e06243571c8d409dd26a2c2b653463f6e6"}
+{"role": "quality", "profile": "16cd8f18-e328-41af-9d5f-629a120164ba", "model": "local", "store": 270684, "override_key": false, "memory": "34e4fcbf6237ad078b5a5925e5ee01e06243571c8d409dd26a2c2b653463f6e6"}
+
+switched-task.log
+{"role": "engineering", "identity": "9227ac54-c024-47e0-8870-8887e216b15e", "binding": "http://127.0.0.1:18642/p/paperclip-9227ac54-c024-47e0-8870-8887e216b15e", "model": "local", "context": 65536, "effort": null, "protocol": "chat_completions"}
+{"role": "quality", "identity": "16cd8f18-e328-41af-9d5f-629a120164ba", "binding": "http://127.0.0.1:18644/p/paperclip-16cd8f18-e328-41af-9d5f-629a120164ba", "model": "local", "context": 65536, "effort": "", "protocol": "chat_completions"}
+{"status": "done", "issue": "CAM-3", "run": "133ad1c5-7508-4498-bb19-da773f9eadb3", "agent": "16cd8f18-e328-41af-9d5f-629a120164ba"}
+
+endpoints.log
+{"endpoint": "local", "path": "/v1/chat/completions", "auth": "not-required"}
+{"endpoint": "local", "path": "/v1/chat/completions", "auth": "not-required"}
+{"endpoint": "local", "path": "/v1/chat/completions", "auth": "not-required"}
+{"endpoint": "local", "path": "/v1/chat/completions", "auth": "not-required"}
+{"endpoint": "gpt-6.2-sol-fixture", "path": "/v1/responses", "auth": "accepted", "model": "gpt-6.2-sol-fixture", "effort": "medium", "item": "function_call", "tool": "memory"}
+{"endpoint": "gpt-6.2-sol-fixture", "path": "/v1/responses", "auth": "accepted", "model": "gpt-6.2-sol-fixture", "effort": "medium", "item": "function_call", "tool": "mcp__paperclip__report_task"}
+{"endpoint": "gpt-6.2-sol-fixture", "path": "/v1/responses", "auth": "accepted", "model": "gpt-6.2-sol-fixture", "effort": "medium", "item": "message", "tool": null}
+{"endpoint": "gpt-6.2-sol-fixture", "path": "/v1/responses", "auth": "accepted", "model": "gpt-6.2-sol-fixture", "effort": null, "item": "message", "tool": null}
+{"endpoint": "local", "path": "/v1/chat/completions", "auth": "not-required"}
+{"endpoint": "local", "path": "/v1/chat/completions", "auth": "not-required"}
+{"endpoint": "local", "path": "/v1/chat/completions", "auth": "not-required"}
+{"endpoint": "local", "path": "/v1/chat/completions", "auth": "not-required"}
+
+The VM was destroyed and the isolated Lima registry was empty afterwards.
+Codex and Claude account access were outside the scope of this native run.

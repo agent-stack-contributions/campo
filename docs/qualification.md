@@ -42,7 +42,9 @@ medium reasoning effort. Paperclip tied each report to its current run.
 Removing Quality's override moved its next task to Chat Completions. Its profile, store
 and memory stayed the same, and Campo removed its old override key. `sandbox apply`
 refused a 32,768-token context window before creating a VM. These checks used local
-model fixtures. Provider sign-in and subscription access are separate checks.
+model fixtures. Provider sign-in and subscription access are separate checks. The
+[native run transcript](../qualification/sandbox-model-selection.txt) records the
+install, model requests and Paperclip run readbacks.
 
 ## Whole-stack restore
 
