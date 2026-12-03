@@ -82,7 +82,9 @@ def behavior(raw: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(effort, str) or effort not in EFFORTS:
             raise ValueError("Use a supported Hermes reasoning effort.")
     if "context_window" in raw:
-        settings.integer(raw["context_window"], 1, 2**31 - 1, "model.context_window")
+        settings.integer(
+            raw["context_window"], 64_000, 2**31 - 1, "model.context_window"
+        )
     return {key: raw[key] for key in sorted(BEHAVIOR) if key in raw}
 
 

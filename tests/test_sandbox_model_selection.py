@@ -71,6 +71,7 @@ def test_replacing_the_port_keeps_the_host_and_needs_an_explicit_key(tmp_path):
         {"endpoint": "http://192.168.1.2:4000/v1", "api_key_file": "private.key"},
         {"port": 4000, "reasoning_effort": "extra"},
         {"port": 4000, "context_window": True},
+        {"port": 4000, "context_window": 32768},
     ],
 )
 def test_invalid_or_unadmitted_model_routes_are_refused(tmp_path, choice):
