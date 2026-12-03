@@ -238,9 +238,10 @@ local model for the lead and new hires, and Codex for review.
    your server ports and the path to the model gateway key.
 3. Set `default_model` to the entry most of the team should use. Under `agent_models`,
    use `lead` or a peer's `id` and choose a model entry.
-4. Run `sandbox review` and `sandbox apply`. The first repository import creates the
-   peers. Apply the same YAML again to change their model settings. Wait for active
-   Paperclip work and Hermes sessions to finish first.
+4. Run `sandbox review` and `sandbox apply`. Keep the same `organization` block when
+   updating an existing team. The first repository import creates the peers. Apply the
+   same YAML again to change their model settings. Wait for active Paperclip work and
+   Hermes sessions to finish first.
 
 The host file can share ports, endpoints, protocols and key-file paths. The sandbox owns
 each model ID, its `reasoning_effort`, and its `context_window` in tokens. Set those in
@@ -259,7 +260,7 @@ endpoint: https://192.168.10.2:4000/v1
 api_key_file: ./private/work-review.key
 ```
 
-Use a private IPv4 address with a certificate trusted by the host and guest for
+Use a private IPv4 address with a certificate trusted by the host and Hermes for
 authenticated LAN endpoints. Host loopback ports also work. The sandbox admits the
 selected model addresses from its Hermes networks. The default gateway key is available
 to managed workers for the default model. A peer's override key lives in that peer's

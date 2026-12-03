@@ -15,6 +15,8 @@ The owner must approve the first public release.
   Import Git repositories into sandbox Forgejo and export tested commits.
 - Sandbox examples use the checked-out commit on first apply. Existing sandboxes keep
   their applied commit unless the YAML selects a different one.
+- Share model connections across sandboxes. Set the default model, per-agent choices,
+  thinking level and context size in each sandbox.
 - Keep repeatable source checks separate from the full install, recovery, and real-model
   checks used to qualify a release.
 
