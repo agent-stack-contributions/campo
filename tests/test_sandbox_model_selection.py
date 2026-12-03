@@ -99,6 +99,11 @@ def test_one_key_per_route_reaches_preflight_and_guest_stdin(tmp_path, monkeypat
     ]
     assert keys == {"default": None, "review": "fixture-bearer"}
     assert "api_key_file" not in models.public(config["agent_models"]["review"])
+    lab = Mock()
+    lifecycle.activate(lab, config, "model", keys)
+    lab.manage.assert_called_once_with(
+        config, "model", key=None, model_keys={"review": "fixture-bearer"}
+    )
 
 
 def test_native_render_preserves_other_settings_and_keeps_context_on_profile():

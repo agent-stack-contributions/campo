@@ -1,7 +1,9 @@
 ---
-model:
-  name: qwen3:8b
-  port: 11434
+models:
+  local:
+    name: qwen3:8b
+    port: 11434
+default_model: local
 packages:
   port: 18443
   ca_file: /private/packages/ca.pem

@@ -1,6 +1,9 @@
 ---
-model:
-  name: gpt-6.2-sol
-  port: 4000
-  transport: responses
-  api_key_file: ./private/responses.key
+models:
+  codex:
+    name: gpt-6.2-sol
+    port: 4000
+    transport: responses
+    api_key_file: ./private/responses.key
+    reasoning_effort: medium
+default_model: codex

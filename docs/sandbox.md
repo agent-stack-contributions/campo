@@ -180,11 +180,10 @@ default team setup.
 
 Edit and apply your YAML. Use `review` if you want to preview the diff. CPU and memory
 changes restart the VM. Choose the disk size and optional `vm.base` when you create the
-VM. Changing the model settings reloads Hermes. Retire managed teammates before changing
-the team's model or key. For an authenticated endpoint, reapplying with the same path
-checks for a rotated key. The review diff never reads keys. Omitting `revision` keeps
-the applied commit. If the first apply stops partway through, retrying uses the commit
-it saved for that install.
+VM. Wait for active runs to finish before applying a model change. Campo updates the
+existing Hermes profiles and keeps their data. Reapply the YAML to pick up a key change.
+The review diff never reads keys. Omitting `revision` keeps the applied commit. If the
+first apply stops partway through, retrying uses the commit it saved for that install.
 
 ```sh
 ./campo sandbox review work "$HOME/.config/campo/sandboxes/work.yml"
@@ -272,11 +271,11 @@ endpoints and saves the settings. `up` resumes with that saved configuration, ev
 the host file changes. Changes apply to the existing identities and stores. New hires
 inherit the sandbox default.
 
-Keep using `model` for the one-model example, or replace it with `models` and
-`default_model` to set reasoning, context size or per-agent choices. With a Claude API
-account, use an approved gateway that exposes Claude over a supported protocol and set
-the model ID it lists. The Claude Code subscription sign-in has a separate setup. Campo
-doesn't use it as an inference gateway.
+Existing files with a single `model` still work. Use `models` and `default_model` when
+you set reasoning, context size or per-agent choices. With a Claude API account, use an
+approved gateway that exposes Claude over a supported protocol and set the model ID it
+lists. The Claude Code subscription sign-in has a separate setup. Campo doesn't use it
+as an inference gateway.
 
 For an Ansible install, hold the same split in your private inventory. Set the service
 address and private environment file as site values. Set the model and effort under each
@@ -293,8 +292,8 @@ new name.
 
 The prepared disk contains the Linux tools, pinned source and container images. Campo
 checks that the cached inputs match the checkout. Each new sandbox still creates its own
-service databases and credentials. Set `model` in the same YAML to use your model with a
-prepared disk. Reuse the same base for other sandboxes.
+service databases and credentials. Model settings work the same way with a prepared
+disk. Reuse the same base for other sandboxes.
 
 ### Build a prepared disk
 

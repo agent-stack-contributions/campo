@@ -249,14 +249,20 @@ def load(
 
 
 def applied(state: dict[str, Any]) -> dict[str, Any]:
+    from sandbox.models import resolve_model
+
     vm = state.get("vm", DEFAULT_VM | {"base": state.get("base")})
+    model = state.get("model")
     config = {
         "revision": revision(state["revision"]),
         "vm": vm,
-        "model": state.get("model"),
+        "model": resolve_model(model, Path.cwd(), {}) if model else None,
     }
     if "agent_models" in state:
-        config["agent_models"] = state["agent_models"]
+        config["agent_models"] = {
+            role: resolve_model(route, Path.cwd(), {})
+            for role, route in state["agent_models"].items()
+        }
     if "packages" in state:
         config["packages"] = package_settings(state["packages"], Path.cwd())
     if "access" in state:
