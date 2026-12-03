@@ -224,6 +224,7 @@ class Sandbox:
         if self.instance_status() != "Running":
             raise RuntimeError("Start the sandbox before transferring a repository.")
         if upload is not None:
+            print(f"Sending {alias} to the sandbox...", flush=True)
             self.guest(
                 "env",
                 f"PYTHONPATH={self.source(self.read())}",
@@ -239,11 +240,13 @@ class Sandbox:
             if upload is not None:
                 with upload.open("rb") as source, open(os.devnull, "wb") as sink:
                     command([*shell, "tee", remote], source=source, output=sink)
+                print(f"Importing {alias} into Forgejo...", flush=True)
             result = self.guest(
                 "env",
                 f"PYTHONPATH={self.source(self.read())}",
                 f"CAMPO_GUEST_HOME={GUEST}",
                 "python3",
+                "-u",
                 "-m",
                 "sandbox.forge",
                 action,
@@ -251,7 +254,7 @@ class Sandbox:
                 alias,
                 commit,
                 remote,
-                capture=True,
+                capture=upload is None,
                 data=json.dumps(extra).encode(),
             )
             if download is not None:
@@ -556,12 +559,16 @@ class Sandbox:
         config = self.read()
         links = access.urls(self.name.removeprefix("campo-"), config.get("access"))
         if links:
-            print(f"Sandbox   {links['home']}")
-            return
-        bindings = config["ports"]
-        print(f"Paperclip  http://127.0.0.1:{bindings['paperclip']}")
-        print(f"Zulip      https://chat.campo.localhost:{bindings['zulip']}")
-        print(f"Forgejo    http://127.0.0.1:{bindings['forgejo']}")
+            print(f"Open sandbox  {links['home']}")
+        else:
+            ports = config["ports"]
+            links = {
+                "paperclip": f"http://127.0.0.1:{ports['paperclip']}",
+                "zulip": f"https://chat.campo.localhost:{ports['zulip']}",
+                "forgejo": f"http://127.0.0.1:{ports['forgejo']}",
+            }
+        for service, label in access.SERVICES.items():
+            print(f"{label:<14}{links[service]}")
 
     def status(self) -> None:
         status = self.instance_status()
@@ -744,6 +751,8 @@ def dispatch_existing(lab: Sandbox, args: argparse.Namespace) -> None:
         case "status":
             lab.status()
         case "credentials":
+            lab.urls()
+            print("\nSign-in credentials", flush=True)
             # Stream directly to stdout. Capturing would unnecessarily retain the secrets.
             lab.guest("cat", GUEST + "/private/credentials.txt")
         case "stop":

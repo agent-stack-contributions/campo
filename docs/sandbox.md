@@ -84,10 +84,10 @@ it, set **Timeout seconds** in the agent's Hermes Gateway settings.
 
 ## Open a sandbox from another device
 
-Browser access is optional. Set it in the YAML when you create the sandbox. Apply prints
-one HTTPS landing page with links to Paperclip, Forgejo and Zulip. Sign in to each app
-with the credentials from `campo sandbox credentials NAME`. Save them under the
-corresponding hostnames in your password manager.
+For access from another device, set `access` in the YAML before you create the sandbox.
+`apply` prints the HTTPS landing page and app URLs. Use
+`./campo sandbox credentials NAME` to see the same URLs and the sign-in details. Save
+each app's credentials under its hostname in your password manager.
 
 Set up [Caddy 2.11 or newer](https://caddyserver.com/docs/install) once on the Linux
 host running Campo. Run it as the trusted operator who runs the sandbox CLI. Copy the

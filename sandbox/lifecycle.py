@@ -179,6 +179,27 @@ def activate(
         lab.publish_access(target)
 
 
+def print_apply_result(lab: "Sandbox", target: dict[str, Any], mode: str) -> None:
+    name = lab.name.removeprefix("campo-")
+    print(f"\nSandbox {name} is ready.")
+    lab.urls()
+    if not target.get("access"):
+        print(
+            "\nThese addresses are local to the sandbox host. For private LAN or "
+            "Tailscale access,\n"
+            "set access in the YAML before creating a sandbox.\n"
+            "See docs/sandbox.md#open-a-sandbox-from-another-device."
+        )
+    print(f"\nGet sign-in details\n  ./campo sandbox credentials {name}")
+    if mode == "install":
+        print(
+            f"\nImport a project from a local Git checkout\n"
+            f"  ./campo sandbox repo add {name} my-app /path/to/checkout --ref HEAD"
+        )
+        if target.get("model"):
+            print("Then in Paperclip, open Sandbox and assign a task to Campo Agent.")
+
+
 def apply(lab: "Sandbox", file: Path) -> None:
     desired = settings.load(
         file.absolute(), default_revision=lambda: default_revision(lab)
@@ -226,7 +247,7 @@ def apply(lab: "Sandbox", file: Path) -> None:
     settings.atomic_json(lab.pending, journal | {"publish_ready": True})
     settings.atomic_json(lab.state, target)
     lab.pending.unlink()
-    lab.urls()
+    print_apply_result(lab, target, mode)
 
 
 def clear_completed(lab: "Sandbox") -> None:

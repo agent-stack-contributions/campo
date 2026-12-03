@@ -194,6 +194,7 @@ def enroll(directory: Path, forge: Api, repository: str) -> None:
     for peer in peers:
         if peer["id"] in complete:
             continue
+        print(f"Setting up {peer['name']}'s Hermes profile...", flush=True)
         agent = native_peer(api, policy["companyId"], peer)
         configure_peer(api, directory, agent, peer)
         complete[peer["id"]] = agent["id"]

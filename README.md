@@ -99,7 +99,9 @@ Merges to `main` follow Forgejo's branch protection.
 
 For a sandbox on a headless host,
 [enable private browser access](docs/sandbox.md#open-a-sandbox-from-another-device) when
-you create it. Campo prints one HTTPS page with links to the apps.
+you create it. Set `access` in your sandbox YAML to use the HTTPS landing page over your
+private LAN or Tailscale. Both `apply` and `credentials` show the landing page and app
+URLs.
 
 Follow the work in Paperclip and the pull request in Forgejo. You can talk to the lead
 in Zulip. Once the change is ready, follow the

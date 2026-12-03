@@ -98,11 +98,16 @@ Set the model and port for your host. Keep site-specific settings and secret ref
 in your deployment copy.
 
 ```sh
-cp examples/sandbox/campo-development.yml ../campo-dev.yml
+mkdir -p "$HOME/.config/campo/sandboxes"
+cp examples/sandbox/campo-development.yml "$HOME/.config/campo/sandboxes/work.yml"
 # Edit the model name and port.
-./campo sandbox apply work ../campo-dev.yml
+./campo sandbox apply work "$HOME/.config/campo/sandboxes/work.yml"
 ./campo sandbox repo add work campo . --ref HEAD
+./campo sandbox credentials work
 ```
+
+For the [private HTTPS landing page](sandbox.md#open-a-sandbox-from-another-device), add
+`access` to the settings file before the first apply.
 
 In the YAML, `organization.lead_instructions` adds a charter to the standing **Campo
 Agent** lead. Each entry under `organization.peers` gives a peer a stable seed `id`, a

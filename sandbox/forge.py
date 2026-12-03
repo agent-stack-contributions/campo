@@ -243,6 +243,9 @@ def main() -> None:
         if args.action == "add":
             add(repository, Path(temp), args.base, args.bundle)
             if repository.owner == team.ORGANIZATION:
+                print(
+                    "Connecting the repository to the Paperclip project...", flush=True
+                )
                 team.admit_repository(PRIVATE / "team", forge, args.alias)
                 organization.enroll(PRIVATE / "team", forge, args.alias)
                 print(f"Linked {repository.owner}/{args.alias} to the Sandbox project.")

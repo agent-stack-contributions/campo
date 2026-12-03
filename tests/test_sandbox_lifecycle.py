@@ -87,6 +87,34 @@ def test_apply_without_revision_keeps_the_install_target(lab, tmp_path, monkeypa
     assert not lab.pending.exists()
 
 
+@pytest.mark.parametrize("browser", [False, True], ids=["local", "private-https"])
+def test_apply_shows_urls_and_next_steps(browser, lab, tmp_path, monkeypatch, capsys):
+    settings_yaml = "model: {name: sample, port: 18768}\n"
+    if browser:
+        settings_yaml += "access: {domain: sandbox.example.com, port: 8443, caddy_directory: caddy}\n"
+    path = yaml_file(tmp_path / "work.yml", OLD, settings_yaml)
+    monkeypatch.setattr(lab, "instance_status", lambda: None)
+    monkeypatch.setattr(lab, "manage", lambda *args, **kwargs: None)
+    monkeypatch.setattr(lab, "urls", lambda: cli.Sandbox.urls(lab))
+    monkeypatch.setattr(lifecycle, "check_host_model", lambda *args: None)
+    monkeypatch.setattr("sandbox.access.directory", lambda *args: tmp_path)
+    monkeypatch.setattr(lab, "publish_access", lambda *args: None)
+
+    lifecycle.apply(lab, path)
+
+    text = capsys.readouterr().out
+    assert "Sandbox test is ready." in text
+    if browser:
+        assert "https://open-test.sandbox.example.com:8443" in text
+        assert "https://paperclip-test.sandbox.example.com:8443" in text
+    else:
+        assert f"http://127.0.0.1:{lab.read()['ports']['paperclip']}" in text
+        assert "set access in the YAML before creating a sandbox" in text
+    assert "./campo sandbox credentials test" in text
+    assert "./campo sandbox repo add test my-app /path/to/checkout --ref HEAD" in text
+    assert "assign a task to Campo Agent" in text
+
+
 def test_legacy_review_and_apply_keep_identity(lab, tmp_path, capsys):
     legacy = {
         "revision": OLD,
