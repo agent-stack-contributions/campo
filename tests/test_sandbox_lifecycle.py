@@ -38,6 +38,7 @@ def test_yaml_rejects_inline_credentials_and_duplicate_keys(tmp_path):
 
 @pytest.fixture
 def lab(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     sandbox = cli.Sandbox("unused-lima", tmp_path, "campo-test")
     for name in (
         "boot",
@@ -109,10 +110,70 @@ def test_apply_shows_urls_and_next_steps(browser, lab, tmp_path, monkeypatch, ca
         assert "https://paperclip-test.sandbox.example.com:8443" in text
     else:
         assert f"http://127.0.0.1:{lab.read()['ports']['paperclip']}" in text
-        assert "set access in the YAML before creating a sandbox" in text
+        assert "set up the Campo host default" in text
     assert "./campo sandbox credentials test" in text
     assert "./campo sandbox repo add test my-app /path/to/checkout --ref HEAD" in text
     assert "assign a task to Campo Agent" in text
+
+
+def test_host_browser_default_only_applies_to_new_sandboxes(lab, tmp_path, monkeypatch):
+    directory = tmp_path / "config/campo"
+    directory.mkdir(parents=True)
+    host = directory / "host.yml"
+    host.write_text(
+        "access: {domain: campo.example.test, port: 8443, caddy_directory: browser}\n"
+    )
+    file = yaml_file(tmp_path / "work.yml", OLD)
+    monkeypatch.setattr(lab, "instance_status", lambda: None)
+    monkeypatch.setattr(lab, "manage", lambda *args, **kwargs: None)
+    monkeypatch.setattr(lab, "publish_access", lambda *args: None)
+    monkeypatch.setattr("sandbox.access.directory", lambda *args: directory)
+
+    desired = lifecycle.sandbox_settings(lab, file)
+    assert desired["access"]["caddy_directory"] == str(directory / "browser")
+    assert desired["access"]["domain"] == "campo.example.test"
+    settings.atomic_json(lab.pending, {"mode": "install", "target": desired})
+    host.write_text(host.read_text().replace("campo.example.test", "new.example.test"))
+    assert lifecycle.sandbox_settings(lab, file)["access"] == desired["access"]
+    lab.pending.unlink()
+
+    yaml_file(file, OLD, "access: false\n")
+    lifecycle.apply(lab, file)
+    assert "access" not in lab.read()
+    yaml_file(file, OLD)
+    assert "access" not in lifecycle.sandbox_settings(lab, file)
+
+
+def test_applied_sandbox_keeps_browser_access_after_host_change(
+    lab, tmp_path, monkeypatch, capsys
+):
+    directory = tmp_path / "config/campo"
+    directory.mkdir(parents=True)
+    host = directory / "host.yml"
+    host.write_text(
+        "access: {domain: original.example.test, port: 8443, caddy_directory: browser}\n"
+    )
+    file = yaml_file(tmp_path / "work.yml", OLD)
+    monkeypatch.setattr(lab, "instance_status", lambda: None)
+    monkeypatch.setattr(lab, "manage", lambda *args, **kwargs: None)
+    monkeypatch.setattr("sandbox.access.directory", lambda *args: directory)
+    monkeypatch.setattr(lab, "publish_access", lambda *args: None)
+
+    lifecycle.apply(lab, file)
+    original = lab.read()
+    assert original["access"]["domain"] == "original.example.test"
+    assert original["access"]["port"] == 8443
+    capsys.readouterr()
+
+    host.write_text(
+        "access: {domain: changed.example.test, port: 9443, caddy_directory: other}\n"
+    )
+    lifecycle.review(lab, file)
+    assert "No YAML settings changed" in capsys.readouterr().out
+    monkeypatch.setattr(lab, "instance_status", lambda: "Running")
+    lifecycle.apply(lab, file)
+    assert lab.read()["access"] == original["access"]
+    assert lab.read()["instance_id"] == original["instance_id"]
 
 
 def test_legacy_review_and_apply_keep_identity(lab, tmp_path, capsys):

@@ -106,8 +106,8 @@ cp examples/sandbox/campo-development.yml "$HOME/.config/campo/sandboxes/work.ym
 ./campo sandbox credentials work
 ```
 
-For the [private HTTPS landing page](sandbox.md#open-a-sandbox-from-another-device), add
-`access` to the settings file before the first apply.
+Set up the [private HTTPS landing page](sandbox.md#open-a-sandbox-from-another-device)
+on the host before the first apply. The development sandbox inherits that setting.
 
 In the YAML, `organization.lead_instructions` adds a charter to the standing **Campo
 Agent** lead. Each entry under `organization.peers` gives a peer a stable seed `id`, a
