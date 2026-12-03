@@ -319,6 +319,10 @@ a different Forgejo name.
 ./campo sandbox repo add work my-app "$HOME/projects/my-app" --ref HEAD
 ```
 
+Campo reports progress as it prepares the Git bundle, sends it to the sandbox and
+imports it into Forgejo. For a seeded team, the first import waits for the agents to
+start.
+
 The import creates a private sandbox Forgejo repository with Actions off and a protected
 `main` branch. In a new sandbox with a model, the first import goes under **campo-team**
 and becomes the workspace for **Sandbox**. Each new teammate gets its own project
