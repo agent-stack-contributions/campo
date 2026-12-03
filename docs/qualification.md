@@ -33,6 +33,17 @@ disposable sandbox. Import a repository, give the lead a brief in Paperclip, and
 hired teammate work in Forgejo with its own credentials. Export the tested commit and
 check that it still builds on the imported base.
 
+### Sandbox model selection
+
+A fresh Linux Lima install at `eda1b78` ran Paperclip tasks through two Hermes profiles.
+Engineering used Chat Completions. Quality sent authenticated Responses requests with
+medium reasoning effort. Paperclip tied each report to its current run.
+
+Removing Quality's override moved its next task to Chat Completions. Its profile, store
+and memory stayed the same, and Campo removed its old override key. `sandbox apply`
+refused a 32,768-token context window before creating a VM. These checks used local
+model fixtures. Provider sign-in and subscription access are separate checks.
+
 ## Whole-stack restore
 
 The rehearsal took backups of a test stack and restored its data into empty volumes.
