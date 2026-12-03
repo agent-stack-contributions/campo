@@ -106,7 +106,7 @@ def organization_seed(value: object) -> dict[str, Any]:
     peers = seed.get("peers")
     if not isinstance(lead, str) or not lead.strip() or not isinstance(peers, list):
         raise ValueError("organization needs lead_instructions and a peers list")
-    ids, names = {"lead", "default"}, {"campo agent"}
+    ids, names = set(), {"campo agent"}
     for item in peers:
         peer = mapping(
             item, {"id", "name", "instructions", "can_hire"}, "organization peer"

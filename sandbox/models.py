@@ -130,10 +130,15 @@ def model_plan(conf: dict[str, Any], directory: Path) -> dict[str, Any]:
     if not isinstance(catalog, dict) or not catalog:
         raise ValueError("models must be a non-empty mapping.")
     choices = conf.get("agent_models", {})
-    allowed = {"lead"} | {
-        peer["id"] for peer in conf.get("organization", {}).get("peers", [])
-    }
-    settings.mapping(choices, allowed, "agent_models (use lead or a peer ID)")
+    peer_ids = {peer["id"] for peer in conf.get("organization", {}).get("peers", [])}
+    allowed = ({"lead"} | peer_ids) - {"default"}
+    selections = settings.mapping(
+        choices, allowed, "agent_models (use lead or a peer ID)"
+    )
+    if "lead" in peer_ids and "lead" in selections:
+        raise ValueError(
+            "The lead and a seeded peer have the same model assignment ID."
+        )
     default = conf.get("default_model")
     if not all(
         isinstance(alias, str) and alias in catalog
