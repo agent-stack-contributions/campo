@@ -174,6 +174,34 @@ def test_import_retry_keeps_the_same_admission(tmp_path, monkeypatch):
     assert json.loads(record.read_text()) == {**pending, "ready": True}
 
 
+def test_import_shows_progress_before_guest_provisioning(tmp_path, monkeypatch, capsys):
+    source = repository(tmp_path / "checkout")
+    lab = cli.Sandbox("limactl", tmp_path, "campo-fixture")
+    lab.state.write_text(
+        json.dumps({"instance_id": "fixture", "ports": {"forgejo": 3300}})
+    )
+    monkeypatch.setattr(lab, "instance_status", lambda: "Running")
+    monkeypatch.setattr(cli, "command", lambda *args, **kwargs: b"")
+
+    def guest(*args, capture=False, data=None):
+        if args[0] == "mktemp":
+            return b"/tmp/import\n"
+        if "-m" in args:
+            assert args[3:7] == ("python3", "-u", "-m", "sandbox.forge")
+            assert not capture
+            assert data
+            assert capsys.readouterr().out.splitlines() == [
+                "Preparing a Git bundle for app...",
+                "Sending app to the sandbox...",
+                "Importing app into Forgejo...",
+            ]
+        return b""
+
+    monkeypatch.setattr(lab, "guest", guest)
+    handoff.add(lab, "app", source, "HEAD")
+    assert "into sandbox Forgejo." in capsys.readouterr().out
+
+
 def test_export_refuses_a_different_head_even_when_the_bundle_is_valid(
     tmp_path, monkeypatch
 ):

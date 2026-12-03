@@ -12,7 +12,7 @@ from tempfile import NamedTemporaryFile
 from typing import Any
 from urllib.parse import urlsplit
 
-SERVICES = {"paperclip": "Paperclip", "forgejo": "Forgejo", "zulip": "Zulip"}
+SERVICES = {"paperclip": "Paperclip", "zulip": "Zulip", "forgejo": "Forgejo"}
 
 
 def urls(name: str, config: dict[str, Any] | None) -> dict[str, str]:

@@ -263,11 +263,18 @@ def test_prints_guest_credentials_without_capturing_stdout(tmp_path, capfd):
     )
     lima.chmod(0o700)
     lab = cli.Sandbox(str(lima), tmp_path, "campo-test")
-    lab.state.touch()
+    lab.state.write_text(
+        json.dumps({"ports": {"paperclip": 3100, "zulip": 4200, "forgejo": 5300}})
+    )
 
     cli.dispatch(lab, argparse.Namespace(action="credentials", name="test"))
 
     assert capfd.readouterr().out.splitlines() == [
+        "Paperclip     http://127.0.0.1:3100",
+        "Zulip         https://chat.campo.localhost:4200",
+        "Forgejo       http://127.0.0.1:5300",
+        "",
+        "Sign-in credentials",
         "Paperclip: sample sign-in",
         "Zulip: sample sign-in",
         "Forgejo: sample sign-in",

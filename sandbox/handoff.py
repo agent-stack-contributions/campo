@@ -231,6 +231,7 @@ def atomic_json(path: Path, record: dict[str, Any]) -> None:
 def add(lab: "Sandbox", alias: str, source: Path, revision: str) -> None:
     name(alias)
     record = lab.repository_state / (alias + ".json")
+    print(f"Preparing a Git bundle for {alias}...", flush=True)
     with TemporaryDirectory() as temp:
         bundle = Path(temp) / "source.bundle"
         commit = seed(source, revision, bundle)

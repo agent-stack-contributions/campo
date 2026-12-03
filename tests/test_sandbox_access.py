@@ -1,6 +1,8 @@
 """Sandbox browser URLs, native origins and transactional route updates."""
 
+import argparse
 import io
+import json
 import socket
 import ssl
 import subprocess
@@ -8,7 +10,7 @@ from unittest.mock import MagicMock, Mock
 
 import pytest
 
-from sandbox import access, health, install, settings
+from sandbox import access, cli, health, install, settings
 
 
 def test_browser_urls_keep_app_origins_and_internal_bindings_separate(tmp_path):
@@ -33,6 +35,23 @@ def test_browser_urls_keep_app_origins_and_internal_bindings_separate(tmp_path):
     assert "tls_trust_pool file" in sites
     assert "tls_insecure_skip_verify" not in sites
     assert all(url in sites for url in links.values())
+
+
+def test_credentials_show_private_landing_page_and_all_app_urls(
+    tmp_path, monkeypatch, capsys
+):
+    browser = {"domain": "sandbox.example.com", "port": 8443}
+    lab = cli.Sandbox("unused-lima", tmp_path, "campo-work")
+    lab.state.write_text(json.dumps({"access": browser}))
+    guest = Mock()
+    monkeypatch.setattr(lab, "guest", guest)
+
+    cli.dispatch(lab, argparse.Namespace(action="credentials", name="work"))
+
+    output = capsys.readouterr().out
+    for url in access.urls("work", browser).values():
+        assert url in output
+    guest.assert_called_once_with("cat", f"{cli.GUEST}/private/credentials.txt")
 
 
 def test_untrusted_domain_is_rejected(tmp_path):
