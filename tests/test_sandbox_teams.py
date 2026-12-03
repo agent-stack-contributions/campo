@@ -209,46 +209,24 @@ def test_ambiguous_team_admission_is_refused(tmp_path, monkeypatch):
     api.call.assert_not_called()
 
 
-@pytest.mark.parametrize("state", ["ready", "terminated"])
-def test_model_key_changes_only_after_managed_teammates_retire(
-    guest, monkeypatch, state
-):
+def test_default_model_key_changes_in_the_policy_for_future_hires(guest, monkeypatch):
+    from tests.test_sandbox_model_endpoint import hermes_guest
+
+    hermes_guest(guest, monkeypatch, fresh=False)
     directory = install.PRIVATE / "team"
     directory.mkdir(parents=True)
     team.configure(
         directory, "company", "project", 53100, {"model": {"default": "local"}}
     )
-    policy = directory / "hermes-profile-policy.json"
     model = {"name": "local", "port": 11434}
     (install.PRIVATE / "model.json").write_text(json.dumps(model))
     (install.PRIVATE / "model-key").write_text("old-fixture-key\n")
     (directory / "model.env").write_text("CAMPO_MODEL_API_KEY=old-fixture-key\n")
-    previous = policy.read_bytes()
-
-    api = Mock(spec=Api)
-    api.call.return_value = [
-        {"adapterConfig": {"managedProfile": True}, "lifecycleState": state},
-        {"adapterConfig": {}, "lifecycleState": "ready"},
-    ]
-    monkeypatch.setattr(team, "paperclip_owner", lambda *_: api)
-    monkeypatch.setattr(
-        install, "team_profile_config", lambda model, key: {"model": model, "key": key}
-    )
-
-    if state == "ready":
-        with pytest.raises(RuntimeError, match="Retire the managed teammates"):
-            sandbox_guest.change_team_model(model, "new-fixture-key")
-        assert policy.read_bytes() == previous
-        assert (
-            directory / "model.env"
-        ).read_text() == "CAMPO_MODEL_API_KEY=old-fixture-key\n"
-    else:
-        assert sandbox_guest.change_team_model(model, "new-fixture-key") is True
-        assert json.loads(policy.read_text())["profileConfig"] == {
-            "model": model,
-            "key": "new-fixture-key",
-        }
-        assert (
-            directory / "model.env"
-        ).read_text() == "CAMPO_MODEL_API_KEY=new-fixture-key\n"
-    api.call.assert_called_once_with("/api/companies/company/agents")
+    assert sandbox_guest.change_team_model(model, "new-fixture-key")
+    policy = json.loads((directory / team.POLICY).read_text())
+    assert policy["profileConfig"]["model"]["default"] == "local"
+    assert policy["profileConfig"]["model"]["key_env"] == "CAMPO_MODEL_API_KEY"
+    assert "new-fixture-key" not in json.dumps(policy)
+    assert (
+        directory / "model.env"
+    ).read_text() == "CAMPO_MODEL_API_KEY=new-fixture-key\n"

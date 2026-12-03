@@ -5,7 +5,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from sandbox import settings, team
+from sandbox import managed_models, settings, team
 from sandbox.services import GATEWAY_DEFAULTS, Api, container, docker, wait
 
 SEED = "organization.json"
@@ -172,6 +172,7 @@ def configure_peer(
     except (OSError, RuntimeError, subprocess.SubprocessError):
         api.call(f"{path}/keys/{issued['id']}", method="DELETE")
         raise
+    managed_models.apply_peer(directory, row, peer["id"])
     api.call(
         path + "/permissions",
         {"canCreateAgents": peer["can_hire"], "canAssignTasks": True},

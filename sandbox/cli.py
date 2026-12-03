@@ -16,7 +16,7 @@ from typing import Any, BinaryIO
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from sandbox import access, handoff, lifecycle, packages, settings
+from sandbox import access, handoff, lifecycle, models, packages, settings
 from sandbox.health import check_forwarded
 
 REPO = Path(__file__).resolve().parent.parent
@@ -433,11 +433,21 @@ class Sandbox:
         mode: str,
         *,
         key: str | None = None,
+        model_keys: dict[str, str | None] | None = None,
         capture: bool = False,
     ) -> bytes:
         model = config.get("model")
-        public_model = (
-            {k: v for k, v in model.items() if k != "api_key_file"} if model else None
+        public_model = models.public(model) if model else None
+        selections = config.get("agent_models")
+        model_request = (
+            {
+                "agent_models": {
+                    role: models.public(route) for role, route in selections.items()
+                },
+                "model_keys": model_keys or {},
+            }
+            if selections is not None
+            else {}
         )
         return self.guest(
             "env",
@@ -455,6 +465,7 @@ class Sandbox:
                         self.name.removeprefix("campo-"), config.get("access")
                     ),
                     "model": public_model,
+                    **model_request,
                     "organization": config.get("organization"),
                     "packages": packages.request(config.get("packages"))
                     if mode in {"install", "upgrade", "model", "packages"}

@@ -10,8 +10,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from sandbox import capacity, organization, packages, team
-from sandbox.health import MODEL_HOST, check_hermes_model
+from sandbox import capacity, models, organization, packages, team
+from sandbox.health import MODEL_HOST, check_hermes_model, check_hermes_route
 from sandbox.services import (
     CHAT,
     FORGEJO_HEALTH_PATH,
@@ -21,6 +21,7 @@ from sandbox.services import (
     owner_setup,
     wait,
 )
+from sandbox.settings import atomic_json
 
 ROOT = Path(__file__).resolve().parent.parent
 HOME = Path(os.environ.get("CAMPO_GUEST_HOME", str(ROOT.parent)))
@@ -30,10 +31,7 @@ NETWORK = STACK
 PROFILE = "campo-agent"
 EMAIL = "owner@example.test"
 MODEL_BRIDGE = "campo-model"
-# Named Hermes provider for an operator-run Responses gateway; the profile's
-# model.provider selects it and the entry pins the codex_responses wire.
-MODEL_PROVIDER = "campo-gateway"
-MODEL_KEY_ENV = "CAMPO_MODEL_API_KEY"
+MODEL_KEY_ENV = models.KEY_ENV
 ZULIP_SECRETS = (
     "postgres_password",
     "memcached_password",
@@ -91,24 +89,9 @@ def guarded_network(*, offline: bool = False, install_tools: bool = True) -> Non
             output
             + f"        oifname @uplinks ip daddr {MODEL_HOST} tcp dport {int(package_port)} return\n",
         )
-    model = PRIVATE / "model.json"
-    if model.is_file():
-        port = int(json.loads(model.read_text())["port"])
-        # Only the attached Hermes bridge can reach the chosen host port.
-        marker = "hook forward priority -5; policy accept;\n"
-        if rules.count(marker) != 1:
-            raise RuntimeError("Could not locate the sandbox forward firewall hook.")
-        bridge = (
-            f'iifname {{ "{MODEL_BRIDGE}", "{team.MODEL_BRIDGE}" }} oifname @uplinks'
-        )
-        ports = {port} if package_port is None else {port, int(package_port)}
-        allow = "".join(
-            f"        {bridge} ip daddr {MODEL_HOST} tcp dport {target} return\n"
-            for target in sorted(ports)
-        )
-        rules = rules.replace(
-            marker, marker + allow + f"        {bridge} counter reject\n"
-        )
+    routes = model_ports(PRIVATE, package_port)
+    if routes:
+        rules = add_model_routes(rules, routes)
     # Persist only our table. Do not flush Docker's rules on load.
     rules = "destroy table inet campo_sandbox\n" + rules
     run("sudo", "nft", "--check", "-f", "-", data=rules)
@@ -118,6 +101,32 @@ def guarded_network(*, offline: bool = False, install_tools: bool = True) -> Non
     if offline:
         (PRIVATE / "offline").touch(mode=0o600)
     ensure_loopback_name(CHAT)
+
+
+def model_ports(private: Path, package_port: int | None) -> set[tuple[str, int]]:
+    file = private / "model-routes.json"
+    if file.is_file():
+        routes = json.loads(file.read_text())
+    elif (private / "model.json").is_file():
+        routes = {"default": json.loads((private / "model.json").read_text())}
+    else:
+        return set()
+    allowed = {models.address(model, guest=True)[1:] for model in routes.values()}
+    if package_port is not None:
+        allowed.add((MODEL_HOST, package_port))
+    return allowed
+
+
+def add_model_routes(rules: str, routes: set[tuple[str, int]]) -> str:
+    marker = "hook forward priority -5; policy accept;\n"
+    if rules.count(marker) != 1:
+        raise RuntimeError("Could not locate the sandbox forward firewall hook.")
+    bridge = f'iifname {{ "{MODEL_BRIDGE}", "{team.MODEL_BRIDGE}" }} oifname @uplinks'
+    allow = "".join(
+        f"        {bridge} ip daddr {host} tcp dport {port} return\n"
+        for host, port in sorted(routes)
+    )
+    return rules.replace(marker, marker + allow + f"        {bridge} counter reject\n")
 
 
 def ensure_loopback_name(host: str) -> None:
@@ -303,8 +312,6 @@ def prepare_files() -> None:
 
 
 def save_inventory(variables: dict[str, Any], path: Path) -> None:
-    from sandbox.settings import atomic_json
-
     atomic_json(
         path,
         {"all": {"children": {"agent_stack": {"hosts": {"localhost": variables}}}}},
@@ -462,36 +469,9 @@ def team_profile_config(model: dict[str, Any], key: str | None) -> dict[str, Any
 def model_configuration(
     settings: dict[str, Any], model: dict[str, Any], api_key: str | None
 ) -> dict[str, Any]:
-    # Preserve unrelated native settings, including additional providers.
-    current = settings.get("model", {})
-    settings["model"] = current if isinstance(current, dict) else {}
-    for field in ("default", "provider", "base_url", "key_env", "api_mode", "api_key"):
-        settings["model"].pop(field, None)
-    providers = settings.setdefault("providers", {})
-    providers.pop(MODEL_PROVIDER, None)
-    base_url = f"http://{MODEL_HOST}:{model['port']}/v1"
-    transport = model.get("transport", "chat_completions")
-    if transport == "responses":
-        # A named Hermes provider pins the endpoint to the OpenAI Responses wire;
-        # the credential lives only in the profile's private env file.
-        gateway: dict[str, Any] = {
-            "name": MODEL_PROVIDER,
-            "api": base_url,
-            "api_mode": "codex_responses",
-        }
-        if api_key:
-            gateway["key_env"] = MODEL_KEY_ENV
-        providers[MODEL_PROVIDER] = gateway
-        settings["model"].update(default=model["name"], provider=MODEL_PROVIDER)
-    else:
-        settings["model"].update(
-            default=model["name"], provider="custom", base_url=base_url
-        )
-        if api_key:
-            settings["model"]["key_env"] = MODEL_KEY_ENV
-    if not providers:
-        settings.pop("providers", None)
-    return settings
+    return models.render(
+        settings, model, MODEL_KEY_ENV if api_key else None, guest=True
+    )
 
 
 def require_guest() -> None:
@@ -557,6 +537,19 @@ def stage_prepared_sources(inventory: dict[str, Any]) -> None:
         inventory["stack_components"][name]["offline"] = True
 
 
+def verify_installed_model(model: dict[str, Any] | None, key: str | None) -> None:
+    if model is not None:
+        routes, keys = saved_model_routes()
+        selected = routes.get("lead", model)
+        selected_key = keys["lead"] if "lead" in keys else resume_model_key(key)
+        if "endpoint" in selected:
+            check_hermes_route(PROFILE, selected, selected_key)
+        else:
+            check_hermes_model(
+                PROFILE, selected["name"], selected["port"], selected_key
+            )
+
+
 def main(
     ports: dict[str, int],
     model: dict[str, Any] | None = None,
@@ -569,19 +562,18 @@ def main(
     image = prepared_image(required=os.environ.get("CAMPO_REQUIRE_PREPARED") == "1")
     admit_instance(os.environ.get("CAMPO_INSTANCE_ID", ""), prepared=image is not None)
     if (PRIVATE / "installed").is_file():
-        if model is not None:
-            check_hermes_model(
-                PROFILE, model["name"], model["port"], resume_model_key(api_key)
-            )
+        verify_installed_model(model, api_key)
         return
     PRIVATE.mkdir(mode=0o700, exist_ok=True)
     if model is not None:
         if api_key is not None:
             (PRIVATE / "model-key").write_text(api_key + "\n")
         (PRIVATE / "model.json").write_text(json.dumps(model) + "\n")
+    deployment = deployment or {}
+    if model is not None and "agent_models" in deployment:
+        save_model_routes(model, deployment)
     prepare_files()
     packages.configure(PRIVATE, package_config)
-    deployment = deployment or {}
     inventory = config(ports, deployment.get("browser_urls"))
     native = {
         name: values["endpoint"]
@@ -643,6 +635,22 @@ def prepare_team(
     save_team_model_key(key)
     if seed is not None:
         organization.save(PRIVATE / "team", seed)
+
+
+def save_model_routes(model: dict[str, Any], request: dict[str, Any]) -> None:
+    atomic_json(
+        PRIVATE / "model-routes.json",
+        {"default": model, **request.get("agent_models", {})},
+    )
+    atomic_json(PRIVATE / "model-keys.json", request.get("model_keys", {}))
+
+
+def saved_model_routes() -> tuple[dict[str, Any], dict[str, Any]]:
+    routes, keys = PRIVATE / "model-routes.json", PRIVATE / "model-keys.json"
+    return (
+        json.loads(routes.read_text()) if routes.is_file() else {},
+        json.loads(keys.read_text()) if keys.is_file() else {},
+    )
 
 
 def save_team_model_key(key: str | None) -> None:
