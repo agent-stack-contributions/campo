@@ -144,6 +144,38 @@ def test_host_browser_default_only_applies_to_new_sandboxes(lab, tmp_path, monke
     assert "access" not in lifecycle.sandbox_settings(lab, file)
 
 
+def test_applied_sandbox_keeps_browser_access_after_host_change(
+    lab, tmp_path, monkeypatch, capsys
+):
+    directory = tmp_path / "config/campo"
+    directory.mkdir(parents=True)
+    host = directory / "host.yml"
+    host.write_text(
+        "access: {domain: original.example.test, port: 8443, caddy_directory: browser}\n"
+    )
+    file = yaml_file(tmp_path / "work.yml", OLD)
+    monkeypatch.setattr(lab, "instance_status", lambda: None)
+    monkeypatch.setattr(lab, "manage", lambda *args, **kwargs: None)
+    monkeypatch.setattr("sandbox.access.directory", lambda *args: directory)
+    monkeypatch.setattr(lab, "publish_access", lambda *args: None)
+
+    lifecycle.apply(lab, file)
+    original = lab.read()
+    assert original["access"]["domain"] == "original.example.test"
+    assert original["access"]["port"] == 8443
+    capsys.readouterr()
+
+    host.write_text(
+        "access: {domain: changed.example.test, port: 9443, caddy_directory: other}\n"
+    )
+    lifecycle.review(lab, file)
+    assert "No YAML settings changed" in capsys.readouterr().out
+    monkeypatch.setattr(lab, "instance_status", lambda: "Running")
+    lifecycle.apply(lab, file)
+    assert lab.read()["access"] == original["access"]
+    assert lab.read()["instance_id"] == original["instance_id"]
+
+
 def test_legacy_review_and_apply_keep_identity(lab, tmp_path, capsys):
     legacy = {
         "revision": OLD,
