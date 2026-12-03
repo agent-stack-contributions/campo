@@ -91,14 +91,23 @@ def resolve_model(
 ) -> dict[str, Any]:
     raw = settings.mapping(value, CONNECTION | BEHAVIOR | {"connection"}, "model")
     alias = raw.get("connection")
-    if "connection" in raw and (not isinstance(alias, str) or alias not in connections):
-        raise ValueError("The model names an unknown host connection.")
-    base = connections.get(alias, {}).copy()
+    base: dict[str, Any] = {}
+    if "connection" in raw:
+        if not isinstance(alias, str) or alias not in connections:
+            raise ValueError("The model names an unknown host connection.")
+        base = connections[alias].copy()
     override = connection({key: raw[key] for key in raw.keys() & CONNECTION}, directory)
+    if "port" in override and "endpoint" in base:
+        scheme, host, _ = origin(base["endpoint"])
+        override["endpoint"] = f"{scheme}://{host}:{override.pop('port')}/v1"
     if override.keys() & {"endpoint", "port"}:
-        # A changed origin never inherits the old endpoint's bearer.
-        for key in ("endpoint", "port", "api_key_file"):
-            base.pop(key, None)
+        old_origin = (
+            address(base, guest=False) if base.keys() & {"endpoint", "port"} else None
+        )
+        if address(override, guest=False) != old_origin:
+            base.pop("api_key_file", None)
+        base.pop("endpoint", None)
+        base.pop("port", None)
     model = {"transport": "chat_completions"} | base | override | behavior(raw)
     if not model.keys() & {"endpoint", "port"}:
         raise ValueError("The model needs an endpoint or port.")

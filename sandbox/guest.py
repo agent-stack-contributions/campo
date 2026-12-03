@@ -64,7 +64,6 @@ def apply_model(
     if key is not None:
         lines.append(prefix + key)
     write_private(env, "\n".join(lines) + "\n")
-    settings.atomic_json(install.PRIVATE / "lead-model.json", model)
 
 
 def write_private(path: Path, text: str) -> None:
@@ -134,6 +133,19 @@ def model_request(request: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
     )
 
 
+def lead_changed(request: dict[str, Any]) -> bool:
+    routes, keys = install.saved_model_routes()
+    selected = request.get("agent_models", {})
+    previous = routes.get("lead") or managed_models.read(install.PRIVATE / "model.json")
+    previous_key = keys["lead"] if "lead" in keys else install.read_model_key()
+    return (previous, previous_key) != (
+        selected.get("lead", request["model"]),
+        request.get("model_keys", {}).get("lead")
+        if "lead" in selected
+        else request.get("api_key"),
+    )
+
+
 def configure_models(
     vars_: dict[str, Any],
     tools: Path,
@@ -153,14 +165,12 @@ def configure_models(
     changed = change_team_model(request["model"], key)
     if api and changed:
         updating.touch(mode=0o600)
-    old_routes, old_keys = install.saved_model_routes()
-    old_default = managed_models.read(install.PRIVATE / "model.json")
-    old_key = install.read_model_key()
+    lead_pending = install.PRIVATE / "lead-model-pending"
+    if lead_changed(request) or lead_pending.is_file():
+        lead_pending.touch(mode=0o600)
     selected, selected_key = model_request(request)
     install.guarded_network(offline=offline(), install_tools=False)
-    previous = old_routes.get("lead", old_default)
-    previous_key = old_keys["lead"] if "lead" in old_keys else old_key
-    if (previous, previous_key) != (selected, selected_key):
+    if lead_pending.is_file():
         apply_model(vars_, tools, selected, selected_key)
     if key_changed or packages_changed or updating.is_file():
         apply_slot_settings(inventory(), tools)
@@ -172,16 +182,17 @@ def configure_models(
 
 
 def apply_slot_settings(vars_: dict[str, Any], tools: Path) -> None:
-    scoped = vars_ | {
-        "stack_components": {"paperclip": vars_["stack_components"]["paperclip"]},
-        "stack_sensitive": {"paperclip": vars_["stack_sensitive"]["paperclip"]},
-        "stack_apply_services": [
-            f"slot-{uid}{suffix}"
-            for uid, _, _ in team.slots(install.PRIVATE)
-            for suffix in ("", "-dashboard")
-        ],
-    }
-    if scoped["stack_apply_services"]:
+    services = [
+        f"slot-{uid}{suffix}"
+        for uid, _, _ in team.slots(install.PRIVATE)
+        for suffix in ("", "-dashboard")
+    ]
+    if services:
+        scoped = vars_ | {
+            "stack_components": {"paperclip": vars_["stack_components"]["paperclip"]},
+            "stack_sensitive": {"paperclip": vars_["stack_sensitive"]["paperclip"]},
+            "stack_apply_services": services,
+        }
         install.play(
             scoped, tools=tools, inventory=install.PRIVATE / "team-inventory.json"
         )
@@ -218,6 +229,7 @@ def model_only(request: dict[str, Any]) -> None:
     )
     verify(vars_, request)
     install.save_inventory(vars_, install.PRIVATE / "inventory.json")
+    (install.PRIVATE / "lead-model-pending").unlink(missing_ok=True)
     settings.atomic_json(verified, model)
 
 

@@ -52,9 +52,9 @@ provider credential.
 [Lima maps host loopback](https://lima-vm.io/docs/config/network/user/#host-ip-19216852)
 to `192.168.5.2` inside the VM. Campo checks the model from Hermes on each `up`. The
 guest firewall admits that host port from the Hermes container. The first repository
-import closes general outbound access and keeps that route available. Omit `model` to
-create a sandbox without an agent. Use a separate sandbox if you want to add or remove
-the agent. You can change the endpoint, model, port or credential in place.
+import closes general outbound access and keeps that route available. Leave out model
+settings to create a sandbox without an agent. Use a separate sandbox if you want to add
+or remove the agent. You can change the endpoint, model, port or credential in place.
 
 Open the printed sign-in URLs using the output from `./campo sandbox credentials work`.
 Zulip uses a guest-generated certificate for `chat.campo.localhost`. Trust it for that
@@ -224,6 +224,64 @@ Use the model name your gateway lists. Keep the key in a private file (`chmod 60
 never in YAML or Git. Paths are relative to the YAML's directory unless absolute.
 Billing and model access depend on the gateway. Campo saves a private copy of the key
 inside the guest so `sandbox up codex` can resume without the host file.
+
+## Choose models for your team
+
+A sandbox can use a default model for the team and give its lead or seeded peers a
+different one. The [mixed-model example](../examples/sandbox/mixed-models.yml) uses a
+local model for the lead and new hires, and Codex for review.
+
+1. Copy the example to your sandbox YAML. Set each `name` to the exact model ID the
+   server lists at `/v1/models`.
+2. Add the entries from
+   [model-connections.yml](../examples/sandbox/model-connections.yml) under
+   `connections` in `~/.config/campo/host.yml`. Keep any existing `access` setting. Set
+   your server ports and the path to the model gateway key.
+3. Set `default_model` to the entry most of the team should use. Under `agent_models`,
+   use `lead` or a peer's `id` and choose a model entry.
+4. Run `sandbox review` and `sandbox apply`. The first repository import creates the
+   peers. Apply the same YAML again to change their model settings. Wait for active
+   Paperclip work and Hermes sessions to finish first.
+
+The host file can share ports, endpoints, protocols and key-file paths. The sandbox owns
+each model ID, its `reasoning_effort`, and its `context_window` in tokens. Set those in
+the sandbox YAML. The model server must support the requested effort and context size. A
+larger sandbox setting can't raise the server's limit. Use a provider's versioned model
+ID where one is available.
+
+A model entry can override `port`, `endpoint`, `transport` or `api_key_file`. It can
+also supply the connection details directly. Key paths in the host file are relative to
+that file. Key paths in the sandbox YAML are relative to that YAML. When the endpoint
+changes, set the key explicitly for the new address. For example, set these fields on a
+model entry to use another private server.
+
+```yaml
+endpoint: https://192.168.10.2:4000/v1
+api_key_file: ./private/work-review.key
+```
+
+Use a private IPv4 address with a certificate trusted by the host and guest for
+authenticated LAN endpoints. Host loopback ports also work. The sandbox admits the
+selected model addresses from its Hermes networks. The default gateway key is available
+to managed workers for the default model. A peer's override key lives in that peer's
+profile. If a route needs access restrictions, use a key that the gateway limits to that
+model.
+
+`review` shows the resolved choices without reading keys. `apply` checks the selected
+endpoints and saves the settings. `up` resumes with that saved configuration, even after
+the host file changes. Changes apply to the existing identities and stores. New hires
+inherit the sandbox default.
+
+Keep using `model` for the one-model example, or replace it with `models` and
+`default_model` to set reasoning, context size or per-agent choices. With a Claude API
+account, use an approved gateway that exposes Claude over a supported protocol and set
+the model ID it lists. The Claude Code subscription sign-in has a separate setup. Campo
+doesn't use it as an inference gateway.
+
+For an Ansible install, hold the same split in your private inventory. Set the service
+address and private environment file as site values. Set the model and effort under each
+role's native `configuration`. See
+[model settings for a host install](configuration.md#model-settings-for-a-host-install).
 
 ## Start from a prepared disk
 

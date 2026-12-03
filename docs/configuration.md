@@ -169,3 +169,41 @@ starts its s6 supervisor and drops the Hermes process to the selected UID and GI
 role's foreground gateway uses `gateway.standalone: true`; a conflicting value fails
 before state creation. Hermes Dashboard provisioning and its API for creating more
 profiles in the same container need separate setup.
+
+## Model settings for a host install
+
+Put shared addresses and private environment file paths in your site inventory. Use them
+in each Hermes role. Put the model ID and its limits on the role itself. For example,
+these values can be part of a host in the starter inventory.
+
+```yaml
+model_services:
+  local: http://inference.example.test:11434/v1
+  review: https://review.example.test/v1
+profile_env_files:
+  engineering: /srv/campo/private/engineering.env
+  review: /srv/campo/private/review.env
+```
+
+In `stack_components.hermes.roles`, set each role's `env_file` to its own file. This
+example shows the review role's model settings. Keep the port and instructions from the
+starter inventory.
+
+```yaml
+profile: review
+env_file: "{{ profile_env_files.review }}"
+configuration:
+  model:
+    default: example-review-model
+    provider: custom
+    base_url: "{{ model_services.review }}"
+    key_env: CAMPO_MODEL_API_KEY
+    context_length: 65536
+  agent:
+    reasoning_effort: medium
+```
+
+Set `CAMPO_MODEL_API_KEY` in the review role's private file if its server requires a
+key. For managed hires, set the default in the approved Hermes `profileConfig` from the
+[managed hire guide](../examples/native-hermes-hire/README.md). The sandbox shorthand
+uses the same native Hermes model settings.
