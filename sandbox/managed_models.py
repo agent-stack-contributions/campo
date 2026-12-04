@@ -33,10 +33,24 @@ async function request(path, method = "GET", data, allowMissing = false) {
 const suffix = "?profile=" + encodeURIComponent(profile);
 const status = () => request("/api/status" + suffix);
 const sleep = () => new Promise(resolve => setTimeout(resolve, 600));
+async function gatewayAction(verb) {
+    const action = await request("/api/gateway/" + verb + suffix, "POST");
+    for (let i = 0; i < 25; i++) {
+        const result = await request("/api/actions/gateway-" + verb + "/status?lines=1");
+        if (result.pid !== action.pid) throw Error(`Profile ${verb} action changed`);
+        if (!result.running) {
+            if (result.exit_code !== 0) throw Error(`Profile ${verb} action failed`);
+            return;
+        }
+        await sleep();
+    }
+    throw Error(`Profile ${verb} action did not finish`);
+}
 (async () => {
     const before = await status();
     if (before.gateway_running) {
-        await request("/api/gateway/stop" + suffix, "POST");
+        // The dashboard acknowledges the spawn before the native stop command exits.
+        await gatewayAction("stop");
         for (let i = 0; i < 30 && (await status()).gateway_running; i++) await sleep();
         if ((await status()).gateway_running) throw Error("Profile did not stop");
     }
@@ -44,6 +58,8 @@ const sleep = () => new Promise(resolve => setTimeout(resolve, 600));
     if (key !== null) await request("/api/env", "PUT", {...env, value: key});
     else await request("/api/env", "DELETE", env, true);
     await request("/api/config" + suffix, "PUT", {config});
+    // A native start also recovers a supervisor left down by an interrupted apply.
+    await gatewayAction("start");
     for (let i = 0; i < 35; i++) {
         const result = await request("/api/gateway/lifecycle" + suffix + "&desired=running", "PUT");
         if (result.settled && (await status()).gateway_state === "running") return;
