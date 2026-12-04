@@ -13,7 +13,7 @@ from typing import Any
 from sandbox import lead_access, organization, team
 from sandbox.handoff import BASE_REF, RESULT_REF, git, name, oid
 from sandbox.install import PRIVATE, guarded_network, require_guest
-from sandbox.services import Api, ApiError, wait_for_http
+from sandbox.services import Api, ApiError, wait, wait_for_http
 
 PROTECTION = {
     "enable_push": False,
@@ -151,6 +151,13 @@ def add(repository: Repository, scratch: Path, base: str, bundle: Path) -> None:
         raise RuntimeError(
             f"Forgejo main does not match the imported commit for {repository.alias}."
         )
+    # Forgejo publishes the Git ref before its push queue marks the repository ready.
+    wait(
+        f"Forgejo to finish importing {repository.alias}",
+        repository.require_owned,
+        lambda saved: saved["empty"] is False,
+        timeout=30,
+    )
 
 
 def import_bundle(scratch: Path, head: str, bundle: Path) -> None:

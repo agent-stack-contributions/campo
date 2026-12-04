@@ -28,6 +28,13 @@ changes apply to the CLI directories, with the surrounding inputs
 directory remaining private. Exact follow-up commit results are
 recorded in the PR verification section.
 
+Two refresh fixtures at d6038b3 returned HTTP 404 from the pull request
+API after the first push succeeded. Three instrumented imports observed
+the branch via Git while Forgejo's repository API still returned
+empty=true and its pull request API returned HTTP 404. Each changed to
+empty=false and HTTP 200 without another write. The import now waits
+for that native state before returning.
+
 Earlier fixture results
 
 The GitHub fork workflow skipped native-installation. The results below

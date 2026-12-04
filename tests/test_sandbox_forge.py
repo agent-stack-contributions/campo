@@ -78,6 +78,9 @@ def test_add_protects_and_checks_the_imported_ref(repo, tmp_path, monkeypatch, r
     monkeypatch.setattr(forge.Repository, "prepare", steps.prepare)
     monkeypatch.setattr(forge.Repository, "require_actions_disabled", steps.actions)
     monkeypatch.setattr(forge.Repository, "protect", steps.protect)
+    steps.owned.side_effect = [owned(repo, empty=True), owned(repo, empty=False)]
+    monkeypatch.setattr(forge.Repository, "require_owned", steps.owned)
+    monkeypatch.setattr("sandbox.services.time.sleep", steps.sleep)
 
     forge.add(repo, tmp_path, BASE, bundle)
 
@@ -104,6 +107,9 @@ def test_add_protects_and_checks_the_imported_ref(repo, tmp_path, monkeypatch, r
         call.git(
             tmp_path, "ls-remote", "--refs", "--", repo.origin, BASE_REF, **remote
         ),
+        call.owned(),
+        call.sleep(2),
+        call.owned(),
     ]
 
 
