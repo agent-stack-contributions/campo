@@ -231,6 +231,11 @@ def sync(
 
 
 def git_ancestor(scratch: Path, base: str, head: str) -> bool:
+    if (
+        git(scratch, "cat-file", "--batch-check", message=base + "\n")
+        == f"{base} missing"
+    ):
+        return False
     return base in git(scratch, "merge-base", "--all", base, head).splitlines()
 
 
