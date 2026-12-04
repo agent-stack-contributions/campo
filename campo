@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Start the Campo command from a release checkout."""
 
+import argparse
 import os
 import sys
 from pathlib import Path
@@ -16,6 +17,17 @@ if __name__ == "__main__":
     ):
         os.execv(python, [str(python), __file__, *sys.argv[1:]])  # noqa: S606 -- checkout venv
 
-    from sandbox.cli import main
+    if sys.argv[1:2] == ["advisory"]:
+        sys.dont_write_bytecode = True
+        from campo_app.advisory.cli import main as advisory_main
 
-    main()
+        advisory_main(sys.argv[2:])
+    elif sys.argv[1:] in (["-h"], ["--help"]):
+        parser = argparse.ArgumentParser(prog="campo", description=__doc__)
+        parser.add_argument("command", choices=("sandbox", "advisory"))
+        parser.parse_args()
+    else:
+        # Keep the sandbox parser responsible for its existing commands and errors.
+        from sandbox.cli import main
+
+        main()

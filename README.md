@@ -193,5 +193,6 @@ fresh install needs values for those settings. The recipes come with examples.
 - [Configuration](docs/configuration.md) and
   [maintained components](docs/repositories.md)
 - [Hindsight memory and Desktop viewer](docs/hindsight.md)
+- [Model and agent advisory report](docs/advisory.md)
 - [Development and contribution](CONTRIBUTING.md) and [quality checks](docs/quality.md)
 - [Apache-2.0 license](LICENSE) and [third-party inventory](THIRD_PARTY.md)
