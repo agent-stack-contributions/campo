@@ -232,8 +232,9 @@ class Sandbox:
                 "python3",
                 "-c",
                 "from sandbox.forge import lock; lock()",
+                data=b"",
             )
-        directory = self.guest("mktemp", "-d", capture=True).decode().strip()
+        directory = self.guest("mktemp", "-d", capture=True, data=b"").decode().strip()
         remote = directory + "/handoff.bundle"
         shell = [self.lima, "shell", "--workdir=/tmp", self.name]
         try:
@@ -267,7 +268,7 @@ class Sandbox:
                     command([*shell, "cat", remote], output=output)
             return result.decode()
         finally:
-            self.guest("rm", "-r", "--", directory)
+            self.guest("rm", "-r", "--", directory, data=b"")
 
     def instance_status(self) -> str | None:
         return instance_statuses(self.lima).get(self.name)
