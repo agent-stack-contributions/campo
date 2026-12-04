@@ -3,13 +3,28 @@ Sandbox reliability qualification (2026-12-04)
 Native run at e79ca58c9dff06eae65c90265efaa9f65a1e83dc
 
 Tree f0393c840368422c79ad81637c4599ecf2795438. The fixtures ran from a
-clean checkout of that revision. The follow-up contains this evidence
-and test coverage only. Read back the two changed files from the
-checkout:
+clean checkout of that revision. The follow-up adds this evidence,
+a regression test and a README clarification. The complete file diff
+after the native run is:
 
-  git diff --name-only e79ca58 HEAD
-  qualification/sandbox-reliability.txt
-  tests/test_sandbox_lead_access.py
+  git diff --name-status e79ca58 HEAD
+  M  qualification/sandbox-reliability.txt
+  M  recipes/package-repository/README.md
+  A  tests/test_sandbox_lead_access.py
+
+The tested tree and the follow-up resolve the affected runnable paths
+to the same objects:
+
+  sandbox                              fa5d1853b4d0a4669be768b6f6b32002c90506f9
+  ansible                              7e4b61af3e6186c66b2bed9754934167614b9c23
+  catalog                              777b0025aae04ba755c53eb9cdf620885fac001e
+  qualification/ci                     119381902cf5f78d3f4c71bd466dd17c50199808
+  recipes/package-repository/deploy.yml    093e259c7adb782d6fa5dae5bc8d3981fbe6c07c
+  recipes/package-repository/verify-tls.sh 47e4dce3b857faed8474230adee7ce9277fa803e
+
+GitHub runs the native-installation job on workflow dispatch. The
+offline Lima guest, fixture site and real-model delegation below ran
+outside GitHub Actions.
 
 Stopped Ubuntu 24.04 Lima guest with the original provision script
   pre_boot_status=Stopped original_script_matched=true
