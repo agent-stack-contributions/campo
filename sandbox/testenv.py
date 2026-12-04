@@ -201,8 +201,10 @@ def start_qemu(directory: Path, port: int, package_port: int | None) -> None:
         "--property=TasksMax=64",
         "--property=MemoryMax=10G",
         "--property=NoNewPrivileges=yes",
-        f"--property=StandardOutput=append:{directory / 'qemu.log'}",
+        "--property=StandardOutput=journal",
         "--property=StandardError=inherit",
+        "--property=LogRateLimitIntervalSec=30s",
+        "--property=LogRateLimitBurst=200",
         "qemu-system-x86_64",
         "-nodefaults",
         "-display",
@@ -226,7 +228,7 @@ def start_qemu(directory: Path, port: int, package_port: int | None) -> None:
         "-drive",
         "if=virtio,format=raw,readonly=on,file=cloud.img",
         "-serial",
-        "file:console.log",
+        "stdio",
         "-nic",
         network(port, package_port),
     )
@@ -246,7 +248,9 @@ def wait_for_ssh(directory: Path, port: int) -> None:
                     pass
         time.sleep(2)
     else:
-        raise RuntimeError(f"No test VM SSH banner. See {directory / 'console.log'}.")
+        raise RuntimeError(
+            f"No test VM SSH banner. Check journalctl --user -u {unit(directory)}."
+        )
     run(
         directory,
         "ssh",
