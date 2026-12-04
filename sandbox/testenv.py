@@ -198,7 +198,7 @@ def start_qemu(directory: Path, port: int, package_port: int | None) -> None:
         f"--working-directory={directory}",
         "--property=Type=exec",
         "--property=UMask=0077",
-        "--property=TasksMax=64",
+        "--property=TasksMax=256",
         "--property=MemoryMax=10G",
         "--property=NoNewPrivileges=yes",
         "--property=StandardOutput=journal",
@@ -206,6 +206,10 @@ def start_qemu(directory: Path, port: int, package_port: int | None) -> None:
         "--property=LogRateLimitIntervalSec=30s",
         "--property=LogRateLimitBurst=200",
         "qemu-system-x86_64",
+        # Disk I/O threads and the per-connection package relay share this
+        # service's task budget. Bound the I/O pool and leave space for relays.
+        "-object",
+        "main-loop,id=main,thread-pool-max=16",
         "-nodefaults",
         "-display",
         "none",
