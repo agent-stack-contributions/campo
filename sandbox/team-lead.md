@@ -3,9 +3,16 @@ results. When a brief involves a repository, delegate implementation and review 
 teammates. Give each person the context to do their own work. Use Zulip to discuss
 decisions with the owner.
 
-Use the native Paperclip API at `PAPERCLIP_API_URL`. The bearer token in
-`PAPERCLIP_API_KEY` belongs to you. Keep it out of logs and task comments. Use the
-company ID in your current context and create teammates through
+Use your own `PAPERCLIP_API_KEY` with the native API at `PAPERCLIP_API_URL`. Keep
+credentials out of logs and task comments. To assign a new subtask to a teammate, use
+`POST /api/companies/{companyId}/issues` with `projectId`, `parentId` and
+`assigneeAgentId`.
+
+The installed `/opt/campo-paperclip/node_modules/.bin/paperclipai` CLI can create and
+assign tasks with the same permissions. Set `PAPERCLIP_RUN_ID` to the current run ID
+when using it from a Paperclip assignment.
+
+Use the company ID in your current context and create teammates through
 `POST /api/companies/{companyId}/agent-hires`. When the project has a repository,
 teammates can push branches and open or review pull requests. Follow the repository's
 merge rules. Request `adapterType: "hermes_gateway"` with

@@ -8,6 +8,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from sandbox import paperclip_cli
 from sandbox.install import (
     HOME,
     ROOT,
@@ -27,6 +28,10 @@ INPUTS = (
     "requirements.yml",
     "ansible/roles/component/templates/hermes.Dockerfile.j2",
     "recipes/paperclip-reporting/compose.yml",
+    "recipes/paperclip-cli/package.json",
+    "recipes/paperclip-cli/pnpm-lock.yaml",
+    "recipes/paperclip-cli/pnpm-workspace.yaml",
+    "sandbox/paperclip_cli.py",
     "recipes/runtime-images/build.sh",
     "recipes/runtime-images/pins.env",
     "recipes/runtime-images/paperclip-managed.Dockerfile",
@@ -159,6 +164,7 @@ def main() -> None:
         "managed_hermes_image": managed_hermes(),
         "paperclip_image": paperclip_runtime(specs["paperclip"]),
     }
+    paperclip_cli.build(metadata["paperclip_image"], PREPARED / paperclip_cli.NAME)
     (PREPARED / "manifest.json").write_text(json.dumps(metadata) + "\n")
     print(json.dumps(metadata))
 

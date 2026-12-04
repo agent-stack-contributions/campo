@@ -5,17 +5,19 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from sandbox import managed_models, settings, team
+from sandbox import managed_models, paperclip_cli, settings, team
 from sandbox.services import GATEWAY_DEFAULTS, Api, container, docker, wait
 
 SEED = "organization.json"
 KEY_NAME = "Campo organization seed"
-MANAGER_BRIEF = """Use your own PAPERCLIP_API_KEY and PAPERCLIP_API_URL for Paperclip
+MANAGER_BRIEF = f"""Use your own PAPERCLIP_API_KEY and PAPERCLIP_API_URL for Paperclip
 work. Send X-Paperclip-Run-Id from the current run on writes. Report your
 own task with the reporting tool. If you have hiring permission, use the
 native agent-hires endpoint for your company with adapterType hermes_gateway
-and adapterConfig {"managedProfile": true}. Keep all work inside your grants.
+and adapterConfig {{"managedProfile": true}}. Keep all work inside your grants.
 Use your project workspace URL and branch to start your own checkout.
+The Paperclip CLI is available at {paperclip_cli.COMMAND}. Set PAPERCLIP_RUN_ID
+to the current run ID when using it from a Paperclip assignment.
 """
 
 CONFIGURE_PROFILE = """
@@ -50,11 +52,11 @@ def coordinator_instructions(directory: Path, default: str) -> str:
     return lead.strip() + "\n\n" + default
 
 
-def protect(forge: Api, repository: str) -> None:
+def protect(forge: Api, repository: str, *, owner: str = "owner") -> None:
     path = f"/api/v1/repos/{team.ORGANIZATION}/{repository}/branch_protections/main"
     expected = {
         "enable_merge_whitelist": True,
-        "merge_whitelist_usernames": ["owner"],
+        "merge_whitelist_usernames": [owner],
         "merge_whitelist_teams": [],
     }
     if merge_rules(forge, path) == expected:

@@ -232,15 +232,21 @@ class Sandbox:
                 "python3",
                 "-c",
                 "from sandbox.forge import lock; lock()",
+                data=b"",
             )
-        directory = self.guest("mktemp", "-d", capture=True).decode().strip()
+        directory = self.guest("mktemp", "-d", capture=True, data=b"").decode().strip()
         remote = directory + "/handoff.bundle"
         shell = [self.lima, "shell", "--workdir=/tmp", self.name]
         try:
             if upload is not None:
                 with upload.open("rb") as source, open(os.devnull, "wb") as sink:
                     command([*shell, "tee", remote], source=source, output=sink)
-                print(f"Importing {alias} into Forgejo...", flush=True)
+                if action == "add":
+                    print(f"Importing {alias} into Forgejo...", flush=True)
+                else:
+                    print(
+                        f"Preparing a Forgejo pull request for {alias}...", flush=True
+                    )
             result = self.guest(
                 "env",
                 f"PYTHONPATH={self.source(self.read())}",
@@ -254,7 +260,7 @@ class Sandbox:
                 alias,
                 commit,
                 remote,
-                capture=upload is None,
+                capture=upload is None or action == "sync",
                 data=json.dumps(extra).encode(),
             )
             if download is not None:
@@ -262,7 +268,7 @@ class Sandbox:
                     command([*shell, "cat", remote], output=output)
             return result.decode()
         finally:
-            self.guest("rm", "-r", "--", directory)
+            self.guest("rm", "-r", "--", directory, data=b"")
 
     def instance_status(self) -> str | None:
         return instance_statuses(self.lima).get(self.name)
@@ -336,6 +342,9 @@ class Sandbox:
                 self.run("stop", self.name)
                 self.run("start", "--tty=false", self.name)
         elif status != "Running":
+            from sandbox.upgrade import refresh_bootstrap
+
+            refresh_bootstrap(self, REPO / "qualification/ci/ubuntu-24.04.yaml")
             self.run("start", "--tty=false", self.name)
 
     def shutdown_for_snapshot(self) -> None:

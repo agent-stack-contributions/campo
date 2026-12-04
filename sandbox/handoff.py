@@ -250,6 +250,45 @@ def add(lab: "Sandbox", alias: str, source: Path, revision: str) -> None:
     print(f"Imported {alias} at {commit} into sandbox Forgejo.")
 
 
+def sync(lab: "Sandbox", alias: str, source: Path, revision: str) -> None:
+    record = lab.repository_state / (name(alias) + ".json")
+    if not record.is_file():
+        raise ValueError(f"Import {alias} before syncing it.")
+    binding = json.loads(record.read_text())
+    if not binding["ready"]:
+        raise ValueError(f"Finish importing {alias} before syncing it.")
+    with TemporaryDirectory() as temp:
+        bundle = Path(temp) / "source.bundle"
+        head = seed(source, revision, bundle)
+        if binding.get("pending", head) != head:
+            raise ValueError(
+                "Confirm the previously requested revision before syncing a new one."
+            )
+        result = json.loads(
+            lab.repo(
+                "sync",
+                alias,
+                binding["base"],
+                binding["operation"],
+                head,
+                upload=bundle,
+            )
+        )
+    if result["head"] != head:
+        raise RuntimeError("The sync response does not match the requested revision.")
+    if result["merged"]:
+        binding["base"] = head
+        binding.pop("pending", None)
+        print(f"Confirmed {alias} on Forgejo main at {head}.")
+    else:
+        binding["pending"] = head
+        print(
+            f"Review {result['owner']}/{alias} PR #{result['number']} in sandbox Forgejo. "
+            "Merge it with fast-forward and rerun this sync to confirm the new base."
+        )
+    atomic_json(record, binding)
+
+
 def selections(entries: list[str], value_name: str) -> dict[str, str]:
     selected = {}
     for entry in entries:
@@ -285,6 +324,10 @@ def export(
                 raise ValueError(
                     f"Finish importing {alias} before exporting its branches."
                 )
+            if "pending" in binding:
+                raise ValueError(
+                    f"Confirm the pending repository sync for {alias} before exporting."
+                )
             base, head = oid(binding["base"]), heads[alias]
             bundle = stage / (alias + ".bundle")
             lab.repo(
@@ -312,19 +355,28 @@ def export(
 def dispatch(lab: "Sandbox", args: argparse.Namespace) -> None:
     if args.repo_action == "add":
         add(lab, args.alias, args.source.resolve(), args.ref)
+    elif args.repo_action == "sync":
+        sync(lab, args.alias, args.source.resolve(), args.ref)
     else:
         export(lab, args.ref, args.expect, args.out.absolute())
 
 
 def arguments(parser: argparse.ArgumentParser) -> None:
     actions = parser.add_subparsers(dest="repo_action", required=True)
-    add_parser = actions.add_parser(
-        "add", help="Seed a private sandbox Forgejo repository"
-    )
-    add_parser.add_argument("name", help="sandbox name")
-    add_parser.add_argument("alias", help="repository name in Forgejo")
-    add_parser.add_argument("source", type=Path, help="local Git checkout")
-    add_parser.add_argument("--ref", required=True, help="commit or ref to import")
+    for action, description in (
+        ("add", "Seed a private sandbox Forgejo repository"),
+        (
+            "sync",
+            "Propose a fast-forward update through a sandbox Forgejo pull request",
+        ),
+    ):
+        repository = actions.add_parser(action, help=description)
+        repository.add_argument("name", help="sandbox name")
+        repository.add_argument("alias", help="repository name in Forgejo")
+        repository.add_argument("source", type=Path, help="local Git checkout")
+        repository.add_argument(
+            "--ref", required=True, help="commit or ref from the checkout"
+        )
     export_parser = actions.add_parser(
         "export", help="Export committed Forgejo branches"
     )

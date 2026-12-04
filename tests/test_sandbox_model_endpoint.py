@@ -189,6 +189,13 @@ def test_endpoint_key_never_reaches_state_or_logs(guest, monkeypatch):
     (cache.PREPARED / "manifest.json").write_text(
         json.dumps({"inputs": "current", "hermes_image": "unused"})
     )
+    cli = cache.PREPARED / "paperclip-cli"
+    for path in (
+        cli / "node_modules/.bin/paperclipai",
+        cli / "skills/paperclip/SKILL.md",
+    ):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
     hermes_guest(guest, monkeypatch, fresh=False)
     monkeypatch.setattr(install, "run", lambda *args, **kwargs: "")
     monkeypatch.setattr(install, "stage_prepared_sources", lambda _inventory: None)

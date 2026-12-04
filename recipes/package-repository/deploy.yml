@@ -19,6 +19,17 @@
           - package_port | int != package_admin_port | int
           - package_upstream in ['read-through', 'cache-only']
 
+    - name: Verify the certificate with the CA supplied to sandboxes
+      ansible.builtin.command:
+        argv:
+          - sh
+          - "{{ playbook_dir }}/verify-tls.sh"
+          - "{{ package_tls_certificate }}"
+          - "{{ package_tls_ca_certificate }}"
+      changed_when: false
+      delegate_to: localhost
+      when: package_tls_ca_certificate is defined
+
     - name: Create the private deployment directories
       ansible.builtin.file:
         path: "{{ item }}"

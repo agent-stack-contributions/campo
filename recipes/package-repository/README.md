@@ -14,7 +14,10 @@ two free loopback ports.
 Set the two password files to private random values. Use letters and numbers in the
 database password. Set the TLS certificate and key paths. The certificate needs an IP
 SAN for `192.168.5.2`, the address Lima uses for the host. Keep the key in the operator
-environment and give sandboxes the public CA certificate.
+environment and give sandboxes the public CA certificate. Set
+`package_tls_ca_certificate` to that same CA file so the recipe verifies the chain
+before publishing the listener. Omitting this setting skips the chain check. A private
+signing CA needs `CA:TRUE` in basic constraints and `keyCertSign` in key usage.
 
 ```sh
 ansible-playbook -i 'package_repository,' -c local \

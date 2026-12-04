@@ -22,10 +22,17 @@ def test_native_guest_uses_the_frozen_artifact_manifest(system):
     script = "\n".join(task["script"] for task in config["provision"])
     assert f"docker-install/{PINS['docker_install_revision']}/install.sh" in script
     assert f"{PINS['docker_install_sha256']}  /tmp/docker-install.sh" in script
-    assert (
-        f"VERSION={PINS['docker_engine_version']} sh /tmp/docker-install.sh" in script
-    )
-    assert f"/compose/releases/download/v{PINS['compose_version']}/" in script
+    if system == "ubuntu-24.04":
+        assert f"docker_version={PINS['docker_engine_version']}\n" in script
+        assert f"compose_version={PINS['compose_version']}\n" in script
+        assert 'VERSION="$docker_version" sh /tmp/docker-install.sh' in script
+        assert "/compose/releases/download/v${compose_version}/" in script
+    else:
+        assert (
+            f"VERSION={PINS['docker_engine_version']} sh /tmp/docker-install.sh"
+            in script
+        )
+        assert f"/compose/releases/download/v{PINS['compose_version']}/" in script
     assert (
         f"{PINS['compose_sha256']}  /usr/local/lib/docker/cli-plugins/docker-compose"
         in script

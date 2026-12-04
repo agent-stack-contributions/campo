@@ -6,9 +6,22 @@ import shutil
 import sys
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 from uuid import uuid4
 
-from sandbox import bundle, cache, install, managed_models, packages, settings, team
+from sandbox import (
+    bundle,
+    cache,
+    forge,
+    install,
+    lead_access,
+    managed_models,
+    organization,
+    packages,
+    paperclip_cli,
+    settings,
+    team,
+)
 from sandbox.health import check_hermes_model, check_hermes_route
 from sandbox.services import FORGEJO_HEALTH_PATH, Api, wait_for_http
 
@@ -256,9 +269,12 @@ def stage_upgrade(request: dict[str, Any]) -> None:
     # The request carries the selected model even when its settings are unchanged.
     if model:
         vars_["stack_components"]["paperclip"]["stage_task_helper"] = True
+        paperclip_cli.stage(tools / paperclip_cli.NAME, install.PRIVATE)
         changed = change_team_model(model, request.get("api_key"))
         selected, selected_key = model_request(request)
         apply_model(vars_, tools, selected, selected_key)
+        role = vars_["stack_components"]["hermes"]["roles"][0]
+        paperclip_cli.register_skill(role["configuration"])
         vars_["stack_components"]["hermes"].update(
             runtime_image=metadata["hermes_image"], offline=True
         )
@@ -268,6 +284,7 @@ def stage_upgrade(request: dict[str, Any]) -> None:
         profile["volumes"] = [
             f"{install.ROOT}/examples/native-hermes-hire/report.py:/opt/native-hire/report.py:ro",
             f"{install.STATE}/paperclip/task-helper:/opt/native-hire/task-helper:ro",
+            *paperclip_cli.mounts(install.PRIVATE),
         ]
         settings.atomic_json(overlay, data)
     install.prepare_dispatch(with_agent=model is not None, proxy=bundle.alias(proxy))
@@ -285,16 +302,31 @@ def stage_upgrade(request: dict[str, Any]) -> None:
         inventory=install.PRIVATE / "upgrade.json",
     )
     if model:
-        directory = install.PRIVATE / "team"
-        policy = managed_models.read(directory / team.POLICY)
-        if policy:
-            install.guarded_network(offline=offline(), install_tools=False)
-            api = team.paperclip_owner(directory, policy)
-            managed_models.reconcile(directory, policy, api, default_changed=changed)
+        finish_team_upgrade(vars_["stack_components"]["forgejo"]["endpoint"], changed)
     verify(vars_, request)
     install.save_inventory(vars_, install.PRIVATE / "inventory.json")
     if model:
         settings.atomic_json(install.PRIVATE / "verified-model.json", model)
+
+
+def finish_team_upgrade(forge_endpoint: str, default_changed: bool) -> None:
+    directory = install.PRIVATE / "team"
+    policy = managed_models.read(directory / team.POLICY)
+    if not policy:
+        return
+    paperclip_cli.register_skill(policy["profileConfig"])
+    settings.atomic_json(directory / team.POLICY, policy)
+    install.guarded_network(offline=offline(), install_tools=False)
+    api = team.paperclip_owner(directory, policy)
+    managed_models.reconcile(directory, policy, api, default_changed=default_changed)
+    repository = team.admitted_repository(directory)
+    if repository:
+        forge_port = urlsplit(forge_endpoint).port
+        if forge_port is None:
+            raise RuntimeError("The sandbox Forgejo endpoint has no port.")
+        server = forge.local_forge(forge_port)
+        organization.protect(server, repository)
+        lead_access.enroll(directory, server, repository)
 
 
 def configure_packages(request: dict[str, Any]) -> bool:

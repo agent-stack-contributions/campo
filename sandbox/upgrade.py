@@ -1,14 +1,44 @@
 """Prepare an upgrade without giving the work VM Internet access."""
 
+import hashlib
+import json
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any
 
+from ruamel.yaml import YAML
+
 from sandbox import cache, settings
 
 if TYPE_CHECKING:
     from sandbox.cli import Sandbox
+
+PREVIOUS_UBUNTU_BOOTSTRAP = (
+    "af60c73bb57f7c5ad3cb5d8c121ba87b94fd46342ed94a2a2283347580390c57"
+)
+
+
+def refresh_bootstrap(lab: "Sandbox", template: Path) -> None:
+    """Replace the old stock script before waking a stopped offline guest."""
+    definition = lab.state.parent / "vm" / lab.name / "lima.yaml"
+    if not definition.is_file():
+        return
+    yaml = YAML(typ="safe")
+    current = yaml.load(definition).get("provision") or []
+    for index, provision in enumerate(current):
+        body = provision.get("script", "")
+        if hashlib.sha256(body.encode()).hexdigest() != PREVIOUS_UBUNTU_BOOTSTRAP:
+            continue
+        fixed = yaml.load(template)["provision"][0]["script"]
+        lab.run(
+            "edit",
+            "--tty=false",
+            "--set",
+            f".provision[{index}].script = {json.dumps(fixed)}",
+            lab.name,
+        )
+        return
 
 
 def inputs(lab: "Sandbox", target: dict[str, Any]) -> None:

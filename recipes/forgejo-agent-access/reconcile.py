@@ -10,7 +10,7 @@ import json
 import os
 import re
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from stat import S_ISDIR
@@ -288,6 +288,21 @@ class Reconciler:
     def enroll(self) -> None:
         self.profile(required=True)
         hermes = self.dashboard()
+
+        def loaded() -> str | None:
+            status, response = hermes.call(
+                "POST", "/api/env/reveal", self.env, ok=(200, 404)
+            )
+            return response["value"] if status == 200 else None
+
+        def store(value: str) -> None:
+            hermes.call("PUT", "/api/env", {**self.env, "value": value})
+
+        self.enroll_credential(loaded, store)
+
+    def enroll_credential(
+        self, load: Callable[[], str | None], store: Callable[[str], None]
+    ) -> None:
         self.check_team()
         self.account(create=True)
         tokens = self.managed_tokens()
@@ -297,14 +312,11 @@ class Reconciler:
             )
         self.forge.call("PUT", self.membership, ok=(204,))
         if len(tokens) == 1:
-            status, revealed = hermes.call(
-                "POST", "/api/env/reveal", self.env, ok=(200, 404)
-            )
+            value = load()
             if (
-                status == 200
-                and isinstance(revealed["value"], str)
-                and revealed["value"][-8:] == tokens[0].get("token_last_eight")
-                and self.usable(revealed["value"])
+                isinstance(value, str)
+                and value[-8:] == tokens[0].get("token_last_eight")
+                and self.usable(value)
             ):
                 return
         # Forgejo returns the plaintext only at issuance. Revoke orphaned tokens before retrying delivery.
@@ -323,9 +335,8 @@ class Reconciler:
         if not self.usable(issued["sha1"]):
             self.revoke([issued])
             raise Refusal("New Forgejo credential failed effective permission check")
-        hermes.call("PUT", "/api/env", {**self.env, "value": issued["sha1"]})
-        _, delivered = hermes.call("POST", "/api/env/reveal", self.env)
-        if not hmac.compare_digest(delivered["value"], issued["sha1"]):
+        store(issued["sha1"])
+        if not hmac.compare_digest(load() or "", issued["sha1"]):
             raise Refusal("Hermes did not retain the issued credential")
 
     def retire_forgejo(self) -> None:
