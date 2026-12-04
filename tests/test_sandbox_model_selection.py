@@ -7,7 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from sandbox import install, lifecycle, managed_models, models, settings, team
+from campo_app.sandbox import install, lifecycle, managed_models, models, settings, team
 
 ROOT = Path(__file__).resolve().parents[1]
 REVISION = "a" * 40
@@ -143,7 +143,9 @@ def test_model_firewall_only_admits_selected_private_addresses(tmp_path):
         },
     )
     routes = install.model_ports(tmp_path, None)
-    rules = install.add_model_routes((ROOT / "sandbox/offline.nft").read_text(), routes)
+    rules = install.add_model_routes(
+        (ROOT / "campo_app/sandbox/offline.nft").read_text(), routes
+    )
     output, forward = rules.split("chain forward", 1)
     assert not any(host in output for host, _ in routes)
     assert routes == {("192.168.5.2", 4000), ("192.168.1.2", 4043)}

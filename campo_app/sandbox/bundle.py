@@ -9,8 +9,8 @@ import tarfile
 from pathlib import Path
 from typing import Any
 
-from sandbox import cache, install, paperclip_cli
-from sandbox.cache import image_id
+from campo_app.sandbox import cache, install, paperclip_cli
+from campo_app.sandbox.cache import image_id
 
 
 def image_refs(specs: dict[str, Any], proxy: str) -> set[str]:

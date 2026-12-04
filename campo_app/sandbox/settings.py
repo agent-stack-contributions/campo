@@ -156,7 +156,7 @@ def read_yaml(path: Path) -> object:
 
 
 def host_settings() -> dict[str, Any]:
-    from sandbox.models import connection
+    from campo_app.sandbox.models import connection
 
     config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
     file = config / "campo/host.yml"
@@ -189,7 +189,7 @@ def load(
     default_revision: Callable[[], str],
     default_access: Callable[[], dict[str, Any] | None] | None = None,
 ) -> dict[str, Any]:
-    from sandbox.models import model_plan
+    from campo_app.sandbox.models import model_plan
 
     conf = mapping(
         read_yaml(path),
@@ -249,7 +249,7 @@ def load(
 
 
 def applied(state: dict[str, Any]) -> dict[str, Any]:
-    from sandbox.models import resolve_model
+    from campo_app.sandbox.models import resolve_model
 
     vm = state.get("vm", DEFAULT_VM | {"base": state.get("base")})
     model = state.get("model")

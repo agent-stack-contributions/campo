@@ -5,8 +5,8 @@ from unittest.mock import Mock
 
 import pytest
 
-from sandbox import testenv, testenv_network
-from sandbox.cli import GUEST, Sandbox
+from campo_app.sandbox import testenv, testenv_network
+from campo_app.sandbox.cli import GUEST, Sandbox
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -36,7 +36,7 @@ def test_routes_use_the_shared_guest_state_even_after_an_upgrade():
 
 
 def test_firewall_only_admits_test_port_from_team():
-    original = (ROOT / "sandbox/offline.nft").read_text()
+    original = (ROOT / "campo_app/sandbox/offline.nft").read_text()
     applied = testenv_network.allow_tests(original, [27643], "campo-team")
     assert (
         'iifname "campo-team" oifname @uplinks ip daddr 192.168.5.2 tcp dport { 27643 } return'

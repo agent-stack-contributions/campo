@@ -10,10 +10,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from sandbox import lead_access, organization, team
-from sandbox.handoff import BASE_REF, RESULT_REF, git, name, oid
-from sandbox.install import PRIVATE, guarded_network, require_guest
-from sandbox.services import Api, ApiError, wait, wait_for_http
+from campo_app.sandbox import lead_access, organization, team
+from campo_app.sandbox.handoff import BASE_REF, RESULT_REF, git, name, oid
+from campo_app.sandbox.install import PRIVATE, guarded_network, require_guest
+from campo_app.sandbox.services import Api, ApiError, wait, wait_for_http
 
 PROTECTION = {
     "enable_push": False,

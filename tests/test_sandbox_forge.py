@@ -4,8 +4,8 @@ from unittest.mock import Mock, call
 
 import pytest
 
-from sandbox import forge, services
-from sandbox.handoff import BASE_REF
+from campo_app.sandbox import forge, services
+from campo_app.sandbox.handoff import BASE_REF
 
 BASE = "a" * 40
 
@@ -80,7 +80,7 @@ def test_add_protects_and_checks_the_imported_ref(repo, tmp_path, monkeypatch, r
     monkeypatch.setattr(forge.Repository, "protect", steps.protect)
     steps.owned.side_effect = [owned(repo, empty=True), owned(repo, empty=False)]
     monkeypatch.setattr(forge.Repository, "require_owned", steps.owned)
-    monkeypatch.setattr("sandbox.services.time.sleep", steps.sleep)
+    monkeypatch.setattr("campo_app.sandbox.services.time.sleep", steps.sleep)
 
     forge.add(repo, tmp_path, BASE, bundle)
 

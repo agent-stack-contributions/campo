@@ -16,11 +16,20 @@ from typing import Any, BinaryIO
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from sandbox import access, handoff, lifecycle, models, packages, settings, testenv
-from sandbox.health import check_forwarded
+from campo_app.sandbox import (
+    access,
+    handoff,
+    lifecycle,
+    models,
+    packages,
+    settings,
+    testenv,
+)
+from campo_app.sandbox.health import check_forwarded
+from campo_app.sandbox.release import GUEST as GUEST
+from campo_app.sandbox.release import ROOT, entrypoint, revision_directory
 
-REPO = Path(__file__).resolve().parent.parent
-GUEST = "/home/campo.guest/.local/share/campo"
+REPO = ROOT
 SANDBOX_NAME = r"[a-z][a-z0-9-]{0,15}"
 
 
@@ -223,17 +232,11 @@ class Sandbox:
     ) -> str:
         if self.instance_status() != "Running":
             raise RuntimeError("Start the sandbox before transferring a repository.")
+        config = self.read()
+        release_source = self.source(config)
         if upload is not None:
             print(f"Sending {alias} to the sandbox...", flush=True)
-            self.guest(
-                "env",
-                f"PYTHONPATH={self.source(self.read())}",
-                f"CAMPO_GUEST_HOME={GUEST}",
-                "python3",
-                "-c",
-                "from sandbox.forge import lock; lock()",
-                data=b"",
-            )
+            self.guest(*entrypoint(release_source, "lock"), data=b"")
         directory = self.guest("mktemp", "-d", capture=True, data=b"").decode().strip()
         remote = directory + "/handoff.bundle"
         shell = [self.lima, "shell", "--workdir=/tmp", self.name]
@@ -248,18 +251,15 @@ class Sandbox:
                         f"Preparing a Forgejo pull request for {alias}...", flush=True
                     )
             result = self.guest(
-                "env",
-                f"PYTHONPATH={self.source(self.read())}",
-                f"CAMPO_GUEST_HOME={GUEST}",
-                "python3",
-                "-u",
-                "-m",
-                "sandbox.forge",
-                action,
-                str(self.read()["ports"]["forgejo"]),
-                alias,
-                commit,
-                remote,
+                *entrypoint(
+                    release_source,
+                    "forge",
+                    action,
+                    str(config["ports"]["forgejo"]),
+                    alias,
+                    commit,
+                    remote,
+                ),
                 capture=upload is None or action == "sync",
                 data=json.dumps(extra).encode(),
             )
@@ -306,8 +306,8 @@ class Sandbox:
             kind = command(
                 ["git", "cat-file", "-t", settings.revision(revision)], capture=True
             )
-            command(["git", "cat-file", "-e", f"{revision}:sandbox/guest.py"])
-        except subprocess.CalledProcessError as error:
+            revision_directory(revision, "guest")
+        except (FileNotFoundError, subprocess.CalledProcessError) as error:
             raise RuntimeError(
                 "Fetch the exact Campo revision with sandbox apply support first."
             ) from error
@@ -342,7 +342,7 @@ class Sandbox:
                 self.run("stop", self.name)
                 self.run("start", "--tty=false", self.name)
         elif status != "Running":
-            from sandbox.upgrade import refresh_bootstrap
+            from campo_app.sandbox.upgrade import refresh_bootstrap
 
             refresh_bootstrap(self, REPO / "qualification/ci/ubuntu-24.04.yaml")
             self.run("start", "--tty=false", self.name)
@@ -459,13 +459,7 @@ class Sandbox:
             else {}
         )
         return self.guest(
-            "env",
-            f"PYTHONPATH={self.source(config)}",
-            f"CAMPO_GUEST_HOME={GUEST}",
-            "python3",
-            "-m",
-            "sandbox.guest",
-            mode,
+            *entrypoint(self.source(config), "guest", mode),
             capture=capture,
             data=json.dumps(
                 {
@@ -495,13 +489,12 @@ class Sandbox:
         elif config.get("model"):
             model = {k: v for k, v in config["model"].items() if k != "api_key_file"}
             self.guest(
-                "env",
-                f"PYTHONPATH={GUEST}/source",
-                "python3",
-                "-m",
-                "sandbox.install",
-                json.dumps(config["ports"]),
-                json.dumps(model),
+                *entrypoint(
+                    f"{GUEST}/source",
+                    "install",
+                    json.dumps(config["ports"]),
+                    json.dumps(model),
+                ),
                 data=b"{}",
             )
 
@@ -599,15 +592,7 @@ class Sandbox:
             print(f"Last applied revision: {self.read()['revision']}")
         if status == "Running" and self.state.exists():
             self.urls()
-            self.guest(
-                "env",
-                f"PYTHONPATH={self.source(self.read())}",
-                f"CAMPO_GUEST_HOME={GUEST}",
-                "python3",
-                "-m",
-                "sandbox.install",
-                "--status",
-            )
+            self.guest(*entrypoint(self.source(self.read()), "install", "--status"))
 
     @property
     def repository_state(self) -> Path:

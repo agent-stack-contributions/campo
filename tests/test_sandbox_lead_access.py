@@ -5,7 +5,7 @@ from unittest.mock import Mock, call
 
 import pytest
 
-from sandbox import lead_access, team
+from campo_app.sandbox import lead_access, team
 
 
 @pytest.mark.parametrize(

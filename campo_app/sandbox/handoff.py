@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 if TYPE_CHECKING:
-    from sandbox.cli import Sandbox
+    from campo_app.sandbox.cli import Sandbox
 
 BASE_REF = "refs/heads/main"
 RESULT_REF = "refs/heads/candidate"

@@ -7,9 +7,9 @@ from unittest.mock import Mock
 
 import pytest
 
-from sandbox import capacity, forge, install, team
-from sandbox import guest as sandbox_guest
-from sandbox.services import Api, ApiError
+from campo_app.sandbox import capacity, forge, install, team
+from campo_app.sandbox import guest as sandbox_guest
+from campo_app.sandbox.services import Api, ApiError
 
 
 def test_team_starts_empty_and_keeps_registered_workers_isolated(tmp_path):

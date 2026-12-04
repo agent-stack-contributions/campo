@@ -2,7 +2,7 @@
 
 import pytest
 
-from sandbox import cache, install
+from campo_app.sandbox import cache, install
 
 
 @pytest.fixture

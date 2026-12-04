@@ -312,7 +312,7 @@ directory and receives the tracked files from the selected revision.
   build=$(mktemp -d)
   export LIMA_HOME="$build/lima"
   guest=/home/campo.guest/.local/share/campo/source
-  python3 -c 'from sandbox.cli import lima_config; print(lima_config({}), end="")' \
+  python3 -c 'from campo_app.sandbox.cli import lima_config; print(lima_config({}), end="")' \
     > "$build/base.yaml"
   limactl start --tty=false --arch=x86_64 --name=campo-base "$build/base.yaml"
   # Reopen SSH with the Docker group that the first boot granted.
@@ -320,8 +320,8 @@ directory and receives the tracked files from the selected revision.
   limactl start --tty=false campo-base
   limactl shell --workdir=/tmp campo-base mkdir -p "$guest"
   git archive HEAD | limactl shell --workdir=/tmp campo-base tar -xf - -C "$guest"
-  limactl shell --workdir=/tmp campo-base env "PYTHONPATH=$guest" python3 -m sandbox.cache
-  limactl shell --workdir=/tmp campo-base env "PYTHONPATH=$guest" python3 -m sandbox.cache --seal
+  limactl shell --workdir=/tmp campo-base env "PYTHONPATH=$guest" python3 -m campo_app.sandbox.cache
+  limactl shell --workdir=/tmp campo-base env "PYTHONPATH=$guest" python3 -m campo_app.sandbox.cache --seal
   limactl stop campo-base
   qemu-img convert -O qcow2 -c -o compression_type=zstd \
     "$LIMA_HOME/campo-base/disk" "$build/campo-base.qcow2"

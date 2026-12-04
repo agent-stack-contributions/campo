@@ -5,7 +5,7 @@ import os
 import sys
 from pathlib import Path
 
-from sandbox.health import MODEL_HOST
+from campo_app.sandbox.health import MODEL_HOST
 
 ROUTES = "test-ports.json"
 
@@ -44,7 +44,7 @@ def allow_tests(rules: str, ports: list[int], bridge: str) -> str:
 
 
 def main() -> None:
-    from sandbox import guest, install, settings, team
+    from campo_app.sandbox import guest, install, settings, team
 
     os.umask(0o077)
     install.require_guest()

@@ -8,11 +8,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from sandbox import access, models, settings, upgrade
-from sandbox.health import check_host_model, endpoint_key
+from campo_app.sandbox import access, models, settings, upgrade
+from campo_app.sandbox.health import check_host_model, endpoint_key
 
 if TYPE_CHECKING:
-    from sandbox.cli import Sandbox
+    from campo_app.sandbox.cli import Sandbox
 
 
 def default_revision(lab: "Sandbox") -> str:

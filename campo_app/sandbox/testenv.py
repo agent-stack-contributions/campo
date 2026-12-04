@@ -15,12 +15,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from sandbox import packages, settings
-from sandbox.health import MODEL_HOST
-from sandbox.testenv_network import test_ports
+from campo_app.sandbox import packages, settings
+from campo_app.sandbox.health import MODEL_HOST
+from campo_app.sandbox.release import entrypoint
+from campo_app.sandbox.testenv_network import test_ports
 
 if TYPE_CHECKING:
-    from sandbox.cli import Sandbox
+    from campo_app.sandbox.cli import Sandbox
 
 GUEST_USER = "tester"
 EFI = Path("/usr/share/OVMF")
@@ -316,15 +317,8 @@ def service_state(directory: Path, property_: str) -> str:
 
 
 def route(lab: "Sandbox", desired: list[int]) -> None:
-    from sandbox.cli import GUEST
-
     lab.guest(
-        "env",
-        f"PYTHONPATH={lab.source(lab.read())}",
-        f"CAMPO_GUEST_HOME={GUEST}",
-        "python3",
-        "-c",
-        "from sandbox.testenv_network import main; main()",
+        *entrypoint(lab.source(lab.read()), "testenv_network"),
         data=json.dumps(desired).encode(),
     )
 
@@ -378,7 +372,7 @@ def create(lab: "Sandbox", directory: Path, args: argparse.Namespace) -> None:
     port_check(args.port)
     if lab.instance_status() != "Running":
         raise RuntimeError("Start the Campo sandbox before starting a test VM.")
-    lab.guest("test", "-f", lab.source(lab.read()) + "/sandbox/testenv_network.py")
+    lab.guest(*entrypoint(lab.source(lab.read()), "check", "testenv_network"))
     ports = test_ports([*admission(directory.parent), args.port])
     proxy = packages.request(lab.read().get("packages"))
     if proxy and not Path("/usr/bin/nc").is_file():
@@ -418,7 +412,7 @@ def destroy(lab: "Sandbox", directory: Path) -> None:
 
 
 def dispatch(lab: "Sandbox", args: argparse.Namespace) -> None:
-    from sandbox.cli import SANDBOX_NAME
+    from campo_app.sandbox.cli import SANDBOX_NAME
 
     if not re.fullmatch(SANDBOX_NAME, args.environment):
         raise ValueError(

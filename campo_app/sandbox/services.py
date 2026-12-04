@@ -20,15 +20,15 @@ from urllib.request import (
     build_opener,
 )
 
+from campo_app.sandbox.release import ROOT
+
 T = TypeVar("T")
 STACK = "campo-sandbox"
 CHAT = "chat.campo.localhost"
 BOT_NAME = "Campo Agent"
 PROJECT_NAME = "Sandbox"
 FORGEJO_HEALTH_PATH = "/api/healthz"
-GATEWAY_DEFAULTS = (
-    Path(__file__).resolve().parent.parent / "ansible/vars/hermes-gateway.json"
-)
+GATEWAY_DEFAULTS = ROOT / "ansible/vars/hermes-gateway.json"
 
 
 class ApiError(RuntimeError):

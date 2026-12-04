@@ -4,10 +4,10 @@ import json
 
 import pytest
 
-from sandbox import forge as sandbox_forge
-from sandbox import organization, team
-from sandbox.handoff import git, seed
-from sandbox.services import Api
+from campo_app.sandbox import forge as sandbox_forge
+from campo_app.sandbox import organization, team
+from campo_app.sandbox.handoff import git, seed
+from campo_app.sandbox.services import Api
 
 
 def prepare_import(forge, tmp_path, monkeypatch):

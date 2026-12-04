@@ -5,8 +5,8 @@ import json
 from pathlib import Path
 from typing import Any
 
-from sandbox import models, settings, team
-from sandbox.services import Api, container, docker
+from campo_app.sandbox import models, settings, team
+from campo_app.sandbox.services import Api, container, docker
 
 # The management port is only reachable in Paperclip's network namespace. The
 # worker never gets this port's token. Native stop refuses live Hermes sessions.

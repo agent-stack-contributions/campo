@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from sandbox import settings
+from campo_app.sandbox import settings
 
 HOST = "192.168.5.2"
 KEY_ENV = "CAMPO_MODEL_API_KEY"

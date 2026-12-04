@@ -4,9 +4,9 @@ import json
 from importlib import import_module
 from pathlib import Path
 
-from sandbox import team
-from sandbox.install import PROFILE
-from sandbox.services import Api, container, docker
+from campo_app.sandbox import team
+from campo_app.sandbox.install import PROFILE
+from campo_app.sandbox.services import Api, container, docker
 
 PROFILE_ENV = """
 import json
