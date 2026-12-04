@@ -344,6 +344,70 @@ the trusted host. Use [the sandbox example](../examples/sandbox/shared-packages.
 add package access to the settings file. Apply it in the usual way. Campo configures the
 agent's package clients and keeps general guest internet access closed.
 
+## Share a disposable test environment
+
+Run project builds in a test VM when they need Docker. The test VM runs next to the
+Campo sandbox and has its own Docker daemon and disk. Give one project team its own VM
+for shared services and logs. Anyone with an admitted SSH key can run Docker in that VM
+and change its files and services. Reviewers who need a clean run can ask for a second
+VM and stage the same commit there.
+
+Use an x86-64 Linux host with KVM, QEMU, OVMF, a systemd user session and
+`cloud-localds` from `cloud-image-utils`. Install `netcat-openbsd` if you use the shared
+package proxy. Use a [sealed prepared disk](#build-a-prepared-disk) and its checksum.
+The test VM uses 3 CPUs, 8 GiB of RAM and a copy-on-write disk over that base. Keep the
+base file in place while the test VM exists. Apply the current Campo release on the
+parent sandbox before starting the test VM.
+
+Have the participants generate a test SSH key in their own workspace and give the
+operator the public key. Reserve a dedicated host port outside the Linux ephemeral port
+range. Keep it reserved for this purpose, including after a host restart. The operator
+runs the following from the Campo checkout.
+
+```sh
+./campo sandbox test start work app-check "$HOME/campo-cache/campo-base.qcow2" \
+  --port 27643 \
+  --key "$HOME/campo-keys/implementer.pub" --key "$HOME/campo-keys/reviewer.pub"
+./campo sandbox test status work app-check
+```
+
+Share the SSH endpoint and the printed host key with both participants. Add the key line
+to their `~/.ssh/known_hosts` file before connecting. Use the same host and port below
+as printed by Campo.
+
+```sh
+# From the implementer's Forgejo checkout. Confirm the commit before staging it.
+revision=$(git rev-parse --verify HEAD)
+git archive "$revision" | ssh -a -p 27643 tester@192.168.5.2 \
+  "set -eu; mkdir '$revision'; tar -xf - -C '$revision'"
+
+# Both participants can use the deployed services and inspect logs by SSH.
+ssh -a -p 27643 tester@192.168.5.2
+```
+
+Run `docker compose` inside the staged directory and share the commit ID, service
+addresses and test results. Share pinned image references or image IDs with the
+reviewer. An image already in the prepared disk works offline. An operator can also
+provide a trusted image archive for `docker load`. Stage any required submodules too.
+`git archive` includes tracked files from the selected repository. Use synthetic test
+credentials. Keep Forgejo credentials in the participant's workspace and use SSH without
+agent forwarding.
+
+QEMU listens for SSH on the host's loopback interface. The Campo team can reach it
+through the sandbox's firewall. The test VM has no host mounts, host Docker socket or
+route to the internet, LAN or Campo services. If the sandbox has
+[shared packages](#install-project-packages), the VM can reach that package proxy over
+its one configured port. Log in with `ssh` to get the package settings, or source
+`/etc/profile.d/campo-packages.sh` in a script. The VM shares the workstation's CPU and
+storage and relies on the host's QEMU/KVM isolation.
+
+After testing, the operator closes the SSH route and deletes the test disk. Destroy the
+test VM before destroying its parent sandbox.
+
+```sh
+./campo sandbox test destroy work app-check --yes
+```
+
 ## Update an existing sandbox
 
 A new sandbox uses the commit checked out in the Campo repository unless you set

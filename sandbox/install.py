@@ -10,7 +10,15 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from sandbox import capacity, models, organization, packages, paperclip_cli, team
+from sandbox import (
+    capacity,
+    models,
+    organization,
+    packages,
+    paperclip_cli,
+    team,
+    testenv_network,
+)
 from sandbox.health import MODEL_HOST, check_hermes_model, check_hermes_route
 from sandbox.services import (
     CHAT,
@@ -57,7 +65,12 @@ def run(*argv: str, capture: bool = False, data: str | None = None) -> str:
     )
 
 
-def guarded_network(*, offline: bool = False, install_tools: bool = True) -> None:
+def guarded_network(
+    *,
+    offline: bool = False,
+    install_tools: bool = True,
+    test_ports: list[int] | None = None,
+) -> None:
     if not offline and install_tools:
         run("sudo", "apt-get", "install", "-y", "--no-install-recommends", "nftables")
     uplinks = {
@@ -92,6 +105,9 @@ def guarded_network(*, offline: bool = False, install_tools: bool = True) -> Non
     routes = model_ports(PRIVATE, package_port)
     if routes:
         rules = add_model_routes(rules, routes)
+    if test_ports is None:
+        test_ports = testenv_network.test_routes(PRIVATE)
+    rules = testenv_network.allow_tests(rules, test_ports, team.MODEL_BRIDGE)
     # Persist only our table. Do not flush Docker's rules on load.
     rules = "destroy table inet campo_sandbox\n" + rules
     run("sudo", "nft", "--check", "-f", "-", data=rules)
