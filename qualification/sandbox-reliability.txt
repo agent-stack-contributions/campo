@@ -1,5 +1,20 @@
 Sandbox reliability qualification (2026-12-04)
 
+Focused and native Forgejo rerun at 16770e6a3dcac37d09f4547c6f14dfeab051f1a8
+
+Source tree 922cd06a2a61330480e57d90b7dba566be66a0d6. The follow-up
+adds this terminal output to the record.
+
+  python -m pytest -q tests/test_sandbox_lead_access.py tests/test_sandbox_forge.py \
+    tests/test_sandbox_paperclip_cli.py tests/test_package_repository_tls.py
+  .............. [100%]
+  14 passed in 0.23s
+
+  RUN_NATIVE_STACK_INTEGRATION=1 python -m pytest -q -s tests/forgejo/test_sandbox_sync.py
+  {"owner_before_review_http": 405, "writer_after_review_http": 405, "owner_after_review_http": 200, "main_after_merge": "43c271fb4b0f8739053e683c25779a1c23371bd5", "reviewed_head": "43c271fb4b0f8739053e683c25779a1c23371bd5"}
+  .
+  1 passed in 11.27s
+
 Native run at e79ca58c9dff06eae65c90265efaa9f65a1e83dc
 
 Tree f0393c840368422c79ad81637c4599ecf2795438. The fixtures ran from a
