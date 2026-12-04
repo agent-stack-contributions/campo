@@ -208,10 +208,10 @@ def start_qemu(directory: Path, port: int, package_port: int | None) -> None:
         "--property=Type=exec",
         "--property=UMask=0077",
         # QEMU I/O workers and package relays share the systemd task budget.
-        # With a 64-task cap, QEMU aborted trying to start a thread during a
-        # package install. The follow-up stress run peaked at 43 tasks. Leave
-        # room for larger bursts and rerun concurrent downloads and disk I/O
-        # before lowering this limit or the I/O worker cap below.
+        # With 64 tasks allowed, QEMU aborted during a package install after a
+        # thread creation error. A follow-up test with concurrent downloads and
+        # disk writes peaked at 43 tasks. Leave room for larger bursts and rerun
+        # that workload before lowering this limit or the I/O worker cap below.
         "--property=TasksMax=256",
         "--property=MemoryMax=10G",
         "--property=NoNewPrivileges=yes",

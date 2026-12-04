@@ -145,12 +145,12 @@ Configuration changes refuse to interrupt an active role. The operator drains an
 it first. Project admission, scoped task keys and approved Hermes slot settings remain
 separate from standing role reconciliation.
 
-Campo gives long-running work room to finish. The previous ten-minute limit cut off
-tasks that were still making progress. The organization playbook and the starter agent
-in a new sandbox share the one-hour `stack_hermes_gateway_timeout_seconds` setting in
-the [recipe defaults](../ansible/vars/hermes-gateway.json). For roles in your inventory,
-set `task_timeout_seconds` on the role to override it. For agents you manage directly in
-Paperclip, set **Timeout seconds** in the Hermes Gateway settings.
+The one-hour default gives longer tasks time to run tools and verify their work before
+Paperclip ends the run. The organization playbook and the starter agent in a new sandbox
+share `stack_hermes_gateway_timeout_seconds` (3,600 seconds) from the
+[recipe defaults](../ansible/vars/hermes-gateway.json). For roles in your inventory,
+override it with `task_timeout_seconds`. For agents you manage directly in Paperclip,
+set **Timeout seconds** in the Hermes Gateway settings.
 
 Synthetic API tests cover the request and response shapes. To verify that a real hire
 reaches readiness, reports its task and retires, run the
