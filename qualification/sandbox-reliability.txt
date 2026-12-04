@@ -1,5 +1,35 @@
 Sandbox reliability qualification (2026-12-04)
 
+Review follow-up at 26d9a82724163797b02f44768d080e019898e1fd
+
+The clean checkout reran the old-template Lima boot with the guest
+stopped and egress blocked. Docker and nftables were active after boot.
+The provision block matched the new template, and the rest of the Lima
+definition stayed the same.
+
+The live Forgejo fixture again refused the unapproved owner merge and
+the writer merge after approval (both HTTP 405). It accepted the owner's
+fast-forward (HTTP 200). Main and the reviewed head both resolved to
+a1384324cbf1ac9df5be259d038cf8cfa92f990a.
+
+The package deployment playbook rejected a trust anchor without
+keyCertSign before creating the deployment directory. A fresh Nexus
+fixture reached its normal license onboarding step. After onboarding,
+the playbook ran the CA verification and Nginx config check, published
+the listener, and completed with zero failures. OpenSSL verified the
+live endpoint against the fixture root and the expected IP SAN.
+Nginx presented the expected leaf and intermediate in order.
+
+The offline CLI check with a fresh archive exposed a permissions bug:
+with the deployment's private umask, the extraction left the mounted
+CLI directories at mode 0700. UID 11001 received EACCES opening the
+upstream skill. The follow-up fixes this at mount staging. Permission
+changes apply to the CLI directories, with the surrounding inputs
+directory remaining private. Exact follow-up commit results are
+recorded in the PR verification section.
+
+Earlier fixture results
+
 The GitHub fork workflow skipped native-installation. The results below
 come from separate disposable Linux fixtures. Each section identifies
 the source or artifact exercised. The fixtures were removed after use.

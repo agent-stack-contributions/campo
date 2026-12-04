@@ -76,6 +76,9 @@ def volume(source: Path) -> str:
 
 def stage(source: Path, private: Path) -> None:
     validate(source)
+    # Archive extraction uses a private umask. Workers need to traverse this mount.
+    for directory, _, _ in os.walk(source):
+        Path(directory).chmod(0o755)
     mount = private / NAME
     pending = mount.with_suffix(".new")
     pending.unlink(missing_ok=True)
