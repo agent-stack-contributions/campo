@@ -1,5 +1,62 @@
 Sandbox reliability qualification (2026-12-04)
 
+Native run at e79ca58c9dff06eae65c90265efaa9f65a1e83dc
+
+Tree f0393c840368422c79ad81637c4599ecf2795438. The fixtures ran from a
+clean checkout of that revision. The follow-up contains this evidence
+and test coverage only. Read back the two changed files from the
+checkout:
+
+  git diff --name-only e79ca58 HEAD
+  qualification/sandbox-reliability.txt
+  tests/test_sandbox_lead_access.py
+
+Stopped Ubuntu 24.04 Lima guest with the original provision script
+  pre_boot_status=Stopped original_script_matched=true
+  native_boot=passed offline_egress_refused=true only_provision_changed=true
+  Docker active (29.10.0), nftables active, Compose 5.8.0
+
+Protected sync on disposable Forgejo
+  owner_before_review_http=405 writer_after_review_http=405 owner_after_review_http=200
+  reviewed_head=a3305975111ad7aa811573bf779c8435488ef833
+  main_after_merge=a3305975111ad7aa811573bf779c8435488ef833
+  1 passed in 12.01s
+
+Package repository playbook on a fresh fixture
+  Invalid CA refused before deployment: key usage does not include
+  certificate signing.
+  TASK [Verify the certificate with the CA supplied to sandboxes]
+  ok: [package_repository -> localhost]
+  TASK [Check the package listener configuration]
+  ok: [package_repository]
+  TASK [Publish the loopback package listener]
+  changed: [package_repository]
+  package_repository: ok=23 changed=1 unreachable=0 failed=0 skipped=7
+  Live TLS handshake verified the expected leaf and intermediate with
+  the fixture root and IP SAN 192.168.5.2. Verify return code: 0 (ok).
+
+Archived Paperclip CLI mounted read-only in a disconnected container
+  cli_exit=0 node=v24.22.1 uid=11001 skill=paperclip network=none
+  run_header=true project_parent_assignee=true archive_private_umask=true
+  Private parent: 0700. Worker mount directories: 0755.
+
+Standing lead delegation in a fresh sandbox
+  Apply and both repository imports completed. The stopped guest came
+  back online with general egress denied and passed the Paperclip, Zulip
+  and Forgejo health checks. The enrolled lead's authenticated identity
+  matched the project lead. Paperclip reported hermes_gateway, standing
+  gateway, ready. The running Hermes image used Node v26.12.1.
+  paperclip_cli=passed git_main=passed skill=paperclip
+  repo_permissions: admin=false push=true pull=true
+  unrelated_repo_exists=true unrelated_repo_http=404 admin_http=403
+  CAM-1 and CAM-2 both done. Both native runs succeeded.
+  lead_run=78386956-d632-4e7e-8c90-dc7477ed00e7
+  teammate_run=8db1517f-ec78-4ec9-b5cf-26eadeb9a40c
+  native_cli_event=true child_created_in_lead_run=true
+  teammate_git_read=true report_in_teammate_run=true
+  report_id=85abbe86-ac8c-4e4a-8b79-dfd001903ecd
+  demo_main=1d8cb78ef24dde4d8af15c10fe5cce57407069d1
+
 Review follow-up at 26d9a82724163797b02f44768d080e019898e1fd
 
 The clean checkout reran the old-template Lima boot with the guest
@@ -25,8 +82,7 @@ with the deployment's private umask, the extraction left the mounted
 CLI directories at mode 0700. UID 11001 received EACCES opening the
 upstream skill. The follow-up fixes this at mount staging. Permission
 changes apply to the CLI directories, with the surrounding inputs
-directory remaining private. Exact follow-up commit results are
-recorded in the PR verification section.
+directory remaining private.
 
 Two refresh fixtures at d6038b3 returned HTTP 404 from the pull request
 API after the first push succeeded. Three instrumented imports observed
