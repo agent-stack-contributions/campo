@@ -52,11 +52,11 @@ def coordinator_instructions(directory: Path, default: str) -> str:
     return lead.strip() + "\n\n" + default
 
 
-def protect(forge: Api, repository: str) -> None:
+def protect(forge: Api, repository: str, *, owner: str = "owner") -> None:
     path = f"/api/v1/repos/{team.ORGANIZATION}/{repository}/branch_protections/main"
     expected = {
         "enable_merge_whitelist": True,
-        "merge_whitelist_usernames": ["owner"],
+        "merge_whitelist_usernames": [owner],
         "merge_whitelist_teams": [],
     }
     if merge_rules(forge, path) == expected:

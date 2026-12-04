@@ -1,13 +1,18 @@
 """Refresh an imported repository using its existing Forgejo gate."""
 
+import json
+
 import pytest
 
 from sandbox import forge as sandbox_forge
+from sandbox import organization, team
 from sandbox.handoff import git, seed
 from sandbox.services import Api
 
 
-def test_sandbox_sync_preserves_review_and_advances_exact_main(forge, tmp_path):
+def test_sandbox_sync_preserves_review_and_advances_exact_main(
+    forge, tmp_path, monkeypatch
+):
     source = tmp_path / "source"
     source.mkdir()
     git(source, "init", "--initial-branch=main")
@@ -24,6 +29,8 @@ def test_sandbox_sync_preserves_review_and_advances_exact_main(forge, tmp_path):
     scratch = tmp_path / "import"
     scratch.mkdir()
     sandbox_forge.add(repository, scratch, base, bundle)
+    monkeypatch.setattr(team, "ORGANIZATION", "sample-studio")
+    organization.protect(api, "sandbox-sync", owner="fixture-owner")
 
     git(source, "commit", "--allow-empty", "-m", "Update")
     bundle.unlink()
@@ -38,7 +45,8 @@ def test_sandbox_sync_preserves_review_and_advances_exact_main(forge, tmp_path):
     assert sandbox_forge.sync(repository, refresh, base, head, bundle) == proposed
     assert sandbox_forge.current_main(repository, refresh) == base
     request = {"Do": "fast-forward-only", "head_commit_id": head}
-    assert forge.api("owner", "POST", pull + "/merge", request)[0] >= 400
+    before_review, _ = forge.api("owner", "POST", pull + "/merge", request)
+    assert before_review >= 400
     assert (
         forge.api(
             "owner",
@@ -51,7 +59,11 @@ def test_sandbox_sync_preserves_review_and_advances_exact_main(forge, tmp_path):
     assert forge.api(
         "reviewer", "POST", pull + "/reviews", {"event": "APPROVED", "commit_id": head}
     )[0] in (200, 201)
-    assert forge.api("owner", "POST", pull + "/merge", request)[0] in (200, 204)
+    writer_merge, _ = forge.api("reviewer", "POST", pull + "/merge", request)
+    assert writer_merge >= 400
+    assert sandbox_forge.current_main(repository, refresh) == base
+    owner_merge, _ = forge.api("owner", "POST", pull + "/merge", request)
+    assert owner_merge in (200, 204)
     assert sandbox_forge.sync(repository, refresh, base, head, bundle) == {
         "merged": True,
         "head": head,
@@ -65,3 +77,14 @@ def test_sandbox_sync_preserves_review_and_advances_exact_main(forge, tmp_path):
     other.mkdir()
     with pytest.raises(ValueError, match="does not contain the imported base"):
         sandbox_forge.sync(repository, other, head, divergent, bundle)
+    print(
+        json.dumps(
+            {
+                "owner_before_review_http": before_review,
+                "writer_after_review_http": writer_merge,
+                "owner_after_review_http": owner_merge,
+                "main_after_merge": sandbox_forge.current_main(repository, refresh),
+                "reviewed_head": head,
+            }
+        )
+    )

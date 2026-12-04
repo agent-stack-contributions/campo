@@ -1,0 +1,72 @@
+Sandbox reliability qualification (2026-12-04)
+
+The GitHub fork workflow skipped native-installation. The results below
+come from separate disposable Linux fixtures. Each section identifies
+the source or artifact exercised. The fixtures were removed after use.
+
+Stopped offline Lima guest
+
+Source: reviewed commit c5ef383763cd481cb6741ac57b33532e5de45380.
+A disposable Ubuntu 24.04 guest first installed Docker with the original
+Lima provision script. The fixture enabled persistent outbound filtering,
+stopped the guest, and ran the reviewed Sandbox.boot path against it.
+Lima reached READY. Docker and nftables were active. The Docker and
+Compose versions were 29.10.0 and 5.8.0. An outbound HTTPS probe failed
+after boot. Comparing the Lima YAML showed only the provision block
+changed, and that block matched the reviewed template.
+
+The full sandbox at ancestor 22007ce2970a0dd45b20808e841d46c0004859a2
+also passed apply, first repository import, stop and offline up.
+Paperclip, Zulip and Forgejo passed the native up checks.
+
+Forgejo repository refresh
+
+Command: RUN_NATIVE_STACK_INTEGRATION=1 python3 -m pytest -q -s
+         tests/forgejo/test_sandbox_sync.py
+Result: 1 passed against a fresh server using the catalog's Forgejo pin.
+The test ran the sync code at the reviewed commit with the follow-up
+test coverage and used the recipe's owner-only merge settings.
+
+  Owner attempted an unapproved merge: HTTP 405.
+  Independent writer approved the exact head, then tried to merge:
+    HTTP 405. Main remained at its original commit.
+  Owner fast-forwarded the approved head: HTTP 200.
+  Reviewed head: 74df16526ebc0f035ea3a4e169ee179c195f8859.
+  Main readback: 74df16526ebc0f035ea3a4e169ee179c195f8859.
+  Repeating sync reused the same PR, and divergent history was refused.
+
+Standing lead access
+
+Source: full sandbox at ancestor 22007ce2970a0dd45b20808e841d46c0004859a2.
+The standing lead used its Paperclip credential and read the admitted
+repository's main branch through Git. Forgejo reported pull and push
+access on that repository with admin access disabled. An owner readback
+confirmed that a second private repository existed. The same lead
+received HTTP 404 for that repository and HTTP 403 for an admin endpoint.
+
+The lead used the Paperclip CLI during a native run to create and assign
+a child issue. The teammate cloned from Forgejo with its own credential
+and completed the assignment. Paperclip recorded both runs as succeeded
+and the child issue as done. The reviewed commit adds one identity check
+to enrollment: the standing credential must belong to the project lead.
+The full delegation run above used the ancestor.
+
+Package listener TLS
+
+Command: python3 -m pytest -q tests/test_package_repository_tls.py
+Result: 1 passed on OpenSSL 3.5.5 using the deployment's updated helper.
+  Directly signed leaf and leaf with valid intermediate: accepted.
+  Leaf with missing intermediate: refused, unable to get local issuer
+    certificate.
+  Trust anchor without keyCertSign: refused, key usage does not include
+    certificate signing.
+
+Offline Paperclip CLI
+
+The CLI files and Paperclip image pin are identical at 22007ce and the
+reviewed commit. A fresh container from that pinned image ran as UID
+11001 with Docker network mode none. The extracted CLI archive was
+mounted read-only, Node reported v24.22.1 and the upstream skill loaded
+with the name paperclip. Against a loopback fixture, issue create exited
+0. The destination company, project, parent and assignee plus the
+current run header all matched the fixture.
