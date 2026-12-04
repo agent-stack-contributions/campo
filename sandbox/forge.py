@@ -5,6 +5,7 @@ import json
 import os
 import sys
 from dataclasses import dataclass
+from itertools import count
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -199,15 +200,7 @@ def sync(
         headers=repository.headers,
     )
     path = f"{repository.route}/pulls"
-    existing = repository.api.call(path + f"?state=open&head={branch}&base=main")
-    pull = next(
-        (
-            row
-            for row in existing
-            if row["head"]["ref"] == branch and row["base"]["ref"] == "main"
-        ),
-        None,
-    )
+    pull = open_sync_pull(repository, branch)
     if pull is None:
         pull = repository.api.call(
             path,
@@ -228,6 +221,19 @@ def sync(
         "number": pull["number"],
         "owner": repository.owner,
     }
+
+
+def open_sync_pull(repository: Repository, branch: str) -> dict[str, Any] | None:
+    for page in count(1):
+        rows = repository.api.call(
+            f"{repository.route}/pulls?state=open&limit=50&page={page}"
+        )
+        if not rows:
+            return None
+        for row in rows:
+            if row["head"]["ref"] == branch and row["base"]["ref"] == "main":
+                return row
+    return None
 
 
 def git_ancestor(scratch: Path, base: str, head: str) -> bool:
