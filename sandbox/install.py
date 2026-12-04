@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from sandbox import capacity, models, organization, packages, team
+from sandbox import capacity, models, organization, packages, paperclip_cli, team
 from sandbox.health import MODEL_HOST, check_hermes_model, check_hermes_route
 from sandbox.services import (
     CHAT,
@@ -397,6 +397,7 @@ def hermes_config(
                         "volumes": [
                             f"{ROOT}/examples/native-hermes-hire/report.py:/opt/native-hire/report.py:ro",
                             f"{STATE}/paperclip/task-helper:/opt/native-hire/task-helper:ro",
+                            *paperclip_cli.mounts(PRIVATE),
                         ],
                     }
                 },
@@ -425,6 +426,7 @@ def hermes_config(
         + "\n"
     )
     settings = managed_profile_config(model, api_key)
+    paperclip_cli.register_skill(settings)
     if configured.lead_key:
         settings["platform_toolsets"]["api_server"].append("terminal")
     settings["plugins"] = {"enabled": ["zulip"]}
@@ -462,6 +464,7 @@ def managed_profile_config(model: dict[str, Any], key: str | None) -> dict[str, 
 
 def team_profile_config(model: dict[str, Any], key: str | None) -> dict[str, Any]:
     profile = managed_profile_config(model, key)
+    paperclip_cli.register_skill(profile)
     profile["platform_toolsets"]["api_server"].append("terminal")
     return profile
 
@@ -596,6 +599,10 @@ def main(
     if model is not None:
         inventory["stack_components"]["forgejo"]["gateway_network"] = NETWORK
         managed = cache.managed_hermes(cached=image is not None)
+        stage_paperclip_cli(
+            inventory["stack_components"]["paperclip"]["runtime_image"],
+            cached=image is not None,
+        )
         prepare_team(managed, model, api_key, deployment.get("organization"))
     if model is None:
         inventory["stack_components"]["paperclip"].pop("ca_bundle_file")
@@ -610,6 +617,15 @@ def main(
     if packages.saved(PRIVATE):
         guarded_network(offline=True, install_tools=False)
     (PRIVATE / "installed").touch()
+
+
+def stage_paperclip_cli(image: str, *, cached: bool) -> None:
+    from sandbox.cache import PREPARED
+
+    cli = PREPARED / paperclip_cli.NAME
+    if not cached:
+        paperclip_cli.build(image, cli)
+    paperclip_cli.stage(cli, PRIVATE)
 
 
 def prepare_team(

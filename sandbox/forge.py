@@ -9,7 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from sandbox import organization, team
+from sandbox import lead_access, organization, team
 from sandbox.handoff import BASE_REF, RESULT_REF, git, name, oid
 from sandbox.install import PRIVATE, guarded_network, require_guest
 from sandbox.services import Api, ApiError, wait_for_http
@@ -121,12 +121,7 @@ class Repository:
 
 
 def add(repository: Repository, scratch: Path, base: str, bundle: Path) -> None:
-    git(scratch, "init", "--bare", "--initial-branch=main")
-    git(scratch, "bundle", "verify", str(bundle))
-    if git(scratch, "bundle", "list-heads", str(bundle)) != f"{base} {BASE_REF}":
-        raise ValueError("Import bundle does not match the selected revision.")
-    git(scratch, "fetch", "--no-tags", "--", str(bundle), f"{BASE_REF}:{BASE_REF}")
-
+    import_bundle(scratch, base, bundle)
     repository.prepare()
     refs = git(
         scratch,
@@ -151,6 +146,21 @@ def add(repository: Repository, scratch: Path, base: str, bundle: Path) -> None:
         )
     repository.require_actions_disabled()
     repository.protect(create=True)
+    if current_main(repository, scratch) != base:
+        raise RuntimeError(
+            f"Forgejo main does not match the imported commit for {repository.alias}."
+        )
+
+
+def import_bundle(scratch: Path, head: str, bundle: Path) -> None:
+    git(scratch, "init", "--bare", "--initial-branch=main")
+    git(scratch, "bundle", "verify", str(bundle))
+    if git(scratch, "bundle", "list-heads", str(bundle)) != f"{head} {BASE_REF}":
+        raise ValueError("Import bundle does not match the selected revision.")
+    git(scratch, "fetch", "--no-tags", "--", str(bundle), f"{BASE_REF}:{BASE_REF}")
+
+
+def current_main(repository: Repository, scratch: Path) -> str:
     actual = git(
         scratch,
         "ls-remote",
@@ -160,10 +170,68 @@ def add(repository: Repository, scratch: Path, base: str, bundle: Path) -> None:
         BASE_REF,
         headers=repository.headers,
     )
-    if actual != f"{base}\t{BASE_REF}":
-        raise RuntimeError(
-            f"Forgejo main does not match the imported commit for {repository.alias}."
+    return oid(actual.partition("\t")[0])
+
+
+def sync(
+    repository: Repository, scratch: Path, base: str, head: str, bundle: Path
+) -> dict[str, Any]:
+    repository.require_actions_disabled()
+    repository.protect()
+    import_bundle(scratch, head, bundle)
+    main = current_main(repository, scratch)
+    if not git_ancestor(scratch, base, head):
+        raise ValueError("The requested revision does not contain the imported base.")
+    if main == head:
+        return {"merged": True, "head": head}
+    if not git_ancestor(scratch, main, head):
+        raise ValueError(
+            "The requested revision does not contain the current Forgejo main."
         )
+    branch = f"campo-sync/{head}"
+    ref = f"refs/heads/{branch}"
+    git(
+        scratch,
+        "push",
+        "--",
+        repository.origin,
+        f"{BASE_REF}:{ref}",
+        headers=repository.headers,
+    )
+    path = f"{repository.route}/pulls"
+    existing = repository.api.call(path + f"?state=open&head={branch}&base=main")
+    pull = next(
+        (
+            row
+            for row in existing
+            if row["head"]["ref"] == branch and row["base"]["ref"] == "main"
+        ),
+        None,
+    )
+    if pull is None:
+        pull = repository.api.call(
+            path,
+            {
+                "head": branch,
+                "base": "main",
+                "title": f"Sync imported source to {head[:12]}",
+                "body": "Update this sandbox's working repository through its normal review and merge.",
+            },
+        )
+    if pull["head"]["sha"] != head:
+        raise RuntimeError(
+            "The Forgejo pull request does not match the imported revision."
+        )
+    return {
+        "merged": False,
+        "head": head,
+        "number": pull["number"],
+        "owner": repository.owner,
+    }
+
+
+def git_ancestor(scratch: Path, base: str, head: str) -> bool:
+    return base in git(scratch, "merge-base", "--all", base, head).splitlines()
 
 
 def export(
@@ -229,7 +297,7 @@ def lock() -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["add", "export"])
+    parser.add_argument("action", choices=["add", "sync", "export"])
     parser.add_argument("port", type=int)
     parser.add_argument("alias", type=name)
     parser.add_argument("base", type=oid)
@@ -247,8 +315,17 @@ def main() -> None:
                     "Connecting the repository to the Paperclip project...", flush=True
                 )
                 team.admit_repository(PRIVATE / "team", forge, args.alias)
+                organization.protect(forge, args.alias)
+                lead_access.enroll(PRIVATE / "team", forge, args.alias)
                 organization.enroll(PRIVATE / "team", forge, args.alias)
                 print(f"Linked {repository.owner}/{args.alias} to the Sandbox project.")
+        elif args.action == "sync":
+            (head,) = selection
+            print(
+                json.dumps(
+                    sync(repository, Path(temp), args.base, oid(head), args.bundle)
+                )
+            )
         else:
             if len(selection) != 2:
                 parser.error("Export requires a branch and expected commit.")

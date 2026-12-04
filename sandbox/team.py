@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from sandbox import paperclip_cli
 from sandbox.services import Api, ApiError, find_or_create
 from sandbox.settings import atomic_json
 
@@ -205,6 +206,7 @@ def register_services(
             data,
             f"{supervisor}:/run/hermes-service",
             f"{base.with_name('report.py')}:/opt/native-hire/report.py:ro",
+            *paperclip_cli.mounts(team.parent),
         ],
     }
     services[prefix + "-dashboard"] = {

@@ -8,6 +8,10 @@ credentials out of logs and task comments. To assign a new subtask to a teammate
 `POST /api/companies/{companyId}/issues` with `projectId`, `parentId` and
 `assigneeAgentId`.
 
+The installed `/opt/campo-paperclip/node_modules/.bin/paperclipai` CLI can create and
+assign tasks with the same permissions. Set `PAPERCLIP_RUN_ID` to the current run ID
+when using it from a Paperclip assignment.
+
 Use the company ID in your current context and create teammates through
 `POST /api/companies/{companyId}/agent-hires`. When the project has a repository,
 teammates can push branches and open or review pull requests. Follow the repository's

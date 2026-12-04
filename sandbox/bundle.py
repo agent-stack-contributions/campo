@@ -9,7 +9,7 @@ import tarfile
 from pathlib import Path
 from typing import Any
 
-from sandbox import cache, install
+from sandbox import cache, install, paperclip_cli
 from sandbox.cache import image_id
 
 
@@ -102,6 +102,7 @@ def export(destination: Path) -> None:
             "wheels": wheels,
             "collections": install.HOME / "collections",
             "paperclip": cache.PREPARED / "paperclip",
+            paperclip_cli.NAME: cache.PREPARED / paperclip_cli.NAME,
             "zulip": cache.PREPARED / "zulip",
         }.items():
             output.add(path, arcname=name)
@@ -165,6 +166,7 @@ def admit(directory: Path) -> tuple[dict[str, Any], Path, dict[str, Any], str]:
         )
     specs, proxy = cache.manifests(interpreter)
     validate_sources(stage, specs)
+    paperclip_cli.validate(stage / paperclip_cli.NAME)
     refs = image_refs(specs, proxy)
     if set(metadata["images"]) != refs:
         raise RuntimeError("Offline archive does not cover the pinned service images.")

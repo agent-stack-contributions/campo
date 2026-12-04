@@ -8,3 +8,4 @@ package_admin_password_file: /private/packages/admin-password
 package_database_password_file: /private/packages/database-password
 package_tls_certificate: /private/packages/cert.pem
 package_tls_key: /private/packages/key.pem
+package_tls_ca_certificate: /private/packages/ca.pem

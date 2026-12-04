@@ -1,0 +1,67 @@
+"""Refresh an imported repository using its existing Forgejo gate."""
+
+import pytest
+
+from sandbox import forge as sandbox_forge
+from sandbox.handoff import git, seed
+from sandbox.services import Api
+
+
+def test_sandbox_sync_preserves_review_and_advances_exact_main(forge, tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    git(source, "init", "--initial-branch=main")
+    git(source, "config", "user.name", "Fixture")
+    git(source, "config", "user.email", "fixture@example.test")
+    git(source, "commit", "--allow-empty", "-m", "Original")
+    bundle = tmp_path / "source.bundle"
+    base = seed(source, "HEAD", bundle)
+    api = Api(forge.origin)
+    api.authenticate("fixture-owner", forge.tokens["owner"])
+    repository = sandbox_forge.Repository(
+        api, "sandbox-sync", "fixture", "fixture-owner"
+    )
+    scratch = tmp_path / "import"
+    scratch.mkdir()
+    sandbox_forge.add(repository, scratch, base, bundle)
+
+    git(source, "commit", "--allow-empty", "-m", "Update")
+    bundle.unlink()
+    head = seed(source, "HEAD", bundle)
+    refresh = tmp_path / "refresh"
+    refresh.mkdir()
+    proposed = sandbox_forge.sync(repository, refresh, base, head, bundle)
+    updated = "/repos/fixture-owner/sandbox-sync"
+    pull = f"{updated}/pulls/{proposed['number']}"
+    assert proposed["head"] == head
+    assert not proposed["merged"]
+    assert sandbox_forge.sync(repository, refresh, base, head, bundle) == proposed
+    assert sandbox_forge.current_main(repository, refresh) == base
+    request = {"Do": "fast-forward-only", "head_commit_id": head}
+    assert forge.api("owner", "POST", pull + "/merge", request)[0] >= 400
+    assert (
+        forge.api(
+            "owner",
+            "PUT",
+            updated + "/collaborators/fixture-reviewer",
+            {"permission": "write"},
+        )[0]
+        == 204
+    )
+    assert forge.api(
+        "reviewer", "POST", pull + "/reviews", {"event": "APPROVE", "commit_id": head}
+    )[0] in (200, 201)
+    assert forge.api("owner", "POST", pull + "/merge", request)[0] in (200, 204)
+    assert sandbox_forge.sync(repository, refresh, base, head, bundle) == {
+        "merged": True,
+        "head": head,
+    }
+
+    git(source, "checkout", "--detach", base)
+    git(source, "commit", "--allow-empty", "-m", "Divergent update")
+    bundle.unlink()
+    divergent = seed(source, "HEAD", bundle)
+    other = tmp_path / "divergent"
+    other.mkdir()
+    with pytest.raises(ValueError, match="does not contain the imported base"):
+        sandbox_forge.sync(repository, other, head, divergent, bundle)

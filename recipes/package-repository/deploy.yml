@@ -49,6 +49,24 @@
         - { source: "{{ package_tls_key }}", target: key.pem }
       register: package_tls
 
+    - name: Verify the certificate with the CA supplied to sandboxes
+      ansible.builtin.command:
+        argv:
+          - openssl
+          - verify
+          - -x509_strict
+          - -purpose
+          - sslserver
+          - -verify_ip
+          - 192.168.5.2
+          - -CAfile
+          - "{{ package_tls_ca_certificate }}"
+          - -untrusted
+          - "{{ package_root }}/tls/cert.pem"
+          - "{{ package_root }}/tls/cert.pem"
+      changed_when: false
+      when: package_tls_ca_certificate is defined
+
     - name: Render the database password and loopback ports
       ansible.builtin.copy:
         dest: "{{ package_root }}/.env"

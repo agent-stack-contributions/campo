@@ -1,0 +1,85 @@
+"""Use the project's Forgejo enrollment for the standing sandbox lead."""
+
+import json
+from importlib import import_module
+from pathlib import Path
+
+from sandbox import team
+from sandbox.install import PROFILE
+from sandbox.services import Api, container, docker
+
+PROFILE_ENV = """
+import json
+import sys
+from hermes_cli.config import load_env, save_env_value
+
+key = "CAMPO_FORGEJO_TOKEN"
+value = json.load(sys.stdin)
+if value is not None:
+    save_env_value(key, value)
+else:
+    print(json.dumps(load_env().get(key)))
+"""
+
+
+def enroll(directory: Path, forge: Api, repository: str) -> None:
+    access = import_module("recipes.forgejo-agent-access.reconcile")
+    policy = json.loads((directory / team.POLICY).read_text())
+    access_policy = json.loads((directory / "forgejo-agent-access.json").read_text())
+    lead = Api(policy["paperclipApiUrl"])
+    lead.headers["Authorization"] = (
+        "Bearer "
+        + access.read_secret(str(directory.parent / "paperclip-lead-key")).decode()
+    )
+    identity = lead.object("/api/agents/me")
+    agent = team.paperclip_owner(directory, policy).object(
+        "/api/agents/" + access.uuid(identity["id"])
+    )
+    if (
+        agent["companyId"] != policy["companyId"]
+        or agent["adapterType"] != "hermes_gateway"
+        or agent["adapterConfig"].get("apiBaseUrl") != "https://campo-hermes:8443"
+        or agent["adapterConfig"].get("managedProfile")
+        or agent["lifecycleState"] != "ready"
+    ):
+        raise RuntimeError(
+            "The saved lead key is not bound to the standing Hermes gateway."
+        )
+    enrollment = access.Enrollment.approved(
+        access_policy,
+        policy["companyId"],
+        policy["projectId"],
+        agent["id"],
+        "developer",
+    )
+    if enrollment.repository != f"{team.ORGANIZATION}/{repository}":
+        raise RuntimeError(
+            "The standing lead grant does not match the admitted repository."
+        )
+    operator = access.read_secret(str(directory / "secrets/operator")).decode()
+    reconciler = access.Reconciler(
+        access.Api(forge.origin, "Authorization", "token " + operator),
+        None,
+        enrollment,
+        access.read_secret(str(directory / "secrets/seed")),
+    )
+    target = container("hermes", PROFILE)
+
+    def profile_env(value: str | None = None) -> str:
+        return docker(
+            "exec",
+            "-i",
+            "--user",
+            "hermes",
+            "-e",
+            f"HERMES_HOME=/opt/data/profiles/{PROFILE}",
+            "--workdir",
+            "/opt/hermes",
+            target,
+            "python",
+            "-c",
+            PROFILE_ENV,
+            data=json.dumps(value),
+        )
+
+    reconciler.enroll_credential(lambda: json.loads(profile_env()), profile_env)

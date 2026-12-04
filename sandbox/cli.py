@@ -240,7 +240,12 @@ class Sandbox:
             if upload is not None:
                 with upload.open("rb") as source, open(os.devnull, "wb") as sink:
                     command([*shell, "tee", remote], source=source, output=sink)
-                print(f"Importing {alias} into Forgejo...", flush=True)
+                if action == "add":
+                    print(f"Importing {alias} into Forgejo...", flush=True)
+                else:
+                    print(
+                        f"Preparing a Forgejo pull request for {alias}...", flush=True
+                    )
             result = self.guest(
                 "env",
                 f"PYTHONPATH={self.source(self.read())}",
@@ -254,7 +259,7 @@ class Sandbox:
                 alias,
                 commit,
                 remote,
-                capture=upload is None,
+                capture=upload is None or action == "sync",
                 data=json.dumps(extra).encode(),
             )
             if download is not None:

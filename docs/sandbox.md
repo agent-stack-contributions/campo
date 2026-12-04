@@ -389,10 +389,9 @@ start.
 
 The import creates a private sandbox Forgejo repository with Actions off and a protected
 `main` branch. In a new sandbox with a model, the first import goes under **campo-team**
-and becomes the workspace for **Sandbox**. Each new teammate gets its own project
-credential and can push branches and open or review pull requests. Forgejo blocks direct
-pushes to `main` and requires an independent approval to merge. Use Forgejo's branch
-settings to limit merge authority to selected users or teams.
+and becomes the workspace for **Sandbox**. The lead and managed teammates each get a
+project credential for branch and pull request work. The native Forgejo rules protect
+`main`, require an independent review and reserve merging for the sandbox owner.
 
 Later imports go under **owner**. Give people access through Forgejo when you need to
 work on those repositories. A sandbox without a model uses that same owner flow. If an
@@ -402,6 +401,30 @@ new name for a different starting commit.
 The first import closes general outbound access on the guest's external interfaces
 before sending repository data. The local web addresses and the selected model port
 still work. Prepare any dependencies you need before importing.
+
+The sandbox includes Paperclip's CLI and skill. The CLI is available at
+`/opt/campo-paperclip/node_modules/.bin/paperclipai`. It uses the agent's Paperclip key
+and the current run ID. Paperclip records task assignments and reports against that run
+and checks each agent's permissions.
+
+### Refresh an imported repository
+
+After updating your source checkout, propose a fast-forward to its new revision. Use
+`campo sandbox apply` to update the sandbox itself.
+
+```sh
+./campo sandbox repo sync work my-app "$HOME/projects/my-app" --ref HEAD
+```
+
+Review the resulting pull request in sandbox Forgejo and select `Fast-forward only` when
+merging. Run the same command again to record the new base for future exports. If the
+sandbox's `main` has moved beyond the recorded base, reconcile its commits with your
+source checkout before refreshing.
+
+Paperclip logs Hermes tool approval requests without offering a response control for
+Gateway runs. Routine task operations can use the installed CLI. Follow
+[Paperclip issue #15054](https://github.com/paperclipai/paperclip/issues/15054) for the
+approval integration.
 
 The import supports Git repositories with SHA-1 object IDs and complete history. A
 bundle includes all history reachable from the selected commit. Review that history
