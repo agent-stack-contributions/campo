@@ -1,9 +1,8 @@
 # Model and agent advisory
 
-Run the same advisory command from your Campo checkout for a host deployment or a
-sandbox. It shows what evidence would help you choose a model setup for a new hire or an
-agent for a task. The included sample uses synthetic data. The command writes the report
-to standard output. It needs Python and runs without a connection to Campo services.
+Run the advisory command from a Campo checkout with Python. It shows what evidence would
+help you choose a model setup for a new hire or an agent for a task. The included sample
+uses synthetic data. The command writes the report to standard output.
 
 ```bash
 ./campo advisory

@@ -154,6 +154,9 @@ def cost_record(value: Any) -> dict[str, Any]:
     panel = value["panel"]
     require(panel in PANELS)
     _, units, extra = PANELS[panel]
+    # Billing records show paid usage. Quota meters support an allocation, local
+    # meters support an electricity estimate, and hardware plans allocate capacity.
+    # Keep these sources distinct so an estimate or planning amount cannot count as a charge.
     source = {
         "paid_usage": "native_billing",
         "subscription": "quota_meter",
