@@ -110,6 +110,9 @@ in Zulip. Once the change is ready, follow the
 To install project dependencies inside the sandbox, connect the
 [shared package repository](recipes/package-repository/README.md).
 
+For builds that need Docker, give the team a
+[shared test environment](docs/sandbox.md#share-a-disposable-test-environment).
+
 List your sandboxes, check their status, or pause and resume them while keeping their
 data. Delete a sandbox when you finish.
 

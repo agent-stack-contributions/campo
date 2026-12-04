@@ -16,7 +16,7 @@ from typing import Any, BinaryIO
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from sandbox import access, handoff, lifecycle, models, packages, settings
+from sandbox import access, handoff, lifecycle, models, packages, settings, testenv
 from sandbox.health import check_forwarded
 
 REPO = Path(__file__).resolve().parent.parent
@@ -615,6 +615,10 @@ class Sandbox:
         return self.state.with_suffix(f".{self.read()['instance_id']}.repos")
 
     def destroy(self) -> None:
+        if self.state.is_file() and self.read().get("instance_id"):
+            environments = testenv.parent_directory(self)
+            if environments.is_dir() and any(environments.iterdir()):
+                raise RuntimeError("Destroy this sandbox's test environments first.")
         self.unpublish_access()
         if self.instance_status() is not None:
             self.run("delete", "--force", self.name)
@@ -710,6 +714,8 @@ def main() -> None:
             )
     repo = actions.add_parser("repo", help="Import and export repository handoffs")
     handoff.arguments(repo)
+    test = actions.add_parser("test", help="Manage a shared disposable test VM")
+    testenv.arguments(test)
     operate(parser, parser.parse_args())
 
 
@@ -759,7 +765,7 @@ def dispatch(lab: Sandbox, args: argparse.Namespace) -> None:
 
 
 def dispatch_existing(lab: Sandbox, args: argparse.Namespace) -> None:
-    if lab.pending.exists() and args.action in ("repo", "credentials"):
+    if lab.pending.exists() and args.action in ("repo", "credentials", "test"):
         raise RuntimeError(
             "Complete the outstanding apply or recover before accessing the sandbox."
         )
@@ -768,6 +774,8 @@ def dispatch_existing(lab: Sandbox, args: argparse.Namespace) -> None:
     match args.action:
         case "repo":
             handoff.dispatch(lab, args)
+        case "test":
+            testenv.dispatch(lab, args)
         case "status":
             lab.status()
         case "credentials":

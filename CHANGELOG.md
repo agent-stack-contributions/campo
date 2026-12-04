@@ -17,6 +17,7 @@ The owner must approve the first public release.
   their applied commit unless the YAML selects a different one.
 - Share model connections across sandboxes. Set the default model, per-agent choices,
   thinking level and context size in each sandbox.
+- Give project teams a shared disposable test environment with its own Docker daemon.
 - Keep repeatable source checks separate from the full install, recovery, and real-model
   checks used to qualify a release.
 
