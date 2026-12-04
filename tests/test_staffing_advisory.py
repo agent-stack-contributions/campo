@@ -2,13 +2,15 @@
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
-from sandbox.advisory import (
+from advisory.fixture_input import SETUP_FIELDS, epoch, project
+from advisory.report import (
     Window,
     candidate,
     decide,
@@ -16,7 +18,6 @@ from sandbox.advisory import (
     setup_roster,
     trace_attempt,
 )
-from sandbox.advisory_input import SETUP_FIELDS, epoch, project
 
 ROOT = Path(__file__).resolve().parents[1]
 DEMO = ROOT / "examples/staffing-advisory-fixture.json"
@@ -34,10 +35,10 @@ def sample(result, ref):
     return next(row for row in result["samples"] if row["id"] == ref)
 
 
-def invoke(*args):
+def invoke(*args, checkout=ROOT):
     return subprocess.run(  # noqa: S603 -- fixed local Campo entrypoint
-        [sys.executable, str(ROOT / "campo"), "sandbox", "advisory", *map(str, args)],
-        cwd=ROOT,
+        [sys.executable, "-S", str(checkout / "campo"), "advisory", *map(str, args)],
+        cwd=checkout,
         env={"PATH": os.defpath, "PYTHONDONTWRITEBYTECODE": "1"},
         capture_output=True,
         text=True,
@@ -355,3 +356,17 @@ def test_fixture_uses_its_own_capture_time():
     assert result["MEASURED"]["observed_at"] is None
     assert report()["as_of"] is None
     assert report()["window_start"] is None
+
+
+def test_advisory_runs_with_only_python_and_the_report_package(tmp_path):
+    shutil.copyfile(ROOT / "campo", tmp_path / "campo")
+    shutil.copytree(
+        ROOT / "advisory",
+        tmp_path / "advisory",
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
+
+    result = invoke("--fixture", DEMO, "--format", "json", checkout=tmp_path)
+
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["FIXTURE"]["manifest"]["class"] == "FIXTURE"

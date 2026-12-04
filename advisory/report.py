@@ -9,7 +9,7 @@ from itertools import pairwise
 from math import sqrt
 from typing import Any
 
-from sandbox.advisory_input import BUCKET, DAY, PANELS, SETUP_FIELDS, epoch
+from advisory.fixture_input import BUCKET, DAY, PANELS, SETUP_FIELDS, epoch
 
 POLICY = "advisory-v1"
 DAYS = 90

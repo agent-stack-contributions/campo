@@ -691,7 +691,6 @@ def main() -> None:
     parser.add_argument("scope", choices=["sandbox"])
     actions = parser.add_subparsers(dest="action", required=True)
     actions.add_parser("list", help="List saved sandboxes and their VM status")
-    actions.add_parser("advisory", help="Read the Campo staffing advisory report")
     descriptions = {
         "up": "Start or resume the last applied settings",
         "review": "Show applied settings or compare a YAML file",

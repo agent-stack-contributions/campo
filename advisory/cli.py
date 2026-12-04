@@ -5,8 +5,8 @@ import json
 from pathlib import Path
 from typing import Never
 
-from sandbox.advisory import Row, report
-from sandbox.advisory_input import load
+from advisory.fixture_input import load
+from advisory.report import Row, report
 
 CHOICE_LABELS = {
     "setup": "Approved setup for a new hire",
@@ -60,7 +60,7 @@ class AdvisoryParser(argparse.ArgumentParser):
 
 
 def main(argv: list[str]) -> None:
-    parser = AdvisoryParser(prog="campo sandbox advisory", description=__doc__)
+    parser = AdvisoryParser(prog="campo advisory", description=__doc__)
     parser.add_argument("--format", choices=("human", "json"), default="human")
     parser.add_argument(
         "--fixture", type=Path, help="Read a sanitized synthetic fixture file"
