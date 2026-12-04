@@ -24,6 +24,11 @@ if TYPE_CHECKING:
 
 GUEST_USER = "tester"
 EFI = Path("/usr/share/OVMF")
+MIN_TEST_SSH_PORT = 1024
+MAX_TCP_PORT = 65535
+SSH_KEY_REQUIRED_FIELDS = (
+    2  # OpenSSH's key type and encoded key. The comment is optional.
+)
 
 
 def arguments(parser: argparse.ArgumentParser) -> None:
@@ -77,19 +82,23 @@ def port_check(port: int) -> None:
     low, high = map(
         int, Path("/proc/sys/net/ipv4/ip_local_port_range").read_text().split()
     )
-    if not 1024 <= port <= 65535 or low <= port <= high:
+    # Keep test forwarding clear of system ports and ports the kernel picks for clients.
+    if not MIN_TEST_SSH_PORT <= port <= MAX_TCP_PORT or low <= port <= high:
         raise ValueError(
-            f"Choose a dedicated SSH port from 1024 to 65535 outside {low} to {high}."
+            f"Choose a dedicated SSH port from {MIN_TEST_SSH_PORT} to {MAX_TCP_PORT} "
+            f"outside {low} to {high}."
         )
 
 
 def public_key(path: Path) -> str:
     fields = path.read_text().split()
-    if len(fields) < 2 or not re.fullmatch(r"[a-z0-9@._+-]+", fields[0]):
+    if len(fields) < SSH_KEY_REQUIRED_FIELDS or not re.fullmatch(
+        r"[a-z0-9@._+-]+", fields[0]
+    ):
         raise ValueError(f"Expected an OpenSSH public key in {path}.")
     if not re.fullmatch(r"[A-Za-z0-9+/]+={0,2}", fields[1]):
         raise ValueError(f"Expected an OpenSSH public key in {path}.")
-    return " ".join(fields[:2])
+    return " ".join(fields[:SSH_KEY_REQUIRED_FIELDS])
 
 
 def seal_digest(disk: Path) -> str:
@@ -198,6 +207,11 @@ def start_qemu(directory: Path, port: int, package_port: int | None) -> None:
         f"--working-directory={directory}",
         "--property=Type=exec",
         "--property=UMask=0077",
+        # QEMU I/O workers and package relays share the systemd task budget.
+        # With 64 tasks allowed, QEMU aborted during a package install after a
+        # thread creation error. A follow-up test with concurrent downloads and
+        # disk writes peaked at 43 tasks. Leave room for larger bursts and rerun
+        # that workload before lowering this limit or the I/O worker cap below.
         "--property=TasksMax=256",
         "--property=MemoryMax=10G",
         "--property=NoNewPrivileges=yes",
@@ -206,8 +220,7 @@ def start_qemu(directory: Path, port: int, package_port: int | None) -> None:
         "--property=LogRateLimitIntervalSec=30s",
         "--property=LogRateLimitBurst=200",
         "qemu-system-x86_64",
-        # Disk I/O threads and the per-connection package relay share this
-        # service's task budget. Bound the I/O pool and leave space for relays.
+        # Bound the I/O pool so it leaves room for per-connection package relays.
         "-object",
         "main-loop,id=main,thread-pool-max=16",
         "-nodefaults",

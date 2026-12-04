@@ -38,6 +38,10 @@ branches, 50 statements and five arguments. Review cohesive responsibilities whe
 limit fails; don't split code into arbitrary fragments. Architecture contracts protect
 dependency direction. No custom files-per-folder counter runs.
 
+Ruff flags unnamed comparison values in the test VM launcher. Independent review checks
+the [reason for consequential choices](../CONTRIBUTING.md#document-the-reason),
+including values inside configuration and command-line strings.
+
 Mypy checks all first-party Python. Tests may use untyped fixtures, but their bodies
 still get checks. Native mock-method replacement has a named exception in the two
 existing mock-heavy test modules. There is no missing-import or whole-module error
