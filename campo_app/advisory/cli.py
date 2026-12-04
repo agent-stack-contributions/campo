@@ -5,8 +5,8 @@ import json
 from pathlib import Path
 from typing import Never
 
-from advisory.fixture_input import load
-from advisory.report import Row, report
+from campo_app.advisory.fixture_input import load
+from campo_app.advisory.report import Row, report
 
 CHOICE_LABELS = {
     "setup": "Approved setup for a new hire",

@@ -19,7 +19,7 @@ if __name__ == "__main__":
 
     if sys.argv[1:2] == ["advisory"]:
         sys.dont_write_bytecode = True
-        from advisory.cli import main as advisory_main
+        from campo_app.advisory.cli import main as advisory_main
 
         advisory_main(sys.argv[2:])
     elif sys.argv[1:2] == ["sandbox"]:
