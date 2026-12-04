@@ -341,6 +341,9 @@ class Sandbox:
                 self.run("stop", self.name)
                 self.run("start", "--tty=false", self.name)
         elif status != "Running":
+            from sandbox.upgrade import refresh_bootstrap
+
+            refresh_bootstrap(self, REPO / "qualification/ci/ubuntu-24.04.yaml")
             self.run("start", "--tty=false", self.name)
 
     def shutdown_for_snapshot(self) -> None:
