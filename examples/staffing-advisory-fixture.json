@@ -1,0 +1,426 @@
+{
+  "manifest": {
+    "schema": "advisory-input-v1",
+    "snapshot": "snap-1",
+    "captured_at": "2026-12-04T14:25:00Z",
+    "coverage_start": "2026-09-05T14:25:00Z",
+    "coverage_end": "2026-12-04T14:25:00Z",
+    "complete": true,
+    "class": "FIXTURE"
+  },
+  "setups": [
+    {
+      "model": "model-1",
+      "effort": "effort-1",
+      "context": "context-1",
+      "serving": "serving-1",
+      "hermes": "hermes-1",
+      "tools": "tools-1",
+      "id": "setup-1",
+      "approved": true,
+      "start": "2026-09-05T14:25:00Z",
+      "end": "2026-12-04T14:25:00Z"
+    },
+    {
+      "model": "model-1",
+      "effort": "effort-2",
+      "context": "context-1",
+      "serving": "serving-1",
+      "hermes": "hermes-1",
+      "tools": "tools-1",
+      "id": "setup-2",
+      "approved": true,
+      "start": "2026-09-05T14:25:00Z",
+      "end": "2026-12-04T14:25:00Z"
+    },
+    {
+      "model": "model-1",
+      "effort": "effort-1",
+      "context": "context-1",
+      "serving": "serving-1",
+      "hermes": "hermes-1",
+      "tools": "tools-1",
+      "id": "setup-3",
+      "approved": true,
+      "start": "2026-09-05T14:25:00Z",
+      "end": "2026-12-04T14:25:00Z"
+    }
+  ],
+  "agents": [
+    {
+      "id": "actor-1",
+      "intended_setup": "setup-1"
+    },
+    {
+      "id": "actor-2",
+      "intended_setup": "setup-1"
+    }
+  ],
+  "tasks": [
+    {
+      "id": "task-1",
+      "bucket": "bounded-campo-code-change-v1",
+      "start": "2026-12-04T08:00:00Z",
+      "terminal": "2026-12-04T14:00:00Z",
+      "outcome": "accepted",
+      "complete": true
+    },
+    {
+      "id": "task-2",
+      "bucket": "bounded-campo-code-change-v1",
+      "start": "2026-12-04T08:00:00Z",
+      "terminal": "2026-12-04T14:00:00Z",
+      "outcome": "rejected",
+      "complete": true
+    },
+    {
+      "id": "task-3",
+      "bucket": "bounded-campo-code-change-v1",
+      "start": "2026-12-04T08:00:00Z",
+      "terminal": "2026-12-04T14:00:00Z",
+      "outcome": "accepted",
+      "complete": true
+    },
+    {
+      "id": "task-4",
+      "bucket": "bounded-campo-code-change-v1",
+      "start": "2026-12-04T08:00:00Z",
+      "terminal": "2026-12-04T14:00:00Z",
+      "outcome": "open",
+      "complete": false
+    },
+    {
+      "id": "task-5",
+      "bucket": "bounded-campo-code-change-v1",
+      "start": "2026-12-04T08:00:00Z",
+      "terminal": "2026-12-04T14:00:00Z",
+      "outcome": "accepted",
+      "complete": true
+    }
+  ],
+  "attempts": [
+    {
+      "id": "attempt-1",
+      "task": "task-1",
+      "run": "run-1",
+      "setup": "setup-1",
+      "agent": "actor-1",
+      "start": "2026-12-04T08:00:00Z",
+      "end": "2026-12-04T09:00:00Z",
+      "implementers": ["actor-1"],
+      "repo": "repo-1",
+      "pr": "pr-1",
+      "head": "rev-1"
+    },
+    {
+      "id": "attempt-2",
+      "task": "task-1",
+      "run": "run-2",
+      "setup": "setup-3",
+      "agent": "actor-1",
+      "start": "2026-12-04T10:00:00Z",
+      "end": "2026-12-04T11:00:00Z",
+      "implementers": ["actor-1"],
+      "repo": "repo-1",
+      "pr": "pr-1",
+      "head": "rev-2"
+    },
+    {
+      "id": "attempt-3",
+      "task": "task-2",
+      "run": "run-3",
+      "setup": "setup-1",
+      "agent": "actor-2",
+      "start": "2026-12-04T08:00:00Z",
+      "end": "2026-12-04T10:00:00Z",
+      "implementers": ["actor-2"],
+      "repo": "repo-1",
+      "pr": "pr-2",
+      "head": "rev-3"
+    },
+    {
+      "id": "attempt-4",
+      "task": "task-3",
+      "run": "run-4",
+      "setup": "setup-2",
+      "agent": "actor-1",
+      "start": "2026-12-04T08:00:00Z",
+      "end": "2026-12-04T10:00:00Z",
+      "implementers": ["actor-1"],
+      "repo": "repo-1",
+      "pr": "pr-3",
+      "head": "rev-4"
+    },
+    {
+      "id": "attempt-5",
+      "task": "task-4",
+      "run": "run-5",
+      "setup": "setup-1",
+      "agent": "actor-2",
+      "start": "2026-12-04T10:00:00Z",
+      "end": "2026-12-04T11:00:00Z",
+      "implementers": ["actor-2"],
+      "repo": "repo-1",
+      "pr": "pr-4",
+      "head": "rev-5"
+    },
+    {
+      "id": "attempt-6",
+      "task": "task-5",
+      "run": "run-6",
+      "setup": "setup-1",
+      "agent": "actor-1",
+      "start": "2026-12-04T08:00:00Z",
+      "end": "2026-12-04T09:00:00Z",
+      "implementers": ["actor-1"],
+      "repo": "repo-1",
+      "pr": "pr-5",
+      "head": "rev-6"
+    },
+    {
+      "id": "attempt-7",
+      "task": "task-5",
+      "run": "run-7",
+      "setup": "setup-2",
+      "agent": "actor-1",
+      "start": "2026-12-04T10:00:00Z",
+      "end": "2026-12-04T11:00:00Z",
+      "implementers": ["actor-1"],
+      "repo": "repo-1",
+      "pr": "pr-5",
+      "head": "rev-7"
+    }
+  ],
+  "checks": [
+    {
+      "id": "check-1",
+      "tested": "rev-1",
+      "context": "test",
+      "state": "failed",
+      "at": "2026-12-04T09:00:00Z",
+      "repo": "repo-1",
+      "pr": "pr-1",
+      "head": "rev-1"
+    },
+    {
+      "id": "check-2",
+      "tested": "rev-1",
+      "context": "lint",
+      "state": "passed",
+      "at": "2026-12-04T09:00:00Z",
+      "repo": "repo-1",
+      "pr": "pr-1",
+      "head": "rev-1"
+    },
+    {
+      "id": "check-3",
+      "tested": "rev-2",
+      "context": "test",
+      "state": "passed",
+      "at": "2026-12-04T11:00:00Z",
+      "repo": "repo-1",
+      "pr": "pr-1",
+      "head": "rev-2"
+    },
+    {
+      "id": "check-4",
+      "tested": "rev-2",
+      "context": "lint",
+      "state": "passed",
+      "at": "2026-12-04T11:00:00Z",
+      "repo": "repo-1",
+      "pr": "pr-1",
+      "head": "rev-2"
+    },
+    {
+      "id": "check-5",
+      "tested": "rev-3",
+      "context": "test",
+      "state": "failed",
+      "at": "2026-12-04T10:00:00Z",
+      "repo": "repo-1",
+      "pr": "pr-2",
+      "head": "rev-3"
+    },
+    {
+      "id": "check-6",
+      "tested": "rev-3",
+      "context": "lint",
+      "state": "passed",
+      "at": "2026-12-04T10:00:00Z",
+      "repo": "repo-1",
+      "pr": "pr-2",
+      "head": "rev-3"
+    },
+    {
+      "id": "check-7",
+      "tested": "rev-4",
+      "context": "test",
+      "state": "passed",
+      "at": "2026-12-04T10:00:00Z",
+      "repo": "repo-1",
+      "pr": "pr-3",
+      "head": "rev-4"
+    },
+    {
+      "id": "check-8",
+      "tested": "rev-4",
+      "context": "lint",
+      "state": "passed",
+      "at": "2026-12-04T10:00:00Z",
+      "repo": "repo-1",
+      "pr": "pr-3",
+      "head": "rev-4"
+    },
+    {
+      "id": "check-11",
+      "tested": "rev-6",
+      "context": "test",
+      "state": "passed",
+      "at": "2026-12-04T09:00:00Z",
+      "repo": "repo-1",
+      "pr": "pr-5",
+      "head": "rev-6"
+    },
+    {
+      "id": "check-12",
+      "tested": "rev-6",
+      "context": "lint",
+      "state": "passed",
+      "at": "2026-12-04T09:00:00Z",
+      "repo": "repo-1",
+      "pr": "pr-5",
+      "head": "rev-6"
+    },
+    {
+      "id": "check-13",
+      "tested": "rev-7",
+      "context": "test",
+      "state": "passed",
+      "at": "2026-12-04T11:00:00Z",
+      "repo": "repo-1",
+      "pr": "pr-5",
+      "head": "rev-7"
+    },
+    {
+      "id": "check-14",
+      "tested": "rev-7",
+      "context": "lint",
+      "state": "passed",
+      "at": "2026-12-04T11:00:00Z",
+      "repo": "repo-1",
+      "pr": "pr-5",
+      "head": "rev-7"
+    }
+  ],
+  "reviews": [
+    {
+      "id": "review-1",
+      "actor": "actor-3",
+      "state": "changes_requested",
+      "at": "2026-12-04T09:00:00Z",
+      "repo": "repo-1",
+      "pr": "pr-1",
+      "head": "rev-1"
+    },
+    {
+      "id": "review-2",
+      "actor": "actor-3",
+      "state": "approved",
+      "at": "2026-12-04T11:00:00Z",
+      "repo": "repo-1",
+      "pr": "pr-1",
+      "head": "rev-2"
+    },
+    {
+      "id": "review-3",
+      "actor": "actor-3",
+      "state": "rejected",
+      "at": "2026-12-04T10:00:00Z",
+      "repo": "repo-1",
+      "pr": "pr-2",
+      "head": "rev-3"
+    },
+    {
+      "id": "review-4",
+      "actor": "actor-3",
+      "state": "approved",
+      "at": "2026-12-04T10:00:00Z",
+      "repo": "repo-1",
+      "pr": "pr-3",
+      "head": "rev-4"
+    },
+    {
+      "id": "review-6",
+      "actor": "actor-3",
+      "state": "approved",
+      "at": "2026-12-04T09:00:00Z",
+      "repo": "repo-1",
+      "pr": "pr-5",
+      "head": "rev-6"
+    },
+    {
+      "id": "review-7",
+      "actor": "actor-3",
+      "state": "approved",
+      "at": "2026-12-04T11:00:00Z",
+      "repo": "repo-1",
+      "pr": "pr-5",
+      "head": "rev-7"
+    }
+  ],
+  "costs": [
+    {
+      "id": "receipt-1",
+      "panel": "paid_usage",
+      "source": "native_billing",
+      "at": "2026-12-04T14:00:00Z",
+      "start": "2026-12-04T08:00:00Z",
+      "end": "2026-12-04T13:00:00Z",
+      "allocation": "run",
+      "runs": ["run-2"],
+      "amount": 0,
+      "unit": "USD_minor"
+    },
+    {
+      "id": "receipt-2",
+      "panel": "subscription",
+      "source": "quota_meter",
+      "at": "2026-12-04T14:00:00Z",
+      "start": "2026-12-04T08:00:00Z",
+      "end": "2026-12-04T13:00:00Z",
+      "allocation": "run",
+      "runs": ["run-2"],
+      "amount": 5,
+      "unit": "requests",
+      "allocated": 10
+    },
+    {
+      "id": "receipt-3",
+      "panel": "electricity",
+      "source": "local_meter",
+      "at": "2026-08-03T14:00:00Z",
+      "start": "2026-08-03T08:00:00Z",
+      "end": "2026-08-03T13:00:00Z",
+      "allocation": "run",
+      "runs": ["run-2"],
+      "amount": 0.2,
+      "unit": "kWh",
+      "rate": 0.15,
+      "currency": "USD"
+    },
+    {
+      "id": "receipt-4",
+      "panel": "hardware",
+      "source": "plan",
+      "at": "2026-12-04T14:00:00Z",
+      "start": "2026-12-04T08:00:00Z",
+      "end": "2026-12-04T13:00:00Z",
+      "allocation": "shared",
+      "runs": ["run-2", "run-3"],
+      "amount": 50,
+      "unit": "USD_minor",
+      "basis": "amortized"
+    }
+  ]
+}
