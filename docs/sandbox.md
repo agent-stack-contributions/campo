@@ -421,6 +421,11 @@ merging. Run the same command again to record the new base for future exports. I
 sandbox's `main` has moved beyond the recorded base, reconcile its commits with your
 source checkout before refreshing.
 
+If you decide against an update, close its pull request in Forgejo. Run the sync with a
+corrected revision to propose a fresh pull request, or rerun it with the closed revision
+to clear the pending sync so you can export work from the current base. Closing a sync
+pull request leaves `main` unchanged.
+
 Paperclip logs Hermes tool approval requests without offering a response control for
 Gateway runs. Routine task operations can use the installed CLI. Follow
 [Paperclip issue #15054](https://github.com/paperclipai/paperclip/issues/15054) for the

@@ -182,35 +182,49 @@ def current_main(repository: Repository, scratch: Path) -> str:
 
 
 def sync(
-    repository: Repository, scratch: Path, base: str, head: str, bundle: Path
+    repository: Repository,
+    scratch: Path,
+    base: str,
+    selection: tuple[str, str | None],
+    bundle: Path,
 ) -> dict[str, Any]:
+    head, pending = selection
     repository.require_actions_disabled()
     repository.protect()
     import_bundle(scratch, head, bundle)
     main = current_main(repository, scratch)
     if not git_ancestor(scratch, base, head):
         raise ValueError("The requested revision does not contain the imported base.")
+    if pending and pending != head:
+        previous = sync_pull(repository, pending)
+        if previous is None or previous["state"] != "closed" or previous["merged"]:
+            raise ValueError(
+                "Confirm the previous sync or close its Forgejo pull request "
+                "before proposing another revision."
+            )
     if main == head:
         return {"merged": True, "head": head}
     if not git_ancestor(scratch, main, head):
         raise ValueError(
             "The requested revision does not contain the current Forgejo main."
         )
-    branch = f"campo-sync/{head}"
-    ref = f"refs/heads/{branch}"
-    git(
-        scratch,
-        "push",
-        "--",
-        repository.origin,
-        f"{BASE_REF}:{ref}",
-        headers=repository.headers,
-    )
-    path = f"{repository.route}/pulls"
-    pull = open_sync_pull(repository, branch)
+    pull = sync_pull(repository, head)
+    if pull is not None and pull["state"] == "closed":
+        if pull["merged"]:
+            raise RuntimeError("The merged sync revision does not match Forgejo main.")
+        return {"merged": False, "closed": True, "head": head}
     if pull is None:
+        branch = f"campo-sync/{head}"
+        git(
+            scratch,
+            "push",
+            "--",
+            repository.origin,
+            f"{BASE_REF}:refs/heads/{branch}",
+            headers=repository.headers,
+        )
         pull = repository.api.call(
-            path,
+            f"{repository.route}/pulls",
             {
                 "head": branch,
                 "base": "main",
@@ -230,16 +244,25 @@ def sync(
     }
 
 
-def open_sync_pull(repository: Repository, branch: str) -> dict[str, Any] | None:
+def sync_pull(repository: Repository, head: str) -> dict[str, Any] | None:
+    branch = f"campo-sync/{head}"
+    closed = None
     for page in count(1):
         rows: list[dict[str, Any]] = repository.api.call(
-            f"{repository.route}/pulls?state=open&limit=50&page={page}"
+            f"{repository.route}/pulls?state=all&limit=50&page={page}"
         )
         if not rows:
-            return None
+            return closed
         for row in rows:
             if row["head"]["ref"] == branch and row["base"]["ref"] == "main":
-                return row
+                if row["head"]["sha"] != head:
+                    raise RuntimeError(
+                        "The Forgejo pull request does not match the imported revision."
+                    )
+                if row["state"] == "open":
+                    return row
+                if row["state"] == "closed" and closed is None:
+                    closed = row
     return None
 
 
@@ -338,10 +361,15 @@ def main() -> None:
                 organization.enroll(PRIVATE / "team", forge, args.alias)
                 print(f"Linked {repository.owner}/{args.alias} to the Sandbox project.")
         elif args.action == "sync":
-            (head,) = selection
+            if len(selection) not in (1, 2):
+                parser.error("Sync requires a commit and an optional pending commit.")
+            head = oid(selection[0])
+            pending = oid(selection[1]) if len(selection) == 2 else None
             print(
                 json.dumps(
-                    sync(repository, Path(temp), args.base, oid(head), args.bundle)
+                    sync(
+                        repository, Path(temp), args.base, (head, pending), args.bundle
+                    )
                 )
             )
         else:

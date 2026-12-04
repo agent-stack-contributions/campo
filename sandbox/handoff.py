@@ -260,17 +260,17 @@ def sync(lab: "Sandbox", alias: str, source: Path, revision: str) -> None:
     with TemporaryDirectory() as temp:
         bundle = Path(temp) / "source.bundle"
         head = seed(source, revision, bundle)
-        if binding.get("pending", head) != head:
-            raise ValueError(
-                "Confirm the previously requested revision before syncing a new one."
-            )
+        commits = [head]
+        pending = binding.get("pending")
+        if pending and pending != head:
+            commits.append(oid(pending))
         result = json.loads(
             lab.repo(
                 "sync",
                 alias,
                 binding["base"],
                 binding["operation"],
-                head,
+                *commits,
                 upload=bundle,
             )
         )
@@ -280,6 +280,9 @@ def sync(lab: "Sandbox", alias: str, source: Path, revision: str) -> None:
         binding["base"] = head
         binding.pop("pending", None)
         print(f"Confirmed {alias} on Forgejo main at {head}.")
+    elif result.get("closed"):
+        binding.pop("pending", None)
+        print(f"Sync PR for {alias} at {head} was closed without merging.")
     else:
         binding["pending"] = head
         print(
@@ -326,7 +329,8 @@ def export(
                 )
             if "pending" in binding:
                 raise ValueError(
-                    f"Confirm the pending repository sync for {alias} before exporting."
+                    f"Rerun the pending repository sync for {alias} after merging "
+                    "or closing its Forgejo pull request before exporting."
                 )
             base, head = oid(binding["base"]), heads[alias]
             bundle = stage / (alias + ".bundle")

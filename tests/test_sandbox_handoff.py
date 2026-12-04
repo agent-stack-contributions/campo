@@ -174,6 +174,41 @@ def test_import_retry_keeps_the_same_admission(tmp_path, monkeypatch):
     assert json.loads(record.read_text()) == {**pending, "ready": True}
 
 
+def test_closed_sync_clears_pending_without_advancing_base(tmp_path, monkeypatch):
+    checkout = repository(tmp_path / "checkout")
+    base = handoff.git(checkout, "rev-parse", "HEAD")
+    handoff.git(checkout, "commit", "--allow-empty", "-m", "Rejected revision")
+    rejected = handoff.git(checkout, "rev-parse", "HEAD")
+    handoff.git(checkout, "commit", "--allow-empty", "-m", "Corrected revision")
+    corrected = handoff.git(checkout, "rev-parse", "HEAD")
+    lab = cli.Sandbox("limactl", tmp_path, "campo-fixture")
+    lab.state.write_text(json.dumps({"instance_id": "fixture"}))
+    lab.repository_state.mkdir()
+    record = lab.repository_state / "app.json"
+    binding = {"base": base, "operation": "fixture", "ready": True}
+    record.write_text(json.dumps({**binding, "pending": rejected}))
+
+    def transfer(action, alias, commit, operation, *revisions, upload):
+        head, *pending = revisions
+        assert (action, alias, commit, operation) == ("sync", "app", base, "fixture")
+        assert upload.is_file()
+        if head == corrected:
+            assert pending == [rejected]
+            return json.dumps(
+                {"head": head, "merged": False, "owner": "owner", "number": 2}
+            )
+        assert head == rejected
+        assert not pending
+        return json.dumps({"head": head, "merged": False, "closed": True})
+
+    monkeypatch.setattr(lab, "repo", transfer)
+    handoff.sync(lab, "app", checkout, corrected)
+    assert json.loads(record.read_text()) == {**binding, "pending": corrected}
+    record.write_text(json.dumps({**binding, "pending": rejected}))
+    handoff.sync(lab, "app", checkout, rejected)
+    assert json.loads(record.read_text()) == binding
+
+
 def test_import_shows_progress_before_guest_provisioning(tmp_path, monkeypatch, capsys):
     source = repository(tmp_path / "checkout")
     lab = cli.Sandbox("limactl", tmp_path, "campo-fixture")
