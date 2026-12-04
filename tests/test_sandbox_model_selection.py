@@ -156,8 +156,9 @@ def test_model_firewall_only_admits_selected_private_addresses(tmp_path):
     )
 
 
+@pytest.mark.parametrize("after_failure", [None, "retry", "revert"])
 def test_apply_updates_only_the_seeded_identity_and_retains_its_binding(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, after_failure
 ):
     directory = tmp_path / "team"
     directory.mkdir()
@@ -185,6 +186,32 @@ def test_apply_updates_only_the_seeded_identity_and_retains_its_binding(
     ]
     monkeypatch.setattr(managed_models, "docker", docker)
     monkeypatch.setattr(managed_models, "container", lambda *_: "fixture")
+    if after_failure is not None:
+        docker.side_effect = RuntimeError("PUT /api/config returned HTTP 503")
+        with pytest.raises(RuntimeError, match="HTTP 503"):
+            managed_models.reconcile(
+                directory, {"companyId": "c"}, api, default_changed=False
+            )
+        failed_payload = json.loads(docker.call_args.kwargs["data"])
+        marker = directory / "managed-models.json"
+        assert json.loads(marker.read_text()) == {"review-id": None}
+        docker.reset_mock(side_effect=True)
+        if after_failure == "revert":
+            write_json(tmp_path / "model-routes.json", {"default": default})
+        managed_models.reconcile(
+            directory, {"companyId": "c"}, api, default_changed=False
+        )
+        assert docker.call_count == 1
+        recovered = json.loads(docker.call_args.kwargs["data"])
+        assert recovered["profile"] == failed_payload["profile"]
+        if after_failure == "retry":
+            assert recovered == failed_payload
+        else:
+            assert recovered["key"] is None
+            assert recovered["config"]["model"]["default"] == "local"
+        assert json.loads(marker.read_text())["review-id"] is not None
+        return
+
     for _ in range(2):
         managed_models.reconcile(
             directory, {"companyId": "c"}, api, default_changed=False

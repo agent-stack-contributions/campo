@@ -126,6 +126,9 @@ def apply_agent(
         raise RuntimeError(
             f"Wait for {agent['name']}'s managed profile to become ready."
         )
+    # Remember a partially applied change even when reverting the first override.
+    applied[agent["id"]] = None
+    settings.atomic_json(marker, applied)
     docker(
         "exec",
         "-i",
