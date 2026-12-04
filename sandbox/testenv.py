@@ -367,7 +367,8 @@ def create(lab: "Sandbox", directory: Path, args: argparse.Namespace) -> None:
     directory.mkdir(parents=True, mode=0o700)
     try:
         prepare(directory, args, proxy)
-        start_qemu(directory, args.port, proxy and proxy["port"])
+        package_port = int(proxy["port"]) if proxy is not None else None
+        start_qemu(directory, args.port, package_port)
         wait_for_ssh(directory, args.port)
         route(lab, ports)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
