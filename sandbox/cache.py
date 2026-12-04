@@ -30,6 +30,7 @@ INPUTS = (
     "recipes/paperclip-reporting/compose.yml",
     "recipes/paperclip-cli/package.json",
     "recipes/paperclip-cli/pnpm-lock.yaml",
+    "recipes/paperclip-cli/pnpm-workspace.yaml",
     "sandbox/paperclip_cli.py",
     "recipes/runtime-images/build.sh",
     "recipes/runtime-images/pins.env",

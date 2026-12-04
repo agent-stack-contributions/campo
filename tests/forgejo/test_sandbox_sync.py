@@ -49,7 +49,7 @@ def test_sandbox_sync_preserves_review_and_advances_exact_main(forge, tmp_path):
         == 204
     )
     assert forge.api(
-        "reviewer", "POST", pull + "/reviews", {"event": "APPROVE", "commit_id": head}
+        "reviewer", "POST", pull + "/reviews", {"event": "APPROVED", "commit_id": head}
     )[0] in (200, 201)
     assert forge.api("owner", "POST", pull + "/merge", request)[0] in (200, 204)
     assert sandbox_forge.sync(repository, refresh, base, head, bundle) == {

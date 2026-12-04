@@ -1,0 +1,4 @@
+---
+overrides:
+  # Workers use the API client. Campo runs the server in its own container.
+  "paperclipai>@paperclipai/server": "-"

@@ -8,7 +8,6 @@ from typing import Any
 NAME = "paperclip-cli"
 TARGET = "/opt/campo-paperclip"
 COMMAND = TARGET + "/node_modules/.bin/paperclipai"
-SKILL = TARGET + "/skills/paperclip/SKILL.md"
 
 
 def build(image: str, destination: Path) -> None:
@@ -16,7 +15,7 @@ def build(image: str, destination: Path) -> None:
 
     destination.mkdir(parents=True, exist_ok=True)
     destination.chmod(0o755)
-    for name in ("package.json", "pnpm-lock.yaml"):
+    for name in ("package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"):
         shutil.copyfile(ROOT / "recipes" / NAME / name, destination / name)
     args = (
         "docker",
@@ -42,11 +41,24 @@ def build(image: str, destination: Path) -> None:
     )
     validate(destination)
     run(
-        *args[:2],
+        "docker",
+        "run",
+        "--rm",
         "--network=none",
-        *args[2:],
-        "-ec",
-        "./node_modules/.bin/paperclipai issue create --help",
+        "--user",
+        "11001:11001",
+        "--volume",
+        volume(destination),
+        "--workdir",
+        "/",
+        "--env",
+        "HOME=/tmp",
+        "--entrypoint",
+        COMMAND,
+        image,
+        "issue",
+        "create",
+        "--help",
     )
 
 
