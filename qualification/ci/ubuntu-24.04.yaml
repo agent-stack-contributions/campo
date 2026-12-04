@@ -16,6 +16,15 @@ provision:
     script: |
       #!/bin/bash
       set -euxo pipefail
+      docker_version=29.10.0
+      compose_version=5.8.0
+      # Lima runs system provisioning on every boot, including offline resumes.
+      if docker --version 2>/dev/null | grep -Fq "Docker version ${docker_version}," &&
+        [ "$(docker compose version --short 2>/dev/null)" = "$compose_version" ] &&
+        id -nG "{{.User}}" | grep -qw docker &&
+        systemctl is-enabled --quiet docker; then
+        exit 0
+      fi
       export DEBIAN_FRONTEND=noninteractive
       apt-get update -qq
       apt-get install -y --no-install-recommends ca-certificates curl git python3-venv rsync
@@ -23,10 +32,10 @@ provision:
         https://raw.githubusercontent.com/docker/docker-install/8ad27bd3ac871feabe62f1d926c4067800c1732f/install.sh \
         --output /tmp/docker-install.sh
       echo '77f623a9f23857ebc45a50e37696fc406e3a60bda4ef17399444f792ecf8895d  /tmp/docker-install.sh' | sha256sum --check
-      VERSION=29.10.0 sh /tmp/docker-install.sh
+      VERSION="$docker_version" sh /tmp/docker-install.sh
       mkdir -p /usr/local/lib/docker/cli-plugins
       curl --fail --silent --show-error --location \
-        https://github.com/docker/compose/releases/download/v5.8.0/docker-compose-linux-x86_64 \
+        "https://github.com/docker/compose/releases/download/v${compose_version}/docker-compose-linux-x86_64" \
         --output /usr/local/lib/docker/cli-plugins/docker-compose
       echo 'b8840f5008c447f41fce0a57ae3adeab42c89b1eb6e6012524bcabbfb4ffbaf6  /usr/local/lib/docker/cli-plugins/docker-compose' | sha256sum --check
       chmod 755 /usr/local/lib/docker/cli-plugins/docker-compose
