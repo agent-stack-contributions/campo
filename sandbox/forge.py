@@ -225,7 +225,7 @@ def sync(
 
 def open_sync_pull(repository: Repository, branch: str) -> dict[str, Any] | None:
     for page in count(1):
-        rows = repository.api.call(
+        rows: list[dict[str, Any]] = repository.api.call(
             f"{repository.route}/pulls?state=open&limit=50&page={page}"
         )
         if not rows:
