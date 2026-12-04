@@ -30,6 +30,7 @@
       adapterConfig:
         apiBaseUrl: "{{ organization_role.gateway_url }}"
         sessionKeyStrategy: run
+        # Keep the shared run budget so long tasks have the same default in the sandbox.
         timeoutSec: "{{ organization_role.task_timeout_seconds | default(stack_hermes_gateway_timeout_seconds) }}"
         apiKey:
           type: secret_ref

@@ -17,6 +17,18 @@ applying the same configuration twice keeps identities and existing work. Update
 README when the path it shows changes. Keep builder and recovery steps in their own
 guides.
 
+## Document the reason
+
+When you change a limit, default, workaround or unusual behavior, explain the choice if
+the reason isn't clear from the code. Name the constraint, failure or trade-off that
+shaped it. Where it helps, say what could break or what to test before changing it
+again. Skip comments that repeat the code.
+
+Keep the reason next to the choice. If it spans files, link to a short design note. For
+files that can't carry comments, use the schema description or link to a guide from the
+nearest authored file. Put supporting evidence in the pull request and keep the reason
+in the repository so it survives the merge.
+
 ## Run the checks
 
 Run `mise run setup`, `mise run check` and `mise exec -- pytest -q` before opening a

@@ -6,8 +6,11 @@ force-exclude = true
 
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F", "I", "B", "UP", "A", "C4", "PT", "S", "C90", "PLR0912", "PLR0913", "PLR0915", "RUF", "PGH003", "PGH004"]
+extend-select = ["PLR2004"]
 
 [tool.ruff.lint.per-file-ignores]
+# Start with the VM launcher, where port and resource limits need clear names.
+"!sandbox/testenv.py" = ["PLR2004"]
 "tests/**" = ["S101"]
 "qualification/quality/**" = ["S101"]
 
