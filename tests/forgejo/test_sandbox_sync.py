@@ -19,7 +19,7 @@ def test_sandbox_sync_preserves_review_and_advances_exact_main(forge, tmp_path):
     api = Api(forge.origin)
     api.authenticate("fixture-owner", forge.tokens["owner"])
     repository = sandbox_forge.Repository(
-        api, "sandbox-sync", "fixture", "fixture-owner"
+        api, "sandbox-sync", "fixture", "sample-studio"
     )
     scratch = tmp_path / "import"
     scratch.mkdir()
@@ -31,7 +31,7 @@ def test_sandbox_sync_preserves_review_and_advances_exact_main(forge, tmp_path):
     refresh = tmp_path / "refresh"
     refresh.mkdir()
     proposed = sandbox_forge.sync(repository, refresh, base, head, bundle)
-    updated = "/repos/fixture-owner/sandbox-sync"
+    updated = "/repos/sample-studio/sandbox-sync"
     pull = f"{updated}/pulls/{proposed['number']}"
     assert proposed["head"] == head
     assert not proposed["merged"]
