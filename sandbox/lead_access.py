@@ -32,11 +32,12 @@ def enroll(directory: Path, forge: Api, repository: str) -> None:
         + access.read_secret(str(directory.parent / "paperclip-lead-key")).decode()
     )
     identity = lead.object("/api/agents/me")
-    agent = team.paperclip_owner(directory, policy).object(
-        "/api/agents/" + access.uuid(identity["id"])
-    )
+    owner = team.paperclip_owner(directory, policy)
+    agent = owner.object("/api/agents/" + access.uuid(identity["id"]))
+    project = owner.object("/api/projects/" + access.uuid(policy["projectId"]))
     if (
         agent["companyId"] != policy["companyId"]
+        or project["leadAgentId"] != agent["id"]
         or agent["adapterType"] != "hermes_gateway"
         or agent["adapterConfig"].get("apiBaseUrl") != "https://campo-hermes:8443"
         or agent["adapterConfig"].get("managedProfile")
