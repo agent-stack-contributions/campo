@@ -22,6 +22,7 @@ def test_team_starts_empty_and_keeps_registered_workers_isolated(tmp_path):
     registered = [(11001, 18642, 18643), (11002, 18644, 18645)]
     registry = tmp_path / "team" / team.REGISTRY
     registry.write_text(json.dumps([team.slot_entry(slot) for slot in registered]))
+    (tmp_path / "zulip-trust.pem").write_text("Fixture trust roots\n")
     overlay = team.compose(source, tmp_path, "fixture/hermes:local", bridge)
     assert team.compose(source, tmp_path, "fixture/hermes:local", bridge) == overlay
     assert env.read_text().count("HERMES_PROFILE_IMAGE=") == 1
@@ -66,6 +67,11 @@ def test_team_starts_empty_and_keeps_registered_workers_isolated(tmp_path):
         assert worker["depends_on"].keys() == {slot + "-store", "server"}
         assert "/run/secrets/hermes-admin" not in worker_mounts
         assert "/etc/paperclip" not in worker_mounts
+        assert worker["environment"]["SSL_CERT_FILE"] == "/run/zulip-trust.pem"
+        assert worker["environment"]["REQUESTS_CA_BUNDLE"] == "/run/zulip-trust.pem"
+        assert worker_mounts["/run/zulip-trust.pem"] == str(
+            tmp_path / "zulip-trust.pem"
+        )
         bridge_mount = next(
             mount
             for mount in worker["volumes"]

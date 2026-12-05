@@ -135,3 +135,20 @@ trusted host through the usual Campo delivery path.
 
 Before removing the previous sandbox, collect any candidate commits and decisions that
 still matter. Decide which agent memories to carry over.
+
+## Discuss a decision
+
+The Campo development seed includes `board: true`. The first repository import connects
+the four heads to the private **Campo Board** channel in Zulip, adds a Board Secretary
+profile, and starts the shared governance service. Each role uses its own Zulip
+identity. The board service keeps its credentials outside the profiles.
+
+To add the board to an existing development sandbox, add `board: true` to its YAML and
+apply the new Campo revision after its Paperclip runs settle. Campo keeps the seeded
+roles and their data. Removing the setting or setting it to `false` stops the governance
+service and retains the channel, profiles, and minutes.
+
+Open a new topic with a brief when you want a discussion before implementing a change.
+Ask the lead to bring in the heads, the secretary to record the outcome, and name any
+draft or experiment that should become a Paperclip ticket. See the
+[meeting commands](../recipes/board-governance/README.md#hold-an-ad-hoc-meeting).

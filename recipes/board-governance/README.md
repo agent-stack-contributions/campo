@@ -26,3 +26,49 @@ IDs. Standing heads come from the site's role policy.
 Before changing an existing installation, back up the database and save the old unit and
 site inputs. Keep one service active for the socket and database. After switching, check
 a socket snapshot and an unauthorized caller before removing the old files.
+
+## Hold an ad hoc meeting
+
+The
+[Campo development sandbox](../../docs/development-organization.md#discuss-a-decision)
+sets up a private **Campo Board** channel with the Project Lead, the standing heads and
+a separate Board Secretary. The service uses its own credentials to publish meeting
+records and deliver follow-ups. For an existing installation, configure `meeting_lead`
+and `meeting_secretary_id` in the Zulip layout. Map both accounts to the policy roster.
+Keep the secretary's Hermes identity separate from the service account.
+
+The chair or lead opens a fresh topic in the board channel and posts this message:
+
+```text
+Convene board
+Title: Project principles
+
+Compare the proposed principles and record the open questions. Ask Engineering
+to draft the agreed version after the discussion.
+```
+
+The service mentions the lead in that topic. The lead invites each head to contribute
+and uses mentions to hand off turns. When the discussion is ready to close, the lead
+asks the secretary to post a message starting with `Board minutes` on its own line,
+followed by the summary. Only the secretary's Zulip account can file minutes.
+
+If a head, the lead or the chair wants a vote, post `Call board vote` followed by
+`Motion: <proposal>` and an optional `Alternative: <alternative>` in the meeting topic.
+The service opens a ballot topic. Only standing heads can vote. The existing majority
+and deadline rules apply.
+
+After the minutes are posted and any vote concludes, the chair or lead posts
+`Close board`. To authorize one follow-up, include these three lines:
+
+```text
+Close board
+Follow-up: Draft the project principles
+Assign to: engineering
+Description: Draft the agreed principles for review in the project repository.
+```
+
+Use the assignee's role ID from the board policy. The role needs a Paperclip agent ID in
+that policy. In the sandbox, the service can file tickets only under the **Board
+follow-ups** parent and assign them only to the roster. The service links the ticket and
+the minutes in its closing message. When the meeting ends without a follow-up, the
+closing message links the minutes alone.

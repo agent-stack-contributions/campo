@@ -1,0 +1,179 @@
+"""Exercise the existing board service with synthetic Zulip and Paperclip records."""
+
+import importlib
+import json
+import ssl
+from contextlib import closing
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+RECIPE = Path(__file__).resolve().parents[1] / "recipes/board-governance"
+CHANNEL = 14
+TOPIC = "Shared project principles"
+OPEN = (
+    "Convene board\nTitle: Project principles\n\nCompare two ways to start the project."
+)
+
+
+@pytest.fixture
+def service(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(RECIPE))
+    control = importlib.import_module("control")
+    modules = importlib.import_module("board_zulip")
+    bridge = importlib.import_module("bridge")
+    policy_path = tmp_path / "policy.json"
+    policy_path.write_text(
+        json.dumps(
+            {
+                "actors": {
+                    "chair": {"kind": "chair", "name": "Chair"},
+                    "lead": {"kind": "chief", "name": "Lead"},
+                    "engineering": {
+                        "kind": "head",
+                        "name": "Engineering",
+                        "paperclip_agent_id": "00000000-0000-4000-8000-000000000003",
+                    },
+                    "product": {"kind": "head", "name": "Product"},
+                    "secretary": {"kind": "secretary", "name": "Secretary"},
+                },
+                "department_hosts": {},
+            }
+        )
+    )
+    layout = {
+        "timezone": "UTC",
+        "runner_actor": "lead",
+        "meeting_lead": "lead",
+        "email": "board@example.test",
+        "secretary_id": 6,
+        "meeting_secretary_id": 5,
+        "channel": CHANNEL,
+        "web_url": "https://chat.example.test",
+        "standing_heads": ["engineering", "product"],
+        "accounts": {
+            "1": "chair",
+            "2": "lead",
+            "3": "engineering",
+            "4": "product",
+            "5": "secretary",
+        },
+    }
+    db = control.Control(tmp_path / "board.sqlite", policy_path)
+    monkeypatch.setattr(ssl, "create_default_context", lambda **_kwargs: None)
+    zulip = modules.ZulipAuthority(db, layout, "", "", "https://work.example.test")
+    paperclip = bridge.Board(
+        db,
+        "00000000-0000-4000-8000-000000000001",
+        "00000000-0000-4000-8000-000000000002",
+        "",
+        "https://work.example.test",
+    )
+    return zulip, paperclip
+
+
+def message(number, sender, content, *, topic=TOPIC):
+    return {
+        "id": number,
+        "sender_id": sender,
+        "content": content,
+        "stream_id": CHANNEL,
+        "type": "stream",
+        "subject": topic,
+        "timestamp": datetime(2026, 12, 1, 10, tzinfo=UTC).timestamp(),
+    }
+
+
+def test_discussion_without_vote_persists_minutes_and_delivers_one_assigned_ticket(
+    service, monkeypatch
+):
+    zulip, paperclip = service
+    paperclip.meeting_parent = "00000000-0000-4000-8000-000000000004"
+    dispatched = []
+    issues: list[dict[str, Any]] = []
+
+    def post(channel, topic, content):
+        dispatched.append((channel, topic, content))
+        return 200 + len(dispatched)
+
+    def issue_api(_route, method, body):
+        assert method == "POST"
+        assert body["parentId"] == paperclip.meeting_parent
+        assert "projectId" not in body
+        issue = dict(body, identifier="TEAM-1", projectId=paperclip.project)
+        if issues:
+            assert issues[0]["idempotencyKey"] == issue["idempotencyKey"]
+            return issues[0]
+        issues.append(issue)
+        return issue
+
+    monkeypatch.setattr(zulip, "post", post)
+    monkeypatch.setattr(paperclip, "api", issue_api)
+    ingest = zulip.governance.ingest
+    opened = ingest(message(100, 1, OPEN))
+    assert ingest(message(100, 1, OPEN)) == opened
+    zulip.publish()
+    zulip.publish()
+    assert len(dispatched) == 1
+    assert "@**Lead|2**" in dispatched[0][2]
+    with pytest.raises(ValueError, match="only the chair or lead can close"):
+        ingest(message(101, 3, "Close board"))
+    with pytest.raises(ValueError, match="ask the secretary for minutes"):
+        ingest(message(102, 2, "Close board"))
+    with pytest.raises(ValueError, match="minutes must come from the secretary"):
+        ingest(message(103, 2, "Board minutes\nFalse summary."))
+    minutes = ingest(message(104, 5, "Board minutes\nAgreement on a small experiment."))
+    assert minutes["minutes_message"] == 104
+    assert minutes["minutes"] == "Agreement on a small experiment."
+    close = message(
+        105,
+        2,
+        "Close board\nFollow-up: Draft the concept\nAssign to: engineering\n"
+        "Description: Draft the agreed concept for review.",
+    )
+    assert ingest(close)["state"] == "closed"
+    assert ingest(close)["state"] == "closed"
+    zulip.publish()
+    assert len(dispatched) == 1
+    assert paperclip.flush() == {"commitment-meeting-meeting-100": "TEAM-1"}
+    # Reconcile a lost local acknowledgement against the native Paperclip issue.
+    with closing(paperclip.control.connect()) as db, db:
+        db.execute("UPDATE outbox SET delivered=NULL")
+    assert paperclip.flush() == {"commitment-meeting-meeting-100": "TEAM-1"}
+    zulip.publish()
+    zulip.publish()
+    assert len(issues) == 1
+    assert len(dispatched) == 2
+    assert issues[0]["assigneeAgentId"] == "00000000-0000-4000-8000-000000000003"
+    assert "/near/104" in issues[0]["description"]
+    assert "TEAM-1" in dispatched[-1][2]
+
+
+def test_optional_vote_uses_existing_ballots_and_leaves_the_meeting_open(
+    service, monkeypatch
+):
+    zulip, _ = service
+    monkeypatch.setattr(zulip, "post", lambda *_args: 100)
+    ingest = zulip.governance.ingest
+    ingest(message(10, 2, OPEN))
+    motion = ingest(
+        message(11, 3, "Call board vote\nMotion: Start with a small experiment")
+    )
+    assert motion["state"] == "voting"
+    zulip.publish()
+    topic = motion["vote_topic"]
+    ingest(message(101, 5, "Board minutes\nThe heads proposed a small experiment."))
+    with pytest.raises(ValueError, match="a vote is still open"):
+        ingest(message(102, 2, "Close board"))
+    with pytest.raises(ValueError, match="standing board seat"):
+        ingest(message(103, 2, "Vote approve", topic=topic))
+    ingest(message(104, 3, "Vote approve", topic=topic))
+    ingest(message(105, 4, "Vote approve", topic=topic))
+    zulip.governance.tally(datetime(2026, 12, 1, 11, tzinfo=UTC))
+    current = zulip.governance.snapshot()
+    assert current["motion"][0]["state"] == "approved"
+    assert current["session"][0]["state"] == "open"
+    assert not current["action"]
+    assert ingest(message(106, 1, "Close board"))["state"] == "closed"

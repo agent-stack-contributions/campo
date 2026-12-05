@@ -11,6 +11,7 @@ from typing import Any
 from urllib.parse import quote, urlsplit
 from zoneinfo import ZoneInfo
 
+import ad_hoc
 from control import (
     Control,
     Rejected,
@@ -33,7 +34,7 @@ HEADERS = {
     "Amend motion",
     "Close expert session",
     "Chair decision",
-}
+} | ad_hoc.HEADERS
 ACTIONS = {"none", "reserved", "tool-promote", "delegate", "resolve-expert-topic"}
 ITEM_TYPES = {"decision", "discussion", "information"}
 ZULIP_TOPIC_LIMIT = 60
@@ -230,8 +231,18 @@ class Governance:
             "submit an original, unedited message",
         )
         author = self.layout["accounts"].get(str(message["sender_id"]))
-        require(author in self.conveners, "sender has no board role")
         content = message["content"].strip()
+        header = content.partition("\n")[0]
+        is_meeting_request = header in ad_hoc.HEADERS
+        require(
+            author in self.conveners
+            or (
+                header == "Board minutes"
+                and author
+                and message["sender_id"] == self.layout.get("meeting_secretary_id")
+            ),
+            "sender has no board role",
+        )
         msg_id = int(message["id"])
         now = datetime.fromtimestamp(message["timestamp"], UTC)
         with closing(self.control.connect()) as db, db:
@@ -240,7 +251,10 @@ class Governance:
             prior = read(db, "board-inbox", key)
             if prior:
                 return prior
-            if message["type"] == "private":
+            if is_meeting_request:
+                require(message["type"] == "stream", "use the board channel")
+                result = ad_hoc.meeting(db, self, author, message, now)
+            elif message["type"] == "private":
                 require(
                     {row["id"] for row in message["display_recipient"]}
                     == {message["sender_id"], self.layout["secretary_id"]},
@@ -572,6 +586,11 @@ class Governance:
             "the motion has not been published for amendment",
         )
         item = load(db, "board-item", old["item"])
+        if item.get("ad_hoc"):
+            require(
+                not {"Action", "Arguments"} & data.keys(),
+                "authorize an ad hoc follow-up when you close the meeting",
+            )
         values = {
             "Owner": old["owner"],
             "Affected": ",".join(old["affected"]),
@@ -699,7 +718,11 @@ class Governance:
                 motion.update(state=status, ballots=ballots, closed_at=now.isoformat())
                 store(db, "board-motion", motion["id"], motion)
                 item = load(db, "board-item", motion["item"])
-                item["state"] = "queued" if status == "deferred" else status
+                item["state"] = (
+                    "queued"
+                    if status == "deferred" and not item.get("ad_hoc")
+                    else status
+                )
                 store(db, "board-item", item["id"], item)
                 if status == "approved" and motion["route"] != "none":
                     action = {
@@ -734,6 +757,8 @@ class Governance:
 
     def finish_session(self, db: sqlite3.Connection, week: str) -> Any:
         session = load(db, "board-session", week)
+        if session.get("ad_hoc"):
+            return
         if all(
             load(db, "board-item", entry["id"])["state"] != "scheduled"
             for entry in session["agenda"]

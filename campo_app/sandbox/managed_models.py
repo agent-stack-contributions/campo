@@ -12,7 +12,7 @@ from campo_app.sandbox.services import Api, container, docker
 # worker never gets this port's token. Native stop refuses live Hermes sessions.
 RECONFIGURE = """
 const fs = require("node:fs");
-const {slot, profile, config, key, keyEnv} = JSON.parse(fs.readFileSync(0, "utf8"));
+const {slot, profile, config, key, keyEnv, environment = {}} = JSON.parse(fs.readFileSync(0, "utf8"));
 const auth = fs.readFileSync(slot.adminTokenFile, "utf8").trim();
 async function request(path, method = "GET", data, allowMissing = false) {
     const response = await fetch(new URL(path, slot.adminUrl), {
@@ -54,9 +54,14 @@ async function gatewayAction(verb) {
         for (let i = 0; i < 30 && (await status()).gateway_running; i++) await sleep();
         if ((await status()).gateway_running) throw Error("Profile did not stop");
     }
-    const env = {profile, key: keyEnv};
-    if (key !== null) await request("/api/env", "PUT", {...env, value: key});
-    else await request("/api/env", "DELETE", env, true);
+    if (keyEnv) {
+        const env = {profile, key: keyEnv};
+        if (key !== null) await request("/api/env", "PUT", {...env, value: key});
+        else await request("/api/env", "DELETE", env, true);
+    }
+    for (const [key, value] of Object.entries(environment)) {
+        await request("/api/env", "PUT", {profile, key, value});
+    }
     await request("/api/config" + suffix, "PUT", {config});
     // A native start also recovers a supervisor left down by an interrupted apply.
     await gatewayAction("start");

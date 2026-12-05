@@ -35,7 +35,7 @@ async function put(path, body) {
 }
 (async () => {
     await put(`/api/profiles/${profile}/soul`, { content: instructions });
-    await put("/api/env", { profile, key: "PAPERCLIP_API_KEY", value: token });
+    if (token) await put("/api/env", { profile, key: "PAPERCLIP_API_KEY", value: token });
 })().catch(() => { process.exitCode = 1; });
 """
 

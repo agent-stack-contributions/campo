@@ -209,6 +209,15 @@ def register_services(
             *paperclip_cli.mounts(team.parent),
         ],
     }
+    trust = team.parent / "zulip-trust.pem"
+    if trust.is_file():
+        # urllib and requests read process-level trust settings. Share the public
+        # CA with the worker, while the named profile keeps its own bot key.
+        target = "/run/zulip-trust.pem"
+        services[prefix]["environment"].update(
+            SSL_CERT_FILE=target, REQUESTS_CA_BUNDLE=target
+        )
+        services[prefix]["volumes"].append(f"{trust}:{target}:ro")
     services[prefix + "-dashboard"] = {
         "extends": {"file": str(base), "service": "dashboard"},
         "network_mode": f"service:{prefix}",

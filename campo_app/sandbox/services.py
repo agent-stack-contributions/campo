@@ -250,6 +250,16 @@ def zulip_bot(api: Api) -> dict[str, Any]:
     return {"email": bot["username"], "api_key": bot["api_key"]}
 
 
+def stage_zulip_trust(directory: Path) -> None:
+    certificate = directory / "zulip.crt"
+    if not certificate.is_file():
+        return
+    bundle = directory / "zulip-trust.pem"
+    public = Path("/etc/ssl/certs/ca-certificates.crt").read_bytes()
+    bundle.write_bytes(public + b"\n" + certificate.read_bytes())
+    bundle.chmod(0o644)
+
+
 def forgejo_owner(api: Api, email: str, password: str) -> None:
     wait_for_http(api, FORGEJO_HEALTH_PATH)
     api.authenticate("owner", password)
@@ -309,6 +319,8 @@ def owner_setup(
         )
     )
     zulip = Api(origins["zulip"], cert)
+    if with_agent:
+        stage_zulip_trust(directory)
     zulip_owner(zulip, email, token("zulip-password"))
     forgejo_owner(Api(origins["forgejo"]), email, token("forgejo-password"))
     (directory / "credentials.txt").write_text(

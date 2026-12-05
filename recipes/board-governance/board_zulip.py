@@ -15,6 +15,7 @@ from http.client import HTTPSConnection
 from typing import Any
 from urllib.parse import urlencode
 
+from ad_hoc import FOLLOWUP_PREFIX
 from board_governance import BALLOTS, HEADERS, Governance, read, rows, topic_link
 from control import (
     Control,
@@ -41,12 +42,17 @@ EXPERT_ADMIN_SETTINGS = (
 
 class LocalHTTPS(HTTPSConnection):
     def __init__(self, layout: dict[str, Any], context: ssl.SSLContext) -> None:
-        super().__init__(layout["tls_host"], timeout=8, context=context)
+        super().__init__(
+            layout["tls_host"],
+            port=layout.get("lan_port", 443),
+            timeout=8,
+            context=context,
+        )
         self.address = layout["lan_address"]
         self.tls_context = context
 
     def connect(self) -> None:
-        connection = socket.create_connection((self.address, 443), self.timeout)
+        connection = socket.create_connection((self.address, self.port), self.timeout)
         with connection:
             self.sock = self.tls_context.wrap_socket(
                 connection, server_hostname=self.host
@@ -351,7 +357,65 @@ class ZulipAuthority:
         items = {item["id"]: item for item in self.project("board-item")}
         motions = self.project("board-motion")
         self.publish_motions(channel, motions)
+        self.publish_meetings(channel)
         self.publish_minutes(channel, items, motions)
+
+    def publish_meetings(self, channel: int) -> None:
+        for session in self.project("board-session"):
+            if not session.get("ad_hoc"):
+                continue
+            key = session["id"]
+            if session["state"] == "open" and not self.saved(
+                "board-publication", f"{key}:open"
+            ):
+                lead = self.layout["meeting_lead"]
+                roster = self.control.policy["actors"]
+                heads = ", ".join(
+                    f"{roster[seat]['name']} (Zulip ID {self.users[seat]})"
+                    for seat in sorted(self.governance.heads)
+                )
+                secretary = self.layout["meeting_secretary_id"]
+                seat = self.layout["accounts"][str(secretary)]
+                name = roster[seat]["name"]
+                message = self.post(
+                    channel,
+                    session["topic"],
+                    f"{self.mention(lead)} Please lead this discussion. Invite the "
+                    f"heads to respond here: {heads}. Use a Zulip mention when asking "
+                    "someone to take a turn. Ask the secretary for minutes when ready "
+                    f"to close: {name} (Zulip ID {secretary}).",
+                )
+                self.write("board-publication", f"{key}:open", message)
+            if session["state"] == "closed" and not self.saved(
+                "board-publication", f"{key}:minutes"
+            ):
+                self.publish_meeting_close(channel, session)
+
+    def mention(self, seat: str) -> str:
+        name = self.control.policy["actors"][seat]["name"]
+        return f"@**{name}|{self.users[seat]}**"
+
+    def publish_meeting_close(self, channel: int, session: dict[str, Any]) -> None:
+        key = session["id"]
+        url = topic_link(
+            self.layout["web_url"],
+            channel,
+            session["topic"],
+            session["minutes_message"],
+        )
+        body = f"**Meeting closed** · [Secretary's minutes]({url})"
+        if "assignee" in session:
+            with closing(self.control.connect()) as db:
+                delivered = db.execute(
+                    "SELECT delivered FROM outbox WHERE id=?",
+                    (FOLLOWUP_PREFIX + key,),
+                ).fetchone()
+            if not delivered or not delivered[0]:
+                return
+            issue = delivered[0]
+            body += f" · [Paperclip {issue}]({self.paperclip}/issues/{issue})"
+        message = self.post(channel, session["topic"], body)
+        self.write("board-publication", f"{key}:minutes", message)
 
     def publish_motions(self, channel: int, motions: list[dict[str, Any]]) -> None:
         for motion in motions:
@@ -366,6 +430,14 @@ class ZulipAuthority:
                     f"in a separate message. The board needs {self.governance.approvals_required} approvals. "
                     f"Voting closes when all {len(self.governance.heads)} heads vote or at {motion['deadline']}."
                 )
+                if motion["week"].startswith("meeting-"):
+                    discussion = topic_link(
+                        self.layout["web_url"], channel, motion["topic"]
+                    )
+                    head_mentions = " ".join(
+                        self.mention(seat) for seat in sorted(self.governance.heads)
+                    )
+                    body += f"\n\n{head_mentions}\n[Meeting discussion]({discussion})"
             elif state == "superseded":
                 body = f"**Superseded.** {motion['amendment_reason']} Please vote in the new revision."
             else:
@@ -389,7 +461,11 @@ class ZulipAuthority:
     ) -> None:
         for session in self.project("board-session"):
             marker = f"{session['id']}:minutes"
-            if session["state"] != "closed" or self.saved("board-publication", marker):
+            if (
+                session.get("ad_hoc")
+                or session["state"] != "closed"
+                or self.saved("board-publication", marker)
+            ):
                 continue
             decisions = []
             pending = False
