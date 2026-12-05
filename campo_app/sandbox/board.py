@@ -137,6 +137,8 @@ def chat_roster(
         zulip, [owner["user_id"], *(account["id"] for account in accounts.values())]
     )
     target = urlsplit(zulip.origin)
+    # A portless HTTPS endpoint uses 443 for the board's direct TLS connection.
+    port = target.port if target.port is not None else 443
     return {
         "channel": channel,
         "accounts": {str(owner["user_id"]): "chair"}
@@ -156,7 +158,7 @@ def chat_roster(
         "email": accounts["service"]["email"],
         "tls_host": target.hostname,
         "lan_address": "127.0.0.1",
-        "lan_port": target.port,
+        "lan_port": port,
         "web_url": f"https://{authority}",
     }, accounts
 
@@ -267,6 +269,7 @@ def paperclip_service_key(path: Path, api: Api, managed: dict[str, Any]) -> str:
         "Campo Board Service",
         {
             "adapterType": "process",
+            # The bridge key files tickets. Retest that assignments don't start runs.
             "runtimeConfig": {
                 "heartbeat": {"enabled": False, "wakeOnAssignment": False}
             },

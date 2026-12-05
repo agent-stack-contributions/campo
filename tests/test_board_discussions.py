@@ -10,12 +10,46 @@ from typing import Any
 
 import pytest
 
+from campo_app.sandbox import board, board_chat
+from campo_app.sandbox.services import Api
+
 RECIPE = Path(__file__).resolve().parents[1] / "recipes/board-governance"
 CHANNEL = 14
 TOPIC = "Shared project principles"
 OPEN = (
     "Convene board\nTitle: Project principles\n\nCompare two ways to start the project."
 )
+
+
+@pytest.mark.parametrize(
+    ("origin", "expected_port"),
+    [("https://chat.example.test", 443), ("https://chat.example.test:50443", 50443)],
+)
+def test_board_layout_uses_https_port(origin, expected_port, monkeypatch):
+    zulip = Api(origin)
+    monkeypatch.setattr(zulip, "object", lambda _route: {"user_id": 1})
+    ids = {"campo": 2, "campo-board-secretary": 3, "campo-board": 4}
+    monkeypatch.setattr(
+        board_chat,
+        "bot",
+        lambda _api, short, _name, _cert: {
+            "id": ids[short],
+            "email": f"{short}@example.test",
+        },
+    )
+    monkeypatch.setattr(board_chat, "channel", lambda _api, _ids: CHANNEL)
+    actors = {
+        "chair": {"name": "Chair", "kind": "chair"},
+        board.LEAD: {"name": "Lead", "kind": "chief"},
+        board.SECRETARY: {"name": "Secretary", "kind": "secretary"},
+    }
+
+    layout, _ = board.chat_roster(
+        zulip, Path("fixture.pem"), actors, "chat.example.test"
+    )
+
+    assert layout["tls_host"] == "chat.example.test"
+    assert layout["lan_port"] == expected_port
 
 
 @pytest.fixture
