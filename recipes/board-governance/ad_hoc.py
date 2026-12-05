@@ -72,7 +72,7 @@ def meeting(db: Any, board: Any, actor: str, message: Any, now: Any) -> Any:
 
 
 def vote_item(db: Any, session: Any, actor: str, message: Any) -> dict[str, Any]:
-    from board_governance import fields
+    from board_governance import ALTERNATIVE_LIMIT, MOTION_LIMIT, fields
 
     values = fields(
         message["content"], "Call board vote", {"Motion", "Alternative"}, {"Motion"}
@@ -86,8 +86,8 @@ def vote_item(db: Any, session: Any, actor: str, message: Any) -> dict[str, Any]
         "owner": actor,
         "question": session["brief"],
         "ad_hoc": True,
-        "motion": text(values["Motion"], 460),
-        "alternatives": text(values["Alternative"], 400)
+        "motion": text(values["Motion"], MOTION_LIMIT),
+        "alternatives": text(values["Alternative"], ALTERNATIVE_LIMIT)
         if values.get("Alternative")
         else "",
         "route": "none",

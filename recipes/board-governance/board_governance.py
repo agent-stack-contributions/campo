@@ -38,6 +38,12 @@ HEADERS = {
 ACTIONS = {"none", "reserved", "tool-promote", "delegate", "resolve-expert-topic"}
 ITEM_TYPES = {"decision", "discussion", "information"}
 ZULIP_TOPIC_LIMIT = 60
+# Both meeting types publish the same Zulip ballot. Keep the motion and
+# alternative short enough to read with the voting instructions and mentions.
+# Before raising these limits, test ballot publication and amendment with both
+# fields full and all heads mentioned.
+MOTION_LIMIT = 460
+ALTERNATIVE_LIMIT = 400
 
 
 def calendar(week: str, zone: ZoneInfo) -> Any:
@@ -186,8 +192,8 @@ def specification(
         "affected": affected,
         "route": route,
         "arguments": arguments,
-        "motion": text(values.get("Motion") or values["Question"], 460),
-        "alternatives": text(values["Alternatives"], 400)
+        "motion": text(values.get("Motion") or values["Question"], MOTION_LIMIT),
+        "alternatives": text(values["Alternatives"], ALTERNATIVE_LIMIT)
         if values.get("Alternatives")
         else "",
         "review": text(values["Review"], 120) if values.get("Review") else "",
