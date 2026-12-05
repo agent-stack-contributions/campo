@@ -1,6 +1,7 @@
 # Working on Campo
 
-Read the [reference architecture](docs/architecture.md#reference-deployment) and
+Read the [Campo vision](docs/vision.md), the
+[reference architecture](docs/architecture.md#reference-deployment), and the
 [contributor guide](CONTRIBUTING.md) before changing how Campo installs or runs.
 
 - Keep the sandbox and host deployments on the shared recipes and component pins.

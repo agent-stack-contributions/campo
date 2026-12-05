@@ -5,6 +5,10 @@ keys and sessions. Zulip is where people and agents talk. Hindsight gives enroll
 profiles private memory. Forgejo hosts repositories and enforces reviews and checks on
 protected branches.
 
+These services give a team identities and places to keep its work and decisions. The
+[Campo vision](vision.md) describes how teams could build on them to learn and carry a
+purpose over time.
+
 ```mermaid
 flowchart LR
   Owner --> Paperclip

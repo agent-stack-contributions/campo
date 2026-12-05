@@ -4,6 +4,16 @@ Use supported platform settings first. Reuse maintained tools before adding code
 changes focused and add a regression test for each bug fix. Use synthetic data in tests
 and examples. Explain changes to permissions, storage and public APIs.
 
+## Design toward the vision
+
+The [Campo vision](docs/vision.md) sets the direction for the project. Favor designs
+that help a team carry work and lessons across sessions, make decisions within its
+grants, and leave a record others can learn from. When adding an approval, explain what
+decision it protects and who has the authority to make it.
+
+Describe what the current release does in guides and examples. Call future behavior a
+goal until people can use it.
+
 ## Keep the default path working
 
 Use the [reference deployment](docs/architecture.md#reference-deployment) when choosing
