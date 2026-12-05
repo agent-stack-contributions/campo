@@ -62,13 +62,13 @@ Require independent review for each pull request. Bring in the other heads when 
 touches their area. A five-person approval rule on every change would delay routine
 fixes and turn specialist review into a formality.
 
-| Event                                                   | Bring in                                       | What to record                                                                           |
-| ------------------------------------------------------- | ---------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| New capability or a change to the default experience    | Product and Architecture before implementation | Who needs it, what success looks like and which platform owns the behavior.              |
-| Shared recipe, integration, permissions or data changes | Architecture and Quality before implementation | The native options considered, the access boundary and the smallest test that checks it. |
-| User-visible setup, upgrade or recovery changes         | Product and Quality during rehearsal           | A real run through the guide, the steps an operator still has to do and any gaps.        |
-| Routine change ready to merge                           | An independent reviewer                        | Reviewed commit, checks run and any requested changes.                                   |
-| Changes to agreed limits or protection, and publication | Owner before the decision takes effect         | The decision and its limits.                                                             |
+| Event                                                                             | Bring in                                       | What to record                                                                           |
+| --------------------------------------------------------------------------------- | ---------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| New capability or a change to the default experience                              | Product and Architecture before implementation | Who needs it, what success looks like and which platform owns the behavior.              |
+| Shared recipe, integration, permissions or data changes                           | Architecture and Quality before implementation | The native options considered, the access boundary and the smallest test that checks it. |
+| User-visible setup, upgrade or recovery changes                                   | Product and Quality during rehearsal           | A real run through the guide, the steps an operator still has to do and any gaps.        |
+| Routine change ready to merge                                                     | An independent reviewer                        | Reviewed commit, checks run and any requested changes.                                   |
+| Changes to agreed limits, external access or protection, and decisions to publish | Owner before the decision takes effect         | The decision and its limits.                                                             |
 
 Start with Paperclip assignments and Forgejo review requests. Use Zulip mentions where
 the profiles have chat access. The Project Lead assigns review work in Paperclip when a
