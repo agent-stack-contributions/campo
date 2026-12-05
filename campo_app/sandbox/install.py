@@ -29,6 +29,7 @@ from campo_app.sandbox.services import (
     Agent,
     activate_agent,
     owner_setup,
+    stage_zulip_trust,
     wait,
 )
 from campo_app.sandbox.settings import atomic_json
@@ -654,6 +655,7 @@ def prepare_team(
 ) -> None:
     file = PRIVATE / "paperclip.compose.json"
     overlay = json.loads(file.read_text())
+    stage_zulip_trust(PRIVATE)
     addition = team.compose(ROOT, PRIVATE, image, STATE / "paperclip/task-helper")
     server = overlay["services"]["server"]
     server["environment"].update(addition["services"]["server"].pop("environment"))

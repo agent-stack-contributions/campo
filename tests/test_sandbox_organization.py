@@ -23,6 +23,7 @@ def test_examples_load_as_sandbox_seeds(name, peers):
         ROOT / f"examples/sandbox/{name}.yml", default_revision=lambda: "a" * 40
     )
     assert [peer["id"] for peer in loaded["organization"]["peers"]] == peers
+    assert loaded.get("board", False) is (name == "campo-development")
     assert settings.applied(loaded) == loaded
 
 

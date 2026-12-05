@@ -203,11 +203,16 @@ def load(
             "packages",
             "access",
             "organization",
+            "board",
         },
         "sandbox",
     )
     if "organization" in conf:
         organization_seed(conf["organization"])
+    if "board" in conf and type(conf["board"]) is not bool:
+        raise ValueError("board must be true or false")
+    if conf.get("board") and not conf.get("organization", {}).get("peers"):
+        raise ValueError("board requires a seeded organization with peers")
     plan = model_plan(conf, path.parent)
     if "organization" in conf and plan["model"] is None:
         raise ValueError("organization requires a model")
@@ -240,6 +245,7 @@ def load(
             else {}
         ),
         **({"access": access} if access else {}),
+        **({"board": conf["board"]} if "board" in conf else {}),
         **(
             {"packages": package_settings(conf.get("packages"), path.parent)}
             if "packages" in conf
@@ -269,6 +275,8 @@ def applied(state: dict[str, Any]) -> dict[str, Any]:
         config["access"] = browser_access(state["access"], Path.cwd())
     if "organization" in state:
         config["organization"] = organization_seed(state["organization"])
+    if "board" in state:
+        config["board"] = state["board"]
     return config
 
 

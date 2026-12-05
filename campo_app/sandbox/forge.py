@@ -336,6 +336,13 @@ def lock() -> None:
     guarded_network(offline=True)
 
 
+def finish_board() -> None:
+    from campo_app.sandbox import board, guest, install
+
+    if (PRIVATE / board.ENABLED).is_file():
+        board.reconcile(guest.inventory(), guest.tools_for(install.ROOT))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["add", "sync", "export"])
@@ -359,6 +366,7 @@ def main() -> None:
                 organization.protect(forge, args.alias)
                 lead_access.enroll(PRIVATE / "team", forge, args.alias)
                 organization.enroll(PRIVATE / "team", forge, args.alias)
+                finish_board()
                 print(f"Linked {repository.owner}/{args.alias} to the Sandbox project.")
         elif args.action == "sync":
             if len(selection) not in (1, 2):

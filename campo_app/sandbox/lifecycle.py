@@ -96,7 +96,7 @@ def operation(lab: "Sandbox", desired: dict[str, Any]) -> tuple[str, dict[str, A
         )
     mode = update_operation(old, previous, desired)
     target = old | desired
-    for field in ("packages", "agent_models"):
+    for field in ("packages", "agent_models", "board"):
         if field not in desired:
             target.pop(field, None)
     return mode, target
@@ -237,6 +237,11 @@ def print_apply_result(lab: "Sandbox", target: dict[str, Any], mode: str) -> Non
         )
         if target.get("model"):
             print("Then in Paperclip, open Sandbox and assign a task to Campo Agent.")
+    if target.get("board"):
+        print(
+            "\nUse the private Campo Board channel in Zulip after importing a repository. "
+            "See docs/development-organization.md#discuss-a-decision."
+        )
 
 
 def apply(lab: "Sandbox", file: Path) -> None:

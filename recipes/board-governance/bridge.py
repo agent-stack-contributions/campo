@@ -22,8 +22,9 @@ from typing import Any, cast
 # Isolated Python trusts only this operator-installed directory.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from ad_hoc import FOLLOWUP_PREFIX
 from board_zulip import ZulipAuthority
-from control import MAX_FRAME, Control, Rejected, canon, exact
+from control import MAX_FRAME, Control, Rejected, canon, exact, load
 
 SYNC_SECONDS = 30
 PUBLISHED_RECORDS = ("objective-", "decision-", "commitment-")
@@ -31,6 +32,7 @@ PUBLISHED_RECORDS = ("objective-", "decision-", "commitment-")
 
 class Board:
     port = 3100
+    meeting_parent: str | None = None
 
     def __init__(
         self,
@@ -73,6 +75,8 @@ class Board:
                 )
                 if row[0].startswith(PUBLISHED_RECORDS)
             ]
+            self.deliver_meetings(db, route, records)
+            records = [row for row in records if not row[0].startswith(FOLLOWUP_PREFIX)]
             if records:
                 issues = self.api(f"{route}?projectId={self.project}")
                 by_marker = {
@@ -128,6 +132,50 @@ class Board:
                 for key, identifier in db.execute("SELECT id,delivered FROM outbox")
                 if key.startswith(PUBLISHED_RECORDS)
             }
+
+    def deliver_meetings(
+        self, db: sqlite3.Connection, route: str, records: list[Any]
+    ) -> None:
+        # A task bridge key can file under its assigned parent. Paperclip
+        # inherits the project from that parent and can replay a lost response.
+        scope = (
+            {"parentId": self.meeting_parent}
+            if self.meeting_parent
+            else {"projectId": self.project}
+        )
+        for key, title, description, delivered in records:
+            if not key.startswith(FOLLOWUP_PREFIX) or delivered:
+                continue
+            session = load(db, "board-session", key.removeprefix(FOLLOWUP_PREFIX))
+            issue = self.api(
+                route,
+                "POST",
+                {
+                    "title": title,
+                    "description": description,
+                    "status": "todo",
+                    **scope,
+                    "assigneeAgentId": session["assignee"],
+                    "idempotencyKey": key,
+                    "allowDuplicate": True,
+                },
+            )
+            if (
+                issue.get("projectId") != self.project
+                or (
+                    self.meeting_parent and issue.get("parentId") != self.meeting_parent
+                )
+                or issue.get("assigneeAgentId") != session["assignee"]
+                or description != issue.get("description")
+            ):
+                raise RuntimeError(
+                    "Paperclip acknowledged a different meeting follow-up"
+                )
+            with db:
+                db.execute(
+                    "UPDATE outbox SET delivered=? WHERE id=?",
+                    (issue["identifier"], key),
+                )
 
 
 def synchronize(board: Board, zulip: ZulipAuthority | None) -> None:
@@ -232,6 +280,7 @@ def main() -> None:
     daemon.add_argument("--paperclip-project", required=True)
     daemon.add_argument("--paperclip-web-url", required=True)
     daemon.add_argument("--paperclip-port", type=int, default=3100)
+    daemon.add_argument("--paperclip-board-parent", default="")
     daemon.add_argument("--zulip-layout", type=Path)
     daemon.add_argument("--zulip-certificate", type=Path)
     client = commands.add_parser("call")
@@ -255,6 +304,10 @@ def main() -> None:
                 opts.paperclip_web_url,
             )
             server.board.port = opts.paperclip_port
+            if opts.paperclip_board_parent:
+                server.board.meeting_parent = str(
+                    uuid.UUID(opts.paperclip_board_parent)
+                )
             server.zulip = None
             if opts.zulip_layout:
                 token = (

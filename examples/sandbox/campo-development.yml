@@ -7,6 +7,7 @@ models:
     name: local-model
     port: 18768
 default_model: local
+board: true
 organization:
   lead_instructions: |
     You are the Project Lead. Own the brief, priorities and delivery. Keep one

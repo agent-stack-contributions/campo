@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from campo_app.sandbox import (
+    board,
     bundle,
     cache,
     forge,
@@ -385,16 +386,13 @@ def main(mode: str, request: dict[str, Any]) -> None:
     os.umask(0o077)
     install.require_guest()
     match mode:
-        case "install":
-            install_sandbox(request)
+        case "install" | "upgrade" | "model":
+            apply_sandbox(mode, request)
         case "resume":
             verify_model(request.get("model"))
         case "packages":
             with team.deployment_lock(install.PRIVATE):
                 configure_packages(request)
-        case "model":
-            with team.deployment_lock(install.PRIVATE):
-                model_only(request)
         case "reuse-inputs":
             previous = Path(request["previous_source"]).parent / "inputs"
             if bundle.reuse(install.ROOT.parent, previous):
@@ -403,11 +401,21 @@ def main(mode: str, request: dict[str, Any]) -> None:
             require_idle(request["ports"])
         case "preflight":
             bundle.admit(install.ROOT.parent)
-        case "upgrade":
-            with team.deployment_lock(install.PRIVATE):
-                stage_upgrade(request)
         case _:
             raise RuntimeError("Unknown guest operation.")
+
+
+def apply_sandbox(mode: str, request: dict[str, Any]) -> None:
+    if mode == "install":
+        install_sandbox(request)
+    else:
+        with team.deployment_lock(install.PRIVATE):
+            operation = stage_upgrade if mode == "upgrade" else model_only
+            operation(request)
+    if request.get("board") or (install.PRIVATE / board.ENABLED).is_file():
+        board.configure(
+            request.get("board", False), inventory(), tools_for(install.ROOT)
+        )
 
 
 if __name__ == "__main__":

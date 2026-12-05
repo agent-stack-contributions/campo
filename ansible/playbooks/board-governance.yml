@@ -1,0 +1,98 @@
+---
+- name: Install the board governance recipe
+  hosts: agent_stack
+  become: true
+  tasks:
+    - name: Create the board service account
+      ansible.builtin.user:
+        name: agent-organization
+        system: true
+        shell: /usr/sbin/nologin
+        create_home: false
+
+    - name: Create the recipe and state directories
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: "{{ item.owner }}"
+        mode: "{{ item.mode }}"
+      loop:
+        - path: /opt/agent-organization/board-governance
+          owner: root
+          mode: "0755"
+        - path: /etc/agent-organization
+          owner: root
+          mode: "0700"
+        - path: /srv/agent-organization
+          owner: agent-organization
+          mode: "0700"
+
+    - name: Install the shared service code
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../recipes/board-governance/{{ item }}"
+        dest: "/opt/agent-organization/board-governance/{{ item }}"
+        owner: root
+        mode: "0644"
+      loop:
+        - ad_hoc.py
+        - board_governance.py
+        - board_zulip.py
+        - bridge.py
+        - control.py
+      notify: Restart board governance
+
+    - name: Install board policy, layout, and trusted Zulip certificate
+      ansible.builtin.copy:
+        src: "{{ board_inputs_directory }}/{{ item.src }}"
+        dest: "/opt/agent-organization/{{ item.dest }}"
+        owner: agent-organization
+        mode: "0600"
+        remote_src: true
+      loop:
+        - src: policy.json
+          dest: policy.json
+        - src: board-layout.json
+          dest: board-layout.json
+        - src: zulip.pem
+          dest: zulip.pem
+      notify: Restart board governance
+
+    - name: Stage systemd credentials and Paperclip endpoint settings
+      ansible.builtin.copy:
+        src: "{{ board_inputs_directory }}/{{ item }}"
+        dest: "/etc/agent-organization/{{ item }}"
+        owner: root
+        mode: "0600"
+        remote_src: true
+      loop:
+        - paperclip.token
+        - board-zulip.token
+        - paperclip.conf
+      no_log: true
+      diff: false
+      notify: Restart board governance
+
+    - name: Install the shared systemd unit
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../recipes/board-governance/systemd/agent-organization-control.service"
+        dest: /etc/systemd/system/agent-organization-control.service
+        owner: root
+        mode: "0644"
+      notify: Restart board governance
+
+    - name: Load the updated recipe before checking service state
+      ansible.builtin.meta: flush_handlers
+
+    - name: Start the board service
+      ansible.builtin.systemd_service:
+        name: agent-organization-control.service
+        enabled: true
+        state: started
+
+  handlers:
+    - name: Restart board governance
+      ansible.builtin.systemd_service:
+        name: agent-organization-control.service
+        daemon_reload: true
+        enabled: true
+        state: restarted

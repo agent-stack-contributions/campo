@@ -470,6 +470,7 @@ class Sandbox:
                     "model": public_model,
                     **model_request,
                     "organization": config.get("organization"),
+                    "board": config.get("board", False),
                     "packages": packages.request(config.get("packages"))
                     if mode in {"install", "upgrade", "model", "packages"}
                     else None,
