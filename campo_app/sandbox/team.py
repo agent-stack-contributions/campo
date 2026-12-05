@@ -9,9 +9,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from sandbox import paperclip_cli
-from sandbox.services import Api, ApiError, find_or_create
-from sandbox.settings import atomic_json
+from campo_app.sandbox import paperclip_cli
+from campo_app.sandbox.services import Api, ApiError, find_or_create
+from campo_app.sandbox.settings import atomic_json
 
 ORGANIZATION = "campo-team"
 FORGE_ORIGIN = "http://127.0.0.1:3300"
@@ -332,7 +332,7 @@ def admitted_repository(directory: Path) -> str | None:
 
 
 def paperclip_owner(directory: Path, managed: dict[str, Any]) -> Api:
-    from sandbox.install import EMAIL
+    from campo_app.sandbox.install import EMAIL
 
     paperclip = Api(managed["paperclipApiUrl"])
     paperclip.call(

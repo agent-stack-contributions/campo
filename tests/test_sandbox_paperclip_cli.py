@@ -4,7 +4,7 @@ import os
 import stat
 import tarfile
 
-from sandbox import bundle, paperclip_cli
+from campo_app.sandbox import bundle, paperclip_cli
 
 
 def test_staging_makes_the_extracted_cli_traversable(tmp_path):

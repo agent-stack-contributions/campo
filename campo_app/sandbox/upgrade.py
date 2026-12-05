@@ -9,10 +9,11 @@ from typing import TYPE_CHECKING, Any
 
 from ruamel.yaml import YAML
 
-from sandbox import cache, settings
+from campo_app.sandbox import cache, settings
+from campo_app.sandbox.release import GUEST, entrypoint, revision_directory
 
 if TYPE_CHECKING:
-    from sandbox.cli import Sandbox
+    from campo_app.sandbox.cli import Sandbox
 
 PREVIOUS_UBUNTU_BOOTSTRAP = (
     "af60c73bb57f7c5ad3cb5d8c121ba87b94fd46342ed94a2a2283347580390c57"
@@ -42,12 +43,12 @@ def refresh_bootstrap(lab: "Sandbox", template: Path) -> None:
 
 
 def inputs(lab: "Sandbox", target: dict[str, Any]) -> None:
-    from sandbox.cli import command
+    from campo_app.sandbox.cli import command
 
     revision = target["revision"]
     try:
-        command(["git", "cat-file", "-e", f"{revision}:sandbox/upgrade.py"])
-    except subprocess.CalledProcessError as error:
+        package_directory = revision_directory(revision, "upgrade")
+    except (FileNotFoundError, subprocess.CalledProcessError) as error:
         raise RuntimeError(
             "Select a Campo revision that supports automatic sandbox upgrades."
         ) from error
@@ -55,7 +56,8 @@ def inputs(lab: "Sandbox", target: dict[str, Any]) -> None:
     lab.stage_source(target)
     if lab.manage(target, "reuse-inputs", capture=True).strip() != b"ready":
         fingerprint = cache.digest_inputs(
-            lambda path: command(["git", "show", f"{revision}:{path}"], capture=True)
+            lambda path: command(["git", "show", f"{revision}:{path}"], capture=True),
+            sandbox_directory=package_directory,
         )
         directory = lab.state.parent / "bundles"
         directory.mkdir(mode=0o700, exist_ok=True)
@@ -70,7 +72,7 @@ def inputs(lab: "Sandbox", target: dict[str, Any]) -> None:
 
 
 def build_bundle(lab: "Sandbox", revision: str, archive: Path) -> None:
-    from sandbox.cli import GUEST, command, lima_config
+    from campo_app.sandbox.cli import command, lima_config
 
     with TemporaryDirectory(prefix="build-", dir=lab.state.parent) as directory:
         root = Path(directory)
@@ -104,10 +106,9 @@ def build_bundle(lab: "Sandbox", revision: str, archive: Path) -> None:
             command([*shell, "mkdir", "-p", source], data=b"")
             code = command(["git", "archive", revision], capture=True)
             command([*shell, "tar", "-xf", "-", "-C", source], data=code)
-            env = ["env", f"CAMPO_GUEST_HOME={GUEST}", f"PYTHONPATH={source}"]
-            command([*shell, *env, "python3", "-m", "sandbox.cache"], data=b"")
+            command([*shell, *entrypoint(source, "cache")], data=b"")
             command(
-                [*shell, *env, "python3", "-m", "sandbox.bundle", remote_archive],
+                [*shell, *entrypoint(source, "bundle", remote_archive)],
                 data=b"",
             )
             with temporary.open("wb") as output:

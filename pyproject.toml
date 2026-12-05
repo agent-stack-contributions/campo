@@ -10,7 +10,7 @@ extend-select = ["PLR2004"]
 
 [tool.ruff.lint.per-file-ignores]
 # Start with the VM launcher, where port and resource limits need clear names.
-"!sandbox/testenv.py" = ["PLR2004"]
+"!campo_app/sandbox/testenv.py" = ["PLR2004"]
 "tests/**" = ["S101"]
 "qualification/quality/**" = ["S101"]
 

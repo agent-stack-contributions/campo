@@ -6,8 +6,8 @@ import ssl
 from pathlib import Path
 from typing import Any
 
-from sandbox import settings
-from sandbox.health import MODEL_HOST
+from campo_app.sandbox import settings
+from campo_app.sandbox.health import MODEL_HOST
 
 CERTIFICATES = re.compile(
     r"(?:\s*-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----)+\s*"

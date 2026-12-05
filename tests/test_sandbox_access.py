@@ -10,12 +10,16 @@ from unittest.mock import MagicMock, Mock
 
 import pytest
 
-from sandbox import access, cli, health, install, settings
+from campo_app.sandbox import access, cli, health, install, settings
 
 
 def test_browser_urls_keep_app_origins_and_internal_bindings_separate(tmp_path):
     config = settings.browser_access(
-        {"domain": "sandbox.example.com", "port": 8443, "caddy_directory": "proxy"},
+        {
+            "domain": "sandbox.example.com",
+            "port": 8443,
+            "caddy_directory": "proxy",
+        },
         tmp_path,
     )
     links = access.urls("work", config)
@@ -131,7 +135,11 @@ def test_withdraw_routes_with_caddy_offline(
             admin.bind("admin.sock")
     reload_ = Mock()
     monkeypatch.setattr(subprocess, "run", reload_)
-    config = {"caddy_directory": ".", "domain": "sandbox.example.com", "port": 8443}
+    config = {
+        "caddy_directory": ".",
+        "domain": "sandbox.example.com",
+        "port": 8443,
+    }
 
     access.sync("work", config, "original", {})
 

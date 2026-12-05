@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from sandbox import (
+from campo_app.sandbox import (
     capacity,
     models,
     organization,
@@ -19,8 +19,10 @@ from sandbox import (
     team,
     testenv_network,
 )
-from sandbox.health import MODEL_HOST, check_hermes_model, check_hermes_route
-from sandbox.services import (
+from campo_app.sandbox.health import MODEL_HOST, check_hermes_model, check_hermes_route
+from campo_app.sandbox.release import PACKAGE_DIR
+from campo_app.sandbox.release import ROOT as ROOT
+from campo_app.sandbox.services import (
     CHAT,
     FORGEJO_HEALTH_PATH,
     STACK,
@@ -29,9 +31,8 @@ from sandbox.services import (
     owner_setup,
     wait,
 )
-from sandbox.settings import atomic_json
+from campo_app.sandbox.settings import atomic_json
 
-ROOT = Path(__file__).resolve().parent.parent
 HOME = Path(os.environ.get("CAMPO_GUEST_HOME", str(ROOT.parent)))
 PRIVATE = HOME / "private"
 STATE = HOME / "stack"
@@ -83,7 +84,7 @@ def guarded_network(
     if not uplinks or any(not item.replace("-", "").isalnum() for item in uplinks):
         raise RuntimeError("Could not identify the guest's outbound interfaces.")
     rules = (
-        (ROOT / ("sandbox/offline.nft" if offline else "sandbox/isolation.nft"))
+        (ROOT / PACKAGE_DIR / ("offline.nft" if offline else "isolation.nft"))
         .read_text()
         .replace(
             "table inet campo_sandbox {",
@@ -305,7 +306,7 @@ def prepare_dispatch(*, with_agent: bool = True, proxy: str | None = None) -> No
             "security_opt": ["no-new-privileges:true"],
             "networks": {"gateways": {"aliases": ["campo-hermes"]}},
             "volumes": [
-                f"{ROOT}/sandbox/dispatch.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro",
+                f"{ROOT}/{PACKAGE_DIR}/dispatch.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro",
                 f"{pem}:/run/hermes.pem:ro",
             ],
             "restart": "unless-stopped",
@@ -460,7 +461,8 @@ def hermes_config(
                 "configuration": settings,
                 "instructions": (
                     organization.coordinator_instructions(
-                        PRIVATE / "team", (ROOT / "sandbox/team-lead.md").read_text()
+                        PRIVATE / "team",
+                        (ROOT / PACKAGE_DIR / "team-lead.md").read_text(),
                     )
                     if configured.lead_key
                     else "Work on assigned tasks and record the result in Paperclip."
@@ -499,7 +501,7 @@ def require_guest() -> None:
 
 
 def prepared_image(*, required: bool) -> str | None:
-    from sandbox.cache import PREPARED, input_digest
+    from campo_app.sandbox.cache import PREPARED, input_digest
 
     marker = PREPARED / "manifest.json"
     if not marker.is_file():
@@ -545,7 +547,7 @@ def admit_instance(instance_id: str, *, prepared: bool) -> None:
 
 
 def stage_prepared_sources(inventory: dict[str, Any]) -> None:
-    from sandbox.cache import PREPARED
+    from campo_app.sandbox.cache import PREPARED
 
     for name in ("paperclip", "zulip"):
         root = STATE / name
@@ -604,7 +606,7 @@ def main(
     if image is not None:
         stage_prepared_sources(inventory)
     prepare_guest(cached=image is not None)
-    from sandbox import cache
+    from campo_app.sandbox import cache
 
     specs, _ = cache.manifests()
     inventory["stack_components"]["paperclip"]["runtime_image"] = (
@@ -636,7 +638,7 @@ def main(
 
 
 def stage_paperclip_cli(image: str, *, cached: bool) -> None:
-    from sandbox.cache import PREPARED
+    from campo_app.sandbox.cache import PREPARED
 
     cli = PREPARED / paperclip_cli.NAME
     if not cached:

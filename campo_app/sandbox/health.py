@@ -11,8 +11,8 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from sandbox import models as model_routes
-from sandbox.services import (
+from campo_app.sandbox import models as model_routes
+from campo_app.sandbox.services import (
     CHAT,
     FORGEJO_HEALTH_PATH,
     ApiError,

@@ -5,8 +5,8 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from sandbox import managed_models, paperclip_cli, settings, team
-from sandbox.services import GATEWAY_DEFAULTS, Api, container, docker, wait
+from campo_app.sandbox import managed_models, paperclip_cli, settings, team
+from campo_app.sandbox.services import GATEWAY_DEFAULTS, Api, container, docker, wait
 
 SEED = "organization.json"
 KEY_NAME = "Campo organization seed"

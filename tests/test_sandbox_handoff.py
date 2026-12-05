@@ -5,7 +5,7 @@ import subprocess
 
 import pytest
 
-from sandbox import cli, handoff
+from campo_app.sandbox import cli, handoff
 
 
 def repository(path):
@@ -221,8 +221,8 @@ def test_import_shows_progress_before_guest_provisioning(tmp_path, monkeypatch, 
     def guest(*args, capture=False, data=None):
         if args[0] == "mktemp":
             return b"/tmp/import\n"
-        if "-m" in args:
-            assert args[3:7] == ("python3", "-u", "-m", "sandbox.forge")
+        if args[0] == "env" and args[-1] != "lock":
+            assert args[-6:-2] == ("forge", "add", "3300", "app")
             assert not capture
             assert data
             assert capsys.readouterr().out.splitlines() == [

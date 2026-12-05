@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 from jinja2 import Environment, StrictUndefined
 
-from sandbox import guest, install, lifecycle, packages, settings, team
+from campo_app.sandbox import guest, install, lifecycle, packages, settings, team
 
 
 def configured(path: Path) -> dict[str, Any]:

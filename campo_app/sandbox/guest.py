@@ -9,7 +9,7 @@ from typing import Any
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from sandbox import (
+from campo_app.sandbox import (
     bundle,
     cache,
     forge,
@@ -22,8 +22,8 @@ from sandbox import (
     settings,
     team,
 )
-from sandbox.health import check_hermes_model, check_hermes_route
-from sandbox.services import FORGEJO_HEALTH_PATH, Api, wait_for_http
+from campo_app.sandbox.health import check_hermes_model, check_hermes_route
+from campo_app.sandbox.services import FORGEJO_HEALTH_PATH, Api, wait_for_http
 
 
 def inventory() -> dict[str, Any]:

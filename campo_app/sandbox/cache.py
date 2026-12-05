@@ -8,8 +8,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from sandbox import paperclip_cli
-from sandbox.install import (
+from campo_app.sandbox import paperclip_cli
+from campo_app.sandbox.install import (
     HOME,
     ROOT,
     prepare_guest,
@@ -17,10 +17,12 @@ from sandbox.install import (
     require_guest,
     run,
 )
+from campo_app.sandbox.release import PACKAGE_DIR
 
 PREPARED = HOME / "prepared"
 PAPERCLIP_RUNTIME_TAG = "campo-prepared/paperclip:local"
 MANAGED_HERMES_TAG = "campo-prepared/hermes:managed"
+PAPERCLIP_CLI_INPUT = f"{PACKAGE_DIR}/paperclip_cli.py"
 INPUTS = (
     "catalog/components.yml",
     "qualification/ci/ubuntu-24.04.yaml",
@@ -31,7 +33,7 @@ INPUTS = (
     "recipes/paperclip-cli/package.json",
     "recipes/paperclip-cli/pnpm-lock.yaml",
     "recipes/paperclip-cli/pnpm-workspace.yaml",
-    "sandbox/paperclip_cli.py",
+    PAPERCLIP_CLI_INPUT,
     "recipes/runtime-images/build.sh",
     "recipes/runtime-images/pins.env",
     "recipes/runtime-images/paperclip-managed.Dockerfile",
@@ -51,10 +53,20 @@ def input_digest(source: Path) -> str:
     return digest_inputs(lambda path: (source / path).read_bytes())
 
 
-def digest_inputs(read: Callable[[str], bytes]) -> str:
+def digest_inputs(
+    read: Callable[[str], bytes], *, sandbox_directory: str = PACKAGE_DIR
+) -> str:
     digest = hashlib.sha256()
     for path in INPUTS:
-        digest.update(hashlib.sha256(read(path)).digest())
+        if path == PAPERCLIP_CLI_INPUT:
+            # The package move did not change the prepared Paperclip CLI build.
+            content = read(f"{sandbox_directory}/paperclip_cli.py").replace(
+                b"    from campo_app.sandbox.install import ROOT, run\n",
+                b"    from sandbox.install import ROOT, run\n",
+            )
+        else:
+            content = read(path)
+        digest.update(hashlib.sha256(content).digest())
     return digest.hexdigest()
 
 

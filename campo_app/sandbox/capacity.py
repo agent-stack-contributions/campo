@@ -8,13 +8,13 @@ import sys
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from sandbox import packages, settings, team
+from campo_app.sandbox import packages, settings, team
 
 UNIT = "campo-hermes-capacity"
 
 
 def enable(root: Path, private: Path, state: Path) -> None:
-    from sandbox.install import run
+    from campo_app.sandbox.install import run
 
     socket = f"""[Socket]
 ListenStream={private / "team" / team.CAPACITY_SOCKET}
@@ -28,7 +28,7 @@ WantedBy=sockets.target
     service = f"""[Service]
 User={getpass.getuser()}
 WorkingDirectory={root}
-ExecStart=/usr/bin/python3 -m sandbox.capacity {private} {state}
+ExecStart=/usr/bin/python3 -m campo_app.sandbox.capacity {private} {state}
 StandardInput=socket
 StandardOutput=socket
 StandardError=journal

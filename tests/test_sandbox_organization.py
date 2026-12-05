@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from sandbox import organization, settings, team
+from campo_app.sandbox import organization, settings, team
 
 ROOT = Path(__file__).resolve().parents[1]
 

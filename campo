@@ -28,6 +28,6 @@ if __name__ == "__main__":
         parser.parse_args()
     else:
         # Keep the sandbox parser responsible for its existing commands and errors.
-        from sandbox.cli import main
+        from campo_app.sandbox.cli import main
 
         main()

@@ -11,7 +11,7 @@ COMMAND = TARGET + "/node_modules/.bin/paperclipai"
 
 
 def build(image: str, destination: Path) -> None:
-    from sandbox.install import ROOT, run
+    from campo_app.sandbox.install import ROOT, run
 
     destination.mkdir(parents=True, exist_ok=True)
     destination.chmod(0o755)
