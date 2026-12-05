@@ -52,6 +52,10 @@ and uses mentions to hand off turns. When the discussion is ready to close, the 
 asks the secretary to post a message starting with `Board minutes` on its own line,
 followed by the summary. Only the secretary's Zulip account can file minutes.
 
+Campo allows 4,000 characters for a brief or follow-up description and 8,000 for
+minutes. The service sends a private refusal when a submission exceeds its limit and
+keeps the original message in the topic.
+
 If a head, the lead or the chair wants a vote, post `Call board vote` followed by
 `Motion: <proposal>` and an optional `Alternative: <alternative>` in the meeting topic.
 The service opens a ballot topic. Only standing heads can vote. The existing majority

@@ -5,6 +5,9 @@ from typing import Any
 from control import load, output, require, store, text
 
 HEADERS = {"Convene board", "Call board vote", "Board minutes", "Close board"}
+# Short prompts and follow-ups keep the request focused. Minutes get twice the
+# space to record several views. Before raising these budgets, check Zulip's
+# message limit with headers and verify that Paperclip keeps the minutes link.
 BRIEF_LIMIT = 4000
 MINUTES_LIMIT = 8000
 FOLLOWUP_PREFIX = "commitment-meeting-"

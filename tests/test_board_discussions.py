@@ -120,6 +120,21 @@ def message(number, sender, content, *, topic=TOPIC):
     }
 
 
+def test_board_rejects_oversized_text_without_truncating_it(service):
+    zulip, _ = service
+    ingest = zulip.governance.ingest
+    brief = "x" * 4000
+    minutes = "y" * 8000
+    opening = "Convene board\nTitle: Project principles\n\n"
+    with pytest.raises(ValueError, match="invalid shared text length"):
+        ingest(message(100, 1, opening + brief + "x"))
+    assert ingest(message(101, 1, opening + brief))["brief"] == brief
+
+    with pytest.raises(ValueError, match="invalid shared text length"):
+        ingest(message(102, 5, "Board minutes\n" + minutes + "y"))
+    assert ingest(message(103, 5, "Board minutes\n" + minutes))["minutes"] == minutes
+
+
 def test_discussion_without_vote_persists_minutes_and_delivers_one_assigned_ticket(
     service, monkeypatch
 ):
