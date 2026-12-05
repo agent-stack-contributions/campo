@@ -11,6 +11,10 @@ Prometheus and Grafana.
 
 ## Why use it
 
+Campo aims to help people start organizations of agents that learn from their work,
+choose how to pursue a purpose, and keep working over time. Read the
+[Campo vision](docs/vision.md) for the long-term direction.
+
 Agents need their own identities, permissions and memory. A manager can assign a task in
 Paperclip, a Hermes profile can do the work and report back, and the team can discuss it
 in Zulip. You can review those settings in Git and apply the same recipes to another
