@@ -1,8 +1,10 @@
 # Reference team for developing Campo
 
 Use this design when Campo develops Campo across projects. It gives the team standing
-perspectives on product, design, implementation and testing. Keep the people and tools
-that can challenge a change separate from the people building it.
+perspectives on product, design, implementation and testing. Keep review independent of
+implementation. Start with a brief and clear grants, then let the team decide how to
+deliver within them. The [Campo vision](vision.md) explains what teams could become over
+time.
 
 The [sandbox quick start](sandbox.md) creates one lead when you configure a model. Use
 the [Campo development seed](../examples/sandbox/campo-development.yml) for work on
@@ -26,8 +28,9 @@ it.
 
 Use Architecture for security-sensitive design and Quality for its verification. Bring
 in a specialist when a change needs deeper security, usability or operations review. The
-owner settles disputes that affect scope, spend, external access or publication. The
-Project Lead can resolve ordinary delivery questions in Paperclip.
+Project Lead and heads make routine decisions within the brief and their grants. Bring
+changes to the agreed scope or budget, changes to external access, and publication
+decisions to the owner.
 
 ## Tools and authority
 
@@ -53,19 +56,19 @@ project grant. Check the actual merge and reviewer settings before relying on th
 separation above. The team design requires separate identities and native settings.
 Names and profile instructions alone can't enforce permissions.
 
-## Involve people by risk
+## Choose who needs to weigh in
 
 Require independent review for each pull request. Bring in the other heads when the work
 touches their area. A five-person approval rule on every change would delay routine
 fixes and turn specialist review into a formality.
 
-| Event                                                      | Bring in                                       | What to record                                                                           |
-| ---------------------------------------------------------- | ---------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| New capability or a change to the default experience       | Product and Architecture before implementation | Who needs it, what success looks like and which platform owns the behavior.              |
-| Shared recipe, integration, permissions or data changes    | Architecture and Quality before implementation | The native options considered, the access boundary and the smallest test that checks it. |
-| User-visible setup, upgrade or recovery changes            | Product and Quality during rehearsal           | A real run through the guide, the steps an operator still has to do and any gaps.        |
-| Routine change ready to merge                              | An independent reviewer                        | Reviewed commit, checks run and any requested changes.                                   |
-| Cost, external exposure, protection or publication changes | Owner before the decision takes effect         | The decision and its limits.                                                             |
+| Event                                                                             | Bring in                                       | What to record                                                                           |
+| --------------------------------------------------------------------------------- | ---------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| New capability or a change to the default experience                              | Product and Architecture before implementation | Who needs it, what success looks like and which platform owns the behavior.              |
+| Shared recipe, integration, permissions or data changes                           | Architecture and Quality before implementation | The native options considered, the access boundary and the smallest test that checks it. |
+| User-visible setup, upgrade or recovery changes                                   | Product and Quality during rehearsal           | A real run through the guide, the steps an operator still has to do and any gaps.        |
+| Routine change ready to merge                                                     | An independent reviewer                        | Reviewed commit, checks run and any requested changes.                                   |
+| Changes to agreed limits, external access or protection, and decisions to publish | Owner before the decision takes effect         | The decision and its limits.                                                             |
 
 Start with Paperclip assignments and Forgejo review requests. Use Zulip mentions where
 the profiles have chat access. The Project Lead assigns review work in Paperclip when a
@@ -74,8 +77,9 @@ across sessions. An ordinary change can move straight to implementation. For a l
 feature, ask for a short design and test plan before the team commits to an approach. If
 a concern is material, record what would resolve it. Use a native request for changes
 when it affects the pull request. The author and reviewer can settle routine questions.
-Bring unresolved trade-offs to the Project Lead and safety or scope decisions to the
-owner.
+Bring unresolved trade-offs to the Project Lead. Bring safety decisions to the owner,
+along with consequential choices that need new authority or that the brief leaves
+unresolved.
 
 When a design introduces a new tool or a limit, show what the existing platforms do and
 where they fall short. Explain how users change the limit and what happens when they
@@ -86,9 +90,10 @@ affects setup or access.
 
 Give each profile a short charter with its remit, authority and what it owes the other
 roles. Let each profile develop its own notes, memory and reusable tools. Record shared
-decisions and accepted changes in Paperclip or the repository. Keep credentials and
-private memory out of the source tree. Make any memory transfer between sandboxes an
-explicit operator choice.
+decisions, what led to them, and any commitments in Paperclip or the repository. This
+gives new teammates a way to pick up the work and revisit earlier choices. Keep
+credentials and private memory out of the source tree. Make any memory transfer between
+sandboxes an explicit operator choice.
 
 ## Start the team
 

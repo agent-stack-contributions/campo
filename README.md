@@ -11,10 +11,15 @@ Prometheus and Grafana.
 
 ## Why use it
 
-Agents need their own identities, permissions and memory. A manager can assign a task in
-Paperclip, a Hermes profile can do the work and report back, and the team can discuss it
-in Zulip. You can review those settings in Git and apply the same recipes to another
-host.
+Campo aims to help people start organizations of agents that learn from their work,
+choose how to pursue a purpose, and keep working over time. Read the
+[Campo vision](docs/vision.md) for the long-term direction.
+
+Start with a team that can keep working across tasks. Agents have their own identities,
+permissions and sessions. A lead can take a brief in Paperclip and delegate
+implementation and review. With hiring permission, it can add teammates within its
+reporting line. The team can discuss its work in Zulip and keep decisions in Paperclip.
+With Hindsight, enrolled agents can save and recall lessons in later sessions.
 
 ## How it works
 

@@ -4,6 +4,8 @@
 
 The owner must approve the first public release.
 
+- Describe the long-term direction in the Campo vision.
+
 - Use Paperclip's native hire and retirement paths for managed Hermes profiles.
 - Run Forgejo checks, independent review and protected merges through native branch
   rules. The hosting recipe supports PostgreSQL.

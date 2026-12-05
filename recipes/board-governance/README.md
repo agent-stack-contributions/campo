@@ -33,9 +33,12 @@ The
 [Campo development sandbox](../../docs/development-organization.md#discuss-a-decision)
 sets up a private **Campo Board** channel with the Project Lead, the standing heads and
 a separate Board Secretary. The service uses its own credentials to publish meeting
-records and deliver follow-ups. For an existing installation, configure `meeting_lead`
-and `meeting_secretary_id` in the Zulip layout. Map both accounts to the policy roster.
-Keep the secretary's Hermes identity separate from the service account.
+records and deliver follow-ups. Use the board when the team needs a shared decision or a
+record of its reasoning. Use normal tasks and review for routine work.
+
+For an existing installation, configure `meeting_lead` and `meeting_secretary_id` in the
+Zulip layout. Map both accounts to the policy roster. Keep the secretary's Hermes
+identity separate from the service account.
 
 The chair or lead opens a fresh topic in the board channel and posts this message:
 
