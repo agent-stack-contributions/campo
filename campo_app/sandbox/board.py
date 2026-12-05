@@ -174,9 +174,15 @@ def connect_worker(
     fingerprint = hashlib.sha256(
         json.dumps(environment, sort_keys=True).encode()
     ).hexdigest()
-    if applied.get(agent_id) == fingerprint:
+    unchanged = applied.get(agent_id) == fingerprint
+    # A worker may have started before Zulip was ready during an upgrade.
+    # Saved settings only let us skip the restart if the adapter connected.
+    if unchanged and board_chat.connected(directory, agent):
         return
-    if (agent.get("metadata") or {}).get("campoSeedRole") == SECRETARY:
+    if (
+        not unchanged
+        and (agent.get("metadata") or {}).get("campoSeedRole") == SECRETARY
+    ):
         board_chat.install_secretary(directory, agent)
     board_chat.worker(directory, agent, environment)
     settings.atomic_json(state, applied | {agent_id: fingerprint})

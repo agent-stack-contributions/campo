@@ -90,18 +90,38 @@ def private_channel(api: Api, channel_id: int) -> None:
         )
 
 
+def worker_container(directory: Path, slot: dict[str, Any]) -> tuple[int, str]:
+    worker_id = next(
+        uid for uid, port, _ in team.slots(directory.parent) if port == slot["port"]
+    )
+    return worker_id, container("paperclip", f"slot-{worker_id}")
+
+
+def connection_state(worker: str, profile: str) -> str:
+    return docker(
+        "exec",
+        worker,
+        "/opt/hermes/.venv/bin/python",
+        "-c",
+        GATEWAY_STATE,
+        f"/opt/data/profiles/{profile}",
+    ).strip()
+
+
+def connected(directory: Path, agent: dict[str, Any]) -> bool:
+    slot = managed_models.slot_for(directory, agent)
+    _, worker_name = worker_container(directory, slot)
+    return connection_state(worker_name, "paperclip-" + agent["id"]) == "connected"
+
+
 def worker(
     directory: Path,
     agent: dict[str, Any],
     environment: dict[str, str],
 ) -> None:
     slot = managed_models.slot_for(directory, agent)
-    worker_id = next(
-        uid for uid, port, _ in team.slots(directory.parent) if port == slot["port"]
-    )
-    worker = container("paperclip", f"slot-{worker_id}")
+    worker_id, worker = worker_container(directory, slot)
     profile = "paperclip-" + agent["id"]
-    profile_dir = f"/opt/data/profiles/{profile}"
     docker(
         "exec",
         "-i",
@@ -135,14 +155,7 @@ def worker(
     )
     wait(
         f"{agent['name']} to connect to Zulip",
-        lambda: docker(
-            "exec",
-            worker,
-            "/opt/hermes/.venv/bin/python",
-            "-c",
-            GATEWAY_STATE,
-            profile_dir,
-        ).strip(),
+        lambda: connection_state(worker, profile),
         lambda value: value == "connected",
     )
 

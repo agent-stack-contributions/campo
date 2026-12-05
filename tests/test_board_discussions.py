@@ -52,6 +52,23 @@ def test_board_layout_uses_https_port(origin, expected_port, monkeypatch):
     assert layout["lan_port"] == expected_port
 
 
+def test_board_reconnects_a_worker_whose_settings_did_not_change(tmp_path, monkeypatch):
+    directory = tmp_path / "team"
+    agent = {"id": "fixture-agent"}
+    environment = {"ZULIP_SITE": "https://chat.example.test"}
+    starts = []
+    monkeypatch.setattr(board_chat, "worker", lambda *_args: starts.append(agent["id"]))
+    monkeypatch.setattr(board_chat, "connected", lambda *_args: True)
+
+    board.connect_worker(directory, agent, environment)
+    board.connect_worker(directory, agent, environment)
+    assert starts == [agent["id"]]
+
+    monkeypatch.setattr(board_chat, "connected", lambda *_args: False)
+    board.connect_worker(directory, agent, environment)
+    assert starts == [agent["id"], agent["id"]]
+
+
 @pytest.fixture
 def service(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(RECIPE))
