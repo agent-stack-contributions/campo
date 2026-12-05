@@ -2,7 +2,7 @@
 
 On 2026-12-05, a disposable Lima sandbox ran real Zulip, Hermes and Paperclip.
 The [development seed](../examples/sandbox/campo-development.yml) enrolled the
-board when the first repository was imported. A local model powered the Hermes
+board when the first repository was imported. The configured model powered the Hermes
 replies. The two meetings discussed the order of sections in a fixture README.
 
 The native replies and first set of minutes came from the sandbox running
@@ -45,6 +45,42 @@ with their values before the retry. The board service key made the request
 without a parent. A second key restricted to Engineering requested an assignment
 to Architecture under the correct parent. The fixture revoked that key after the
 request.
+
+## Upgrade and repeat after review
+
+The first repeat on `9c807f9` uncovered an upgrade failure. All four heads and
+the secretary started before Zulip was ready. Their adapters reported `fatal`
+after a connection timeout. Campo skipped recovery because it recognized their
+saved settings. The lead also proposed using a shell command for a mention.
+The chair denied the command and continued in Zulip.
+
+The recovery change checks each worker's live Zulip connection during apply.
+It keeps connected workers running and uses the existing profile reconfiguration
+to start a failed attachment once Zulip is ready.
+
+The standard `campo sandbox apply` reran at
+`66097ca94e7c9a48e1a2b0619d70e0de01818da8`. All five adapters again reported
+`fatal` before board setup and all five were connected when apply finished.
+The installed governance modules and systemd unit matched that revision.
+The evidence commit changes this document alone.
+
+```text
+Native Zulip gateway state after apply: all four heads and secretary connected.
+Opened 143; board service mention 145; native lead reply 158.
+engineering: chair mention 159; native reply 160.
+architecture: chair mention 162; native reply 163.
+quality: chair mention 164; native reply 165.
+product: chair mention 166; native reply 167.
+No-vote close 183 links secretary minutes 175 and CAM-9. Paperclip kept one issue with the same ID after replay.
+Ballots: [('engineering', 196), ('architecture', 197), ('quality', 198), ('product', 199)]. Approval 205; secretary minutes 231; close 239 without a ticket.
+Outside approved parent: HTTP 403 Task bridge key is outside its approved parent or project boundary.
+Outside allowed assignee list: HTTP 403 Task bridge key cannot assign work to that agent.
+Temporary assignee-check key revoked.
+```
+
+The chair denied proposed shell commands and used normal Zulip mentions to
+continue. The secretary's first minutes request hit a model HTTP 429. A retry in
+Zulip returned the minutes. The chair approved no shell commands.
 
 ## Repeat the rehearsal
 
