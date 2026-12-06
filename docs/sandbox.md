@@ -194,6 +194,27 @@ In Obsidian, choose **Open folder as vault** and select that folder. The export 
 copy and excludes Obsidian's local settings. Stop and resume preserve the guest vault.
 Older sandboxes keep their original layout.
 
+### Keep the vault through a rebuild
+
+Create a dedicated directory on the sandbox host. Add it to the YAML for a new sandbox:
+
+```yaml
+vault:
+  path: /srv/campo-knowledge/development
+```
+
+Campo shares this directory with the VM. Hermes still uses `$CAMPO_VAULT`. The host
+directory stays in place when you destroy the sandbox. Apply the same YAML to attach it
+to a replacement. Campo sets the path when it creates the VM and requires the directory
+to exist. Use a directory for this team, outside your personal vault, host checkout and
+sandbox state.
+
+On the host, back up the directory with your other project data. For Obsidian on another
+device, share the directory with Syncthing and open the local copy as a separate vault.
+Exclude `.obsidian` on both devices so editor settings and plugins stay local. Use a
+private connection and keep versioned backups. Sync carries deletions as well as
+additions. Keep notes readable by other team members.
+
 Host deployments can set `stack_shared_vault: true` in the Ansible inventory to create
 the vault under `stack_root/knowledge/vault` and mount it into the managed Hermes
 workers on that host. Use one deployment account to read or back up that folder.

@@ -127,6 +127,7 @@ def lima_config(
     vm: dict[str, Any] | None = None,
     *,
     template: str | None = None,
+    vault_path: Path | None = None,
 ) -> str:
     # JSON is also YAML. Only forward the three declared user-facing listeners.
     forwards = [
@@ -180,6 +181,18 @@ def lima_config(
             + "\nimages: "
             + json.dumps(images)
             + "\nmounts: []\ncontainerd: {system: false, user: false}"
+        )
+    if vault_path is not None:
+        # Mapped ownership lets separate worker UIDs use the same vault without
+        # changing the host ownership of the operator's files.
+        mount = {
+            "location": str(vault_path),
+            "mountPoint": str(vault.EXTERNAL_MOUNT),
+            "writable": True,
+            "9p": {"securityModel": "mapped-xattr"},
+        }
+        base = base.replace(
+            "\nmounts: []", f"\nmountType: 9p\nmounts: {json.dumps([mount])}", 1
         )
     return (
         base + probes + after + "\nuser: {name: campo, uid: 1000, shell: /bin/bash}\n"
@@ -278,10 +291,18 @@ class Sandbox:
             raise RuntimeError("Start the sandbox before exporting its vault.")
         if destination.exists() or destination.is_symlink():
             raise RuntimeError(f"Choose a new export folder: {destination}")
-        directory = GUEST + "/stack/knowledge/vault"
+        external = bool(self.read().get("vault"))
+        directory = (
+            str(vault.EXTERNAL_MOUNT) if external else GUEST + "/stack/knowledge/vault"
+        )
         shell = [self.lima, "shell", "--workdir=/tmp", self.name]
         try:
-            command([*shell, "test", "-d", directory], data=b"")
+            check = (
+                ["mountpoint", "-q", directory]
+                if external
+                else ["test", "-d", directory]
+            )
+            command([*shell, *check], data=b"")
         except subprocess.CalledProcessError:
             raise RuntimeError("No shared vault in this sandbox.") from None
         with tempfile.TemporaryFile() as output:
@@ -348,6 +369,7 @@ class Sandbox:
             raise RuntimeError("The selected revision must be a commit.")
 
     def boot(self, config: dict[str, Any], *, resize: bool = False) -> None:
+        vault_path = vault.host_path(config, self.state.parent)
         vm = config.get("vm", settings.DEFAULT_VM | {"base": config.get("base")})
         bindings = config["ports"]
         status = self.instance_status()
@@ -362,7 +384,9 @@ class Sandbox:
                     "The first boot needs at least 28 GiB free for the guest and images."
                 )
             image = Path(vm["base"]) if vm["base"] else None
-            self.template.write_text(lima_config(bindings, image, vm))
+            self.template.write_text(
+                lima_config(bindings, image, vm, vault_path=vault_path)
+            )
             self.run(
                 "start",
                 "--tty=false",
@@ -504,6 +528,7 @@ class Sandbox:
                     **model_request,
                     "organization": config.get("organization"),
                     "board": config.get("board", False),
+                    "external_vault": bool(config.get("vault")),
                     "packages": packages.request(config.get("packages"))
                     if mode in {"install", "upgrade", "model", "packages"}
                     else None,

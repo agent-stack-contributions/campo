@@ -190,6 +190,7 @@ def load(
     default_access: Callable[[], dict[str, Any] | None] | None = None,
 ) -> dict[str, Any]:
     from campo_app.sandbox.models import model_plan
+    from campo_app.sandbox.vault import settings as vault_settings
 
     conf = mapping(
         read_yaml(path),
@@ -204,6 +205,7 @@ def load(
             "access",
             "organization",
             "board",
+            "vault",
         },
         "sandbox",
     )
@@ -239,6 +241,7 @@ def load(
         ),
         "vm": vm,
         **plan,
+        **vault_settings(conf.get("vault"), path.parent),
         **(
             {"organization": organization_seed(conf["organization"])}
             if "organization" in conf
@@ -256,6 +259,7 @@ def load(
 
 def applied(state: dict[str, Any]) -> dict[str, Any]:
     from campo_app.sandbox.models import resolve_model
+    from campo_app.sandbox.vault import settings as vault_settings
 
     vm = state.get("vm", DEFAULT_VM | {"base": state.get("base")})
     model = state.get("model")
@@ -263,6 +267,7 @@ def applied(state: dict[str, Any]) -> dict[str, Any]:
         "revision": revision(state["revision"]),
         "vm": vm,
         "model": resolve_model(model, Path.cwd(), {}) if model else None,
+        **vault_settings(state.get("vault"), Path.cwd()),
     }
     if "agent_models" in state:
         config["agent_models"] = {

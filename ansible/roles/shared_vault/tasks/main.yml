@@ -4,18 +4,27 @@
     path: "{{ stack_root }}/knowledge"
     state: directory
     mode: "0700"
+  when: stack_shared_vault_mount is undefined
+
+- name: Confirm the attached vault before writing into it
+  ansible.builtin.command:
+    argv: [mountpoint, --quiet, "{{ stack_shared_vault_mount }}"]
+  changed_when: false
+  check_mode: false
+  when: stack_shared_vault_mount is defined
 
 - name: Create the shared vault for the admitted worker UIDs
   ansible.builtin.file:
-    path: "{{ stack_root }}/knowledge/vault"
+    path: "{{ stack_shared_vault_mount | default(stack_root + '/knowledge/vault') }}"
     state: directory
     # Each worker uses a different UID. The sticky bit lets them share a
     # directory while protecting one another's files from deletion or replacement.
     mode: "1777"
+  become: "{{ stack_shared_vault_mount is defined }}"
 
 - name: Seed the vault index without overwriting team notes
   ansible.builtin.copy:
     src: Index.md
-    dest: "{{ stack_root }}/knowledge/vault/Index.md"
+    dest: "{{ stack_shared_vault_mount | default(stack_root + '/knowledge/vault') }}/Index.md"
     mode: "0644"
     force: false

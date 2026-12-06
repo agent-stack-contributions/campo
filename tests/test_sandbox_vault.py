@@ -5,7 +5,43 @@ import tarfile
 
 import pytest
 
-from campo_app.sandbox import vault
+from campo_app.sandbox import cli, settings, vault
+
+
+@pytest.mark.parametrize("prepared", [False, True])
+def test_vault_is_the_only_mount_on_cold_and_prepared_disks(tmp_path, prepared):
+    from ruamel.yaml import YAML
+
+    image = tmp_path / "prepared.qcow2" if prepared else None
+    if image is not None:
+        image.touch()
+        image.with_suffix(".qcow2.sha256").write_text("a" * 64)
+    folder = tmp_path / "team notes"
+    config = YAML(typ="safe").load(cli.lima_config({}, image, vault_path=folder))
+    assert config["mountType"] == "9p"
+    assert config["mounts"] == [
+        {
+            "location": str(folder),
+            "mountPoint": "/mnt/campo-vault",
+            "writable": True,
+            "9p": {"securityModel": "mapped-xattr"},
+        }
+    ]
+
+
+def test_vault_setting_persists_and_requires_a_separate_directory(tmp_path):
+    file = tmp_path / "sandbox.yml"
+    file.write_text("vault:\n  path: notes\n")
+    desired = settings.load(file, default_revision=lambda: "a" * 40)
+    assert settings.applied(desired) == desired
+    state = tmp_path / "state"
+    with pytest.raises(RuntimeError, match="external vault is missing"):
+        vault.host_path(desired, state)
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    assert vault.host_path(desired, state) == notes.resolve()
+    with pytest.raises(ValueError, match="outside Campo's sandbox state"):
+        vault.host_path(desired, notes)
 
 
 def test_vault_keeps_notes_and_excludes_desktop_settings(tmp_path):

@@ -14,6 +14,10 @@
     "stack_shared_vault": {
       "type": "boolean"
     },
+    "stack_shared_vault_mount": {
+      "type": "string",
+      "pattern": "^/.+"
+    },
     "stack_components": {
       "type": "object",
       "additionalProperties": {

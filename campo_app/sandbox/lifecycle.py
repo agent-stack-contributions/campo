@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from campo_app.sandbox import access, models, settings, upgrade
+from campo_app.sandbox import access, models, settings, upgrade, vault
 from campo_app.sandbox.health import check_host_model, endpoint_key
 
 if TYPE_CHECKING:
@@ -79,6 +79,16 @@ def operation(lab: "Sandbox", desired: dict[str, Any]) -> tuple[str, dict[str, A
         return "install", lab.new_record(desired)
     old = lab.read()
     previous = settings.applied(old)
+    require_same_layout(previous, desired)
+    mode = update_operation(old, previous, desired)
+    target = old | desired
+    for field in ("packages", "agent_models", "board"):
+        if field not in desired:
+            target.pop(field, None)
+    return mode, target
+
+
+def require_same_layout(previous: dict[str, Any], desired: dict[str, Any]) -> None:
     for field in ("disk_gib", "base"):
         if previous["vm"][field] != desired["vm"][field]:
             raise RuntimeError(
@@ -88,18 +98,14 @@ def operation(lab: "Sandbox", desired: dict[str, Any]) -> tuple[str, dict[str, A
         raise RuntimeError(
             "Browser hostnames are fixed at creation; use a new sandbox."
         )
+    if previous.get("vault") != desired.get("vault"):
+        raise RuntimeError("The vault path is fixed at creation; use a new sandbox.")
     if previous.get("organization") != desired.get("organization"):
         raise RuntimeError("The organization seed applies to a new sandbox.")
     if bool(previous["model"]) != bool(desired["model"]):
         raise RuntimeError(
             "Adding or removing the agent changes the deployment topology; use a separate sandbox."
         )
-    mode = update_operation(old, previous, desired)
-    target = old | desired
-    for field in ("packages", "agent_models", "board"):
-        if field not in desired:
-            target.pop(field, None)
-    return mode, target
 
 
 def update_operation(
@@ -246,6 +252,7 @@ def print_apply_result(lab: "Sandbox", target: dict[str, Any], mode: str) -> Non
 
 def apply(lab: "Sandbox", file: Path) -> None:
     desired = sandbox_settings(lab, file)
+    vault.host_path(desired, lab.state.parent)
     if desired.get("access"):
         access.directory(desired["access"])
     clear_completed(lab)

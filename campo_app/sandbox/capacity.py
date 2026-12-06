@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from campo_app.sandbox import packages, settings, team
+from campo_app.sandbox import packages, settings, team, vault
 
 UNIT = "campo-hermes-capacity"
 
@@ -66,13 +66,14 @@ def deploy(private: Path, state: Path, source: Path, slot: team.Slot) -> None:
     overlay = private / "paperclip.compose.json"
     values = json.loads(overlay.read_text())
     base = source / "examples/native-hermes-hire/profile.compose.yml"
-    vault = state / "knowledge/vault"
+    saved = json.loads((private / "inventory.json").read_text())
+    inventory = saved["all"]["children"]["agent_stack"]["hosts"]["localhost"]
     team.register_services(
         values,
         base,
         private / "team",
         slot,
-        vault=vault if vault.is_dir() else None,
+        vault=vault.worker_path(state, inventory),
     )
     paperclip = state / "paperclip"
     compose = paperclip / "site.compose.yaml"
