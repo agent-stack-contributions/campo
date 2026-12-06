@@ -66,3 +66,22 @@ Two setup attempts preceded this run. Lima rejected a socket path that
 exceeded its length limit. A shorter state path passed that check, then
 Campo refused an older prepared disk whose pinned inputs did not match.
 The successful run used the shorter path and a disk with matching inputs.
+
+Comparison after bringing the branch up to date with main
+
+  $ git diff --name-status 7d546f59c8f512c56dd3aba0a2328be0d6f345f2
+  M  docs/configuration.md
+  A  qualification/external-paperclip.txt
+  A  qualification/sandbox-shared-vault.txt
+
+  $ git diff --exit-code 7d546f59c8f512c56dd3aba0a2328be0d6f345f2 -- . \
+      ':!docs/configuration.md' ':!qualification/external-paperclip.txt' \
+      ':!qualification/sandbox-shared-vault.txt'
+  exit=0 (no diff)
+
+The tree IDs below are the same in the tested revision and this checkout:
+
+  campo_app/sandbox  a50e00b45ceac6358acae04a79a358fd00796bf8
+  ansible            65d0fe80987a7273c3487adcc546d616154ba362
+  tests              98e7575dbba6c5a38abd9053bac8e6cdcc31e086
+  schemas            6f19d0c173fd434ebe6acf70e11bacfeab8f6608
