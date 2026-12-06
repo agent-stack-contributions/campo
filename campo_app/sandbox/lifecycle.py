@@ -82,7 +82,7 @@ def operation(lab: "Sandbox", desired: dict[str, Any]) -> tuple[str, dict[str, A
     require_same_layout(previous, desired)
     mode = update_operation(old, previous, desired)
     target = old | desired
-    for field in ("packages", "agent_models", "board"):
+    for field in ("packages", "agent_models", "board", "vault"):
         if field not in desired:
             target.pop(field, None)
     return mode, target
@@ -98,8 +98,6 @@ def require_same_layout(previous: dict[str, Any], desired: dict[str, Any]) -> No
         raise RuntimeError(
             "Browser hostnames are fixed at creation; use a new sandbox."
         )
-    if previous.get("vault") != desired.get("vault"):
-        raise RuntimeError("The vault path is fixed at creation; use a new sandbox.")
     if previous.get("organization") != desired.get("organization"):
         raise RuntimeError("The organization seed applies to a new sandbox.")
     if bool(previous["model"]) != bool(desired["model"]):
@@ -113,6 +111,8 @@ def update_operation(
 ) -> str:
     if previous["revision"] != desired["revision"]:
         return "upgrade"
+    if previous.get("vault") != desired.get("vault"):
+        return "vault"
     if old.get("source"):
         # A sandbox with workers reconciles their Compose settings through this path,
         # even when the model stays the same and only package settings change.
@@ -137,9 +137,9 @@ def pending_target(
 ) -> dict[str, Any]:
     if lab.pending.exists():
         pending = json.loads(lab.pending.read_text())
-        if pending["mode"] in ("upgrade", "recover"):
+        if pending["mode"] in ("upgrade", "vault", "recover"):
             raise RuntimeError(
-                "An earlier upgrade is incomplete. Run sandbox recover before applying again."
+                "An earlier update is incomplete. Run sandbox recover before applying again."
             )
         if pending["mode"] == "install":
             if settings.applied(pending["target"]) != desired:
@@ -147,7 +147,7 @@ def pending_target(
                     "Finish the initial apply with the original YAML, or destroy the incomplete VM explicitly."
                 )
             target = pending["target"]
-        elif mode == "upgrade":
+        elif mode in SNAPSHOT_MODES:
             raise RuntimeError(
                 "Finish or revert the outstanding model/VM apply before upgrading."
             )
@@ -161,6 +161,7 @@ UPGRADE_ERRORS = (
     KeyError,
     subprocess.SubprocessError,
 )
+SNAPSHOT_MODES = {"upgrade", "vault"}
 
 
 def snapshot_tag(value: str) -> str:
@@ -169,12 +170,16 @@ def snapshot_tag(value: str) -> str:
     return value
 
 
-def snapshot_before_upgrade(
+def snapshot_before_update(
     lab: "Sandbox", target: dict[str, Any], journal: dict[str, Any]
 ) -> None:
     old = lab.read()
-    upgrade.inputs(lab, target)
-    lab.manage(target, "idle")
+    if journal["mode"] == "upgrade":
+        upgrade.inputs(lab, target)
+        lab.manage(target, "idle")
+    else:
+        lab.boot(old)
+        lab.manage(old, "idle")
     print("Saving a recovery snapshot of the sandbox.", flush=True)
     lab.shutdown_for_snapshot()
     tag = snapshot_tag("campo-" + uuid4().hex)
@@ -264,10 +269,10 @@ def apply(lab: "Sandbox", file: Path) -> None:
     keys = preflight_models(target) if mode != "resume" else {}
     journal: dict[str, Any] = {"mode": mode, "target": target}
     previous_snapshot = (
-        lab.read().get("recovery_snapshot") if mode == "upgrade" else None
+        lab.read().get("recovery_snapshot") if mode in SNAPSHOT_MODES else None
     )
-    if mode == "upgrade":
-        snapshot_before_upgrade(lab, target, journal)
+    if mode in SNAPSHOT_MODES:
+        snapshot_before_update(lab, target, journal)
     else:
         settings.atomic_json(lab.pending, journal)
     try:
@@ -277,18 +282,18 @@ def apply(lab: "Sandbox", file: Path) -> None:
             )
         activate(lab, target, mode, keys)
     except UPGRADE_ERRORS as error:
-        if mode != "upgrade":
+        if mode not in SNAPSHOT_MODES:
             raise
-        print("Upgrade failed. Restoring the previous sandbox.", flush=True)
+        print("Update failed. Restoring the previous sandbox.", flush=True)
         try:
             recover_snapshot(lab, journal["snapshot"])
         except UPGRADE_ERRORS as restore_error:
             raise RuntimeError(
-                f"Upgrade failed: {error}. Recovery also failed: {restore_error}. "
+                f"Update failed: {error}. Recovery also failed: {restore_error}. "
                 "Run sandbox recover to retry the restore."
             ) from restore_error
         raise RuntimeError(
-            f"The previous sandbox was restored after the upgrade failed: {error}"
+            f"The previous sandbox was restored after the update failed: {error}"
         ) from error
     settings.atomic_json(lab.pending, journal | {"publish_ready": True})
     settings.atomic_json(lab.state, target)
@@ -321,9 +326,9 @@ def recover_snapshot(lab: "Sandbox", tag: str) -> None:
 def recover(lab: "Sandbox") -> None:
     clear_completed(lab)
     if not lab.state.exists() or not lab.pending.exists():
-        raise RuntimeError("No interrupted upgrade to recover.")
+        raise RuntimeError("No interrupted update to recover.")
     pending = json.loads(lab.pending.read_text())
-    if pending["mode"] != "upgrade":
+    if pending["mode"] not in SNAPSHOT_MODES:
         raise RuntimeError(
             "This was not an upgrade. Retry apply with the reviewed YAML."
         )

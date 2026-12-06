@@ -247,12 +247,41 @@ def model_only(request: dict[str, Any]) -> None:
     settings.atomic_json(verified, model)
 
 
+def vault_only(request: dict[str, Any]) -> None:
+    vars_ = inventory()
+    vault.set_inventory(vars_, request.get("external_vault", False))
+    components, sensitive = {}, {}
+    if request["model"]:
+        components["hermes"] = vars_["stack_components"]["hermes"]
+        sensitive["hermes"] = vars_["stack_sensitive"]["hermes"]
+        vault.update_workers(
+            install.PRIVATE / "paperclip.compose.json",
+            team.workers(install.PRIVATE),
+            vault.worker_path(install.STATE, vars_),
+        )
+    tools = tools_for(install.ROOT)
+    install.play(
+        vars_ | {"stack_components": components, "stack_sensitive": sensitive},
+        tools=tools,
+        inventory=install.PRIVATE / "vault-inventory.json",
+    )
+    if request["model"]:
+        apply_slot_settings(vars_, tools)
+    install.save_inventory(vars_, install.PRIVATE / "inventory.json")
+    if request["model"]:
+        model_only(request)
+    else:
+        configure_packages(request)
+        verify(vars_, request)
+
+
 def stage_upgrade(request: dict[str, Any]) -> None:
     tools = install.ROOT.parent / "inputs"
     metadata = json.loads((tools / "manifest.json").read_text())
     _, proxy = cache.manifests(tools / "venv/bin/python")
     model = request.get("model")
     vars_ = inventory()
+    vault.set_inventory(vars_, request.get("external_vault", False))
     vars_["stack_local_images"] = {ref: bundle.alias(ref) for ref in metadata["images"]}
     vars_["ansible_python_interpreter"] = str(tools / "venv/bin/python")
     vars_["stack_components"]["paperclip"]["runtime_image"] = metadata[
@@ -386,10 +415,13 @@ def install_sandbox(request: dict[str, Any]) -> None:
 def main(mode: str, request: dict[str, Any]) -> None:
     os.umask(0o077)
     install.require_guest()
-    if request.get("external_vault"):
+    # Upgrade inputs and the idle check run before the VM has its new mount.
+    if mode in {"install", "upgrade", "model", "resume", "vault"} and request.get(
+        "external_vault"
+    ):
         vault.require_mount()
     match mode:
-        case "install" | "upgrade" | "model":
+        case "install" | "upgrade" | "model" | "vault":
             apply_sandbox(mode, request)
         case "resume":
             verify_model(request.get("model"))
@@ -413,8 +445,9 @@ def apply_sandbox(mode: str, request: dict[str, Any]) -> None:
         install_sandbox(request)
     else:
         with team.deployment_lock(install.PRIVATE):
-            operation = stage_upgrade if mode == "upgrade" else model_only
-            operation(request)
+            {"upgrade": stage_upgrade, "model": model_only, "vault": vault_only}[mode](
+                request
+            )
     if request.get("board") or (install.PRIVATE / board.ENABLED).is_file():
         board.configure(
             request.get("board", False), inventory(), tools_for(install.ROOT)

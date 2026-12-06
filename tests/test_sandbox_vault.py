@@ -44,6 +44,32 @@ def test_vault_setting_persists_and_requires_a_separate_directory(tmp_path):
         vault.host_path(desired, notes)
 
 
+def test_vault_mount_edits_preserve_unrelated_mounts(tmp_path):
+    notes = tmp_path / "team notes"
+    other = {"location": "/srv/other", "mountPoint": "/mnt/other", "writable": False}
+    live = {"mountType": "9p", "mounts": [other, vault.lima_mount(notes)]}
+    assert vault.lima_edits(live, notes) == []
+    assert vault.lima_edits(live, None) == [
+        '.mounts = [{"location": "/srv/other", "mountPoint": "/mnt/other", "writable": false}]'
+    ]
+    with pytest.raises(RuntimeError, match="vault needs 9p"):
+        vault.lima_edits(live | {"mountType": "virtiofs"}, notes)
+
+
+def test_vault_worker_rebind_keeps_private_store(tmp_path):
+    store = {"type": "volume", "source": "agent-store", "target": "/opt/data"}
+    worker = {
+        "environment": {"CAMPO_VAULT": "/opt/knowledge"},
+        "volumes": [store, "/mnt/campo-vault:/opt/knowledge", "/srv/task:/opt/task:ro"],
+    }
+    vault.bind_worker(worker, tmp_path)
+    assert worker["volumes"] == [
+        store,
+        "/srv/task:/opt/task:ro",
+        f"{tmp_path}:/opt/knowledge",
+    ]
+
+
 def test_vault_keeps_notes_and_excludes_desktop_settings(tmp_path):
     output = io.BytesIO()
     with tarfile.open(fileobj=output, mode="w") as archive:

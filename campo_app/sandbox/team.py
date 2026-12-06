@@ -10,6 +10,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from campo_app.sandbox import paperclip_cli
+from campo_app.sandbox import vault as knowledge
 from campo_app.sandbox.services import Api, ApiError, find_or_create
 from campo_app.sandbox.settings import atomic_json
 
@@ -213,9 +214,7 @@ def register_services(
             *paperclip_cli.mounts(team.parent),
         ],
     }
-    if vault is not None:
-        services[prefix]["environment"]["CAMPO_VAULT"] = "/opt/knowledge"
-        services[prefix]["volumes"].append(f"{vault}:/opt/knowledge")
+    knowledge.bind_worker(services[prefix], vault)
     trust = team.parent / "zulip-trust.pem"
     if trust.is_file():
         # urllib and requests read process-level trust settings. Share the public
