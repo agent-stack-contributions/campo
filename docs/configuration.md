@@ -58,6 +58,29 @@ with `image` and the local Hermes image ID with `runtime_image`. The
 [Paperclip backup recipe](../recipes/paperclip-backup/README.md) covers the bundled
 database and application volume.
 
+### Use an existing Paperclip service
+
+Replace the `paperclip` entry under `stack_components` in the
+[single-host starter inventory](../inventory/single-host/hosts.yml) with this entry.
+
+```yaml
+paperclip:
+  mode: external
+  endpoint: https://paperclip.example.org
+  # health_url: https://paperclip.example.org/api/health
+```
+
+Use the address of your existing Paperclip service. Campo still deploys components
+marked `managed`. Configure accounts and company settings in Paperclip. The service
+operator handles Paperclip upgrades and backups.
+
+The [inventory schema](../schemas/inventory.schema.json) defines the service mode,
+endpoint and optional health check. If your Campo host can reach a health endpoint for
+the service, uncomment `health_url`, set its address and run
+`ansible/playbooks/verify.yml`. That check confirms reachability. To verify the
+integration, check that the Paperclip environment supports your chosen adapter, then
+assign one task and confirm that the intended agent runs it and reports back.
+
 ## Secrets and identities
 
 `stack_sensitive.<component>.env_file` points to a private control-machine file.
