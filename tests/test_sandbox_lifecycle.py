@@ -268,6 +268,28 @@ def test_recover_interrupted_snapshot_restores_last_applied_revision(lab, monkey
     assert not lab.pending.exists()
 
 
+def test_removing_vault_uses_recoverable_update_and_clears_state(
+    lab, tmp_path, monkeypatch
+):
+    original = {
+        "revision": OLD,
+        "instance_id": "stable",
+        "ports": {"forgejo": 3300},
+        "vault": {"path": str(tmp_path / "notes")},
+    }
+    settings.atomic_json(lab.state, original)
+    calls = []
+    monkeypatch.setattr(
+        lab, "manage", lambda _target, mode, **kwargs: calls.append(mode)
+    )
+    monkeypatch.setattr(lab, "run", lambda *args: calls.append(args[:2]))
+    lifecycle.apply(lab, yaml_file(tmp_path / "local.yaml", OLD))
+    assert calls == ["idle", ("snapshot", "create"), "vault"]
+    assert "vault" not in lab.read()
+    assert lab.read()["instance_id"] == original["instance_id"]
+    assert lab.read()["ports"] == original["ports"]
+
+
 def test_reuses_only_admitted_inputs_with_matching_pins(guest):
     previous = guest / "previous/inputs"
     previous.mkdir(parents=True)

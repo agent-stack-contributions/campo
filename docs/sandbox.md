@@ -196,18 +196,25 @@ Older sandboxes keep their original layout.
 
 ### Keep the vault through a rebuild
 
-Create a dedicated directory on the sandbox host. Add it to the YAML for a new sandbox:
+Create a dedicated directory on the sandbox host. Add it to the sandbox YAML:
 
 ```yaml
 vault:
   path: /srv/campo-knowledge/development
 ```
 
-Campo shares this directory with the VM. Hermes still uses `$CAMPO_VAULT`. The host
-directory stays in place when you destroy the sandbox. Apply the same YAML to attach it
-to a replacement. The share is part of Lima's VM definition, so choose its path when you
-create the sandbox. The directory must exist. Use a directory for this team, outside
-your personal vault, host checkout and sandbox state.
+The directory must exist. Use a directory for this team, outside your personal vault,
+host checkout and sandbox state.
+
+Run `campo sandbox apply` to attach the directory. To switch directories, change the
+path and apply again. To detach, remove the `vault` block and apply. Campo waits for you
+to finish any active Paperclip work before restarting the same VM with the new mount.
+Hermes still uses `$CAMPO_VAULT`. On detach, it returns to the sandbox's own vault. Each
+vault keeps its own files. If you need notes from the sandbox's original vault in the
+new one, export them before attaching and copy the notes you want to keep there.
+
+The host directory also stays in place when you destroy the sandbox. Apply the same YAML
+to attach it to a replacement.
 
 On the host, back up the directory with your other project data. For Obsidian on another
 device, share the directory with Syncthing and open the local copy as a separate vault.

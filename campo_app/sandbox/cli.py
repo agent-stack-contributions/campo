@@ -183,16 +183,10 @@ def lima_config(
             + "\nmounts: []\ncontainerd: {system: false, user: false}"
         )
     if vault_path is not None:
-        # Mapped ownership lets separate worker UIDs use the same vault without
-        # changing the host ownership of the operator's files.
-        mount = {
-            "location": str(vault_path),
-            "mountPoint": str(vault.EXTERNAL_MOUNT),
-            "writable": True,
-            "9p": {"securityModel": "mapped-xattr"},
-        }
         base = base.replace(
-            "\nmounts: []", f"\nmountType: 9p\nmounts: {json.dumps([mount])}", 1
+            "\nmounts: []",
+            f"\nmountType: 9p\nmounts: {json.dumps([vault.lima_mount(vault_path)])}",
+            1,
         )
     return (
         base + probes + after + "\nuser: {name: campo, uid: 1000, shell: /bin/bash}\n"
@@ -374,7 +368,7 @@ class Sandbox:
         bindings = config["ports"]
         status = self.instance_status()
         if resize:
-            self.resize(vm)
+            self.reconfigure(vm, vault_path)
             status = self.instance_status()
         if status != "Running":
             require_free_ports(bindings)
@@ -415,7 +409,7 @@ class Sandbox:
             "The guest is still shutting down. Retry once it has stopped."
         )
 
-    def resize(self, vm: dict[str, Any]) -> None:
+    def reconfigure(self, vm: dict[str, Any], vault_path: Path | None) -> None:
         path = self.state.parent / "vm" / self.name / "lima.yaml"
         if not path.is_file():
             raise RuntimeError(
@@ -425,7 +419,10 @@ class Sandbox:
 
         live = YAML(typ="safe").load(path.read_text())
         memory = f"{vm['memory_gib']}GiB"
-        if live.get("cpus", 3) == vm["cpus"] and live.get("memory", "8GiB") == memory:
+        edits = vault.lima_edits(live, vault_path)
+        if live.get("cpus", 3) != vm["cpus"] or live.get("memory", "8GiB") != memory:
+            edits.append(f'.cpus = {vm["cpus"]} | .memory = "{memory}"')
+        if not edits:
             return
         if self.instance_status() == "Running":
             self.run("stop", self.name)
@@ -433,7 +430,7 @@ class Sandbox:
             "edit",
             "--tty=false",
             "--set",
-            f'.cpus = {vm["cpus"]} | .memory = "{memory}"',
+            " | ".join(edits),
             self.name,
         )
 
@@ -530,7 +527,7 @@ class Sandbox:
                     "board": config.get("board", False),
                     "external_vault": bool(config.get("vault")),
                     "packages": packages.request(config.get("packages"))
-                    if mode in {"install", "upgrade", "model", "packages"}
+                    if mode in {"install", "upgrade", "model", "packages", "vault"}
                     else None,
                     "api_key": key,
                     "prepared": bool(settings.applied(config)["vm"]["base"]),

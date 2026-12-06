@@ -1,18 +1,45 @@
 """Attach an operator-managed vault or export notes from a sandbox."""
 
+import json
 import os
 import shutil
 import tarfile
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from campo_app.sandbox.settings import file_ref, mapping
+from campo_app.sandbox.settings import atomic_json, file_ref, mapping
 
-# Lima mounts the share before install. Keep it outside the stack directory so
-# the fresh-install check doesn't mistake it for existing sandbox state.
-# The Lima mount, worker binds and export must agree. Test a fresh install,
-# a managed worker and an export after a rebuild if this path changes.
+# Keep the mount outside the stack directory so it cannot hide existing state.
 EXTERNAL_MOUNT = Path("/mnt/campo-vault")
+WORKER_MOUNT = "/opt/knowledge"
+
+
+def lima_mount(path: Path) -> dict[str, Any]:
+    # Mapped ownership keeps separate worker UIDs from changing host ownership.
+    return {
+        "location": str(path),
+        "mountPoint": str(EXTERNAL_MOUNT),
+        "writable": True,
+        "9p": {"securityModel": "mapped-xattr"},
+    }
+
+
+def lima_edits(live: dict[str, Any], path: Path | None) -> list[str]:
+    mounts = live.get("mounts") or []
+    other_mounts = [
+        mount
+        for mount in mounts
+        if mount.get("mountPoint", mount["location"]) != str(EXTERNAL_MOUNT)
+    ]
+    desired = other_mounts + ([lima_mount(path)] if path is not None else [])
+    edits = [f".mounts = {json.dumps(desired)}"] if mounts != desired else []
+    if path is not None and live.get("mountType") != "9p":
+        if other_mounts:
+            raise RuntimeError(
+                "The vault needs 9p. Convert the other Lima mounts first."
+            )
+        edits.append('.mountType = "9p"')
+    return edits
 
 
 def settings(value: object, directory: Path) -> dict[str, Any]:
@@ -54,6 +81,36 @@ def worker_path(state: Path, inventory: dict[str, Any]) -> Path | None:
         require_mount()
         return EXTERNAL_MOUNT
     return state / "knowledge/vault"
+
+
+def set_inventory(inventory: dict[str, Any], external: bool) -> None:
+    inventory["stack_shared_vault"] = True
+    if external:
+        inventory["stack_shared_vault_mount"] = str(EXTERNAL_MOUNT)
+    else:
+        inventory.pop("stack_shared_vault_mount", None)
+
+
+def bind_worker(service: dict[str, Any], path: Path | None) -> None:
+    # The vault owns this one target. Keep the worker's other binds and volumes.
+    volumes = service["volumes"]
+    service["volumes"] = [
+        bind
+        for bind in volumes
+        if (bind.split(":")[1] if isinstance(bind, str) else bind["target"])
+        != WORKER_MOUNT
+    ]
+    if path is not None:
+        service["environment"]["CAMPO_VAULT"] = WORKER_MOUNT
+        service["volumes"].append(f"{path}:{WORKER_MOUNT}")
+
+
+def update_workers(file: Path, workers: list[str], path: Path | None) -> None:
+    if workers:
+        overlay = json.loads(file.read_text())
+        for worker in workers:
+            bind_worker(overlay["services"][worker], path)
+        atomic_json(file, overlay)
 
 
 def extract(archive: BinaryIO, destination: Path) -> None:
