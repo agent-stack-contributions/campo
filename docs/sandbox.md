@@ -205,15 +205,16 @@ vault:
 
 Campo shares this directory with the VM. Hermes still uses `$CAMPO_VAULT`. The host
 directory stays in place when you destroy the sandbox. Apply the same YAML to attach it
-to a replacement. Campo sets the path when it creates the VM and requires the directory
-to exist. Use a directory for this team, outside your personal vault, host checkout and
-sandbox state.
+to a replacement. The share is part of Lima's VM definition, so choose its path when you
+create the sandbox. The directory must exist. Use a directory for this team, outside
+your personal vault, host checkout and sandbox state.
 
 On the host, back up the directory with your other project data. For Obsidian on another
 device, share the directory with Syncthing and open the local copy as a separate vault.
-Exclude `.obsidian` on both devices so editor settings and plugins stay local. Use a
-private connection and keep versioned backups. Sync carries deletions as well as
-additions. Keep notes readable by other team members.
+Use **Send & Receive** for both copies and add `/.obsidian` to each
+[`.stignore` file](https://docs.syncthing.net/users/ignoring.html) so editor settings
+and plugins stay local. Use a private connection and keep versioned backups. Sync
+carries deletions as well as additions.
 
 Host deployments can set `stack_shared_vault: true` in the Ansible inventory to create
 the vault under `stack_root/knowledge/vault` and mount it into the managed Hermes
