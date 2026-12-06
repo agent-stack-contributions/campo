@@ -239,6 +239,7 @@ def config(
         "ansible_python_interpreter": sys.executable,
         "stack_id": STACK,
         "stack_root": str(STATE),
+        "stack_shared_vault": True,
         "stack_components": components,
         "stack_sensitive": {
             "paperclip": {
@@ -622,7 +623,9 @@ def main(
             inventory["stack_components"]["paperclip"]["runtime_image"],
             cached=image is not None,
         )
-        prepare_team(managed, model, api_key, deployment.get("organization"))
+        prepare_team(
+            managed, model, api_key, deployment.get("organization"), shared_vault=True
+        )
     if model is None:
         inventory["stack_components"]["paperclip"].pop("ca_bundle_file")
     play(inventory)
@@ -652,11 +655,19 @@ def prepare_team(
     model: dict[str, Any],
     key: str | None,
     seed: dict[str, Any] | None = None,
+    *,
+    shared_vault: bool = False,
 ) -> None:
     file = PRIVATE / "paperclip.compose.json"
     overlay = json.loads(file.read_text())
     stage_zulip_trust(PRIVATE)
-    addition = team.compose(ROOT, PRIVATE, image, STATE / "paperclip/task-helper")
+    addition = team.compose(
+        ROOT,
+        PRIVATE,
+        image,
+        STATE / "paperclip/task-helper",
+        vault=STATE / "knowledge/vault" if shared_vault else None,
+    )
     server = overlay["services"]["server"]
     server["environment"].update(addition["services"]["server"].pop("environment"))
     server.update(addition["services"].pop("server"))

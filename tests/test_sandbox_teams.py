@@ -23,8 +23,14 @@ def test_team_starts_empty_and_keeps_registered_workers_isolated(tmp_path):
     registry = tmp_path / "team" / team.REGISTRY
     registry.write_text(json.dumps([team.slot_entry(slot) for slot in registered]))
     (tmp_path / "zulip-trust.pem").write_text("Fixture trust roots\n")
-    overlay = team.compose(source, tmp_path, "fixture/hermes:local", bridge)
-    assert team.compose(source, tmp_path, "fixture/hermes:local", bridge) == overlay
+    knowledge = tmp_path / "knowledge" / "vault"
+    overlay = team.compose(
+        source, tmp_path, "fixture/hermes:local", bridge, vault=knowledge
+    )
+    assert (
+        team.compose(source, tmp_path, "fixture/hermes:local", bridge, vault=knowledge)
+        == overlay
+    )
     assert env.read_text().count("HERMES_PROFILE_IMAGE=") == 1
     assert f"PAPERCLIP_TASK_BRIDGE_DIR={bridge}" in env.read_text().splitlines()
     overlay["services"]["server"]["image"] = "fixture/paperclip:local"
@@ -67,6 +73,12 @@ def test_team_starts_empty_and_keeps_registered_workers_isolated(tmp_path):
         assert worker["depends_on"].keys() == {slot + "-store", "server"}
         assert "/run/secrets/hermes-admin" not in worker_mounts
         assert "/etc/paperclip" not in worker_mounts
+        assert worker["environment"]["CAMPO_VAULT"] == "/opt/knowledge"
+        assert worker_mounts["/opt/knowledge"] == str(knowledge)
+        assert "/opt/knowledge" not in dashboard_mounts
+        assert "/opt/knowledge" not in {
+            mount["target"] for mount in services[slot + "-store"]["volumes"]
+        }
         assert worker["environment"]["SSL_CERT_FILE"] == "/run/zulip-trust.pem"
         assert worker["environment"]["REQUESTS_CA_BUNDLE"] == "/run/zulip-trust.pem"
         assert worker_mounts["/run/zulip-trust.pem"] == str(

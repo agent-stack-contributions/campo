@@ -173,6 +173,32 @@ keep before `destroy`, which deletes the disk, repositories and credentials afte
 confirmation. Add `--yes` to delete without a prompt. Lima may keep the downloaded
 Ubuntu image in its cache.
 
+## Keep team notes
+
+Every new sandbox has a Markdown vault. Hermes workers can open it at `/opt/knowledge`
+(`$CAMPO_VAULT`). Start at `Index.md`. Use the vault for decisions, handoffs and
+procedures the team can share. Each agent keeps its own workspace, credentials and
+memory.
+
+With normal file permissions, teammates can read each other's notes and write their own.
+Add a linked follow-up to preserve the original note. Keep credentials and private
+material out of the shared vault.
+
+Before removing the sandbox, export the vault to a new folder on the host.
+
+```sh
+./campo sandbox vault export work --out "$HOME/campo-work-notes"
+```
+
+In Obsidian, choose **Open folder as vault** and select that folder. The export is a
+copy and excludes Obsidian's local settings. Stop and resume preserve the guest vault.
+Older sandboxes keep their original layout.
+
+Host deployments can set `stack_shared_vault: true` in the Ansible inventory to create
+the vault under `stack_root/knowledge/vault` and mount it into the managed Hermes
+workers on that host. Use one deployment account to read or back up that folder.
+Separate hosts have separate vaults.
+
 ## Change settings or adopt an older sandbox
 
 Existing sandboxes keep their layout when upgraded. Create a new sandbox to use the

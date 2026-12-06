@@ -18,6 +18,7 @@ and adapterConfig {{"managedProfile": true}}. Keep all work inside your grants.
 Use your project workspace URL and branch to start your own checkout.
 The Paperclip CLI is available at {paperclip_cli.COMMAND}. Set PAPERCLIP_RUN_ID
 to the current run ID when using it from a Paperclip assignment.
+Use CAMPO_VAULT, when set, to share decisions and handoffs with your teammates.
 """
 
 CONFIGURE_PROFILE = """

@@ -66,8 +66,13 @@ def deploy(private: Path, state: Path, source: Path, slot: team.Slot) -> None:
     overlay = private / "paperclip.compose.json"
     values = json.loads(overlay.read_text())
     base = source / "examples/native-hermes-hire/profile.compose.yml"
+    vault = state / "knowledge/vault"
     team.register_services(
-        values["services"], values["volumes"], base, private / "team", slot
+        values,
+        base,
+        private / "team",
+        slot,
+        vault=vault if vault.is_dir() else None,
     )
     paperclip = state / "paperclip"
     compose = paperclip / "site.compose.yaml"

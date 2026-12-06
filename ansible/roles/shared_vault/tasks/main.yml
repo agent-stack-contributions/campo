@@ -1,0 +1,21 @@
+---
+- name: Keep the vault's host path private to the deployment account
+  ansible.builtin.file:
+    path: "{{ stack_root }}/knowledge"
+    state: directory
+    mode: "0700"
+
+- name: Create the shared vault for the admitted worker UIDs
+  ansible.builtin.file:
+    path: "{{ stack_root }}/knowledge/vault"
+    state: directory
+    # Each worker uses a different UID. The sticky bit lets them share a
+    # directory while protecting one another's files from deletion or replacement.
+    mode: "1777"
+
+- name: Seed the vault index without overwriting team notes
+  ansible.builtin.copy:
+    src: Index.md
+    dest: "{{ stack_root }}/knowledge/vault/Index.md"
+    mode: "0644"
+    force: false
