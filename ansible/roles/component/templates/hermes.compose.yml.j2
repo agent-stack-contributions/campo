@@ -19,6 +19,9 @@ services:
       HERMES_SKIP_CONFIG_MIGRATION: '1'
       ZULIP_TOPIC_LOCK_DIR: /run/topic-locks
       ZULIP_TOPIC_SESSIONS: 'true'
+{% if stack_shared_vault | default(false) %}
+      CAMPO_VAULT: /opt/knowledge
+{% endif %}
 {% if component.value.ca_bundle_file is defined %}
       SSL_CERT_FILE: /run/gateway-ca.pem
       REQUESTS_CA_BUNDLE: /run/gateway-ca.pem
@@ -26,6 +29,9 @@ services:
     volumes:
       - {{ (component_root + '/roles/' + role.profile + ':/opt/data') | to_json }}
       - {{ (component_root + '/topic-locks:/run/topic-locks') | to_json }}
+{% if stack_shared_vault | default(false) %}
+      - {{ (stack_root + '/knowledge/vault:/opt/knowledge') | to_json }}
+{% endif %}
 {% if component.value.ca_bundle_file is defined %}
       - {{ (component_root + '/gateway-ca.pem:/run/gateway-ca.pem:ro') | to_json }}
 {% endif %}

@@ -294,6 +294,7 @@ def stage_upgrade(request: dict[str, Any]) -> None:
             metadata["managed_hermes_image"],
             model,
             request.get("api_key"),
+            shared_vault=vars_.get("stack_shared_vault", False),
         )
     configure_packages(request)
     install.play(

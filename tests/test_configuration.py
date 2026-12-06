@@ -160,7 +160,7 @@ def test_insecure_or_credential_bearing_endpoints_are_rejected(endpoint):
         )
 
 
-def render(name, uid=1001, gid=1001, **settings):
+def render(name, uid=1001, gid=1001, *, shared_vault=False, **settings):
     root = ROOT / "ansible/roles/component/templates"
     env = jinja2.Environment(  # noqa: S701 -- renders Compose YAML, not HTML; escaping would corrupt native values
         loader=jinja2.FileSystemLoader(root), undefined=jinja2.StrictUndefined
@@ -186,12 +186,22 @@ def render(name, uid=1001, gid=1001, **settings):
             },
         },
         stack_id="synthetic",
+        stack_root="/srv/synthetic",
+        stack_shared_vault=shared_vault,
         component_hermes_runtime_uid=uid,
         component_hermes_runtime_gid=gid,
         component_hermes_image="example-stack/hermes-zulip:fixture",
         component_spec=catalog[name],
         component_root="/srv/synthetic/" + name,
     )
+
+
+def test_hermes_mounts_the_shared_vault_only_when_enabled():
+    enabled = yaml.safe_load(render("hermes", shared_vault=True))
+    for service in enabled["services"].values():
+        assert "/srv/synthetic/knowledge/vault:/opt/knowledge" in service["volumes"]
+        assert service["environment"]["CAMPO_VAULT"] == "/opt/knowledge"
+    assert "/opt/knowledge" not in render("hermes")
 
 
 @pytest.mark.parametrize(

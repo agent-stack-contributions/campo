@@ -66,7 +66,9 @@ def workers(private: Path) -> list[str]:
     return [f"slot-{uid}" for uid, _, _ in slots(private)]
 
 
-def compose(root: Path, private: Path, image: str, bridge: Path) -> dict[str, Any]:
+def compose(
+    root: Path, private: Path, image: str, bridge: Path, *, vault: Path | None = None
+) -> dict[str, Any]:
     """Use the same store, worker and Dashboard definitions as managed installs."""
     base = root / "examples/native-hermes-hire/profile.compose.yml"
     team = private / "team"
@@ -134,11 +136,11 @@ def compose(root: Path, private: Path, image: str, bridge: Path) -> dict[str, An
     }
     services: dict[str, Any] = {"server": server}
     volumes: dict[str, dict[str, Any]] = {}
+    overlay = {"services": services, "volumes": volumes}
     for slot in slots(private):
-        register_services(services, volumes, base, team, slot)
+        register_services(overlay, base, team, slot, vault=vault)
     return {
-        "services": services,
-        "volumes": volumes,
+        **overlay,
         "networks": {
             "team-model": {
                 "driver": "bridge",
@@ -149,17 +151,19 @@ def compose(root: Path, private: Path, image: str, bridge: Path) -> dict[str, An
 
 
 def register_services(
-    services: dict[str, Any],
-    volumes: dict[str, Any],
+    overlay: dict[str, Any],
     base: Path,
     team: Path,
     slot: Slot,
+    *,
+    vault: Path | None = None,
 ) -> None:
     uid, port, admin_port = slot
     prefix = f"slot-{uid}"
     store = prefix + "-store"
     supervisor = prefix + "-supervisor"
-    volumes.update({store: {}, supervisor: {}})
+    overlay["volumes"].update({store: {}, supervisor: {}})
+    services = overlay["services"]
     data = {
         "type": "volume",
         "source": store,
@@ -209,6 +213,9 @@ def register_services(
             *paperclip_cli.mounts(team.parent),
         ],
     }
+    if vault is not None:
+        services[prefix]["environment"]["CAMPO_VAULT"] = "/opt/knowledge"
+        services[prefix]["volumes"].append(f"{vault}:/opt/knowledge")
     trust = team.parent / "zulip-trust.pem"
     if trust.is_file():
         # urllib and requests read process-level trust settings. Share the public

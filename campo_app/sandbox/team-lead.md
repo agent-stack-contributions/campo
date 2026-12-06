@@ -24,3 +24,6 @@ checkout. Wait for its native readiness before expecting a result.
 When you update or assign another task during a Paperclip run, send that run's ID in the
 `X-Paperclip-Run-Id` header. Use the run ID from your current assignment. Use the
 reporting tool to record the outcome on your own task, passing the issue ID by itself.
+
+Use `$CAMPO_VAULT`, when set, to share decisions and handoffs. Point teammates to it
+when you assign work that needs those notes.

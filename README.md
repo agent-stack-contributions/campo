@@ -110,7 +110,9 @@ YAML to keep the URLs on the sandbox host.
 
 Follow the work in Paperclip and the pull request in Forgejo. You can talk to the lead
 in Zulip. Once the change is ready, follow the
-[export instructions](docs/sandbox.md#collect-the-tested-commit).
+[export instructions](docs/sandbox.md#collect-the-tested-commit). The team also has a
+[shared knowledge vault](docs/sandbox.md#keep-team-notes). Export its notes before
+deleting the sandbox to open them in Obsidian or any Markdown editor.
 
 To install project dependencies inside the sandbox, connect the
 [shared package repository](recipes/package-repository/README.md).

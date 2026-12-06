@@ -8,6 +8,11 @@
   vars_files:
     - ../../catalog/components.yml
   tasks:
+    - name: Prepare the shared knowledge vault
+      ansible.builtin.include_role:
+        name: shared_vault
+      when: stack_shared_vault | default(false)
+
     - name: Apply each declared component
       ansible.builtin.include_role:
         name: component

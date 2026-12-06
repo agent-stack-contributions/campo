@@ -10,6 +10,8 @@ import shutil
 import socket
 import subprocess
 import sys
+import tarfile
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -24,6 +26,7 @@ from campo_app.sandbox import (
     packages,
     settings,
     testenv,
+    vault,
 )
 from campo_app.sandbox.health import check_forwarded
 from campo_app.sandbox.release import GUEST as GUEST
@@ -269,6 +272,36 @@ class Sandbox:
             return result.decode()
         finally:
             self.guest("rm", "-r", "--", directory, data=b"")
+
+    def export_vault(self, destination: Path) -> None:
+        if self.instance_status() != "Running":
+            raise RuntimeError("Start the sandbox before exporting its vault.")
+        if destination.exists() or destination.is_symlink():
+            raise RuntimeError(f"Choose a new export folder: {destination}")
+        directory = GUEST + "/stack/knowledge/vault"
+        shell = [self.lima, "shell", "--workdir=/tmp", self.name]
+        try:
+            command([*shell, "test", "-d", directory], data=b"")
+        except subprocess.CalledProcessError:
+            raise RuntimeError("No shared vault in this sandbox.") from None
+        with tempfile.TemporaryFile() as output:
+            command(
+                [
+                    *shell,
+                    "tar",
+                    "-C",
+                    directory,
+                    "--exclude=./.obsidian",
+                    "-cf",
+                    "-",
+                    ".",
+                ],
+                data=b"",
+                output=output,
+            )
+            output.seek(0)
+            vault.extract(output, destination)
+        print(f"Shared vault exported to {destination}")
 
     def instance_status(self) -> str | None:
         return instance_statuses(self.lima).get(self.name)
@@ -702,6 +735,12 @@ def main() -> None:
     handoff.arguments(repo)
     test = actions.add_parser("test", help="Manage a shared disposable test VM")
     testenv.arguments(test)
+    knowledge = actions.add_parser("vault", help="Export the shared knowledge vault")
+    export = knowledge.add_subparsers(dest="vault_action", required=True).add_parser(
+        "export"
+    )
+    export.add_argument("name")
+    export.add_argument("--out", type=Path, required=True, metavar="FOLDER")
     operate(parser, parser.parse_args())
 
 
@@ -729,6 +768,7 @@ def operate(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
         ValueError,
         KeyError,
         subprocess.SubprocessError,
+        tarfile.TarError,
     ) as error:
         parser.exit(1, f"Campo: {error}\n")
 
@@ -747,21 +787,23 @@ def dispatch(lab: Sandbox, args: argparse.Namespace) -> None:
         case "up":
             lab.up()
             return
-    dispatch_existing(lab, args)
-
-
-def dispatch_existing(lab: Sandbox, args: argparse.Namespace) -> None:
-    if lab.pending.exists() and args.action in ("repo", "credentials", "test"):
+    if lab.pending.exists() and args.action in ("repo", "credentials", "test", "vault"):
         raise RuntimeError(
             "Complete the outstanding apply or recover before accessing the sandbox."
         )
     if not lab.state.is_file() and not lab.pending.is_file():
         raise RuntimeError(f"No Campo sandbox named {args.name}.")
+    dispatch_existing(lab, args)
+
+
+def dispatch_existing(lab: Sandbox, args: argparse.Namespace) -> None:
     match args.action:
         case "repo":
             handoff.dispatch(lab, args)
         case "test":
             testenv.dispatch(lab, args)
+        case "vault":
+            lab.export_vault(args.out.absolute())
         case "status":
             lab.status()
         case "credentials":
