@@ -1,0 +1,15 @@
+External Paperclip inventory check (2026-12-06)
+
+The Paperclip snippet in docs/configuration.md replaced the Paperclip
+entry in a temporary copy of inventory/single-host/hosts.yml. Ran
+ansible-inventory -i hosts.yml --host organization, then validated its
+resolved output against schemas/inventory.schema.json. The two runs
+covered the snippet as printed and with the optional health URL enabled.
+
+documented example: ansible-inventory exit=0, inventory schema valid
+{"endpoint": "https://paperclip.example.org", "mode": "external"}
+
+optional health URL uncommented: ansible-inventory exit=0, inventory schema valid
+{"endpoint": "https://paperclip.example.org", "health_url": "https://paperclip.example.org/api/health", "mode": "external"}
+
+The example addresses were used for parsing and schema validation only.
