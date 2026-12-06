@@ -29,8 +29,7 @@ from campo_app.sandbox.services import FORGEJO_HEALTH_PATH, Api, wait_for_http
 
 
 def inventory() -> dict[str, Any]:
-    data: dict[str, Any] = json.loads((install.PRIVATE / "inventory.json").read_text())
-    host: dict[str, Any] = data["all"]["children"]["agent_stack"]["hosts"]["localhost"]
+    host = install.read_inventory(install.PRIVATE / "inventory.json")
     forgejo = host["stack_components"].get("forgejo")
     if forgejo and forgejo.get("health_url") == forgejo["endpoint"] + "/api/v1/version":
         forgejo["health_url"] = forgejo["endpoint"] + FORGEJO_HEALTH_PATH

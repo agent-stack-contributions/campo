@@ -346,6 +346,11 @@ def save_inventory(variables: dict[str, Any], path: Path) -> None:
     )
 
 
+def read_inventory(path: Path) -> dict[str, Any]:
+    saved = json.loads(path.read_text())
+    return dict(saved["all"]["children"]["agent_stack"]["hosts"]["localhost"])
+
+
 def play(
     variables: dict[str, Any],
     recipe: str = "deploy",

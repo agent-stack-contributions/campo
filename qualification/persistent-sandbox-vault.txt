@@ -84,8 +84,9 @@ No sandboxes found. The host retained the original hashes below.
 
 Source comparison
 
-The follow-up commit changes the guide and this record. The source and
-tests from the two-sandbox run have the same object IDs at the PR head:
+The first follow-up commit 68fccaa1c91cbbeb36b70d9276627527cfe5d072
+added the guide and this record. These source and test trees matched
+that commit:
 
   campo_app/sandbox  57325b5f8a4b202330c99adf806c6fbbcf7343d0
   ansible            00382c4201b72019b5e8ca06c25aea416926279a

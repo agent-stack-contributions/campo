@@ -63,11 +63,14 @@ def next_slot(registered: list[team.Slot], server_port: int | None) -> team.Slot
 
 
 def deploy(private: Path, state: Path, source: Path, slot: team.Slot) -> None:
+    from campo_app.sandbox.install import read_inventory
+
     overlay = private / "paperclip.compose.json"
     values = json.loads(overlay.read_text())
     base = source / "examples/native-hermes-hire/profile.compose.yml"
-    saved = json.loads((private / "inventory.json").read_text())
-    inventory = saved["all"]["children"]["agent_stack"]["hosts"]["localhost"]
+    # Apply saves this guest's single localhost inventory. Use it when hiring
+    # so the worker gets the same vault that Ansible mounted for the lead.
+    inventory = read_inventory(private / "inventory.json")
     team.register_services(
         values,
         base,
