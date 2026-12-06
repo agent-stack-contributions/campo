@@ -8,6 +8,10 @@ from typing import Any, BinaryIO
 
 from campo_app.sandbox.settings import file_ref, mapping
 
+# Lima mounts the share before install. Keep it outside the stack directory so
+# the fresh-install check doesn't mistake it for existing sandbox state.
+# The Lima mount, worker binds and export must agree. Test a fresh install,
+# a managed worker and an export after a rebuild if this path changes.
 EXTERNAL_MOUNT = Path("/mnt/campo-vault")
 
 

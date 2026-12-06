@@ -20,6 +20,8 @@
     # Each worker uses a different UID. The sticky bit lets them share a
     # directory while protecting one another's files from deletion or replacement.
     mode: "1777"
+  # A Lima share can initially report the host owner's UID. If it differs
+  # from the guest deployment user's UID, chmod needs guest root.
   become: "{{ stack_shared_vault_mount is defined }}"
 
 - name: Seed the vault index without overwriting team notes
