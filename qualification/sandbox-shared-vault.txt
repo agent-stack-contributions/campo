@@ -1,0 +1,68 @@
+Native shared vault qualification (2026-12-06)
+
+Source 7d546f59c8f512c56dd3aba0a2328be0d6f345f2
+Tree   495024cfb2672cbdb46cdd76521e84745acde894
+
+A fresh Lima guest ran the candidate with a real model and a synthetic
+repository. This follow-up adds the run transcript. The source and tests
+used by the run are unchanged. GitHub's native-installation job did not
+run this scenario.
+
+Install and team setup
+
+  ./campo sandbox apply vault-proof vault.yml
+  localhost : ok=65 changed=21 unreachable=0 failed=0 skipped=48 rescued=0 ignored=0
+  localhost : ok=95 changed=17 unreachable=0 failed=0 skipped=63 rescued=0 ignored=0
+  localhost : ok=11 changed=0 unreachable=0 failed=0 skipped=3 rescued=0 ignored=0
+
+  ./campo sandbox repo add vault-proof synthetic fixture --ref HEAD
+  Setting up Vault Reviewer's Hermes profile...
+  Seeded Vault Reviewer with a managed Hermes profile.
+  Linked campo-team/synthetic to the Sandbox project.
+  Imported synthetic at c3b59b6c851c21e6b993bb3eb3ad9dc5fcbaa683 into sandbox Forgejo.
+
+Paperclip task and run readback
+
+The owner assigned two tasks through the Paperclip API. The lead received
+a phrase to record. The reviewer received the file name, read the note
+with its own terminal, and wrote a follow-up that copied the phrase and
+linked to Observation.md. The checks compared the phrase in both files,
+verified the link, and matched each comment's run to its issue and agent.
+
+  {"agent": "Campo Agent", "agent_id": "b8a664a4-ffdd-4c64-871f-6ae530debda3", "issue": "CAM-1", "issue_id": "957bf969-93a9-4420-9711-52d3c8e8acec"}
+  {"note": "Observation.md", "uid": 1000, "mode": "0o644", "comment": "90d20482-cf15-48d8-a087-06bf0f528c76", "run": "535a75fb-a72c-4198-87db-8e40868975a1", "status": "done"}
+  {"agent": "Vault Reviewer", "agent_id": "17f8c0d4-0edd-447e-846b-4b403b4ebf2c", "issue": "CAM-2", "issue_id": "b12315ba-8567-4dae-9c32-a54e8f3644ec"}
+  {"note": "Follow-up.md", "uid": 11001, "mode": "0o644", "comment": "82d2e74f-c5c0-4876-b2d5-c462b0e18be1", "run": "4730bcc4-4afa-4446-b8ba-3e244de9e695", "status": "done"}
+
+The two containers mounted the same source at /opt/knowledge and
+distinct sources at /opt/data.
+
+Export and teardown
+
+The commands below show the fixture folder names without the host paths.
+
+  ./campo sandbox vault export vault-proof --out export
+  ./campo sandbox stop vault-proof
+  ./campo sandbox up vault-proof
+  ./campo sandbox vault export vault-proof --out resumed-export
+  diff -r export resumed-export
+  resume_diff_exit=0
+  Vault export matches after stop and resume.
+
+  ./campo sandbox destroy vault-proof --yes
+  Sandbox VM and registry entry are gone.
+  ./campo sandbox list
+  No sandboxes found.
+
+After teardown, both export directories still matched. SHA256s of the
+host export also matched the copy opened in Obsidian, where the link in
+Follow-up.md opened Observation.md.
+
+  533b2f91968c34525b884cc2cfb4a304bcc36eef3f58f1b88025010a06d0ee32  Follow-up.md
+  b03cae1848e3a49944ae818b319717bc00ac0fca696884f76b2ac0309e6a7e69  Index.md
+  086e69423e539565e646f0d206cb7e9587afb3169303016731aa44377189bd8e  Observation.md
+
+Two setup attempts preceded this run. Lima rejected a socket path that
+exceeded its length limit. A shorter state path passed that check, then
+Campo refused an older prepared disk whose pinned inputs did not match.
+The successful run used the shorter path and a disk with matching inputs.
