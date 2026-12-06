@@ -180,6 +180,9 @@ def snapshot_before_update(
     else:
         lab.boot(old)
         lab.manage(old, "idle")
+        # Ubuntu's unattended upgrades can delay shutdown past the snapshot timeout.
+        # A timeout here leaves the old mount in place. Rehearse detach with the
+        # update service enabled, after any active package updates finish.
     print("Saving a recovery snapshot of the sandbox.", flush=True)
     lab.shutdown_for_snapshot()
     tag = snapshot_tag("campo-" + uuid4().hex)

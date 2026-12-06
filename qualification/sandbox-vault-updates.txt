@@ -4,6 +4,9 @@ Tested commit 03a335f37fe163d4ce3dcf98a365dddbaf411cf0
 Tested tree   a153f6a7636c1dce5d4e958a9c502e26dd774103
 Starting release 290539acfc4d233b21efcebbf00475a92aea2a20
 
+This is the initial run. The exact-head rerun is recorded in the pull
+request discussion, which leaves the commit under test intact.
+
 The test ran on Linux x86-64 with Lima 2.3.0 and QEMU. It used a separate
 sandbox registry, a disposable VM, a synthetic Git repository and two
 synthetic vaults. The main reference sandbox was outside that registry.
