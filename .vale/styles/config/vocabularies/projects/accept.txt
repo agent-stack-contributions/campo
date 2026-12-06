@@ -34,3 +34,4 @@ Gitleaks
 Hadolint
 ShellCheck
 Prettier
+Syncthing

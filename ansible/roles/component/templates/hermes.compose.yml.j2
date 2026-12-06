@@ -30,7 +30,7 @@ services:
       - {{ (component_root + '/roles/' + role.profile + ':/opt/data') | to_json }}
       - {{ (component_root + '/topic-locks:/run/topic-locks') | to_json }}
 {% if stack_shared_vault | default(false) %}
-      - {{ (stack_root + '/knowledge/vault:/opt/knowledge') | to_json }}
+      - {{ ((stack_shared_vault_mount | default(stack_root + '/knowledge/vault')) + ':/opt/knowledge') | to_json }}
 {% endif %}
 {% if component.value.ca_bundle_file is defined %}
       - {{ (component_root + '/gateway-ca.pem:/run/gateway-ca.pem:ro') | to_json }}

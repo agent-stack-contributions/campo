@@ -1,4 +1,8 @@
 ---
+# To retain team notes across sandbox rebuilds, uncomment and set an existing
+# directory dedicated to this team on the sandbox host.
+# vault:
+#   path: /srv/campo-knowledge/development
 # Select the model and port offered by your host gateway.
 vm:
   memory_gib: 12

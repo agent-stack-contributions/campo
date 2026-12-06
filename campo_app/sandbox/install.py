@@ -18,6 +18,7 @@ from campo_app.sandbox import (
     paperclip_cli,
     team,
     testenv_network,
+    vault,
 )
 from campo_app.sandbox.health import MODEL_HOST, check_hermes_model, check_hermes_route
 from campo_app.sandbox.release import PACKAGE_DIR
@@ -193,7 +194,10 @@ def token(name: str) -> str:
 
 
 def config(
-    ports: dict[str, int], browser_urls: dict[str, str] | None = None
+    ports: dict[str, int],
+    browser_urls: dict[str, str] | None = None,
+    *,
+    external_vault: bool = False,
 ) -> dict[str, Any]:
     browser_urls = browser_urls or {}
     origin = f"http://127.0.0.1:{ports['paperclip']}"
@@ -240,6 +244,11 @@ def config(
         "stack_id": STACK,
         "stack_root": str(STATE),
         "stack_shared_vault": True,
+        **(
+            {"stack_shared_vault_mount": str(vault.EXTERNAL_MOUNT)}
+            if external_vault
+            else {}
+        ),
         "stack_components": components,
         "stack_sensitive": {
             "paperclip": {
@@ -335,6 +344,11 @@ def save_inventory(variables: dict[str, Any], path: Path) -> None:
         path,
         {"all": {"children": {"agent_stack": {"hosts": {"localhost": variables}}}}},
     )
+
+
+def read_inventory(path: Path) -> dict[str, Any]:
+    saved = json.loads(path.read_text())
+    return dict(saved["all"]["children"]["agent_stack"]["hosts"]["localhost"])
 
 
 def play(
@@ -597,7 +611,11 @@ def main(
         save_model_routes(model, deployment)
     prepare_files()
     packages.configure(PRIVATE, package_config)
-    inventory = config(ports, deployment.get("browser_urls"))
+    inventory = config(
+        ports,
+        deployment.get("browser_urls"),
+        external_vault=deployment.get("external_vault", False),
+    )
     native = {
         name: values["endpoint"]
         for name, values in inventory["stack_components"].items()
@@ -624,7 +642,11 @@ def main(
             cached=image is not None,
         )
         prepare_team(
-            managed, model, api_key, deployment.get("organization"), shared_vault=True
+            managed,
+            model,
+            api_key,
+            deployment.get("organization"),
+            vault_path=vault.worker_path(STATE, inventory),
         )
     if model is None:
         inventory["stack_components"]["paperclip"].pop("ca_bundle_file")
@@ -656,7 +678,7 @@ def prepare_team(
     key: str | None,
     seed: dict[str, Any] | None = None,
     *,
-    shared_vault: bool = False,
+    vault_path: Path | None = None,
 ) -> None:
     file = PRIVATE / "paperclip.compose.json"
     overlay = json.loads(file.read_text())
@@ -666,7 +688,7 @@ def prepare_team(
         PRIVATE,
         image,
         STATE / "paperclip/task-helper",
-        vault=STATE / "knowledge/vault" if shared_vault else None,
+        vault=vault_path,
     )
     server = overlay["services"]["server"]
     server["environment"].update(addition["services"]["server"].pop("environment"))

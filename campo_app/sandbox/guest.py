@@ -22,14 +22,14 @@ from campo_app.sandbox import (
     paperclip_cli,
     settings,
     team,
+    vault,
 )
 from campo_app.sandbox.health import check_hermes_model, check_hermes_route
 from campo_app.sandbox.services import FORGEJO_HEALTH_PATH, Api, wait_for_http
 
 
 def inventory() -> dict[str, Any]:
-    data: dict[str, Any] = json.loads((install.PRIVATE / "inventory.json").read_text())
-    host: dict[str, Any] = data["all"]["children"]["agent_stack"]["hosts"]["localhost"]
+    host = install.read_inventory(install.PRIVATE / "inventory.json")
     forgejo = host["stack_components"].get("forgejo")
     if forgejo and forgejo.get("health_url") == forgejo["endpoint"] + "/api/v1/version":
         forgejo["health_url"] = forgejo["endpoint"] + FORGEJO_HEALTH_PATH
@@ -294,7 +294,7 @@ def stage_upgrade(request: dict[str, Any]) -> None:
             metadata["managed_hermes_image"],
             model,
             request.get("api_key"),
-            shared_vault=vars_.get("stack_shared_vault", False),
+            vault_path=vault.worker_path(install.STATE, vars_),
         )
     configure_packages(request)
     install.play(
@@ -386,6 +386,8 @@ def install_sandbox(request: dict[str, Any]) -> None:
 def main(mode: str, request: dict[str, Any]) -> None:
     os.umask(0o077)
     install.require_guest()
+    if request.get("external_vault"):
+        vault.require_mount()
     match mode:
         case "install" | "upgrade" | "model":
             apply_sandbox(mode, request)

@@ -1,0 +1,98 @@
+Persistent sandbox vault qualification (2026-12-06)
+
+Tested commit 7945a515ef57f1aa2a21001bcd3f22a5c5f28629
+Tested tree   6a387fa9b34e928ceda9e74a15b0cbb0ef8dc3a1
+
+The test ran on a Linux x86-64 workstation with Lima 2.3.0 and QEMU.
+Two disposable sandboxes used the same operator-owned directory.
+The Mac and workstation synced a separate disposable vault through an
+SSH tunnel with Syncthing 2.1.5 and 1.29.5. Both copies excluded
+.obsidian. The Mac note was created in Obsidian.
+
+Admission and mount
+
+  ./campo sandbox apply missing-check missing.yml
+  Campo: The external vault is missing or inaccessible: [fixture path]/missing-notes
+  No VM or pending apply record was created.
+
+The guest's only 9p mount was /mnt/campo-vault. Docker mounted it into
+both Hermes workers at /opt/knowledge. Their /opt/data sources were
+different. The guest vault directory was mode 1777 and the host
+directory stayed at mode 0700 with the workstation owner.
+
+  $ findmnt -rn -t 9p -o TARGET
+  /mnt/campo-vault
+  host_sibling_visible=false
+  obsidian_settings_visible=false
+
+Bidirectional sync and native tasks
+
+The host received Desktop Handoff.md from the Mac. The lead used its
+own terminal to read it and wrote Observation.md. The second Hermes
+worker read Observation.md in its separate container and wrote
+Follow-up.md. Neither assignment included the fixture phrase. The
+checks matched the phrase, file links, and each Paperclip comment to
+the owning agent and issue on its current run.
+
+  {"mode": "lead", "note": "Observation.md", "uid": 1000, "sha256": "7bc6a8ce60eaa3db08190dad877862245251636b959eff35db90eb08ffd55fc9", "comment": "bd204e06-42da-435e-a470-4a99f2d368c6", "run": "79688438-357b-41be-9bd7-cffe7b988699", "status": "done"}
+  {"mode": "peer", "note": "Follow-up.md", "uid": 11001, "sha256": "b5ff2726a0ef62a62324362462de308cd04b2682d3295f8423c01abbf2cf6048", "comment": "7aef8ca0-b60f-451f-8bc5-1e331e3a817b", "run": "431ba9b2-dda2-41fb-9495-9156a173d537", "status": "done"}
+
+The Mac copy of all three files matched the workstation hashes.
+In Obsidian, Follow-up linked to Observation, which linked to
+Desktop Handoff.
+
+The backup took two encrypted restic snapshots of the synced fixture,
+then sent the repository to the NAS over SSH with rsync. NAS SFTP
+was unavailable. A fresh copy from the NAS restored the three files.
+
+  e51cc414  before-agent-work
+  69083862  after-agent-work
+  Summary: Restored 3 files/dirs (440 B) in 0:00
+  Desktop Handoff.md: OK
+  Observation.md: OK
+  Follow-up.md: OK
+
+Stop and resume, destroy, and rebuild
+
+  ./campo sandbox vault export vault-cycle --out export-first
+  ./campo sandbox stop vault-cycle
+  ./campo sandbox up vault-cycle
+  ./campo sandbox vault export vault-cycle --out export-resume
+  diff -r export-first export-resume
+  exit=0 (no diff)
+  ./campo sandbox destroy vault-cycle --yes
+
+The VM directory and its registry entry were gone. Applying the same
+YAML gave the replacement a different instance ID.
+
+  first  babd7672c8394940808c486c3b3f98b6
+  second e481ec53c1a044609670e9e50d6412a4
+
+The new lead read the three existing notes and included their phrase
+in its own Paperclip report. It had a different agent ID from the
+first lead. An export from the new VM matched the original export.
+
+  {"agent": "Campo Agent", "agent_id": "63be2fdd-fe42-430e-93d2-cc463e9cc5c0", "issue": "CAM-1", "issue_id": "0f11af87-3111-448b-bedb-607ae4126f1c"}
+  {"mode": "rebuilt", "note": "Follow-up.md", "uid": 11001, "sha256": "b5ff2726a0ef62a62324362462de308cd04b2682d3295f8423c01abbf2cf6048", "comment": "4572a7b0-b55c-40c7-93e1-c2d17d0c0d09", "run": "2324ddba-f0be-437e-b8f6-0a0fea3b6390", "status": "done"}
+
+After destroying the replacement, the isolated registry reported
+No sandboxes found. The host retained the original hashes below.
+
+  7ea165927ffacba301cbc79ef2eb2dba0d4032b2d2a7423edc1f6d4fdbfd580a  Desktop Handoff.md
+  7bc6a8ce60eaa3db08190dad877862245251636b959eff35db90eb08ffd55fc9  Observation.md
+  b5ff2726a0ef62a62324362462de308cd04b2682d3295f8423c01abbf2cf6048  Follow-up.md
+
+Source comparison
+
+The first follow-up commit 68fccaa1c91cbbeb36b70d9276627527cfe5d072
+added the guide and this record. These source and test trees matched
+that commit:
+
+  campo_app/sandbox  57325b5f8a4b202330c99adf806c6fbbcf7343d0
+  ansible            00382c4201b72019b5e8ca06c25aea416926279a
+  tests              3334bd2b20d4f1f1f415fca4d0ad7603c318071e
+  schemas            e671e205fcde7509b8029f02c1dd889d6bb9ab2b
+
+  $ git diff --name-status 7945a515ef57f1aa2a21001bcd3f22a5c5f28629
+  M  docs/sandbox.md
+  A  qualification/persistent-sandbox-vault.txt

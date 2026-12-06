@@ -7,7 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from campo_app.sandbox import capacity, forge, install, team
+from campo_app.sandbox import capacity, forge, install, team, vault
 from campo_app.sandbox import guest as sandbox_guest
 from campo_app.sandbox.services import Api, ApiError
 
@@ -128,6 +128,40 @@ def test_capacity_grows_and_retries_without_changing_hire_policy(tmp_path, monke
     assert len(set(ports)) == 8
     assert 18644 not in ports
     assert slots[0] == (11001, 18642, 9119)
+
+
+@pytest.mark.parametrize("external", [False, True])
+def test_capacity_deploy_mounts_the_vault_from_saved_inventory(
+    tmp_path, monkeypatch, external
+):
+    source = Path(__file__).resolve().parents[1]
+    private = tmp_path / "private"
+    (private / "team" / "secrets").mkdir(parents=True)
+    state = tmp_path / "stack"
+    paperclip = state / "paperclip"
+    paperclip.mkdir(parents=True)
+    (paperclip / "site.compose.yaml").write_text("{}\n")
+    overlay = private / "paperclip.compose.json"
+    overlay.write_text('{"services": {}, "volumes": {}}\n')
+    variables: dict[str, object] = {"stack_shared_vault": True}
+    if external:
+        variables["stack_shared_vault_mount"] = str(vault.EXTERNAL_MOUNT)
+    install.save_inventory(variables, private / "inventory.json")
+    mount_check = Mock()
+    monkeypatch.setattr(vault, "require_mount", mount_check)
+    monkeypatch.setattr(subprocess, "run", Mock())
+
+    capacity.deploy(private, state, source, (11001, 18642, 18643))
+
+    services = json.loads(overlay.read_text())["services"]
+    expected = vault.EXTERNAL_MOUNT if external else state / "knowledge/vault"
+    assert f"{expected}:/opt/knowledge" in services["slot-11001"]["volumes"]
+    assert services["slot-11001"]["environment"]["CAMPO_VAULT"] == "/opt/knowledge"
+    assert all(
+        "/opt/knowledge" not in entry
+        for entry in services["slot-11001-dashboard"]["volumes"]
+    )
+    assert mount_check.call_count == int(external)
 
 
 def test_first_repository_uses_team_and_later_import_uses_owner(tmp_path, monkeypatch):
