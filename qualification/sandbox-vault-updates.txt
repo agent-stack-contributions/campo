@@ -1,0 +1,56 @@
+Sandbox vault update qualification (2026-12-06)
+
+Tested commit 03a335f37fe163d4ce3dcf98a365dddbaf411cf0
+Tested tree   a153f6a7636c1dce5d4e958a9c502e26dd774103
+Starting release 290539acfc4d233b21efcebbf00475a92aea2a20
+
+The test ran on Linux x86-64 with Lima 2.3.0 and QEMU. It used a separate
+sandbox registry, a disposable VM, a synthetic Git repository and two
+synthetic vaults. The main reference sandbox was outside that registry.
+
+The starting VM used the sandbox-local vault. After enrolling the
+managed worker, the test recorded the VM identity, disk inode, forwarded
+ports, a guest sentinel file and both Hermes data mounts. The lead ran
+as UID 1000, and a managed worker ran as UID 11001.
+
+The attach used one sandbox apply with both the target revision and the
+first vault path. The path change used the same revision and a different
+vault path. The test read the mounts through findmnt and Docker inspect,
+then hashed the expected note from inside each worker as its runtime UID.
+The managed worker also wrote Worker.md, which appeared in the first
+host vault and stayed there when the workers switched to the second.
+
+The first detach attempt timed out during guest shutdown. The serial
+console showed an unfinished unattended-upgrades.service stop job.
+Campo reported "The guest is still shutting down. Retry once it has
+stopped." The last applied vault was still recorded, and no new snapshot
+or pending apply had been written. The same disposable VM was stopped
+and started again. The test then stopped the package update jobs and
+masked them for that boot only before retrying.
+
+The retry removed the 9p mount. Both workers returned to the local
+vault and read the original guest note. A repeat apply kept the same
+Linux boot ID. Attach, path change and detach each changed the boot ID.
+
+Step        Guest 9p mount     Note both workers read
+Before      none              Guest.md
+Attach      /mnt/campo-vault   Host notes.md
+Change      /mnt/campo-vault   Replacement notes.md
+Detach      none              Guest.md
+Repeat      none              Guest.md
+
+Guest.md              42e5091f24eb8acdc7d38cbc3718f2928b6b3cb565a7d9a906b03506bf4bb3cf
+Host notes.md         a72fa8dee75f574d85e44b4eba8645d0565078a585430ae72d17a75e363ebb6f
+Replacement notes.md  a42d309a5e3c98dfc426548dfb5d25e02eda91c1ec95f073f0f4a07e750b9a79
+
+The VM instance ID, disk inode, forwarded ports, guest sentinel and
+worker data mounts matched the starting values after every apply.
+The host notes in both directories and the managed worker's note
+remained in the directories where they were written.
+
+Local checks with the pinned tools
+
+  pytest: 295 passed, 24 skipped
+  quality:code: passed
+  quality:docs: passed
+  Gitleaks history scan: passed
