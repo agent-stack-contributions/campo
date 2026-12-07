@@ -749,6 +749,12 @@ def main() -> None:
             sub.add_argument("file", nargs="?", type=Path)
         if action == "apply":
             sub.add_argument("file", type=Path)
+            sub.add_argument(
+                "--keep-failed",
+                action="store_true",
+                help="leave a failed upgrade in place for inspection instead of "
+                "restoring the snapshot; run recover afterwards",
+            )
         if action == "destroy":
             sub.add_argument(
                 "--yes", action="store_true", help="confirm VM and data deletion"
@@ -801,7 +807,7 @@ def dispatch(lab: Sandbox, args: argparse.Namespace) -> None:
             lifecycle.review(lab, args.file)
             return
         case "apply":
-            lifecycle.apply(lab, args.file)
+            lifecycle.apply(lab, args.file, keep_failed=args.keep_failed)
             return
         case "recover":
             lifecycle.recover(lab)

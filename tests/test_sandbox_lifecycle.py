@@ -1,11 +1,20 @@
 """Exercise the apply journal and guest configuration against disposable fixtures."""
 
+import json
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from campo_app.sandbox import bundle, cli, install, lifecycle, settings, upgrade
+from campo_app.sandbox import (
+    bundle,
+    cli,
+    diagnostics,
+    install,
+    lifecycle,
+    settings,
+    upgrade,
+)
 from campo_app.sandbox import guest as guest_ops
 
 OLD = "a" * 40
@@ -232,7 +241,21 @@ def test_verification_failure_restores_snapshot_and_can_retry(
             raise RuntimeError("fixture health failure")
 
     monkeypatch.setattr(lab, "check_ready", fail_target)
-    with pytest.raises(RuntimeError, match=r"restored.*fixture health failure"):
+    evidence = tmp_path / "evidence"
+
+    def collect(*_):
+        calls.append("diagnostics")
+        return evidence
+
+    monkeypatch.setattr(diagnostics, "collect", collect)
+    monkeypatch.setattr(
+        diagnostics,
+        "remove_release",
+        lambda _lab, revision, applied: calls.append(("remove", revision, applied)),
+    )
+    with pytest.raises(
+        RuntimeError, match=r"restored.*fixture health failure.*Diagnostics: .*evidence"
+    ):
         lifecycle.apply(lab, proposal)
     assert lab.read()["revision"] == OLD
     assert calls == [
@@ -241,9 +264,11 @@ def test_verification_failure_restores_snapshot_and_can_retry(
         "shutdown",
         ("snapshot", "create"),
         "upgrade",
+        "diagnostics",
         "shutdown",
         ("snapshot", "apply"),
         OLD,
+        ("remove", NEW, OLD),
     ]
     assert not lab.pending.exists()
 
@@ -254,6 +279,91 @@ def test_verification_failure_restores_snapshot_and_can_retry(
     assert lab.read()["revision"] == NEW
     assert ("snapshot", "delete") in calls
     assert not lab.pending.exists()
+
+
+def test_keep_failed_leaves_the_update_for_inspection(lab, tmp_path, monkeypatch):
+    settings.atomic_json(lab.state, {"revision": OLD})
+    proposal = yaml_file(tmp_path / "target.yaml", NEW)
+    calls: list[Any] = []
+    monkeypatch.setattr(upgrade, "inputs", lambda *_: None)
+    monkeypatch.setattr(lab, "manage", lambda _target, mode, **kwargs: None)
+    monkeypatch.setattr(lab, "run", lambda *args: calls.append(args[:2]))
+    monkeypatch.setattr(lab, "shutdown_for_snapshot", lambda: None)
+    monkeypatch.setattr(diagnostics, "collect", lambda *_: tmp_path)
+
+    def fail(config):
+        raise RuntimeError("fixture restart failure")
+
+    monkeypatch.setattr(lab, "check_ready", fail)
+    with pytest.raises(RuntimeError, match=r"left in place.*sandbox recover"):
+        lifecycle.apply(lab, proposal, keep_failed=True)
+    assert ("snapshot", "apply") not in calls
+    assert json.loads(lab.pending.read_text())["mode"] == "upgrade"
+    assert lab.read()["revision"] == OLD
+
+
+def test_diagnostics_redact_values_but_keep_names():
+    text = (
+        "CAMPO_MODEL_API_KEY=abc123\n"
+        "  api_key: null\n"
+        "  token: hunter2\n"
+        "Authorization: Bearer xyz\n"
+        "CLAUDE_CODE_OAUTH_TOKEN\n"
+        "seen sk-ant-oat01-secretvalue in output\n"
+        "gateway_state: stopped\n"
+    )
+    redacted = diagnostics.redact(text)
+    for secret in ("abc123", "hunter2", "xyz", "secretvalue"):
+        assert secret not in redacted
+    assert "api_key: null" in redacted
+    assert "CLAUDE_CODE_OAUTH_TOKEN" in redacted
+    assert "gateway_state: stopped" in redacted
+    assert diagnostics.redact_mapping({"api_key_file": "/k", "token": "t"}) == {
+        "api_key_file": "/k",
+        "token": "<redacted>",
+    }
+
+
+def test_diagnostics_name_the_guest_recipe_error(tmp_path):
+    # The Compose step hides its result with no_log; Ansible still prints the cause.
+    report = (
+        "\n===== recipe errors =====\n"
+        "TASK [component : Apply native Compose project] ****\n"
+        "[ERROR]: Task failed: Module failed: General error: container "
+        "campo-sandbox-paperclip-slot-11005-dashboard-1 is unhealthy\n"
+        "\n===== disk =====\n"
+        "[ERROR]: not from the recipe\n"
+    )
+    cause = "General error: container campo-sandbox-paperclip-slot-11005-dashboard-1 is unhealthy"
+    assert diagnostics.guest_error(report) == cause
+    fatal = (
+        "===== recipe errors =====\n"
+        'fatal: [localhost]: FAILED! => {"changed": false, "msg": "port in use"}\n'
+    )
+    assert diagnostics.guest_error(fatal) == "port in use"
+    assert diagnostics.guest_error("===== recipe errors =====\n") is None
+
+    (tmp_path / "summary.txt").write_text(f"operation: upgrade\nguest error: {cause}\n")
+    error = RuntimeError("A guest command returned non-zero exit status 1.")
+    assert diagnostics.failure_line(error, tmp_path) == cause
+    assert diagnostics.failure_line(error) == str(error)
+
+
+def test_failed_release_is_removed_only_when_unused(lab, monkeypatch, capsys):
+    sent: list[tuple[str, ...]] = []
+
+    def guest(*args, capture=False):
+        sent.append(args)
+        return b"removed\n"
+
+    monkeypatch.setattr(lab, "guest", guest)
+    diagnostics.remove_release(lab, OLD, OLD)
+    diagnostics.remove_release(lab, "../etc", OLD)
+    assert sent == []
+    diagnostics.remove_release(lab, NEW, OLD)
+    assert sent[0][-2:] == (NEW, diagnostics.RELEASES)
+    assert "docker inspect" in sent[0][3]
+    assert "Removed the staged files" in capsys.readouterr().out
 
 
 def test_recover_interrupted_snapshot_restores_last_applied_revision(lab, monkeypatch):

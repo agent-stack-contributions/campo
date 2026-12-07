@@ -5,10 +5,10 @@ import json
 import re
 import subprocess
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NoReturn
 from uuid import uuid4
 
-from campo_app.sandbox import access, models, settings, upgrade, vault
+from campo_app.sandbox import access, diagnostics, models, settings, upgrade, vault
 from campo_app.sandbox.health import check_host_model, check_host_proxy, endpoint_key
 
 if TYPE_CHECKING:
@@ -265,7 +265,42 @@ def print_apply_result(lab: "Sandbox", target: dict[str, Any], mode: str) -> Non
         )
 
 
-def apply(lab: "Sandbox", file: Path) -> None:
+def fail_update(
+    lab: "Sandbox",
+    journal: dict[str, Any],
+    error: BaseException,
+    *,
+    keep_failed: bool,
+) -> NoReturn:
+    """Save diagnostics, then restore the snapshot unless the operator keeps the failure."""
+    evidence = diagnostics.collect(lab, journal, error)
+    reason = diagnostics.failure_line(error, evidence)
+    print(f"Update failed: {reason}\nDiagnostics saved in {evidence}", flush=True)
+    name = lab.name.removeprefix("campo-")
+    if keep_failed:
+        raise RuntimeError(
+            "The failed update was left in place for inspection. Run "
+            f"`./campo sandbox recover {name}` to restore the previous sandbox."
+        ) from error
+    print("Restoring the previous sandbox.", flush=True)
+    try:
+        recover_snapshot(lab, journal["snapshot"])
+    except UPGRADE_ERRORS as restore_error:
+        raise RuntimeError(
+            f"Update failed: {reason} Recovery also failed: {restore_error}. "
+            f"Run sandbox recover to retry the restore. Diagnostics: {evidence}"
+        ) from restore_error
+    if journal["mode"] == "upgrade":
+        diagnostics.remove_release(
+            lab, journal["target"]["revision"], lab.read().get("revision")
+        )
+    raise RuntimeError(
+        f"The previous sandbox was restored after the update failed: {reason} "
+        f"Diagnostics: {evidence}"
+    ) from error
+
+
+def apply(lab: "Sandbox", file: Path, *, keep_failed: bool = False) -> None:
     desired = sandbox_settings(lab, file)
     vault.host_path(desired, lab.state.parent)
     if desired.get("access"):
@@ -294,17 +329,7 @@ def apply(lab: "Sandbox", file: Path) -> None:
     except UPGRADE_ERRORS as error:
         if mode not in SNAPSHOT_MODES:
             raise
-        print("Update failed. Restoring the previous sandbox.", flush=True)
-        try:
-            recover_snapshot(lab, journal["snapshot"])
-        except UPGRADE_ERRORS as restore_error:
-            raise RuntimeError(
-                f"Update failed: {error}. Recovery also failed: {restore_error}. "
-                "Run sandbox recover to retry the restore."
-            ) from restore_error
-        raise RuntimeError(
-            f"The previous sandbox was restored after the update failed: {error}"
-        ) from error
+        fail_update(lab, journal, error, keep_failed=keep_failed)
     settings.atomic_json(lab.pending, journal | {"publish_ready": True})
     settings.atomic_json(lab.state, target)
     lab.pending.unlink()

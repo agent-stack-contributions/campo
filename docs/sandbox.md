@@ -535,6 +535,32 @@ VM. Keep separate backups of work you need to recover after a disk failure.
 For an upgrade already interrupted by an older Campo version, use the recovery
 instructions at the revision that started it. That upgrade used a backup you prepared.
 
+### Troubleshoot a failed update
+
+Before Campo restores the snapshot, it saves diagnostics on the host and prints the
+folder, for example `~/.local/state/campo/diagnostics/campo-work-20261207T081500Z`. The
+folder holds:
+
+- `summary.txt`: the operation, the target revision and the error.
+- `target.json`: the settings the update applies, without secret values.
+- `guest.txt`: disk use, releases, containers and images, recent container logs,
+  supervisor state, and each Hermes profile's gateway state, logs, configuration and
+  environment variable names.
+
+Campo removes credential values from these files. Review them before you share them.
+
+To inspect a failed upgrade while it's still running, add `--keep-failed`. Campo saves
+the diagnostics and leaves the VM as the update left it. Agents whose restart failed
+stay stopped. When you finish, restore the previous revision:
+
+```sh
+./campo sandbox apply work "$HOME/.config/campo/sandboxes/work.yml" --keep-failed
+./campo sandbox recover work
+```
+
+After a restore, Campo deletes the files it staged for the failed revision unless a
+container still uses them. Repeated attempts don't fill the VM disk.
+
 ## Import and export repositories with Forgejo
 
 With the sandbox running, import a local Git repository that you want the team to work

@@ -37,6 +37,9 @@ from campo_app.sandbox.settings import atomic_json
 
 HOME = Path(os.environ.get("CAMPO_GUEST_HOME", str(ROOT.parent)))
 PRIVATE = HOME / "private"
+# The host streams recipe output to the terminal without keeping it. A failed
+# update's diagnostics read the failing task from this copy of the last run.
+RECIPE_LOG = HOME / "logs" / "recipe.log"
 STATE = HOME / "stack"
 NETWORK = STACK
 PROFILE = "campo-agent"
@@ -371,7 +374,12 @@ def play(
     save_inventory(variables, inventory)
     venv = tools / "venv/bin"
     # Execute the target's recipes and ansible.cfg, including when restoring an older release.
-    environment = os.environ | {"ANSIBLE_COLLECTIONS_PATH": str(tools / "collections")}
+    RECIPE_LOG.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    RECIPE_LOG.unlink(missing_ok=True)
+    environment = os.environ | {
+        "ANSIBLE_COLLECTIONS_PATH": str(tools / "collections"),
+        "ANSIBLE_LOG_PATH": str(RECIPE_LOG),
+    }
     subprocess.run(  # noqa: S603 -- fixed executable and reviewed local inventory
         [
             str(venv / "ansible-playbook"),
