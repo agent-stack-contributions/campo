@@ -125,8 +125,10 @@ def route_update(model: dict[str, Any], key_env: str | None) -> dict[str, Any]:
     # hermes_cli.fallback_config.get_fallback_chain reads an empty one as no
     # entries; config.py documents fallback_model as "a single dict or chain
     # list". If a Hermes update stops replacing lists or stops reading [] as
-    # empty, a removed fallback silently stays in force;
-    # test_fallback_uses_the_native_hermes_setting pins both rules.
+    # empty, a removed fallback silently stays in force. The unit tests apply
+    # copies of both rules; RUN_NATIVE_HERMES_FALLBACK=1 runs
+    # tests/test_sandbox_hermes_fallback_native.py, which checks the copies
+    # against the pinned Hermes image.
     config.setdefault("fallback_model", [])
     if models.PROVIDER in config.get("providers", {}):
         config["providers"][models.PROVIDER].setdefault("key_env", None)

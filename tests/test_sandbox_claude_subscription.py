@@ -19,6 +19,7 @@ from campo_app.sandbox import (
     models,
     settings,
 )
+from tests import hermes_fallback_rules as rules
 
 ROOT = Path(__file__).resolve().parents[1]
 REVISION = "a" * 40
@@ -89,29 +90,7 @@ def fallback_plan(tmp_path, **override):
     return models.model_plan(conf, tmp_path)
 
 
-def hermes_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
-    """The merge rule of Hermes's PUT /api/config (hermes_cli.config._deep_merge)."""
-    result = dict(base)
-    for key, value in override.items():
-        if isinstance(result.get(key), dict) and isinstance(value, dict):
-            result[key] = hermes_merge(result[key], value)
-        elif not (isinstance(result.get(key), dict) and value is None):
-            result[key] = value
-    return result
-
-
-def hermes_fallback_chain(config: dict[str, Any]) -> list[dict[str, Any]]:
-    """Hermes's fallback entries (hermes_cli.fallback_config.get_fallback_chain)."""
-    raw = config.get("fallback_model")
-    entries = [raw] if isinstance(raw, dict) else raw if isinstance(raw, list) else []
-    return [
-        e
-        for e in entries
-        if isinstance(e, dict) and e.get("provider") and e.get("model")
-    ]
-
-
-def test_fallback_uses_the_native_hermes_setting(tmp_path):
+def test_fallback_renders_as_hermes_fallback_model(tmp_path):
     plan = fallback_plan(tmp_path)
     lead = plan["agent_models"]["lead"]
     assert lead["fallback"] == "claude-sonnet-5-5"
@@ -123,20 +102,24 @@ def test_fallback_uses_the_native_hermes_setting(tmp_path):
     # Choosing a model without a fallback removes the earlier one.
     cleared = models.render(native, CLAUDE, models.OAUTH_TOKEN_ENV, guest=True)
     assert "fallback_model" not in cleared
-    update = managed_models.route_update(CLAUDE, models.OAUTH_TOKEN_ENV)
-    assert update["fallback_model"] == []
-    saved = hermes_merge(native, update)
-    assert hermes_fallback_chain(saved) == []
-    # Without the explicit empty list the merge keeps the old fallback.
-    update.pop("fallback_model")
-    assert hermes_fallback_chain(hermes_merge(native, update)) == [
-        native["fallback_model"]
-    ]
     # Saved state keeps the fallback when an upgrade compares applied settings.
     saved = {"revision": REVISION, "model": plan["model"]} | plan
     assert settings.applied(saved)["agent_models"]["lead"] == lead
     with pytest.raises(ValueError, match="endpoint model ID"):
         models.saved_route(lead | {"fallback": "bad name"}, tmp_path)
+
+
+def test_route_update_clears_a_fallback_under_the_copied_hermes_rules():
+    """Apply copies of the Hermes rules; the native test checks the copies."""
+    cases = rules.cases(CLAUDE)
+    saved, update = cases["cleared"]
+    assert update["fallback_model"] == []
+    assert rules.fallback_chain(rules.merge(saved, update)) == []
+    # Without the explicit empty list the merge keeps the old fallback.
+    saved, omitted = cases["omitted"]
+    assert rules.fallback_chain(rules.merge(saved, omitted)) == [
+        saved["fallback_model"]
+    ]
 
 
 @pytest.mark.parametrize(
