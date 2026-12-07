@@ -89,6 +89,28 @@ def fallback_plan(tmp_path, **override):
     return models.model_plan(conf, tmp_path)
 
 
+def hermes_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    """The merge rule of Hermes's PUT /api/config (hermes_cli.config._deep_merge)."""
+    result = dict(base)
+    for key, value in override.items():
+        if isinstance(result.get(key), dict) and isinstance(value, dict):
+            result[key] = hermes_merge(result[key], value)
+        elif not (isinstance(result.get(key), dict) and value is None):
+            result[key] = value
+    return result
+
+
+def hermes_fallback_chain(config: dict[str, Any]) -> list[dict[str, Any]]:
+    """Hermes's fallback entries (hermes_cli.fallback_config.get_fallback_chain)."""
+    raw = config.get("fallback_model")
+    entries = [raw] if isinstance(raw, dict) else raw if isinstance(raw, list) else []
+    return [
+        e
+        for e in entries
+        if isinstance(e, dict) and e.get("provider") and e.get("model")
+    ]
+
+
 def test_fallback_uses_the_native_hermes_setting(tmp_path):
     plan = fallback_plan(tmp_path)
     lead = plan["agent_models"]["lead"]
@@ -103,6 +125,13 @@ def test_fallback_uses_the_native_hermes_setting(tmp_path):
     assert "fallback_model" not in cleared
     update = managed_models.route_update(CLAUDE, models.OAUTH_TOKEN_ENV)
     assert update["fallback_model"] == []
+    saved = hermes_merge(native, update)
+    assert hermes_fallback_chain(saved) == []
+    # Without the explicit empty list the merge keeps the old fallback.
+    update.pop("fallback_model")
+    assert hermes_fallback_chain(hermes_merge(native, update)) == [
+        native["fallback_model"]
+    ]
     # Saved state keeps the fallback when an upgrade compares applied settings.
     saved = {"revision": REVISION, "model": plan["model"]} | plan
     assert settings.applied(saved)["agent_models"]["lead"] == lead
