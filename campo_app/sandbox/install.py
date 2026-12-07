@@ -164,14 +164,14 @@ def resume_model_key(api_key: str | None) -> str | None:
     model_key = read_model_key()
     saved_key = model_key
     env = PRIVATE / "hermes.env"
-    prefix = f"{MODEL_KEY_ENV}="
+    prefixes = (f"{MODEL_KEY_ENV}=", f"{models.OAUTH_TOKEN_ENV}=")
     if saved_key is None and env.is_file():
         saved_key = (
             next(
                 (
-                    line[len(prefix) :]
+                    line.partition("=")[2]
                     for line in env.read_text().splitlines()
-                    if line.startswith(prefix)
+                    if line.startswith(prefixes)
                 ),
                 None,
             )
@@ -455,14 +455,15 @@ def hermes_config(
         "ZULIP_CHATMODE=onmessage\nZULIP_DM_POLICY=allowlist\n"
         "ZULIP_REQUIRE_MENTION=true"
         + (f"\nPAPERCLIP_API_KEY={configured.lead_key}" if configured.lead_key else "")
-        + (f"\n{MODEL_KEY_ENV}=" + api_key if api_key else "")
+        + (f"\n{models.key_env(model, MODEL_KEY_ENV)}=" + api_key if api_key else "")
         + "\n"
     )
     settings = managed_profile_config(model, api_key)
     paperclip_cli.register_skill(settings)
     if configured.lead_key:
         settings["platform_toolsets"]["api_server"].append("terminal")
-    settings["plugins"] = {"enabled": ["zulip"]}
+    # Keep plugin settings that the model route rendered, such as the Claude egress proxy.
+    settings.setdefault("plugins", {})["enabled"] = ["zulip"]
     settings["gateway"] = {"platforms": {"zulip": {"enabled": True}}}
     inventory["stack_components"]["hermes"] = {
         "mode": "managed",
@@ -507,7 +508,10 @@ def model_configuration(
     settings: dict[str, Any], model: dict[str, Any], api_key: str | None
 ) -> dict[str, Any]:
     return models.render(
-        settings, model, MODEL_KEY_ENV if api_key else None, guest=True
+        settings,
+        model,
+        models.key_env(model, MODEL_KEY_ENV) if api_key else None,
+        guest=True,
     )
 
 
@@ -579,7 +583,7 @@ def verify_installed_model(model: dict[str, Any] | None, key: str | None) -> Non
         routes, keys = saved_model_routes()
         selected = routes.get("lead", model)
         selected_key = keys["lead"] if "lead" in keys else resume_model_key(key)
-        if "endpoint" in selected:
+        if "endpoint" in selected or selected.get("transport") == models.CLAUDE:
             check_hermes_route(PROFILE, selected, selected_key)
         else:
             check_hermes_model(
@@ -701,7 +705,7 @@ def prepare_team(
     file.write_text(json.dumps(overlay))
     packages.update_overlay(file, team.workers(PRIVATE), PRIVATE)
     capacity.enable(ROOT, PRIVATE, STATE)
-    save_team_model_key(key)
+    save_team_model_key(key, model)
     if seed is not None:
         organization.save(PRIVATE / "team", seed)
 
@@ -722,9 +726,10 @@ def saved_model_routes() -> tuple[dict[str, Any], dict[str, Any]]:
     )
 
 
-def save_team_model_key(key: str | None) -> None:
+def save_team_model_key(key: str | None, model: dict[str, Any]) -> None:
     environment = PRIVATE / "team/model.env"
-    environment.write_text(f"{MODEL_KEY_ENV}={key}\n" if key else "")
+    name = models.key_env(model, MODEL_KEY_ENV)
+    environment.write_text(f"{name}={key}\n" if key else "")
     environment.chmod(0o600)
 
 
@@ -748,7 +753,10 @@ def start_hermes(
     if image is not None:
         inventory["stack_components"]["hermes"]["runtime_image"] = image
     play(inventory)
-    check_hermes_model(PROFILE, model["name"], model["port"], api_key)
+    if "endpoint" in model or model.get("transport") == models.CLAUDE:
+        check_hermes_route(PROFILE, model, api_key)
+    else:
+        check_hermes_model(PROFILE, model["name"], model["port"], api_key)
     gateway_state = (
         STATE / f"hermes/roles/{PROFILE}/profiles/{PROFILE}/gateway_state.json"
     )

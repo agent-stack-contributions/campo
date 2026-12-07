@@ -17,6 +17,7 @@ from campo_app.sandbox import (
     install,
     lead_access,
     managed_models,
+    models,
     organization,
     packages,
     paperclip_cli,
@@ -71,12 +72,14 @@ def apply_model(
     role["configuration"] = install.model_configuration(json.loads(current), model, key)
     role["config_generation"] = uuid4().hex
     env = install.PRIVATE / "hermes.env"
-    prefix = f"{install.MODEL_KEY_ENV}="
+    names = (install.MODEL_KEY_ENV, models.OAUTH_TOKEN_ENV)
     lines = [
-        line for line in env.read_text().splitlines() if not line.startswith(prefix)
+        line
+        for line in env.read_text().splitlines()
+        if not line.startswith(tuple(f"{name}=" for name in names))
     ]
     if key is not None:
-        lines.append(prefix + key)
+        lines.append(f"{models.key_env(model, install.MODEL_KEY_ENV)}={key}")
     write_private(env, "\n".join(lines) + "\n")
 
 
@@ -105,7 +108,7 @@ def verify_model(default: dict[str, Any] | None) -> None:
         routes, keys = install.saved_model_routes()
         if "lead" in routes:
             check_hermes_route(install.PROFILE, routes["lead"], keys.get("lead"))
-        elif default.get("endpoint"):
+        elif default.get("endpoint") or default.get("transport") == models.CLAUDE:
             check_hermes_route(install.PROFILE, default, install.resume_model_key(None))
         else:
             check_hermes_model(
@@ -127,7 +130,7 @@ def change_team_model(model: dict[str, Any], key: str | None) -> bool:
     managed = json.loads(policy.read_text())
     managed["profileConfig"] = install.team_profile_config(model, key)
     settings.atomic_json(policy, managed)
-    install.save_team_model_key(key)
+    install.save_team_model_key(key, model)
     return True
 
 

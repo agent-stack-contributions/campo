@@ -15,6 +15,8 @@ Registry references don't make a whole installation Apache-2.0.
 | Docker Zulip         | `zulip/docker-zulip`                   | Apache-2.0; pinned license inspected                               |
 | Hermes Zulip adapter | `niyazmft/zulip-hermes-integration`    | MIT; upstream checkout                                             |
 | `hermes-otel`        | `briancaffey/hermes-otel`              | MIT; external install                                              |
+| Hermes Claude Subscription DirectSDK plugin | `NousResearch/hermes-official-plugins` | MIT; pinned upstream archive in the Hermes images |
+| Claude Code CLI      | Anthropic native release               | Anthropic Commercial Terms; unmodified binary in the Hermes images; each operator signs in with their own account |
 | Grafana              | `grafana/grafana`                      | `AGPL-3.0-only`; source duties apply to redistribution and changes |
 | Prometheus           | `prometheus/prometheus`                | Apache-2.0                                                         |
 | MLflow               | `mlflow/mlflow`                        | Apache-2.0                                                         |

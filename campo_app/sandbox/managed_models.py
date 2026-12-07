@@ -12,7 +12,7 @@ from campo_app.sandbox.services import Api, container, docker
 # worker never gets this port's token. Native stop refuses live Hermes sessions.
 RECONFIGURE = """
 const fs = require("node:fs");
-const {slot, profile, config, key, keyEnv, environment = {}} = JSON.parse(fs.readFileSync(0, "utf8"));
+const {slot, profile, config, key, keyEnv, clearEnv = [], environment = {}} = JSON.parse(fs.readFileSync(0, "utf8"));
 const auth = fs.readFileSync(slot.adminTokenFile, "utf8").trim();
 async function request(path, method = "GET", data, allowMissing = false) {
     const response = await fetch(new URL(path, slot.adminUrl), {
@@ -58,6 +58,10 @@ async function gatewayAction(verb) {
         const env = {profile, key: keyEnv};
         if (key !== null) await request("/api/env", "PUT", {...env, value: key});
         else await request("/api/env", "DELETE", env, true);
+    }
+    // A route change can move the credential to another variable; drop the old one.
+    for (const name of clearEnv) {
+        await request("/api/env", "DELETE", {profile, key: name}, true);
     }
     for (const [key, value] of Object.entries(environment)) {
         await request("/api/env", "PUT", {profile, key, value});
@@ -121,7 +125,10 @@ def apply_agent(
 ) -> None:
     marker = directory / "managed-models.json"
     applied = read(marker)
-    key_env = models.ASSIGNED_KEY_ENV if assigned else models.KEY_ENV
+    key_env = models.key_env(
+        model, models.ASSIGNED_KEY_ENV if assigned else models.KEY_ENV
+    )
+    assigned_env = models.key_env(model, models.ASSIGNED_KEY_ENV)
     digest = hashlib.sha256(
         json.dumps([model, key, assigned], sort_keys=True).encode()
     ).hexdigest()
@@ -147,7 +154,12 @@ def apply_agent(
                 "profile": "paperclip-" + agent["id"],
                 "config": route_update(model, key_env if key else None),
                 "key": key if assigned else None,
-                "keyEnv": models.ASSIGNED_KEY_ENV,
+                "keyEnv": assigned_env,
+                "clearEnv": [
+                    name
+                    for name in (models.ASSIGNED_KEY_ENV, models.OAUTH_TOKEN_ENV)
+                    if name != assigned_env
+                ],
             }
         ),
     )

@@ -108,6 +108,11 @@ docker buildx build \
     --target "$target" \
     --build-arg "BASE_IMAGE=$base" \
     --build-arg "SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH" \
+    --build-arg "CLAUDE_CODE_URL=$CLAUDE_CODE_URL" \
+    --build-arg "CLAUDE_CODE_SHA256=$CLAUDE_CODE_SHA256" \
+    --build-arg "CLAUDE_PLUGIN_ARCHIVE=$CLAUDE_PLUGIN_ARCHIVE" \
+    --build-arg "CLAUDE_PLUGIN_SHA256=$CLAUDE_PLUGIN_SHA256" \
+    --build-arg "CLAUDE_PLUGIN_REVISION=$CLAUDE_PLUGIN_REVISION" \
     --provenance=false \
     --output "type=docker,rewrite-timestamp=true,dest=$work/image.tar" \
     --tag "$tag" \

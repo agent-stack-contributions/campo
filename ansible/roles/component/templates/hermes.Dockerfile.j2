@@ -11,3 +11,14 @@ RUN printf '%s\n' 'zulip==0.9.1 --hash=sha256:37682bad54714a53f9286586a534c2e132
 COPY zulip/ /opt/agent-plugins/zulip/
 RUN chmod -R a+rX /opt/agent-plugins/zulip
 COPY LICENSE /usr/share/licenses/hermes-zulip-adapter/LICENSE
+# Claude subscription support: the unmodified Claude Code CLI and the Hermes DirectSDK
+# provider plugin, pinned by SHA-256 in the component catalog.
+ADD --checksum=sha256:{{ component_spec.claude_code.sha256 }} --chmod=755 {{ component_spec.claude_code.url }} /usr/local/bin/claude
+ADD --checksum=sha256:{{ component_spec.claude_plugin.sha256 }} {{ component_spec.claude_plugin.archive }} /tmp/hermes-official-plugins.tar.gz
+RUN mkdir -p /opt/hermes/plugins/model-providers/claude-subscription-directsdk \
+    && tar -xzf /tmp/hermes-official-plugins.tar.gz \
+        -C /opt/hermes/plugins/model-providers/claude-subscription-directsdk \
+        --strip-components=2 --exclude='*/tests' --exclude='*/evals' \
+        "hermes-official-plugins-{{ component_spec.claude_plugin.revision }}/claude-subscription-directsdk" \
+    && rm /tmp/hermes-official-plugins.tar.gz \
+    && chmod -R a+rX,go-w /opt/hermes/plugins/model-providers/claude-subscription-directsdk

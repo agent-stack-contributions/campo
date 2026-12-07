@@ -1,0 +1,26 @@
+---
+# Run the sandbox team on your own Claude subscription through the Hermes Claude
+# Subscription DirectSDK plugin. Sign in with your own account and write the token from
+# `claude setup-token` to the key file (chmod 600). The port is an HTTP CONNECT proxy on
+# this host that allows api.anthropic.com. See docs/sandbox.md.
+models:
+  claude-opus:
+    name: claude-opus-5-5
+    port: 19440
+    transport: claude_subscription
+    api_key_file: ./private/claude-oauth-token
+    reasoning_effort: high
+    context_window: 131072
+    # notify warns when the plugin sees paid extra usage. stop and ask need a full
+    # `claude` login; with a setup-token they refuse every turn.
+    extra_usage: notify
+  claude-haiku:
+    name: claude-haiku-5-5
+    port: 19440
+    transport: claude_subscription
+    api_key_file: ./private/claude-oauth-token
+    reasoning_effort: low
+    context_window: 131072
+default_model: claude-haiku
+agent_models:
+  lead: claude-opus

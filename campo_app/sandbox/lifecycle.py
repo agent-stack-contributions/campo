@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from campo_app.sandbox import access, models, settings, upgrade, vault
-from campo_app.sandbox.health import check_host_model, endpoint_key
+from campo_app.sandbox.health import check_host_model, check_host_proxy, endpoint_key
 
 if TYPE_CHECKING:
     from campo_app.sandbox.cli import Sandbox
@@ -205,7 +205,14 @@ def preflight_models(config: dict[str, Any]) -> dict[str, str | None]:
         port = models.address(model, guest=False)[2]
         signature = (model["name"], endpoint, port, key)
         if signature not in seen:
-            if endpoint:
+            if model.get("transport") == models.CLAUDE:
+                if not key:
+                    raise RuntimeError(
+                        "A claude_subscription model needs api_key_file with the "
+                        "token from `claude setup-token`."
+                    )
+                check_host_proxy(port, endpoint)
+            elif endpoint:
                 check_host_model(model["name"], port, key, endpoint)
             else:
                 check_host_model(model["name"], port, key)
