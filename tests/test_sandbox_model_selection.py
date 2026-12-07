@@ -318,3 +318,21 @@ def test_secretary_model_reaches_only_the_recorded_secretary(tmp_path, monkeypat
     assert {payload["profile"] for payload in payloads} == {"paperclip-secretary-id"}
     assert payloads[-1]["key"] == "notes-key"
     assert payloads[-1]["config"]["model"]["default"] == "notes"
+
+    # Removing the board-secretary choice returns the Secretary to the default model.
+    docker.reset_mock()
+    write_json(
+        tmp_path / "model-routes.json", {"default": {"name": "local", "port": 11434}}
+    )
+    write_json(tmp_path / "model-keys.json", {})
+    managed_models.reconcile(directory, {"companyId": "c"}, api, default_changed=False)
+    reset = [
+        json.loads(call.kwargs["data"])
+        for call in docker.call_args_list
+        if "data" in call.kwargs
+    ]
+    assert {payload["profile"] for payload in reset} == {"paperclip-secretary-id"}
+    assert reset[-1]["key"] is None
+    assert reset[-1]["config"]["model"]["default"] == "local"
+    applied = json.loads((directory / "managed-models.json").read_text())
+    assert set(applied) == {"secretary-id"}
