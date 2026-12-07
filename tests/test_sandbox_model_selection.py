@@ -194,7 +194,8 @@ def test_apply_updates_only_the_seeded_identity_and_retains_its_binding(
             managed_models.reconcile(
                 directory, {"companyId": "c"}, api, default_changed=False
             )
-        failed_payload = json.loads(docker.call_args.kwargs["data"])
+        # The first call is the reconfigure; the next one reads the gateway log.
+        failed_payload = json.loads(docker.call_args_list[0].kwargs["data"])
         marker = directory / "managed-models.json"
         assert json.loads(marker.read_text()) == {"review-id": None}
         docker.reset_mock(side_effect=True)

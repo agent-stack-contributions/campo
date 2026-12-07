@@ -74,7 +74,13 @@ async function gatewayAction(verb) {
         if (result.settled && (await status()).gateway_state === "running") return;
         await sleep();
     }
-    throw Error("Profile did not return to running");
+    // Name the state the dashboard reports; it holds no credentials.
+    const last = await status().catch(() => ({}));
+    const state = Object.entries(last).filter(([name, value]) =>
+        name.startsWith("gateway") && ["string", "boolean", "number"].includes(typeof value));
+    const started = await request("/api/actions/gateway-start/status?lines=12").catch(() => ({lines: []}));
+    throw Error("Profile did not return to running: " + JSON.stringify(Object.fromEntries(state)).slice(0, 600)
+        + " start output: " + JSON.stringify((started.lines || []).map(line => String(line).slice(0, 200))));
 })().catch(error => { console.error(error.message); process.exitCode = 1; });
 """
 
@@ -125,10 +131,6 @@ def apply_agent(
 ) -> None:
     marker = directory / "managed-models.json"
     applied = read(marker)
-    key_env = models.key_env(
-        model, models.ASSIGNED_KEY_ENV if assigned else models.KEY_ENV
-    )
-    assigned_env = models.key_env(model, models.ASSIGNED_KEY_ENV)
     digest = hashlib.sha256(
         json.dumps([model, key, assigned], sort_keys=True).encode()
     ).hexdigest()
@@ -141,6 +143,53 @@ def apply_agent(
     # Remember a partially applied change even when reverting the first override.
     applied[agent["id"]] = None
     settings.atomic_json(marker, applied)
+    slot = slot_for(directory, agent)
+    try:
+        reconfigure(agent, model, key, assigned=assigned, slot=slot)
+    except RuntimeError as error:
+        raise RuntimeError(f"{error}{gateway_errors(slot, agent)}") from None
+    applied[agent["id"]] = digest
+    settings.atomic_json(marker, applied)
+    print(f"{agent['name']} now uses {model['name']}.", flush=True)
+
+
+# Hermes redacts credentials in its logs. Show the end of the last gateway life.
+GATEWAY_ERRORS = (
+    'tail -n 6 "$1/logs/gateway.log" 2>/dev/null; tail -n 2 "$1/gateway-starts.log" 2>/dev/null;'
+    ' tail -n 30 "/opt/data/logs/gateways/${1##*/}/current" 2>/dev/null'
+    " | grep -v -E '[│┌└├]' | tail -n 15; true"
+)
+
+
+def gateway_errors(slot: dict[str, Any], agent: dict[str, Any]) -> str:
+    try:
+        output = docker(
+            "exec",
+            container("paperclip", "slot-" + Path(slot["adminTokenFile"]).name[10:]),
+            "sh",
+            "-c",
+            GATEWAY_ERRORS,
+            "sh",
+            f"/opt/data/profiles/paperclip-{agent['id']}",
+        )
+    except (RuntimeError, KeyError):
+        return ""
+    lines = [line.strip()[:300] for line in output.splitlines() if line.strip()]
+    return "".join(f"\n  {line}" for line in lines)
+
+
+def reconfigure(
+    agent: dict[str, Any],
+    model: dict[str, Any],
+    key: str | None,
+    *,
+    assigned: bool,
+    slot: dict[str, Any],
+) -> None:
+    key_env = models.key_env(
+        model, models.ASSIGNED_KEY_ENV if assigned else models.KEY_ENV
+    )
+    assigned_env = models.key_env(model, models.ASSIGNED_KEY_ENV)
     docker(
         "exec",
         "-i",
@@ -150,7 +199,7 @@ def apply_agent(
         RECONFIGURE,
         data=json.dumps(
             {
-                "slot": slot_for(directory, agent),
+                "slot": slot,
                 "profile": "paperclip-" + agent["id"],
                 "config": route_update(model, key_env if key else None),
                 "key": key if assigned else None,
@@ -162,10 +211,8 @@ def apply_agent(
                 ],
             }
         ),
+        reason=True,
     )
-    applied[agent["id"]] = digest
-    settings.atomic_json(marker, applied)
-    print(f"{agent['name']} now uses {model['name']}.", flush=True)
 
 
 def apply_peer(directory: Path, agent: dict[str, Any], role: str) -> None:

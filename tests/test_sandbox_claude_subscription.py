@@ -107,7 +107,9 @@ def test_token_travels_as_the_plugin_variable(tmp_path, monkeypatch):
 def test_assigned_agent_moves_its_token_to_the_plugin_variable(tmp_path, monkeypatch):
     sent = []
     monkeypatch.setattr(
-        managed_models, "docker", lambda *args, data: sent.append(json.loads(data))
+        managed_models,
+        "docker",
+        lambda *args, data, reason: sent.append(json.loads(data)),
     )
     monkeypatch.setattr(managed_models, "container", lambda *args: "server")
     monkeypatch.setattr(managed_models, "slot_for", lambda *args: {"port": 1})

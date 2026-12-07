@@ -152,6 +152,7 @@ def worker(
                 "environment": environment,
             }
         ),
+        reason=True,
     )
     wait(
         f"{agent['name']} to connect to Zulip",

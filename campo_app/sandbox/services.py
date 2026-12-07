@@ -109,7 +109,7 @@ def wait_for_http(api: Api, path: str) -> None:
     wait(path, lambda: api.call(path), bool)
 
 
-def docker(*args: str, data: str | None = None) -> str:
+def docker(*args: str, data: str | None = None, reason: bool = False) -> str:
     result = subprocess.run(  # noqa: S603 -- native CLI in the disposable guest
         ["docker", *args],  # noqa: S607 -- prepared tool on the guest PATH
         input=data,
@@ -119,8 +119,11 @@ def docker(*args: str, data: str | None = None) -> str:
         timeout=90,
     )
     if result.returncode:
+        # Only callers whose script prints a credential-free reason ask for it.
+        last = result.stderr.strip().splitlines()[-1:] if reason else []
         raise RuntimeError(
             f"Sandbox Docker {args[0]} failed with exit {result.returncode}."
+            + "".join(f" {line[:3000]}" for line in last)
         )
     return result.stdout
 
