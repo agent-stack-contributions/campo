@@ -23,6 +23,7 @@ The owner must approve the first public release.
 - Run Hermes agents on the operator's own Claude subscription through the pinned
   DirectSDK plugin, Claude Code CLI and a host CONNECT proxy. A Claude model can name
   another as its fallback.
+- Choose the Board Secretary's model with `board-secretary` under `agent_models`.
 - Keep repeatable source checks separate from the full install, recovery, and real-model
   checks used to qualify a release.
 

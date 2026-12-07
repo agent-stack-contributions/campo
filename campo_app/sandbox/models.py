@@ -11,6 +11,8 @@ from campo_app.sandbox import settings
 HOST = "192.168.5.2"
 KEY_ENV = "CAMPO_MODEL_API_KEY"
 ASSIGNED_KEY_ENV = "CAMPO_ASSIGNED_MODEL_API_KEY"
+# The Board Secretary has no organization seed entry; the board creates it.
+SECRETARY = "board-secretary"
 PROVIDER = "campo-gateway"
 # A Claude subscription runs through the Hermes DirectSDK plugin and the unmodified Claude
 # Code CLI. The connection names the host's HTTP CONNECT egress proxy, and api_key_file
@@ -215,9 +217,13 @@ def model_plan(conf: dict[str, Any], directory: Path) -> dict[str, Any]:
         raise ValueError("models must be a non-empty mapping.")
     choices = conf.get("agent_models", {})
     peer_ids = {peer["id"] for peer in conf.get("organization", {}).get("peers", [])}
-    allowed = ({"lead"} | peer_ids) - {"default"}
+    allowed = ({"lead"} | peer_ids | ({SECRETARY} if conf.get("board") else set())) - {
+        "default"
+    }
     selections = settings.mapping(
-        choices, allowed, "agent_models (use lead or a peer ID)"
+        choices,
+        allowed,
+        "agent_models (use lead, a peer ID or, with the board, board-secretary)",
     )
     if "lead" in peer_ids and "lead" in selections:
         raise ValueError(
