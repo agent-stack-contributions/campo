@@ -7,7 +7,17 @@ from unittest.mock import Mock
 
 import pytest
 
-from campo_app.sandbox import install, lifecycle, managed_models, models, settings, team
+from campo_app.sandbox import (
+    board,
+    board_chat,
+    install,
+    lifecycle,
+    managed_models,
+    models,
+    organization,
+    settings,
+    team,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 REVISION = "a" * 40
@@ -336,3 +346,124 @@ def test_secretary_model_reaches_only_the_recorded_secretary(tmp_path, monkeypat
     assert reset[-1]["config"]["model"]["default"] == "local"
     applied = json.loads((directory / "managed-models.json").read_text())
     assert set(applied) == {"secretary-id"}
+
+
+def managed_agent(agent_id, name):
+    profile = f"paperclip-{agent_id}"
+    return {
+        "id": agent_id,
+        "name": name,
+        "lifecycleState": "ready",
+        "adapterConfig": {
+            "managedProfile": True,
+            "expectedProfile": profile,
+            "apiBaseUrl": f"http://127.0.0.1:18642/p/{profile}",
+        },
+    }
+
+
+def pushed(docker):
+    return [
+        json.loads(call.kwargs["data"])
+        for call in docker.call_args_list
+        if "data" in call.kwargs
+    ]
+
+
+def test_reconcile_without_the_board_needs_no_secretary_record(tmp_path, monkeypatch):
+    directory = tmp_path / "team"
+    directory.mkdir()
+    write_json(directory / team.REGISTRY, [team.slot_entry((11001, 18642, 18643))])
+    write_json(directory / "organization-seeded.json", {"engineering": "eng-id"})
+    write_json(
+        tmp_path / "model-routes.json",
+        {
+            "default": {"name": "local", "port": 11434},
+            "engineering": {"name": "coder", "port": 4000},
+        },
+    )
+    write_json(tmp_path / "model-keys.json", {"engineering": "coder-key"})
+    api, docker = Mock(), Mock()
+    api.call.return_value = [managed_agent("eng-id", "Engineering")]
+    monkeypatch.setattr(managed_models, "docker", docker)
+    monkeypatch.setattr(managed_models, "container", lambda *_: "fixture")
+    managed_models.reconcile(directory, {"companyId": "c"}, api, default_changed=False)
+    assert not (directory / board.SECRETARY_RECORD).exists()
+    payloads = pushed(docker)
+    assert {payload["profile"] for payload in payloads} == {"paperclip-eng-id"}
+    assert payloads[-1]["key"] == "coder-key"
+    assert payloads[-1]["config"]["model"]["default"] == "coder"
+
+
+def test_board_records_its_secretary_and_the_record_chooses_its_model(
+    tmp_path, monkeypatch
+):
+    private = tmp_path / "private"
+    directory = private / "team"
+    directory.mkdir(parents=True)
+    monkeypatch.setattr(install, "PRIVATE", private)
+    write_json(directory / organization.SEED, {"peers": [{"id": "engineering"}]})
+    write_json(directory / "organization-seeded.json", {"engineering": "eng-id"})
+    write_json(directory / team.POLICY, {"companyId": "c", "projectId": "p"})
+    write_json(directory / team.REGISTRY, [team.slot_entry((11001, 18642, 18643))])
+    local = {"name": "local", "port": 11434}
+    write_json(
+        private / "model-routes.json",
+        {"default": local, models.SECRETARY: {"name": "notes", "port": 4000}},
+    )
+    write_json(private / "model-keys.json", {models.SECRETARY: "notes-key"})
+    (private / "zulip-password").write_text("password\n")
+    (private / "hermes.env").write_text("ZULIP_OWNER_EMAIL=owner@example.test\n")
+
+    # Only the board's record identifies the Secretary: it carries no seed marker.
+    secretary = managed_agent("secretary-id", "Board Secretary")
+    engineering = managed_agent("eng-id", "Engineering")
+    agents = {agent["id"]: agent for agent in (secretary, engineering)}
+    api = Mock()
+    api.call.side_effect = lambda path: (
+        [] if path.endswith("/live-runs") else list(agents.values())
+    )
+    api.object.side_effect = lambda route: (
+        {"leadAgentId": "lead-id"}
+        if route == "/api/projects/p"
+        else agents[route.rsplit("/", 1)[-1]]
+    )
+    monkeypatch.setattr(team, "paperclip_owner", lambda *_: api)
+    monkeypatch.setattr(organization, "native_peer", lambda *_: secretary)
+    docker = Mock()
+    monkeypatch.setattr(managed_models, "docker", docker)
+    monkeypatch.setattr(managed_models, "container", lambda *_: "fixture")
+    roles = ("service", models.SECRETARY, "engineering")
+    accounts = {role: {"email": f"{role}@example.test", "key": role} for role in roles}
+    connected = []
+    monkeypatch.setattr(board, "Api", lambda *_: Mock())
+    monkeypatch.setattr(board, "zulip_owner", lambda *_: None)
+    monkeypatch.setattr(board, "chat_roster", lambda *_: ({}, accounts))
+    monkeypatch.setattr(board_chat, "profile_env", lambda *_: {})
+    monkeypatch.setattr(
+        board, "connect_worker", lambda _d, agent, _e: connected.append(agent["id"])
+    )
+    monkeypatch.setattr(board, "configure_lead", lambda *_: None)
+    monkeypatch.setattr(board, "stage_inputs", lambda *_: tmp_path / "inputs")
+    monkeypatch.setattr(board, "deploy", lambda *_: None)
+    zulip = {"endpoint": "https://zulip.example.test", "hostname": "zulip.example.test"}
+
+    board.reconcile({"stack_components": {"zulip": zulip}}, tmp_path / "tools")
+    record = json.loads((directory / board.SECRETARY_RECORD).read_text())
+    assert record == {models.SECRETARY: "secretary-id"}
+    first = pushed(docker)
+    assert {payload["profile"] for payload in first} == {"paperclip-secretary-id"}
+    assert first[-1]["key"] == "notes-key"
+    assert first[-1]["config"]["model"]["default"] == "notes"
+    assert connected == ["secretary-id", "eng-id"]
+
+    # A later model change reaches the recorded Secretary and no other agent.
+    docker.reset_mock()
+    write_json(
+        private / "model-routes.json",
+        {"default": local, models.SECRETARY: {"name": "minutes", "port": 4000}},
+    )
+    managed_models.reconcile(directory, {"companyId": "c"}, api, default_changed=False)
+    later = pushed(docker)
+    assert {payload["profile"] for payload in later} == {"paperclip-secretary-id"}
+    assert later[-1]["config"]["model"]["default"] == "minutes"
