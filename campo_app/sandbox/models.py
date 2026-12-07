@@ -135,6 +135,60 @@ def resolve_model(
     return model
 
 
+def entry(catalog: dict[str, Any], alias: str) -> object:
+    """A catalog entry without the catalog-only fallback reference."""
+    value = catalog[alias]
+    if isinstance(value, dict):
+        return {key: item for key, item in value.items() if key != "fallback"}
+    return value
+
+
+def fallback(
+    alias: str,
+    catalog: dict[str, Any],
+    primary: dict[str, Any],
+    directory: Path,
+    connections: dict[str, Any],
+) -> str:
+    """The model ID Hermes switches to when the primary model is unavailable."""
+    target = catalog[alias].get("fallback")
+    if not isinstance(target, str) or target not in catalog or target == alias:
+        raise ValueError(f"models.{alias}.fallback must name another declared model.")
+    backup = resolve_model(entry(catalog, target), directory, connections)
+    # Hermes switches the model inside the same provider. Both entries must use the
+    # Claude plugin through one proxy and token, so the fallback needs no credential
+    # or route of its own.
+    if (
+        primary["transport"] != CLAUDE
+        or backup["transport"] != CLAUDE
+        or address(primary, guest=False) != address(backup, guest=False)
+        or primary.get("api_key_file") != backup.get("api_key_file")
+    ):
+        raise ValueError(
+            f"models.{alias}.fallback must be a claude_subscription model with the "
+            "same port and api_key_file."
+        )
+    if "fallback" in catalog[target]:
+        raise ValueError(f"models.{target} is a fallback and can't name its own.")
+    name: str = backup["name"]
+    return name
+
+
+def saved_route(value: object, directory: Path) -> dict[str, Any]:
+    """Check a resolved route from saved state, which carries its fallback's model ID."""
+    if not isinstance(value, dict):
+        return resolve_model(value, directory, {})
+    route = resolve_model(
+        {key: item for key, item in value.items() if key != "fallback"}, directory, {}
+    )
+    if "fallback" in value:
+        behavior({"name": value["fallback"]})
+        if route["transport"] != CLAUDE:
+            raise ValueError("A saved fallback applies to claude_subscription only.")
+        route["fallback"] = value["fallback"]
+    return route
+
+
 def check_route(model: dict[str, Any]) -> None:
     protocol, host, _ = address(model, guest=False)
     if model["transport"] == CLAUDE:
@@ -185,12 +239,14 @@ def model_plan(conf: dict[str, Any], directory: Path) -> dict[str, Any]:
         )
         else {}
     )
+    connections = configured.get("connections", {})
     selected = {
-        alias: resolve_model(
-            catalog[alias], directory, configured.get("connections", {})
-        )
+        alias: resolve_model(entry(catalog, alias), directory, connections)
         for alias in sorted({default, *choices.values()})
     }
+    for alias, model in selected.items():
+        if isinstance(catalog[alias], dict) and "fallback" in catalog[alias]:
+            model["fallback"] = fallback(alias, catalog, model, directory, connections)
     return {
         "model": selected[default],
         "agent_models": {
@@ -212,6 +268,17 @@ def key_env(model: dict[str, Any], default: str) -> str:
 
 def public(model: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in model.items() if key != "api_key_file"}
+
+
+def with_fallback(config: dict[str, Any], model: dict[str, Any]) -> None:
+    """Set or clear Hermes's native fallback model for this route."""
+    if model.get("fallback"):
+        config["fallback_model"] = {
+            "provider": CLAUDE_PROVIDER,
+            "model": model["fallback"],
+        }
+    else:
+        config.pop("fallback_model", None)
 
 
 def render(
@@ -264,6 +331,7 @@ def render(
     if "reasoning_effort" in model:
         agent["reasoning_effort"] = model["reasoning_effort"]
     result = config | {"model": current, "agent": agent}
+    with_fallback(result, model)
     if plugins:
         result["plugins"] = plugins
     if providers:

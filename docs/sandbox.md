@@ -323,6 +323,21 @@ CLI's `--effort`, so `xhigh` and `max` work. `apply` checks that the proxy opens
 tunnel to `api.anthropic.com`. It doesn't send the token. You can mix Claude entries
 with gateway models in one sandbox.
 
+To keep an agent working through rate limits, overload or a lost connection, name
+another Claude entry as its `fallback`. Hermes then switches to it natively. Both
+entries must use the same `port` and `api_key_file`.
+
+```yaml
+models:
+  claude-opus:
+    name: claude-opus-5-5
+    # port, transport and api_key_file as above
+    fallback: claude-sonnet
+  claude-sonnet:
+    name: claude-sonnet-5-5
+    # the same port, transport and api_key_file
+```
+
 ## Choose models for your team
 
 A sandbox can use a default model for the team and give its lead or seeded peers a

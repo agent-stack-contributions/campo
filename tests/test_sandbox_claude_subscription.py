@@ -66,6 +66,93 @@ def test_render_selects_the_plugin_provider_and_proxy():
     assert config["plugins"] == {"enabled": ["zulip"]}
 
 
+def fallback_plan(tmp_path, **override):
+    token = tmp_path / "token"
+    token.write_text("fixture")
+    claude = {
+        "port": 19440,
+        "transport": "claude_subscription",
+        "api_key_file": "token",
+    }
+    catalog = {
+        "opus": claude | {"name": "claude-opus-5-5", "fallback": "sonnet"},
+        "sonnet": claude | {"name": "claude-sonnet-5-5"},
+        "local": {"name": "local", "port": 11434},
+    }
+    for alias, value in override.items():
+        catalog[alias] = value
+    conf = {
+        "models": catalog,
+        "default_model": "local",
+        "agent_models": {"lead": "opus"},
+    }
+    return models.model_plan(conf, tmp_path)
+
+
+def test_fallback_uses_the_native_hermes_setting(tmp_path):
+    plan = fallback_plan(tmp_path)
+    lead = plan["agent_models"]["lead"]
+    assert lead["fallback"] == "claude-sonnet-5-5"
+    native = models.render({}, lead, models.OAUTH_TOKEN_ENV, guest=True)
+    assert native["fallback_model"] == {
+        "provider": models.CLAUDE_PROVIDER,
+        "model": "claude-sonnet-5-5",
+    }
+    # Choosing a model without a fallback removes the earlier one.
+    cleared = models.render(native, CLAUDE, models.OAUTH_TOKEN_ENV, guest=True)
+    assert "fallback_model" not in cleared
+    update = managed_models.route_update(CLAUDE, models.OAUTH_TOKEN_ENV)
+    assert update["fallback_model"] == []
+    # Saved state keeps the fallback when an upgrade compares applied settings.
+    saved = {"revision": REVISION, "model": plan["model"]} | plan
+    assert settings.applied(saved)["agent_models"]["lead"] == lead
+    with pytest.raises(ValueError, match="endpoint model ID"):
+        models.saved_route(lead | {"fallback": "bad name"}, tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("override", "message"),
+    [
+        (
+            {"opus": {"name": "claude-opus-5-5", "port": 19440, "fallback": "nope"}},
+            "must name another declared model",
+        ),
+        ({"sonnet": {"name": "local-sonnet", "port": 11434}}, "same port"),
+        (
+            {
+                "sonnet": {
+                    "name": "claude-sonnet-5-5",
+                    "port": 19441,
+                    "transport": "claude_subscription",
+                    "api_key_file": "token",
+                }
+            },
+            "same port",
+        ),
+        (
+            {
+                "sonnet": {
+                    "name": "claude-sonnet-5-5",
+                    "port": 19440,
+                    "transport": "claude_subscription",
+                    "api_key_file": "token",
+                    "fallback": "opus",
+                }
+            },
+            "can't name its own",
+        ),
+    ],
+)
+def test_fallback_must_share_the_claude_route(tmp_path, override, message):
+    with pytest.raises(ValueError, match=message):
+        fallback_plan(tmp_path, **override)
+
+
+def test_single_model_rejects_a_fallback(tmp_path):
+    with pytest.raises(ValueError, match="unknown fields"):
+        models.model_plan({"model": CLAUDE | {"fallback": "other"}}, tmp_path)
+
+
 def test_extra_usage_is_validated_and_limited_to_the_claude_route(tmp_path):
     with pytest.raises(ValueError, match="extra_usage must be"):
         models.resolve_model(CLAUDE | {"extra_usage": "spend"}, tmp_path, {})

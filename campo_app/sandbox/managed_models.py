@@ -119,6 +119,8 @@ def route_update(model: dict[str, Any], key_env: str | None) -> dict[str, Any]:
         | config["model"]
     )
     config["agent"].setdefault("reasoning_effort", "")
+    # An empty list is Hermes's own "no fallback" and replaces an earlier one.
+    config.setdefault("fallback_model", [])
     if models.PROVIDER in config.get("providers", {}):
         config["providers"][models.PROVIDER].setdefault("key_env", None)
     return config
