@@ -266,3 +266,55 @@ def test_busy_team_fails_before_profile_changes():
     with pytest.raises(RuntimeError, match="active Paperclip runs"):
         managed_models.require_idle(api, "team")
     api.call.assert_called_once_with("/api/companies/team/live-runs")
+
+
+def test_board_secretary_model_needs_the_board(tmp_path):
+    conf: dict[str, Any] = {
+        "models": {"local": {"name": "local", "port": 11434}},
+        "default_model": "local",
+        "agent_models": {models.SECRETARY: "local"},
+    }
+    with pytest.raises(ValueError, match="board-secretary"):
+        models.model_plan(conf, tmp_path)
+    plan = models.model_plan(conf | {"board": True}, tmp_path)
+    assert plan["agent_models"][models.SECRETARY]["name"] == "local"
+
+
+def test_secretary_model_reaches_only_the_recorded_secretary(tmp_path, monkeypatch):
+    directory = tmp_path / "team"
+    directory.mkdir()
+    write_json(directory / team.REGISTRY, [team.slot_entry((11001, 18642, 18643))])
+    write_json(directory / "organization-seeded.json", {})
+    write_json(directory / "board-secretary.json", {models.SECRETARY: "secretary-id"})
+    route = {"name": "notes", "port": 4000}
+    write_json(
+        tmp_path / "model-routes.json",
+        {"default": {"name": "local", "port": 11434}, models.SECRETARY: route},
+    )
+    write_json(tmp_path / "model-keys.json", {models.SECRETARY: "notes-key"})
+    secretary = {
+        "id": "secretary-id",
+        "name": "Board Secretary",
+        "lifecycleState": "ready",
+        "metadata": {"campoSeedRole": models.SECRETARY},
+        "adapterConfig": {
+            "managedProfile": True,
+            "expectedProfile": "paperclip-secretary-id",
+            "apiBaseUrl": "http://127.0.0.1:18642/p/paperclip-secretary-id",
+        },
+    }
+    # Another agent carrying the Secretary's marker keeps the default model.
+    impostor = secretary | {"id": "other-id", "name": "Other"}
+    api, docker = Mock(), Mock()
+    api.call.return_value = [secretary, impostor]
+    monkeypatch.setattr(managed_models, "docker", docker)
+    monkeypatch.setattr(managed_models, "container", lambda *_: "fixture")
+    managed_models.reconcile(directory, {"companyId": "c"}, api, default_changed=False)
+    payloads = [
+        json.loads(call.kwargs["data"])
+        for call in docker.call_args_list
+        if "data" in call.kwargs
+    ]
+    assert {payload["profile"] for payload in payloads} == {"paperclip-secretary-id"}
+    assert payloads[-1]["key"] == "notes-key"
+    assert payloads[-1]["config"]["model"]["default"] == "notes"

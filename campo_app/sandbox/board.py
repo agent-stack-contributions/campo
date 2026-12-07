@@ -11,6 +11,7 @@ from campo_app.sandbox import (
     board_chat,
     install,
     managed_models,
+    models,
     organization,
     settings,
     team,
@@ -18,7 +19,9 @@ from campo_app.sandbox import (
 from campo_app.sandbox.services import BOT_NAME, Api, find_or_create, wait, zulip_owner
 
 UNIT = "agent-organization-control.service"
-SECRETARY = "board-secretary"
+SECRETARY = models.SECRETARY
+# Records the Secretary agent so only it receives an agent_models choice.
+SECRETARY_RECORD = "board-secretary.json"
 SECRETARY_NAME = "Board Secretary"
 LEAD = "chief-of-staff"
 ENABLED = "board-enabled"
@@ -52,6 +55,11 @@ def reconcile(inventory: dict[str, Any], tools: Path) -> None:
     api = team.paperclip_owner(directory, managed)
     managed_models.require_idle(api, managed["companyId"])
     actors = roster(api, managed, peers)
+    secretary_id = actors[SECRETARY]["paperclip_agent_id"]
+    settings.atomic_json(directory / SECRETARY_RECORD, {SECRETARY: secretary_id})
+    managed_models.apply_peer(
+        directory, api.object(f"/api/agents/{secretary_id}"), SECRETARY
+    )
     components = inventory["stack_components"]
     origin = components["zulip"]["endpoint"]
     cert = private / "zulip.crt"

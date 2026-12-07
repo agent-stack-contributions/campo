@@ -351,7 +351,9 @@ local model for the lead and new hires, and Codex for review.
    `connections` in `~/.config/campo/host.yml`. Keep any existing `access` setting. Set
    your server ports and the path to the model gateway key.
 3. Set `default_model` to the entry most of the team should use. Under `agent_models`,
-   use `lead` or a peer's `id` and choose a model entry.
+   use `lead` or a peer's `id` and choose a model entry. With `board: true`,
+   `board-secretary` gives the Board Secretary its own model; otherwise it uses the
+   default, like new hires.
 4. Run `sandbox review` and `sandbox apply`. Keep the same `organization` block when
    updating an existing team. The first repository import creates the peers. Apply the
    same YAML again to change their model settings. Wait for active Paperclip work and

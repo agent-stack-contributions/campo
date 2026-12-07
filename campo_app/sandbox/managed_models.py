@@ -293,10 +293,10 @@ def reconcile(
     routes = read(directory.parent / "model-routes.json")
     keys = read(directory.parent / "model-keys.json")
     applied = read(directory / "managed-models.json")
-    seed_roles = {
-        agent_id: role
-        for role, agent_id in read(directory / "organization-seeded.json").items()
-    }
+    seeded = read(directory / "organization-seeded.json")
+    # The board records the Secretary it created; a metadata marker alone is not trusted.
+    seeded |= read(directory / "board-secretary.json")
+    seed_roles = {agent_id: role for role, agent_id in seeded.items()}
     default = directory.parent / "model-key"
     default_key = default.read_text().strip() if default.is_file() else None
     for agent in api.call(f"/api/companies/{policy['companyId']}/agents"):
