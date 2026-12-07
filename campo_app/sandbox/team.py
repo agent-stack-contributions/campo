@@ -248,6 +248,12 @@ def register_services(
             "interval": "1s",
             "timeout": "2s",
             "retries": 30,
+            # The dashboard checks the Hermes install before it listens. With every
+            # slot starting at once after an image rebuild, a 3-CPU guest took about
+            # 70 s, so 30 one-second retries marked it unhealthy and Compose --wait
+            # failed the upgrade. Failures inside the start period don't count, and
+            # the container still turns healthy on its first successful check.
+            "start_period": "300s",
         },
         "environment": {"GATEWAY_HEALTH_URL": f"http://127.0.0.1:{port}/health"},
         "volumes": [
