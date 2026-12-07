@@ -113,9 +113,11 @@ def test_assigned_agent_moves_its_token_to_the_plugin_variable(tmp_path, monkeyp
     )
     monkeypatch.setattr(managed_models, "container", lambda *args: "server")
     monkeypatch.setattr(managed_models, "slot_for", lambda *args: {"port": 1})
+    monkeypatch.setattr(managed_models, "wait_for_gateway_exit", lambda *args: None)
     agent = {"id": "a1", "name": "Architecture", "lifecycleState": "ready"}
     managed_models.apply_agent(tmp_path, agent, CLAUDE, "fixture-token", assigned=True)
-    request = sent[0]
+    request = sent[-1]
+    assert request["phase"] == "start"
     assert request["keyEnv"] == models.OAUTH_TOKEN_ENV
     assert request["key"] == "fixture-token"
     assert request["clearEnv"] == [models.ASSIGNED_KEY_ENV]

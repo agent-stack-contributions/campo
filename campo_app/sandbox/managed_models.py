@@ -12,7 +12,7 @@ from campo_app.sandbox.services import Api, container, docker
 # worker never gets this port's token. Native stop refuses live Hermes sessions.
 RECONFIGURE = """
 const fs = require("node:fs");
-const {slot, profile, config, key, keyEnv, clearEnv = [], environment = {}} = JSON.parse(fs.readFileSync(0, "utf8"));
+const {phase, slot, profile, config, key, keyEnv, clearEnv = [], environment = {}} = JSON.parse(fs.readFileSync(0, "utf8"));
 const auth = fs.readFileSync(slot.adminTokenFile, "utf8").trim();
 async function request(path, method = "GET", data, allowMissing = false) {
     const response = await fetch(new URL(path, slot.adminUrl), {
@@ -47,12 +47,15 @@ async function gatewayAction(verb) {
     throw Error(`Profile ${verb} action did not finish`);
 }
 (async () => {
-    const before = await status();
-    if (before.gateway_running) {
-        // The dashboard acknowledges the spawn before the native stop command exits.
-        await gatewayAction("stop");
-        for (let i = 0; i < 30 && (await status()).gateway_running; i++) await sleep();
-        if ((await status()).gateway_running) throw Error("Profile did not stop");
+    if (phase === "stop") {
+        const before = await status();
+        if (before.gateway_running) {
+            // The dashboard acknowledges the spawn before the native stop command exits.
+            await gatewayAction("stop");
+            for (let i = 0; i < 30 && (await status()).gateway_running; i++) await sleep();
+            if ((await status()).gateway_running) throw Error("Profile did not stop");
+        }
+        return;
     }
     if (keyEnv) {
         const env = {profile, key: keyEnv};
@@ -161,11 +164,42 @@ GATEWAY_ERRORS = (
 )
 
 
+def slot_container(slot: dict[str, Any]) -> str:
+    return container("paperclip", "slot-" + Path(slot["adminTokenFile"]).name[10:])
+
+
+# Hermes reports a stopped gateway as soon as it tears down, but the process can
+# take much longer to exit: about 40 s on a loaded 3-CPU guest. A start sent in
+# that window only sets s6's want-up flag; the old process then exits 0, the
+# native finish script maps a clean exit to "don't restart" and s6 clears the
+# flag again, leaving the gateway down without an error. Wait for s6 to report
+# the process and its finish script down first. The limit stays below the 90 s
+# Docker command timeout.
+GATEWAY_EXIT_WAIT_MS = "80000"
+
+
+def wait_for_gateway_exit(slot: dict[str, Any], profile: str) -> None:
+    try:
+        docker(
+            "exec",
+            slot_container(slot),
+            "/command/s6-svwait",
+            "-D",
+            "-t",
+            GATEWAY_EXIT_WAIT_MS,
+            f"/run/hermes-service/gateway-{profile}",
+        )
+    except RuntimeError as error:
+        raise RuntimeError(
+            f"The {profile} gateway process did not exit after its stop: {error}"
+        ) from None
+
+
 def gateway_errors(slot: dict[str, Any], agent: dict[str, Any]) -> str:
     try:
         output = docker(
             "exec",
-            container("paperclip", "slot-" + Path(slot["adminTokenFile"]).name[10:]),
+            slot_container(slot),
             "sh",
             "-c",
             GATEWAY_ERRORS,
@@ -190,29 +224,38 @@ def reconfigure(
         model, models.ASSIGNED_KEY_ENV if assigned else models.KEY_ENV
     )
     assigned_env = models.key_env(model, models.ASSIGNED_KEY_ENV)
-    docker(
-        "exec",
-        "-i",
-        container("paperclip", "server"),
-        "node",
-        "-e",
-        RECONFIGURE,
-        data=json.dumps(
-            {
-                "slot": slot,
-                "profile": "paperclip-" + agent["id"],
-                "config": route_update(model, key_env if key else None),
-                "key": key if assigned else None,
-                "keyEnv": assigned_env,
-                "clearEnv": [
-                    name
-                    for name in (models.ASSIGNED_KEY_ENV, models.OAUTH_TOKEN_ENV)
-                    if name != assigned_env
-                ],
-            }
-        ),
-        reason=True,
-    )
+    profile = "paperclip-" + agent["id"]
+    request = {
+        "slot": slot,
+        "profile": profile,
+        "config": route_update(model, key_env if key else None),
+        "key": key if assigned else None,
+        "keyEnv": assigned_env,
+        "clearEnv": [
+            name
+            for name in (models.ASSIGNED_KEY_ENV, models.OAUTH_TOKEN_ENV)
+            if name != assigned_env
+        ],
+    }
+    restart_with(slot, request)
+
+
+def restart_with(slot: dict[str, Any], request: dict[str, Any]) -> None:
+    """Stop a managed gateway, wait for its process to exit, then change and start it."""
+    server = container("paperclip", "server")
+    for phase in ("stop", "start"):
+        if phase == "start":
+            wait_for_gateway_exit(slot, request["profile"])
+        docker(
+            "exec",
+            "-i",
+            server,
+            "node",
+            "-e",
+            RECONFIGURE,
+            data=json.dumps(request | {"phase": phase}),
+            reason=True,
+        )
 
 
 def apply_peer(directory: Path, agent: dict[str, Any], role: str) -> None:
