@@ -192,7 +192,80 @@ def check_tls_models(host: str, port: int, api_key: str | None) -> dict[str, Any
         with_socket.close()
 
 
+CLAUDE_API = "api.anthropic.com"
+# One CONNECT through the operator's egress proxy. It proves the route without sending
+# the OAuth token, so a check never draws on the subscription.
+CONNECT_PROBE = (
+    "import socket, sys\n"
+    "host, port, target = sys.argv[1], int(sys.argv[2]), sys.argv[3]\n"
+    "with socket.create_connection((host, port), timeout=5) as connection:\n"
+    "    connection.sendall(('CONNECT ' + target + ':443 HTTP/1.1\\r\\n'"
+    " 'Host: ' + target + ':443\\r\\n\\r\\n').encode())\n"
+    "    line = connection.recv(256).split(b'\\r\\n')[0].decode('latin-1')\n"
+    "print(line)\n"
+)
+
+
+def connect_status(line: str) -> int | None:
+    parts = line.split()
+    if len(parts) >= 2 and parts[0].startswith("HTTP/1.") and parts[1].isdigit():
+        return int(parts[1])
+    return None
+
+
+def proxy_failure(address: str, line: str | None) -> RuntimeError:
+    answer = f" It answered {line!r}." if line else ""
+    return RuntimeError(
+        f"The Claude egress proxy at {address} did not open a tunnel to "
+        f"{CLAUDE_API}:443.{answer} Start the operator's CONNECT proxy and allow "
+        f"{CLAUDE_API} on it. Campo stops here: no fallback to another provider."
+    )
+
+
+def check_host_proxy(port: int, endpoint: str | None = None) -> None:
+    """Check the host's Claude egress proxy, as the sandbox would reach it."""
+    _, host, port = (
+        model_routes.origin(endpoint) if endpoint else ("http", "127.0.0.1", port)
+    )
+    address = f"{host}:{port}"
+    request = f"CONNECT {CLAUDE_API}:443 HTTP/1.1\r\nHost: {CLAUDE_API}:443\r\n\r\n"
+    try:
+        with socket.create_connection((host, port), timeout=5) as connection:
+            connection.sendall(request.encode())
+            result = connection.recv(256).split(b"\r\n")[0].decode("latin-1")
+    except OSError as error:
+        raise proxy_failure(address, None) from error
+    if connect_status(result) != 200:
+        raise proxy_failure(address, result)
+
+
+def check_hermes_proxy(profile: str, model: dict[str, Any]) -> None:
+    """Check from the Hermes container that its CONNECT proxy reaches Anthropic."""
+    _, host, port = model_routes.address(model, guest=True)
+    address = f"{host}:{port}"
+    try:
+        result = docker(
+            "exec",
+            "--user",
+            "1000:1000",
+            container("hermes", profile),
+            "/opt/hermes/.venv/bin/python",
+            "-c",
+            CONNECT_PROBE,
+            host,
+            str(port),
+            CLAUDE_API,
+        ).strip()
+    except (RuntimeError, OSError, subprocess.TimeoutExpired) as error:
+        raise proxy_failure(address, None) from error
+    if connect_status(result) != 200:
+        raise proxy_failure(address, result)
+
+
 def check_hermes_route(profile: str, model: dict[str, Any], key: str | None) -> None:
+    if model.get("transport") == model_routes.CLAUDE:
+        check_hermes_proxy(profile, model)
+        return
     port = model_routes.address(model, guest=True)[2]
     endpoint = model.get("endpoint")
     if endpoint:

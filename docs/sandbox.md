@@ -279,6 +279,65 @@ never in YAML or Git. Paths are relative to the YAML's directory unless absolute
 Billing and model access depend on the gateway. Campo saves a private copy of the key
 inside the guest so `sandbox up codex` can resume without the host file.
 
+## Use a Claude subscription
+
+Hermes can run Claude through the Claude Code CLI with your own Claude subscription. The
+Hermes image includes a pinned copy of the
+[Claude subscription DirectSDK plugin](https://hermes-agent.nousresearch.com/marketplace/claude-subscription-directsdk)
+and the unmodified Claude Code CLI. Campo doesn't ship a login. Each operator signs in
+with their own account and must use it under Anthropic's terms. Read
+[Legal and compliance](https://code.claude.com/docs/en/legal-and-compliance) before you
+point a team of agents at your plan.
+
+Usage counts against your plan's Agent SDK allowance, priced at API rates. When that
+allowance runs out, further turns draw on paid extra usage if your account allows it.
+Set `extra_usage` on each model entry to choose what agents do then:
+
+- `notify` (the Campo default) keeps going and warns when the plugin sees extra usage.
+- `stop` and `ask` refuse new turns while the account draws extra usage, and whenever
+  the plugin can't tell. A `claude setup-token` token can't read plan usage, so with
+  that token they refuse every turn. They need a full `claude` login.
+- `allow` keeps going without a warning.
+
+To cap spending, turn off extra usage in your Claude account settings. Agents then stop
+when the allowance runs out.
+
+The sandbox is offline, so the CLI reaches Anthropic through an HTTP CONNECT proxy on
+the Lima host's loopback address. Restrict it to `api.anthropic.com` and log refused
+hosts. The token travels inside the TLS tunnel and the proxy never sees it.
+
+```sh
+claude setup-token   # on a trusted machine; copy the token it prints
+mkdir -p "$HOME/.config/campo/secrets"
+install -m 600 /dev/null "$HOME/.config/campo/secrets/claude-oauth-token"
+# Paste the token into that file with an editor, never on the command line.
+cp examples/sandbox/claude-subscription.yml "$HOME/.config/campo/sandboxes/claude.yml"
+# Set port to your proxy and api_key_file to the token file.
+./campo sandbox review claude "$HOME/.config/campo/sandboxes/claude.yml"
+./campo sandbox apply claude "$HOME/.config/campo/sandboxes/claude.yml"
+```
+
+A `claude_subscription` connection names the proxy with `port` (or an `http://`
+`endpoint`). Use the Claude model IDs your plan offers. `reasoning_effort` becomes the
+CLI's `--effort`, so `xhigh` and `max` work. `apply` checks that the proxy opens a
+tunnel to `api.anthropic.com`. It doesn't send the token. You can mix Claude entries
+with gateway models in one sandbox.
+
+To keep an agent working through rate limits, overload or a lost connection, name
+another Claude entry as its `fallback`. Hermes then switches to it natively. Both
+entries must use the same `port` and `api_key_file`.
+
+```yaml
+models:
+  claude-opus:
+    name: claude-opus-5-5
+    # port, transport and api_key_file as above
+    fallback: claude-sonnet
+  claude-sonnet:
+    name: claude-sonnet-5-5
+    # the same port, transport and api_key_file
+```
+
 ## Choose models for your team
 
 A sandbox can use a default model for the team and give its lead or seeded peers a
@@ -331,8 +390,8 @@ inherit the sandbox default.
 Existing files with a single `model` still work. Use `models` and `default_model` when
 you set reasoning, context size or per-agent choices. With a Claude API account, use an
 approved gateway that exposes Claude over a supported protocol and set the model ID it
-lists. The Claude Code subscription sign-in has a separate setup. Campo doesn't use it
-as an inference gateway.
+lists. To use a Claude subscription instead, see
+[Use a Claude subscription](#use-a-claude-subscription).
 
 For an Ansible install, hold the same split in your private inventory. Set the service
 address and private environment file as site values. Set the model and effort under each
@@ -490,6 +549,32 @@ VM. Keep separate backups of work you need to recover after a disk failure.
 
 For an upgrade already interrupted by an older Campo version, use the recovery
 instructions at the revision that started it. That upgrade used a backup you prepared.
+
+### Troubleshoot a failed update
+
+Before Campo restores the snapshot, it saves diagnostics on the host and prints the
+folder, for example `~/.local/state/campo/diagnostics/campo-work-20261207T081500Z`. The
+folder holds:
+
+- `summary.txt`: the operation, the target revision and the error.
+- `target.json`: the settings the update applies, without secret values.
+- `guest.txt`: disk use, releases, containers and images, recent container logs,
+  supervisor state, and each Hermes profile's gateway state, logs, configuration and
+  environment variable names.
+
+Campo removes credential values from these files. Review them before you share them.
+
+To inspect a failed upgrade while it's still running, add `--keep-failed`. Campo saves
+the diagnostics and leaves the VM as the update left it. Agents whose restart failed
+stay stopped. When you finish, restore the previous revision:
+
+```sh
+./campo sandbox apply work "$HOME/.config/campo/sandboxes/work.yml" --keep-failed
+./campo sandbox recover work
+```
+
+After a restore, Campo deletes the files it staged for the failed revision unless a
+container still uses them. Repeated attempts don't fill the VM disk.
 
 ## Import and export repositories with Forgejo
 

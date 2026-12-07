@@ -1,11 +1,20 @@
 """Exercise the apply journal and guest configuration against disposable fixtures."""
 
+import json
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from campo_app.sandbox import bundle, cli, install, lifecycle, settings, upgrade
+from campo_app.sandbox import (
+    bundle,
+    cli,
+    diagnostics,
+    install,
+    lifecycle,
+    settings,
+    upgrade,
+)
 from campo_app.sandbox import guest as guest_ops
 
 OLD = "a" * 40
@@ -232,7 +241,21 @@ def test_verification_failure_restores_snapshot_and_can_retry(
             raise RuntimeError("fixture health failure")
 
     monkeypatch.setattr(lab, "check_ready", fail_target)
-    with pytest.raises(RuntimeError, match=r"restored.*fixture health failure"):
+    evidence = tmp_path / "evidence"
+
+    def collect(*_):
+        calls.append("diagnostics")
+        return evidence
+
+    monkeypatch.setattr(diagnostics, "collect", collect)
+    monkeypatch.setattr(
+        diagnostics,
+        "remove_release",
+        lambda _lab, revision, applied: calls.append(("remove", revision, applied)),
+    )
+    with pytest.raises(
+        RuntimeError, match=r"restored.*fixture health failure.*Diagnostics: .*evidence"
+    ):
         lifecycle.apply(lab, proposal)
     assert lab.read()["revision"] == OLD
     assert calls == [
@@ -241,9 +264,11 @@ def test_verification_failure_restores_snapshot_and_can_retry(
         "shutdown",
         ("snapshot", "create"),
         "upgrade",
+        "diagnostics",
         "shutdown",
         ("snapshot", "apply"),
         OLD,
+        ("remove", NEW, OLD),
     ]
     assert not lab.pending.exists()
 
@@ -254,6 +279,44 @@ def test_verification_failure_restores_snapshot_and_can_retry(
     assert lab.read()["revision"] == NEW
     assert ("snapshot", "delete") in calls
     assert not lab.pending.exists()
+
+
+def test_keep_failed_leaves_the_update_for_inspection(lab, tmp_path, monkeypatch):
+    settings.atomic_json(lab.state, {"revision": OLD})
+    proposal = yaml_file(tmp_path / "target.yaml", NEW)
+    calls: list[Any] = []
+    monkeypatch.setattr(upgrade, "inputs", lambda *_: None)
+    monkeypatch.setattr(lab, "manage", lambda _target, mode, **kwargs: None)
+    monkeypatch.setattr(lab, "run", lambda *args: calls.append(args[:2]))
+    monkeypatch.setattr(lab, "shutdown_for_snapshot", lambda: None)
+    monkeypatch.setattr(diagnostics, "collect", lambda *_: tmp_path)
+
+    def fail(config):
+        raise RuntimeError("fixture restart failure")
+
+    monkeypatch.setattr(lab, "check_ready", fail)
+    with pytest.raises(RuntimeError, match=r"left in place.*sandbox recover"):
+        lifecycle.apply(lab, proposal, keep_failed=True)
+    assert ("snapshot", "apply") not in calls
+    assert json.loads(lab.pending.read_text())["mode"] == "upgrade"
+    assert lab.read()["revision"] == OLD
+
+
+def test_failed_release_is_removed_only_when_unused(lab, monkeypatch, capsys):
+    sent: list[tuple[str, ...]] = []
+
+    def guest(*args, capture=False):
+        sent.append(args)
+        return b"removed\n"
+
+    monkeypatch.setattr(lab, "guest", guest)
+    diagnostics.remove_release(lab, OLD, OLD)
+    diagnostics.remove_release(lab, "../etc", OLD)
+    assert sent == []
+    diagnostics.remove_release(lab, NEW, OLD)
+    assert sent[0][-2:] == (NEW, diagnostics.RELEASES)
+    assert "docker inspect" in sent[0][3]
+    assert "Removed the staged files" in capsys.readouterr().out
 
 
 def test_recover_interrupted_snapshot_restores_last_applied_revision(lab, monkeypatch):

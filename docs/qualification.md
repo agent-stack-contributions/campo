@@ -107,3 +107,12 @@ curl image pinned in the test. On a disposable Linux Docker host, run:
 ```sh
 RUN_NATIVE_PAPERCLIP_REPORTING=1 mise exec -- pytest -q -s tests/test_paperclip_reporting_native.py
 ```
+
+Campo clears a sandbox model's fallback by sending Hermes an empty `fallback_model`
+list. The unit tests check that against copies of the Hermes rules. To check the copies
+against the pinned Hermes image, pull the `hermes` image from `catalog/components.yml`
+and run:
+
+```sh
+RUN_NATIVE_HERMES_FALLBACK=1 mise exec -- pytest -q tests/test_sandbox_hermes_fallback_native.py
+```

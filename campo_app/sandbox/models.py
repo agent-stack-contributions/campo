@@ -12,8 +12,20 @@ HOST = "192.168.5.2"
 KEY_ENV = "CAMPO_MODEL_API_KEY"
 ASSIGNED_KEY_ENV = "CAMPO_ASSIGNED_MODEL_API_KEY"
 PROVIDER = "campo-gateway"
+# A Claude subscription runs through the Hermes DirectSDK plugin and the unmodified Claude
+# Code CLI. The connection names the host's HTTP CONNECT egress proxy, and api_key_file
+# holds the operator's own `claude setup-token` OAuth token.
+CLAUDE = "claude_subscription"
+CLAUDE_PROVIDER = "claude-subscription-directsdk-experimental"
+OAUTH_TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"  # noqa: S105 -- a variable name
+TRANSPORTS = ("chat_completions", "responses", CLAUDE)
+# A `claude setup-token` token can't read the plan's usage, so `stop` and `ask` refuse
+# every turn with it. `notify` sends and warns when the plugin sees extra usage. Cap
+# spending with the account's own extra-usage setting.
+EXTRA_USAGE = ("allow", "notify", "ask", "stop")
+DEFAULT_EXTRA_USAGE = "notify"
 CONNECTION = {"endpoint", "port", "transport", "api_key_file"}
-BEHAVIOR = {"name", "reasoning_effort", "context_window"}
+BEHAVIOR = {"name", "reasoning_effort", "context_window", "extra_usage"}
 EFFORTS = {"none", "minimal", "low", "medium", "high", "xhigh", "max"}
 LOCAL = ipaddress.IPv4Address("127.0.0.1")
 LAN = tuple(
@@ -62,8 +74,10 @@ def connection(value: object, directory: Path) -> dict[str, Any]:
         settings.integer(raw["port"], 1, 65535, "model.port")
     if "endpoint" in raw and "port" in raw:
         raise ValueError("Use one endpoint or port per model connection.")
-    if "transport" in raw and raw["transport"] not in ("chat_completions", "responses"):
-        raise ValueError("model.transport must be chat_completions or responses")
+    if "transport" in raw and raw["transport"] not in TRANSPORTS:
+        raise ValueError(
+            "model.transport must be chat_completions, responses or claude_subscription"
+        )
     if raw.get("api_key_file") is not None:
         result["api_key_file"] = settings.file_ref(
             raw["api_key_file"], directory, "model.api_key_file"
@@ -85,6 +99,8 @@ def behavior(raw: dict[str, Any]) -> dict[str, Any]:
         settings.integer(
             raw["context_window"], 64_000, 2**31 - 1, "model.context_window"
         )
+    if "extra_usage" in raw and raw["extra_usage"] not in EXTRA_USAGE:
+        raise ValueError("model.extra_usage must be allow, notify, ask or stop")
     return {key: raw[key] for key in sorted(BEHAVIOR) if key in raw}
 
 
@@ -113,12 +129,78 @@ def resolve_model(
     model = {"transport": "chat_completions"} | base | override | behavior(raw)
     if not model.keys() & {"endpoint", "port"}:
         raise ValueError("The model needs an endpoint or port.")
-    protocol, host, _ = address(model, guest=False)
-    if model.get("api_key_file") and protocol == "http" and host != str(LOCAL):
-        raise ValueError("Use HTTPS for a model key sent across the private network.")
+    check_route(model)
     if model.get("api_key_file") is None:
         model.pop("api_key_file", None)
     return model
+
+
+def entry(catalog: dict[str, Any], alias: str) -> object:
+    """A catalog entry without the catalog-only fallback reference."""
+    value = catalog[alias]
+    if isinstance(value, dict):
+        return {key: item for key, item in value.items() if key != "fallback"}
+    return value
+
+
+def fallback(
+    alias: str,
+    catalog: dict[str, Any],
+    primary: dict[str, Any],
+    directory: Path,
+    connections: dict[str, Any],
+) -> str:
+    """The model ID Hermes switches to when the primary model is unavailable."""
+    target = catalog[alias].get("fallback")
+    if not isinstance(target, str) or target not in catalog or target == alias:
+        raise ValueError(f"models.{alias}.fallback must name another declared model.")
+    backup = resolve_model(entry(catalog, target), directory, connections)
+    # Hermes switches the model inside the same provider. Both entries must use the
+    # Claude plugin through one proxy and token, so the fallback needs no credential
+    # or route of its own.
+    if (
+        primary["transport"] != CLAUDE
+        or backup["transport"] != CLAUDE
+        or address(primary, guest=False) != address(backup, guest=False)
+        or primary.get("api_key_file") != backup.get("api_key_file")
+    ):
+        raise ValueError(
+            f"models.{alias}.fallback must be a claude_subscription model with the "
+            "same port and api_key_file."
+        )
+    if "fallback" in catalog[target]:
+        raise ValueError(f"models.{target} is a fallback and can't name its own.")
+    name: str = backup["name"]
+    return name
+
+
+def saved_route(value: object, directory: Path) -> dict[str, Any]:
+    """Check a resolved route from saved state, which carries its fallback's model ID."""
+    if not isinstance(value, dict):
+        return resolve_model(value, directory, {})
+    route = resolve_model(
+        {key: item for key, item in value.items() if key != "fallback"}, directory, {}
+    )
+    if "fallback" in value:
+        behavior({"name": value["fallback"]})
+        if route["transport"] != CLAUDE:
+            raise ValueError("A saved fallback applies to claude_subscription only.")
+        route["fallback"] = value["fallback"]
+    return route
+
+
+def check_route(model: dict[str, Any]) -> None:
+    protocol, host, _ = address(model, guest=False)
+    if model["transport"] == CLAUDE:
+        # The token travels inside the CONNECT tunnel's TLS to Anthropic, never to the proxy.
+        if protocol != "http":
+            raise ValueError(
+                "A claude_subscription connection names an http:// CONNECT proxy."
+            )
+    elif "extra_usage" in model:
+        raise ValueError("model.extra_usage applies to claude_subscription only.")
+    elif model.get("api_key_file") and protocol == "http" and host != str(LOCAL):
+        raise ValueError("Use HTTPS for a model key sent across the private network.")
 
 
 def model_plan(conf: dict[str, Any], directory: Path) -> dict[str, Any]:
@@ -157,12 +239,14 @@ def model_plan(conf: dict[str, Any], directory: Path) -> dict[str, Any]:
         )
         else {}
     )
+    connections = configured.get("connections", {})
     selected = {
-        alias: resolve_model(
-            catalog[alias], directory, configured.get("connections", {})
-        )
+        alias: resolve_model(entry(catalog, alias), directory, connections)
         for alias in sorted({default, *choices.values()})
     }
+    for alias, model in selected.items():
+        if isinstance(catalog[alias], dict) and "fallback" in catalog[alias]:
+            model["fallback"] = fallback(alias, catalog, model, directory, connections)
     return {
         "model": selected[default],
         "agent_models": {
@@ -177,8 +261,24 @@ def assignments(config: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return {"default": config["model"], **config.get("agent_models", {})}
 
 
+def key_env(model: dict[str, Any], default: str) -> str:
+    """The environment name that carries the selected model's credential."""
+    return OAUTH_TOKEN_ENV if model.get("transport") == CLAUDE else default
+
+
 def public(model: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in model.items() if key != "api_key_file"}
+
+
+def with_fallback(config: dict[str, Any], model: dict[str, Any]) -> None:
+    """Set or clear Hermes's native fallback model for this route."""
+    if model.get("fallback"):
+        config["fallback_model"] = {
+            "provider": CLAUDE_PROVIDER,
+            "model": model["fallback"],
+        }
+    else:
+        config.pop("fallback_model", None)
 
 
 def render(
@@ -200,7 +300,21 @@ def render(
     ):
         current.pop(field, None)
     current["default"] = model["name"]
-    if model.get("transport") == "responses":
+    plugins = config.get("plugins", {})
+    plugins = plugins.copy() if isinstance(plugins, dict) else {}
+    if model.get("transport") == CLAUDE:
+        # The plugin reads its token from the profile environment (OAUTH_TOKEN_ENV).
+        current["provider"] = CLAUDE_PROVIDER
+        entries = dict(plugins.get("entries") or {})
+        entry = dict(entries.get(CLAUDE_PROVIDER) or {})
+        entry["settings"] = dict(entry.get("settings") or {}) | {
+            "upstream_proxy": f"http://{host}:{port}",
+            "extra_usage": model.get("extra_usage", DEFAULT_EXTRA_USAGE),
+            "claude_code_telemetry": False,
+        }
+        entries[CLAUDE_PROVIDER] = entry
+        plugins["entries"] = entries
+    elif model.get("transport") == "responses":
         provider = {"name": PROVIDER, "api": url, "api_mode": "codex_responses"}
         if key_env:
             provider["key_env"] = key_env
@@ -217,6 +331,9 @@ def render(
     if "reasoning_effort" in model:
         agent["reasoning_effort"] = model["reasoning_effort"]
     result = config | {"model": current, "agent": agent}
+    with_fallback(result, model)
+    if plugins:
+        result["plugins"] = plugins
     if providers:
         result["providers"] = providers
     else:

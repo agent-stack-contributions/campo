@@ -20,6 +20,9 @@ The owner must approve the first public release.
 - Share model connections across sandboxes. Set the default model, per-agent choices,
   thinking level and context size in each sandbox.
 - Give project teams a shared disposable test environment with its own Docker daemon.
+- Run Hermes agents on the operator's own Claude subscription through the pinned
+  DirectSDK plugin, Claude Code CLI and a host CONNECT proxy. A Claude model can name
+  another as its fallback.
 - Keep repeatable source checks separate from the full install, recovery, and real-model
   checks used to qualify a release.
 

@@ -258,7 +258,7 @@ def load(
 
 
 def applied(state: dict[str, Any]) -> dict[str, Any]:
-    from campo_app.sandbox.models import resolve_model
+    from campo_app.sandbox.models import saved_route
     from campo_app.sandbox.vault import settings as vault_settings
 
     vm = state.get("vm", DEFAULT_VM | {"base": state.get("base")})
@@ -266,12 +266,12 @@ def applied(state: dict[str, Any]) -> dict[str, Any]:
     config = {
         "revision": revision(state["revision"]),
         "vm": vm,
-        "model": resolve_model(model, Path.cwd(), {}) if model else None,
+        "model": saved_route(model, Path.cwd()) if model else None,
         **vault_settings(state.get("vault"), Path.cwd()),
     }
     if "agent_models" in state:
         config["agent_models"] = {
-            role: resolve_model(route, Path.cwd(), {})
+            role: saved_route(route, Path.cwd())
             for role, route in state["agent_models"].items()
         }
     if "packages" in state:

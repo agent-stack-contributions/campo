@@ -194,7 +194,9 @@ def test_apply_updates_only_the_seeded_identity_and_retains_its_binding(
             managed_models.reconcile(
                 directory, {"companyId": "c"}, api, default_changed=False
             )
-        failed_payload = json.loads(docker.call_args.kwargs["data"])
+        # The first call stops the gateway; the next one reads the gateway log.
+        failed_payload = json.loads(docker.call_args_list[0].kwargs["data"])
+        assert failed_payload["phase"] == "stop"
         marker = directory / "managed-models.json"
         assert json.loads(marker.read_text()) == {"review-id": None}
         docker.reset_mock(side_effect=True)
@@ -203,11 +205,11 @@ def test_apply_updates_only_the_seeded_identity_and_retains_its_binding(
         managed_models.reconcile(
             directory, {"companyId": "c"}, api, default_changed=False
         )
-        assert docker.call_count == 1
+        assert docker.call_count == 3
         recovered = json.loads(docker.call_args.kwargs["data"])
         assert recovered["profile"] == failed_payload["profile"]
         if after_failure == "retry":
-            assert recovered == failed_payload
+            assert recovered == failed_payload | {"phase": "start"}
         else:
             assert recovered["key"] is None
             assert recovered["config"]["model"]["default"] == "local"
@@ -219,7 +221,7 @@ def test_apply_updates_only_the_seeded_identity_and_retains_its_binding(
             directory, {"companyId": "c"}, api, default_changed=False
         )
     payload = json.loads(docker.call_args.kwargs["data"])
-    assert docker.call_count == 1
+    assert docker.call_count == 3
     assert payload["profile"] == "paperclip-review-id"
     assert payload["key"] == "review-key"
     assert payload["config"]["model"]["key_env"] == models.ASSIGNED_KEY_ENV
@@ -231,6 +233,31 @@ def test_apply_updates_only_the_seeded_identity_and_retains_its_binding(
     assert changed["profile"] == payload["profile"]
     assert changed["key"] is None
     assert changed["config"]["model"]["default"] == "local"
+
+
+def test_restart_waits_for_the_old_gateway_process_before_starting(monkeypatch):
+    docker = Mock()
+    monkeypatch.setattr(managed_models, "docker", docker)
+    monkeypatch.setattr(managed_models, "container", lambda *_: "fixture")
+    slot = team.slot_entry((11001, 18642, 18643))
+    managed_models.restart_with(slot, {"profile": "paperclip-review-id"})
+    stop, wait, start = docker.call_args_list
+    assert json.loads(stop.kwargs["data"])["phase"] == "stop"
+    # A start sent while the stopped process still exits is undone by s6.
+    assert wait.args[-5:] == (
+        "/command/s6-svwait",
+        "-D",
+        "-t",
+        managed_models.GATEWAY_EXIT_WAIT_MS,
+        "/run/hermes-service/gateway-paperclip-review-id",
+    )
+    assert json.loads(start.kwargs["data"])["phase"] == "start"
+
+    docker.reset_mock()
+    docker.side_effect = [None, RuntimeError("exec failed with exit 1"), None]
+    with pytest.raises(RuntimeError, match="did not exit after its stop"):
+        managed_models.restart_with(slot, {"profile": "paperclip-review-id"})
+    assert docker.call_count == 2
 
 
 def test_busy_team_fails_before_profile_changes():

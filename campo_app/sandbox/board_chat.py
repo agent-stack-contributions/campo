@@ -134,24 +134,17 @@ def worker(
         "--",
         profile,
     )
-    docker(
-        "exec",
-        "-i",
-        container("paperclip", "server"),
-        "node",
-        "-e",
-        managed_models.RECONFIGURE,
-        data=json.dumps(
-            {
-                "slot": slot,
-                "profile": profile,
-                "config": {
-                    "plugins": {"enabled": ["zulip"]},
-                    "gateway": {"platforms": {"zulip": {"enabled": True}}},
-                },
-                "environment": environment,
-            }
-        ),
+    managed_models.restart_with(
+        slot,
+        {
+            "slot": slot,
+            "profile": profile,
+            "config": {
+                "plugins": {"enabled": ["zulip"]},
+                "gateway": {"platforms": {"zulip": {"enabled": True}}},
+            },
+            "environment": environment,
+        },
     )
     wait(
         f"{agent['name']} to connect to Zulip",

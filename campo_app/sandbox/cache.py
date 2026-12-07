@@ -140,11 +140,12 @@ def build_hermes(spec: dict[str, Any]) -> str:
         str(python),
         "-c",
         "import sys; from pathlib import Path; from jinja2 import Template;"
+        "import json;"
         "print(Template(Path(sys.argv[1]).read_text()).render("
-        "component_spec={'image':sys.argv[2]},"
+        "component_spec=json.loads(sys.argv[2]),"
         "component_hermes_runtime_uid=1000,component_hermes_runtime_gid=1000))",
         recipe,
-        spec["image"],
+        json.dumps(spec),
         capture=True,
     )
     tag = "campo-prepared/hermes:local"

@@ -164,6 +164,28 @@ def test_capacity_deploy_mounts_the_vault_from_saved_inventory(
     assert mount_check.call_count == int(external)
 
 
+def test_slot_dashboard_health_allows_a_slow_start(tmp_path, monkeypatch):
+    source = Path(__file__).resolve().parents[1]
+    private = tmp_path / "private"
+    (private / "team" / "secrets").mkdir(parents=True)
+    state = tmp_path / "stack"
+    (state / "paperclip").mkdir(parents=True)
+    (state / "paperclip" / "site.compose.yaml").write_text("{}\n")
+    overlay = private / "paperclip.compose.json"
+    overlay.write_text('{"services": {}, "volumes": {}}\n')
+    install.save_inventory({}, private / "inventory.json")
+    monkeypatch.setattr(subprocess, "run", Mock())
+
+    capacity.deploy(private, state, source, (11001, 18642, 18643))
+
+    services = json.loads(overlay.read_text())["services"]
+    health = services["slot-11001-dashboard"]["healthcheck"]
+    # Compose --wait fails on the first unhealthy report, so the dashboard's
+    # start-up must fall inside the start period rather than the retry budget.
+    assert health["start_period"] == "300s"
+    assert health["retries"] == 30
+
+
 def test_first_repository_uses_team_and_later_import_uses_owner(tmp_path, monkeypatch):
     monkeypatch.setattr(forge, "PRIVATE", tmp_path)
     directory = tmp_path / "team"
