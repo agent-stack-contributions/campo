@@ -325,7 +325,8 @@ with gateway models in one sandbox.
 
 To keep an agent working through rate limits, overload or a lost connection, name
 another Claude entry as its `fallback`. Hermes then switches to it natively. Both
-entries must use the same `port` and `api_key_file`.
+entries must use the same `port` and `api_key_file`. A local model can also fall back to
+a gateway model; see [Choose models for your team](#choose-models-for-your-team).
 
 ```yaml
 models:
@@ -383,6 +384,26 @@ selected model addresses from its Hermes networks. The default gateway key is av
 to managed workers for the default model. A peer's override key lives in that peer's
 profile. If a route needs access restrictions, use a key that the gateway limits to that
 model.
+
+A model without `api_key_file`, such as a local server on a host port, can name another
+entry as its `fallback`. Hermes switches to that route when the local server doesn't
+answer, for example while its GPU runs something else. The fallback keeps its own
+endpoint and key, and Hermes never sends that key to the local server. `apply` checks
+both servers. The agent keeps its own `reasoning_effort` on the fallback.
+
+```yaml
+models:
+  local:
+    connection: local
+    name: your-local-model
+    fallback: review-model
+  review-model:
+    connection: codex
+    name: gpt-6.2-sol
+```
+
+A model with its own key can fall back to a Claude entry alone. See
+[Use a Claude subscription](#use-a-claude-subscription).
 
 `review` shows the resolved choices without reading keys. `apply` checks the selected
 endpoints and saves the settings. `up` resumes with that saved configuration, even after

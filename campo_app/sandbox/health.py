@@ -263,6 +263,13 @@ def check_hermes_proxy(profile: str, model: dict[str, Any]) -> None:
 
 
 def check_hermes_route(profile: str, model: dict[str, Any], key: str | None) -> None:
+    backup = model.get("fallback")
+    if isinstance(backup, dict):
+        # The key is the fallback route's; the primary endpoint never receives it.
+        primary = {name: value for name, value in model.items() if name != "fallback"}
+        check_hermes_route(profile, primary, None)
+        check_hermes_route(profile, backup, key)
+        return
     if model.get("transport") == model_routes.CLAUDE:
         check_hermes_proxy(profile, model)
         return

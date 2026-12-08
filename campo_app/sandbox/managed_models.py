@@ -121,7 +121,8 @@ def route_update(model: dict[str, Any], key_env: str | None) -> dict[str, Any]:
     config["agent"].setdefault("reasoning_effort", "")
     # PUT /api/config deep-merges the update over the saved config
     # (hermes_cli.config._deep_merge), so leaving fallback_model out would keep an
-    # earlier fallback. A list replaces whatever was saved, and
+    # earlier fallback, and a dict would keep an earlier fallback's base_url and
+    # key_env. A list replaces whatever was saved, and
     # hermes_cli.fallback_config.get_fallback_chain reads an empty one as no
     # entries; config.py documents fallback_model as "a single dict or chain
     # list". If a Hermes update stops replacing lists or stops reading [] as
@@ -129,7 +130,8 @@ def route_update(model: dict[str, Any], key_env: str | None) -> dict[str, Any]:
     # copies of both rules; RUN_NATIVE_HERMES_FALLBACK=1 runs
     # tests/test_sandbox_hermes_fallback_native.py, which checks the copies
     # against the pinned Hermes image.
-    config.setdefault("fallback_model", [])
+    fallback = config.get("fallback_model")
+    config["fallback_model"] = [fallback] if fallback else []
     if models.PROVIDER in config.get("providers", {}):
         config["providers"][models.PROVIDER].setdefault("key_env", None)
     return config

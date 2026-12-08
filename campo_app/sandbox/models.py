@@ -151,43 +151,75 @@ def fallback(
     primary: dict[str, Any],
     directory: Path,
     connections: dict[str, Any],
-) -> str:
-    """The model ID Hermes switches to when the primary model is unavailable."""
+) -> str | dict[str, Any]:
+    """The model Hermes switches to when the primary model is unavailable.
+
+    A Claude fallback is its model ID. Any other fallback is its own route.
+    """
     target = catalog[alias].get("fallback")
     if not isinstance(target, str) or target not in catalog or target == alias:
         raise ValueError(f"models.{alias}.fallback must name another declared model.")
     backup = resolve_model(entry(catalog, target), directory, connections)
-    # Hermes switches the model inside the same provider. Both entries must use the
-    # Claude plugin through one proxy and token, so the fallback needs no credential
-    # or route of its own.
-    if (
-        primary["transport"] != CLAUDE
-        or backup["transport"] != CLAUDE
-        or address(primary, guest=False) != address(backup, guest=False)
-        or primary.get("api_key_file") != backup.get("api_key_file")
-    ):
-        raise ValueError(
-            f"models.{alias}.fallback must be a claude_subscription model with the "
-            "same port and api_key_file."
-        )
     if "fallback" in catalog[target]:
         raise ValueError(f"models.{target} is a fallback and can't name its own.")
-    name: str = backup["name"]
-    return name
+    if CLAUDE in (primary["transport"], backup["transport"]):
+        # Hermes switches the model inside the same provider. Both entries must use the
+        # Claude plugin through one proxy and token, so the fallback needs no credential
+        # or route of its own.
+        if (
+            primary["transport"] != CLAUDE
+            or backup["transport"] != CLAUDE
+            or address(primary, guest=False) != address(backup, guest=False)
+            or primary.get("api_key_file") != backup.get("api_key_file")
+        ):
+            raise ValueError(
+                f"models.{alias}.fallback must be a claude_subscription model with "
+                "the same port and api_key_file."
+            )
+        name: str = backup["name"]
+        return name
+    # Hermes builds the fallback's own client from its base_url and key_env. A role
+    # carries one credential, so only a primary without a key gets another route as
+    # fallback: the key then goes to the fallback alone, never to the primary.
+    if primary.get("api_key_file"):
+        raise ValueError(
+            f"models.{alias} has an api_key_file, so its fallback must be a "
+            "claude_subscription model."
+        )
+    return route_only(backup)
+
+
+def route_only(model: dict[str, Any]) -> dict[str, Any]:
+    """A fallback route. Hermes keeps the primary's reasoning effort after a switch."""
+    keys = ("name", "transport", "endpoint", "port", "api_key_file")
+    return {key: model[key] for key in keys if key in model}
 
 
 def saved_route(value: object, directory: Path) -> dict[str, Any]:
-    """Check a resolved route from saved state, which carries its fallback's model ID."""
+    """Check a resolved route from saved state, which carries its fallback."""
     if not isinstance(value, dict):
         return resolve_model(value, directory, {})
     route = resolve_model(
         {key: item for key, item in value.items() if key != "fallback"}, directory, {}
     )
-    if "fallback" in value:
-        behavior({"name": value["fallback"]})
+    backup = value.get("fallback")
+    if isinstance(backup, dict):
+        target = resolve_model(backup, directory, {})
+        if CLAUDE in (route["transport"], target["transport"]) or (
+            "api_key_file" in route
+        ):
+            raise ValueError(
+                "A saved fallback route needs a primary without api_key_file, and "
+                "neither may be claude_subscription."
+            )
+        route["fallback"] = route_only(target)
+    elif "fallback" in value:
+        behavior({"name": backup})
         if route["transport"] != CLAUDE:
-            raise ValueError("A saved fallback applies to claude_subscription only.")
-        route["fallback"] = value["fallback"]
+            raise ValueError(
+                "A saved fallback model ID applies to claude_subscription only."
+            )
+        route["fallback"] = backup
     return route
 
 
@@ -273,18 +305,38 @@ def key_env(model: dict[str, Any], default: str) -> str:
 
 
 def public(model: dict[str, Any]) -> dict[str, Any]:
-    return {key: value for key, value in model.items() if key != "api_key_file"}
+    result = {key: value for key, value in model.items() if key != "api_key_file"}
+    if isinstance(model.get("fallback"), dict):
+        result["fallback"] = public(model["fallback"])
+    return result
 
 
-def with_fallback(config: dict[str, Any], model: dict[str, Any]) -> None:
+def with_fallback(
+    config: dict[str, Any], model: dict[str, Any], key_env: str | None, *, guest: bool
+) -> None:
     """Set or clear Hermes's native fallback model for this route."""
-    if model.get("fallback"):
-        config["fallback_model"] = {
-            "provider": CLAUDE_PROVIDER,
-            "model": model["fallback"],
+    backup = model.get("fallback")
+    if isinstance(backup, dict):
+        protocol, host, port = address(backup, guest=guest)
+        native = {
+            "provider": "custom",
+            "model": backup["name"],
+            "base_url": f"{protocol}://{host}:{port}/v1",
         }
+        if backup["transport"] == "responses":
+            native["api_mode"] = "codex_responses"
+        if key_env:
+            native["key_env"] = key_env
+        config["fallback_model"] = native
+    elif backup:
+        config["fallback_model"] = {"provider": CLAUDE_PROVIDER, "model": backup}
     else:
         config.pop("fallback_model", None)
+
+
+def primary_key_env(model: dict[str, Any], key_env: str | None) -> str | None:
+    """With a fallback route, the role's key is the fallback's: the primary has none."""
+    return None if isinstance(model.get("fallback"), dict) else key_env
 
 
 def render(
@@ -306,6 +358,7 @@ def render(
     ):
         current.pop(field, None)
     current["default"] = model["name"]
+    own_key = primary_key_env(model, key_env)
     plugins = config.get("plugins", {})
     plugins = plugins.copy() if isinstance(plugins, dict) else {}
     if model.get("transport") == CLAUDE:
@@ -322,14 +375,14 @@ def render(
         plugins["entries"] = entries
     elif model.get("transport") == "responses":
         provider = {"name": PROVIDER, "api": url, "api_mode": "codex_responses"}
-        if key_env:
-            provider["key_env"] = key_env
+        if own_key:
+            provider["key_env"] = own_key
         providers[PROVIDER] = provider
         current["provider"] = PROVIDER
     else:
         current.update(provider="custom", base_url=url)
-        if key_env:
-            current["key_env"] = key_env
+        if own_key:
+            current["key_env"] = own_key
     if "context_window" in model:
         current["context_length"] = model["context_window"]
     agent = config.get("agent", {}).copy()
@@ -337,7 +390,7 @@ def render(
     if "reasoning_effort" in model:
         agent["reasoning_effort"] = model["reasoning_effort"]
     result = config | {"model": current, "agent": agent}
-    with_fallback(result, model)
+    with_fallback(result, model, key_env, guest=guest)
     if plugins:
         result["plugins"] = plugins
     if providers:

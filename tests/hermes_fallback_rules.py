@@ -42,4 +42,22 @@ def cases(model: dict[str, Any]) -> dict[str, tuple[dict[str, Any], dict[str, An
     )
     update = managed_models.route_update(model, models.OAUTH_TOKEN_ENV)
     omitted = {key: value for key, value in update.items() if key != "fallback_model"}
-    return {"cleared": (saved, update), "omitted": (saved, omitted)}
+    # A gateway fallback carries base_url and key_env that a Claude fallback must drop.
+    gateway = models.render(
+        {},
+        {"name": "local", "port": 18818, "transport": "chat_completions"}
+        | {"fallback": GATEWAY},
+        models.ASSIGNED_KEY_ENV,
+        guest=True,
+    )
+    replaced = managed_models.route_update(
+        model | {"fallback": "claude-sonnet-5-5"}, models.OAUTH_TOKEN_ENV
+    )
+    return {
+        "cleared": (saved, update),
+        "omitted": (saved, omitted),
+        "replaced": (gateway, replaced),
+    }
+
+
+GATEWAY = {"name": "deepseek", "port": 19439, "transport": "chat_completions"}

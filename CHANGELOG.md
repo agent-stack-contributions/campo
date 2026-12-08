@@ -28,6 +28,9 @@ The owner must approve the first public release.
   after each successful sandbox apply, so updates don't fill the disk.
 - Record the served model and the cache reads and writes of each Hermes task run in
   Paperclip's cost records, for the sandbox lead and every managed profile.
+- Let a local model without a key fall back to a gateway model, so an agent keeps
+  working while the local server is busy. The gateway key never reaches the local
+  server.
 - Keep repeatable source checks separate from the full install, recovery, and real-model
   checks used to qualify a release.
 
