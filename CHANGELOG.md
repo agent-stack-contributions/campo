@@ -31,6 +31,8 @@ The owner must approve the first public release.
 - Let a local model without a key fall back to a gateway model, so an agent keeps
   working while the local server is busy. The gateway key never reaches the local
   server.
+- Apply a sandbox while a local model with a fallback is down. Campo warns and the agent
+  uses the fallback until the local server returns.
 - Keep repeatable source checks separate from the full install, recovery, and real-model
   checks used to qualify a release.
 

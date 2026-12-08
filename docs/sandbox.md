@@ -389,7 +389,9 @@ A model without `api_key_file`, such as a local server on a host port, can name 
 entry as its `fallback`. Hermes switches to that route when the local server doesn't
 answer, for example while its GPU runs something else. The fallback keeps its own
 endpoint and key, and Hermes never sends that key to the local server. `apply` checks
-both servers. The agent keeps its own `reasoning_effort` on the fallback.
+both servers. When the local server is down and the fallback answers, `apply` warns and
+continues, since the agent works through the fallback until the server returns. The
+agent keeps its own `reasoning_effort` on the fallback.
 
 ```yaml
 models:
