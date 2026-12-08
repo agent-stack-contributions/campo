@@ -279,17 +279,34 @@ def sync(lab: "Sandbox", alias: str, source: Path, revision: str) -> None:
     if result["merged"]:
         binding["base"] = head
         binding.pop("pending", None)
-        print(f"Confirmed {alias} on Forgejo main at {head}.")
+        merged = f" by merging PR #{result['number']}" if "number" in result else ""
+        print(f"Updated {alias} on Forgejo main to {head}{merged}.")
     elif result.get("closed"):
         binding.pop("pending", None)
         print(f"Sync PR for {alias} at {head} was closed without merging.")
     else:
         binding["pending"] = head
-        print(
-            f"Review {result['owner']}/{alias} PR #{result['number']} in sandbox Forgejo. "
-            "Merge it with fast-forward and rerun this sync to confirm the new base."
-        )
+        print(waiting(alias, result))
     atomic_json(record, binding)
+
+
+def waiting(alias: str, result: dict[str, Any]) -> str:
+    pull = f"{result['owner']}/{alias} PR #{result['number']}"
+    if result.get("review") == "changes_requested":
+        return (
+            f"A reviewer requested changes on {pull} in sandbox Forgejo. Sync a "
+            "corrected revision, or close the pull request to keep the current main."
+        )
+    asked = (
+        f"Paperclip task {result['task']} asks the lead to arrange it"
+        if result.get("task")
+        else "Ask a teammate with write access to review it"
+    )
+    return (
+        f"{pull} in sandbox Forgejo needs an approval. {asked}. Run this "
+        "command again once it is approved: it merges the pull request and records "
+        "the new base."
+    )
 
 
 def selections(entries: list[str], value_name: str) -> dict[str, str]:

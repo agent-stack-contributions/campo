@@ -10,7 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from campo_app.sandbox import lead_access, organization, team
+from campo_app.sandbox import lead_access, organization, sync_review, team
 from campo_app.sandbox.handoff import BASE_REF, RESULT_REF, git, name, oid
 from campo_app.sandbox.install import PRIVATE, guarded_network, require_guest
 from campo_app.sandbox.services import Api, ApiError, wait, wait_for_http
@@ -40,6 +40,8 @@ class Repository:
     alias: str
     operation: str
     owner: str = "owner"
+    # The team directory whose Paperclip lead reviews syncs. None without a team.
+    review: Path | None = None
 
     @property
     def route(self) -> str:
@@ -188,6 +190,7 @@ def sync(
     selection: tuple[str, str | None],
     bundle: Path,
 ) -> dict[str, Any]:
+    """Propose a fast-forward of main, then merge it once a teammate approves."""
     head, pending = selection
     repository.require_actions_disabled()
     repository.protect()
@@ -205,14 +208,57 @@ def sync(
     if main == head:
         return {"merged": True, "head": head}
     if not git_ancestor(scratch, main, head):
-        raise ValueError(
-            "The requested revision does not contain the current Forgejo main."
-        )
+        raise ValueError(diverged(repository, scratch, head))
     pull = sync_pull(repository, head)
     if pull is not None and pull["state"] == "closed":
         if pull["merged"]:
             raise RuntimeError("The merged sync revision does not match Forgejo main.")
         return {"merged": False, "closed": True, "head": head}
+    return advance(repository, scratch, main, head, pull)
+
+
+def advance(
+    repository: Repository,
+    scratch: Path,
+    main: str,
+    head: str,
+    pull: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Open or find the sync pull request, ask for its review and merge it once approved."""
+    pull = proposal(repository, scratch, head, pull)
+    review = repository.review
+    issue = (
+        sync_review.request(review, repository.alias, pull, main, head)
+        if review
+        else None
+    )
+    verdict = approval(repository, pull, head)
+    if verdict == "approved":
+        repository.api.call(
+            f"{repository.route}/pulls/{pull['number']}/merge",
+            {"Do": "fast-forward-only", "head_commit_id": head},
+        )
+        if current_main(repository, scratch) != head:
+            raise RuntimeError(
+                f"Forgejo did not fast-forward main to {head} for {repository.alias}."
+            )
+        if issue and review:
+            sync_review.complete(review, issue, pull, head)
+        return {"merged": True, "head": head, "number": pull["number"]}
+    return {
+        "merged": False,
+        "head": head,
+        "number": pull["number"],
+        "owner": repository.owner,
+        "review": verdict,
+        "task": issue["identifier"] if issue else None,
+    }
+
+
+def proposal(
+    repository: Repository, scratch: Path, head: str, pull: dict[str, Any] | None
+) -> dict[str, Any]:
+    """The open pull request that proposes the sync, created on the first run."""
     if pull is None:
         branch = f"campo-sync/{head}"
         git(
@@ -229,19 +275,69 @@ def sync(
                 "head": branch,
                 "base": "main",
                 "title": f"Sync imported source to {head[:12]}",
-                "body": "Update this sandbox's working repository through its normal review and merge.",
+                "body": (
+                    "Fast-forward this sandbox's working repository to the owner's "
+                    "checkout. Review and approve it, or request changes. The "
+                    "owner's next `campo sandbox repo sync` merges it once approved."
+                ),
             },
         )
     if pull["head"]["sha"] != head:
         raise RuntimeError(
             "The Forgejo pull request does not match the imported revision."
         )
-    return {
-        "merged": False,
-        "head": head,
-        "number": pull["number"],
-        "owner": repository.owner,
-    }
+    return pull
+
+
+def approval(repository: Repository, pull: dict[str, Any], head: str) -> str:
+    """approved, changes_requested or pending, from each reviewer's latest review."""
+    reviews: list[dict[str, Any]] = repository.api.call(
+        f"{repository.route}/pulls/{pull['number']}/reviews"
+    )
+    latest: dict[str, dict[str, Any]] = {}
+    for row in reviews:
+        if row.get("state") in ("APPROVED", "REQUEST_CHANGES") and not row.get(
+            "dismissed"
+        ):
+            latest[row["user"]["login"]] = row
+    states = {row["state"] for row in latest.values()}
+    if "REQUEST_CHANGES" in states:
+        return "changes_requested"
+    # Branch protection dismisses an approval when the head moves. Only an
+    # official approval of this exact commit counts.
+    if any(
+        row["state"] == "APPROVED"
+        and row.get("official")
+        and not row.get("stale")
+        and row.get("commit_id") == head
+        for row in latest.values()
+    ):
+        return "approved"
+    return "pending"
+
+
+def diverged(repository: Repository, scratch: Path, head: str) -> str:
+    """Name the sandbox commits that the requested revision would leave out."""
+    git(
+        scratch,
+        "fetch",
+        "--no-tags",
+        "--",
+        repository.origin,
+        f"{BASE_REF}:refs/campo/forgejo-main",
+        headers=repository.headers,
+    )
+    commits = git(
+        scratch, "log", "--format=%h %s", f"{head}..refs/campo/forgejo-main"
+    ).splitlines()
+    shown = "".join(f"\n  {line}" for line in commits[:10])
+    more = f"\n  and {len(commits) - 10} more" if len(commits) > 10 else ""
+    return (
+        f"Forgejo main of {repository.alias} has {len(commits)} commit(s) that "
+        f"{head[:12]} doesn't contain:{shown}{more}\n"
+        "Export them with `campo sandbox repo export`, bring them into your "
+        "checkout, and sync from there."
+    )
 
 
 def sync_pull(repository: Repository, head: str) -> dict[str, Any] | None:
@@ -328,7 +424,7 @@ def admission(api: Api, alias: str, operation: str, *, importing: bool) -> Repos
             return repository
     if importing:
         team.organization(api)
-    return Repository(api, alias, operation, owner=team.ORGANIZATION)
+    return Repository(api, alias, operation, owner=team.ORGANIZATION, review=directory)
 
 
 def lock() -> None:

@@ -663,17 +663,25 @@ and checks each agent's permissions.
 
 ### Refresh an imported repository
 
-After updating your source checkout, propose a fast-forward to its new revision. Use
+After updating your source checkout, bring the sandbox's copy up to date. Use
 `campo sandbox apply` to update the sandbox itself.
 
 ```sh
 ./campo sandbox repo sync work my-app "$HOME/projects/my-app" --ref HEAD
 ```
 
-Review the resulting pull request in sandbox Forgejo and select `Fast-forward only` when
-merging. Run the same command again to record the new base for future exports. If the
-sandbox's `main` has moved beyond the recorded base, reconcile its commits with your
-source checkout before refreshing.
+The first run proposes a fast-forward of `main` in a sandbox Forgejo pull request. With
+a team, it also assigns the Paperclip lead a task to have the pull request reviewed.
+Branch protection requires an approval from someone other than the owner, so a teammate
+checks every change that enters the team's `main`. The review also tells the team what
+changed.
+
+Run the same command again after the approval. It merges the pull request with a
+fast-forward, records the new base for future exports and closes the review task. Until
+then it reports what the update is waiting for.
+
+If the sandbox's `main` has commits that your revision doesn't contain, the sync lists
+them. Export them, bring them into your source checkout, and sync from there.
 
 If you decide against an update, close its pull request in Forgejo. Run the sync with a
 corrected revision to propose a fresh pull request, or rerun it with the closed revision

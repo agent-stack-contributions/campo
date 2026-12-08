@@ -37,6 +37,10 @@ The owner must approve the first public release.
   `stack_components.hermes.approvals`. Sandbox agents run without approvals by default,
   because Paperclip runs can't answer an approval request. Set `agent_approvals` to
   bring them back. A changed profile configuration now restarts its Hermes role.
+- Finish a repository sync from the command line. The first run asks the Paperclip lead
+  to have the sync reviewed. The next run merges the approved pull request and records
+  the new base. When `main` has diverged, the sync lists the commits that exist in the
+  sandbox alone.
 - Keep repeatable source checks separate from the full install, recovery, and real-model
   checks used to qualify a release.
 
