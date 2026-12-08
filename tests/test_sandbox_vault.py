@@ -58,8 +58,9 @@ def test_vault_mount_edits_preserve_unrelated_mounts(tmp_path):
 
 def test_vault_worker_rebind_keeps_private_store(tmp_path):
     store = {"type": "volume", "source": "agent-store", "target": "/opt/data"}
+    environment = {"CAMPO_VAULT": "/opt/knowledge"}
     worker = {
-        "environment": {"CAMPO_VAULT": "/opt/knowledge"},
+        "environment": environment,
         "volumes": [store, "/mnt/campo-vault:/opt/knowledge", "/srv/task:/opt/task:ro"],
     }
     vault.bind_worker(worker, tmp_path)
@@ -68,13 +69,13 @@ def test_vault_worker_rebind_keeps_private_store(tmp_path):
         "/srv/task:/opt/task:ro",
         f"{tmp_path}:/opt/knowledge",
     ]
-    assert worker["environment"]["CAMPO_VAULT"] == "/opt/knowledge"
-    assert worker["environment"]["HERMES_WRITE_SAFE_ROOT"] == "/opt/data:/opt/knowledge"
+    assert environment["CAMPO_VAULT"] == "/opt/knowledge"
+    assert environment["HERMES_WRITE_SAFE_ROOT"] == "/opt/data:/opt/knowledge"
 
     vault.bind_worker(worker, None)
     assert worker["volumes"] == [store, "/srv/task:/opt/task:ro"]
-    assert "CAMPO_VAULT" not in worker["environment"]
-    assert "HERMES_WRITE_SAFE_ROOT" not in worker["environment"]
+    assert "CAMPO_VAULT" not in environment
+    assert "HERMES_WRITE_SAFE_ROOT" not in environment
 
 
 def test_hermes_compose_template_grants_vault_write_root_only_when_mounted():
