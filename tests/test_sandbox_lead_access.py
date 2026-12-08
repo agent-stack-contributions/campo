@@ -65,6 +65,11 @@ def test_standing_key_requires_the_ready_gateway_project_lead(
         access.Reconciler.return_value.enroll_credential.assert_called_once()
         # The lead gets the same Git credential helper config as hired agents.
         assert docker.call_args.kwargs["data"] == "[credential]"
+        # It lands in the profile the lead runs as (campo-agent), where the token is
+        # stored, not the profile named by the Paperclip agent id.
+        assert docker.call_args.args[-1] == (
+            "/opt/data/profiles/campo-agent/home/.gitconfig"
+        )
         assert access.Reconciler.call_args.args[-1] == team.GIT_ORIGIN
     else:
         with pytest.raises(

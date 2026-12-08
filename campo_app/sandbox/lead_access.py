@@ -108,6 +108,6 @@ def enroll(directory: Path, forge: Api, repository: str) -> None:
         "python",
         "-c",
         GIT_CONFIG,
-        reconciler.git_config_path,
+        f"/opt/data/profiles/{PROFILE}/home/.gitconfig",
         data=reconciler.git_config,
     )
