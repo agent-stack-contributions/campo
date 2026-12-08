@@ -11,6 +11,55 @@ from campo_app.sandbox.services import Api, ApiError, container, docker, wait
 
 CHANNEL = "Campo Board"
 
+# Suppress Hermes tool-progress bubbles, intermediate narration turns, warning/busy
+# notices, and restart banners in Zulip so board topics stay focused on decisions.
+# Keys are validated against the pinned Hermes gateway/display_config.py and
+# gateway/config.py.
+QUIET_ZULIP_DISPLAY: dict[str, Any] = {
+    "tool_progress": "off",
+    "streaming": False,
+    "interim_assistant_messages": False,
+    "suppress_warning_notifications": True,
+    "long_running_notifications": False,
+    "busy_ack_detail": False,
+    "busy_steer_ack_enabled": False,
+}
+
+ZULIP_PROFILE_CONFIG: dict[str, Any] = {
+    "plugins": {"enabled": ["zulip"]},
+    "gateway": {
+        "platforms": {
+            "zulip": {
+                "enabled": True,
+                "gateway_restart_notification": False,
+            }
+        }
+    },
+    "display": {"platforms": {"zulip": QUIET_ZULIP_DISPLAY}},
+}
+
+
+def apply_zulip_config(configuration: dict[str, Any]) -> None:
+    """Merge the quiet Zulip platform and display defaults into a Hermes profile."""
+    plugins = configuration.setdefault("plugins", {})
+    enabled = list(plugins.get("enabled", []))
+    if "zulip" not in enabled:
+        enabled.append("zulip")
+    plugins["enabled"] = enabled
+    zulip_gateway = (
+        configuration.setdefault("gateway", {})
+        .setdefault("platforms", {})
+        .setdefault("zulip", {})
+    )
+    zulip_gateway.update(ZULIP_PROFILE_CONFIG["gateway"]["platforms"]["zulip"])
+    zulip_display = (
+        configuration.setdefault("display", {})
+        .setdefault("platforms", {})
+        .setdefault("zulip", {})
+    )
+    zulip_display.update(QUIET_ZULIP_DISPLAY)
+
+
 INSTALL_ADAPTER = """\
 profile=/opt/data/profiles/$1
 test -d "$profile"
@@ -139,10 +188,7 @@ def worker(
         {
             "slot": slot,
             "profile": profile,
-            "config": {
-                "plugins": {"enabled": ["zulip"]},
-                "gateway": {"platforms": {"zulip": {"enabled": True}}},
-            },
+            "config": ZULIP_PROFILE_CONFIG,
             "environment": environment,
         },
     )
@@ -172,9 +218,14 @@ def install_secretary(directory: Path, agent: dict[str, Any]) -> None:
     )
 
 
-def profile_env(account: dict[str, Any], origin: str, senders: str) -> dict[str, str]:
+def profile_env(
+    account: dict[str, Any],
+    origin: str,
+    senders: str,
+    home_channel: int | None = None,
+) -> dict[str, str]:
     host = urlsplit(origin).hostname
-    return {
+    env = {
         "ZULIP_EMAIL": account["email"],
         "ZULIP_API_KEY": account["key"],
         "ZULIP_SITE": f"https://{host}",
@@ -187,3 +238,8 @@ def profile_env(account: dict[str, Any], origin: str, senders: str) -> dict[str,
         "ZULIP_GROUP_POLICY": "allowlist",
         "ZULIP_GROUP_ALLOW_FROM": senders,
     }
+    if home_channel is not None:
+        # Setting the Zulip home channel stops Hermes from posting the repeated
+        # "No home channel is set for Zulip" notice on every new board session.
+        env["ZULIP_HOME_CHANNEL"] = str(home_channel)
+    return env

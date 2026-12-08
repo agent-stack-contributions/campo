@@ -238,7 +238,7 @@ class Governance:
         )
         author = self.layout["accounts"].get(str(message["sender_id"]))
         content = message["content"].strip()
-        header = content.partition("\n")[0]
+        header = ad_hoc.header_of(content)
         is_meeting_request = header in ad_hoc.HEADERS
         require(
             author in self.conveners

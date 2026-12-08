@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 
 from campo_app.sandbox import (
     approvals,
+    board_chat,
     capacity,
     models,
     organization,
@@ -472,8 +473,7 @@ def hermes_config(
     if configured.lead_key:
         settings["platform_toolsets"]["api_server"].append("terminal")
     # Keep plugin settings that the model route rendered, such as the Claude egress proxy.
-    settings.setdefault("plugins", {})["enabled"] = ["zulip"]
-    settings["gateway"] = {"platforms": {"zulip": {"enabled": True}}}
+    board_chat.apply_zulip_config(settings)
     inventory["stack_components"]["hermes"] = {
         "mode": "managed",
         "installation": "new",

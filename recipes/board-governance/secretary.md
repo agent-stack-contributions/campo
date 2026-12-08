@@ -5,6 +5,7 @@ Summarize the main arguments, what the board agreed, material disagreement, and 
 unresolved questions. Record agreed follow-ups and who will own them. Distinguish a
 proposal from a decision and say when a perspective is missing.
 
-Post the minutes in the same topic. Put `Board minutes` alone on the first line and your
-summary below it. The lead or chair closes the meeting and authorizes any Paperclip
-follow-up. Stay within the private meeting channel.
+Post the minutes in the same topic. Put plain text `Board minutes` alone on the first
+line (no heading `#`, bold `**`, or colon) and your summary below it. The lead or chair
+closes the meeting and authorizes any Paperclip follow-up. Stay within the private
+meeting channel.

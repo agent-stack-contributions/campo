@@ -5,6 +5,22 @@ from typing import Any
 from control import load, output, require, store, text
 
 HEADERS = {"Convene board", "Call board vote", "Board minutes", "Close board"}
+
+
+def header_of(content: str) -> str:
+    """Return the first line, tolerating Markdown emphasis on `Board minutes`."""
+    first = content.strip().partition("\n")[0].strip()
+    # Secretaries often format the minutes heading as `**Board minutes**`,
+    # `# Board minutes`, or `Board minutes:`. Normalize only that header so
+    # meeting-authority commands stay exact.
+    if (
+        first.lstrip("#").strip().strip("*_").strip().rstrip(":").strip()
+        == "Board minutes"
+    ):
+        return "Board minutes"
+    return first
+
+
 # Short prompts and follow-ups keep the request focused. Minutes get twice the
 # space to record several views. Before raising these budgets, check Zulip's
 # message limit with headers and verify that Paperclip keeps the minutes link.
@@ -19,7 +35,8 @@ def meeting(db: Any, board: Any, actor: str, message: Any, now: Any) -> Any:
     layout = board.layout
     require("meeting_secretary_id" in layout, "ad hoc board meetings are disabled")
     require(message.get("stream_id") == layout["channel"], "use the board channel")
-    header, _, body = message["content"].strip().partition("\n")
+    header = header_of(message["content"])
+    _, _, body = message["content"].strip().partition("\n")
     topic = message["subject"]
     key = read(db, "board-meeting-topic", topic)
     conveners = {"chair", layout["meeting_lead"]}
