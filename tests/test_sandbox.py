@@ -180,6 +180,31 @@ def test_paperclip_runtime_uses_the_cumulative_image(cached, monkeypatch):
     )
 
 
+def test_lead_hermes_uses_the_patched_baseline_image(monkeypatch):
+    expected = "sha256:" + "c" * 64
+    calls = []
+    monkeypatch.setattr(cache, "run", lambda *args: calls.append(args))
+    inspect_image = Mock(return_value=expected)
+    monkeypatch.setattr(cache, "image_id", inspect_image)
+    assert cache.standing_hermes() == expected
+    inspect_image.assert_called_once_with(cache.STANDING_HERMES_TAG)
+    assert calls == [
+        (
+            "recipes/runtime-images/build.sh",
+            "hermes",
+            "baseline",
+            cache.STANDING_HERMES_TAG,
+        )
+    ]
+
+
+def test_runtime_images_carry_the_usage_patches():
+    recipe = (install.ROOT / "recipes/runtime-images/build.sh").read_text()
+    for patch in ("hermes-usage.patch", "paperclip-hermes-usage.patch"):
+        assert f'overlay "$work/source" {patch}' in recipe
+        assert f"recipes/runtime-images/{patch}" in cache.INPUTS
+
+
 def test_paperclip_runtime_rejects_an_unexpected_cached_image(monkeypatch):
     monkeypatch.setattr(cache, "image_id", lambda _tag: "sha256:" + "b" * 64)
     with pytest.raises(RuntimeError, match="the sandbox pin"):

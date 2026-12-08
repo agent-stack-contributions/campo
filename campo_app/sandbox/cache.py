@@ -22,13 +22,13 @@ from campo_app.sandbox.release import PACKAGE_DIR
 PREPARED = HOME / "prepared"
 PAPERCLIP_RUNTIME_TAG = "campo-prepared/paperclip:local"
 MANAGED_HERMES_TAG = "campo-prepared/hermes:managed"
+STANDING_HERMES_TAG = "campo-prepared/hermes:local"
 PAPERCLIP_CLI_INPUT = f"{PACKAGE_DIR}/paperclip_cli.py"
 INPUTS = (
     "catalog/components.yml",
     "qualification/ci/ubuntu-24.04.yaml",
     "requirements.lock",
     "requirements.yml",
-    "ansible/roles/component/templates/hermes.Dockerfile.j2",
     "recipes/paperclip-reporting/compose.yml",
     "recipes/paperclip-cli/package.json",
     "recipes/paperclip-cli/pnpm-lock.yaml",
@@ -39,8 +39,10 @@ INPUTS = (
     "recipes/runtime-images/paperclip-managed.Dockerfile",
     "recipes/runtime-images/hermes.Dockerfile",
     "recipes/runtime-images/hermes-readiness.patch",
+    "recipes/runtime-images/hermes-usage.patch",
     "recipes/runtime-images/hermes-managed-profile.patch",
     "recipes/runtime-images/paperclip-readiness.patch",
+    "recipes/runtime-images/paperclip-hermes-usage.patch",
     "recipes/runtime-images/paperclip-managed-profile.patch",
     "recipes/runtime-images/paperclip-forgejo-access.patch",
     "recipes/runtime-images/paperclip-unblock-notification.patch",
@@ -132,27 +134,10 @@ def managed_hermes(*, cached: bool = False) -> str:
     return image_id(MANAGED_HERMES_TAG)
 
 
-def build_hermes(spec: dict[str, Any]) -> str:
-    context = PREPARED / "hermes"
-    python = HOME / "venv/bin/python"
-    recipe = "ansible/roles/component/templates/hermes.Dockerfile.j2"
-    dockerfile = run(
-        str(python),
-        "-c",
-        "import sys; from pathlib import Path; from jinja2 import Template;"
-        "import json;"
-        "print(Template(Path(sys.argv[1]).read_text()).render("
-        "component_spec=json.loads(sys.argv[2]),"
-        "component_hermes_runtime_uid=1000,component_hermes_runtime_gid=1000))",
-        recipe,
-        json.dumps(spec),
-        capture=True,
-    )
-    tag = "campo-prepared/hermes:local"
-    run("docker", "build", "--tag", tag, "--file", "-", str(context), data=dockerfile)
-    return run(
-        "docker", "image", "inspect", "--format", "{{.Id}}", tag, capture=True
-    ).strip()
+def standing_hermes() -> str:
+    # The lead runs the same patched gateway as the team, so its runs report usage alike.
+    run("recipes/runtime-images/build.sh", "hermes", "baseline", STANDING_HERMES_TAG)
+    return image_id(STANDING_HERMES_TAG)
 
 
 def main() -> None:
@@ -169,11 +154,11 @@ def main() -> None:
     }
     for image in sorted(images):
         run("docker", "pull", image)
-    for name in ("paperclip", "zulip", "hermes"):
+    for name in ("paperclip", "zulip"):
         fetch_source(specs[name], PREPARED / name)
     metadata = {
         "inputs": input_digest(ROOT),
-        "hermes_image": build_hermes(specs["hermes"]),
+        "hermes_image": standing_hermes(),
         "managed_hermes_image": managed_hermes(),
         "paperclip_image": paperclip_runtime(specs["paperclip"]),
     }

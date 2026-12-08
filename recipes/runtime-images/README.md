@@ -12,7 +12,7 @@ partition is small.
   a named Hermes profile with its saved key. Hermes includes the merged Zulip adapter,
   the telemetry plugin source, and the disk space fix. The standing Hermes image uses
   the `hermes` account at UID and GID 1000. This preserves ownership when existing
-  profiles use the image.
+  profiles use the image. The Campo sandbox builds its lead from this variant.
 - `managed` also builds Paperclip's managed-profile lifecycle and Hermes's s6 settlement
   support. Use this pair with the
   [managed-profile example](../../examples/native-hermes-hire/README.md). Each
@@ -75,6 +75,14 @@ result on that platform. Rebuilds with different tools can package the same file
 differently. The Vite build disables Node's compile cache so transient cache files stay
 out of the reporting-line image.
 
+## Usage reporting
+
+Every variant reports the usage of each Paperclip task run that Hermes serves. Hermes
+reports the model that answered the run and its cache reads and writes, counted for that
+run only. Paperclip books cache reads apart from new input and records the model that
+answered. Without these patches, Paperclip records every Hermes run with an unknown
+model and counts cache reads as new input.
+
 ## Contribution sources
 
 - [Paperclip named-profile readiness](https://github.com/henss/paperclip/commit/db403b098ff50ceb05a93c5ec7fc518f9c84876e)
@@ -82,6 +90,14 @@ out of the reporting-line image.
 - [Paperclip reporting-line hiring](https://github.com/henss/paperclip/commit/4c5e49380d7448f59d056c5efb79bc707362ebc8)
 - [Paperclip workspace handoff](https://github.com/paperclipai/paperclip/pull/23217)
 - [Paperclip blocked reports](https://github.com/paperclipai/paperclip/pull/23317)
+- Paperclip usage reporting: cache reads in
+  [paperclipai/paperclip#14451](https://github.com/paperclipai/paperclip/pull/14451) and
+  the served model in
+  [paperclipai/paperclip#16555](https://github.com/paperclipai/paperclip/pull/16555)
+- Hermes usage reporting: the served model in
+  [NousResearch/hermes-agent#143762](https://github.com/NousResearch/hermes-agent/pull/143762)
+  for
+  [NousResearch/hermes-agent#158798](https://github.com/NousResearch/hermes-agent/issues/158798)
 - [Hermes s6 retirement](https://github.com/henss/hermes-agent/commit/a26a9f11e9e3d0ea087f5928abfe84696eeeb94d)
 
 The Hermes managed patch also lets a separate Dashboard process reach the worker's s6

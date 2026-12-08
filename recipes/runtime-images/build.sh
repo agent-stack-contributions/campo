@@ -53,6 +53,7 @@ case "$component" in
         target=paperclip
         checkout "$work/source" "$PAPERCLIP_SOURCE" "$PAPERCLIP_BASE_REVISION"
         overlay "$work/source" paperclip-readiness.patch
+        overlay "$work/source" paperclip-hermes-usage.patch
         case "$variant" in
             managed|reporting-line)
                 dockerfile=paperclip-managed.Dockerfile
@@ -76,6 +77,7 @@ case "$component" in
         checkout "$work/adapter" "$HERMES_ADAPTER_SOURCE" "$HERMES_ADAPTER_REVISION"
         cp -R "$work/adapter/zulip" "$work/adapter/LICENSE" "$context/"
         overlay "$work/source" hermes-readiness.patch
+        overlay "$work/source" hermes-usage.patch
         if [ "$variant" = managed ]; then
             target=managed
             overlay "$work/source" hermes-managed-profile.patch
