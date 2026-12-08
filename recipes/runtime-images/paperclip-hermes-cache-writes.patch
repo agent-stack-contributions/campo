@@ -1,0 +1,22 @@
+Upstream: none yet; asked for in the review of https://github.com/paperclipai/paperclip/pull/14451
+Carried: Campo addition on top of paperclip-hermes-cache-reads.patch
+
+diff --git a/packages/adapters/hermes/src/gateway/server/execute.ts b/packages/adapters/hermes/src/gateway/server/execute.ts
+index ef4a10f..73cf364 100644
+--- a/packages/adapters/hermes/src/gateway/server/execute.ts
++++ b/packages/adapters/hermes/src/gateway/server/execute.ts
+@@ -722,11 +722,14 @@ function parseUsage(value: unknown): UsageSummary | undefined {
+     0,
+     asNumber(source.input_tokens ?? source.inputTokens ?? source.input, 0) - cacheReadTokens,
+   );
++  // Cache writes stay inside inputTokens; Paperclip's cacheWriteTokens names that share.
++  const cacheWriteTokens = Math.min(inputTokens, asNumber(source.cache_write_tokens ?? source.cacheWriteTokens, 0));
+   if (inputTokens <= 0 && outputTokens <= 0 && cachedInputTokens <= 0) return undefined;
+   return {
+     inputTokens,
+     outputTokens,
+     ...(cachedInputTokens > 0 ? { cachedInputTokens } : {}),
++    ...(cacheWriteTokens > 0 ? { cacheWriteTokens } : {}),
+   };
+ }
+ 

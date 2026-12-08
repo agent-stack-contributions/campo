@@ -79,9 +79,15 @@ out of the reporting-line image.
 
 Every variant reports the usage of each Paperclip task run that Hermes serves. Hermes
 reports the model that answered the run and its cache reads and writes, counted for that
-run only. Paperclip books cache reads apart from new input and records the model that
-answered. Without these patches, Paperclip records every Hermes run with an unknown
-model and counts cache reads as new input.
+run only. Paperclip books cache reads apart from new input, names the cache writes
+inside new input, and records the model that answered. Without these patches, Paperclip
+records every Hermes run with an unknown model and counts cache reads as new input.
+
+Each usage patch carries one open upstream pull request, named with the commit it was
+taken from in the patch's first lines. `paperclip-hermes-cache-writes.patch` is the
+exception: it adds the cache-write count that the review of the Paperclip cache-read
+pull request asks for. `hermes-cache-tokens.patch` sits on top of
+`hermes-served-runtime.patch` because the two pull requests change neighbouring lines.
 
 ## Contribution sources
 
@@ -96,8 +102,8 @@ model and counts cache reads as new input.
   [paperclipai/paperclip#16555](https://github.com/paperclipai/paperclip/pull/16555)
 - Hermes usage reporting: the served model in
   [NousResearch/hermes-agent#143762](https://github.com/NousResearch/hermes-agent/pull/143762)
-  for
-  [NousResearch/hermes-agent#158798](https://github.com/NousResearch/hermes-agent/issues/158798)
+  and cache reads and writes in
+  [NousResearch/hermes-agent#166097](https://github.com/NousResearch/hermes-agent/pull/166097)
 - [Hermes s6 retirement](https://github.com/henss/hermes-agent/commit/a26a9f11e9e3d0ea087f5928abfe84696eeeb94d)
 
 The Hermes managed patch also lets a separate Dashboard process reach the worker's s6
