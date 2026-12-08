@@ -97,6 +97,20 @@ def test_sandbox_sync_merges_only_after_an_independent_approval(
     request = {"Do": "fast-forward-only", "head_commit_id": head}
     before_review, _ = forge.api("owner", "POST", pull + "/merge", request)
     assert before_review >= 400
+    # The same reviewer first asks for changes, then approves: the later review
+    # decides.
+    assert forge.api(
+        "reviewer",
+        "POST",
+        pull + "/reviews",
+        {"event": "REQUEST_CHANGES", "commit_id": head, "body": "One more look."},
+    )[0] in (200, 201)
+    assert (
+        sandbox_forge.sync(repository, corrected, base, (head, None), corrected_bundle)[
+            "review"
+        ]
+        == "changes_requested"
+    )
     assert forge.api(
         "reviewer", "POST", pull + "/reviews", {"event": "APPROVED", "commit_id": head}
     )[0] in (200, 201)

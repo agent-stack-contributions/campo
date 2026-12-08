@@ -295,7 +295,11 @@ def approval(repository: Repository, pull: dict[str, Any], head: str) -> str:
         f"{repository.route}/pulls/{pull['number']}/reviews"
     )
     latest: dict[str, dict[str, Any]] = {}
-    for row in reviews:
+    # Forgejo's API doesn't promise an order, so sort here: a reviewer's later
+    # review replaces their earlier one.
+    for row in sorted(
+        reviews, key=lambda row: (row.get("submitted_at") or "", row.get("id", 0))
+    ):
         if row.get("state") in ("APPROVED", "REQUEST_CHANGES") and not row.get(
             "dismissed"
         ):

@@ -67,6 +67,34 @@ def repository(reviews, tmp_path=None):
             [review("quality", "REQUEST_CHANGES"), review("quality", "APPROVED")],
             "approved",
         ),
+        (
+            [
+                review(
+                    "quality", "APPROVED", id=2, submitted_at="2026-12-08T10:05:00Z"
+                ),
+                review(
+                    "quality",
+                    "REQUEST_CHANGES",
+                    id=1,
+                    submitted_at="2026-12-08T10:00:00Z",
+                ),
+            ],
+            "approved",
+        ),
+        (
+            [
+                review(
+                    "quality",
+                    "REQUEST_CHANGES",
+                    id=2,
+                    submitted_at="2026-12-08T10:05:00Z",
+                ),
+                review(
+                    "quality", "APPROVED", id=1, submitted_at="2026-12-08T10:00:00Z"
+                ),
+            ],
+            "changes_requested",
+        ),
     ],
 )
 def test_approval_counts_each_reviewers_latest_verdict_on_the_head(reviews, verdict):
@@ -155,6 +183,39 @@ def test_the_lead_gets_one_review_task_per_revision(tmp_path, monkeypatch):
     count = len(api.sent)
     sync_review.complete(tmp_path, issue | {"status": "done"}, PULL, HEAD)
     assert len(api.sent) == count
+
+
+def test_a_rerun_for_the_same_revision_reuses_its_task(tmp_path, monkeypatch):
+    (tmp_path / team.POLICY).write_text(
+        json.dumps({"companyId": "c", "projectId": "p"})
+    )
+    created: dict[str, dict[str, str]] = {}
+
+    def create(body):
+        # Paperclip replays the issue it created for a known idempotency key.
+        key = body["idempotencyKey"]
+        created.setdefault(
+            key,
+            {
+                "id": f"t{len(created)}",
+                "projectId": body["projectId"],
+                "status": "todo",
+            },
+        )
+        return created[key]
+
+    api = FakeApi(
+        {"/api/projects/p": {"leadAgentId": "lead"}, "/api/companies/c/issues": create}
+    )
+    monkeypatch.setattr(team, "paperclip_owner", lambda directory, managed: api)
+    first = sync_review.request(tmp_path, "app", PULL, MAIN, HEAD)
+    again = sync_review.request(tmp_path, "app", PULL, MAIN, HEAD)
+    other = sync_review.request(tmp_path, "app", PULL, MAIN, "c" * 40)
+    assert first is not None
+    assert other is not None
+    assert first is again
+    assert other["id"] != first["id"]
+    assert len(created) == 2
 
 
 def test_no_team_means_no_review_task(tmp_path):

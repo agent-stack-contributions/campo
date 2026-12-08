@@ -46,6 +46,10 @@ def request(
             "projectId": managed["projectId"],
             "assigneeAgentId": project["leadAgentId"],
             "status": "todo",
+            # Paperclip returns the original issue for a known idempotency key, so
+            # a rerun for this revision gets the same task. allowDuplicate turns
+            # off only Paperclip's other match, on a recent open issue's title, so
+            # the key alone decides which task a sync reuses.
             "idempotencyKey": f"campo-repo-sync:{alias}:{head}",
             "allowDuplicate": True,
         },
