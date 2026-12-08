@@ -208,26 +208,38 @@ def snapshot_before_update(
 
 def preflight_models(config: dict[str, Any]) -> dict[str, str | None]:
     keys = {}
-    seen = set()
-    for role, model in models.assignments(config).items():
-        keys[role] = key = endpoint_key(model)
-        endpoint = model.get("endpoint")
-        port = models.address(model, guest=False)[2]
-        signature = (model["name"], endpoint, port, key)
-        if signature not in seen:
-            if model.get("transport") == models.CLAUDE:
-                if not key:
-                    raise RuntimeError(
-                        "A claude_subscription model needs api_key_file with the "
-                        "token from `claude setup-token`."
-                    )
-                check_host_proxy(port, endpoint)
-            elif endpoint:
-                check_host_model(model["name"], port, key, endpoint)
-            else:
-                check_host_model(model["name"], port, key)
-            seen.add(signature)
+    seen: set[tuple[Any, ...]] = set()
+    for role, route in models.assignments(config).items():
+        backup = route.get("fallback")
+        checks = [route]
+        if isinstance(backup, dict):
+            # The role's key belongs to the fallback route; the primary is checked bare.
+            checks.append(backup)
+        for model in checks:
+            check_route_model(model, seen)
+        keys[role] = endpoint_key(checks[-1])
     return keys
+
+
+def check_route_model(model: dict[str, Any], seen: set[tuple[Any, ...]]) -> None:
+    key = endpoint_key(model)
+    endpoint = model.get("endpoint")
+    port = models.address(model, guest=False)[2]
+    signature = (model["name"], endpoint, port, key)
+    if signature in seen:
+        return
+    if model.get("transport") == models.CLAUDE:
+        if not key:
+            raise RuntimeError(
+                "A claude_subscription model needs api_key_file with the "
+                "token from `claude setup-token`."
+            )
+        check_host_proxy(port, endpoint)
+    elif endpoint:
+        check_host_model(model["name"], port, key, endpoint)
+    else:
+        check_host_model(model["name"], port, key)
+    seen.add(signature)
 
 
 def activate(
