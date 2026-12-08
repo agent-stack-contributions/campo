@@ -22,6 +22,10 @@
       component_spec.image.split('@sha256:')[1][:16] + '-' + (component_hermes_runtime_uid | string) + '-' + (component_hermes_runtime_gid | string)) }}
   when: component.key == 'hermes'
 
+- name: Render each Hermes role's profile configuration
+  ansible.builtin.include_tasks: hermes-profiles.yml
+  when: component.key == 'hermes'
+
 - name: Inspect existing component directory
   ansible.builtin.stat:
     path: "{{ component_root }}/.stack-owner"

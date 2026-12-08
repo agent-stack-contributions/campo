@@ -96,7 +96,7 @@ def operation(lab: "Sandbox", desired: dict[str, Any]) -> tuple[str, dict[str, A
     require_same_layout(previous, desired)
     mode = update_operation(old, previous, desired)
     target = old | desired
-    for field in ("packages", "agent_models", "board", "vault"):
+    for field in ("packages", "agent_models", "agent_approvals", "board", "vault"):
         if field not in desired:
             target.pop(field, None)
     return mode, target

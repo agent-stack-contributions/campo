@@ -11,6 +11,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from campo_app.sandbox import (
+    approvals,
     capacity,
     models,
     organization,
@@ -477,6 +478,7 @@ def hermes_config(
         "mode": "managed",
         "installation": "new",
         "endpoint": "http://127.0.0.1:8642",
+        "approvals": approvals.mode(PRIVATE),
         "gateway_network": NETWORK,
         "ca_bundle_file": str(PRIVATE / "zulip.crt"),
         "roles": [
@@ -509,7 +511,7 @@ def team_profile_config(model: dict[str, Any], key: str | None) -> dict[str, Any
     profile = managed_profile_config(model, key)
     paperclip_cli.register_skill(profile)
     profile["platform_toolsets"]["api_server"].append("terminal")
-    return profile
+    return approvals.profile_config(profile, approvals.mode(PRIVATE))
 
 
 def model_configuration(

@@ -255,6 +255,25 @@ mkdir -p "$HOME/.config/campo/sandboxes"
 ./campo sandbox apply work "$HOME/.config/campo/sandboxes/work.yml"
 ```
 
+### Choose how agents approve commands
+
+Hermes asks a person to approve commands it flags as risky. Paperclip runs have no way
+to show that request, so a flagged command waits five minutes and is then refused, and
+the agent stops its task. So the sandbox's agents run without approvals: the VM, each
+agent's own container and its scoped credentials limit what an agent can change. Hermes
+still refuses its most destructive commands at once.
+
+To bring approvals back, set `agent_approvals` to `manual`. To let a helper model
+approve commands it judges safe, set `smart`. It still asks a person when unsure.
+Someone then needs to answer requests in the Hermes Dashboard while agents work.
+
+```yaml
+agent_approvals: manual
+```
+
+Applying the YAML updates the lead and every teammate, and new hires start with the same
+setting. If Paperclip is still hiring a teammate, apply again once the hire finishes.
+
 ## Use a Codex-compatible model gateway
 
 Campo uses Chat Completions by default. Choose Responses if your model gateway requires
@@ -662,7 +681,8 @@ to clear the pending sync so you can export work from the current base. Closing 
 pull request leaves `main` unchanged.
 
 Paperclip logs Hermes tool approval requests without offering a response control for
-Gateway runs. Routine task operations can use the installed CLI. Follow
+Gateway runs. The sandbox's agents run without approvals by default; see
+[Choose how agents approve commands](#choose-how-agents-approve-commands). Follow
 [Paperclip issue #15054](https://github.com/paperclipai/paperclip/issues/15054) for the
 approval integration.
 
