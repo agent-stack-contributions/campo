@@ -61,6 +61,7 @@ def lab(tmp_path, monkeypatch):
     ):
         monkeypatch.setattr(sandbox, name, lambda *args, **kwargs: None)
     monkeypatch.setattr(sandbox, "instance_status", lambda: "Running")
+    monkeypatch.setattr(sandbox, "guest", lambda *args, **kwargs: b"")
     return sandbox
 
 

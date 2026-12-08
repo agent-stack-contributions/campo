@@ -27,6 +27,15 @@ applying the same configuration twice keeps identities and existing work. Update
 README when the path it shows changes. Keep builder and recovery steps in their own
 guides.
 
+## Clean up after the work
+
+When a feature creates temporary files, images, VMs or caches, it removes them once it
+no longer needs them, including after a failure when nothing will reuse them. If
+something stays on purpose, such as a recovery snapshot or a bundle kept for a retry,
+say why next to the code and in the guide. After qualifying a change, delete the
+disposable environments and test images you made, and list anything you kept in the pull
+request.
+
 ## Document the reason
 
 When you change a limit, default, workaround or unusual behavior, explain the choice if
