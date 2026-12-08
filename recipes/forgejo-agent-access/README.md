@@ -84,13 +84,14 @@ need `write:issue` to comment on pull requests. The team's repository units stil
 what each role can do, so a reviewer's token can't push code. If an earlier enrollment
 left a token without `write:issue`, the next enrollment replaces it.
 
-The plugin also sets `GIT_CONFIG_*` variables in the agent's Hermes profile. They add a
-Git credential helper for the Forgejo address the agents use, so `git clone` and
-`git fetch` sign in on first use. The helper reads `CAMPO_FORGEJO_TOKEN` from the
-environment, so the token never appears in a URL, command line or Git config file. Set
-`gitOrigin` in the access policy when agents reach Forgejo by another address than
-`forgejoOrigin`. These variables replace any other `GIT_CONFIG_COUNT` setting in the
-profile.
+The plugin also writes a Git config file, `home/.gitconfig` in the agent's Hermes
+profile (through the Dashboard's `/api/fs/write-text`). It adds a Git credential helper
+for the Forgejo address the agents use, so `git clone` and `git fetch` sign in on first
+use. Hermes refuses to save `GIT_CONFIG_*` variables, so a file is the delivery route.
+The helper reads `CAMPO_FORGEJO_TOKEN` from the environment, so the token never appears
+in a URL, command line or Git config file. Set `gitOrigin` in the access policy when
+agents reach Forgejo by another address than `forgejoOrigin`. Enrollment replaces the
+whole file, and retirement empties it.
 
 To check a role's access in both directions, run the shared check:
 

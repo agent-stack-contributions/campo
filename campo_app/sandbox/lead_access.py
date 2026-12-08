@@ -25,6 +25,17 @@ else:
 """
 
 
+# Hermes refuses to save GIT_CONFIG_* variables, so the helper goes in the profile's Git config.
+GIT_CONFIG = """
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+path.write_text(sys.stdin.read())
+path.chmod(0o600)
+"""
+
+
 def enroll(directory: Path, forge: Api, repository: str) -> None:
     access = import_module("recipes.forgejo-agent-access.reconcile")
     policy = json.loads((directory / team.POLICY).read_text())
@@ -88,4 +99,15 @@ def enroll(directory: Path, forge: Api, repository: str) -> None:
         )
 
     reconciler.enroll_credential(lambda: json.loads(profile_env()), profile_env)
-    profile_env(reconciler.git_env)
+    docker(
+        "exec",
+        "-i",
+        "--user",
+        "hermes",
+        target,
+        "python",
+        "-c",
+        GIT_CONFIG,
+        reconciler.git_config_path,
+        data=reconciler.git_config,
+    )

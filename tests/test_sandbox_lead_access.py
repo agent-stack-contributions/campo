@@ -50,7 +50,7 @@ def test_standing_key_requires_the_ready_gateway_project_lead(
     access.uuid.side_effect = str
     access.Enrollment.approved.return_value.repository = f"{team.ORGANIZATION}/demo"
     monkeypatch.setattr(lead_access, "import_module", Mock(return_value=access))
-    access.Reconciler.return_value.git_env = {"GIT_CONFIG_COUNT": "1"}
+    access.Reconciler.return_value.git_config = "[credential]"
     container = Mock(return_value="fixture")
     monkeypatch.setattr(lead_access, "container", container)
     docker = Mock(return_value="")
@@ -63,8 +63,8 @@ def test_standing_key_requires_the_ready_gateway_project_lead(
             {}, "company", "project", "lead", "developer"
         )
         access.Reconciler.return_value.enroll_credential.assert_called_once()
-        # The lead gets the same Git credential helper variables as hired agents.
-        assert docker.call_args.kwargs["data"] == json.dumps({"GIT_CONFIG_COUNT": "1"})
+        # The lead gets the same Git credential helper config as hired agents.
+        assert docker.call_args.kwargs["data"] == "[credential]"
         assert access.Reconciler.call_args.args[-1] == team.GIT_ORIGIN
     else:
         with pytest.raises(

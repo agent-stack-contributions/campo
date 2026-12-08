@@ -89,7 +89,7 @@ def _read(response: HTTPResponse) -> tuple[int, Any]:
         return response.status, None
 
 
-def check_role(  # noqa: PLR0913 -- one argument per probe input
+def check_role(
     call: Call, role: str, repository: str, login: str | None = None
 ) -> list[Finding]:
     """Test one role's token in both directions and return what failed."""

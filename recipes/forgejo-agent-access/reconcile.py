@@ -203,22 +203,22 @@ class Reconciler:
         self.env = {"profile": self.e.profile, "key": KEY}
 
     @property
-    def git_env(self) -> dict[str, str]:
-        """Make `git clone` and `git fetch` authenticate on first use.
+    def git_config(self) -> str:
+        """Git config text that makes `git clone` and `git fetch` sign in on first use.
 
-        The helper reads the token from the environment, so the token never reaches
-        a URL, a command line or a Git config file. Git reads these variables
-        itself, so nothing persists in the profile's Git config.
+        The helper reads the token from the environment, so the token never reaches a
+        URL, a command line or a Git config file. The text holds no secret. Hermes
+        refuses to save `GIT_CONFIG_*` variables, so it is delivered as a file.
         """
         helper = (
-            '!f() { test "$1" = get && echo username=%s && '
-            'echo "password=$%s"; }; f' % (self.e.login, KEY)
+            f"!f() {{ test $1 = get && echo username={self.e.login} "
+            f"&& echo password=${KEY}; }}; f"
         )
-        return {
-            "GIT_CONFIG_COUNT": "1",
-            "GIT_CONFIG_KEY_0": f"credential.{self.git_origin}.helper",
-            "GIT_CONFIG_VALUE_0": helper,
-        }
+        return f'[credential "{self.git_origin}"]\n\thelper = "{helper}"\n'
+
+    @property
+    def git_config_path(self) -> str:
+        return f"/opt/data/profiles/{self.e.profile}/home/.gitconfig"
 
     def dashboard(self) -> Api:
         if self.hermes is None:
@@ -327,8 +327,11 @@ class Reconciler:
             hermes.call("PUT", "/api/env", {**self.env, "value": value})
 
         self.enroll_credential(loaded, store)
-        for name, value in self.git_env.items():
-            hermes.call("PUT", "/api/env", {**self.env, "key": name, "value": value})
+        hermes.call(
+            "POST",
+            "/api/fs/write-text?profile=" + self.e.profile,
+            {"path": self.git_config_path, "content": self.git_config},
+        )
 
     def enroll_credential(
         self, load: Callable[[], str | None], store: Callable[[str], None]
@@ -385,9 +388,11 @@ class Reconciler:
     def clear_profile(self, *, required: bool) -> None:
         if self.profile(required=required):
             hermes = self.dashboard()
-            for name in self.git_env:
-                row = {**self.env, "key": name}
-                hermes.call("DELETE", "/api/env", row, ok=(200, 404))
+            hermes.call(
+                "POST",
+                "/api/fs/write-text?profile=" + self.e.profile,
+                {"path": self.git_config_path, "content": ""},
+            )
             hermes.call("DELETE", "/api/env", self.env, ok=(200, 404))
             status, _ = hermes.call("POST", "/api/env/reveal", self.env, ok=(200, 404))
             if status != 404:
