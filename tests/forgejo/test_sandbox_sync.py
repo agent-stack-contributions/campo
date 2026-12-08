@@ -32,7 +32,7 @@ def prepare_import(forge, tmp_path, monkeypatch):
     return source, bundle, base, repository
 
 
-def test_sandbox_sync_preserves_review_and_advances_exact_main(
+def test_sandbox_sync_merges_only_after_an_independent_approval(
     forge, tmp_path, monkeypatch
 ):
     source, bundle, base, repository = prepare_import(forge, tmp_path, monkeypatch)
@@ -65,6 +65,9 @@ def test_sandbox_sync_preserves_review_and_advances_exact_main(
         pull + "/reviews",
         {"event": "REQUEST_CHANGES", "commit_id": head, "body": "Please revise."},
     )[0] in (200, 201)
+    requested = sandbox_forge.sync(repository, refresh, base, (head, None), bundle)
+    assert requested["review"] == "changes_requested"
+    assert sandbox_forge.current_main(repository, refresh) == base
     closed_head = head
     git(source, "commit", "--allow-empty", "-m", "Corrected update")
     corrected_bundle = tmp_path / "corrected.bundle"
@@ -94,21 +97,56 @@ def test_sandbox_sync_preserves_review_and_advances_exact_main(
     request = {"Do": "fast-forward-only", "head_commit_id": head}
     before_review, _ = forge.api("owner", "POST", pull + "/merge", request)
     assert before_review >= 400
+    # The same reviewer first asks for changes, then approves: the later review
+    # decides.
+    assert forge.api(
+        "reviewer",
+        "POST",
+        pull + "/reviews",
+        {"event": "REQUEST_CHANGES", "commit_id": head, "body": "One more look."},
+    )[0] in (200, 201)
+    assert (
+        sandbox_forge.sync(repository, corrected, base, (head, None), corrected_bundle)[
+            "review"
+        ]
+        == "changes_requested"
+    )
     assert forge.api(
         "reviewer", "POST", pull + "/reviews", {"event": "APPROVED", "commit_id": head}
     )[0] in (200, 201)
     writer_merge, _ = forge.api("reviewer", "POST", pull + "/merge", request)
     assert writer_merge >= 400
     assert sandbox_forge.current_main(repository, refresh) == base
-    owner_merge, _ = forge.api("owner", "POST", pull + "/merge", request)
-    assert owner_merge in (200, 204)
+    # The owner's next sync merges the approved pull request itself.
+    synced = sandbox_forge.sync(
+        repository, corrected, base, (head, None), corrected_bundle
+    )
+    assert synced == {"merged": True, "head": head, "number": proposed["number"]}
+    assert forge.api("owner", "GET", pull)[1]["merged"] is True
+    assert sandbox_forge.current_main(repository, corrected) == head
     assert sandbox_forge.sync(
         repository, corrected, base, (head, None), corrected_bundle
-    ) == {
-        "merged": True,
-        "head": head,
-    }
+    ) == {"merged": True, "head": head}
 
+    print(
+        json.dumps(
+            {
+                "owner_before_review_http": before_review,
+                "writer_after_review_http": writer_merge,
+                "sync_after_review": synced,
+                "main_after_merge": sandbox_forge.current_main(repository, corrected),
+                "reviewed_head": head,
+            }
+        )
+    )
+
+
+def test_sandbox_sync_refuses_a_revision_without_the_recorded_base(
+    forge, tmp_path, monkeypatch
+):
+    source, bundle, base, repository = prepare_import(forge, tmp_path, monkeypatch)
+    git(source, "commit", "--allow-empty", "-m", "Recorded update")
+    recorded = git(source, "rev-parse", "HEAD")
     git(source, "checkout", "--detach", base)
     git(source, "commit", "--allow-empty", "-m", "Divergent update")
     bundle.unlink()
@@ -116,15 +154,4 @@ def test_sandbox_sync_preserves_review_and_advances_exact_main(
     other = tmp_path / "divergent"
     other.mkdir()
     with pytest.raises(ValueError, match="does not contain the imported base"):
-        sandbox_forge.sync(repository, other, head, (divergent, None), bundle)
-    print(
-        json.dumps(
-            {
-                "owner_before_review_http": before_review,
-                "writer_after_review_http": writer_merge,
-                "owner_after_review_http": owner_merge,
-                "main_after_merge": sandbox_forge.current_main(repository, corrected),
-                "reviewed_head": head,
-            }
-        )
-    )
+        sandbox_forge.sync(repository, other, recorded, (divergent, None), bundle)
