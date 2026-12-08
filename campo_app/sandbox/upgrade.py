@@ -42,7 +42,8 @@ def refresh_bootstrap(lab: "Sandbox", template: Path) -> None:
         return
 
 
-def inputs(lab: "Sandbox", target: dict[str, Any]) -> None:
+def inputs(lab: "Sandbox", target: dict[str, Any]) -> Path | None:
+    """Stage the target's pinned inputs; return the host bundle uploaded, if any."""
     from campo_app.sandbox.cli import command
 
     revision = target["revision"]
@@ -68,7 +69,10 @@ def inputs(lab: "Sandbox", target: dict[str, Any]) -> None:
         else:
             print("Using cached upgrade dependencies.", flush=True)
         lab.upload_bundle(target, archive)
+    else:
+        archive = None
     lab.manage(target, "preflight")
+    return archive
 
 
 def build_bundle(lab: "Sandbox", revision: str, archive: Path) -> None:

@@ -8,7 +8,15 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn
 from uuid import uuid4
 
-from campo_app.sandbox import access, diagnostics, models, settings, upgrade, vault
+from campo_app.sandbox import (
+    access,
+    diagnostics,
+    models,
+    settings,
+    tidy,
+    upgrade,
+    vault,
+)
 from campo_app.sandbox.health import check_host_model, check_host_proxy, endpoint_key
 
 if TYPE_CHECKING:
@@ -175,7 +183,9 @@ def snapshot_before_update(
 ) -> None:
     old = lab.read()
     if journal["mode"] == "upgrade":
-        upgrade.inputs(lab, target)
+        archive = upgrade.inputs(lab, target)
+        if archive:
+            journal["bundle"] = str(archive)
         lab.manage(target, "idle")
     else:
         lab.boot(old)
@@ -333,6 +343,7 @@ def apply(lab: "Sandbox", file: Path, *, keep_failed: bool = False) -> None:
     settings.atomic_json(lab.pending, journal | {"publish_ready": True})
     settings.atomic_json(lab.state, target)
     lab.pending.unlink()
+    tidy.after_apply(lab, target, journal.get("bundle"))
     print_apply_result(lab, target, mode)
 
 

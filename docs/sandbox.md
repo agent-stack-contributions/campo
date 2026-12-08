@@ -444,6 +444,7 @@ directory and receives the tracked files from the selected revision.
   qemu-img check "$build/campo-base.qcow2"
   (cd "$build" && sha256sum campo-base.qcow2 > campo-base.qcow2.sha256)
   limactl delete --force campo-base
+  rm -rf "$LIMA_HOME"
   printf 'Prepared disk and checksum are in %s\n' "$build"
 )
 ```
@@ -548,6 +549,11 @@ snapshot and checks the previous revision. After an interruption,
 `./campo sandbox status work` shows the pending update and
 `./campo sandbox recover work` retries recovery. The snapshot is on the same disk as the
 VM. Keep separate backups of work you need to recover after a disk failure.
+
+After a successful apply, Campo removes what the update no longer needs: the host bundle
+it uploaded, older releases in the VM that no container uses, untagged images and the
+Docker build cache. The snapshot keeps the previous release until the next update. A
+failed update keeps its bundle so a retry can reuse it.
 
 For an upgrade already interrupted by an older Campo version, use the recovery
 instructions at the revision that started it. That upgrade used a backup you prepared.

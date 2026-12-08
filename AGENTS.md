@@ -17,5 +17,9 @@ Read the [Campo vision](docs/vision.md), the
   [Document the reason](CONTRIBUTING.md#document-the-reason).
 - For setup and upgrade changes, test the default path and update the instructions
   people follow. Explain any step they still need to do by hand.
+- When the work that needed them ends, remove temporary files, images, VMs and caches.
+  This applies to Campo code and to the environments you use to qualify a change. Say
+  what you keep and why. See
+  [Clean up after the work](CONTRIBUTING.md#clean-up-after-the-work).
 - Use disposable environments to qualify changes. See the
   [quality guide](docs/quality.md) for the existing checks.
