@@ -13,8 +13,12 @@ CHANNEL = "Campo Board"
 
 # Suppress Hermes tool-progress bubbles, intermediate narration turns, warning/busy
 # notices, and restart banners in Zulip so board topics stay focused on decisions.
-# Keys are validated against the pinned Hermes gateway/display_config.py and
-# gateway/config.py.
+# These keys are tied to the pinned Hermes runtime (gateway/display_config.py
+# OVERRIDEABLE_KEYS and gateway/config.py PlatformConfig); Hermes silently ignores
+# unknown display keys or falls back to noisy defaults if a key is renamed. Before
+# upgrading the pinned Hermes image, verify these keys against OVERRIDEABLE_KEYS
+# and PlatformConfig.from_dict in the new image and check a live board reply for
+# suppressed progress, narration, and restart notices.
 QUIET_ZULIP_DISPLAY: dict[str, Any] = {
     "tool_progress": "off",
     "streaming": False,
