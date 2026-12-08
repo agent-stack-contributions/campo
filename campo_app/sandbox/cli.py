@@ -285,11 +285,15 @@ class Sandbox:
         if self.instance_status() != "Running":
             raise RuntimeError("Start the sandbox before giving its team a task.")
         source = self.source(self.read())
-        result = self.guest(
-            *entrypoint(source, "owner_task"),
-            capture=True,
-            data=json.dumps(request).encode(),
-        )
+        try:
+            result = self.guest(
+                *entrypoint(source, "owner_task"),
+                capture=True,
+                data=json.dumps(request).encode(),
+            )
+        except subprocess.CalledProcessError as error:
+            # The guest has already printed why Paperclip refused the request.
+            raise SystemExit(error.returncode) from None
         print(result.decode().strip())
 
     def export_vault(self, destination: Path) -> None:

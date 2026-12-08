@@ -1,6 +1,7 @@
 """The owner gives the sandbox team a task or a comment through Paperclip."""
 
 import json
+import subprocess
 import sys
 
 import pytest
@@ -146,3 +147,17 @@ def test_the_command_sends_the_brief_to_the_guest(tmp_path, monkeypatch):
     )
     with pytest.raises(SystemExit):
         cli.main()
+
+
+def test_a_refused_request_shows_only_the_guest_reason(tmp_path, monkeypatch):
+    lab = cli.Sandbox("limactl", tmp_path, "campo-reference")
+    monkeypatch.setattr(lab, "instance_status", lambda: "Running")
+    monkeypatch.setattr(lab, "read", dict)
+
+    def refuse(*args, **kwargs):
+        raise subprocess.CalledProcessError(1, args)
+
+    monkeypatch.setattr(lab, "guest", refuse)
+    with pytest.raises(SystemExit) as exit_:
+        lab.owner_task({"to": "Nobody", "title": "T", "body": "B"})
+    assert exit_.value.code == 1
