@@ -57,6 +57,9 @@ def forge():
             pass
 
         def dispatch(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            if length:
+                self.rfile.read(length)
             token = self.headers.get("Authorization", "").removeprefix("token ")
             status, body = fixture.request(self.command, self.path, token)
             self.send_response(status)

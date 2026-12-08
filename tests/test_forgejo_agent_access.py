@@ -507,7 +507,7 @@ def test_git_config_makes_git_sign_in_with_the_env_token(service, tmp_path):
     path = tmp_path / "gitconfig"
     path.write_text(dev.git_config)
     env = {"GIT_CONFIG_GLOBAL": str(path), "GIT_CONFIG_NOSYSTEM": "1", KEY: "t" * 40}
-    result = subprocess.run(  # noqa: S603
+    result = subprocess.run(
         ["git", "credential", "fill"],  # noqa: S607
         input="protocol=http\nhost=forgejo:3000\n\n",
         capture_output=True,
