@@ -23,6 +23,10 @@ services:
       ZULIP_TOPIC_SESSIONS: 'true'
 {% if stack_shared_vault | default(false) %}
       CAMPO_VAULT: /opt/knowledge
+      # The pinned Hermes image sets HERMES_WRITE_SAFE_ROOT=/opt/data; add the
+      # mounted vault so Hermes file tools allow writes alongside shell access.
+      # Recheck agent/file_safety.py:get_safe_write_roots() before upgrading Hermes.
+      HERMES_WRITE_SAFE_ROOT: /opt/data:/opt/knowledge
 {% endif %}
 {% if component.value.ca_bundle_file is defined %}
       SSL_CERT_FILE: /run/gateway-ca.pem

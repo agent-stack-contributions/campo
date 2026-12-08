@@ -12,6 +12,10 @@ from campo_app.sandbox.settings import atomic_json, file_ref, mapping
 # Keep the mount outside the stack directory so it cannot hide existing state.
 EXTERNAL_MOUNT = Path("/mnt/campo-vault")
 WORKER_MOUNT = "/opt/knowledge"
+# The pinned Hermes image sets HERMES_WRITE_SAFE_ROOT=/opt/data, which blocks
+# Hermes file tools from writing to the mounted vault even though the shell can.
+# Recheck agent/file_safety.py:get_safe_write_roots() before upgrading Hermes.
+WORKER_WRITE_ROOT = f"/opt/data:{WORKER_MOUNT}"
 
 
 def lima_mount(path: Path) -> dict[str, Any]:
@@ -102,7 +106,11 @@ def bind_worker(service: dict[str, Any], path: Path | None) -> None:
     ]
     if path is not None:
         service["environment"]["CAMPO_VAULT"] = WORKER_MOUNT
+        service["environment"]["HERMES_WRITE_SAFE_ROOT"] = WORKER_WRITE_ROOT
         service["volumes"].append(f"{path}:{WORKER_MOUNT}")
+    else:
+        service["environment"].pop("CAMPO_VAULT", None)
+        service["environment"].pop("HERMES_WRITE_SAFE_ROOT", None)
 
 
 def update_workers(file: Path, workers: list[str], path: Path | None) -> None:

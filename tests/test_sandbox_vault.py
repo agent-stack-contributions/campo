@@ -68,6 +68,48 @@ def test_vault_worker_rebind_keeps_private_store(tmp_path):
         "/srv/task:/opt/task:ro",
         f"{tmp_path}:/opt/knowledge",
     ]
+    assert worker["environment"]["CAMPO_VAULT"] == "/opt/knowledge"
+    assert worker["environment"]["HERMES_WRITE_SAFE_ROOT"] == "/opt/data:/opt/knowledge"
+
+    vault.bind_worker(worker, None)
+    assert worker["volumes"] == [store, "/srv/task:/opt/task:ro"]
+    assert "CAMPO_VAULT" not in worker["environment"]
+    assert "HERMES_WRITE_SAFE_ROOT" not in worker["environment"]
+
+
+def test_hermes_compose_template_grants_vault_write_root_only_when_mounted():
+    import hashlib
+    import json
+    from pathlib import Path
+
+    from jinja2 import Environment
+
+    env = Environment(autoescape=False)  # noqa: S701 -- Compose YAML template
+    env.filters["hash"] = lambda val, alg="sha256": hashlib.new(
+        alg, str(val).encode()
+    ).hexdigest()
+    env.filters["to_json"] = json.dumps
+    template = env.from_string(
+        (
+            Path(__file__).resolve().parents[1]
+            / "ansible/roles/component/templates/hermes.compose.yml.j2"
+        ).read_text()
+    )
+    base_vars = {
+        "component_hermes_image": "hermes:pinned",
+        "component_hermes_configurations": {"lead": {}},
+        "component_root": "/srv/stack/hermes",
+        "stack_root": "/srv/stack",
+        "component": {"value": {"roles": [{"profile": "lead", "port": 8642}]}},
+    }
+
+    without_vault = template.render(**base_vars, stack_shared_vault=False)
+    assert "CAMPO_VAULT" not in without_vault
+    assert "HERMES_WRITE_SAFE_ROOT" not in without_vault
+
+    with_vault = template.render(**base_vars, stack_shared_vault=True)
+    assert "CAMPO_VAULT: /opt/knowledge" in with_vault
+    assert "HERMES_WRITE_SAFE_ROOT: /opt/data:/opt/knowledge" in with_vault
 
 
 def test_vault_keeps_notes_and_excludes_desktop_settings(tmp_path):
