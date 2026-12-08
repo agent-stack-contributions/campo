@@ -20,6 +20,7 @@ from uuid import uuid4
 
 from campo_app.sandbox import (
     access,
+    approvals,
     handoff,
     lifecycle,
     models,
@@ -525,6 +526,7 @@ class Sandbox:
                     **model_request,
                     "organization": config.get("organization"),
                     "board": config.get("board", False),
+                    "agent_approvals": config.get("agent_approvals", approvals.DEFAULT),
                     "external_vault": bool(config.get("vault")),
                     "packages": packages.request(config.get("packages"))
                     if mode in {"install", "upgrade", "model", "packages", "vault"}

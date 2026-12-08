@@ -33,6 +33,10 @@ The owner must approve the first public release.
   server.
 - Apply a sandbox while a local model with a fallback is down. Campo warns and the agent
   uses the fallback until the local server returns.
+- Choose one Hermes approval mode for every role with
+  `stack_components.hermes.approvals`. Sandbox agents run without approvals by default,
+  because Paperclip runs can't answer an approval request. Set `agent_approvals` to
+  bring them back. A changed profile configuration now restarts its Hermes role.
 - Keep repeatable source checks separate from the full install, recovery, and real-model
   checks used to qualify a release.
 

@@ -1,5 +1,6 @@
 """Synthetic configuration contract; rendered recipes also need native execution."""
 
+import hashlib
 import json
 import os
 import re
@@ -127,6 +128,111 @@ def test_conflicting_gateway_topology_is_denied_before_creating_state(
     assert not state.exists()
 
 
+def rendered_profiles(tmp_path, approvals=None):
+    """Run the shared Hermes profile tasks and return each role's config.yaml."""
+    output = tmp_path / "profiles.json"
+    value = {
+        "roles": [
+            {
+                "profile": "synthetic-role",
+                "configuration": {
+                    "model": {"default": "unused"},
+                    "approvals": {"mode": "manual", "timeout": 60},
+                },
+            }
+        ]
+    }
+    if approvals is not None:
+        value["approvals"] = approvals
+    playbook = tmp_path / "profiles.yml"
+    playbook.write_text(
+        yaml.safe_dump(
+            [
+                {
+                    "hosts": "localhost",
+                    "gather_facts": False,
+                    "vars": {"component": {"value": value}},
+                    "tasks": [
+                        {
+                            "ansible.builtin.import_tasks": str(
+                                ROOT
+                                / "ansible/roles/component/tasks/hermes-profiles.yml"
+                            )
+                        },
+                        {
+                            "ansible.builtin.copy": {
+                                "content": "{{ component_hermes_configurations | to_json }}",
+                                "dest": str(output),
+                                "mode": "0600",
+                            }
+                        },
+                    ],
+                }
+            ]
+        )
+    )
+    result = subprocess.run(  # noqa: S603 -- fixed native fixture commands and argument vectors; no candidate command input
+        [
+            sys.executable,
+            "-m",
+            "ansible.cli.playbook",
+            "-i",
+            "localhost,",
+            "-c",
+            "local",
+            str(playbook),
+        ],
+        text=True,
+        capture_output=True,
+        timeout=45,
+    )
+    if result.returncode:
+        return result.stdout
+    return {
+        profile: yaml.safe_load(text)
+        for profile, text in json.loads(output.read_text()).items()
+    }
+
+
+@pytest.mark.parametrize(
+    ("approvals", "mode"), [(False, "off"), ("off", "off"), ("smart", "smart")]
+)
+def test_a_component_approval_mode_applies_to_every_role(tmp_path, approvals, mode):
+    config = rendered_profiles(tmp_path, approvals)["synthetic-role"]
+    # A bare YAML off arrives as false and must reach Hermes as off.
+    assert config["approvals"] == {"mode": mode, "timeout": 60}
+    assert config["gateway"] == {"standalone": True}
+
+
+def test_without_a_component_approval_mode_each_role_keeps_its_own(tmp_path):
+    config = rendered_profiles(tmp_path)["synthetic-role"]
+    assert config["approvals"] == {"mode": "manual", "timeout": 60}
+
+
+def test_an_unknown_approval_mode_is_refused(tmp_path):
+    assert "must be off, smart or manual" in rendered_profiles(tmp_path, "auto")
+
+
+def test_a_profile_configuration_change_recreates_its_role():
+    def digests(text):
+        services = yaml.safe_load(
+            render(
+                "hermes",
+                configurations={"assurance-lead": text, "operations-lead": "x: 1\n"},
+            )
+        )["services"]
+        return {
+            name: s["labels"]["org.campo.config-digest"] for name, s in services.items()
+        }
+
+    before, after = (
+        digests("approvals: {mode: manual}\n"),
+        digests("approvals: {mode: 'off'}\n"),
+    )
+    assert before["assurance-lead"] != after["assurance-lead"]
+    assert before["operations-lead"] == after["operations-lead"]
+
+
 @pytest.mark.parametrize("example", ["single-host", "distributed", "hindsight"])
 def test_inventory_examples_match_the_public_contract(example):
     inventory = yaml.safe_load((ROOT / f"inventory/{example}/hosts.yml").read_text())
@@ -160,12 +266,17 @@ def test_insecure_or_credential_bearing_endpoints_are_rejected(endpoint):
         )
 
 
-def render(name, uid=1001, gid=1001, *, shared_vault=False, **settings):
+def render(
+    name, uid=1001, gid=1001, *, shared_vault=False, configurations=None, **settings
+):
     root = ROOT / "ansible/roles/component/templates"
     env = jinja2.Environment(  # noqa: S701 -- renders Compose YAML, not HTML; escaping would corrupt native values
         loader=jinja2.FileSystemLoader(root), undefined=jinja2.StrictUndefined
     )
     env.filters["to_json"] = json.dumps
+    env.filters["hash"] = lambda text, name: hashlib.new(
+        name, text.encode()
+    ).hexdigest()
     catalog = yaml.safe_load((ROOT / "catalog/components.yml").read_text())[
         "stack_catalog"
     ]
@@ -191,6 +302,11 @@ def render(name, uid=1001, gid=1001, *, shared_vault=False, **settings):
         component_hermes_runtime_uid=uid,
         component_hermes_runtime_gid=gid,
         component_hermes_image="example-stack/hermes-zulip:fixture",
+        component_hermes_configurations=configurations
+        or {
+            "assurance-lead": "model: {}\n",
+            "operations-lead": "model: {}\n",
+        },
         component_spec=catalog[name],
         component_root="/srv/synthetic/" + name,
     )

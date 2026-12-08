@@ -1,0 +1,28 @@
+---
+- name: Accept only a native Hermes approval mode
+  ansible.builtin.assert:
+    that:
+      # YAML reads a bare off as false; Hermes reads it the same way.
+      - component.value.approvals is not defined or component.value.approvals is sameas false or component.value.approvals in ['off', 'smart', 'manual']
+    fail_msg: stack_components.hermes.approvals must be off, smart or manual.
+
+- name: Start this apply's rendered Hermes profiles empty
+  ansible.builtin.set_fact:
+    component_hermes_configurations: {}
+
+- name: Render each role's native profile configuration
+  ansible.builtin.set_fact:
+    # One process per isolated role is the declared deployment topology.
+    # Native Hermes otherwise expects named profiles in its shared supervisor.
+    # A component approval mode applies to every role; unset keeps each role's own.
+    component_hermes_configurations: >-
+      {{ component_hermes_configurations | combine({item.profile: (item.configuration
+      | combine({'gateway': {'standalone': true}}, component_hermes_approvals, recursive=true) | to_nice_yaml)}) }}
+  vars:
+    component_hermes_approvals: >-
+      {{ {} if component.value.approvals is not defined else
+      {'approvals': {'mode': 'off' if component.value.approvals is sameas false else component.value.approvals}} }}
+  loop: "{{ component.value.roles }}"
+  loop_control:
+    label: "{{ item.profile }}"
+  no_log: true

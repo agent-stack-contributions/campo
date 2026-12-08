@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 
 from campo_app.sandbox import (
+    approvals,
     bundle,
     cli,
     diagnostics,
@@ -437,6 +438,13 @@ def test_model_change_only_deploys_hermes_and_keeps_native_files(guest, monkeypa
     assert (profile / "MEMORY.md").read_text() == "fixture memory"
     assert env.read_text() == f"OTHER=unchanged\n{prefix}=new-fixture-key\n"
     assert "new-fixture-key" not in path.read_text()
+    hermes = guest_ops.inventory()["stack_components"]["hermes"]
+    assert hermes["approvals"] == approvals.DEFAULT
+    # Changing only the approval mode redeploys the lead with it.
+    approvals.save(install.PRIVATE, "smart")
+    guest_ops.model_only(request)
+    assert calls[-2] == ("deploy", {"hermes"})
+    assert guest_ops.inventory()["stack_components"]["hermes"]["approvals"] == "smart"
 
 
 @pytest.mark.parametrize(

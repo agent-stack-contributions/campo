@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from campo_app.sandbox import (
+    approvals,
     board,
     bundle,
     cache,
@@ -196,6 +197,7 @@ def configure_models(
             directory, policy, api, default_changed=updating.is_file()
         )
         updating.unlink(missing_ok=True)
+        approvals.apply_team(directory, policy, api, approvals.mode(install.PRIVATE))
 
 
 def apply_slot_settings(vars_: dict[str, Any], tools: Path) -> None:
@@ -218,6 +220,9 @@ def apply_slot_settings(vars_: dict[str, Any], tools: Path) -> None:
 def model_only(request: dict[str, Any]) -> None:
     vars_ = inventory()
     packages_changed = configure_packages(request)
+    hermes = vars_["stack_components"]["hermes"]
+    approvals_changed = hermes.get("approvals") != approvals.mode(install.PRIVATE)
+    hermes["approvals"] = approvals.mode(install.PRIVATE)
     model = request["model"]
     key = request.get("api_key")
     verified = install.PRIVATE / "verified-model.json"
@@ -225,6 +230,7 @@ def model_only(request: dict[str, Any]) -> None:
     requested = {"default": model, **request.get("agent_models", {})}
     if (
         not packages_changed
+        and not approvals_changed
         and verified.is_file()
         and json.loads(verified.read_text()) == model
         and install.read_model_key() == key
@@ -309,7 +315,9 @@ def stage_upgrade(request: dict[str, Any]) -> None:
         role = vars_["stack_components"]["hermes"]["roles"][0]
         paperclip_cli.register_skill(role["configuration"])
         vars_["stack_components"]["hermes"].update(
-            runtime_image=metadata["hermes_image"], offline=True
+            runtime_image=metadata["hermes_image"],
+            offline=True,
+            approvals=approvals.mode(install.PRIVATE),
         )
         overlay = install.PRIVATE / "hermes.compose.json"
         data = json.loads(overlay.read_text())
@@ -353,6 +361,7 @@ def finish_team_upgrade(forge_endpoint: str, default_changed: bool) -> None:
     install.guarded_network(offline=offline(), install_tools=False)
     api = team.paperclip_owner(directory, policy)
     managed_models.reconcile(directory, policy, api, default_changed=default_changed)
+    approvals.apply_team(directory, policy, api, approvals.mode(install.PRIVATE))
     repository = team.admitted_repository(directory)
     if repository:
         forge_port = urlsplit(forge_endpoint).port
@@ -425,6 +434,8 @@ def main(mode: str, request: dict[str, Any]) -> None:
         vault.require_mount()
     match mode:
         case "install" | "upgrade" | "model" | "vault":
+            if "agent_approvals" in request:
+                approvals.save(install.PRIVATE, request["agent_approvals"])
             apply_sandbox(mode, request)
         case "resume":
             verify_model(request.get("model"))

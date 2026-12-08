@@ -3,8 +3,10 @@ services:
   {{ role.profile }}:
     image: {{ component_hermes_image }}
     pull_policy: never
-{% if role.config_generation is defined %}
     labels:
+      # Hermes reads its profile configuration at start; recreate the role when it changes.
+      org.campo.config-digest: {{ component_hermes_configurations[role.profile] | hash('sha256') | to_json }}
+{% if role.config_generation is defined %}
       org.campo.config-generation: {{ role.config_generation | to_json }}
 {% endif %}
     command: ["--profile", {{ role.profile | to_json }}, "gateway", "run"]

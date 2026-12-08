@@ -194,6 +194,27 @@ role's foreground gateway uses `gateway.standalone: true`; a conflicting value f
 before state creation. Hermes Dashboard provisioning and its API for creating more
 profiles in the same container need separate setup.
 
+## Command approvals
+
+Hermes asks a person to approve commands it flags as risky. Leave
+`stack_components.hermes.approvals` unset to keep each role's own Hermes setting, which
+defaults to `manual`. Set it to `off`, `smart` or `manual` to use one mode for every
+role. A change applies on the next run and restarts the role's container.
+
+```yaml
+hermes:
+  mode: managed
+  approvals: smart
+```
+
+Paperclip runs can't show approval requests. A flagged command in a Paperclip run waits
+for `approvals.timeout` (five minutes by default) and is then refused. Choose `off`
+where the host's boundaries, such as containers and scoped credentials, limit what an
+agent can do. Hermes refuses its most destructive commands in every mode. For managed
+hires, set `approvals.mode` in the approved `profileConfig`. The
+[sandbox](sandbox.md#choose-how-agents-approve-commands) runs its agents with approvals
+off.
+
 ## Model settings for a host install
 
 Put shared addresses and private environment file paths in your site inventory. Use them
