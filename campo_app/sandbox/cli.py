@@ -281,6 +281,21 @@ class Sandbox:
         finally:
             self.guest("rm", "-r", "--", directory, data=b"")
 
+    def owner_task(self, request: dict[str, str]) -> None:
+        if self.instance_status() != "Running":
+            raise RuntimeError("Start the sandbox before giving its team a task.")
+        source = self.source(self.read())
+        try:
+            result = self.guest(
+                *entrypoint(source, "owner_task"),
+                capture=True,
+                data=json.dumps(request).encode(),
+            )
+        except subprocess.CalledProcessError as error:
+            # The guest has already printed why Paperclip refused the request.
+            raise SystemExit(error.returncode) from None
+        print(result.decode().strip())
+
     def export_vault(self, destination: Path) -> None:
         if self.instance_status() != "Running":
             raise RuntimeError("Start the sandbox before exporting its vault.")
@@ -771,7 +786,27 @@ def main() -> None:
     )
     export.add_argument("name")
     export.add_argument("--out", type=Path, required=True, metavar="FOLDER")
-    operate(parser, parser.parse_args())
+    task = actions.add_parser(
+        "task", help="Give the team a task or a comment as the owner"
+    )
+    task.add_argument("name")
+    target = task.add_mutually_exclusive_group(required=True)
+    target.add_argument("--to", metavar="AGENT", help='a team agent\'s name, or "lead"')
+    target.add_argument(
+        "--comment-on", metavar="TASK", help="a task identifier such as CAM-16"
+    )
+    task.add_argument("--title", help="the task title, required with --to")
+    task.add_argument(
+        "--body-file",
+        type=Path,
+        required=True,
+        metavar="FILE",
+        help="Markdown text, or - to read standard input",
+    )
+    args = parser.parse_args()
+    if args.action == "task" and args.to and not args.title:
+        parser.error("Give the task a --title.")
+    operate(parser, args)
 
 
 def operate(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
@@ -817,13 +852,27 @@ def dispatch(lab: Sandbox, args: argparse.Namespace) -> None:
         case "up":
             lab.up()
             return
-    if lab.pending.exists() and args.action in ("repo", "credentials", "test", "vault"):
+    if lab.pending.exists() and args.action in (
+        "repo",
+        "credentials",
+        "test",
+        "vault",
+        "task",
+    ):
         raise RuntimeError(
             "Complete the outstanding apply or recover before accessing the sandbox."
         )
     if not lab.state.is_file() and not lab.pending.is_file():
         raise RuntimeError(f"No Campo sandbox named {args.name}.")
     dispatch_existing(lab, args)
+
+
+def task_request(args: argparse.Namespace) -> dict[str, str]:
+    path = args.body_file
+    request = {"body": sys.stdin.read() if str(path) == "-" else path.read_text()}
+    if args.to:
+        return request | {"to": args.to, "title": args.title}
+    return request | {"issue": args.comment_on}
 
 
 def dispatch_existing(lab: Sandbox, args: argparse.Namespace) -> None:
@@ -834,6 +883,8 @@ def dispatch_existing(lab: Sandbox, args: argparse.Namespace) -> None:
             testenv.dispatch(lab, args)
         case "vault":
             lab.export_vault(args.out.absolute())
+        case "task":
+            lab.owner_task(task_request(args))
         case "status":
             lab.status()
         case "credentials":

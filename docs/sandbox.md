@@ -75,6 +75,19 @@ and how you want it checked. Paperclip includes the workspace repository and bra
 it sends work to Hermes. The lead can delegate implementation and review, and you can
 read the task trail in Paperclip. The model decides how to handle the brief.
 
+You can also send the brief from the command line. Campo signs in to Paperclip as the
+owner, creates the task in the **Sandbox** project and assigns it. Use `lead` or a team
+agent's name. Running the same command again returns the task it created.
+
+```sh
+./campo sandbox task work --to lead --title "Plan the next release" --body-file brief.md
+./campo sandbox task work --comment-on CAM-16 --body-file answer.md
+```
+
+The command creates tasks and adds comments in the sandbox project, and nothing more.
+Change, close or delete tasks in Paperclip. Use `--body-file -` to read the text from
+standard input.
+
 For ongoing work on Campo itself or a maintenance project, use one of the
 [organization seeds](development-organization.md#start-the-team).
 
