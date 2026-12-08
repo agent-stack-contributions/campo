@@ -47,6 +47,8 @@ def create(
             "description": body,
             "projectId": managed["projectId"],
             "assigneeAgentId": assignee["id"],
+            # Paperclip wakes the assignee for a todo task. A backlog task would
+            # wait until someone moved it, which defeats sending a brief.
             "status": "todo",
             # Running the same command again returns the task it created
             # instead of a second copy. allowDuplicate turns off only
