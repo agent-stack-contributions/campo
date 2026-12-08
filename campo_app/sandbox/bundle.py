@@ -65,7 +65,7 @@ def export(destination: Path) -> None:
     for ref in sorted(image_refs(specs, proxy)):
         install.run("docker", "tag", ref, alias(ref))
         images[ref] = image_id(ref)
-    runtime = "campo-prepared/hermes:local"
+    runtime = cache.STANDING_HERMES_TAG
     if cache.managed_hermes(cached=True) != metadata["managed_hermes_image"]:
         raise RuntimeError(
             "Prepared managed Hermes does not match the builder manifest."

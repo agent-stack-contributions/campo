@@ -24,6 +24,8 @@ The owner must approve the first public release.
   DirectSDK plugin, Claude Code CLI and a host CONNECT proxy. A Claude model can name
   another as its fallback.
 - Choose the Board Secretary's model with `board-secretary` under `agent_models`.
+- Record the served model and the cache reads and writes of each Hermes task run in
+  Paperclip's cost records, for the sandbox lead and every managed profile.
 - Keep repeatable source checks separate from the full install, recovery, and real-model
   checks used to qualify a release.
 

@@ -5,7 +5,7 @@ stack_catalog:
     source: https://github.com/paperclipai/paperclip.git
     revision: 1b4c803816e82b0265c8422e1a804327a7ed8c54
     compose: docker/docker-compose.yml
-    sandbox_image_id: sha256:932e8fad108536f66400b0c06c4986aa96dec00e31517ce8079313b51bffda1f
+    sandbox_image_id: sha256:16a53a1585f7f685fec376541d25f192967e6162a760a4a6215f9366a2908a6d
     database_image: postgres@sha256:e742a2668255221388004f3a42b6150a2103f5054ab3a4a93ae9e4f01e551c35
     license: MIT
   zulip:

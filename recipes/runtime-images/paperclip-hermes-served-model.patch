@@ -1,0 +1,46 @@
+Upstream: https://github.com/paperclipai/paperclip/pull/16555
+Upstream-Head: 38297e40fbbf938f0c4cafb16200c4b421fa9576
+Carried: the adapter change, without tests
+
+diff --git a/packages/adapters/hermes/src/gateway/server/execute.ts b/packages/adapters/hermes/src/gateway/server/execute.ts
+index ad97cfd..ef4a10f 100644
+--- a/packages/adapters/hermes/src/gateway/server/execute.ts
++++ b/packages/adapters/hermes/src/gateway/server/execute.ts
+@@ -742,9 +742,18 @@ function extractSessionId(value: unknown): string | null {
+   return nonEmpty(record?.session_id) ?? nonEmpty(record?.sessionId) ?? nonEmpty(asRecord(record?.data)?.session_id);
+ }
+ 
++const HERMES_API_SERVER_MODEL = "hermes-agent";
++
++function extractRuntime(value: unknown): { provider: string | null; model: string | null } {
++  const record = asRecord(value);
++  const runtime = asRecord(record?.runtime) ?? asRecord(asRecord(record?.usage)?.runtime);
++  return { provider: nonEmpty(runtime?.provider), model: nonEmpty(runtime?.model) };
++}
++
+ function extractModel(value: unknown): string | null {
+   const record = asRecord(value);
+-  return nonEmpty(record?.model) ?? nonEmpty(asRecord(record?.usage)?.model);
++  const model = extractRuntime(value).model ?? nonEmpty(record?.model) ?? nonEmpty(asRecord(record?.usage)?.model);
++  return model === HERMES_API_SERVER_MODEL ? null : model;
+ }
+ 
+ function extractErrorMessage(value: unknown): string | null {
+@@ -776,6 +785,7 @@ export function mapFinalResultForTest(input: {
+   const mapped = terminalResultCode(input.terminal.status);
+   const usage = parseUsage(payload);
+   const costUsd = parseCostUsd(payload);
++  const runtime = extractRuntime(payload);
+   const errorMessage = mapped.errorCode
+     ? redactText(extractErrorMessage(payload) ?? `Hermes run ${input.terminal.status}`)
+     : null;
+@@ -783,7 +793,8 @@ export function mapFinalResultForTest(input: {
+     exitCode: mapped.exitCode,
+     signal: mapped.signal,
+     timedOut: false,
+-    provider: "hermes_gateway",
++    provider: runtime.provider ?? "hermes_gateway",
++    ...(runtime.provider ? { biller: runtime.provider } : {}),
+     model: extractModel(payload),
+     ...(mapped.errorCode ? { errorCode: mapped.errorCode } : {}),
+     ...(errorMessage ? { errorMessage } : {}),
