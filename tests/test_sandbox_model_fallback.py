@@ -128,9 +128,62 @@ def test_guest_check_sends_the_key_to_the_fallback_only(tmp_path, monkeypatch):
     monkeypatch.setattr(health, "check_hermes_model", lambda *args: probes.append(args))
     health.check_hermes_route("campo-agent", lead, "fixture-gateway-key")
     assert probes == [
-        ("campo-agent", "local-model", 18818, None),
         ("campo-agent", "deepseek", 19439, "fixture-gateway-key"),
+        ("campo-agent", "local-model", 18818, None),
     ]
+
+
+def down(name):
+    def check(model_name, *args):
+        if model_name == name:
+            raise RuntimeError(f"Start your OpenAI-compatible model server for {name}.")
+
+    return check
+
+
+def test_apply_continues_with_a_warning_while_the_primary_is_down(
+    tmp_path, monkeypatch, capsys
+):
+    result = plan(tmp_path)
+    monkeypatch.setattr(lifecycle, "check_host_model", down("local-model"))
+    keys = lifecycle.preflight_models(result)
+    assert keys["lead"] == "fixture-gateway-key"
+    warning = capsys.readouterr().err
+    assert "local-model is not answering" in warning
+    assert "Agents use deepseek until it does." in warning
+
+
+def test_apply_stops_while_the_fallback_is_down(tmp_path, monkeypatch):
+    result = plan(tmp_path)
+    monkeypatch.setattr(lifecycle, "check_host_model", down("deepseek"))
+    with pytest.raises(RuntimeError, match="deepseek"):
+        lifecycle.preflight_models(result)
+
+
+def test_a_model_without_fallback_still_must_answer(tmp_path, monkeypatch):
+    result = plan(tmp_path)
+    result["agent_models"]["lead"].pop("fallback")
+    monkeypatch.setattr(lifecycle, "check_host_model", down("local-model"))
+    with pytest.raises(RuntimeError, match="local-model"):
+        lifecycle.preflight_models(result)
+
+
+def test_guest_check_warns_while_the_primary_is_down(tmp_path, monkeypatch, capsys):
+    lead = models.public(plan(tmp_path)["agent_models"]["lead"])
+    monkeypatch.setattr(
+        health,
+        "check_hermes_model",
+        lambda profile, name, *args: down("local-model")(name),
+    )
+    health.check_hermes_route("campo-agent", lead, "fixture-gateway-key")
+    assert "local-model is not answering" in capsys.readouterr().err
+    monkeypatch.setattr(
+        health,
+        "check_hermes_model",
+        lambda profile, name, *args: down("deepseek")(name),
+    )
+    with pytest.raises(RuntimeError, match="deepseek"):
+        health.check_hermes_route("campo-agent", lead, "fixture-gateway-key")
 
 
 def test_route_update_replaces_a_gateway_fallback_whole(tmp_path):

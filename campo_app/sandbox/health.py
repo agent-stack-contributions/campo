@@ -8,6 +8,9 @@ import socket
 import ssl
 import stat
 import subprocess
+import sys
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -262,13 +265,31 @@ def check_hermes_proxy(profile: str, model: dict[str, Any]) -> None:
         raise proxy_failure(address, result)
 
 
+def fallback_primary(
+    check: Callable[[], None], route: dict[str, Any], backup: dict[str, Any]
+) -> None:
+    """A primary with a fallback route may be down, such as a local server whose GPU
+    runs something else. Hermes then uses the fallback, which must answer."""
+    try:
+        check()
+    except RuntimeError as error:
+        print(
+            f"Warning: {route['name']} is not answering ({error}). Agents use "
+            f"{backup['name']} until it does.",
+            file=sys.stderr,
+            flush=True,
+        )
+
+
 def check_hermes_route(profile: str, model: dict[str, Any], key: str | None) -> None:
     backup = model.get("fallback")
     if isinstance(backup, dict):
         # The key is the fallback route's; the primary endpoint never receives it.
         primary = {name: value for name, value in model.items() if name != "fallback"}
-        check_hermes_route(profile, primary, None)
         check_hermes_route(profile, backup, key)
+        fallback_primary(
+            partial(check_hermes_route, profile, primary, None), primary, backup
+        )
         return
     if model.get("transport") == model_routes.CLAUDE:
         check_hermes_proxy(profile, model)

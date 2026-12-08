@@ -4,6 +4,7 @@ import difflib
 import json
 import re
 import subprocess
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn
 from uuid import uuid4
@@ -17,7 +18,12 @@ from campo_app.sandbox import (
     upgrade,
     vault,
 )
-from campo_app.sandbox.health import check_host_model, check_host_proxy, endpoint_key
+from campo_app.sandbox.health import (
+    check_host_model,
+    check_host_proxy,
+    endpoint_key,
+    fallback_primary,
+)
 
 if TYPE_CHECKING:
     from campo_app.sandbox.cli import Sandbox
@@ -211,13 +217,17 @@ def preflight_models(config: dict[str, Any]) -> dict[str, str | None]:
     seen: set[tuple[Any, ...]] = set()
     for role, route in models.assignments(config).items():
         backup = route.get("fallback")
-        checks = [route]
         if isinstance(backup, dict):
             # The role's key belongs to the fallback route; the primary is checked bare.
-            checks.append(backup)
-        for model in checks:
-            check_route_model(model, seen)
-        keys[role] = endpoint_key(checks[-1])
+            check_route_model(backup, seen)
+            keys[role] = endpoint_key(backup)
+            primary = {
+                name: value for name, value in route.items() if name != "fallback"
+            }
+            fallback_primary(partial(check_route_model, primary, seen), route, backup)
+        else:
+            check_route_model(route, seen)
+            keys[role] = endpoint_key(route)
     return keys
 
 
