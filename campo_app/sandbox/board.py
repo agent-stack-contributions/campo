@@ -73,12 +73,15 @@ def reconcile(inventory: dict[str, Any], tools: Path) -> None:
         if line.startswith("ZULIP_OWNER_EMAIL=")
     )
     senders = ",".join([owner_email, *participants])
+    home_channel = layout.get("channel")
     for role, actor in actors.items():
         if role not in {"chair", LEAD}:
             agent = api.object(f"/api/agents/{actor['paperclip_agent_id']}")
-            environment = board_chat.profile_env(accounts[role], origin, senders)
+            environment = board_chat.profile_env(
+                accounts[role], origin, senders, home_channel
+            )
             connect_worker(directory, agent, environment)
-    configure_lead(inventory, tools, ",".join(participants))
+    configure_lead(inventory, tools, ",".join(participants), home_channel)
     path = stage_inputs(layout, accounts["service"]["key"], actors)
     deploy(inventory, tools, api, managed, path)
     print("The private Campo Board channel is ready in Zulip.", flush=True)
@@ -180,7 +183,10 @@ def connect_worker(
     state = directory.parent / "board-profiles.json"
     applied = managed_models.read(state)
     fingerprint = hashlib.sha256(
-        json.dumps(environment, sort_keys=True).encode()
+        json.dumps(
+            {"environment": environment, "config": board_chat.ZULIP_PROFILE_CONFIG},
+            sort_keys=True,
+        ).encode()
     ).hexdigest()
     unchanged = applied.get(agent_id) == fingerprint
     # A worker may have started before Zulip was ready during an upgrade.
@@ -196,7 +202,12 @@ def connect_worker(
     settings.atomic_json(state, applied | {agent_id: fingerprint})
 
 
-def configure_lead(inventory: dict[str, Any], tools: Path, participants: str) -> None:
+def configure_lead(
+    inventory: dict[str, Any],
+    tools: Path,
+    participants: str,
+    home_channel: int | None = None,
+) -> None:
     path = install.PRIVATE / "hermes.env"
     values = {
         "ZULIP_STREAM_OVERRIDES": json.dumps(
@@ -207,14 +218,29 @@ def configure_lead(inventory: dict[str, Any], tools: Path, participants: str) ->
         # checks DMs against the lead's existing Zulip-only allowlist.
         "GATEWAY_ALLOWED_USERS": participants,
     }
+    if home_channel is not None:
+        values["ZULIP_HOME_CHANNEL"] = str(home_channel)
     lines = path.read_text().splitlines()
     new = [line for line in lines if line.partition("=")[0] not in values]
     new.extend(f"{key}={value}" for key, value in values.items())
     hermes = inventory["stack_components"]["hermes"]
     role = hermes["roles"][0]
+    configuration = role.setdefault("configuration", {})
+    before_config = json.dumps(configuration, sort_keys=True)
+    board_chat.apply_zulip_config(configuration)
+    after_config = json.dumps(configuration, sort_keys=True)
     marker = install.PRIVATE / "board-lead-settings"
-    applied = hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
-    if lines == new and marker.is_file() and marker.read_text() == applied:
+    applied = hashlib.sha256(
+        json.dumps(
+            {"env": values, "config": board_chat.ZULIP_PROFILE_CONFIG}, sort_keys=True
+        ).encode()
+    ).hexdigest()
+    if (
+        lines == new
+        and before_config == after_config
+        and marker.is_file()
+        and marker.read_text() == applied
+    ):
         return
     path.write_text("\n".join(new) + "\n")
     role["config_generation"] = uuid.uuid4().hex

@@ -69,6 +69,107 @@ def test_board_reconnects_a_worker_whose_settings_did_not_change(tmp_path, monke
     assert starts == [agent["id"], agent["id"]]
 
 
+def test_board_profiles_use_quiet_zulip_defaults_and_home_channel():
+    env = board_chat.profile_env(
+        {"email": "eng@example.test", "key": "token"},
+        "https://chat.example.test:8443",
+        "owner@example.test,eng@example.test",
+        home_channel=CHANNEL,
+    )
+    assert env["ZULIP_HOME_CHANNEL"] == str(CHANNEL)
+    assert "ZULIP_HOME_CHANNEL" not in board_chat.profile_env(
+        {"email": "eng@example.test", "key": "token"},
+        "https://chat.example.test:8443",
+        "owner@example.test",
+    )
+
+    configuration: dict[str, Any] = {"plugins": {"enabled": ["claude-egress"]}}
+    board_chat.apply_zulip_config(configuration)
+    assert configuration["plugins"]["enabled"] == ["claude-egress", "zulip"]
+    assert configuration["gateway"]["platforms"]["zulip"] == {
+        "enabled": True,
+        "gateway_restart_notification": False,
+    }
+    assert (
+        configuration["display"]["platforms"]["zulip"] == board_chat.QUIET_ZULIP_DISPLAY
+    )
+    assert configuration["display"]["platforms"]["zulip"]["tool_progress"] == "off"
+    assert (
+        configuration["display"]["platforms"]["zulip"]["interim_assistant_messages"]
+        is False
+    )
+
+
+def test_configure_lead_applies_quiet_zulip_settings_and_is_idempotent(
+    tmp_path, monkeypatch
+):
+    from campo_app.sandbox import install
+
+    monkeypatch.setattr(install, "PRIVATE", tmp_path)
+    (tmp_path / "hermes.env").write_text("ZULIP_SITE=https://chat.example.test\n")
+    inventory: dict[str, Any] = {
+        "stack_components": {
+            "hermes": {
+                "roles": [
+                    {
+                        "profile": "campo-agent",
+                        "configuration": {
+                            "plugins": {"enabled": ["zulip"]},
+                            "gateway": {"platforms": {"zulip": {"enabled": True}}},
+                        },
+                    }
+                ]
+            }
+        },
+        "stack_sensitive": {"hermes": {}},
+    }
+    plays: list[dict[str, Any]] = []
+    saved: list[Path] = []
+    monkeypatch.setattr(install, "play", lambda scoped, **_kwargs: plays.append(scoped))
+    monkeypatch.setattr(
+        install, "save_inventory", lambda _inv, path: saved.append(path)
+    )
+
+    board.configure_lead(
+        inventory, tmp_path / "tools", "a@example.test,b@example.test", home_channel=14
+    )
+    assert len(plays) == 1
+    assert len(saved) == 1
+    env_text = (tmp_path / "hermes.env").read_text()
+    assert "ZULIP_HOME_CHANNEL=14\n" in env_text
+    role_config = inventory["stack_components"]["hermes"]["roles"][0]["configuration"]
+    assert (
+        role_config["display"]["platforms"]["zulip"] == board_chat.QUIET_ZULIP_DISPLAY
+    )
+    assert (
+        role_config["gateway"]["platforms"]["zulip"]["gateway_restart_notification"]
+        is False
+    )
+
+    # Applying the same settings a second time is a no-op.
+    board.configure_lead(
+        inventory, tmp_path / "tools", "a@example.test,b@example.test", home_channel=14
+    )
+    assert len(plays) == 1
+
+
+@pytest.mark.parametrize(
+    "minutes_header",
+    ["Board minutes", "**Board minutes**", "## Board minutes", "Board minutes:"],
+)
+def test_board_minutes_accepts_decorated_headers_from_secretary(
+    service, minutes_header
+):
+    zulip, _ = service
+    ingest = zulip.governance.ingest
+    ingest(message(300, 1, OPEN))
+    with pytest.raises(ValueError, match="minutes must come from the secretary"):
+        ingest(message(301, 2, f"{minutes_header}\nNot from secretary."))
+    recorded = ingest(message(302, 5, f"{minutes_header}\nAgreed summary."))
+    assert recorded["minutes_message"] == 302
+    assert recorded["minutes"] == "Agreed summary."
+
+
 @pytest.fixture
 def service(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(RECIPE))
