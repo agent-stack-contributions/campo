@@ -15,7 +15,10 @@ from hermes_cli.config import load_env, save_env_value
 
 key = "CAMPO_FORGEJO_TOKEN"
 value = json.load(sys.stdin)
-if value is not None:
+if isinstance(value, dict):
+    for name, item in value.items():
+        save_env_value(name, item)
+elif value is not None:
     save_env_value(key, value)
 else:
     print(json.dumps(load_env().get(key)))
@@ -63,10 +66,11 @@ def enroll(directory: Path, forge: Api, repository: str) -> None:
         None,
         enrollment,
         access.read_secret(str(directory / "secrets/seed")),
+        team.GIT_ORIGIN,
     )
     target = container("hermes", PROFILE)
 
-    def profile_env(value: str | None = None) -> str:
+    def profile_env(value: str | dict[str, str] | None = None) -> str:
         return docker(
             "exec",
             "-i",
@@ -84,3 +88,4 @@ def enroll(directory: Path, forge: Api, repository: str) -> None:
         )
 
     reconciler.enroll_credential(lambda: json.loads(profile_env()), profile_env)
+    profile_env(reconciler.git_env)

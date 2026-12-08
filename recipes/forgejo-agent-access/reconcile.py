@@ -110,6 +110,9 @@ UNITS = {
     "reviewer": {"repo.code": "read", "repo.pulls": "write"},
 }
 KEY = "CAMPO_FORGEJO_TOKEN"
+# Both roles comment on pull requests, so both need write:issue. The team's units
+# still cap what each role can do: a reviewer's token can't push code.
+SCOPES = ["write:repository", "write:issue"]
 
 
 def uuid(value: str) -> str:
@@ -177,11 +180,18 @@ class Enrollment:
 
 class Reconciler:
     def __init__(
-        self, forge: Api, hermes: Api | None, enrollment: Enrollment, seed: bytes
+        self,
+        forge: Api,
+        hermes: Api | None,
+        enrollment: Enrollment,
+        seed: bytes,
+        git_origin: str | None = None,
     ):
         if len(seed) < 32:
             raise Refusal("Setup seed must contain at least 32 bytes")
         self.forge, self.hermes, self.e = forge, hermes, enrollment
+        # Agents may reach Forgejo by another name than the operator does.
+        self.git_origin = (git_origin or forge.origin).rstrip("/")
         self.password = hmac.digest(seed, enrollment.marker.encode(), "sha256").hex()
         self.basic = (
             "Basic "
@@ -191,6 +201,24 @@ class Reconciler:
         self.membership = f"/api/v1/teams/{self.e.team}/members/{self.e.login}"
         self.repository = f"/api/v1/repos/{self.e.repository}"
         self.env = {"profile": self.e.profile, "key": KEY}
+
+    @property
+    def git_env(self) -> dict[str, str]:
+        """Make `git clone` and `git fetch` authenticate on first use.
+
+        The helper reads the token from the environment, so the token never reaches
+        a URL, a command line or a Git config file. Git reads these variables
+        itself, so nothing persists in the profile's Git config.
+        """
+        helper = (
+            '!f() { test "$1" = get && echo username=%s && '
+            'echo "password=$%s"; }; f' % (self.e.login, KEY)
+        )
+        return {
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": f"credential.{self.git_origin}.helper",
+            "GIT_CONFIG_VALUE_0": helper,
+        }
 
     def dashboard(self) -> Api:
         if self.hermes is None:
@@ -299,6 +327,8 @@ class Reconciler:
             hermes.call("PUT", "/api/env", {**self.env, "value": value})
 
         self.enroll_credential(loaded, store)
+        for name, value in self.git_env.items():
+            hermes.call("PUT", "/api/env", {**self.env, "key": name, "value": value})
 
     def enroll_credential(
         self, load: Callable[[], str | None], store: Callable[[str], None]
@@ -311,7 +341,7 @@ class Reconciler:
                 "Existing enrollment differs; retire the original grant before changing it"
             )
         self.forge.call("PUT", self.membership, ok=(204,))
-        if len(tokens) == 1:
+        if len(tokens) == 1 and set(tokens[0].get("scopes") or []) == set(SCOPES):
             value = load()
             if (
                 isinstance(value, str)
@@ -326,7 +356,7 @@ class Reconciler:
             self.tokens,
             {
                 "name": self.e.token_name,
-                "scopes": ["write:repository"],
+                "scopes": SCOPES,
                 "repositories": [{"owner": self.e.owner, "name": self.e.repo}],
             },
             ok=(201,),
@@ -355,6 +385,9 @@ class Reconciler:
     def clear_profile(self, *, required: bool) -> None:
         if self.profile(required=required):
             hermes = self.dashboard()
+            for name in self.git_env:
+                row = {**self.env, "key": name}
+                hermes.call("DELETE", "/api/env", row, ok=(200, 404))
             hermes.call("DELETE", "/api/env", self.env, ok=(200, 404))
             status, _ = hermes.call("POST", "/api/env/reveal", self.env, ok=(200, 404))
             if status != 404:
@@ -384,6 +417,7 @@ class Grant:
     operator_key_file: str
     seed_file: str
     slot: str
+    git_origin: str = ""
 
     @classmethod
     def restore(cls, row: dict[str, Any]) -> "Grant":
@@ -403,7 +437,13 @@ class Grant:
             )
         except (OSError, ValueError, Refusal):
             hermes = None
-        return Reconciler(forge, hermes, self.enrollment, read_secret(self.seed_file))
+        return Reconciler(
+            forge,
+            hermes,
+            self.enrollment,
+            read_secret(self.seed_file),
+            self.git_origin or None,
+        )
 
 
 @dataclass(frozen=True)
@@ -520,6 +560,7 @@ def choose_grant(policy: dict[str, Any], event: Event) -> Grant:
         policy["operatorTokenFile"],
         policy["setupSeedFile"],
         str(slot["port"]),
+        policy.get("gitOrigin", ""),
     )
 
 

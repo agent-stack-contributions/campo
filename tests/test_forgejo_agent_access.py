@@ -42,6 +42,7 @@ class Fixture:
         self.tokens = {}
         self.last_token_id = 0
         self.drift = False
+        self.scopes = ["write:repository", "write:issue"]
         self.dashboard_failure = None
 
     def hermes(self, method, path, data):
@@ -77,13 +78,18 @@ class Fixture:
         route = f"/users/{login}/tokens"
         if method == "GET" and path.split("?")[0] == route:
             rows = [
-                {"name": row[0], "id": token_id, "token_last_eight": row[2][-8:]}
+                {
+                    "name": row[0],
+                    "id": token_id,
+                    "token_last_eight": row[2][-8:],
+                    "scopes": self.scopes,
+                }
                 for token_id, row in self.tokens.items()
                 if row[1] == login
             ]
             return 200, rows if path.endswith("page=1") else []
         if method == "POST" and path == route:
-            if data["scopes"] != ["write:repository"]:
+            if data["scopes"] != ["write:repository", "write:issue"]:
                 return 400, {}
             self.last_token_id += 1
             token_id = self.last_token_id
@@ -464,3 +470,32 @@ def invoke_hook(policy, request):
     assert response["operationId"] == request["operationId"]
     assert response["version"] == request["version"]
     return response["status"]
+
+
+def test_git_credential_helper_uses_the_agent_facing_origin_without_the_token(service):
+    fixture, origin = service
+    dev = reconciler(service)
+    dev.git_origin = "http://forgejo:3000"
+    dev.enroll()
+    env = fixture.profiles[dev.e.profile][1]
+    assert env["GIT_CONFIG_KEY_0"] == "credential.http://forgejo:3000.helper"
+    assert env["GIT_CONFIG_COUNT"] == "1"
+    assert dev.e.login in env["GIT_CONFIG_VALUE_0"]
+    assert f"${KEY}" in env["GIT_CONFIG_VALUE_0"]
+    assert env[KEY] not in env["GIT_CONFIG_VALUE_0"]
+    dev.retire()
+    assert not any(name.startswith("GIT_CONFIG") for name in env)
+
+
+def test_token_with_missing_scope_is_reissued(service):
+    fixture, _ = service
+    dev = reconciler(service)
+    dev.enroll()
+    assert fixture.last_token_id == 1
+    fixture.scopes = ["write:repository"]  # as listed for a token from before CAM-20
+    dev.enroll()
+    assert fixture.last_token_id == 2
+    fixture.scopes = ["write:repository", "write:issue"]
+    dev.enroll()
+    assert fixture.last_token_id == 2
+    assert dev.usable(fixture.profiles[dev.e.profile][1][KEY])
