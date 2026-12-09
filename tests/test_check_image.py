@@ -328,19 +328,32 @@ def test_failing_subtest_is_red(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("line", "kind", "node"),
+    ("line", "node"),
     [
-        ("SUBFAILED(i=1) tests/t.py::T::test_a - boom", "SUBFAILED", "tests/t.py::T::test_a"),
-        ("SUBFAILED[msg here] tests/t.py::T::test_m - boom", "SUBFAILED", "tests/t.py::T::test_m"),
-        ("SUBFAILED[msg] (i=1) tests/t.py::T::test_m", "SUBFAILED", "tests/t.py::T::test_m"),
-        ("XPASS tests/t.py::test_x", "XPASS", "tests/t.py::test_x"),
-        ("PASSED tests/t.py::test_p[a b]", "PASSED", "tests/t.py::test_p[a b]"),
+        ("XPASS tests/t.py::test_x", "tests/t.py::test_x"),
+        ("PASSED tests/t.py::test_p[a b]", "tests/t.py::test_p[a b]"),
     ],
 )
-def test_report_lines_match_pytest_9_output(line, kind, node):
+def test_report_lines_match_pytest_9_output(line, node):
     match = check.OUTCOME.match(line)
     assert match
-    assert (match.group(1), match.group(2)) == (kind, node)
+    assert match.group(2) == node
+    assert not check.OUTCOME.match("SUBFAILED(i=1) tests/t.py::T::test_a")
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "SUBFAILED(i=1) tests/t.py::T::test_a - boom",
+        "SUBFAILED[msg] (i=1) tests/t.py::T::test_a",
+        "SUBFAILED[a]b] (i=1) tests/t.py::T::test_a",
+        "SUBFAILED[(1, 2)] (pair=(1, 2)) tests/t.py::T::test_a - x",
+    ],
+)
+def test_subfailed_lines_are_attributed_to_the_parent(line):
+    results = {"tests/t.py::T::test_a": "pass", "tests/t.py::T::test_aa": "pass"}
+    assert check.attribute_subtest(line, results) == "tests/t.py::T::test_a"
+    assert check.attribute_subtest("SUBFAILED[x] (i=1) other", results) == check.SUBTESTS_NODE
 
 
 SUBTESTS = (
@@ -388,3 +401,41 @@ def test_unwritable_output_and_scratch_are_environment_unusable(tmp_path, monkey
 
     monkeypatch.setattr(check.tempfile, "mkdtemp", boom)
     assert run(repo, prefix, tmp_path / "b.json") == 3
+
+
+TRICKY_SUBTESTS = (
+    "import unittest\n\n\n"
+    "class T(unittest.TestCase):\n"
+    "    def test_pair(self):\n"
+    "        with self.subTest(pair=(1, 2)):\n"
+    "            self.fail('x')\n"
+    "    def test_expr(self):\n"
+    "        with self.subTest(expr='f(x)'):\n"
+    "            self.fail('x')\n"
+    "    def test_bracket(self):\n"
+    "        with self.subTest('a]b'):\n"
+    "            self.fail('x')\n"
+    "    def test_newline(self):\n"
+    "        with self.subTest('a\\nb'):\n"
+    "            self.fail('x')\n"
+)
+
+
+def test_subtest_reprs_with_brackets_and_parens_stay_red_next_to_a_listed_failure(tmp_path):
+    prefix = make_prefix(tmp_path)
+    repo = make_repo(tmp_path, prefix, TRICKY_SUBTESTS)
+    names = ("pair", "expr", "bracket", "newline")
+    listed = "".join(
+        f"- id: tests/test_sample.py::T::test_{n}\n  reason: r\n  follow_up: CAM-1\n"
+        "  owner: o\n  remove_when: w\n"
+        for n in names[:1]
+    )
+    (repo / "qualification/quality/known-failures.yml").write_text(listed)
+    commit_all(repo)
+    out = tmp_path / "a.json"
+    assert run(repo, prefix, out) == 1
+    document = json.loads(out.read_text())
+    for name in names[1:]:
+        assert document["results"][f"tests/test_sample.py::T::test_{name}"] == "fail"
+    assert "tests/test_sample.py::T::test_pair" not in document["unlisted_failures"]
+    assert len(document["unlisted_failures"]) == 3

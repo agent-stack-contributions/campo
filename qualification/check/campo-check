@@ -23,11 +23,12 @@ PREFIX = Path("/opt/campo-check")
 TASKS = ("code", "architecture", "docs", "security", "regressions")
 PIN = "catalog/check-image.yml"
 KNOWN = "qualification/quality/known-failures.yml"
-# pytest 9 prints subtests as `SUBFAILED(i=1) <id>` and `SUBFAILED[msg] (i=1) <id>`.
-OUTCOME = re.compile(
-    r"^(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS|SUBPASSED|SUBFAILED|SUBSKIPPED|SUBXFAIL|SUBXPASS)"
-    r"(?:\[[^\]]*\])?(?: ?\([^)]*\))? (\S.*?)(?: - .*)?$"
-)
+# Subtest lines (`SUBFAILED(i=1) <id>`, `SUBFAILED[<repr of msg>] (i=1) <id>`) embed raw
+# reprs that can contain `]`, `)` or spaces, so they are not parsed with a pattern.
+# They are attributed to a parent node that has its own PASSED/FAILED line.
+OUTCOME = re.compile(r"^(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS) (\S.*?)(?: - .*)?$")
+SUBFAILED = re.compile(r"^SUBFAILED(?=[\[( ])")
+SUBTESTS_NODE = "pytest#subtests"
 PYTEST_OK = (0, 1)  # 0 all passed, 1 some tests failed; anything else is not a verdict
 MISSING_TOOL = 127
 EXIT_RED, EXIT_ENV = 1, 3
@@ -240,24 +241,29 @@ def run_command(args):
                 f"{(pytest.stdout + pytest.stderr).strip()[-300:]}"
             )
         pytest_failed = False
-        for line in pytest.stdout.splitlines():
+        lines = pytest.stdout.splitlines()
+        for line in lines:
             match = OUTCOME.match(line)
             if match:
                 state = {
                     "PASSED": "pass",
-                    "SUBPASSED": "pass",
                     "XPASS": "pass",  # non-strict; a strict XPASS is reported as FAILED
-                    "SUBXPASS": "pass",
                     "SKIPPED": "skip",
-                    "SUBSKIPPED": "skip",
                     "XFAIL": "skip",
-                    "SUBXFAIL": "skip",
                 }
                 outcome = state.get(match.group(1), "fail")
-                # A failing subtest must not be overwritten by a passing parent.
-                if results.get(match.group(2)) != "fail":
-                    results[match.group(2)] = outcome
+                results[match.group(2)] = outcome
                 pytest_failed = pytest_failed or outcome == "fail"
+        for index, line in enumerate(lines):
+            if SUBFAILED.match(line):
+                pytest_failed = True
+                # A message repr may contain a newline: the block runs to the next report line.
+                block = [line]
+                for more in lines[index + 1 :]:
+                    if OUTCOME.match(more) or SUBFAILED.match(more) or not more.strip():
+                        break
+                    block.append(more)
+                results[attribute_subtest("\n".join(block), results)] = "fail"
         # The exit code and the parsed report must agree, or we have no verdict.
         if (pytest.returncode == 1) != pytest_failed:
             raise EnvironmentUnusable(
@@ -288,6 +294,18 @@ def run_command(args):
     red = document["unlisted_failures"] or document["stale_entries"]
     print(f"{commit} {'red' if red else 'green'}: {out}")
     return EXIT_RED if red else 0
+
+
+def attribute_subtest(line, results):
+    """Return the parent node a SUBFAILED line belongs to (longest id the line ends with)."""
+    best = None
+    for node in results:
+        if node.startswith("tests/") or "::" in node:
+            if (re.search(rf"[\s\]\)]{re.escape(node)}(?: - |\s*$)", line)) and (
+                best is None or len(node) > len(best)
+            ):
+                best = node
+    return best or SUBTESTS_NODE
 
 
 def compare_command(args):
