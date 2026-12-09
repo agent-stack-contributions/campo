@@ -151,7 +151,7 @@ def test_starter_agent_has_one_hour_for_a_run(tmp_path, monkeypatch):
         services.Api("http://127.0.0.1"), "company", "project", tmp_path, "fixture"
     )
 
-    assert config["timeoutSec"] == 3600
+    assert config["timeoutSec"] == 14400
 
 
 @pytest.mark.parametrize("cached", [False, True])

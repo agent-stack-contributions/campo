@@ -133,7 +133,7 @@ def test_two_organizations_are_configuration_only_and_paused_by_default(tmp_path
             manager = next(a for a in owned if a["metadata"]["profile"] == parent)
             report = next(a for a in owned if a["metadata"]["profile"] == child)
             assert report["reportsTo"] == manager["id"]
-            assert manager["adapterConfig"]["timeoutSec"] == 3600
+            assert manager["adapterConfig"]["timeoutSec"] == 14400
             assert report["adapterConfig"]["timeoutSec"] == 5400
             assert all(
                 a["status"] == "paused" and a["permissions"]["canCreateAgents"] is False

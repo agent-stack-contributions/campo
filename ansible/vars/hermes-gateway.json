@@ -1,3 +1,3 @@
 {
-  "stack_hermes_gateway_timeout_seconds": 3600
+  "stack_hermes_gateway_timeout_seconds": 14400
 }
