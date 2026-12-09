@@ -1,5 +1,5 @@
-# Non-reference: the pinned check image (catalog/check-image.yml) defines green.
-# This workflow is a second environment and must never be a required status.
+# Non-reference: the pinned check image (catalog/check-image.yml) defines the
+# offline check environment; GitHub Actions runs this workflow alongside it.
 name: Deterministic quality
 "on":
   pull_request: {}
