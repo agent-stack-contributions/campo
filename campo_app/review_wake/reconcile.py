@@ -97,6 +97,9 @@ def http(origin: str, header: str, extra: dict[str, str] | None = None) -> Call:
 
 def pages(forge: Call, path: str) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
+    # Safety bound (~50k items) against a misbehaving server returning full pages
+    # forever. Fail loudly if reached instead of silently skipping PRs; if a repository
+    # legitimately exceeds this, raise the cap or follow Link headers and test it.
     for page in range(1, 1000):
         batch = forge(
             f"{path}{'&' if '?' in path else '?'}"
@@ -104,8 +107,8 @@ def pages(forge: Call, path: str) -> list[dict[str, Any]]:
         )
         rows += batch
         if len(batch) < PAGE:
-            break
-    return rows
+            return rows
+    raise RuntimeError(f"GET {path} exceeded 1000-page safety limit")
 
 
 def reviewed(reviews: list[dict[str, Any]], head: str, author: str = "") -> bool:
