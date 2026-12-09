@@ -111,6 +111,9 @@ def known_failures(checkout):
 def tool_dirs(prefix):
     prefix = Path(prefix)
     dirs = [prefix / "venv/bin", prefix / "node_modules/.bin", prefix / "bin"]
+    # mise 2026.11 places lychee under .mise-bins and shellcheck under a nested
+    # version dir; Python glob skips dotfiles unless named explicitly. If a mise
+    # upgrade changes this on-disk layout, those tools go missing and run exits 3.
     for pattern in (
         "mise/installs/*/*/bin",
         "mise/installs/*/*/.mise-bins",
