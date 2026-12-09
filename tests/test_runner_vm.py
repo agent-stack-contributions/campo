@@ -10,7 +10,7 @@ from typing import Any, cast
 
 import pytest
 
-from campo_app.sandbox import actions, cli, runner_vm, testenv
+from campo_app.sandbox import actions, cli, lifecycle, runner_vm, settings, testenv
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_ID = "sha256:" + "c" * 64
@@ -311,3 +311,52 @@ def test_no_repository_is_hardcoded():
         text = (ROOT / "campo_app/sandbox" / module).read_text()
         assert "campo-team/campo" not in text
         assert "ubuntu-" not in text
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected_retired"),
+    [("install", True), ("upgrade", True), ("reconfigure", False), ("resume", False)],
+)
+def test_apply_retires_runner_vm_only_on_install_and_upgrade(
+    monkeypatch, tmp_path, mode, expected_retired
+):
+    lab = cli.Sandbox("limactl", tmp_path, "campo-test")
+    lab.state.write_text(json.dumps({"instance_id": "abc"}))
+    runner_dir = runner_vm.directory(lab)
+    runner_dir.mkdir()
+    retired: list[tuple[Path, bool]] = []
+
+    class Stop(RuntimeError):
+        pass
+
+    monkeypatch.setattr(lifecycle, "sandbox_settings", lambda _lab, _file: {})
+    monkeypatch.setattr(lifecycle, "clear_completed", lambda _lab: None)
+    monkeypatch.setattr(
+        lifecycle, "operation", lambda _lab, _desired: (mode, {"revision": "abc123"})
+    )
+    monkeypatch.setattr(
+        lifecycle,
+        "pending_target",
+        lambda _lab, _mode, proposed, _desired: dict(proposed),
+    )
+    monkeypatch.setattr(lab, "validate_revision", lambda _rev: None)
+    monkeypatch.setattr(lab, "release_source", lambda _rev: "/src")
+    monkeypatch.setattr(lifecycle, "preflight_models", lambda _target: {})
+    monkeypatch.setattr(
+        runner_vm,
+        "destroy",
+        lambda _lab, path, *, withdraw: retired.append((path, withdraw)),
+    )
+    monkeypatch.setattr(
+        lifecycle,
+        "snapshot_before_update",
+        lambda *_a, **_k: (_ for _ in ()).throw(Stop()),
+    )
+    monkeypatch.setattr(
+        settings,
+        "atomic_json",
+        lambda *_a, **_k: (_ for _ in ()).throw(Stop()),
+    )
+    with pytest.raises(Stop):
+        lifecycle.apply(lab, tmp_path / "sandbox.yml")
+    assert retired == ([(runner_dir, False)] if expected_retired else [])

@@ -35,6 +35,9 @@ INSTALL = "/opt/campo-runner"
 # The runner timeout must stay at least twice the measured campo-check time.
 JOB_TIMEOUT = "1h"
 # Anonymous volumes (not tmpfs): Docker CopyToContainer writes /var/run/act scripts.
+# Offline execute runs as USER 65534; LAN source/publish start as root and drop to
+# 65534 via setpriv (SETUID/SETGID). CHOWN is omitted so jobs stay least-privilege;
+# the runner's chown /workspace warning is non-fatal (retest execute + publish if changed).
 JOB_OPTIONS = (
     "--read-only --tmpfs=/tmp:rw,nosuid,nodev,size=1g -v /run/act -v /workspace "
     "--cap-drop=ALL --cap-add=SETUID --cap-add=SETGID "
@@ -339,20 +342,24 @@ def create(lab: "Sandbox", args: argparse.Namespace) -> None:
         )
     size = (config.get("actions") or {}).get("runner", actions.DEFAULT_RUNNER)
     pin = runner_pin()
+    # Base image FROM digest is pinned in qualification/ci/forgejo-runner.Dockerfile;
+    # built locally per host (no catalog pin) and verified by --base-image-id at boot.
+    # A wrong base image could break source/publish or expose LAN tokens.
     ids = {
         "campo-offline": check_image_id(args.check_image_id),
         "campo-lan": args.base_image_id,
     }
     if not IMAGE_ID.fullmatch(ids["campo-lan"]):
         raise ValueError("Use a full runner base image ID such as sha256:<64 hex>.")
-    images = args.images.resolve(strict=True)
+    images, proxy = (
+        args.images.resolve(strict=True),
+        packages.request(config.get("packages")),
+    )
     tags = image_tags(images, ids)
-    proxy = packages.request(config.get("packages"))
     if not Path("/usr/bin/nc").is_file():
         raise RuntimeError("Install netcat-openbsd on the host to relay Forgejo.")
     target = directory(lab)
-    # Stateless: a create always replaces the VM and its registrations.
-    if target.exists():
+    if target.exists():  # Stateless: always replace the VM and its registrations.
         testenv.remove(target)
     target.mkdir(parents=True, mode=0o700)
     instance = token_hex(4)
@@ -362,18 +369,10 @@ def create(lab: "Sandbox", args: argparse.Namespace) -> None:
         base = testenv.prepare_disk(target, args.disk, DISK_MAX_GIB)
         registered = enroll(lab, request | {"action": "enroll"})["runners"]
         forge_port = int(config["ports"]["forgejo"])
-        testenv.write_seed(
-            target,
-            f"runner-{instance}",
-            seed_config(
-                forge_port,
-                registered,
-                {"tags": tags, "ids": ids},
-                pin["sha256"],
-                proxy,
-            ),
-            role="runner",
+        seed = seed_config(
+            forge_port, registered, {"tags": tags, "ids": ids}, pin["sha256"], proxy
         )
+        testenv.write_seed(target, f"runner-{instance}", seed, role="runner")
         settings.atomic_json(
             target / "environment.json",
             {
