@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode, urlsplit
 
-from campo_app.sandbox import managed_models, organization, team
+from campo_app.sandbox import hermes_dashboard, managed_models, team
 from campo_app.sandbox.release import ROOT
 from campo_app.sandbox.services import Api, ApiError, container, docker, wait
 
@@ -205,20 +205,10 @@ def worker(
 
 def install_secretary(directory: Path, agent: dict[str, Any]) -> None:
     instructions = (ROOT / "recipes/board-governance/secretary.md").read_text()
-    docker(
-        "exec",
-        "-i",
-        container("paperclip", "server"),
-        "node",
-        "-e",
-        organization.CONFIGURE_PROFILE,
-        data=json.dumps(
-            {
-                "slot": managed_models.slot_for(directory, agent),
-                "profile": "paperclip-" + agent["id"],
-                "instructions": instructions,
-            }
-        ),
+    hermes_dashboard.put_soul(
+        managed_models.slot_for(directory, agent),
+        "paperclip-" + agent["id"],
+        instructions,
     )
 
 
