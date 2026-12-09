@@ -4,8 +4,8 @@
 # verified build (recipes/runtime-images/build.sh check TAG). Until an operator
 # records them, both stay "unbuilt" and the campo-check tree check exits 3.
 check_image:
-  image_id: unbuilt
-  tree: unbuilt
+  image_id: sha256:c41620491fa024d3b3b3ae3fb97c1812c72db640a89a15a05b2991656caa183e
+  tree: sha256:aedf173cf1d43f6610c36f64d093ac863f8cfac380eedd3df7a4d041522a4efa
   inputs:
     mise.toml: sha256:2db87037bf93c60602fb4c34320253b9c56a354bdf346ce267e43f653f8b745d
     mise.lock: sha256:8626dc5406b714f9cdcc1e24a1207eb86992bb282a52fa3e93aceb9f905dd888
