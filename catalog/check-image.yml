@@ -1,0 +1,20 @@
+---
+# Pin for the one check image (CAM-21). `inputs` is refreshed with
+# `qualification/check/campo-check inputs`; `image_id` and `tree` come from a
+# verified build (recipes/runtime-images/build.sh check TAG). Until an operator
+# records them, both stay "unbuilt" and the campo-check tree check exits 3.
+check_image:
+  image_id: unbuilt
+  tree: unbuilt
+  inputs:
+    mise.toml: sha256:2db87037bf93c60602fb4c34320253b9c56a354bdf346ce267e43f653f8b745d
+    mise.lock: sha256:8626dc5406b714f9cdcc1e24a1207eb86992bb282a52fa3e93aceb9f905dd888
+    requirements.lock: sha256:85a7673c083bf70b6a380bcc1b7db4ec6988857d6f1731c6e8d0248990517fa8
+    requirements-sandbox.txt: sha256:c1d84b80db8e5d2ab59e5f589b400ff6caf993125568b138a1428322f93712a9
+    requirements-dev.txt: sha256:8178b75cb085065e3cb21405154a906be51ca7c4c02939bd93bc79ac9d9606cc
+    package.json: sha256:71eb6470a3fb6fcf4b6b5512037401fc30783f21fbbb99653f134144ee2547ff
+    package-lock.json: sha256:a71185c0a8ed37dc602a8abc1be9f095f1872af82efef88759330fc2b901fdd1
+    requirements.yml: sha256:c8b3444440b4ec123b736e6ddf9552dbce80517fb21d65f66dd4f1ff24b33284
+    recipes/runtime-images/check.Dockerfile: sha256:bdfc7cf90b057bc10f27267f80f3e64dc10a8c32a521af1059ab8ac5ab6a87fe
+    qualification/check/campo-check: sha256:ffa2786f8d0992995170e5f69442c579a0fb7100cd04ebd2b0cc5bdbeb95c6e1
+    HERMES_BASE_IMAGE: nousresearch/hermes-agent@sha256:3e9fe4c6ef36490f43aa0d0d80f9df64e9c92a576eee3042f1a97c8813c05355

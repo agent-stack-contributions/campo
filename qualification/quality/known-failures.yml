@@ -1,0 +1,5 @@
+# Failures on main that the pinned check image still reports (CAM-21).
+# Every entry needs: id (pytest node ID or command ID such as quality:docs#3),
+# reason, follow_up (an open CAM task), owner and remove_when.
+# The entry count is capped by tests; raising the cap needs maintainer review.
+[]

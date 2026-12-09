@@ -6,9 +6,44 @@ recipe=$PWD
 . ./pins.env
 
 usage() {
-    printf 'Usage: %s paperclip|hermes baseline|managed|reporting-line IMAGE_TAG\n' "$0" >&2
+    printf 'Usage: %s paperclip|hermes baseline|managed|reporting-line IMAGE_TAG\n       %s check IMAGE_TAG\n' "$0" "$0" >&2
     exit 2
 }
+
+if [ "${1:-}" = check ]; then
+    [ "$#" = 2 ] || usage
+    umask 077
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    root=$(cd "$recipe/../.." && pwd)
+    for value in CHECK_MISE_VERSION CHECK_MISE_SHA256 CHECK_GALAXY_COMMUNITY_DOCKER_SHA256 CHECK_GALAXY_LIBRARY_INVENTORY_FILTERING_SHA256; do
+        eval "[ -n \"\${$value:-}\" ]" || {
+            printf 'pins.env does not pin %s; pin it before building the check image\n' "$value" >&2
+            exit 1
+        }
+    done
+    for file in mise.toml mise.lock requirements.lock requirements-sandbox.txt requirements-dev.txt requirements.yml package.json package-lock.json qualification/check/campo-check; do
+        mkdir -p "$work/context/$(dirname "$file")"
+        cp "$root/$file" "$work/context/$file"
+    done
+    docker buildx build \
+        --platform linux/amd64 \
+        --target check \
+        --build-arg "BASE_IMAGE=$HERMES_BASE_IMAGE" \
+        --build-arg "SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH" \
+        --build-arg "MISE_VERSION=$CHECK_MISE_VERSION" \
+        --build-arg "MISE_SHA256=$CHECK_MISE_SHA256" \
+        --build-arg "GALAXY_COMMUNITY_DOCKER_SHA256=$CHECK_GALAXY_COMMUNITY_DOCKER_SHA256" \
+        --build-arg "GALAXY_LIBRARY_INVENTORY_FILTERING_SHA256=$CHECK_GALAXY_LIBRARY_INVENTORY_FILTERING_SHA256" \
+        --provenance=false \
+        --output "type=docker,rewrite-timestamp=true,dest=$work/image.tar" \
+        --tag "$2" \
+        --metadata-file "$work/image.json" \
+        --file "$recipe/check.Dockerfile" "$work/context"
+    docker load -i "$work/image.tar"
+    cat "$work/image.json"
+    exit 0
+fi
 
 [ "$#" = 3 ] || usage
 component=$1

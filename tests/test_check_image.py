@@ -1,0 +1,215 @@
+"""Hold the pinned check image, its entry point and the known-failure list to the spec."""
+
+import hashlib
+import json
+import re
+import subprocess
+import sys
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "qualification/check/campo-check"
+KNOWN_FAILURE_CAP = 0  # Quality raises this when it signs off the baseline.
+ENTRY_FIELDS = {"id", "reason", "follow_up", "owner", "remove_when"}
+
+
+def load_entry_point():
+    loader = SourceFileLoader("campo_check", str(SCRIPT))
+    module = module_from_spec(spec_from_loader("campo_check", loader))
+    loader.exec_module(module)
+    return module
+
+
+check = load_entry_point()
+
+
+def git(cwd, *args):
+    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)  # noqa: S603, S607
+
+
+def make_prefix(tmp_path, tree_text="tree"):
+    prefix = tmp_path / "prefix"
+    (prefix / "venv/bin").mkdir(parents=True)
+    wrapper = prefix / "venv/bin/python"
+    wrapper.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    wrapper.chmod(0o755)
+    (prefix / "MANIFEST").write_text(tree_text)
+    return prefix
+
+
+def make_repo(tmp_path, prefix, tests, known="[]\n", pinned=None):
+    repo = tmp_path / "repo"
+    (repo / "catalog").mkdir(parents=True)
+    (repo / "qualification/quality").mkdir(parents=True)
+    (repo / "tests").mkdir()
+    tasks = "".join(
+        f'[tasks."quality:{name}"]\nrun = "true"\n\n' for name in check.TASKS
+    )
+    (repo / "mise.toml").write_text(tasks)
+    tree = (
+        pinned
+        or "sha256:" + hashlib.sha256((prefix / "MANIFEST").read_bytes()).hexdigest()
+    )
+    (repo / "catalog/check-image.yml").write_text(f"check_image:\n  tree: {tree}\n")
+    (repo / "qualification/quality/known-failures.yml").write_text(known)
+    (repo / "tests/test_sample.py").write_text(tests)
+    git(repo, "init", "-q")
+    git(repo, "add", ".")
+    git(
+        repo,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.test",
+        "commit",
+        "-qm",
+        "base",
+    )
+    return repo
+
+
+def run(repo, prefix, out):
+    return check.main(
+        [
+            "--prefix",
+            str(prefix),
+            "run",
+            "HEAD",
+            "--source",
+            str(repo),
+            "--output",
+            str(out),
+        ]
+    )
+
+
+PASSING = "def test_a():\n    pass\n"
+FAILING = PASSING + "def test_b():\n    assert False\n"
+
+
+def test_green_when_everything_passes(tmp_path):
+    prefix = make_prefix(tmp_path)
+    repo = make_repo(tmp_path, prefix, PASSING)
+    assert run(repo, prefix, tmp_path / "a.json") == 0
+
+
+def test_unlisted_failure_is_red(tmp_path):
+    prefix = make_prefix(tmp_path)
+    repo = make_repo(tmp_path, prefix, FAILING)
+    assert run(repo, prefix, tmp_path / "a.json") == 1
+    document = json.loads((tmp_path / "a.json").read_text())
+    assert document["unlisted_failures"] == ["tests/test_sample.py::test_b"]
+
+
+def test_listed_failure_is_green_and_stale_entry_is_red(tmp_path):
+    prefix = make_prefix(tmp_path)
+    known = "- id: tests/test_sample.py::test_b\n  reason: r\n"
+    repo = make_repo(tmp_path, prefix, FAILING, known=known)
+    assert run(repo, prefix, tmp_path / "a.json") == 0
+    stale = tmp_path / "stale"
+    stale.mkdir()
+    repo = make_repo(stale, prefix, PASSING, known=known)
+    assert run(repo, prefix, stale / "a.json") == 1
+    document = json.loads((stale / "a.json").read_text())
+    assert document["stale_entries"] == ["tests/test_sample.py::test_b"]
+
+
+def test_wrong_tree_exits_3_and_produces_no_results(tmp_path):
+    prefix = make_prefix(tmp_path)
+    repo = make_repo(tmp_path, prefix, PASSING, pinned="sha256:" + "0" * 64)
+    assert run(repo, prefix, tmp_path / "a.json") == 3
+    assert not (tmp_path / "a.json").exists()
+
+
+def test_shallow_clone_exits_3(tmp_path):
+    prefix = make_prefix(tmp_path)
+    repo = make_repo(tmp_path, prefix, PASSING)
+    shallow = tmp_path / "shallow"
+    git(tmp_path, "clone", "-q", "--depth=1", f"file://{repo}", str(shallow))
+    assert run(shallow, prefix, tmp_path / "a.json") == 3
+
+
+def test_caller_run_gates_are_ignored(tmp_path, monkeypatch):
+    monkeypatch.setenv("RUN_DOCKER_TESTS", "1")
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid")
+    monkeypatch.setenv("PIP_INDEX_URL", "http://index.invalid")
+    env = check.clean_env(make_prefix(tmp_path), tmp_path, tmp_path)
+    assert not [name for name in env if name.startswith("RUN_")]
+    assert {"HTTPS_PROXY", "PIP_INDEX_URL"}.isdisjoint(env)
+
+
+def test_compare_exits_0_only_for_identical_results(tmp_path):
+    base = {"commit": "c", "tree": "t", "results": {"x": "pass", "y": "fail"}}
+    other = {**base, "results": {"x": "pass", "y": "pass"}}
+    paths = []
+    for index, document in enumerate((base, base, other)):
+        path = tmp_path / f"{index}.json"
+        path.write_text(json.dumps(document))
+        paths.append(str(path))
+    assert check.main(["compare", paths[0], paths[1]]) == 0
+    assert check.main(["compare", paths[0], paths[2]]) == 1
+
+
+def test_pin_inputs_match_the_files():
+    """A lockfile, Dockerfile or entry-point change without a re-pin is red."""
+    pinned = yaml.safe_load((ROOT / "catalog/check-image.yml").read_text())[
+        "check_image"
+    ]
+    assert pinned["inputs"] == check.input_digests(ROOT)
+
+
+def test_unbuilt_pin_is_the_only_unpinned_state():
+    pinned = yaml.safe_load((ROOT / "catalog/check-image.yml").read_text())[
+        "check_image"
+    ]
+    for field in ("image_id", "tree"):
+        assert pinned[field] == "unbuilt" or re.fullmatch(
+            r"sha256:[0-9a-f]{64}", pinned[field]
+        )
+
+
+def test_known_failures_are_bounded_and_complete():
+    entries = yaml.safe_load(
+        (ROOT / "qualification/quality/known-failures.yml").read_text()
+    )
+    assert isinstance(entries, list)
+    assert len(entries) <= KNOWN_FAILURE_CAP
+    for entry in entries:
+        assert set(entry) == ENTRY_FIELDS
+        assert all(str(value).strip() for value in entry.values())
+        assert re.fullmatch(r"CAM-\d+", entry["follow_up"])
+
+
+def test_audit_is_not_part_of_check_or_security():
+    import tomllib
+
+    tasks = tomllib.loads((ROOT / "mise.toml").read_text())["tasks"]
+    assert "quality:audit" not in tasks["check"]["depends"]
+    assert not [c for c in tasks["quality:security"]["run"] if "audit" in c]
+    assert any("pip-audit" in c for c in tasks["quality:audit"]["run"])
+
+
+def test_new_paths_have_explicit_owners():
+    owners = (ROOT / ".github/CODEOWNERS").read_text()
+    for path in (
+        "/catalog/check-image.yml",
+        "/recipes/runtime-images/check.Dockerfile",
+        "/qualification/check/",
+    ):
+        assert f"\n{path} @henss" in owners
+
+
+def test_dockerfile_verifies_galaxy_hashes_and_drops_privileges():
+    text = (ROOT / "recipes/runtime-images/check.Dockerfile").read_text()
+    assert text.count("sha256sum -c") >= 2
+    assert "USER 65534:65534" in text
+    assert "ENTRYPOINT []" in text
+
+
+def test_reference_workflow_is_marked_non_reference():
+    text = (ROOT / ".github/workflows/quality.yml").read_text()
+    assert "Non-reference" in text

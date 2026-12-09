@@ -1,7 +1,8 @@
 # Quality checks
 
-This policy applies before the first public release. Existing code must pass; the
-project has no baseline that exempts old defects. A green source check doesn't prove a
+This policy applies before the first public release. Existing code must pass. The only
+exemption is the bounded known-failure list in `qualification/quality/known-failures.yml`;
+every entry names an open follow-up, an owner and a removal condition. A green source check doesn't prove a
 deployment, a model run or a full-stack restore.
 
 ## Install and run
@@ -21,6 +22,24 @@ mise exec -- python -m pytest -q
 apply safe Python fixes and format authored files. Inspect and stage those edits before
 committing again. Hooks don't stage changes for you. CI repeats the checks even if a
 caller skips a local hook.
+
+## One pinned check environment
+
+`catalog/check-image.yml` pins the one image that defines green. It is built `FROM` the
+pinned Hermes base so the OS matches the workers, and it adds one layer, `/opt/campo-check`.
+All consumers call `/opt/campo-check/bin/campo-check`:
+
+- Authors run the staged tool tree read-only in their worker:
+  `/opt/campo-check/bin/campo-check run`.
+- Reviewers run the image in a credential-free place, never in their own worker:
+  `docker run --rm --network=none --user 65534:65534 --cap-drop=ALL --read-only IMAGE_ID`.
+- `./campo` builds and stages the image. It doesn't run checks.
+- `campo-check compare A.json B.json` exits 0 only when two runs of one commit match.
+
+Exit 0 means failures equal the known-failure list, 1 means red (an unlisted failure or a
+stale entry) and 3 means the environment is unusable. Exit 3 never produces results.
+`quality:audit` (pip-audit, npm audit) needs a network and isn't part of `check`.
+`.github/workflows/quality.yml` is a second environment and isn't the reference.
 
 ## What must pass
 
