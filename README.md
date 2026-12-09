@@ -176,6 +176,8 @@ connect standing Hermes profiles to Paperclip. For managers who need to hire oth
 agents, follow the [managed-profile example](examples/native-hermes-hire/README.md). It
 shows a hire, a task report and retirement.
 
+Wake a reviewer on each new commit with the [review wake-up](docs/review-wake.md).
+
 Use the [native Forgejo policy](docs/forgejo-delivery.md) to require checks and an
 independent review before merge. For an existing repository, check its runner and
 credentials before switching delivery. The optional
