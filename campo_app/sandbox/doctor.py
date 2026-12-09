@@ -205,7 +205,9 @@ def check_image_results(
                 "check-environment",
                 "check image",
                 True,
-                f"no {CHECK_IMAGE_PIN} in this revision; nothing to reach",
+                f"no {CHECK_IMAGE_PIN} in this revision, so image readiness is unchecked",
+                f"Add {CHECK_IMAGE_PIN} with a pinned check image ID to enable this check.",
+                skipped=True,
             )
         ]
     image = pinned_image(root)

@@ -199,14 +199,15 @@ the service, the role or object, the capability and the fix. It checks:
 - The Paperclip review gate: the project has an active lead and an independent reviewer,
   and the merge allowlist restricts `main` to the owner. Without a reviewer, `in_review`
   returns HTTP 422.
-- Check-environment readiness: the pinned check image in `catalog/check-image.yml`
-  exists on the Docker host, and the Runner's Docker host isn't the workers' host. Set
-  `CAMPO_RUNNER_DOCKER_HOST` where you know the Runner config, and
-  `CAMPO_WORKER_DOCKER_HOST` (or `DOCKER_HOST`) for the workers, in the environment
-  doctor runs in. When both name the same host, or the workers use the default socket
-  the Runner also uses, doctor fails. When `CAMPO_RUNNER_DOCKER_HOST` isn't set, doctor
-  can't see the Runner's config, so it prints `SKIP` with a fix line instead of a
-  `PASS`. A skip doesn't fail the run.
+- Check-environment readiness: when `catalog/check-image.yml` exists in the revision,
+  doctor verifies the pinned check image exists on the Docker host (when the pin file is
+  absent, doctor prints `SKIP` with a fix line instead of `PASS`). It also checks that
+  the Runner's Docker host isn't the workers' host. Set `CAMPO_RUNNER_DOCKER_HOST` where
+  you know the Runner config, and `CAMPO_WORKER_DOCKER_HOST` (or `DOCKER_HOST`) for the
+  workers, in the environment doctor runs in. When both name the same host, or the
+  workers use the default socket the Runner also uses, doctor fails. When
+  `CAMPO_RUNNER_DOCKER_HOST` isn't set, doctor can't see the Runner's config, so it
+  prints `SKIP` with a fix line instead of a `PASS`. A skip doesn't fail the run.
 
 Doctor doesn't run `mise run check`; the check image does. It never runs the recovery
 drills, which change state. Those run in the disposable test suite

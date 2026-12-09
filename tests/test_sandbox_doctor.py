@@ -166,7 +166,9 @@ def pin(root: Path, image_id: str) -> None:
 def test_check_image_states(tmp_path):
     (result,) = doctor.check_image_results(tmp_path)
     assert result.ok
-    assert "nothing to reach" in result.detail
+    assert result.skipped
+    assert str(result).startswith("SKIP check-environment check image")
+    assert "unchecked" in result.detail
     pin(tmp_path, "unbuilt")
     (result,) = doctor.check_image_results(tmp_path)
     assert not result.ok
