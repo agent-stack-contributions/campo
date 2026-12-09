@@ -26,7 +26,7 @@ from uuid import UUID
 from campo_app.forgejo_access import check
 from campo_app.sandbox import organization, sync_review, team
 from campo_app.sandbox.release import ROOT
-from campo_app.sandbox.services import Api, ApiError, docker
+from campo_app.sandbox.services import Api, ApiError, container, docker
 
 ACCESS_FIXES = {
     "credential": "Re-enroll the role: run `./campo sandbox repo add NAME ALIAS PATH` "
@@ -248,8 +248,18 @@ def render(results: Sequence[Result]) -> str:
     return "\n".join(lines)
 
 
-def forgejo_operator(directory: Path) -> Api:
-    api = Api(team.FORGE_ORIGIN)
+def forge_origin() -> str:
+    """Resolve Forgejo's published loopback origin, falling back to team.FORGE_ORIGIN."""
+    try:
+        published = docker("port", container("forgejo", "forgejo"), "3000/tcp")
+    except (OSError, RuntimeError):
+        return team.FORGE_ORIGIN
+    first = published.strip().splitlines()[0] if published.strip() else ""
+    return f"http://{first}" if first else team.FORGE_ORIGIN
+
+
+def forgejo_operator(directory: Path, origin: str | None = None) -> Api:
+    api = Api(origin or forge_origin())
     token = (directory / "secrets/operator").read_text().strip()
     api.headers["Authorization"] = "token " + token
     return api
@@ -288,11 +298,12 @@ def collect(directory: Path) -> list[Result]:
             # No token: the shared check reports the credential failure for the role,
             # and the review gate and the environment are still checked.
             token = None
+        origin = forge_origin()
         roles = {"developer": (token, login)}
-        results += access_results(team.FORGE_ORIGIN, full, roles)
+        results += access_results(origin, full, roles)
         try:
             rules = organization.merge_rules(
-                forgejo_operator(directory),
+                forgejo_operator(directory, origin),
                 f"/api/v1/repos/{full}/branch_protections/main",
             )
         except ApiError as error:

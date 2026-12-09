@@ -216,7 +216,9 @@ def test_collect_changes_nothing(tmp_path, monkeypatch):
     managed = {"companyId": "c", "projectId": "p"}
     monkeypatch.setattr(sync_review, "owner", lambda directory: (Paperclip(), managed))
     monkeypatch.setattr(team, "admitted_repository", lambda directory: "project")
-    monkeypatch.setattr(doctor, "forgejo_operator", lambda directory: Operator())
+    monkeypatch.setattr(
+        doctor, "forgejo_operator", lambda directory, origin=None: Operator()
+    )
     from campo_app.sandbox import lead_access
 
     monkeypatch.setattr(lead_access, "profile_token", lambda: "dev-token")
@@ -276,7 +278,7 @@ def test_an_unreadable_lead_token_fails_that_role_and_the_rest_still_runs(
     managed = {"companyId": "c", "projectId": "p"}
     monkeypatch.setattr(sync_review, "owner", lambda d: (Paperclip(), managed))
     monkeypatch.setattr(team, "admitted_repository", lambda d: "project")
-    monkeypatch.setattr(doctor, "forgejo_operator", lambda d: Operator())
+    monkeypatch.setattr(doctor, "forgejo_operator", lambda d, origin=None: Operator())
     monkeypatch.setattr(team, "ORGANIZATION", REPO.split("/")[0])
     monkeypatch.setattr(doctor, "ROOT", tmp_path)
     from campo_app.sandbox import lead_access
