@@ -740,6 +740,26 @@ operator does both outside the workers, after the maintenance window in
 repository's Runner registrations the next time Campo prepares it. Remove the key before
 downgrading to a release that doesn't know it.
 
+### The repository check workflow
+
+An admitted repository supplies the check it runs in `.forgejo/workflows/check.yml`.
+
+The file runs local shell commands, so no lane needs the internet and no third-party
+action runs. It lives on the default branch, and its `pull_request_target` reads the
+pull request's exact head commit. A candidate can't change the file or the commit it
+selects.
+
+The first job fetches that commit over the network lane with a read token and stores the
+full history in one per-run named volume. The second job checks that copy on the offline
+lane, with no network, no token and no Docker socket, and writes a machine-readable
+report to the same volume. The third job reads the offline job's exit code and posts the
+`campo/check` commit status with `VERIFIER_TOKEN`. Exit 0 posts `success`, exit 1 posts
+`failure`, and an unusable environment posts `error`. A missing status keeps the merge
+held.
+
+The Runner operator admits the volume pattern in the Runner's `valid_volumes` and
+registers both lanes with the pinned check image (`docs/quality.md`).
+
 ### Refresh an imported repository
 
 After updating your source checkout, bring the sandbox's copy up to date. Use

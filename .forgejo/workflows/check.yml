@@ -1,0 +1,178 @@
+# The offline check gate for a repository admitted to Forgejo Actions (CAM-22).
+#
+# Every step is a local shell command: no `uses:` runs, so no lane reaches the
+# internet for third-party code. The file lives on the default branch and a
+# `pull_request_target` reads the pull request's exact head commit, so a candidate
+# cannot change this file or the commit it selects.
+#
+# One named volume per run carries the pre-fetched commit from the network lane to
+# the offline lane and the machine-readable report back. The Runner operator admits
+# that volume pattern in `valid_volumes` and the lanes run the pinned check image.
+name: Campo check
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+env:
+  HEAD: ${{ github.event.pull_request.head.sha }}
+  REPOSITORY: ${{ github.repository }}
+  ORIGIN: ${{ github.server_url }}
+  CHECK: /opt/campo-check/bin/campo-check
+  CACHE: /cache
+
+concurrency:
+  group: campo-check
+  cancel-in-progress: false
+
+jobs:
+  source:
+    name: Export the exact commit
+    runs-on: campo-lan
+    timeout-minutes: 5
+    container:
+      volumes:
+        - campo-check-${{ github.run_id }}:/cache
+    outputs:
+      head: ${{ steps.export.outputs.head }}
+    steps:
+      - id: export
+        name: Fetch the exact head with the read token
+        env:
+          READ_TOKEN: ${{ secrets.READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          case "$HEAD" in
+            ""|*[!0-9a-f]*)
+              echo "refusing a head that is not lower-case hex: $HEAD" >&2
+              exit 1
+              ;;
+          esac
+          if [ "${#HEAD}" -ne 40 ]; then
+            echo "refusing a head that is not a full revision: $HEAD" >&2
+            exit 1
+          fi
+          rm -rf "$CACHE/repo" "$CACHE/report.json" "$CACHE/state"
+          mkdir -p "$CACHE"
+          # Execute runs as unprivileged UID 65534 and writes report.json into $CACHE.
+          chmod 0777 "$CACHE"
+          auth="$(printf '%s:%s' campo-verifier "$READ_TOKEN" | base64 | tr -d '\n')"
+          export GIT_TERMINAL_PROMPT=0
+          export GIT_CONFIG_COUNT=2
+          export GIT_CONFIG_KEY_0=http.extraHeader
+          export GIT_CONFIG_VALUE_0="Authorization: Basic $auth"
+          export GIT_CONFIG_KEY_1=credential.helper
+          export GIT_CONFIG_VALUE_1=""
+          # Drop to UID 65534 so the offline check container owns $CACHE/repo natively.
+          run_as_nobody() {
+            setpriv --reuid=65534 --regid=65534 --clear-groups "$@"
+          }
+          run_as_nobody git init --bare --quiet "$CACHE/repo"
+          run_as_nobody git --git-dir="$CACHE/repo" -c core.hooksPath=/dev/null fetch \
+            --no-tags --prune "$ORIGIN/$REPOSITORY.git" \
+            "+refs/heads/*:refs/heads/*" "$HEAD"
+          [ "$(run_as_nobody git --git-dir="$CACHE/repo" rev-parse "$HEAD^{commit}")" = "$HEAD" ]
+          [ "$(run_as_nobody git --git-dir="$CACHE/repo" rev-parse --is-shallow-repository)" = false ]
+          echo "head=$HEAD" >> "$GITHUB_OUTPUT"
+
+  execute:
+    name: Run the check on the offline lane
+    runs-on: campo-offline
+    needs: source
+    timeout-minutes: 30
+    container:
+      volumes:
+        - campo-check-${{ github.run_id }}:/cache
+    env:
+      GITHUB_TOKEN: ""
+      FORGEJO_TOKEN: ""
+    outputs:
+      exit: ${{ steps.check.outputs.exit }}
+    steps:
+      - id: check
+        name: Check the exported commit without credentials
+        run: |
+          set -uo pipefail
+          code=0
+          "$CHECK" run "$HEAD" --source "$CACHE/repo" --output "$CACHE/report.json" || code=$?
+          case "$code" in
+            0|1|3) ;;
+            *)
+              echo "campo-check exited with an unusable code: $code" >&2
+              code=3
+              ;;
+          esac
+          echo "exit=$code" >> "$GITHUB_OUTPUT"
+          exit 0
+
+  publish:
+    name: Post campo/check on the exact commit
+    runs-on: campo-lan
+    needs: [source, execute]
+    timeout-minutes: 5
+    container:
+      volumes:
+        - campo-check-${{ github.run_id }}:/cache
+    steps:
+      - name: Publish the commit status with the verifier token
+        env:
+          VERIFIER_TOKEN: ${{ secrets.VERIFIER_TOKEN }}
+          EXIT: ${{ needs.execute.outputs.exit }}
+        run: |
+          set -euo pipefail
+          case "${EXIT:-}" in
+            0)
+              state=success
+              description="campo-check passed on the exact commit"
+              ;;
+            1)
+              state=failure
+              description="campo-check found failures on the exact commit"
+              ;;
+            *)
+              state=error
+              description="check environment unusable on the exact commit"
+              ;;
+          esac
+          python3 -I - "$state" "$description" <<'PY'
+          import json
+          import os
+          import sys
+          import urllib.request
+
+          state, description = sys.argv[1], sys.argv[2]
+          origin = os.environ["ORIGIN"].rstrip("/")
+          repository = os.environ["REPOSITORY"]
+          commit = os.environ["HEAD"]
+          url = f"{origin}/api/v1/repos/{repository}/statuses/{commit}"
+          payload = json.dumps(
+              {
+                  "context": "campo/check",
+                  "state": state,
+                  "description": description,
+                  "target_url": f"{origin}/{repository}/actions",
+              }
+          ).encode()
+          request = urllib.request.Request(
+              url,
+              data=payload,
+              method="POST",
+              headers={
+                  "Authorization": "token " + os.environ["VERIFIER_TOKEN"],
+                  "Content-Type": "application/json",
+              },
+          )
+          with urllib.request.urlopen(request, timeout=30) as response:
+              if response.status not in (200, 201):
+                  raise SystemExit(f"status API answered {response.status}")
+          print(f"posted campo/check {state} on {commit}")
+          PY
+
+      - name: Clear the per-run volume
+        if: always()
+        run: >-
+          setpriv --reuid=65534 --regid=65534 --clear-groups rm -rf "$CACHE/repo"
+          "$CACHE/report.json" "$CACHE/state"

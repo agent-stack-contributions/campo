@@ -8,6 +8,7 @@ ignore:
   - .ansible
   - .mise
   - .github
+  - .forgejo
   - .vale
   - .venv
   - .pytest_cache
