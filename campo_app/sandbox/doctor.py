@@ -14,7 +14,6 @@ Exit code 0: every check passed. Exit code 1: at least one failed; each failure 
 the service, the role or object, the capability and the fix.
 """
 
-import json
 import os
 import re
 import sys
@@ -283,19 +282,11 @@ def collect(directory: Path) -> list[Result]:
         login = "pc-" + UUID(lead).hex if lead else None
         try:
             token = lead_access.profile_token()
-        except (OSError, ValueError, RuntimeError) as error:
-            # Keep going: the review gate and the environment can still be checked.
+        except (OSError, ValueError, RuntimeError):
+            # No token: the shared check reports the credential failure for the role,
+            # and the review gate and the environment are still checked.
             token = None
-            results.append(
-                Result(
-                    "forgejo",
-                    "role=developer capability=credential",
-                    False,
-                    f"the lead's token could not be read ({error})",
-                    ACCESS_FIXES["credential"],
-                )
-            )
-        roles = {"developer": (token, login)} if token else {}
+        roles = {"developer": (token, login)}
         results += access_results(team.FORGE_ORIGIN, full, roles)
         try:
             rules = organization.merge_rules(

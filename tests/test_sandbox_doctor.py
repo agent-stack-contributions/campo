@@ -106,7 +106,7 @@ def test_review_gate_fails_without_an_independent_reviewer():
 
 
 def test_a_terminated_reviewer_does_not_count():
-    rows = agents(LEAD) + [{"id": "gone", "status": "terminated"}]
+    rows = [*agents(LEAD), {"id": "gone", "status": "terminated"}]
     results = doctor.review_gate_results({"leadAgentId": LEAD}, rows, None)
     assert [item.subject for item in results if not item.ok] == ["reviewer"]
 
@@ -232,13 +232,14 @@ def test_collect_changes_nothing(tmp_path, monkeypatch):
     results = doctor.collect(tmp_path)
     assert all(method == "GET" for method, _ in sent)
     assert not [item for item in results if not item.ok], results
-    # Besides reads, Forgejo gets only the shared check's refused probes: an edit of a
-    # comment that doesn't exist (the scope probe) and an approval of the role's own PR.
+    # Besides reads, Forgejo gets only the shared check's refused scope probe: an edit of
+    # a comment that doesn't exist. Doctor never calls /user or creates a review.
+    assert not [p for _, p in forge.requests if p.endswith(("/user", "/reviews"))]
     writes = [r for r in forge.requests if r[0] != "GET"]
     assert [(m, p.rsplit("/", 2)[-2]) for m, p in writes if m == "PATCH"] == [
         ("PATCH", "comments")
     ]
-    assert all(p.endswith(("/2147483647", "/reviews")) for _, p in writes)
+    assert all(p.endswith("/2147483647") for _, p in writes)
 
 
 def test_cli_exposes_doctor_and_exits_with_the_guest_status(tmp_path, monkeypatch):

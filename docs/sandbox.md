@@ -189,10 +189,12 @@ the service, the role or object, the capability and the fix. It checks:
 
 - The standing lead's own Forgejo token (the `developer` role), through the shared
   access check (`campo_app/forgejo_access/check.py`): what the role may do, and what
-  Forgejo must refuse, such as a push to `main`, a merge or approving its own pull
-  request. Doctor first confirms the token belongs to the lead's account; a token that
-  belongs to someone else fails as `credential` and is never probed with an approval.
-  Reviewer profiles aren't checked yet. If the lead's token can't be read, that role
+  Forgejo must refuse, such as a push to `main` or a merge. Doctor never calls
+  `GET /user` or creates a review: the roles hold no `read:user` scope, and an approval
+  probe with a replaced token could create a real review. The approval check is opt-in
+  (`python -m campo_app.forgejo_access.check --probe-own-approval`, or
+  `probe_own_approval=True`) for the disposable qualification suite. A missing token
+  fails as `credential`. Reviewer profiles aren't checked yet. If the lead's token can't be read, that role
   fails and the other checks still run.
 - The Paperclip review gate: the project has an active lead and an independent
   reviewer, and only the owner can merge on `main`. Without a reviewer, `in_review`

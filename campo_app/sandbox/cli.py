@@ -928,10 +928,8 @@ def dispatch_existing(lab: Sandbox, args: argparse.Namespace) -> None:
             lab.export_vault(args.out.absolute())
         case "task":
             lab.owner_task(task_request(args))
-        case "doctor":
-            lab.doctor()
-        case "status":
-            lab.status()
+        case "doctor" | "status":
+            getattr(lab, args.action)()
         case "credentials":
             lab.urls()
             print("\nSign-in credentials", flush=True)

@@ -161,10 +161,18 @@ def test_a_token_that_belongs_to_someone_else_is_named_and_never_approves(forge)
     would create a real APPROVED review. The check names the mismatch and doesn't POST."""
     fixture, origin = forge
     found = check.check_roles(
-        origin, REPO, {"developer": ("rev-token", LOGIN)}
+        origin, REPO, {"developer": ("rev-token", LOGIN)}, probe_own_approval=True
     )
     assert [(f.role, f.capability) for f in found if f.capability == "credential"] == [
         ("developer", "credential")
     ]
     assert "pc-rev" in str(found[-1]) or any("pc-rev" in f.detail for f in found)
     assert not [r for r in fixture.requests if r[0] == "POST"]
+
+
+def test_the_default_check_never_calls_user_or_reviews(forge):
+    """Real Forgejo answers GET /user with 403 for these tokens, so the read-only
+    default must not send it, and must not send any review."""
+    fixture, origin = forge
+    assert run(origin) == []
+    assert not [p for _, p in fixture.requests if p.endswith(("/user", "/reviews"))]
