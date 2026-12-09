@@ -26,7 +26,8 @@ if TYPE_CHECKING:
 
 RUNNER_PIN = ROOT / "catalog/forgejo-runner.yml"
 CHECK_PIN = ROOT / "catalog/check-image.yml"
-DISK_MAX_GIB = 10
+# Matches the 64 GiB sparse sealed disk from `campo sandbox test prepare` (CoW overlay).
+DISK_MAX_GIB = 64
 READY_TIMEOUT = 600
 IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
 IMAGE_REF = re.compile(r"[a-z0-9][a-z0-9._/-]{0,127}:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}")

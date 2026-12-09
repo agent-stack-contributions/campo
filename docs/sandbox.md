@@ -788,8 +788,8 @@ recorded pin.
 registers two repository-scoped runners, one with `campo-offline` (no job network) and
 one with `campo-lan`. It never registers `ubuntu-*` labels. At boot the VM checks the
 binary's SHA-256 and each image ID before starting, then `create` waits until both
-runners are online. It uses 2 CPUs and 4 GiB by default (`actions.runner`) and a 10 GiB
-disk.
+runners are online. It uses 2 CPUs and 4 GiB by default (`actions.runner`) on a
+copy-on-write overlay of the sealed disk (up to 64 GiB virtual size).
 
 `create` also provisions the execution verifier. Campo creates a dedicated
 `campo-verifier` Forgejo account with read access, issues it two repository-scoped
@@ -797,9 +797,9 @@ tokens (`read:repository` stored as `READ_TOKEN` for fetching the commit, and
 `write:repository` stored as `VERIFIER_TOKEN` for posting the commit status), and admits
 the per-run `campo-check-*` named volume in the Runner config (no host bind mounts).
 Each `create` rotates both tokens and revokes older ones. That account's password and
-leave the sandbox: not to the host, a worker profile or Paperclip. Campo refuses to
-adopt an existing `campo-verifier` account it didn't create, or one with write access.
-Allow `campo-verifier` to approve in the repository's delivery policy
+tokens never leave the sandbox: not to the host, a worker profile or Paperclip. Campo
+refuses to adopt an existing `campo-verifier` account it didn't create, or one with
+write access. Allow `campo-verifier` to approve in the repository's delivery policy
 (`execution_verifier` in `docs/forgejo-delivery.md`); it must differ from the reviewer,
 the authors, `owner` and you.
 
