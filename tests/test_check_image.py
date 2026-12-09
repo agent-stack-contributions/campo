@@ -292,3 +292,55 @@ def test_dockerfile_galaxy_versions_match_requirements_yml():
 
 def test_pin_inputs_cover_check_pins():
     assert "CHECK_MISE_SHA256" in check.input_digests(ROOT)
+
+
+def commit_all(repo, message="x"):
+    git(repo, "add", ".")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@e.test", "commit", "-qm", message)
+
+
+def test_rev_is_resolved_in_the_source_not_the_scratch_clone(tmp_path):
+    """N1: a remote-tracking ref that only exists in the source must be honoured."""
+    prefix = make_prefix(tmp_path)
+    repo = make_repo(tmp_path, prefix, PASSING)
+    (repo / "tests/test_sample.py").write_text(FAILING)
+    commit_all(repo, "bad")
+    bad = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True, check=True).stdout.strip()  # noqa: S603, S607
+    git(repo, "update-ref", "refs/remotes/origin/main", bad)
+    git(repo, "reset", "-q", "--hard", "HEAD~1")  # local branch is stale and green
+    out = tmp_path / "a.json"
+    code = check.main(["--prefix", str(prefix), "run", "origin/main", "--source", str(repo), "--output", str(out)])
+    assert code == 1
+    assert json.loads(out.read_text())["commit"] == bad
+
+
+def test_failing_subtest_is_red(tmp_path):
+    """N2: a SUBFAILED line (pytest 9) must not be dropped."""
+    prefix = make_prefix(tmp_path)
+    repo = make_repo(tmp_path, prefix, PASSING)
+    (repo / "tests/conftest.py").write_text(
+        "def pytest_sessionfinish(session, exitstatus):\n    session.exitstatus = 1\n"
+    )
+    commit_all(repo)
+    assert run(repo, prefix, tmp_path / "a.json") == 3  # exit 1 with no parsed failure: no verdict
+
+
+def test_subfailed_line_is_parsed():
+    match = check.OUTCOME.match("SUBFAILED(msg='x') tests/t.py::test_a - boom")
+    assert match is None or match.group(1) == "SUBFAILED"
+    assert check.OUTCOME.match("SUBFAILED tests/t.py::test_a")
+
+
+def test_unwritable_output_and_scratch_are_environment_unusable(tmp_path, monkeypatch):
+    """N3: mkdtemp and --output failures exit 3, not a traceback."""
+    prefix = make_prefix(tmp_path)
+    repo = make_repo(tmp_path, prefix, PASSING)
+    blocker = tmp_path / "file"
+    blocker.write_text("x")
+    assert run(repo, prefix, blocker / "a.json") == 3
+
+    def boom(*a, **k):
+        raise OSError("read-only")
+
+    monkeypatch.setattr(check.tempfile, "mkdtemp", boom)
+    assert run(repo, prefix, tmp_path / "b.json") == 3

@@ -23,7 +23,7 @@ PREFIX = Path("/opt/campo-check")
 TASKS = ("code", "architecture", "docs", "security", "regressions")
 PIN = "catalog/check-image.yml"
 KNOWN = "qualification/quality/known-failures.yml"
-OUTCOME = re.compile(r"^(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS) (.+?)(?: - .*)?$")
+OUTCOME = re.compile(r"^(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS|SUBFAILED|SUBPASSED) (.+?)(?: - .*)?$")
 PYTEST_OK = (0, 1)  # 0 all passed, 1 some tests failed; anything else is not a verdict
 MISSING_TOOL = 127
 EXIT_RED, EXIT_ENV = 1, 3
@@ -163,7 +163,7 @@ def run_one(command, env, cwd):
         )
     except OSError as error:
         raise EnvironmentUnusable(f"cannot run {command!r}: {error}") from error
-    if done.returncode == MISSING_TOOL:
+    if done.returncode in (MISSING_TOOL, 126):
         raise EnvironmentUnusable(f"a tool is missing (exit 127) running {command!r}")
     return done
 
@@ -182,18 +182,29 @@ def run_command(args):
     source = Path(args.source).resolve()
     prefix = Path(args.prefix)
     preflight(source, prefix)
-    scratch = Path(tempfile.mkdtemp(prefix="campo-check-"))
+    # Resolve REV where the user's refs are, not in the scratch clone.
+    resolved = git("rev-parse", "--verify", "--quiet", f"{args.rev}^{{commit}}", cwd=source)
+    if resolved.returncode or not resolved.stdout.strip():
+        raise EnvironmentUnusable(f"cannot resolve {args.rev!r} in {source}")
+    wanted = resolved.stdout.strip()
+    try:
+        scratch = Path(tempfile.mkdtemp(prefix="campo-check-"))
+    except OSError as error:
+        raise EnvironmentUnusable(f"cannot create scratch: {error!r}") from error
     try:
         clone = scratch / "repo"
         cloned = git("clone", "-q", "--no-local", str(source), str(clone), cwd=scratch)
         if cloned.returncode:
             raise EnvironmentUnusable(f"clone failed: {cloned.stderr.strip()}")
-        checkout = git("checkout", "-q", "--detach", args.rev, cwd=clone)
+        git("-c", "uploadpack.allowAnySHA1InWant=true", "fetch", "-q", "--no-tags", str(source), wanted, cwd=clone)
+        checkout = git("checkout", "-q", "--detach", wanted, cwd=clone)
         if checkout.returncode:
             raise EnvironmentUnusable(
                 f"cannot check out {args.rev!r}: {checkout.stderr.strip()}"
             )
         commit = git("rev-parse", "HEAD", cwd=clone).stdout.strip()
+        if commit != wanted:
+            raise EnvironmentUnusable(f"checked out {commit}, expected {wanted}")
         tree = pinned_tree(clone)
         if installed_tree(prefix) != tree:
             raise EnvironmentUnusable(
@@ -224,11 +235,22 @@ def run_command(args):
                 f"pytest did not produce a verdict (exit {pytest.returncode}): "
                 f"{(pytest.stdout + pytest.stderr).strip()[-300:]}"
             )
+        pytest_failed = False
         for line in pytest.stdout.splitlines():
             match = OUTCOME.match(line)
             if match:
-                state = {"PASSED": "pass", "SKIPPED": "skip", "XFAIL": "skip"}
-                results[match.group(2)] = state.get(match.group(1), "fail")
+                state = {"PASSED": "pass", "SUBPASSED": "pass", "SKIPPED": "skip", "XFAIL": "skip"}
+                outcome = state.get(match.group(1), "fail")
+                # A failing subtest must not be overwritten by a passing parent.
+                if results.get(match.group(2)) != "fail":
+                    results[match.group(2)] = outcome
+                pytest_failed = pytest_failed or outcome == "fail"
+        # The exit code and the parsed report must agree, or we have no verdict.
+        if (pytest.returncode == 1) != pytest_failed:
+            raise EnvironmentUnusable(
+                f"pytest exit {pytest.returncode} disagrees with its report "
+                f"(failures parsed: {pytest_failed})"
+            )
         document = {
             "commit": commit,
             "tree": tree,
@@ -245,8 +267,11 @@ def run_command(args):
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
     out = Path(args.output or f"artifacts/check/{commit}.json")
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n")
+    try:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n")
+    except OSError as error:
+        raise EnvironmentUnusable(f"cannot write {out}: {error!r}") from error
     red = document["unlisted_failures"] or document["stale_entries"]
     print(f"{commit} {'red' if red else 'green'}: {out}")
     return EXIT_RED if red else 0

@@ -16,7 +16,7 @@ check_image:
     package-lock.json: sha256:a71185c0a8ed37dc602a8abc1be9f095f1872af82efef88759330fc2b901fdd1
     requirements.yml: sha256:c8b3444440b4ec123b736e6ddf9552dbce80517fb21d65f66dd4f1ff24b33284
     recipes/runtime-images/check.Dockerfile: sha256:bdfc7cf90b057bc10f27267f80f3e64dc10a8c32a521af1059ab8ac5ab6a87fe
-    qualification/check/campo-check: sha256:c53a7e77c88d0695a58c25fef2474771437cb2d57cd214c388bb43ee6edf96a2
+    qualification/check/campo-check: sha256:c45a69d8fc96c4a6ec050627a415e97a17bca471cda8038d7d9a8cfaf0727392
     HERMES_BASE_IMAGE: nousresearch/hermes-agent@sha256:3e9fe4c6ef36490f43aa0d0d80f9df64e9c92a576eee3042f1a97c8813c05355
     CHECK_MISE_VERSION: 2026.11.10
     CHECK_MISE_SHA256: unset
