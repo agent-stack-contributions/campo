@@ -21,7 +21,9 @@ ENTRY_FIELDS = {"id", "reason", "follow_up", "owner", "remove_when"}
 
 def load_entry_point():
     loader = SourceFileLoader("campo_check", str(SCRIPT))
-    module = module_from_spec(spec_from_loader("campo_check", loader))
+    spec = spec_from_loader("campo_check", loader)
+    assert spec is not None
+    module = module_from_spec(spec)
     loader.exec_module(module)
     return module
 
@@ -56,7 +58,9 @@ def make_repo(tmp_path, prefix, tests, known="[]\n", pinned=None):
         pinned
         or "sha256:" + hashlib.sha256((prefix / "MANIFEST").read_bytes()).hexdigest()
     )
-    (repo / "catalog/check-image.yml").write_text(f"check_image:\n  image_id: unbuilt\n  tree: {tree}\n")
+    (repo / "catalog/check-image.yml").write_text(
+        f"check_image:\n  image_id: unbuilt\n  tree: {tree}\n"
+    )
     (repo / "qualification/quality/known-failures.yml").write_text(known)
     (repo / "tests/test_sample.py").write_text(tests)
     git(repo, "init", "-q")
@@ -221,8 +225,16 @@ def test_bad_revision_is_environment_unusable(tmp_path):
     prefix = make_prefix(tmp_path)
     repo = make_repo(tmp_path, prefix, PASSING)
     code = check.main(
-        ["--prefix", str(prefix), "run", "no-such-rev", "--source", str(repo),
-         "--output", str(tmp_path / "a.json")]
+        [
+            "--prefix",
+            str(prefix),
+            "run",
+            "no-such-rev",
+            "--source",
+            str(repo),
+            "--output",
+            str(tmp_path / "a.json"),
+        ]
     )
     assert code == 3
     assert not (tmp_path / "a.json").exists()
@@ -241,8 +253,10 @@ def test_pytest_crash_is_environment_unusable(tmp_path):
 def test_missing_tool_is_environment_unusable(tmp_path):
     prefix = make_prefix(tmp_path)
     repo = make_repo(tmp_path, prefix, PASSING)
-    mise = (repo / "mise.toml").read_text().replace(
-        'run = "true"', 'run = "campo-no-such-tool"', 1
+    mise = (
+        (repo / "mise.toml")
+        .read_text()
+        .replace('run = "true"', 'run = "campo-no-such-tool"', 1)
     )
     (repo / "mise.toml").write_text(mise)
     git(repo, "add", ".")
@@ -253,8 +267,10 @@ def test_missing_tool_is_environment_unusable(tmp_path):
 def test_unwritable_scratch_is_environment_unusable(tmp_path, monkeypatch):
     prefix = make_prefix(tmp_path)
     repo = make_repo(tmp_path, prefix, PASSING)
+
     def boom(self, *a, **k):
         raise OSError("read-only")
+
     monkeypatch.setattr(check.Path, "symlink_to", boom)
     assert run(repo, prefix, tmp_path / "a.json") == 3
 
@@ -279,7 +295,7 @@ def test_node_ids_keep_spaces(tmp_path):
 
 def test_known_failure_ids_may_be_quoted(tmp_path):
     prefix = make_prefix(tmp_path)
-    known = "- id: \"tests/test_sample.py::test_b\"\n  reason: r\n"
+    known = '- id: "tests/test_sample.py::test_b"\n  reason: r\n'
     repo = make_repo(tmp_path, prefix, FAILING, known=known)
     assert run(repo, prefix, tmp_path / "a.json") == 0
 
@@ -298,7 +314,9 @@ def test_pin_inputs_cover_check_pins():
 
 def commit_all(repo, message="x"):
     git(repo, "add", ".")
-    git(repo, "-c", "user.name=t", "-c", "user.email=t@e.test", "commit", "-qm", message)
+    git(
+        repo, "-c", "user.name=t", "-c", "user.email=t@e.test", "commit", "-qm", message
+    )
 
 
 def test_rev_is_resolved_in_the_source_not_the_scratch_clone(tmp_path):
@@ -307,11 +325,28 @@ def test_rev_is_resolved_in_the_source_not_the_scratch_clone(tmp_path):
     repo = make_repo(tmp_path, prefix, PASSING)
     (repo / "tests/test_sample.py").write_text(FAILING)
     commit_all(repo, "bad")
-    bad = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True, check=True).stdout.strip()  # noqa: S603, S607
+    bad = subprocess.run(
+        ["git", "rev-parse", "HEAD"],  # noqa: S607
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
     git(repo, "update-ref", "refs/remotes/origin/main", bad)
     git(repo, "reset", "-q", "--hard", "HEAD~1")  # local branch is stale and green
     out = tmp_path / "a.json"
-    code = check.main(["--prefix", str(prefix), "run", "origin/main", "--source", str(repo), "--output", str(out)])
+    code = check.main(
+        [
+            "--prefix",
+            str(prefix),
+            "run",
+            "origin/main",
+            "--source",
+            str(repo),
+            "--output",
+            str(out),
+        ]
+    )
     assert code == 1
     assert json.loads(out.read_text())["commit"] == bad
 
@@ -324,7 +359,9 @@ def test_failing_subtest_is_red(tmp_path):
         "def pytest_sessionfinish(session, exitstatus):\n    session.exitstatus = 1\n"
     )
     commit_all(repo)
-    assert run(repo, prefix, tmp_path / "a.json") == 3  # exit 1 with no parsed failure: no verdict
+    assert (
+        run(repo, prefix, tmp_path / "a.json") == 3
+    )  # exit 1 with no parsed failure: no verdict
 
 
 @pytest.mark.parametrize(
@@ -353,7 +390,10 @@ def test_report_lines_match_pytest_9_output(line, node):
 def test_subfailed_lines_are_attributed_to_the_parent(line):
     results = {"tests/t.py::T::test_a": "pass", "tests/t.py::T::test_aa": "pass"}
     assert check.attribute_subtest(line, results) == "tests/t.py::T::test_a"
-    assert check.attribute_subtest("SUBFAILED[x] (i=1) other", results) == check.SUBTESTS_NODE
+    assert (
+        check.attribute_subtest("SUBFAILED[x] (i=1) other", results)
+        == check.SUBTESTS_NODE
+    )
 
 
 SUBTESTS = (
@@ -377,11 +417,15 @@ def test_real_failing_subtest_is_red_even_though_the_parent_passes(tmp_path):
 
 def test_non_strict_xpass_is_a_pass_and_strict_xpass_is_red(tmp_path):
     prefix = make_prefix(tmp_path)
-    loose = "import pytest\n\n\n@pytest.mark.xfail(strict=False)\ndef test_x():\n    pass\n"
+    loose = (
+        "import pytest\n\n\n@pytest.mark.xfail(strict=False)\ndef test_x():\n    pass\n"
+    )
     repo = make_repo(tmp_path, prefix, loose)
     out = tmp_path / "a.json"
     assert run(repo, prefix, out) == 0
-    assert json.loads(out.read_text())["results"]["tests/test_sample.py::test_x"] == "pass"
+    assert (
+        json.loads(out.read_text())["results"]["tests/test_sample.py::test_x"] == "pass"
+    )
     shutil.rmtree(repo)
     strict = loose.replace("False", "True")
     repo = make_repo(tmp_path, prefix, strict)
@@ -421,7 +465,9 @@ TRICKY_SUBTESTS = (
 )
 
 
-def test_subtest_reprs_with_brackets_and_parens_stay_red_next_to_a_listed_failure(tmp_path):
+def test_subtest_reprs_with_brackets_and_parens_stay_red_next_to_a_listed_failure(
+    tmp_path,
+):
     prefix = make_prefix(tmp_path)
     repo = make_repo(tmp_path, prefix, TRICKY_SUBTESTS)
     names = ("pair", "expr", "bracket", "newline")
