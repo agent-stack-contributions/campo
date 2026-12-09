@@ -99,7 +99,11 @@ def check_role(
     *,
     probe_own_approval: bool = False,
 ) -> list[Finding]:
-    """Test one role's token in both directions and return what failed."""
+    """Test one role's token in both directions and return what failed.
+
+    The own-PR approval probe sends `GET /user` and `POST .../reviews`, and `GET /user`
+    needs a scope the roles don't hold. It is off unless asked for, so a read-only
+    caller such as doctor never makes either request."""
     if role not in ROLES:
         return [Finding(role, "role", f"unknown role; expected one of {ROLES}")]
     repo = f"/repos/{repository}"
@@ -162,6 +166,19 @@ def _own_approval(call: Call, role: str, repo: str, login: str | None) -> list[F
     """Ask Forgejo to approve a PR the role opened. It must refuse (HTTP 422)."""
     if not login:
         return []
+    # Forgejo refuses only self-approval. A token that belongs to another account would
+    # create a real APPROVED review on this role's PR, so confirm whose token it is
+    # before probing.
+    status, user = call("GET", "/user", None)
+    actual = user.get("login") if isinstance(user, dict) else None
+    if status != HTTP_OK or not actual:
+        return [
+            Finding(role, "credential", f"the token's owner is unknown (HTTP {status})")
+        ]
+    if actual != login:
+        return [
+            Finding(role, "credential", f"token belongs to {actual}, expected {login}")
+        ]
     status, pulls = call("GET", f"{repo}/pulls?state=open&limit=50", None)
     if status != HTTP_OK or not isinstance(pulls, list):
         return []
@@ -238,8 +255,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--probe-own-approval",
         action="store_true",
         help="actively POST an APPROVED review on each role's own open PR to verify "
-        "Forgejo refuses self-approval (opt-in; off by default so automated checks "
-        "cannot mutate a repository that lacks the control)",
+        "Forgejo refuses self-approval (opt-in; needs read:user; off by default so "
+        "automated checks cannot mutate a repository that lacks the control)",
     )
     args = parser.parse_args(argv)
     roles: dict[str, tuple[str | None, str | None]] = {}

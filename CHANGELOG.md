@@ -12,6 +12,8 @@ The owner must approve the first public release.
   and a `campo/check` status posted for the exact head commit.
 - Describe the long-term direction in the Campo vision.
 - Summarize a real task run with `./campo advisory-trace`.
+- Check a sandbox with `campo sandbox doctor`. It reads each role's Forgejo access, the
+  review gate and the check environment, and changes nothing.
 - Give the sandbox team a task or a comment as the owner with `campo sandbox task`.
 - Run a second sandbox next to an existing one. New sandboxes avoid loopback ports saved
   by stopped sandboxes. Campo refuses a vault directory or test SSH port that another
