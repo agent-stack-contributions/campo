@@ -53,14 +53,31 @@ def coordinator_instructions(directory: Path, default: str) -> str:
     return lead.strip() + "\n\n" + default
 
 
-def protect(forge: Api, repository: str, *, owner: str = "owner") -> None:
+def protect(
+    forge: Api, repository: str, *, owner: str = "owner", preserve: bool = False
+) -> None:
+    """Restrict merging to the owner.
+
+    Restrict merging to the owner.
+
+    A `preserve` repository keeps any allowlist the operator already set, so
+    enrolling or admitting does not silently revert an Owner-chosen merger.
+    Otherwise the owner becomes the only allowed merger.
+    """
     path = f"/api/v1/repos/{team.ORGANIZATION}/{repository}/branch_protections/main"
     expected = {
         "enable_merge_whitelist": True,
         "merge_whitelist_usernames": [owner],
         "merge_whitelist_teams": [],
     }
-    if merge_rules(forge, path) == expected:
+    current = merge_rules(forge, path)
+    if current == expected:
+        return
+    if (
+        preserve
+        and current["enable_merge_whitelist"]
+        and (current["merge_whitelist_usernames"] or current["merge_whitelist_teams"])
+    ):
         return
     forge.call(path, expected, method="PATCH")
     if merge_rules(forge, path) != expected:

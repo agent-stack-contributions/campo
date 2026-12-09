@@ -10,7 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from campo_app.sandbox import lead_access, organization, sync_review, team
+from campo_app.sandbox import actions, lead_access, organization, sync_review, team
 from campo_app.sandbox.handoff import BASE_REF, RESULT_REF, git, name, oid
 from campo_app.sandbox.install import PRIVATE, guarded_network, require_guest
 from campo_app.sandbox.services import Api, ApiError, wait, wait_for_http
@@ -42,6 +42,8 @@ class Repository:
     owner: str = "owner"
     # The team directory whose Paperclip lead reviews syncs. None without a team.
     review: Path | None = None
+    # Opted in by the sandbox YAML's actions.repositories. Off unless named there.
+    actions: bool = False
 
     @property
     def route(self) -> str:
@@ -96,13 +98,79 @@ class Repository:
                 },
             )
             saved = self.require_owned()
-        if saved.get("has_actions") is not False:
-            self.api.call(self.route, {"has_actions": False}, method="PATCH")
-        self.require_actions_disabled()
+        if saved.get("has_actions") is not self.actions:
+            # Delete the registrations while Actions are still on: the runners
+            # route can answer 404 once they are off, and a failed delete must
+            # leave `has_actions` set so the next prepare retries it.
+            if not self.actions:
+                self.delete_runners()
+            self.api.call(self.route, {"has_actions": self.actions}, method="PATCH")
+        self.require_actions_policy()
 
     def require_actions_disabled(self) -> None:
         if self.require_owned().get("has_actions") is not False:
             raise RuntimeError(f"Forgejo Actions are still enabled for {self.alias}.")
+
+    def require_actions_policy(self) -> None:
+        """Actions match the opt-in in both directions; the default is off."""
+        if not self.actions:
+            self.require_actions_disabled()
+            return
+        if self.require_owned().get("has_actions") is not True:
+            raise RuntimeError(
+                f"Forgejo Actions are not enabled for opted-in {self.alias}."
+            )
+        for runner in self.runners():
+            labels = {
+                label if isinstance(label, str) else str(label.get("name", label))
+                for label in runner["labels"]
+            }
+            if not labels or any(
+                label.split(":", 1)[0] not in actions.LABELS for label in labels
+            ):
+                raise RuntimeError(
+                    f"{self.alias} has a Runner without a Campo label: "
+                    f"{runner.get('name')}."
+                )
+
+    def runners(self) -> list[dict[str, Any]]:
+        rows: dict[str, Any] | list[dict[str, Any]] = self.api.call(
+            self.route + "/actions/runners"
+        )
+        return rows if isinstance(rows, list) else rows.get("runners") or []
+
+    def delete_runners(self) -> None:
+        """Opting out removes the repository's runner registrations.
+
+        Actions are still on when this runs, but the runners route can answer a
+        404, so a missing route means there is nothing left to delete.
+        """
+        try:
+            runners = self.runners()
+        except ApiError as error:
+            if error.status != 404:
+                raise
+            return
+        for runner in runners:
+            self.api.call(
+                f"{self.route}/actions/runners/{runner['id']}", method="DELETE"
+            )
+
+    def check_state(self, head: str) -> str:
+        """The latest `campo/check` state on this exact commit; missing is pending.
+
+        The statuses are read from the head commit's own route, and a later status
+        replaces an earlier one, so a success on another commit or one that a newer
+        run overwrote can't satisfy the gate.
+        """
+        rows: list[dict[str, Any]] = self.api.call(
+            f"{self.route}/commits/{head}/statuses?limit=50"
+        )
+        # Statuses are read from the head commit's own route, so `mine` already
+        # belongs to `head`; a Forgejo status carries no own `sha` to re-check.
+        mine = [row for row in rows if row.get("context") == actions.CHECK]
+        latest = max(mine, key=lambda row: (row.get("id", 0)), default=None)
+        return str(latest["status"]) if latest else "pending"
 
     def protect(self, *, create: bool = False) -> None:
         endpoint = self.route + "/branch_protections/main"
@@ -115,12 +183,40 @@ class Repository:
                 self.route + "/branch_protections", {"rule_name": "main", **PROTECTION}
             )
             saved = self.api.object(endpoint)
-        if saved.get("rule_name") != "main" or any(
-            saved.get(field) != expected for field, expected in PROTECTION.items()
+        if saved.get("rule_name") != "main" or not (
+            self.gated(saved) if self.actions else self.baseline(saved)
         ):
             raise RuntimeError(
                 f"Forgejo main protection does not match for {self.alias}."
             )
+
+    @staticmethod
+    def baseline(saved: dict[str, Any]) -> bool:
+        return all(saved.get(field) == value for field, value in PROTECTION.items())
+
+    @staticmethod
+    def gated(saved: dict[str, Any]) -> bool:
+        """An opted-in repository takes its gate from the operator's delivery policy.
+
+        forge.py never writes these fields. It reads them back and accepts the
+        baseline, or a stricter gate: at least the baseline's approvals and, once
+        status checks are required, `campo/check` and a protected `.forgejo/**`.
+        """
+        loose = {"required_approvals"}
+        if not all(
+            saved.get(field) == value
+            for field, value in PROTECTION.items()
+            if field not in loose
+        ):
+            return False
+        if (saved.get("required_approvals") or 0) < PROTECTION["required_approvals"]:
+            return False
+        if not saved.get("enable_status_check"):
+            return True
+        patterns = (saved.get("protected_file_patterns") or "").split(";")
+        return actions.CHECK in (
+            saved.get("status_check_contexts") or []
+        ) and actions.PROTECTED_PATTERN in [pattern.strip() for pattern in patterns]
 
 
 def add(repository: Repository, scratch: Path, base: str, bundle: Path) -> None:
@@ -147,7 +243,7 @@ def add(repository: Repository, scratch: Path, base: str, bundle: Path) -> None:
         raise RuntimeError(
             "The sandbox repository already contains refs beyond the imported base."
         )
-    repository.require_actions_disabled()
+    repository.require_actions_policy()
     repository.protect(create=True)
     if current_main(repository, scratch) != base:
         raise RuntimeError(
@@ -192,7 +288,7 @@ def sync(
 ) -> dict[str, Any]:
     """Propose a fast-forward of main, then merge it once a teammate approves."""
     head, pending = selection
-    repository.require_actions_disabled()
+    repository.require_actions_policy()
     repository.protect()
     import_bundle(scratch, head, bundle)
     main = current_main(repository, scratch)
@@ -233,6 +329,10 @@ def advance(
         else None
     )
     verdict = approval(repository, pull, head)
+    check = repository.check_state(head) if repository.actions else None
+    if verdict == "approved" and check not in (None, "success"):
+        # Approval without a passing check on this exact head waits for the check.
+        verdict = "check_" + check
     if verdict == "approved":
         repository.api.call(
             f"{repository.route}/pulls/{pull['number']}/merge",
@@ -251,6 +351,7 @@ def advance(
         "number": pull["number"],
         "owner": repository.owner,
         "review": verdict,
+        **({"check": check} if check else {}),
         "task": issue["identifier"] if issue else None,
     }
 
@@ -383,7 +484,7 @@ def export(
     bundle: Path,
 ) -> None:
     branch, expected = selection
-    repository.require_actions_disabled()
+    repository.require_actions_policy()
     repository.protect()
     git(scratch, "init", "--bare", "--initial-branch=candidate")
     selected = f"refs/heads/{branch}"
@@ -409,7 +510,8 @@ def export(
 
 def admission(api: Api, alias: str, operation: str, *, importing: bool) -> Repository:
     directory = PRIVATE / "team"
-    repository = Repository(api, alias, operation)
+    opted = actions.opted_in(PRIVATE, alias)
+    repository = Repository(api, alias, operation, actions=opted)
     if not (directory / "hermes-profile-policy.json").is_file():
         return repository
     admitted = team.admitted_repository(directory)
@@ -428,7 +530,9 @@ def admission(api: Api, alias: str, operation: str, *, importing: bool) -> Repos
             return repository
     if importing:
         team.organization(api)
-    return Repository(api, alias, operation, owner=team.ORGANIZATION, review=directory)
+    return Repository(
+        api, alias, operation, owner=team.ORGANIZATION, review=directory, actions=opted
+    )
 
 
 def lock() -> None:
@@ -463,7 +567,7 @@ def main() -> None:
                     "Connecting the repository to the Paperclip project...", flush=True
                 )
                 team.admit_repository(PRIVATE / "team", forge, args.alias)
-                organization.protect(forge, args.alias)
+                organization.protect(forge, args.alias, preserve=repository.actions)
                 lead_access.enroll(PRIVATE / "team", forge, args.alias)
                 organization.enroll(PRIVATE / "team", forge, args.alias)
                 finish_board()
