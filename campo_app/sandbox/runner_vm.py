@@ -35,9 +35,11 @@ INSTALL = "/opt/campo-runner"
 # The runner timeout must stay at least twice the measured campo-check time.
 JOB_TIMEOUT = "1h"
 JOB_OPTIONS = (
-    "--read-only --tmpfs=/tmp:rw,nosuid,nodev,size=1g --cap-drop=ALL "
-    "--cap-add=SETUID --cap-add=SETGID --security-opt=no-new-privileges "
-    "--pids-limit=512"
+    "--read-only --tmpfs=/tmp:rw,nosuid,nodev,size=1g "
+    "--tmpfs=/run/act:rw,nosuid,nodev,mode=0777,size=64m "
+    "--tmpfs=/workspace:rw,nosuid,nodev,mode=0777,size=2g "
+    "--cap-drop=ALL --cap-add=SETUID --cap-add=SETGID "
+    "--security-opt=no-new-privileges --pids-limit=512"
 )
 
 
