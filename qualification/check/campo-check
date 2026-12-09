@@ -1,0 +1,374 @@
+#!/opt/campo-check/venv/bin/python
+"""Run Campo's quality gate in the pinned check environment (CAM-21).
+
+Standard library only. Exit codes: 0 failures equal the known-failure list,
+1 red (unlisted failure or stale list entry), 3 the environment is unusable.
+"""
+
+import argparse
+import glob
+import hashlib
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import tomllib
+from pathlib import Path
+
+PREFIX = Path("/opt/campo-check")
+TASKS = ("code", "architecture", "docs", "security", "regressions")
+PIN = "catalog/check-image.yml"
+KNOWN = "qualification/quality/known-failures.yml"
+# Subtest lines (`SUBFAILED(i=1) <id>`, `SUBFAILED[<repr of msg>] (i=1) <id>`) embed raw
+# reprs that can contain `]`, `)` or spaces, so they are not parsed with a pattern.
+# They are attributed to a parent node that has its own PASSED/FAILED line.
+OUTCOME = re.compile(r"^(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS) (\S.*?)(?: - .*)?$")
+SUBFAILED = re.compile(r"^SUBFAILED(?=[\[( ])")
+SUBTESTS_NODE = "pytest#subtests"
+PYTEST_OK = (0, 1)  # 0 all passed, 1 some tests failed; anything else is not a verdict
+MISSING_TOOL = 127
+EXIT_RED, EXIT_ENV = 1, 3
+
+
+class EnvironmentUnusable(Exception):
+    """The check environment can't produce trustworthy results."""
+
+
+def sha256(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def pinned_field(checkout, field):
+    """Return one pinned value of the checkout, without a YAML parser."""
+    try:
+        text = (Path(checkout) / PIN).read_text()
+    except OSError as error:
+        raise EnvironmentUnusable(f"cannot read {PIN}: {error}") from error
+    match = re.search(rf"^  {field}: (\S+)$", text, re.M)
+    if not match:
+        raise EnvironmentUnusable(f"{PIN} has no pinned {field}")
+    return match.group(1)
+
+
+def pinned_tree(checkout):
+    tree = pinned_field(checkout, "tree")
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", tree):
+        raise EnvironmentUnusable(f"{PIN} has no pinned tree (found {tree!r})")
+    return tree
+
+
+def installed_tree(prefix):
+    return "sha256:" + sha256(Path(prefix) / "MANIFEST")
+
+
+INPUTS = (
+    "mise.toml",
+    "mise.lock",
+    "requirements.lock",
+    "requirements-sandbox.txt",
+    "requirements-dev.txt",
+    "package.json",
+    "package-lock.json",
+    "requirements.yml",
+    "recipes/runtime-images/check.Dockerfile",
+    "qualification/check/campo-check",
+)
+
+
+def input_digests(root):
+    """Digest every file and the base image that determine the image."""
+    root = Path(root)
+    digests = {name: "sha256:" + sha256(root / name) for name in INPUTS}
+    pins = (root / "recipes/runtime-images/pins.env").read_text()
+    base = re.search(r"^HERMES_BASE_IMAGE=(\S+)$", pins, re.M)
+    if not base:
+        raise EnvironmentUnusable("pins.env has no HERMES_BASE_IMAGE")
+    digests["HERMES_BASE_IMAGE"] = base.group(1)
+    for name, value in re.findall(r"^(CHECK_[A-Z0-9_]+)=(.*)$", pins, re.M):
+        digests[name] = value or "unset"
+    return digests
+
+
+def inputs_command(args):
+    for name, digest in input_digests(args.source).items():
+        print(f"    {name}: {digest}")
+    return 0
+
+
+def known_failures(checkout):
+    """Parse the flat list of `- id: ...` entries."""
+    path = Path(checkout) / KNOWN
+    if not path.exists():
+        return set()
+    ids = re.findall(r"^- id: (.+?)\s*$", path.read_text(), re.M)
+    return {i[1:-1] if len(i) > 1 and i[0] == i[-1] and i[0] in "\"'" else i for i in ids}
+
+
+def tool_dirs(prefix):
+    prefix = Path(prefix)
+    dirs = [prefix / "venv/bin", prefix / "node_modules/.bin", prefix / "bin"]
+    # mise 2026.11 places lychee under .mise-bins and shellcheck under a nested
+    # version dir; Python glob skips dotfiles unless named explicitly. If a mise
+    # upgrade changes this on-disk layout, those tools go missing and run exits 3.
+    for pattern in (
+        "mise/installs/*/*/bin",
+        "mise/installs/*/*/.mise-bins",
+        "mise/installs/*/*/*",
+        "mise/installs/*/*",
+    ):
+        dirs += [Path(p) for p in sorted(glob.glob(str(prefix / pattern)))]
+    return [str(d) for d in dirs if d.is_dir()]
+
+
+def clean_env(prefix, scratch, clone):
+    """A fixed allowlist: no RUN_* gates, proxies, index URLs or tokens."""
+    path = ":".join(tool_dirs(prefix) + ["/usr/local/bin", "/usr/bin", "/bin"])
+    return {
+        "PATH": path,
+        "HOME": str(scratch / "home"),
+        "MISE_CACHE_DIR": str(scratch / "mise-cache"),
+        "MISE_STATE_DIR": str(scratch / "mise-state"),
+        "PRE_COMMIT_HOME": str(scratch / "pre-commit"),
+        "MISE_TRUSTED_CONFIG_PATHS": str(clone),
+        "ANSIBLE_COLLECTIONS_PATH": str(clone / ".ansible/collections"),
+        "VIRTUAL_ENV": str(Path(prefix) / "venv"),
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "TZ": "UTC",
+        "LANG": "C.UTF-8",
+    }
+
+
+def git(*args, cwd):
+    try:
+        return subprocess.run(
+            ["git", *args], cwd=cwd, capture_output=True, text=True, check=False
+        )
+    except OSError as error:
+        raise EnvironmentUnusable(f"git is unusable: {error}") from error
+
+
+def preflight(source, prefix):
+    if git("rev-parse", "--is-shallow-repository", cwd=source).stdout.strip() != "false":
+        raise EnvironmentUnusable("shallow repository: history scans need full history")
+    manifest = Path(prefix) / "MANIFEST"
+    if not manifest.exists():
+        raise EnvironmentUnusable(f"{manifest} is missing")
+
+
+def command_list(clone):
+    tasks = tomllib.loads((clone / "mise.toml").read_text())["tasks"]
+    result = []
+    for name in TASKS:
+        run = tasks[f"quality:{name}"]["run"]
+        for index, command in enumerate([run] if isinstance(run, str) else run, 1):
+            result.append((f"quality:{name}#{index}", command))
+    return result
+
+
+def run_one(command, env, cwd):
+    try:
+        done = subprocess.run(
+            ["sh", "-c", command], cwd=cwd, env=env, capture_output=True, text=True, check=False
+        )
+    except OSError as error:
+        raise EnvironmentUnusable(f"cannot run {command!r}: {error}") from error
+    if done.returncode in (MISSING_TOOL, 126):
+        raise EnvironmentUnusable(f"a tool is missing (exit 127) running {command!r}")
+    return done
+
+
+def os_fingerprint():
+    try:
+        text = Path("/etc/os-release").read_text()
+        name = re.search(r'^PRETTY_NAME="?(.*?)"?$', text, re.M)
+        name = name.group(1) if name else "unknown"
+    except OSError:
+        name = "unknown"
+    return f"{name}; {platform.machine()}; glibc {platform.libc_ver()[1] or 'unknown'}"
+
+
+def run_command(args):
+    source = Path(args.source).resolve()
+    prefix = Path(args.prefix)
+    preflight(source, prefix)
+    # Resolve REV where the user's refs are, not in the scratch clone.
+    resolved = git("rev-parse", "--verify", "--quiet", f"{args.rev}^{{commit}}", cwd=source)
+    if resolved.returncode or not resolved.stdout.strip():
+        raise EnvironmentUnusable(f"cannot resolve {args.rev!r} in {source}")
+    wanted = resolved.stdout.strip()
+    try:
+        scratch = Path(tempfile.mkdtemp(prefix="campo-check-"))
+    except OSError as error:
+        raise EnvironmentUnusable(f"cannot create scratch: {error!r}") from error
+    try:
+        clone = scratch / "repo"
+        cloned = git("clone", "-q", "--no-local", str(source), str(clone), cwd=scratch)
+        if cloned.returncode:
+            raise EnvironmentUnusable(f"clone failed: {cloned.stderr.strip()}")
+        git("-c", "uploadpack.allowAnySHA1InWant=true", "fetch", "-q", "--no-tags", str(source), wanted, cwd=clone)
+        checkout = git("checkout", "-q", "--detach", wanted, cwd=clone)
+        if checkout.returncode:
+            raise EnvironmentUnusable(
+                f"cannot check out {args.rev!r}: {checkout.stderr.strip()}"
+            )
+        commit = git("rev-parse", "HEAD", cwd=clone).stdout.strip()
+        if commit != wanted:
+            raise EnvironmentUnusable(f"checked out {commit}, expected {wanted}")
+        tree = pinned_tree(clone)
+        if installed_tree(prefix) != tree:
+            raise EnvironmentUnusable(
+                f"installed tree {installed_tree(prefix)} differs from pinned {tree}"
+            )
+        try:
+            for name in ("home", "mise-cache", "mise-state", "pre-commit"):
+                (scratch / name).mkdir()
+            for link, target in ((".venv", "venv"), ("node_modules", "node_modules")):
+                (clone / link).symlink_to(prefix / target)
+            (clone / ".ansible").mkdir()
+            (clone / ".ansible/collections").symlink_to(prefix / "ansible/collections")
+            (clone / "artifacts").mkdir(exist_ok=True)
+            commands = command_list(clone)
+        except (OSError, KeyError, tomllib.TOMLDecodeError) as error:
+            raise EnvironmentUnusable(f"cannot prepare the check run: {error!r}") from error
+        env = clean_env(prefix, scratch, clone)
+        results = {}
+        for key, command in commands:
+            results[key] = "pass" if run_one(command, env, clone).returncode == 0 else "fail"
+        pytest = run_one(
+            "python -m pytest -p no:cacheprovider -q -rA --junitxml=artifacts/pytest.xml",
+            env,
+            clone,
+        )
+        if pytest.returncode not in PYTEST_OK:
+            raise EnvironmentUnusable(
+                f"pytest did not produce a verdict (exit {pytest.returncode}): "
+                f"{(pytest.stdout + pytest.stderr).strip()[-300:]}"
+            )
+        pytest_failed = False
+        lines = pytest.stdout.splitlines()
+        for line in lines:
+            match = OUTCOME.match(line)
+            if match:
+                state = {
+                    "PASSED": "pass",
+                    "XPASS": "pass",  # non-strict; a strict XPASS is reported as FAILED
+                    "SKIPPED": "skip",
+                    "XFAIL": "skip",
+                }
+                outcome = state.get(match.group(1), "fail")
+                results[match.group(2)] = outcome
+                pytest_failed = pytest_failed or outcome == "fail"
+        for index, line in enumerate(lines):
+            if SUBFAILED.match(line):
+                pytest_failed = True
+                # A message repr may contain a newline: the block runs to the next report line.
+                block = [line]
+                for more in lines[index + 1 :]:
+                    if OUTCOME.match(more) or SUBFAILED.match(more) or not more.strip():
+                        break
+                    block.append(more)
+                results[attribute_subtest("\n".join(block), results)] = "fail"
+        # The exit code and the parsed report must agree, or we have no verdict.
+        if (pytest.returncode == 1) != pytest_failed:
+            raise EnvironmentUnusable(
+                f"pytest exit {pytest.returncode} disagrees with its report "
+                f"(failures parsed: {pytest_failed})"
+            )
+        document = {
+            "commit": commit,
+            "tree": tree,
+            "image_id": pinned_field(clone, "image_id"),
+            "os": os_fingerprint(),
+            "results": dict(sorted(results.items())),
+        }
+        known = known_failures(clone)
+        failed = {key for key, state in results.items() if state == "fail"}
+        document["unlisted_failures"] = sorted(failed - known)
+        document["stale_entries"] = sorted(known - failed)
+    except EnvironmentUnusable:
+        raise
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+    out = Path(args.output or f"artifacts/check/{commit}.json")
+    try:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n")
+    except OSError as error:
+        raise EnvironmentUnusable(f"cannot write {out}: {error!r}") from error
+    red = document["unlisted_failures"] or document["stale_entries"]
+    print(f"{commit} {'red' if red else 'green'}: {out}")
+    return EXIT_RED if red else 0
+
+
+def attribute_subtest(line, results):
+    """Return the parent node a SUBFAILED line belongs to (longest id the line ends with)."""
+    best = None
+    for node in results:
+        if node.startswith("tests/") or "::" in node:
+            if (re.search(rf"[\s\]\)]{re.escape(node)}(?: - |\s*$)", line)) and (
+                best is None or len(node) > len(best)
+            ):
+                best = node
+    return best or SUBTESTS_NODE
+
+
+def compare_command(args):
+    first, second = (json.loads(Path(p).read_text()) for p in (args.first, args.second))
+    for field in ("commit", "tree"):
+        if first[field] != second[field]:
+            print(f"{field} differs", file=sys.stderr)
+            return EXIT_RED
+    diff = sorted(
+        key
+        for key in first["results"].keys() | second["results"].keys()
+        if first["results"].get(key) != second["results"].get(key)
+    )
+    for key in diff:
+        print(f"differs: {key}", file=sys.stderr)
+    return EXIT_RED if diff else 0
+
+
+def audit_command(args):
+    probe = subprocess.run(
+        ["python", "-c", "import socket;socket.create_connection(('pypi.org',443),3)"],
+        capture_output=True,
+        check=False,
+    )
+    if probe.returncode:
+        print("quality:audit not run: no network")
+        return 0
+    env = clean_env(args.prefix, Path(tempfile.gettempdir()), Path(args.source))
+    return subprocess.run(["sh", "-c", "pip-audit --strict --require-hashes -r requirements.lock && npm audit --audit-level=low"], cwd=args.source, env=env, check=False).returncode
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="campo-check")
+    parser.add_argument("--prefix", default=str(PREFIX))
+    sub = parser.add_subparsers(dest="command", required=True)
+    run = sub.add_parser("run")
+    run.add_argument("rev", nargs="?", default="HEAD")
+    run.add_argument("--source", default=".")
+    run.add_argument("--output")
+    cmp_ = sub.add_parser("compare")
+    cmp_.add_argument("first")
+    cmp_.add_argument("second")
+    inp = sub.add_parser("inputs")
+    inp.add_argument("--source", default=".")
+    aud = sub.add_parser("audit")
+    aud.add_argument("--source", default=".")
+    args = parser.parse_args(argv)
+    try:
+        return {"run": run_command, "compare": compare_command, "audit": audit_command, "inputs": inputs_command}[
+            args.command
+        ](args)
+    except EnvironmentUnusable as error:
+        print(f"environment unusable: {error}", file=sys.stderr)
+        return EXIT_ENV
+
+
+if __name__ == "__main__":
+    sys.exit(main())

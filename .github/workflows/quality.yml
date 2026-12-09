@@ -1,3 +1,5 @@
+# Non-reference: the pinned check image (catalog/check-image.yml) defines the
+# offline check environment; GitHub Actions runs this workflow alongside it.
 name: Deterministic quality
 "on":
   pull_request: {}
@@ -34,8 +36,10 @@ jobs:
         run: mise run quality:architecture
       - name: Documentation checks
         run: mise run quality:docs
-      - name: Secret and dependency checks
+      - name: Offline secret and license checks
         run: mise run quality:security
+      - name: Online dependency audit
+        run: mise run quality:audit
   quality-regressions:
     name: quality-regressions
     if: ${{ github.event_name == 'workflow_dispatch' }}
