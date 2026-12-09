@@ -3,12 +3,14 @@
 import hashlib
 import json
 import re
+import shutil
 import subprocess
 import sys
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -325,10 +327,52 @@ def test_failing_subtest_is_red(tmp_path):
     assert run(repo, prefix, tmp_path / "a.json") == 3  # exit 1 with no parsed failure: no verdict
 
 
-def test_subfailed_line_is_parsed():
-    match = check.OUTCOME.match("SUBFAILED(msg='x') tests/t.py::test_a - boom")
-    assert match is None or match.group(1) == "SUBFAILED"
-    assert check.OUTCOME.match("SUBFAILED tests/t.py::test_a")
+@pytest.mark.parametrize(
+    ("line", "kind", "node"),
+    [
+        ("SUBFAILED(i=1) tests/t.py::T::test_a - boom", "SUBFAILED", "tests/t.py::T::test_a"),
+        ("SUBFAILED[msg here] tests/t.py::T::test_m - boom", "SUBFAILED", "tests/t.py::T::test_m"),
+        ("SUBFAILED[msg] (i=1) tests/t.py::T::test_m", "SUBFAILED", "tests/t.py::T::test_m"),
+        ("XPASS tests/t.py::test_x", "XPASS", "tests/t.py::test_x"),
+        ("PASSED tests/t.py::test_p[a b]", "PASSED", "tests/t.py::test_p[a b]"),
+    ],
+)
+def test_report_lines_match_pytest_9_output(line, kind, node):
+    match = check.OUTCOME.match(line)
+    assert match
+    assert (match.group(1), match.group(2)) == (kind, node)
+
+
+SUBTESTS = (
+    "import unittest\n\n\n"
+    "class T(unittest.TestCase):\n"
+    "    def test_a(self):\n"
+    "        for i in range(3):\n"
+    "            with self.subTest(i=i):\n"
+    "                self.assertNotEqual(i, 1)\n"
+)
+
+
+def test_real_failing_subtest_is_red_even_though_the_parent_passes(tmp_path):
+    prefix = make_prefix(tmp_path)
+    repo = make_repo(tmp_path, prefix, SUBTESTS)
+    out = tmp_path / "a.json"
+    assert run(repo, prefix, out) == 1
+    results = json.loads(out.read_text())["results"]
+    assert results["tests/test_sample.py::T::test_a"] == "fail"
+
+
+def test_non_strict_xpass_is_a_pass_and_strict_xpass_is_red(tmp_path):
+    prefix = make_prefix(tmp_path)
+    loose = "import pytest\n\n\n@pytest.mark.xfail(strict=False)\ndef test_x():\n    pass\n"
+    repo = make_repo(tmp_path, prefix, loose)
+    out = tmp_path / "a.json"
+    assert run(repo, prefix, out) == 0
+    assert json.loads(out.read_text())["results"]["tests/test_sample.py::test_x"] == "pass"
+    shutil.rmtree(repo)
+    strict = loose.replace("False", "True")
+    repo = make_repo(tmp_path, prefix, strict)
+    assert run(repo, prefix, out) == 1
 
 
 def test_unwritable_output_and_scratch_are_environment_unusable(tmp_path, monkeypatch):

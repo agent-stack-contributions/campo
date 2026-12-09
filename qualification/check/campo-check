@@ -23,7 +23,11 @@ PREFIX = Path("/opt/campo-check")
 TASKS = ("code", "architecture", "docs", "security", "regressions")
 PIN = "catalog/check-image.yml"
 KNOWN = "qualification/quality/known-failures.yml"
-OUTCOME = re.compile(r"^(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS|SUBFAILED|SUBPASSED) (.+?)(?: - .*)?$")
+# pytest 9 prints subtests as `SUBFAILED(i=1) <id>` and `SUBFAILED[msg] (i=1) <id>`.
+OUTCOME = re.compile(
+    r"^(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS|SUBPASSED|SUBFAILED|SUBSKIPPED|SUBXFAIL|SUBXPASS)"
+    r"(?:\[[^\]]*\])?(?: ?\([^)]*\))? (\S.*?)(?: - .*)?$"
+)
 PYTEST_OK = (0, 1)  # 0 all passed, 1 some tests failed; anything else is not a verdict
 MISSING_TOOL = 127
 EXIT_RED, EXIT_ENV = 1, 3
@@ -239,7 +243,16 @@ def run_command(args):
         for line in pytest.stdout.splitlines():
             match = OUTCOME.match(line)
             if match:
-                state = {"PASSED": "pass", "SUBPASSED": "pass", "SKIPPED": "skip", "XFAIL": "skip"}
+                state = {
+                    "PASSED": "pass",
+                    "SUBPASSED": "pass",
+                    "XPASS": "pass",  # non-strict; a strict XPASS is reported as FAILED
+                    "SUBXPASS": "pass",
+                    "SKIPPED": "skip",
+                    "SUBSKIPPED": "skip",
+                    "XFAIL": "skip",
+                    "SUBXFAIL": "skip",
+                }
                 outcome = state.get(match.group(1), "fail")
                 # A failing subtest must not be overwritten by a passing parent.
                 if results.get(match.group(2)) != "fail":
