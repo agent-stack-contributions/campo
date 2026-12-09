@@ -19,6 +19,7 @@ class Forge:
     def __init__(self) -> None:
         self.tokens = {"dev-token": "developer", "rev-token": "reviewer"}
         self.scopes = {"developer": True, "reviewer": True}
+        self.logins = {"developer": LOGIN, "reviewer": "pc-rev"}
         self.merge: set[str] = set()
         self.own_pr_approved = False
         self.requests: list[tuple[str, str]] = []
@@ -29,10 +30,12 @@ class Forge:
         if role is None:
             return 401, {}
         path = path.removeprefix("/api/v1")
+        if path == "/user":
+            return 200, {"login": self.logins[role]}
         if path.startswith(f"/repos/{REPO}/issues/comments/"):
             return (404, {}) if self.scopes[role] else (403, {})
         if path.startswith(f"/repos/{REPO}/pulls?"):
-            return 200, [{"number": 7, "user": {"login": LOGIN}}]
+            return 200, [{"number": 7, "user": {"login": self.logins["developer"]}}]
         if path.endswith("/reviews"):
             return (200, {}) if self.own_pr_approved else (422, {})
         if path.endswith("/branches/main"):
@@ -151,3 +154,17 @@ def test_command_exit_codes(forge, tmp_path, capsys):
     missing = Path(tmp_path / "gone")
     assert check.main([*args[:4], "--role", f"reviewer={missing}"]) == 1
     assert "role=reviewer capability=credential" in capsys.readouterr().out
+
+
+def test_a_token_that_belongs_to_someone_else_is_named_and_never_approves(forge):
+    """Forgejo refuses only self-approval, so probing with another account's token
+    would create a real APPROVED review. The check names the mismatch and doesn't POST."""
+    fixture, origin = forge
+    found = check.check_roles(
+        origin, REPO, {"developer": ("rev-token", LOGIN)}
+    )
+    assert [(f.role, f.capability) for f in found if f.capability == "credential"] == [
+        ("developer", "credential")
+    ]
+    assert "pc-rev" in str(found[-1]) or any("pc-rev" in f.detail for f in found)
+    assert not [r for r in fixture.requests if r[0] == "POST"]

@@ -7,7 +7,7 @@ import pytest
 
 from campo_app.forgejo_access import check
 from campo_app.sandbox import cli, doctor
-from tests.test_forgejo_access_check import LOGIN, REPO, Forge
+from tests.test_forgejo_access_check import REPO, Forge
 
 LEAD = "11111111-1111-4111-8111-111111111111"
 OWNER_ONLY = {
@@ -25,7 +25,7 @@ def connect_to(forge: Forge):
 
 
 def access(forge: Forge, **roles: str | None):
-    wanted = {name: (token, LOGIN) for name, token in roles.items()}
+    wanted = {name: (token, forge.logins[name]) for name, token in roles.items()}
     return doctor.access_results("http://forge", REPO, wanted, connect_to(forge))
 
 
@@ -139,10 +139,22 @@ def test_the_default_worker_host_counts_as_shared():
     assert not result.ok
 
 
-@pytest.mark.parametrize("runner", [None, "-", "tcp://runner-host:2376"])
-def test_a_separate_or_absent_runner_host_passes(runner):
-    (result,) = doctor.docker_host_results(runner, "unix:///var/run/docker.sock")
+def test_a_separate_runner_host_passes():
+    (result,) = doctor.docker_host_results(
+        "tcp://runner-host:2376", "unix:///var/run/docker.sock"
+    )
     assert result.ok
+    assert not result.skipped
+
+
+@pytest.mark.parametrize("runner", [None, "-"])
+def test_an_unknown_runner_host_is_skipped_not_passed(runner):
+    """Doctor can't see the Runner's config, so it must not claim separation."""
+    (result,) = doctor.docker_host_results(runner, "unix:///var/run/docker.sock")
+    assert result.skipped
+    assert str(result).startswith("SKIP check-environment runner docker host")
+    assert "CAMPO_RUNNER_DOCKER_HOST" in str(result)
+    assert doctor.render([result]).endswith("doctor: all 0 checks passed (1 skipped)")
 
 
 def pin(root: Path, image_id: str) -> None:
@@ -184,7 +196,8 @@ def test_render_summarizes_and_counts_failures():
 
 
 def test_collect_changes_nothing(tmp_path, monkeypatch):
-    """Every call doctor makes is a read, or a request the server refuses."""
+    """Every call doctor makes is a read, or a request the server refuses. The one
+    exception is Paperclip's owner sign-in, which creates a session and is mocked here."""
     sent = []
 
     class Paperclip:
@@ -211,6 +224,7 @@ def test_collect_changes_nothing(tmp_path, monkeypatch):
 
     monkeypatch.setattr(lead_access, "profile_token", lambda: "dev-token")
     forge = Forge()
+    forge.logins["developer"] = "pc-" + LEAD.replace("-", "")
     monkeypatch.setattr(doctor.check, "client", connect_to(forge))
     monkeypatch.setattr(doctor.team, "ORGANIZATION", REPO.split("/")[0])
     monkeypatch.setattr(doctor, "ROOT", tmp_path)
@@ -245,3 +259,36 @@ def test_cli_exposes_doctor_and_exits_with_the_guest_status(tmp_path, monkeypatc
         lab.doctor()
     assert exit_code.value.code == 1
     assert calls[-1] == "doctor"
+
+
+def test_an_unreadable_lead_token_fails_that_role_and_the_rest_still_runs(
+    tmp_path, monkeypatch
+):
+    class Paperclip:
+        def object(self, path):
+            return {"leadAgentId": LEAD}
+
+        def call(self, path, body=None, *, method=None, form=False):
+            return agents(LEAD, "reviewer")
+
+    class Operator:
+        def object(self, path):
+            return OWNER_ONLY
+
+    managed = {"companyId": "c", "projectId": "p"}
+    monkeypatch.setattr(doctor.sync_review, "owner", lambda d: (Paperclip(), managed))
+    monkeypatch.setattr(doctor.team, "admitted_repository", lambda d: "project")
+    monkeypatch.setattr(doctor, "forgejo_operator", lambda d: Operator())
+    monkeypatch.setattr(doctor.team, "ORGANIZATION", REPO.split("/")[0])
+    monkeypatch.setattr(doctor, "ROOT", tmp_path)
+    from campo_app.sandbox import lead_access
+
+    def broken():
+        raise RuntimeError("Sandbox Docker exec failed with exit 1.")
+
+    monkeypatch.setattr(lead_access, "profile_token", broken)
+    results = doctor.collect(tmp_path)
+    failed = [item for item in results if not item.ok]
+    assert [item.subject for item in failed] == ["role=developer capability=credential"]
+    assert any(item.service == "paperclip" for item in results)
+    assert any(item.service == "check-environment" for item in results)

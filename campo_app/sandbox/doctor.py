@@ -56,11 +56,15 @@ class Result:
     ok: bool
     detail: str = ""
     fix: str = ""
+    # True when doctor can't tell. A skipped check is shown, never reported as a PASS,
+    # and doesn't fail the run.
+    skipped: bool = False
 
     def __str__(self) -> str:
-        head = f"{'PASS' if self.ok else 'FAIL'} {self.service} {self.subject}"
+        label = "SKIP" if self.skipped else "PASS" if self.ok else "FAIL"
+        head = f"{label} {self.service} {self.subject}"
         text = f"{head}: {self.detail}" if self.detail else head
-        return text if self.ok else f"{text}\n  fix: {self.fix}"
+        return text if self.ok and not self.skipped else f"{text}\n  fix: {self.fix}"
 
 
 def access_results(
@@ -156,7 +160,14 @@ def docker_host_results(runner: str | None, workers: str | None) -> list[Result]
     if not runner or runner == "-":
         return [
             Result(
-                "check-environment", "runner docker host", True, "the Runner has no Docker host"
+                "check-environment",
+                "runner docker host",
+                True,
+                "the Runner's Docker host is not known to doctor, so separation from "
+                "the workers is unchecked",
+                "Set CAMPO_RUNNER_DOCKER_HOST to the Runner's Docker host where doctor "
+                "runs, or confirm in the Runner's config that it isn't the workers' host.",
+                skipped=True,
             )
         ]
     worker_host = workers or DEFAULT_DOCKER_HOST
@@ -228,10 +239,12 @@ def check_image_results(
 def render(results: Sequence[Result]) -> str:
     lines = [str(item) for item in results]
     failed = sum(not item.ok for item in results)
+    skipped = sum(item.skipped for item in results)
+    note = f" ({skipped} skipped)" if skipped else ""
     lines.append(
-        f"doctor: {failed} of {len(results)} checks failed"
+        f"doctor: {failed} of {len(results)} checks failed{note}"
         if failed
-        else f"doctor: all {len(results)} checks passed"
+        else f"doctor: all {len(results) - skipped} checks passed{note}"
     )
     return "\n".join(lines)
 
@@ -268,7 +281,21 @@ def collect(directory: Path) -> list[Result]:
         full = f"{team.ORGANIZATION}/{repository}"
         lead = project.get("leadAgentId")
         login = "pc-" + UUID(lead).hex if lead else None
-        roles = {"developer": (lead_access.profile_token(), login)}
+        try:
+            token = lead_access.profile_token()
+        except (OSError, ValueError, RuntimeError) as error:
+            # Keep going: the review gate and the environment can still be checked.
+            token = None
+            results.append(
+                Result(
+                    "forgejo",
+                    "role=developer capability=credential",
+                    False,
+                    f"the lead's token could not be read ({error})",
+                    ACCESS_FIXES["credential"],
+                )
+            )
+        roles = {"developer": (token, login)} if token else {}
         results += access_results(team.FORGE_ORIGIN, full, roles)
         try:
             rules = organization.merge_rules(

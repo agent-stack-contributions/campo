@@ -162,6 +162,19 @@ def _own_approval(call: Call, role: str, repo: str, login: str | None) -> list[F
     """Ask Forgejo to approve a PR the role opened. It must refuse (HTTP 422)."""
     if not login:
         return []
+    # Forgejo refuses only self-approval. A token that belongs to another account would
+    # create a real APPROVED review on this role's PR, so confirm whose token it is
+    # before probing.
+    status, user = call("GET", "/user", None)
+    actual = user.get("login") if isinstance(user, dict) else None
+    if status != HTTP_OK or not actual:
+        return [Finding(role, "credential", f"the token's owner is unknown (HTTP {status})")]
+    if actual != login:
+        return [
+            Finding(
+                role, "credential", f"token belongs to {actual}, expected {login}"
+            )
+        ]
     status, pulls = call("GET", f"{repo}/pulls?state=open&limit=50", None)
     if status != HTTP_OK or not isinstance(pulls, list):
         return []

@@ -187,17 +187,24 @@ LIMA_HOME="${XDG_STATE_HOME:-$HOME/.local/state}/campo/vm" \
 that `apply` sets up and exits 0 when all pass. When one fails, it exits 1 and prints
 the service, the role or object, the capability and the fix. It checks:
 
-- Each team role's Forgejo token, through the shared access check
-  (`campo_app/forgejo_access/check.py`): what the role may do, and what Forgejo must
-  refuse, such as a push to `main`, a merge or approving its own pull request.
+- The standing lead's own Forgejo token (the `developer` role), through the shared
+  access check (`campo_app/forgejo_access/check.py`): what the role may do, and what
+  Forgejo must refuse, such as a push to `main`, a merge or approving its own pull
+  request. Doctor first confirms the token belongs to the lead's account; a token that
+  belongs to someone else fails as `credential` and is never probed with an approval.
+  Reviewer profiles aren't checked yet. If the lead's token can't be read, that role
+  fails and the other checks still run.
 - The Paperclip review gate: the project has an active lead and an independent
   reviewer, and only the owner can merge on `main`. Without a reviewer, `in_review`
   returns HTTP 422.
 - Check-environment readiness: the pinned check image in `catalog/check-image.yml`
   exists on the Docker host, and the Runner's Docker host isn't the workers' host. Set
   `CAMPO_RUNNER_DOCKER_HOST` where the Runner config is known, and
-  `CAMPO_WORKER_DOCKER_HOST` (or `DOCKER_HOST`) for the workers. When both name the same
-  host, or the workers use the default socket the Runner also uses, doctor fails.
+  `CAMPO_WORKER_DOCKER_HOST` (or `DOCKER_HOST`) for the workers, in the environment
+  doctor runs in. When both name the same host, or the workers use the default socket
+  the Runner also uses, doctor fails. When `CAMPO_RUNNER_DOCKER_HOST` isn't set, doctor
+  can't see the Runner's config, so it prints `SKIP` with a fix line instead of a
+  `PASS`. A skip doesn't fail the run.
 
 Doctor doesn't run `mise run check`; the check image does. It never runs the recovery
 drills, which change state. Those run in the disposable test suite
