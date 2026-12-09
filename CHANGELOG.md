@@ -7,6 +7,8 @@ The owner must approve the first public release.
 - Describe the long-term direction in the Campo vision.
 - Summarize a real task run with `./campo advisory-trace`.
 - Give the sandbox team a task or a comment as the owner with `campo sandbox task`.
+- Open a reviewer task for every new pull request head with `campo_app.review_wake`.
+  See [the review wake-up](docs/review-wake.md).
 
 - Use Paperclip's native hire and retirement paths for managed Hermes profiles.
 - Run Forgejo checks, independent review and protected merges through native branch
