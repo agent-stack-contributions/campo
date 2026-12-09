@@ -1,0 +1,81 @@
+"""Opt-in Forgejo Actions and exact-commit check results, per repository.
+
+The sandbox YAML names the repositories that may run Forgejo Actions. The default is
+none, so every repository keeps Actions off. Branch-protection gate fields do not
+belong here: they stay in the operator's delivery policy, and forge.py only reads
+them back.
+"""
+
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+from campo_app.sandbox import settings
+
+FILE = "actions-policy.json"
+# The status the trusted job posts on the exact head commit. It is evidence only:
+# Forgejo can't check who posted a status, so the verifier's approval is the gate.
+CHECK = "campo/check"
+# Advisory, runs on the admitted network lane, may report "not run".
+ONLINE = "campo/security-online"
+WORKFLOWS = ".forgejo/workflows"
+# Changing these changes what the check proves, so Forgejo must treat them as protected.
+PROTECTED_PATTERN = ".forgejo/**"
+LABELS = ("campo-offline", "campo-lan")
+DEFAULT_RUNNER = {"cpus": 2, "memory_gib": 4}
+ALIAS = re.compile(r"[a-z][a-z0-9-]{0,39}")
+
+
+def parse(value: object) -> dict[str, Any]:
+    """Validate the YAML `actions` key. Absent or empty repositories means off."""
+    conf = settings.mapping(value, {"repositories", "runner"}, "actions")
+    repositories = conf.get("repositories", [])
+    if not isinstance(repositories, list):
+        raise ValueError("actions.repositories must be a list of repository aliases")
+    for alias in repositories:
+        if not isinstance(alias, str) or not ALIAS.fullmatch(alias):
+            raise ValueError(
+                "actions.repositories entries use lowercase letters, digits and hyphens"
+            )
+    if len(set(repositories)) != len(repositories):
+        raise ValueError("actions.repositories must not repeat an alias")
+    runner = DEFAULT_RUNNER | settings.mapping(
+        conf.get("runner", {}), set(DEFAULT_RUNNER), "actions.runner"
+    )
+    settings.integer(runner["cpus"], 1, 3, "actions.runner.cpus")
+    settings.integer(runner["memory_gib"], 2, 8, "actions.runner.memory_gib")
+    return {"repositories": list(repositories), "runner": runner}
+
+
+def save(private: Path, value: dict[str, Any] | None) -> None:
+    """Persist the policy; a missing key saves the default, which turns Actions off."""
+    settings.atomic_json(private / FILE, parse(value or {}))
+
+
+def repositories(private: Path) -> frozenset[str]:
+    path = private / FILE
+    if not path.is_file():
+        return frozenset()
+    return frozenset(parse(json.loads(path.read_text()))["repositories"])
+
+
+def opted_in(private: Path, alias: str) -> bool:
+    return alias in repositories(private)
+
+
+def audit_workflow(path: str, text: str) -> list[str]:
+    """Offline-lane checks on a Campo Forgejo workflow file; returns the problems."""
+    problems = []
+    if not path.startswith(WORKFLOWS + "/"):
+        problems.append(f"{path}: Campo workflows live in {WORKFLOWS}")
+    for number, line in enumerate(text.splitlines(), 1):
+        body = line.split("#", 1)[0]
+        if re.match(r"\s*-?\s*uses\s*:", body):
+            problems.append(
+                f"{path}:{number}: remote actions are not allowed (no internet)"
+            )
+        label = re.match(r"\s*runs-on\s*:\s*\[?\s*['\"]?([\w.:/-]+)", body)
+        if label and label.group(1).startswith("ubuntu-"):
+            problems.append(f"{path}:{number}: {label.group(1)} is not a Campo label")
+    return problems

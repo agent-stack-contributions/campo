@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from campo_app.sandbox import (
+    actions,
     approvals,
     board,
     bundle,
@@ -368,7 +369,9 @@ def finish_team_upgrade(forge_endpoint: str, default_changed: bool) -> None:
         if forge_port is None:
             raise RuntimeError("The sandbox Forgejo endpoint has no port.")
         server = forge.local_forge(forge_port)
-        organization.protect(server, repository)
+        organization.protect(
+            server, repository, preserve=actions.opted_in(install.PRIVATE, repository)
+        )
         lead_access.enroll(directory, server, repository)
 
 
@@ -424,6 +427,13 @@ def install_sandbox(request: dict[str, Any]) -> None:
         settings.atomic_json(install.PRIVATE / "verified-model.json", request["model"])
 
 
+def save_policies(request: dict[str, Any]) -> None:
+    if "agent_approvals" in request:
+        approvals.save(install.PRIVATE, request["agent_approvals"])
+    if "actions" in request:
+        actions.save(install.PRIVATE, request["actions"])
+
+
 def main(mode: str, request: dict[str, Any]) -> None:
     os.umask(0o077)
     install.require_guest()
@@ -434,8 +444,7 @@ def main(mode: str, request: dict[str, Any]) -> None:
         vault.require_mount()
     match mode:
         case "install" | "upgrade" | "model" | "vault":
-            if "agent_approvals" in request:
-                approvals.save(install.PRIVATE, request["agent_approvals"])
+            save_policies(request)
             apply_sandbox(mode, request)
         case "resume":
             verify_model(request.get("model"))

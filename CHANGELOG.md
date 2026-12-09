@@ -4,6 +4,9 @@
 
 The owner must approve the first public release.
 
+- Opt a sandbox repository in to Forgejo Actions with `actions.repositories`. The
+  default stays off. An opted-in sync requires a passing `campo/check` on the exact head
+  commit before merging.
 - Describe the long-term direction in the Campo vision.
 - Summarize a real task run with `./campo advisory-trace`.
 - Give the sandbox team a task or a comment as the owner with `campo sandbox task`.

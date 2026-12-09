@@ -189,7 +189,7 @@ def load(
     default_revision: Callable[[], str],
     default_access: Callable[[], dict[str, Any] | None] | None = None,
 ) -> dict[str, Any]:
-    from campo_app.sandbox import approvals
+    from campo_app.sandbox import actions, approvals
     from campo_app.sandbox.models import model_plan
     from campo_app.sandbox.vault import settings as vault_settings
 
@@ -208,6 +208,7 @@ def load(
             "organization",
             "board",
             "vault",
+            "actions",
         },
         "sandbox",
     )
@@ -251,6 +252,7 @@ def load(
         ),
         **({"access": access} if access else {}),
         **({"board": conf["board"]} if "board" in conf else {}),
+        **({"actions": actions.parse(conf["actions"])} if "actions" in conf else {}),
         **(
             {"agent_approvals": approvals.parse(conf["agent_approvals"])}
             if "agent_approvals" in conf
@@ -291,6 +293,8 @@ def applied(state: dict[str, Any]) -> dict[str, Any]:
         config["board"] = state["board"]
     if "agent_approvals" in state:
         config["agent_approvals"] = state["agent_approvals"]
+    if "actions" in state:
+        config["actions"] = state["actions"]
     return config
 
 
