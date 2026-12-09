@@ -1,8 +1,9 @@
 """Check each role's Forgejo access in both directions.
 
 This is the one definition of "has access". Doctor and setup call `check_roles`;
-they must not reimplement it. Every probe is read-only or is a request that
-Forgejo rejects before it changes anything.
+they must not reimplement it. Read and comment-scope probes do not mutate state;
+the own-PR approval probe is rejected when Forgejo enforces self-approval denial,
+but can record an approval if that control is missing.
 
 Allowed: read the repository, push branches (developer only) and comment on pull
 requests and issues (needs the `write:issue` scope).
