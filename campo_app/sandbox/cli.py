@@ -316,6 +316,28 @@ class Sandbox:
             raise SystemExit(error.returncode) from None
         print(result.decode().strip())
 
+    def supports_doctor(self, source: str) -> bool:
+        try:
+            self.guest(*entrypoint(source, "check", "doctor"), data=b"")
+        except subprocess.CalledProcessError:
+            return False
+        return True
+
+    def doctor(self) -> None:
+        """Run the read-only checks in the guest. Its report streams to the terminal."""
+        if self.instance_status() != "Running":
+            raise RuntimeError("Start the sandbox before running doctor.")
+        source = self.source(self.read())
+        if not self.supports_doctor(source):
+            raise RuntimeError(
+                "This sandbox's Campo revision has no doctor. Upgrade it."
+            )
+        try:
+            self.guest(*entrypoint(source, "doctor"), data=b"{}")
+        except subprocess.CalledProcessError as error:
+            # The guest has already printed which checks failed and how to fix them.
+            raise SystemExit(error.returncode) from None
+
     def export_vault(self, destination: Path) -> None:
         if self.instance_status() != "Running":
             raise RuntimeError("Start the sandbox before exporting its vault.")
@@ -777,6 +799,7 @@ def main() -> None:
         "apply": "Create or update a sandbox from YAML",
         "recover": "Restore an interrupted upgrade",
         "status": "Show VM and apply status",
+        "doctor": "Check credentials, review gate and tooling without changing anything",
         "credentials": "Print the private sign-in details",
         "stop": "Stop the VM without deleting data",
         "destroy": "Delete the VM and its data",
@@ -880,6 +903,7 @@ def dispatch(lab: Sandbox, args: argparse.Namespace) -> None:
         "test",
         "vault",
         "task",
+        "doctor",
     ):
         raise RuntimeError(
             "Complete the outstanding apply or recover before accessing the sandbox."
@@ -907,8 +931,8 @@ def dispatch_existing(lab: Sandbox, args: argparse.Namespace) -> None:
             lab.export_vault(args.out.absolute())
         case "task":
             lab.owner_task(task_request(args))
-        case "status":
-            lab.status()
+        case "doctor" | "status":
+            getattr(lab, args.action)()
         case "credentials":
             lab.urls()
             print("\nSign-in credentials", flush=True)

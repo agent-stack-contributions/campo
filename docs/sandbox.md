@@ -179,6 +179,42 @@ LIMA_HOME="${XDG_STATE_HOME:-$HOME/.local/state}/campo/vm" \
 ./campo sandbox destroy work
 ```
 
+```sh
+./campo sandbox doctor work
+```
+
+`doctor` checks a running sandbox without changing configuration, repository or issue
+state (it signs in as the Paperclip owner, which establishes a server-side session to
+read project and agent state). It reads the same expectations that `apply` sets up and
+exits 0 when all pass. When one fails, it exits 1 and prints the service, the role or
+object, the capability and the fix. It checks:
+
+- The standing lead's own Forgejo token (the `developer` role), through the shared
+  access check (`campo_app/forgejo_access/check.py`): what the role may do, and what
+  Forgejo must refuse, such as a push to `main` or a merge. Doctor never calls
+  `GET /user` or creates a review: the roles hold no `read:user` scope, and an approval
+  probe with a replaced token could create a real review. The approval check is opt-in
+  (`python -m campo_app.forgejo_access.check --probe-own-approval`, or
+  `probe_own_approval=True`) for the disposable qualification suite. A missing token
+  fails as `credential`. Reviewer profiles aren't checked yet. If doctor can't read the
+  lead's token, that role fails and the other checks still run.
+- The Paperclip review gate: the project has an active lead and an independent reviewer,
+  and the merge allowlist restricts `main` to the owner. Without a reviewer, `in_review`
+  returns HTTP 422.
+- Check-environment readiness: when `catalog/check-image.yml` exists in the revision,
+  doctor verifies the pinned check image exists on the Docker host (when the pin file is
+  absent, doctor prints `SKIP` with a fix line instead of `PASS`). It also checks that
+  the Runner's Docker host isn't the workers' host. Set `CAMPO_RUNNER_DOCKER_HOST` where
+  you know the Runner config, and `CAMPO_WORKER_DOCKER_HOST` (or `DOCKER_HOST`) for the
+  workers, in the environment doctor runs in. When both name the same host, or the
+  workers use the default socket the Runner also uses, doctor fails. When
+  `CAMPO_RUNNER_DOCKER_HOST` isn't set, doctor can't see the Runner's config, so it
+  prints `SKIP` with a fix line instead of a `PASS`. A skip doesn't fail the run.
+
+Doctor doesn't run `mise run check`; the check image does. It never runs the recovery
+drills, which change state. Those run in the disposable test suite
+(`tests/test_recovery_drills.py`, see `docs/quality.md`).
+
 `list` shows the sandboxes in your local Campo registry, including stopped VMs and those
 with unfinished changes. Use `status NAME` for details about one sandbox.
 

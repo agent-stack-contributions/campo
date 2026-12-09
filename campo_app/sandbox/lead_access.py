@@ -80,24 +80,6 @@ def enroll(directory: Path, forge: Api, repository: str) -> None:
         team.GIT_ORIGIN,
     )
     target = container("hermes", PROFILE)
-
-    def profile_env(value: str | dict[str, str] | None = None) -> str:
-        return docker(
-            "exec",
-            "-i",
-            "--user",
-            "hermes",
-            "-e",
-            f"HERMES_HOME=/opt/data/profiles/{PROFILE}",
-            "--workdir",
-            "/opt/hermes",
-            target,
-            "python",
-            "-c",
-            PROFILE_ENV,
-            data=json.dumps(value),
-        )
-
     reconciler.enroll_credential(lambda: json.loads(profile_env()), profile_env)
     docker(
         "exec",
@@ -111,3 +93,29 @@ def enroll(directory: Path, forge: Api, repository: str) -> None:
         f"/opt/data/profiles/{PROFILE}/home/.gitconfig",
         data=reconciler.git_config,
     )
+
+
+def profile_env(value: str | dict[str, str] | None = None) -> str:
+    """Read or write the standing lead's Hermes profile environment."""
+    return docker(
+        "exec",
+        "-i",
+        "--user",
+        "hermes",
+        "-e",
+        f"HERMES_HOME=/opt/data/profiles/{PROFILE}",
+        "--workdir",
+        "/opt/hermes",
+        container("hermes", PROFILE),
+        "python",
+        "-c",
+        PROFILE_ENV,
+        data=json.dumps(value),
+    )
+
+
+def profile_token() -> str | None:
+    """The standing lead's own Forgejo token. Doctor tests the credential the lead
+    really holds, so a removed or replaced token shows up."""
+    value = json.loads(profile_env())
+    return value if isinstance(value, str) and value else None
