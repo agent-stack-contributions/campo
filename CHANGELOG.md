@@ -5,6 +5,7 @@
 The owner must approve the first public release.
 
 - Describe the long-term direction in the Campo vision.
+- Summarize a real task run with `./campo advisory-trace`.
 - Give the sandbox team a task or a comment as the owner with `campo sandbox task`.
 
 - Use Paperclip's native hire and retirement paths for managed Hermes profiles.

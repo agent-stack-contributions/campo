@@ -53,3 +53,23 @@ data would cover past setups and agents, links between tasks and runs, checks an
 reviews on the exact revision, and costs. Check the links before you assign IDs. This
 command can't read measured data. Don't pass in source records, credentials, or private
 text.
+
+## Trace of a real task run
+
+`./campo advisory-trace BUNDLE.json [--format json]` reads one local JSON file and
+prints a summary of a real task run. It makes no network calls and writes nothing. Build
+the file yourself from Paperclip and Forgejo exports: `issue`, `comments`, `runs`
+(Paperclip heartbeat runs), `reviews` (Forgejo PR reviews) and an optional `agent_names`
+map from agent ID to name.
+
+The trace shows the task ID and title, agents and models, review rounds and verdicts,
+elapsed time (issue start to completion), Owner relays (comments from a human user) and
+reported cost. It never estimates. Any field the input doesn't measure is `"unknown"`,
+and a missing list isn't the same as an empty one. Cost sums the `costUsd` values that
+runs report and records the count of reporting runs. Each model comes from a run's
+`usageJson.model`; on `hermes_gateway` runs that value can be a profile name rather than
+a model ID. The exporter groups runs by agent, model and provider. Review rounds count
+every APPROVED or REQUEST_CHANGES verdict, including ones later dismissed or gone stale.
+The CLI rejects a wrong-shape bundle (a non-list `runs`, `comments` or `reviews`,
+non-object items, a non-string review `state` or `agent_names` value, or a non-finite
+`costUsd` such as `1e400`) as `invalid_bundle` with exit code 2.
