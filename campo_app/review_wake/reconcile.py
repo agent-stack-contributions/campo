@@ -17,6 +17,10 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
+# Paperclip's only terminal issue statuses are "done" and "cancelled" (active states
+# are backlog, todo, in_progress, in_review, blocked). Any other status is treated as
+# still open, so a task closed under an unknown future terminal state would not be
+# reopened until added here.
 DONE = ("done", "cancelled")
 # Forgejo caps a page at 50 by default. Paging stops at the first short page.
 PAGE = 50
