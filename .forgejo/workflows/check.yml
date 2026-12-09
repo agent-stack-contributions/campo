@@ -72,8 +72,6 @@ jobs:
             "+refs/heads/*:refs/heads/*" "$HEAD"
           [ "$(git --git-dir="$CACHE/repo" rev-parse "$HEAD^{commit}")" = "$HEAD" ]
           [ "$(git --git-dir="$CACHE/repo" rev-parse --is-shallow-repository)" = false ]
-          # Offline execute runs as UID 65534; hand over ownership so git trusts the bare repo.
-          chown -R 65534:65534 "$CACHE"
           echo "head=$HEAD" >> "$GITHUB_OUTPUT"
 
   execute:
@@ -94,6 +92,10 @@ jobs:
         name: Check the exported commit without credentials
         run: |
           set -uo pipefail
+          # source fetches as root (no CAP_CHOWN under --cap-drop=ALL); trust only $CACHE/repo.
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0=safe.directory
+          export GIT_CONFIG_VALUE_0="$CACHE/repo"
           code=0
           "$CHECK" run "$HEAD" --source "$CACHE/repo" --output "$CACHE/report.json" || code=$?
           case "$code" in
