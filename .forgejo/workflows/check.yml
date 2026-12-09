@@ -57,6 +57,8 @@ jobs:
           fi
           rm -rf "$CACHE/repo" "$CACHE/report.json" "$CACHE/state"
           mkdir -p "$CACHE"
+          # Execute runs as unprivileged UID 65534 and writes report.json into $CACHE.
+          chmod 0777 "$CACHE"
           auth="$(printf '%s:%s' campo-verifier "$READ_TOKEN" | base64 | tr -d '\n')"
           export GIT_TERMINAL_PROMPT=0
           export GIT_CONFIG_COUNT=2
