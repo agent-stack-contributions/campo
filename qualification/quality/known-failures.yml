@@ -1,5 +1,193 @@
+---
 # Failures on main that the pinned check image still reports (CAM-21).
 # Every entry needs: id (pytest node ID or command ID such as quality:docs#3),
 # reason, follow_up (an open CAM task), owner and remove_when.
 # The entry count is capped by tests; raising the cap needs maintainer review.
-[]
+- id: qualification/quality/test_native_gates.py::test_native_document_format_hook
+  reason: Pre-commit native hook test fails inside read-only offline check container
+  follow_up: CAM-65
+  owner: Tarik (Engineer)
+  remove_when:
+    CAM-65 adapts pre-commit hook tests for the offline read-only check container
+- id: qualification/quality/test_native_gates.py::test_native_format_hook
+  reason: Pre-commit native hook test fails inside read-only offline check container
+  follow_up: CAM-65
+  owner: Tarik (Engineer)
+  remove_when:
+    CAM-65 adapts pre-commit hook tests for the offline read-only check container
+- id: qualification/quality/test_native_gates.py::test_staged_secret
+  reason: Pre-commit secret hook test fails inside read-only offline check container
+  follow_up: CAM-65
+  owner: Tarik (Engineer)
+  remove_when:
+    CAM-65 adapts pre-commit hook tests for the offline read-only check container
+- id: qualification/quality/test_readme.py::test_native_readme_hook_rejects_then_accepts
+  reason: Pre-commit README hook test fails inside read-only offline check container
+  follow_up: CAM-65
+  owner: Tarik (Engineer)
+  remove_when:
+    CAM-65 adapts pre-commit hook tests for the offline read-only check container
+- id: "quality:regressions#1"
+  reason:
+    Runs qualification/quality pytest suite containing the four offline hook failures
+    above
+  follow_up: CAM-65
+  owner: Tarik (Engineer)
+  remove_when: CAM-65 resolves the four qualification/quality hook test failures
+- id: "tests/test_auto_merge.py::test_auto_merge_requests_only_the_current_ready_pr[pull_request-contributor/campo]"
+  reason: jq is absent from the Hermes base image used by campo-check
+  follow_up: CAM-65
+  owner: Tarik (Engineer)
+  remove_when: CAM-65 adds jq to the check image or replaces jq in the test/script
+- id: "tests/test_auto_merge.py::test_auto_merge_requests_only_the_current_ready_pr[pull_request_review-henss/campo]"
+  reason: jq is absent from the Hermes base image used by campo-check
+  follow_up: CAM-65
+  owner: Tarik (Engineer)
+  remove_when: CAM-65 adds jq to the check image or replaces jq in the test/script
+- id: tests/test_check_image.py::test_green_when_everything_passes
+  reason:
+    Nested campo-check invocation inside read-only check container exits 3 on inner
+    pytest
+  follow_up: CAM-65
+  owner: Tarik (Engineer)
+  remove_when:
+    CAM-65 fixes nested campo-check invocation under UID 65534 read-only container
+- id: tests/test_check_image.py::test_known_failure_ids_may_be_quoted
+  reason:
+    Nested campo-check invocation inside read-only check container exits 3 on inner
+    pytest
+  follow_up: CAM-65
+  owner: Tarik (Engineer)
+  remove_when:
+    CAM-65 fixes nested campo-check invocation under UID 65534 read-only container
+- id: tests/test_check_image.py::test_listed_failure_is_green_and_stale_entry_is_red
+  reason:
+    Nested campo-check invocation inside read-only check container exits 3 on inner
+    pytest
+  follow_up: CAM-65
+  owner: Tarik (Engineer)
+  remove_when:
+    CAM-65 fixes nested campo-check invocation under UID 65534 read-only container
+- id: tests/test_check_image.py::test_node_ids_keep_spaces
+  reason:
+    Nested campo-check invocation inside read-only check container exits 3 on inner
+    pytest
+  follow_up: CAM-65
+  owner: Tarik (Engineer)
+  remove_when:
+    CAM-65 fixes nested campo-check invocation under UID 65534 read-only container
+- id: tests/test_check_image.py::test_non_strict_xpass_is_a_pass_and_strict_xpass_is_red
+  reason:
+    Nested campo-check invocation inside read-only check container exits 3 on inner
+    pytest
+  follow_up: CAM-65
+  owner: Tarik (Engineer)
+  remove_when:
+    CAM-65 fixes nested campo-check invocation under UID 65534 read-only container
+- id: tests/test_check_image.py::test_real_failing_subtest_is_red_even_though_the_parent_passes
+  reason:
+    Nested campo-check invocation inside read-only check container exits 3 on inner
+    pytest
+  follow_up: CAM-65
+  owner: Tarik (Engineer)
+  remove_when:
+    CAM-65 fixes nested campo-check invocation under UID 65534 read-only container
+- id: tests/test_check_image.py::test_result_records_image_id_and_os
+  reason:
+    Nested campo-check invocation inside read-only check container exits 3 on inner
+    pytest
+  follow_up: CAM-65
+  owner: Tarik (Engineer)
+  remove_when:
+    CAM-65 fixes nested campo-check invocation under UID 65534 read-only container
+- id: tests/test_check_image.py::test_rev_is_resolved_in_the_source_not_the_scratch_clone
+  reason:
+    Nested campo-check invocation inside read-only check container exits 3 on inner
+    pytest
+  follow_up: CAM-65
+  owner: Tarik (Engineer)
+  remove_when:
+    CAM-65 fixes nested campo-check invocation under UID 65534 read-only container
+- id: tests/test_check_image.py::test_subtest_reprs_with_brackets_and_parens_stay_red_next_to_a_listed_failure
+  reason:
+    Nested campo-check invocation inside read-only check container exits 3 on inner
+    pytest
+  follow_up: CAM-65
+  owner: Tarik (Engineer)
+  remove_when:
+    CAM-65 fixes nested campo-check invocation under UID 65534 read-only container
+- id: tests/test_check_image.py::test_unlisted_failure_is_red
+  reason:
+    Nested campo-check invocation inside read-only check container exits 3 on inner
+    pytest
+  follow_up: CAM-65
+  owner: Tarik (Engineer)
+  remove_when:
+    CAM-65 fixes nested campo-check invocation under UID 65534 read-only container
+- id: "tests/test_configuration.py::test_a_component_approval_mode_applies_to_every_role[False-off]"
+  reason:
+    Ansible/configuration test fails inside read-only UID 65534 offline check container
+  follow_up: CAM-65
+  owner: Tarik (Engineer)
+  remove_when:
+    CAM-65 resolves read-only UID 65534 container assumptions in configuration tests
+- id: "tests/test_configuration.py::test_a_component_approval_mode_applies_to_every_role[off-off]"
+  reason:
+    Ansible/configuration test fails inside read-only UID 65534 offline check container
+  follow_up: CAM-65
+  owner: Tarik (Engineer)
+  remove_when:
+    CAM-65 resolves read-only UID 65534 container assumptions in configuration tests
+- id: "tests/test_configuration.py::test_a_component_approval_mode_applies_to_every_role[smart-smart]"
+  reason:
+    Ansible/configuration test fails inside read-only UID 65534 offline check container
+  follow_up: CAM-65
+  owner: Tarik (Engineer)
+  remove_when:
+    CAM-65 resolves read-only UID 65534 container assumptions in configuration tests
+- id: tests/test_configuration.py::test_without_a_component_approval_mode_each_role_keeps_its_own
+  reason:
+    Ansible/configuration test fails inside read-only UID 65534 offline check container
+  follow_up: CAM-65
+  owner: Tarik (Engineer)
+  remove_when:
+    CAM-65 resolves read-only UID 65534 container assumptions in configuration tests
+- id: tests/test_organization_integration.py::test_two_organizations_are_configuration_only_and_paused_by_default
+  reason: Integration test fails inside read-only UID 65534 offline check container
+  follow_up: CAM-65
+  owner: Tarik (Engineer)
+  remove_when:
+    CAM-65 resolves read-only UID 65534 container assumptions in integration tests
+# prettier-ignore
+- id: "tests/test_paperclip_restore.py::test_restore_refuses_before_starting_a_database[False-Restore requires a fresh Compose project]"
+  reason: Shell stub invokes system docker binary instead of stub under check container PATH
+  follow_up: CAM-65
+  owner: Tarik (Engineer)
+  remove_when: CAM-65 isolates docker stub PATH in restore script tests
+- id: tests/test_sandbox.py::test_prints_guest_credentials_without_capturing_stdout
+  reason: Sandbox CLI test fails inside read-only UID 65534 offline check container
+  follow_up: CAM-65
+  owner: Tarik (Engineer)
+  remove_when: CAM-65 isolates sandbox CLI test assumptions for read-only containers
+- id: tests/test_sandbox.py::test_status_finds_existing_vm_through_linked_xdg_registry
+  reason: Sandbox CLI test fails inside read-only UID 65534 offline check container
+  follow_up: CAM-65
+  owner: Tarik (Engineer)
+  remove_when: CAM-65 isolates sandbox CLI test assumptions for read-only containers
+- id: "tests/test_sandbox_bootstrap.py::test_lima_bootstrap_skips_downloads_with_pinned_runtime[-42]"
+  reason:
+    Bootstrap script hits apt-get on read-only container rootfs when stub docker fails
+  follow_up: CAM-65
+  owner: Tarik (Engineer)
+  remove_when: CAM-65 isolates docker stub in bootstrap script tests
+- id: "tests/test_sandbox_bootstrap.py::test_lima_bootstrap_skips_downloads_with_pinned_runtime[5.8.0-0]"
+  reason:
+    Bootstrap script hits apt-get on read-only container rootfs when stub docker fails
+  follow_up: CAM-65
+  owner: Tarik (Engineer)
+  remove_when: CAM-65 isolates docker stub in bootstrap script tests
+- id: tests/test_sandbox_tidy.py::test_cleanup_script_keeps_the_applied_and_mounted_releases
+  reason: Cleanup script stub fails inside read-only UID 65534 offline check container
+  follow_up: CAM-65
+  owner: Tarik (Engineer)
+  remove_when: CAM-65 isolates docker stub in cleanup script tests
