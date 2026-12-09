@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 import tarfile
 from pathlib import Path
@@ -71,6 +72,28 @@ def host_path(config: dict[str, Any], state: Path) -> Path | None:
             f"The external vault is missing or inaccessible: {requested}"
         )
     return folder
+
+
+def require_exclusive(folder: Path, state: Path, sandbox: str) -> None:
+    """Refuse a vault folder that another sandbox on this host already mounts."""
+    from campo_app.sandbox.cli import SANDBOX_NAME
+
+    for record in state.glob("campo-*.json"):
+        match = re.fullmatch(rf"(campo-{SANDBOX_NAME})(\.pending)?\.json", record.name)
+        if match is None or match[1] == sandbox or not record.is_file():
+            continue
+        other = match[1]
+        saved = json.loads(record.read_text())
+        if match[2]:
+            saved = saved.get("target", {})
+        if "vault" not in saved:
+            continue
+        claimed = Path(saved["vault"]["path"]).resolve()
+        if folder.is_relative_to(claimed) or claimed.is_relative_to(folder):
+            raise ValueError(
+                f"Sandbox {other.removeprefix('campo-')} already mounts this vault. "
+                "Detach it there or give each sandbox its own vault directory."
+            )
 
 
 def require_mount() -> None:

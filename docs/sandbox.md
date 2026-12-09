@@ -14,7 +14,10 @@ python3 -m venv .venv
 
 Run `./campo` from the checkout. It uses `.venv` when present. Campo looks up a sandbox
 by name in `~/.local/state/campo` and sets Lima's state path. If your system sets
-`XDG_STATE_HOME`, Campo uses its `campo` subdirectory.
+`XDG_STATE_HOME`, Campo uses its `campo` subdirectory. Sandboxes with different names
+can run side by side. A new sandbox avoids the loopback ports saved for stopped ones.
+Commands for different sandboxes take turns, so a long `apply` delays commands for the
+others.
 
 If you keep Campo state on a separate disk, a directory link from `~/.local/state/campo`
 can point to the existing state directory. Keep the saved settings and VM data together.
@@ -217,7 +220,8 @@ vault:
 ```
 
 The directory must exist. Use a directory for this team, outside your personal vault,
-host checkout and sandbox state.
+host checkout and sandbox state. Give each sandbox its own directory. Campo refuses a
+directory that another sandbox on the host already mounts, or one inside or above it.
 
 Run `campo sandbox apply` to attach the directory. To switch directories, change the
 path and apply again. To detach, remove the `vault` block and apply. Campo waits for you
@@ -533,8 +537,9 @@ parent sandbox before starting the test VM.
 
 Have the participants generate a test SSH key in their own workspace and give the
 operator the public key. Reserve a dedicated host port outside the Linux ephemeral port
-range. Keep it reserved for this purpose, including after a host restart. The operator
-runs the following from the Campo checkout.
+range. Keep it reserved for this purpose, including after a host restart. Campo refuses
+a port that another sandbox's test VM uses. The operator runs the following from the
+Campo checkout.
 
 ```sh
 ./campo sandbox test start work app-check "$HOME/campo-cache/campo-base.qcow2" \

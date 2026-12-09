@@ -334,7 +334,9 @@ def fail_update(
 
 def apply(lab: "Sandbox", file: Path, *, keep_failed: bool = False) -> None:
     desired = sandbox_settings(lab, file)
-    vault.host_path(desired, lab.state.parent)
+    vault_path = vault.host_path(desired, lab.state.parent)
+    if vault_path is not None:
+        vault.require_exclusive(vault_path, lab.state.parent, lab.name)
     if desired.get("access"):
         access.directory(desired["access"])
     clear_completed(lab)

@@ -7,6 +7,9 @@ The owner must approve the first public release.
 - Describe the long-term direction in the Campo vision.
 - Summarize a real task run with `./campo advisory-trace`.
 - Give the sandbox team a task or a comment as the owner with `campo sandbox task`.
+- Run a second sandbox next to an existing one. New sandboxes avoid loopback ports saved
+  by stopped sandboxes. Campo refuses a vault directory or test SSH port that another
+  sandbox already uses.
 - Open a reviewer task for every new pull request head with `campo_app.review_wake`. See
   [the review wake-up](docs/review-wake.md).
 

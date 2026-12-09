@@ -83,22 +83,42 @@ def list_sandboxes(home: Path, lima: str | None) -> None:
         print(f"{name}: {status}" + (" (unfinished apply)" if pending else ""))
 
 
-def ports() -> dict[str, int]:
-    reserved = []
+def ports(taken: frozenset[int] = frozenset()) -> dict[str, int]:
+    # Hold every probe open so the kernel cannot hand back a skipped port.
+    reserved: list[socket.socket] = []
+    chosen: list[int] = []
     try:
-        for _ in range(3):
+        while len(chosen) < 3:
+            # Because every bound socket stays open in `reserved`, the kernel cannot
+            # reuse a port we already tried. In the worst case we hit every port in
+            # `taken` once before finding 3 free ones, so 3 + len(taken) probes always
+            # suffice; recheck this bound if probes are ever closed early or the
+            # number of services changes from 3.
+            if len(reserved) >= 3 + len(taken):
+                raise RuntimeError("Could not find free loopback ports.")
             sock = socket.socket()
             reserved.append(sock)
             sock.bind(("127.0.0.1", 0))
-        return {
-            label: sock.getsockname()[1]
-            for label, sock in zip(
-                ("paperclip", "zulip", "forgejo"), reserved, strict=True
-            )
-        }
+            if sock.getsockname()[1] not in taken:
+                chosen.append(sock.getsockname()[1])
+        return dict(zip(("paperclip", "zulip", "forgejo"), chosen, strict=True))
     finally:
         for sock in reserved:
             sock.close()
+
+
+def claimed_ports(home: Path, name: str) -> frozenset[int]:
+    """Loopback ports saved by other sandboxes, including stopped ones."""
+    taken: set[int] = set()
+    for record in home.glob("campo-*.json"):
+        match = re.fullmatch(rf"(campo-{SANDBOX_NAME})(\.pending)?\.json", record.name)
+        if match is None or match[1] == name or not record.is_file():
+            continue
+        saved = json.loads(record.read_text())
+        if match[2]:
+            saved = saved.get("target", {})
+        taken.update(int(port) for port in saved.get("ports", {}).values())
+    return frozenset(taken)
 
 
 def port_conflict(service: str, port: int) -> RuntimeError:
@@ -350,7 +370,8 @@ class Sandbox:
         return str(config.get("source", GUEST + "/source"))
 
     def new_record(self, desired: dict[str, Any]) -> dict[str, Any]:
-        return desired | {"ports": ports(), "instance_id": uuid4().hex}
+        taken = claimed_ports(self.state.parent, self.name)
+        return desired | {"ports": ports(taken), "instance_id": uuid4().hex}
 
     @staticmethod
     def checkout_revision() -> str:
