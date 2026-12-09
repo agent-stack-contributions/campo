@@ -7,6 +7,9 @@ The owner must approve the first public release.
 - Describe the long-term direction in the Campo vision.
 - Summarize a real task run with `./campo advisory-trace`.
 - Give the sandbox team a task or a comment as the owner with `campo sandbox task`.
+- Run a second sandbox next to an existing one. New sandboxes avoid loopback ports saved
+  by stopped sandboxes. Campo refuses a vault directory or test SSH port that another
+  sandbox already uses.
 
 - Use Paperclip's native hire and retirement paths for managed Hermes profiles.
 - Run Forgejo checks, independent review and protected merges through native branch

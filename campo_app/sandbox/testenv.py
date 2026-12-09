@@ -331,6 +331,16 @@ def admission(directory: Path, *, without: Path | None = None) -> list[int]:
     )
 
 
+def claimed_elsewhere(lab: "Sandbox", port: int) -> None:
+    """Refuse a test SSH port that another sandbox's test VM already uses."""
+    own = parent_directory(lab)
+    for item in lab.state.parent.glob("campo-*.tests/*/environment.json"):
+        if item.parent.parent != own and json.loads(item.read_text())["port"] == port:
+            raise ValueError(
+                f"Test SSH port {port} belongs to another sandbox's test VM."
+            )
+
+
 def prepare(
     directory: Path, args: argparse.Namespace, proxy: dict[str, Any] | None
 ) -> None:
@@ -370,6 +380,7 @@ def create(lab: "Sandbox", directory: Path, args: argparse.Namespace) -> None:
     ):
         raise RuntimeError("Test VMs require an x86-64 Linux host with KVM and QEMU.")
     port_check(args.port)
+    claimed_elsewhere(lab, args.port)
     if lab.instance_status() != "Running":
         raise RuntimeError("Start the Campo sandbox before starting a test VM.")
     lab.guest(*entrypoint(lab.source(lab.read()), "check", "testenv_network"))
