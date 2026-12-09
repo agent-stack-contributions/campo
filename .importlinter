@@ -1,0 +1,14 @@
+[importlinter]
+root_package = campo_app
+
+[importlinter:contract:1]
+name = review_wake and forgejo_access stay out of the sandbox CLI
+type = forbidden
+source_modules =
+    campo_app.review_wake
+    campo_app.forgejo_access
+forbidden_modules =
+    campo_app.sandbox
+
+# campo_app.clients (CAM-82) is a leaf package: it must not import any other
+# campo_app package. Add that contract there, when the package exists.
