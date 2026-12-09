@@ -715,6 +715,31 @@ The sandbox includes Paperclip's CLI and skill. The CLI is available at
 and the current run ID. Paperclip records task assignments and reports against that run
 and checks each agent's permissions.
 
+### Opt a repository in to Forgejo Actions
+
+Actions stay off in every imported repository unless the sandbox YAML names it. The list
+is empty by default. Branch-protection gate fields aren't set here: they stay in the
+operator's delivery policy (`docs/forgejo-delivery.md`), and Campo reads them back
+without altering them.
+
+```yaml
+actions:
+  repositories: [my-app] # repository aliases; absent or [] keeps Actions off
+  runner: # optional bounds for the Runner VM
+    cpus: 2 # 1 to 3
+    memory_gib: 4 # 2 to 8
+```
+
+For a named repository, `sync` and `export` require Actions on and restrict Runners to
+Campo labels (`campo-offline`, `campo-lan`). For any other repository they still require
+Actions off. Once branch protection requires `campo/check`, a sync merges when
+`campo/check` is `success` on the exact head commit; a newer status replaces an older
+one. Admitting a repository doesn't start a Runner or change live branch protection. The
+operator does both outside the workers, after the maintenance window in
+`docs/forgejo-production.md`. Removing the name turns Actions off and deletes the
+repository's Runner registrations the next time Campo prepares it. Remove the key before
+downgrading to a release that doesn't know it.
+
 ### Refresh an imported repository
 
 After updating your source checkout, bring the sandbox's copy up to date. Use
