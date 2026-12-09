@@ -4,6 +4,9 @@
 
 The owner must approve the first public release.
 
+- Raise the default Hermes Gateway run timeout (`stack_hermes_gateway_timeout_seconds`)
+  from 3,600 seconds (1 hour) to 14,400 seconds (4 hours) so longer engineering tasks
+  finish without timing out.
 - Opt a sandbox repository in to Forgejo Actions with `actions.repositories`. The
   default stays off. An opted-in sync requires a passing `campo/check` on the exact head
   commit before merging.
