@@ -234,6 +234,8 @@ def handle(api: Api, request: dict[str, Any]) -> dict[str, Any]:
     repo = repository(api, request["alias"], request["operation"])
     instance = str(request.get("instance", ""))
     if action == "enroll":
+        # Opt-in lives in the sandbox config; ensure Forgejo has Actions on before storing secrets.
+        api.call(repo.route, {"has_actions": True}, method="PATCH")
         require_verifier_account(api, repo)
         store_secrets(api, repo, rotate_verifier_tokens(api, repo))
         return {"runners": register(api, repo, instance)}
