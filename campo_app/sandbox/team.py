@@ -410,6 +410,8 @@ def admit_repository(directory: Path, forge: Api, repository: str) -> None:
         directory / "forgejo-agent-access.json",
         {
             "forgejoOrigin": FORGE_ORIGIN,
+            # Agents reach Forgejo by this name, so their Git credential helper uses it.
+            "gitOrigin": GIT_ORIGIN,
             "operatorTokenFile": "/etc/paperclip/secrets/operator",
             "setupSeedFile": "/etc/paperclip/secrets/seed",
             "hermesPolicyFile": f"/etc/paperclip/{POLICY}",
