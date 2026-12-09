@@ -1,0 +1,354 @@
+"""One staffing path, identity and role metadata, and role-pool model lookup."""
+
+import json
+from unittest.mock import Mock
+
+import pytest
+
+from campo_app.sandbox import (
+    board,
+    managed_models,
+    models,
+    organization,
+    settings,
+    staffing,
+)
+
+SPEC = {"identity": "review", "role": "reviewers", "name": "Review", "reports_to": None}
+
+
+def company(agents):
+    """A fake Paperclip: a list of agents plus recorded writes."""
+    api = Mock()
+    writes = []
+
+    def call(path, body=None, *, method=None):
+        if body is None and method is None:
+            return agents
+        writes.append((path, body, method))
+        if path.endswith("/agent-hires"):
+            hired = {"id": "new-id", "name": body["name"], "metadata": body["metadata"]}
+            agents.append(hired)
+            return {"agent": hired}
+        return None
+
+    api.call.side_effect = call
+    api.object.side_effect = lambda path: next(
+        a for a in agents if path == f"/api/agents/{a['id']}"
+    )
+    api.writes = writes
+    return api
+
+
+def test_hire_uses_the_native_hire_endpoint_with_both_markers_and_a_managed_profile():
+    api = company([])
+    agent = staffing.hire(api, "c", SPEC)
+    ((path, body, _),) = api.writes
+    assert path == "/api/companies/c/agent-hires"
+    assert body["adapterType"] == "hermes_gateway"
+    assert body["adapterConfig"]["managedProfile"] is True
+    assert body["metadata"] == {
+        "campoIdentity": "review",
+        "campoRole": "reviewers",
+        # Older revisions find seeded agents by this key; dropping it would
+        # make a downgrade seed duplicates.
+        "campoSeedRole": "review",
+    }
+    assert agent["id"] == "new-id"
+
+
+def test_hire_is_idempotent_by_identity_including_the_legacy_marker():
+    api = company(
+        [{"id": "a", "name": "Review", "metadata": {"campoSeedRole": "review"}}]
+    )
+    agent = staffing.hire(api, "c", SPEC)
+    assert agent["id"] == "a"
+    assert not any(path.endswith("/agent-hires") for path, *_ in api.writes)
+    # Backfilled: identity (same value as the legacy key) and role.
+    assert agent["metadata"] == {
+        "campoSeedRole": "review",
+        "campoIdentity": "review",
+        "campoRole": "reviewers",
+    }
+    again = company([agent])
+    staffing.hire(again, "c", SPEC)
+    assert again.writes == []  # nothing left to change
+
+
+def test_metadata_writes_merge_and_keep_other_keys():
+    row = {
+        "id": "a",
+        "name": "Review",
+        "metadata": {"campoBoardService": True, "campoSeedRole": "review"},
+    }
+    api = company([row])
+    staffing.hire(api, "c", SPEC)
+    ((path, body, method),) = api.writes
+    assert (path, method) == ("/api/agents/a", "PATCH")
+    assert body["metadata"]["campoBoardService"] is True
+
+
+def test_role_follows_the_request_but_identity_never_changes():
+    api = company(
+        [
+            {
+                "id": "a",
+                "name": "Review",
+                "metadata": {"campoIdentity": "review", "campoRole": "old"},
+            }
+        ]
+    )
+    agent = staffing.hire(api, "c", SPEC)
+    assert agent["metadata"]["campoRole"] == "reviewers"
+    assert agent["metadata"]["campoIdentity"] == "review"
+
+
+def test_hire_refuses_duplicates_bad_slugs_a_name_clash_and_a_pending_approval():
+    twin = {"id": "x", "name": "X", "metadata": {"campoIdentity": "review"}}
+    with pytest.raises(RuntimeError, match="more than one agent"):
+        staffing.hire(company([twin, twin | {"id": "y", "name": "Y"}]), "c", SPEC)
+    for bad in ("Review", "-review", "a" * 64, "re view", ""):
+        with pytest.raises(ValueError, match="slug"):
+            staffing.hire(company([]), "c", SPEC | {"identity": bad})
+    with pytest.raises(ValueError, match="role pool"):
+        staffing.hire(company([]), "c", SPEC | {"role": "review"})
+    with pytest.raises(RuntimeError, match="name"):
+        staffing.hire(
+            company([{"id": "z", "name": "REVIEW", "metadata": None}]), "c", SPEC
+        )
+    waiting = Mock()
+    waiting.call.side_effect = lambda path, body=None, **_: (
+        [] if body is None else {"agent": {"id": "n", "status": "pending_approval"}}
+    )
+    with pytest.raises(RuntimeError, match="approval"):
+        staffing.hire(waiting, "c", SPEC)
+
+
+def test_unclassified_agents_have_no_identity_or_role():
+    agent = {"id": "a", "metadata": {"campoBoardService": True}}
+    assert staffing.identity_of(agent) is None
+    assert staffing.role_of(agent) is None
+    assert staffing.identity_of({"id": "a", "metadata": None}) is None
+
+
+def test_seeding_and_the_secretary_share_the_hire_function(monkeypatch):
+    hire = Mock(return_value={"id": "h"})
+    monkeypatch.setattr(staffing, "hire", hire)
+    organization.native_peer(Mock(), "c", {"id": "review", "name": "Review"})
+    organization.native_peer(
+        Mock(), "c", {"id": "docs", "name": "Docs", "role": "writers"}
+    )
+    roles = [call.args[2].get("role") for call in hire.call_args_list]
+    assert roles == ["peer", "writers"]
+
+
+def test_only_staffing_creates_agents():
+    from pathlib import Path
+
+    root = Path(staffing.__file__).parent
+    creators = [
+        path.name
+        for path in root.glob("*.py")
+        if '"managedProfile": True' in path.read_text()
+    ]
+    assert creators == ["staffing.py"]
+    assert vars(board)["staffing"] is staffing
+    assert vars(organization)["staffing"] is staffing
+
+
+# --- model lookup: identity, then role pool, then default ---------------------
+
+
+def managed(agent_id, name, **extra):
+    return {
+        "id": agent_id,
+        "name": name,
+        "lifecycleState": "ready",
+        "adapterConfig": {
+            "managedProfile": True,
+            "expectedProfile": f"paperclip-{agent_id}",
+            "apiBaseUrl": f"http://127.0.0.1:18642/p/paperclip-{agent_id}",
+        },
+        **extra,
+    }
+
+
+def team_directory(tmp_path, routes, seeded, roles):
+    from campo_app.sandbox import team
+
+    directory = tmp_path / "team"
+    directory.mkdir()
+    (directory / team.REGISTRY).write_text(
+        json.dumps([team.slot_entry((11001, 18642, 18643))])
+    )
+    (directory / "organization-seeded.json").write_text(json.dumps(seeded))
+    (directory / "organization.json").write_text(
+        json.dumps({"peers": [{"id": i, "role": r} for i, r in roles.items()]})
+    )
+    (tmp_path / "model-routes.json").write_text(json.dumps(routes))
+    (tmp_path / "model-keys.json").write_text(
+        json.dumps({k: k + "-key" for k in routes})
+    )
+    return directory
+
+
+def pushed(docker):
+    return [
+        json.loads(call.kwargs["data"])
+        for call in docker.call_args_list
+        if "data" in call.kwargs
+    ]
+
+
+def test_identity_choice_beats_the_role_pool_which_beats_the_default(
+    tmp_path, monkeypatch
+):
+    default, fast, slow = (
+        {"name": n, "port": p} for n, p in (("local", 1), ("fast", 2), ("slow", 3))
+    )
+    directory = team_directory(
+        tmp_path,
+        {"default": default, "writers": fast, "docs": slow},
+        {"docs": "docs-id", "notes": "notes-id", "other": "other-id"},
+        {"docs": "writers", "notes": "writers", "other": "ops"},
+    )
+    agents = [
+        managed(
+            "docs-id",
+            "Docs",
+            metadata={"campoIdentity": "docs", "campoRole": "writers"},
+        ),
+        managed(
+            "notes-id",
+            "Notes",
+            metadata={"campoIdentity": "notes", "campoRole": "writers"},
+        ),
+        managed(
+            "other-id", "Other", metadata={"campoIdentity": "other", "campoRole": "ops"}
+        ),
+        # A role-pool member nobody seeded is not trusted with an assignment.
+        managed(
+            "rogue-id", "Rogue", metadata={"campoIdentity": "x", "campoRole": "writers"}
+        ),
+    ]
+    from tests import dashboard_fixture as dashboard
+
+    api = Mock()
+    api.call.return_value = agents
+    docker = dashboard.install(monkeypatch, managed_models)
+    managed_models.reconcile(directory, {"companyId": "c"}, api, default_changed=False)
+    used = {
+        payload["profile"]: payload["config"]["model"]["default"]
+        for payload in dashboard.writes(docker)
+    }
+    assert used == {"paperclip-docs-id": "slow", "paperclip-notes-id": "fast"}
+    assert api.call.call_count == 1  # complete metadata needs no backfill write
+
+
+def test_reconcile_backfills_agents_seeded_before_identity_metadata(
+    tmp_path, monkeypatch
+):
+    directory = team_directory(
+        tmp_path,
+        {"default": {"name": "l", "port": 1}},
+        {"docs": "docs-id"},
+        {"docs": "writers"},
+    )
+    legacy = managed(
+        "docs-id",
+        "Docs",
+        metadata={"campoSeedRole": "docs", "campoBoardService": True},
+    )
+    api = Mock()
+    api.call.return_value = [legacy]
+    api.object.return_value = legacy
+    monkeypatch.setattr(managed_models, "docker", Mock())
+    managed_models.reconcile(directory, {"companyId": "c"}, api, default_changed=False)
+    patch = next(
+        c for c in api.call.call_args_list if c.kwargs.get("method") == "PATCH"
+    )
+    assert patch.args[0] == "/api/agents/docs-id"
+    assert patch.args[1]["metadata"] == {
+        "campoSeedRole": "docs",
+        "campoBoardService": True,
+        "campoIdentity": "docs",
+        "campoRole": "writers",
+    }
+
+
+# --- YAML validation ------------------------------------------------------------
+
+
+def config(tmp_path, agent_models, peers=None, board_on=False):
+    text = {
+        "revision": "a" * 40,
+        "models": {"m": {"name": "m", "port": 4000}, "n": {"name": "n", "port": 4001}},
+        "default_model": "m",
+        "agent_models": agent_models,
+        "organization": {
+            "lead_instructions": "Coordinate.",
+            "peers": peers
+            or [
+                {
+                    "id": "docs",
+                    "name": "Docs",
+                    "instructions": "Write.",
+                    "can_hire": False,
+                    "role": "writers",
+                },
+                {"id": "qa", "name": "QA", "instructions": "Check.", "can_hire": False},
+            ],
+        },
+    }
+    if board_on:
+        text["board"] = True
+    path = tmp_path / "sandbox.yaml"
+    path.write_text(json.dumps(text))
+    return settings.load(path, default_revision=lambda: "a" * 40)
+
+
+def test_agent_models_accept_identities_and_declared_role_pools(tmp_path):
+    loaded = config(tmp_path, {"docs": "n", "writers": "n", "peer": "n", "lead": "n"})
+    assert set(loaded["agent_models"]) == {"docs", "writers", "peer", "lead"}
+    assert (
+        settings.applied(loaded)["agent_models"].keys() == loaded["agent_models"].keys()
+    )
+    assert "secretary" not in config(tmp_path, {}).get("agent_models", {})
+    assert config(tmp_path, {"secretary": "n"}, board_on=True)["agent_models"]
+
+
+def test_unknown_agent_model_keys_are_still_refused(tmp_path):
+    with pytest.raises(ValueError, match="agent_models"):
+        config(tmp_path, {"ghosts": "n"})
+    with pytest.raises(ValueError, match="agent_models"):
+        config(tmp_path, {"secretary": "n"})  # no board, no Secretary pool
+
+
+def test_an_identity_cannot_share_a_role_pool_name(tmp_path):
+    peers = [
+        {"id": "writers", "name": "W", "instructions": "x", "can_hire": False},
+        {
+            "id": "docs",
+            "name": "D",
+            "instructions": "x",
+            "can_hire": False,
+            "role": "writers",
+        },
+    ]
+    with pytest.raises(ValueError, match="cannot equal a role pool"):
+        config(tmp_path, {}, peers=peers)
+    peers = [{"id": "peer", "name": "P", "instructions": "x", "can_hire": False}]
+    with pytest.raises(ValueError, match="cannot equal a role pool"):
+        config(tmp_path, {}, peers=peers)
+    bad_role = [
+        {
+            "id": "a",
+            "name": "A",
+            "instructions": "x",
+            "can_hire": False,
+            "role": "Bad Role",
+        }
+    ]
+    with pytest.raises(ValueError, match="role"):
+        config(tmp_path, {}, peers=bad_role)
+    assert models.SECRETARY == "board-secretary"

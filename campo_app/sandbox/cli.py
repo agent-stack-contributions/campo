@@ -27,6 +27,7 @@ from campo_app.sandbox import (
     packages,
     runner_vm,
     settings,
+    state,
     testenv,
     vault,
 )
@@ -381,6 +382,9 @@ class Sandbox:
         return instance_statuses(self.lima).get(self.name)
 
     def read(self) -> dict[str, Any]:
+        return state.migrate(self.read_raw())
+
+    def read_raw(self) -> dict[str, Any]:
         value: dict[str, Any] = json.loads(self.state.read_text())
         return value
 
@@ -868,8 +872,8 @@ def operate(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     lima = shutil.which("limactl")
     if not lima and args.action not in ("list", "review"):
         parser.error("Install Lima 2.3 or later and QEMU before running this command.")
-    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
-    home = (state / "campo").resolve()
+    state_home = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+    home = (state_home / "campo").resolve()
     os.environ["LIMA_HOME"] = str(home / "vm")
     try:
         if args.action == "list":

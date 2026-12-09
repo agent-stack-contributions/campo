@@ -10,9 +10,10 @@ from campo_app.sandbox import (
     managed_models,
     paperclip_cli,
     settings,
+    staffing,
     team,
 )
-from campo_app.sandbox.services import GATEWAY_DEFAULTS, Api, wait
+from campo_app.sandbox.services import Api, wait
 
 SEED = "organization.json"
 KEY_NAME = "Campo organization seed"
@@ -81,45 +82,17 @@ def merge_rules(forge: Api, path: str) -> dict[str, Any]:
 
 
 def native_peer(api: Api, company: str, peer: dict[str, Any]) -> dict[str, Any]:
-    path = f"/api/companies/{company}/agents"
-    marker = {"campoSeedRole": peer["id"]}
-    agents: list[dict[str, Any]] = api.call(path)
-    owned = [
-        row
-        for row in agents
-        if (row.get("metadata") or {}).get("campoSeedRole") == peer["id"]
-    ]
-    if len(owned) > 1:
-        raise RuntimeError("The sandbox peer marker matches more than one agent.")
-    if owned:
-        return owned[0]
-    if any(row["name"].casefold() == peer["name"].casefold() for row in agents):
-        raise RuntimeError("An existing agent uses the sandbox peer's name.")
-    defaults = json.loads(GATEWAY_DEFAULTS.read_text())
-    created: dict[str, Any] = api.call(
-        path,
+    """Seed one peer through the shared staffing path."""
+    return staffing.hire(
+        api,
+        company,
         {
+            "identity": peer["id"],
+            "role": peer.get("role", staffing.PEER_ROLE),
             "name": peer["name"],
-            "title": peer["name"],
-            "role": "general",
-            "reportsTo": None,
-            "metadata": marker,
-            "adapterType": "hermes_gateway",
-            "adapterConfig": {
-                "managedProfile": True,
-                "sessionKeyStrategy": "run",
-                "timeoutSec": defaults["stack_hermes_gateway_timeout_seconds"],
-            },
-            "runtimeConfig": {
-                "heartbeat": {
-                    "enabled": True,
-                    "intervalSec": 0,
-                    "wakeOnAssignment": True,
-                },
-            },
+            "reports_to": None,
         },
     )
-    return created
 
 
 def configure_peer(

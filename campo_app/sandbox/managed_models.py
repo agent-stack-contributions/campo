@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from campo_app.sandbox import hermes_dashboard, models, settings, team
+from campo_app.sandbox import hermes_dashboard, models, settings, staffing, team
 from campo_app.sandbox.services import Api, docker
 
 
@@ -228,16 +228,36 @@ def reconcile(
     seeded = read(directory / "organization-seeded.json")
     # The board records the Secretary it created; a metadata marker alone is not trusted.
     seeded |= read(directory / "board-secretary.json")
-    seed_roles = {agent_id: role for role, agent_id in seeded.items()}
+    seed_identities = {agent_id: identity for identity, agent_id in seeded.items()}
+    declared = staffing.declared_roles(read(directory / "organization.json"))
     default = directory.parent / "model-key"
     default_key = default.read_text().strip() if default.is_file() else None
     for agent in api.call(f"/api/companies/{policy['companyId']}/agents"):
         adapter = agent.get("adapterConfig") or {}
         if not adapter.get("managedProfile") or agent["lifecycleState"] == "terminated":
             continue
-        role = seed_roles.get(agent["id"])
-        if role in routes and role not in ("lead", "default"):
-            apply_agent(directory, agent, routes[role], keys.get(role), assigned=True)
+        # Only agents Campo seeded are trusted with an identity. Backfill agents
+        # staffed before campoIdentity and campoRole existed, then read them.
+        identity = seed_identities.get(agent["id"])
+        metadata = agent.get("metadata") or {}
+        role = declared.get(identity or "", staffing.PEER_ROLE)
+        if identity and staffing.identity_of(agent) not in (None, identity):
+            identity = None  # Identity is immutable: a conflicting one is not trusted.
+        elif identity and (
+            metadata.get(staffing.IDENTITY) != identity
+            or metadata.get(staffing.ROLE) != role
+        ):
+            agent = staffing.classify(api, agent, identity, role)
+        key = next(
+            (
+                name
+                for name in (identity, staffing.role_of(agent) if identity else None)
+                if name in routes and name not in ("lead", "default")
+            ),
+            None,
+        )
+        if key is not None:
+            apply_agent(directory, agent, routes[key], keys.get(key), assigned=True)
         elif default_changed or agent["id"] in applied:
             apply_agent(
                 directory, agent, routes["default"], default_key, assigned=False

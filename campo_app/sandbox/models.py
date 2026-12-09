@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from campo_app.sandbox import settings
+from campo_app.sandbox import settings, staffing
 
 HOST = "192.168.5.2"
 KEY_ENV = "CAMPO_MODEL_API_KEY"
@@ -249,13 +249,14 @@ def model_plan(conf: dict[str, Any], directory: Path) -> dict[str, Any]:
         raise ValueError("models must be a non-empty mapping.")
     choices = conf.get("agent_models", {})
     peer_ids = {peer["id"] for peer in conf.get("organization", {}).get("peers", [])}
-    allowed = ({"lead"} | peer_ids | ({SECRETARY} if conf.get("board") else set())) - {
-        "default"
-    }
+    pools = staffing.role_pools(conf)
+    allowed = (
+        {"lead"} | peer_ids | ({SECRETARY} if conf.get("board") else set()) | pools
+    ) - {"default"}
     selections = settings.mapping(
         choices,
         allowed,
-        "agent_models (use lead, a peer ID or, with the board, board-secretary)",
+        "agent_models (use lead, a peer ID, a role pool or, with the board, board-secretary)",
     )
     if "lead" in peer_ids and "lead" in selections:
         raise ValueError(

@@ -109,7 +109,9 @@ def organization_seed(value: object) -> dict[str, Any]:
     ids, names = set(), {"campo agent"}
     for item in peers:
         peer = mapping(
-            item, {"id", "name", "instructions", "can_hire"}, "organization peer"
+            item,
+            {"id", "name", "instructions", "can_hire", "role"},
+            "organization peer",
         )
         role_id, name, instructions = (
             peer.get(key) for key in ("id", "name", "instructions")
@@ -132,8 +134,18 @@ def organization_seed(value: object) -> dict[str, Any]:
             raise ValueError(
                 "organization peers need unique IDs and names and a boolean can_hire"
             )
+        if "role" in peer and (
+            not isinstance(peer["role"], str)
+            or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", peer["role"])
+        ):
+            raise ValueError("organization peer roles must be lowercase slugs")
         ids.add(role_id)
         names.add(name.casefold())
+    pools = {peer.get("role", "peer") for peer in peers} | {"peer", "secretary"}
+    if ids & pools or pools & {"lead", "board-secretary"}:
+        raise ValueError(
+            "organization peer IDs cannot equal a role pool name; rename the peer or its role"
+        )
     return seed
 
 

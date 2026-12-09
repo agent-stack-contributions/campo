@@ -15,6 +15,7 @@ from campo_app.sandbox import (
     models,
     runner_vm,
     settings,
+    state,
     tidy,
     upgrade,
     vault,
@@ -349,7 +350,9 @@ def apply(lab: "Sandbox", file: Path, *, keep_failed: bool = False) -> None:
         access.directory(desired["access"])
     clear_completed(lab)
     mode, proposed = operation(lab, desired)
-    target = pending_target(lab, mode, proposed, desired)
+    target = pending_target(lab, mode, proposed, desired) | {
+        "state_version": state.CURRENT
+    }
     if mode in ("install", "upgrade"):
         lab.validate_revision(target["revision"])
         target["source"] = lab.release_source(target["revision"])
@@ -377,6 +380,7 @@ def apply(lab: "Sandbox", file: Path, *, keep_failed: bool = False) -> None:
             raise
         fail_update(lab, journal, error, keep_failed=keep_failed)
     settings.atomic_json(lab.pending, journal | {"publish_ready": True})
+    state.backup(lab.state)
     settings.atomic_json(lab.state, target)
     lab.pending.unlink()
     tidy.after_apply(lab, target, journal.get("bundle"))
@@ -393,6 +397,7 @@ def clear_completed(lab: "Sandbox") -> None:
 
 def recover_snapshot(lab: "Sandbox", tag: str) -> None:
     old = lab.read()
+    raw = lab.read_raw()
     if lab.instance_status() == "Running":
         lab.shutdown_for_snapshot()
     lab.run("snapshot", "apply", lab.name, "--tag", snapshot_tag(tag))
@@ -401,7 +406,8 @@ def recover_snapshot(lab: "Sandbox", tag: str) -> None:
     lab.check_ready(old)
     if old.get("access"):
         lab.publish_access(old)
-    settings.atomic_json(lab.state, old | {"recovery_snapshot": tag})
+    # A recovery is not an apply: keep the saved layout until one succeeds.
+    settings.atomic_json(lab.state, raw | {"recovery_snapshot": tag})
     lab.pending.unlink()
 
 

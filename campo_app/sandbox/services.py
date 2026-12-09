@@ -197,6 +197,7 @@ def enroll_agent(
                     "version": "latest",
                 },
             },
+            "metadata": {"campoIdentity": "lead", "campoRole": "lead"},
             "runtimeConfig": {
                 "heartbeat": {
                     "enabled": True,
