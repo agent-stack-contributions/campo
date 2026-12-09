@@ -85,11 +85,56 @@ def test_review_that_does_not_count_still_wakes_the_reviewer(rows):
     assert desk.issues
 
 
-@pytest.mark.parametrize("state", ["APPROVED", "REQUEST_CHANGES", "COMMENT"])
+@pytest.mark.parametrize("state", ["APPROVED", "REQUEST_CHANGES"])
 def test_review_of_this_head_needs_no_task(state):
     desk = Paperclip()
     assert reconcile.reconcile(Forge([pull()], [review(state)]), desk, TARGET) == {}
     assert not desk.sent
+
+
+AUTHOR = {"login": "author"}
+
+
+def test_author_self_comment_must_not_count_as_review():
+    rows = [review("COMMENT", user=AUTHOR)]
+    result = reconcile.reconcile(Forge([pull(user=AUTHOR)], rows), Paperclip(), TARGET)
+    assert result == {f"PR-6@{HEAD}": "open"}
+
+
+def test_comment_from_anyone_is_no_verdict():
+    rows = [review("COMMENT", user={"login": "bystander"})]
+    assert reconcile.reconcile(Forge([pull(user=AUTHOR)], rows), Paperclip(), TARGET)
+
+
+def test_verdict_from_someone_else_counts_but_the_authors_does_not():
+    rows = [review("REQUEST_CHANGES", user=AUTHOR)]
+    assert reconcile.reconcile(Forge([pull(user=AUTHOR)], rows), Paperclip(), TARGET)
+    rows = [review("APPROVED", user={"login": "reviewer"})]
+    forge = Forge([pull(user=AUTHOR)], rows)
+    assert reconcile.reconcile(forge, Paperclip(), TARGET) == {}
+
+
+def test_one_failing_pull_request_does_not_stop_the_others():
+    class Flaky(Forge):
+        def __call__(self, path, body=None, method=None):
+            if "/pulls/6/reviews" in path:
+                raise RuntimeError("GET returned HTTP 502")
+            return super().__call__(path, body, method)
+
+    desk = Paperclip()
+    result = reconcile.reconcile(Flaky([pull(6), pull(7, OLD)], []), desk, TARGET)
+    assert result[f"PR-6@{HEAD}"].startswith(reconcile.FAILED)
+    assert result[f"PR-7@{OLD}"] == "open"
+
+
+def test_reopen_patches_before_commenting():
+    desk = Paperclip()
+    forge = Forge([pull()], [])
+    reconcile.reconcile(forge, desk, TARGET)
+    next(iter(desk.issues.values()))["status"] = "done"
+    desk.sent.clear()
+    reconcile.reconcile(forge, desk, TARGET)
+    assert [m for m, _, _ in desk.sent] == ["POST", "PATCH", "POST"]
 
 
 def test_push_after_approval_wakes_for_the_new_commit_only():

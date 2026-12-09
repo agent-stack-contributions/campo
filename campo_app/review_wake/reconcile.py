@@ -24,8 +24,10 @@ PAGE = 50
 ACCOUNT = re.compile(
     r"^pc-([0-9a-f]{8})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{12})$"
 )
-# Review states that record a verdict on a commit. PENDING is an unsent draft.
-SUBMITTED = ("APPROVED", "REQUEST_CHANGES", "COMMENT")
+# Review states that record a verdict on a commit. A COMMENT is not a verdict, and
+# PENDING is an unsent draft.
+VERDICTS = ("APPROVED", "REQUEST_CHANGES")
+FAILED = "failed"
 
 Call = Callable[..., Any]
 
@@ -41,7 +43,7 @@ class Target:
     default_reviewer: str
 
 
-def http(origin: str, header: str) -> Call:
+def http(origin: str, header: str, extra: dict[str, str] | None = None) -> Call:
     """A JSON caller for one trusted origin. It never follows a redirect."""
     if urlsplit(origin).scheme not in ("http", "https"):
         raise ValueError("Expected an http or https origin.")
@@ -56,7 +58,7 @@ def http(origin: str, header: str) -> Call:
             headers={
                 "Authorization": header,
                 "Content-Type": "application/json",
-                "X-Paperclip-Run-Id": os.environ.get("PAPERCLIP_RUN_ID", ""),
+                **(extra or {}),
             },
             method=method,
         )
@@ -85,14 +87,17 @@ def pages(forge: Call, path: str) -> list[dict[str, Any]]:
     return rows
 
 
-def reviewed(reviews: list[dict[str, Any]], head: str) -> bool:
-    """True when a submitted, live review covers exactly this commit.
+def reviewed(reviews: list[dict[str, Any]], head: str, author: str = "") -> bool:
+    """True when a live verdict from someone other than the author covers this commit.
 
     Forgejo marks a review stale once the head moves, so a review of an older commit
-    never counts. A PENDING draft was never sent, so it doesn't count either.
+    never counts. A PENDING draft was never sent, and a COMMENT, such as the author's
+    reply on a review thread, is no verdict, so neither counts. The author's own
+    reviews never count.
     """
     return any(
-        row.get("state") in SUBMITTED
+        row.get("state") in VERDICTS
+        and not (author and (row.get("user") or {}).get("login") == author)
         and not row.get("dismissed")
         and not row.get("stale")
         and row.get("commit_id") == head
@@ -142,14 +147,15 @@ def wake(paperclip: Call, target: Target, pull: dict[str, Any], head: str) -> st
         raise RuntimeError("The review task is outside the configured project.")
     if issue.get("status") not in DONE:
         return "open"
-    paperclip(
-        f"/api/issues/{issue['id']}/comments",
-        {"body": f"Reopened: `{head}` still has no review."},
-    )
+    # Patch first: a failed patch is retried, and no stray comment is left behind.
     paperclip(
         f"/api/issues/{issue['id']}",
         {"status": "todo", "assigneeAgentId": assignee},
         "PATCH",
+    )
+    paperclip(
+        f"/api/issues/{issue['id']}/comments",
+        {"body": f"Reopened: `{head}` still has no review."},
     )
     return "reopened"
 
@@ -160,9 +166,15 @@ def reconcile(forge: Call, paperclip: Call, target: Target) -> dict[str, str]:
     done: dict[str, str] = {}
     for pull in pages(forge, f"{route}/pulls?state=open"):
         head = pull["head"]["sha"]
-        if reviewed(pages(forge, f"{route}/pulls/{pull['number']}/reviews"), head):
-            continue
-        done[f"PR-{pull['number']}@{head}"] = wake(paperclip, target, pull, head)
+        key = f"PR-{pull['number']}@{head}"
+        author = (pull.get("user") or {}).get("login", "")
+        try:
+            rows = pages(forge, f"{route}/pulls/{pull['number']}/reviews")
+            if not reviewed(rows, head, author):
+                done[key] = wake(paperclip, target, pull, head)
+        except RuntimeError as error:
+            # One bad pull request must not delay the others until the next run.
+            done[key] = f"{FAILED}: {error}"
     return done
 
 
@@ -179,10 +191,15 @@ def main() -> None:
     # Tokens come from the environment so they never appear in a command line.
     forge = http(args.forgejo, "token " + os.environ["CAMPO_FORGEJO_TOKEN"])
     paperclip = http(
-        os.environ["PAPERCLIP_API_URL"], "Bearer " + os.environ["PAPERCLIP_API_KEY"]
+        os.environ["PAPERCLIP_API_URL"],
+        "Bearer " + os.environ["PAPERCLIP_API_KEY"],
+        {"X-Paperclip-Run-Id": os.environ.get("PAPERCLIP_RUN_ID", "")},
     )
-    json.dump(reconcile(forge, paperclip, target), sys.stdout, indent=2)
+    result = reconcile(forge, paperclip, target)
+    json.dump(result, sys.stdout, indent=2)
     sys.stdout.write("\n")
+    if any(value.startswith(FAILED) for value in result.values()):
+        sys.exit(1)
 
 
 if __name__ == "__main__":

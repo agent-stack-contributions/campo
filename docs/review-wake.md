@@ -7,7 +7,7 @@ check opens a Paperclip task for the reviewer at the exact new head.
 ## What it does
 
 `python -m campo_app.review_wake.reconcile` reads each open pull request in one
-repository. It skips a pull request when a submitted review covers its current head.
+repository. It skips a pull request when an approval or a request for changes, from someone other than the author, covers its current head. A comment is not a verdict, so the author replying on a review thread never silences the wake-up.
 The review must not be stale or dismissed. A `PENDING` draft doesn't count, because
 nobody sent it. For every other head it creates one task in the project with the
 reviewer set as assignee, so Paperclip never answers 422 on `in_review`.
