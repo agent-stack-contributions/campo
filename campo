@@ -22,9 +22,16 @@ if __name__ == "__main__":
         from campo_app.advisory.cli import main as advisory_main
 
         advisory_main(sys.argv[2:])
+    elif sys.argv[1:2] == ["advisory-trace"]:
+        sys.dont_write_bytecode = True
+        from campo_app.advisory.trace import main as trace_main
+
+        trace_main(sys.argv[2:])
     elif sys.argv[1:] in (["-h"], ["--help"]):
         parser = argparse.ArgumentParser(prog="campo", description=__doc__)
-        parser.add_argument("command", choices=("sandbox", "advisory"))
+        parser.add_argument(
+            "command", choices=("sandbox", "advisory", "advisory-trace")
+        )
         parser.parse_args()
     else:
         # Keep the sandbox parser responsible for its existing commands and errors.
