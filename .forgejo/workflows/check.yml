@@ -173,4 +173,6 @@ jobs:
 
       - name: Clear the per-run volume
         if: always()
-        run: rm -rf "$CACHE/repo" "$CACHE/report.json" "$CACHE/state"
+        run: >-
+          setpriv --reuid=65534 --regid=65534 --clear-groups rm -rf "$CACHE/repo"
+          "$CACHE/report.json" "$CACHE/state"
