@@ -1,5 +1,9 @@
 """A new pull request head wakes its reviewer once, and a reviewed head stays quiet."""
 
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.error import URLError
+
 import pytest
 
 from campo_app.review_wake import reconcile
@@ -180,3 +184,47 @@ def test_task_outside_project_is_refused():
 
     with pytest.raises(RuntimeError, match="outside"):
         reconcile.wake(elsewhere, TARGET, pull(), HEAD)
+
+
+def test_http_refuses_redirects_without_following():
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append((self.path, self.headers.get("Authorization")))
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{server.server_port}/leak")
+            self.end_headers()
+
+        def log_message(self, format, *args):  # noqa: A002 -- stdlib signature
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        call = reconcile.http(
+            f"http://127.0.0.1:{server.server_port}", "token secret-value"
+        )
+        with pytest.raises(RuntimeError, match="HTTP 302"):
+            call("/start")
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert seen == [("/start", "token secret-value")]
+
+
+@pytest.mark.parametrize(
+    "error", [URLError("connection refused"), ValueError("bad json")]
+)
+def test_network_and_json_errors_on_one_pr_do_not_stop_others(error):
+    class Flaky(Forge):
+        def __call__(self, path, body=None, method=None):
+            if "/pulls/6/reviews" in path:
+                raise error
+            return super().__call__(path, body, method)
+
+    desk = Paperclip()
+    result = reconcile.reconcile(Flaky([pull(6), pull(7, OLD)], []), desk, TARGET)
+    assert result[f"PR-6@{HEAD}"].startswith(reconcile.FAILED)
+    assert result[f"PR-7@{OLD}"] == "open"

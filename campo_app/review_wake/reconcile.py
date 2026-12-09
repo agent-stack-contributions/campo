@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
-from urllib.request import ProxyHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 DONE = ("done", "cancelled")
 # Forgejo caps a page at 50 by default. Paging stops at the first short page.
@@ -43,11 +43,26 @@ class Target:
     default_reviewer: str
 
 
+class _NoRedirect(HTTPRedirectHandler):
+    """Refuse every HTTP redirect so bearer and Forgejo tokens never leave the origin."""
+
+    def redirect_request(  # noqa: PLR0913 -- stdlib HTTPRedirectHandler signature
+        self,
+        req: Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> Request | None:
+        raise HTTPError(req.full_url, code, msg, headers, fp)
+
+
 def http(origin: str, header: str, extra: dict[str, str] | None = None) -> Call:
     """A JSON caller for one trusted origin. It never follows a redirect."""
     if urlsplit(origin).scheme not in ("http", "https"):
         raise ValueError("Expected an http or https origin.")
-    opener = build_opener(ProxyHandler({}))
+    opener = build_opener(ProxyHandler({}), _NoRedirect())
 
     def call(
         path: str, body: dict[str, Any] | None = None, method: str | None = None
@@ -70,6 +85,8 @@ def http(origin: str, header: str, extra: dict[str, str] | None = None) -> Call:
             raise RuntimeError(
                 f"{method or 'GET'} {path} returned HTTP {error.code}"
             ) from None
+        except (OSError, ValueError) as error:
+            raise RuntimeError(f"{method or 'GET'} {path} failed: {error}") from None
 
     return call
 
@@ -172,8 +189,9 @@ def reconcile(forge: Call, paperclip: Call, target: Target) -> dict[str, str]:
             rows = pages(forge, f"{route}/pulls/{pull['number']}/reviews")
             if not reviewed(rows, head, author):
                 done[key] = wake(paperclip, target, pull, head)
-        except RuntimeError as error:
-            # One bad pull request must not delay the others until the next run.
+        except (RuntimeError, OSError, ValueError) as error:
+            # One bad pull request (HTTP, network/URLError, timeout or JSON) must not
+            # delay the others until the next run.
             done[key] = f"{FAILED}: {error}"
     return done
 
