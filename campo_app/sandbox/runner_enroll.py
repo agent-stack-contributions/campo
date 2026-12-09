@@ -83,7 +83,7 @@ def require_verifier_account(api: Api, repo: forge.Repository) -> None:
 
 
 def require_distinct(api: Api, repo: forge.Repository) -> None:
-    """The verifier may read the repository and approve, nothing more (O4)."""
+    """The verifier posts commit statuses but must never be an admin or owner."""
     route = f"{repo.route}/collaborators/{VERIFIER}/permission"
     try:
         permission = api.object(route).get("permission")
@@ -91,19 +91,19 @@ def require_distinct(api: Api, repo: forge.Repository) -> None:
         if error.status != 404:
             raise
         permission = "none"
-    if permission not in ("none", "read"):
+    if permission not in ("none", "read", "write"):
         raise RuntimeError(
-            f"{VERIFIER} has {permission} access to {repo.alias}; an author, "
+            f"{VERIFIER} has {permission} access to {repo.alias}; an admin, "
             "merger or operator can't also be the execution verifier."
         )
 
 
 def rotate_verifier_tokens(api: Api, repo: forge.Repository) -> dict[str, str]:
     """Issue fresh repository-scoped tokens and revoke every older one."""
-    # Read access lets the verifier fetch the pull request and post its review.
-    # Approval rights come from the operator's delivery policy (C3), not here.
+    # Forgejo requires write collaborator permission to POST /statuses/{sha};
+    # branch protection still denies pushes to main and restricts merges to owner.
     api.call(
-        f"{repo.route}/collaborators/{VERIFIER}", {"permission": "read"}, method="PUT"
+        f"{repo.route}/collaborators/{VERIFIER}", {"permission": "write"}, method="PUT"
     )
     account = verifier_session(api)
     route = f"/api/v1/users/{VERIFIER}/tokens"

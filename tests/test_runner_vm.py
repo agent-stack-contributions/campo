@@ -449,8 +449,8 @@ def test_enrollment_refuses_to_adopt_a_foreign_account(monkeypatch):
     assert fake.secrets == {}
 
 
-@pytest.mark.parametrize("permission", ["write", "admin", "owner"])
-def test_the_verifier_cannot_be_an_author_or_merger(monkeypatch, permission):
+@pytest.mark.parametrize("permission", ["admin", "owner"])
+def test_the_verifier_cannot_be_an_admin_or_owner(monkeypatch, permission):
     fake = FakeForge(
         verifier={"login": "campo-verifier", "full_name": runner_enroll.VERIFIER_NAME},
         permission=permission,
