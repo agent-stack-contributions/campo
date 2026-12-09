@@ -183,9 +183,11 @@ LIMA_HOME="${XDG_STATE_HOME:-$HOME/.local/state}/campo/vm" \
 ./campo sandbox doctor work
 ```
 
-`doctor` checks a running sandbox and changes nothing. It reads the same expectations
-that `apply` sets up and exits 0 when all pass. When one fails, it exits 1 and prints
-the service, the role or object, the capability and the fix. It checks:
+`doctor` checks a running sandbox without changing configuration, repository or issue
+state (it signs in as the Paperclip owner, which establishes a server-side session to
+read project and agent state). It reads the same expectations that `apply` sets up and
+exits 0 when all pass. When one fails, it exits 1 and prints the service, the role or
+object, the capability and the fix. It checks:
 
 - The standing lead's own Forgejo token (the `developer` role), through the shared
   access check (`campo_app/forgejo_access/check.py`): what the role may do, and what

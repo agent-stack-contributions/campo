@@ -1,14 +1,16 @@
-"""Check a sandbox's setup without changing anything (`campo sandbox doctor`).
+"""Check a sandbox's setup without changing configuration or data (`campo sandbox doctor`).
 
-Doctor is the read-only mode of apply. It reads the saved team policy and probes the
-same expectations apply sets up: each role's Forgejo access, the Paperclip review gate
+Doctor is the non-mutating check mode of apply. It reads the saved team policy and probes
+the same expectations apply sets up: each role's Forgejo access, the Paperclip review gate
 and the check environment. The Forgejo access rules live in
 `campo_app.forgejo_access.check`; doctor calls them and never copies them.
 
-Every probe is a read or a request the server refuses before it changes anything. The
-mutating recovery drills (a duplicate review after a timeout, apply while the primary
-model is down, recovery from a rejected sync proposal) run in the disposable test suite
-(`tests/test_recovery_drills.py`), not here.
+Doctor signs in as the Paperclip owner (creating a server-side session) to read project
+and agent state; every other probe is a read or a request the server refuses before it
+changes repository, issue or configuration state. The mutating recovery drills (a
+duplicate review after a timeout, apply while the primary model is down, recovery from a
+rejected sync proposal) run in the disposable test suite (`tests/test_recovery_drills.py`),
+not here.
 
 Exit code 0: every check passed. Exit code 1: at least one failed; each failure names
 the service, the role or object, the capability and the fix.
