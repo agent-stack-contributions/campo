@@ -1,0 +1,178 @@
+"""Classification, check-gating, stale-approval, and pagination tests for review_wake."""
+
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+
+from campo_app.review_wake import board, policy, reconcile, states
+from tests.test_review_wake import (
+    AGENT,
+    HEAD,
+    LEAD,
+    NOW,
+    OLD,
+    OTHER,
+    TARGET,
+    Forge,
+    Paperclip,
+    pull,
+    review,
+    run,
+)
+
+
+def test_classify_is_what_routes_a_head_and_a_draft_is_never_offered():
+    """`route_pull` runs `states.classify()`, and a draft is not offered for review."""
+    desk = Paperclip()
+    assert run(desk, [pull(draft=True)], []) == {f"PR-6@{HEAD}": states.DRAFT}
+    assert desk.issues == {}
+    assert [row for row in desk.sent if row[0] != "GET"] == []
+
+
+def test_classify_reads_the_draft_flag_and_the_check_state():
+    policy = states.Policy(AGENT, lead=LEAD)
+    assert states.classify(pull(draft=True), [], [], policy, NOW).state == states.DRAFT
+    bad = [{"context": "campo/check", "status": "error", "id": 9, "commit_id": HEAD}]
+    verdict = states.classify(pull(), [review()], bad, policy, NOW)
+    assert verdict.state == states.CHECK_FAILED
+    assert verdict.reason
+
+
+def test_a_failed_campo_check_on_an_approved_head_wakes_the_author():
+    desk = Paperclip()
+    target = reconcile.Target("campo-team/campo", "co", "proj", AGENT, lead=LEAD)
+    author = {"login": "pc-" + AGENT.replace("-", "")}
+    check = [
+        {"context": "campo/check", "status": "failure", "id": 7, "commit_id": HEAD}
+    ]
+    result = reconcile.reconcile(
+        Forge([pull(user=author)], [review()], check), desk, target, NOW
+    )
+    assert result == {f"PR-6@{HEAD}": "check-failed"}
+    assert desk.one("PR-6")["assigneeAgentId"] == AGENT
+    assert f"PR-6@{HEAD}:land" not in desk.issues
+    assert "campo/check" in desk.bodies(desk.one("PR-6")["id"])[0]
+
+
+def test_a_running_check_on_an_approved_head_still_wakes_the_lead():
+    """The check gates landing, not the verdict: campo-merge still waits for green."""
+    desk = Paperclip()
+    target = reconcile.Target("campo-team/campo", "co", "proj", AGENT, lead=LEAD)
+    check = [
+        {"context": "campo/check", "status": "pending", "id": 7, "commit_id": HEAD}
+    ]
+    result = reconcile.reconcile(Forge([pull()], [review()], check), desk, target, NOW)
+    assert result == {f"PR-6@{HEAD}": "approved"}
+
+
+def test_stale_approval_ignores_the_authors_own_and_dismissed_reviews():
+    """Only an independent, undismissed approval is a stale approval."""
+    mine = review(commit=OLD, user={"login": "author"}, id=1)
+    dismissed = review(commit=OLD, dismissed=True, id=2)
+    theirs = review(commit=OLD, id=3)
+    assert states.state([mine], HEAD, "author") == states.NEEDS_REVIEW
+    assert states.state([dismissed], HEAD, "author") == states.NEEDS_REVIEW
+    assert states.state([mine, dismissed], HEAD, "author") == states.NEEDS_REVIEW
+    assert states.state([theirs], HEAD, "author") == states.STALE_APPROVAL
+
+
+def test_a_clamped_page_does_not_truncate_the_listing():
+    """The read ends on an empty page, never on a page the server clamped."""
+
+    class Clamped:
+        """A server that caps a page at one row whatever `limit` asks."""
+
+        def __init__(self, rows):
+            self.rows = rows
+
+        def __call__(self, path, body=None, method=None):
+            page = int(path.split("page=")[1].split("&")[0])
+            return self.rows[page - 1 : page]
+
+    rows = [pull(1), pull(2), pull(3)]
+    assert reconcile.pages(Clamped(rows), "/api/v1/repos/o/r/pulls") == rows
+
+
+def test_the_reconciler_needs_no_read_user_scope():
+    """Reviews name their author, so review_wake never reads `GET /user`."""
+    seen: list[str] = []
+
+    class Watched(Forge):
+        def __call__(self, path, body=None, method=None):
+            seen.append(path)
+            return super().__call__(path, body, method)
+
+    desk = Paperclip()
+    assert reconcile.reconcile(Watched([pull()], []), desk, TARGET, NOW) == {
+        f"PR-6@{HEAD}": "open"
+    }
+    assert not [path for path in seen if path.rstrip("/").endswith("/user")]
+
+
+def test_backfill_sets_both_policies_and_unblocks_in_review_transition():
+    """Backfilled issues carry reviewPolicy + executionPolicy so in_review succeeds."""
+    issue: dict[str, object] = {
+        "id": "i99",
+        "projectId": "proj",
+        "title": "legacy task",
+        "status": "in_progress",
+        "assigneeAgentId": OTHER,
+    }
+
+    def can_move_to_in_review(row: dict[str, object]) -> bool:
+        exec_pol = row.get("executionPolicy")
+        stages = exec_pol.get("stages") if isinstance(exec_pol, dict) else None
+        return (
+            row.get("reviewPolicy") == policy.NOT_CREATOR
+            and isinstance(stages, list)
+            and any(
+                s.get("type") == policy.REVIEW and s.get("participants") for s in stages
+            )
+        )
+
+    assert not can_move_to_in_review(issue)
+    desk = Paperclip()
+    desk.issues["legacy"] = issue
+    target = reconcile.Target("campo-team/campo", "co", "proj", AGENT, lead=LEAD)
+    assert board.backfill(desk, target, AGENT, LEAD) == ["i99"]
+    assert issue["reviewPolicy"] == policy.NOT_CREATOR
+    assert can_move_to_in_review(issue)
+
+
+def test_board_listing_paginates_past_limit_and_enforces_page_bound(monkeypatch):
+    """children() and backfill() walk every offset page and fail if PAGE_BOUND is hit."""
+    monkeypatch.setattr(board, "LIMIT", 2)
+    monkeypatch.setattr(board, "PAGE_BOUND", 4)
+    all_issues = [
+        {"id": f"i{n}", "projectId": "proj", "parentId": "p1", "assigneeAgentId": OTHER}
+        for n in range(5)
+    ]
+
+    def paged_api(path, body=None, method="GET"):
+        if method == "PATCH":
+            return body
+        q = parse_qs(urlsplit(path).query)
+        offset = int(q.get("offset", ["0"])[0])
+        limit = int(q.get("limit", ["2"])[0])
+        return all_issues[offset : offset + limit]
+
+    target = reconcile.Target("campo-team/campo", "co", "proj", AGENT, lead=LEAD)
+    assert [r["id"] for r in board.children(paged_api, target, {"id": "p1"})] == [
+        "i0",
+        "i1",
+        "i2",
+        "i3",
+        "i4",
+    ]
+    assert board.backfill(paged_api, target, AGENT, LEAD) == [
+        "i0",
+        "i1",
+        "i2",
+        "i3",
+        "i4",
+    ]
+
+    # Exceeding PAGE_BOUND (4 * 2 = 8 items) raises loudly instead of truncating.
+    monkeypatch.setattr(board, "PAGE_BOUND", 2)
+    with pytest.raises(RuntimeError, match="exceeded 2 pages"):
+        board.children(paged_api, target, {"id": "p1"})

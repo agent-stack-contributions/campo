@@ -191,9 +191,9 @@ object, the capability and the fix. It checks:
 
 - The standing lead's own Forgejo token (the `developer` role), through the shared
   access check (`campo_app/forgejo_access/check.py`): what the role may do, and what
-  Forgejo must refuse, such as a push to `main` or a merge. Doctor never calls
-  `GET /user` or creates a review: the roles hold no `read:user` scope, and an approval
-  probe with a replaced token could create a real review. The approval check is opt-in
+  Forgejo must refuse, such as a push to `main` or a merge. Doctor creates no review: an
+  approval probe with a replaced token could record a real approval, even though the
+  roles hold the `read:user` scope the probe needs. The approval check is opt-in
   (`python -m campo_app.forgejo_access.check --probe-own-approval`, or
   `probe_own_approval=True`) for the disposable qualification suite. A missing token
   fails as `credential`. Reviewer profiles aren't checked yet. If doctor can't read the
@@ -760,6 +760,33 @@ operator does both outside the workers, after the maintenance window in
 `docs/forgejo-production.md`. Removing the name turns Actions off and deletes the
 repository's Runner registrations the next time Campo prepares it. Remove the key before
 downgrading to a release that doesn't know it.
+
+### Run the delivery reconciler
+
+The sandbox can run the review wake-up (`docs/review-wake.md`) from a guest timer, so a
+new head gets its review task even while no agent is awake. It reads pull requests,
+reviews and commit statuses and writes straight to Paperclip: it never approves, merges
+or pushes.
+
+```yaml
+delivery:
+  reviewer: <agent-id> # the agent woken when a head needs a review
+  lead: <agent-id> # the agent handed an approved head; defaults to the project lead
+  stall_after: 24 # hours of silence before the first chase
+  token_file: ../secrets/forgejo-read.token # read-scoped Forgejo credential
+  enabled: true # optional; false stops and removes the timer
+```
+
+The operator stages the credential file for Campo to read at apply time; nothing here
+writes to Forgejo, so a read-scoped token is enough. See `docs/forgejo-delivery.md` for
+staging it with the delivery policy. The reconciler acts as its own `process` agent,
+"Campo Delivery Service," rather than borrowing an agent's run key, and reads its two
+secrets from a mode-600 environment file in the guest's private directory.
+
+An apply with no `delivery:` block, with `enabled: false`, or before a repository, a
+project and a token are all in place stops the timer and removes
+`campo-delivery-reconcile.{service,timer}`. The first apply that has everything installs
+them and starts the timer. Applying again with nothing changed writes no unit file.
 
 ### The repository check workflow
 

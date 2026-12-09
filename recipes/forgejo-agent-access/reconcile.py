@@ -112,7 +112,12 @@ UNITS = {
 KEY = "CAMPO_FORGEJO_TOKEN"
 # Both roles comment on pull requests, so both need write:issue. The team's units
 # still cap what each role can do: a reviewer's token can't push code.
-SCOPES = ["write:repository", "write:issue"]
+# read:user is for the access check's own-approval probe (`check.py`,
+# `--probe-own-approval`): it reads `GET /user` to learn its own account and then
+# confirms Forgejo refuses that account's approval of its own pull request. The
+# delivery reconciler needs no extra scope: the reviews it reads already name the
+# account that wrote them, so the author's own approval never counts.
+SCOPES = ["write:repository", "write:issue", "read:user"]
 
 
 def uuid(value: str) -> str:

@@ -587,6 +587,7 @@ class Sandbox:
                     "board": config.get("board", False),
                     "agent_approvals": config.get("agent_approvals", approvals.DEFAULT),
                     "actions": config.get("actions"),
+                    "delivery": config.get("delivery"),
                     "external_vault": bool(config.get("vault")),
                     "packages": packages.request(config.get("packages"))
                     if mode in {"install", "upgrade", "model", "packages", "vault"}

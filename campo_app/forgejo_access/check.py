@@ -101,9 +101,9 @@ def check_role(
 ) -> list[Finding]:
     """Test one role's token in both directions and return what failed.
 
-    The own-PR approval probe sends `GET /user` and `POST .../reviews`, and `GET /user`
-    needs a scope the roles don't hold. It is off unless asked for, so a read-only
-    caller such as doctor never makes either request."""
+    The own-PR approval probe sends `GET /user` (which needs the read:user scope) and
+    `POST .../reviews`. It is off unless asked for, so a read-only caller such as
+    doctor never makes either request."""
     if role not in ROLES:
         return [Finding(role, "role", f"unknown role; expected one of {ROLES}")]
     repo = f"/repos/{repository}"
@@ -255,8 +255,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--probe-own-approval",
         action="store_true",
         help="actively POST an APPROVED review on each role's own open PR to verify "
-        "Forgejo refuses self-approval (opt-in; needs read:user; off by default so "
-        "automated checks cannot mutate a repository that lacks the control)",
+        "Forgejo refuses self-approval (opt-in; off by default so automated checks "
+        "cannot mutate a repository that lacks the self-approval control)",
     )
     args = parser.parse_args(argv)
     roles: dict[str, tuple[str | None, str | None]] = {}
