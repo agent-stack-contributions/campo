@@ -34,10 +34,9 @@ IMAGE_REF = re.compile(r"[a-z0-9][a-z0-9._/-]{0,127}:[A-Za-z0-9_][A-Za-z0-9_.-]{
 INSTALL = "/opt/campo-runner"
 # The runner timeout must stay at least twice the measured campo-check time.
 JOB_TIMEOUT = "1h"
+# Anonymous volumes (not tmpfs): Docker CopyToContainer writes /var/run/act scripts.
 JOB_OPTIONS = (
-    "--read-only --tmpfs=/tmp:rw,nosuid,nodev,size=1g "
-    "--tmpfs=/run/act:rw,nosuid,nodev,mode=0777,size=64m "
-    "--tmpfs=/workspace:rw,nosuid,nodev,mode=0777,size=2g "
+    "--read-only --tmpfs=/tmp:rw,nosuid,nodev,size=1g -v /run/act -v /workspace "
     "--cap-drop=ALL --cap-add=SETUID --cap-add=SETGID "
     "--security-opt=no-new-privileges --pids-limit=512"
 )
