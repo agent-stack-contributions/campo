@@ -137,7 +137,7 @@ def test_sandbox_list(scenario, tmp_path, monkeypatch, capsys):
         read_lima.assert_not_called()
 
 
-def test_starter_agent_has_one_hour_for_a_run(tmp_path, monkeypatch):
+def test_starter_agent_has_four_hours_for_a_run(tmp_path, monkeypatch):
     config = {}
 
     def capture_agent(_api, _route, name, fields):
