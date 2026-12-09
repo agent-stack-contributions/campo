@@ -89,6 +89,11 @@ def ports(taken: frozenset[int] = frozenset()) -> dict[str, int]:
     chosen: list[int] = []
     try:
         while len(chosen) < 3:
+            # Because every bound socket stays open in `reserved`, the kernel cannot
+            # reuse a port we already tried. In the worst case we hit every port in
+            # `taken` once before finding 3 free ones, so 3 + len(taken) probes always
+            # suffice; recheck this bound if probes are ever closed early or the
+            # number of services changes from 3.
             if len(reserved) >= 3 + len(taken):
                 raise RuntimeError("Could not find free loopback ports.")
             sock = socket.socket()
