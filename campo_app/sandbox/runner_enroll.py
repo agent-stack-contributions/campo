@@ -27,11 +27,13 @@ VERIFIER = "campo-verifier"
 # Marks the account as Campo's, so enrollment never adopts a person or an agent.
 VERIFIER_NAME = "Campo execution verifier"
 VERIFIER_EMAIL = "campo-verifier@verifier.invalid"
-SECRET = "VERIFIER_TOKEN"  # noqa: S105 -- the secret's name, not its value
-TOKEN_NAME = "campo-verifier-actions"  # noqa: S105 -- a label
 # O4: the qualified minimum. A wider scope must first pass
 # tests/forgejo/test_agent_access.py and test_permissions.py.
-TOKEN_SCOPES = ["write:repository"]
+SECRETS = (
+    ("VERIFIER_TOKEN", ["write:repository"]),
+    ("READ_TOKEN", ["read:repository"]),
+)
+TOKEN_NAME = "campo-verifier-actions"  # noqa: S105 -- a label
 # Identities the verifier must never be: the merger/admin and Campo's own seats.
 RESERVED = frozenset({"owner", "admin", "root", "campo", "campo-team"})
 READY = frozenset({"idle", "active"})
@@ -96,8 +98,8 @@ def require_distinct(api: Api, repo: forge.Repository) -> None:
         )
 
 
-def rotate_verifier_token(api: Api, repo: forge.Repository) -> str:
-    """Issue a fresh repository-scoped token and revoke every older one."""
+def rotate_verifier_tokens(api: Api, repo: forge.Repository) -> dict[str, str]:
+    """Issue fresh repository-scoped tokens and revoke every older one."""
     # Read access lets the verifier fetch the pull request and post its review.
     # Approval rights come from the operator's delivery policy (C3), not here.
     api.call(
@@ -106,21 +108,24 @@ def rotate_verifier_token(api: Api, repo: forge.Repository) -> str:
     account = verifier_session(api)
     route = f"/api/v1/users/{VERIFIER}/tokens"
     old = account.call(route) or []
-    issued = account.call(
-        route,
-        {
-            "name": f"{TOKEN_NAME}-{secrets.token_hex(4)}",
-            "scopes": TOKEN_SCOPES,
-            "repositories": [{"owner": repo.owner, "name": repo.alias}],
-        },
-        method="POST",
-    )
-    for token in old:
-        account.call(f"{route}/{token['id']}", method="DELETE")
-    token = str(issued["sha1"])
-    if not token:
-        raise RuntimeError("Forgejo returned no verifier token.")
-    return token
+    tokens: dict[str, str] = {}
+    for secret_name, scopes in SECRETS:
+        issued = account.call(
+            route,
+            {
+                "name": f"{TOKEN_NAME}-{secret_name.lower()}-{secrets.token_hex(4)}",
+                "scopes": scopes,
+                "repositories": [{"owner": repo.owner, "name": repo.alias}],
+            },
+            method="POST",
+        )
+        token = str(issued["sha1"])
+        if not token:
+            raise RuntimeError(f"Forgejo returned no {secret_name} token.")
+        tokens[secret_name] = token
+    for token_row in old:
+        account.call(f"{route}/{token_row['id']}", method="DELETE")
+    return tokens
 
 
 def verifier_session(api: Api) -> Api:
@@ -142,8 +147,13 @@ def verifier_session(api: Api) -> Api:
     return account
 
 
-def store_secret(api: Api, repo: forge.Repository, token: str) -> None:
-    api.call(f"{repo.route}/actions/secrets/{SECRET}", {"data": token}, method="PUT")
+def store_secrets(api: Api, repo: forge.Repository, tokens: dict[str, str]) -> None:
+    for secret_name, token in tokens.items():
+        api.call(
+            f"{repo.route}/actions/secrets/{secret_name}",
+            {"data": token},
+            method="PUT",
+        )
 
 
 def register(api: Api, repo: forge.Repository, instance: str) -> list[dict[str, Any]]:
@@ -201,11 +211,12 @@ def ready(rows: list[dict[str, Any]], instance: str) -> bool:
 
 def withdraw(api: Api, repo: forge.Repository) -> None:
     repo.delete_runners()
-    try:
-        api.call(f"{repo.route}/actions/secrets/{SECRET}", method="DELETE")
-    except ApiError as error:
-        if error.status != 404:
-            raise
+    for secret_name, _ in SECRETS:
+        try:
+            api.call(f"{repo.route}/actions/secrets/{secret_name}", method="DELETE")
+        except ApiError as error:
+            if error.status != 404:
+                raise
     try:
         api.object(f"/api/v1/users/{VERIFIER}")
     except ApiError as error:
@@ -224,7 +235,7 @@ def handle(api: Api, request: dict[str, Any]) -> dict[str, Any]:
     instance = str(request.get("instance", ""))
     if action == "enroll":
         require_verifier_account(api, repo)
-        store_secret(api, repo, rotate_verifier_token(api, repo))
+        store_secrets(api, repo, rotate_verifier_tokens(api, repo))
         return {"runners": register(api, repo, instance)}
     if action == "status":
         rows = runner_rows(repo)

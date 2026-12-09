@@ -90,7 +90,7 @@ def test_each_lane_runs_one_label_and_offline_has_no_network():
         assert connection["token_url"] == f"file:/opt/campo-runner/{label}.token"
         assert config["container"]["privileged"] is False
         assert config["container"]["docker_host"] == "-"
-        assert config["container"]["valid_volumes"] == []
+        assert config["container"]["valid_volumes"] == ["campo-check-*"]
     assert "ubuntu" not in json.dumps(configs)
 
 
@@ -133,12 +133,19 @@ def test_the_catalog_runner_pin_is_read():
     assert len(pin["sha256"]) == 64
 
 
-def docker_archive(path: Path, manifest: list[dict[str, Any]]) -> Path:
-    data = json.dumps(manifest).encode()
+def docker_archive(
+    path: Path,
+    manifest: list[dict[str, Any]],
+    index: dict[str, Any] | None = None,
+) -> Path:
     with tarfile.open(path, "w") as bundle:
-        info = tarfile.TarInfo("manifest.json")
-        info.size = len(data)
-        bundle.addfile(info, io.BytesIO(data))
+        for name, payload in (("manifest.json", manifest), ("index.json", index)):
+            if payload is None:
+                continue
+            data = json.dumps(payload).encode()
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            bundle.addfile(info, io.BytesIO(data))
     return path
 
 
@@ -149,6 +156,33 @@ def test_image_tags_come_from_the_archive_for_each_pinned_id(tmp_path):
             {"Config": f"blobs/sha256/{'c' * 64}", "RepoTags": [TAGS["campo-offline"]]},
             {"Config": f"{'b' * 64}.json", "RepoTags": [TAGS["campo-lan"]]},
         ],
+    )
+    assert runner_vm.image_tags(archive, IDS) == TAGS
+
+
+def test_image_tags_also_accepts_oci_index_digests(tmp_path):
+    archive = docker_archive(
+        tmp_path / "oci.tar",
+        [
+            {"Config": f"blobs/sha256/{'1' * 64}", "RepoTags": [TAGS["campo-offline"]]},
+            {"Config": f"blobs/sha256/{'2' * 64}", "RepoTags": [TAGS["campo-lan"]]},
+        ],
+        index={
+            "manifests": [
+                {
+                    "digest": CHECK_ID,
+                    "annotations": {
+                        "io.containerd.image.name": f"docker.io/library/{TAGS['campo-offline']}"
+                    },
+                },
+                {
+                    "digest": BASE_ID,
+                    "annotations": {
+                        "io.containerd.image.name": f"docker.io/library/{TAGS['campo-lan']}"
+                    },
+                },
+            ]
+        },
     )
     assert runner_vm.image_tags(archive, IDS) == TAGS
 
@@ -322,10 +356,13 @@ class FakeForge:
         if path == "/api/v1/users/campo-verifier/tokens":
             if method == "GET":
                 return list(self.tokens)
-            self.tokens.append({"id": 8})
-            return {"id": 8, "sha1": "verifier-token-value"}
+            token_id = 8 + len(self.tokens)
+            self.tokens.append({"id": token_id})
+            scope = body["scopes"][0].split(":", 1)[0]
+            return {"id": token_id, "sha1": f"{scope}-token-value"}
         if path.startswith("/api/v1/users/campo-verifier/tokens/"):
-            self.tokens = [t for t in self.tokens if f"/{t['id']}" != path[-2:]]
+            removed = int(path.rsplit("/", 1)[1])
+            self.tokens = [t for t in self.tokens if t["id"] != removed]
             return None
         if path == f"{repo}/actions/runners" and method == "GET":
             return list(self.runners)
@@ -378,16 +415,26 @@ def test_enrollment_creates_the_verifier_and_stores_its_token_only_as_a_secret(
     )
     assert created["username"] == "campo-verifier"
     assert created["full_name"] == runner_enroll.VERIFIER_NAME
-    issued = next(
+    issued = [
         body
         for method, path, body in fake.calls
         if path == "/api/v1/users/campo-verifier/tokens" and method == "POST"
+    ]
+    assert [item["scopes"] for item in issued] == [
+        ["write:repository"],
+        ["read:repository"],
+    ]
+    assert all(
+        item["repositories"] == [{"owner": "owner", "name": "demo"}] for item in issued
     )
-    assert issued["scopes"] == ["write:repository"]
-    assert issued["repositories"] == [{"owner": "owner", "name": "demo"}]
-    assert fake.secrets == {"VERIFIER_TOKEN": "verifier-token-value"}
-    assert [token["id"] for token in fake.tokens] == [8]
-    assert "verifier-token-value" not in json.dumps(result)
+    assert fake.secrets == {
+        "VERIFIER_TOKEN": "write-token-value",
+        "READ_TOKEN": "read-token-value",
+    }
+    assert len(fake.tokens) == 2
+    assert all(token["id"] != 7 for token in fake.tokens)
+    assert "write-token-value" not in json.dumps(result)
+    assert "read-token-value" not in json.dumps(result)
     assert fake.authenticated == ["campo-verifier"]
     assert [runner["label"] for runner in result["runners"]] == list(actions.LABELS)
     assert [runner["name"] for runner in fake.runners] == [
@@ -445,7 +492,7 @@ def test_withdraw_removes_registrations_secret_and_tokens(monkeypatch):
     fake = FakeForge(
         verifier={"login": "campo-verifier", "full_name": runner_enroll.VERIFIER_NAME}
     )
-    fake.secrets = {"VERIFIER_TOKEN": "x"}
+    fake.secrets = {"VERIFIER_TOKEN": "x", "READ_TOKEN": "y"}
     enrolled(monkeypatch, fake, "withdraw")
     assert (fake.runners, fake.secrets, fake.tokens) == ([], {}, [])
 

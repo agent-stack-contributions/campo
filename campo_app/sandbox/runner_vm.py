@@ -1,13 +1,8 @@
 """The A1 Runner VM: one stateless Forgejo Actions runner beside a sandbox.
 
-It reuses the test VM's sealed-disk, cloud-init and QEMU path (testenv.py) with a
-smaller size and a different NIC: no inbound SSH, and one slirp relay to
-Forgejo's host loopback port (plus the package proxy when it is configured). The
-operator controls it only through its cloud-init seed and by destroying and
-recreating it. Every create deletes the repository's old registrations first.
-
-The runner's Docker daemon is the VM's own, so jobs never share a Docker host
-with Campo's worker containers.
+Reuses testenv.py's sealed-disk, cloud-init and QEMU path with no inbound SSH and
+one slirp relay to Forgejo (plus the package proxy when configured). The runner's
+Docker daemon is the VM's own, isolated from Campo's worker containers.
 """
 
 import argparse
@@ -84,24 +79,28 @@ def runner_pin() -> dict[str, str]:
     return {key: str(item) for key, item in value.items()}
 
 
+def _pinned_check_image() -> str | None:
+    if not CHECK_PIN.is_file():
+        return None
+    pin = settings.read_yaml(CHECK_PIN)
+    return (
+        str(pin.get("check_image", {}).get("image_id", ""))
+        if isinstance(pin, dict)
+        else None
+    )
+
+
 def check_image_id(requested: str) -> str:
     """Return the check image ID; a recorded catalog pin must match it."""
     if not IMAGE_ID.fullmatch(requested):
         raise ValueError("Use a full image ID such as sha256:<64 hex digits>.")
-    if CHECK_PIN.is_file():
-        pin = settings.read_yaml(CHECK_PIN)
-        recorded = (
-            pin.get("check_image", {}).get("image_id")
-            if isinstance(pin, dict)
-            else None
+    recorded = _pinned_check_image()
+    if recorded == "unbuilt":
+        raise ValueError(
+            f"Record the built check image ID in {CHECK_PIN.name} before starting a Runner VM."
         )
-        if recorded == "unbuilt":
-            raise ValueError(
-                f"Record the built check image ID in {CHECK_PIN.name} before "
-                "starting a Runner VM."
-            )
-        if recorded != requested:
-            raise ValueError(f"The check image ID does not match {CHECK_PIN.name}.")
+    if recorded is not None and recorded != requested:
+        raise ValueError(f"The check image ID does not match {CHECK_PIN.name}.")
     return requested
 
 
@@ -117,15 +116,29 @@ def image_tags(archive: Path, wanted: dict[str, str]) -> dict[str, str]:
         if member is None:
             raise ValueError(f"{archive} is not a docker save archive.")
         manifest = json.load(member)
+        oci_file = (
+            bundle.extractfile("index.json")
+            if "index.json" in bundle.getnames()
+            else None
+        )
+        oci = json.load(oci_file).get("manifests", []) if oci_file else []
     tags: dict[str, str] = {}
     for lane, image_id in wanted.items():
         digest = image_id.split(":", 1)[1]
-        entries = [
-            entry
+        refs = [
+            tag
             for entry in manifest
             if Path(str(entry.get("Config", ""))).name.removesuffix(".json") == digest
+            for tag in entry.get("RepoTags") or []
+        ] or [
+            str(
+                a.get("io.containerd.image.name")
+                or a.get("org.opencontainers.image.ref.name", "")
+            ).removeprefix("docker.io/library/")
+            for m in oci
+            if m.get("digest") == image_id
+            for a in (m.get("annotations") or {},)
         ]
-        refs = [tag for entry in entries for tag in entry.get("RepoTags") or []]
         if len(refs) != 1 or not IMAGE_REF.fullmatch(refs[0]):
             raise ValueError(
                 f"{archive} must hold {image_id} under exactly one name:tag."
@@ -174,7 +187,8 @@ def runner_config(
             "network": "none" if label == "campo-offline" else "",
             "privileged": False,
             "options": JOB_OPTIONS,
-            "valid_volumes": [],
+            # Per-run named volume only (no host bind-mounts) for source -> offline -> publish.
+            "valid_volumes": ["campo-check-*"],
             "docker_host": "-",
             "force_pull": False,
         },
@@ -240,25 +254,17 @@ def seed_config(
     """The Runner VM's whole configuration. images holds lane tags and IDs."""
     tags, ids = images["tags"], images["ids"]
     files = [
-        *(
-            {
-                "path": f"{INSTALL}/{runner['label']}.yml",
-                "permissions": "0600",
-                # JSON is YAML, so the runner reads this without a YAML emitter.
-                "content": json.dumps(
-                    runner_config(forge_port, runner, tags), indent=2
-                ),
-            }
-            for runner in runners
-        ),
-        *(
-            {
-                "path": f"{INSTALL}/{runner['label']}.token",
-                "permissions": "0600",
-                "content": runner["token"],
-            }
-            for runner in runners
-        ),
+        {
+            "path": f"{INSTALL}/{r['label']}.{ext}",
+            "permissions": "0600",
+            "content": body,
+        }
+        for r in runners
+        for ext, body in (
+            ("yml", json.dumps(runner_config(forge_port, r, tags), indent=2)),
+            ("token", r["token"]),
+        )
+    ] + [
         {
             "path": "/etc/systemd/system/campo-runner@.service",
             "permissions": "0644",
@@ -270,7 +276,7 @@ def seed_config(
             "content": boot_script(pin, tags, ids),
         },
     ]
-    commands: list[list[str]] = [
+    commands = [
         ["systemctl", "enable", "--now", "docker.service"],
         ["/usr/local/sbin/campo-runner-boot"],
     ]
@@ -426,15 +432,9 @@ def stale(saved: dict[str, Any]) -> list[str]:
     pin = runner_pin()
     if saved.get("runner_sha256") != pin["sha256"]:
         reasons.append(f"forgejo-runner pin is now {pin['version']}")
-    if CHECK_PIN.is_file():
-        recorded = settings.read_yaml(CHECK_PIN)
-        image = (
-            recorded.get("check_image", {}).get("image_id")
-            if isinstance(recorded, dict)
-            else None
-        )
-        if image != saved.get("images", {}).get("campo-offline"):
-            reasons.append("the check image pin changed")
+    pinned = _pinned_check_image()
+    if pinned is not None and pinned != saved.get("images", {}).get("campo-offline"):
+        reasons.append("the check image pin changed")
     return reasons
 
 
@@ -444,15 +444,13 @@ def status(lab: "Sandbox", target: Path) -> None:
     print(f"Runner VM for {saved['repository']}: {'Running' if running else 'Stopped'}")
     if lab.instance_status() == "Running":
         alias = saved["repository"]
-        result = enroll(
-            lab,
-            {
-                "action": "status",
-                "alias": alias,
-                "operation": operation(lab, alias),
-                "instance": saved["instance"],
-            },
-        )
+        req = {
+            "action": "status",
+            "alias": alias,
+            "operation": operation(lab, alias),
+            "instance": saved["instance"],
+        }
+        result = enroll(lab, req)
         for row in result["runners"]:
             print(f"  {row['name']}: {row['status']} {' '.join(row['labels'])}")
         print("Registrations: " + ("ready" if result["ready"] else "not ready"))
@@ -467,10 +465,14 @@ def destroy(lab: "Sandbox", target: Path | None, withdraw: bool) -> None:
         testenv.remove(target)
     if alias is not None and lab.instance_status() == "Running":
         act = "withdraw" if withdraw else "unregister"
-        op = operation(lab, alias)
         enroll(
             lab,
-            {"action": act, "alias": alias, "operation": op, "instance": "00000000"},
+            {
+                "action": act,
+                "alias": alias,
+                "operation": operation(lab, alias),
+                "instance": "00000000",
+            },
         )
 
 
