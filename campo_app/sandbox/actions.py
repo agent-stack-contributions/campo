@@ -23,6 +23,11 @@ WORKFLOWS = ".forgejo/workflows"
 # Changing these changes what the check proves, so Forgejo must treat them as protected.
 PROTECTED_PATTERN = ".forgejo/**"
 LABELS = ("campo-offline", "campo-lan")
+# Companion Runner VM sizing (A1 topology): defaults (2 vCPU, 4 GiB) and caps
+# (3 vCPU, 8 GiB) keep the Runner VM below the main sandbox VM's 3-vCPU / 12-GiB
+# footprint so both fit alongside host services without starving the workers.
+# Before raising these bounds, re-check host RAM/CPU headroom with a live sandbox
+# and testenv running simultaneously.
 DEFAULT_RUNNER = {"cpus": 2, "memory_gib": 4}
 ALIAS = re.compile(r"[a-z][a-z0-9-]{0,39}")
 
@@ -43,6 +48,7 @@ def parse(value: object) -> dict[str, Any]:
     runner = DEFAULT_RUNNER | settings.mapping(
         conf.get("runner", {}), set(DEFAULT_RUNNER), "actions.runner"
     )
+    # Bounds match the companion VM capacity budget documented on DEFAULT_RUNNER.
     settings.integer(runner["cpus"], 1, 3, "actions.runner.cpus")
     settings.integer(runner["memory_gib"], 2, 8, "actions.runner.memory_gib")
     return {"repositories": list(repositories), "runner": runner}
