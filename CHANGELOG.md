@@ -4,6 +4,11 @@
 
 The owner must approve the first public release.
 
+- List Forgejo collections through one shared client, `campo_app/clients`. It never ends
+  a listing on a short page, because Forgejo clamps `limit` to 50 by default. It stops
+  with an error after 200 pages instead of truncating. The sandbox repository sync reads
+  its pull requests, reviews and check statuses this way, and the access check shares
+  the client's no-redirect, no-proxy HTTP layer.
 - Give sandbox agents a stable `campoIdentity` and a `campoRole`, and let `agent_models`
   set a model per role pool or per agent. One staffing function creates seeded peers and
   the Board Secretary through Paperclip's native hire route. Saved sandbox state now has

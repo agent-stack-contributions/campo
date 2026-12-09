@@ -10,5 +10,13 @@ source_modules =
 forbidden_modules =
     campo_app.sandbox
 
-# campo_app.clients (CAM-82) is a leaf package: it must not import any other
-# campo_app package. Add that contract there, when the package exists.
+[importlinter:contract:2]
+name = campo_app.clients is a leaf package
+type = forbidden
+source_modules =
+    campo_app.clients
+forbidden_modules =
+    campo_app.advisory
+    campo_app.forgejo_access
+    campo_app.review_wake
+    campo_app.sandbox
