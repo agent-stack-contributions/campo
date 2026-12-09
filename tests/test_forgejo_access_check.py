@@ -78,25 +78,22 @@ def forge():
             thread.join()
 
 
-def run(origin, tokens=("dev-token", "rev-token")):
+def run(origin, tokens=("dev-token", "rev-token"), *, probe_own_approval=False):
     dev, rev = tokens
     return check.check_roles(
         origin,
         REPO,
         {"developer": (dev, LOGIN), "reviewer": (rev, None)},
+        probe_own_approval=probe_own_approval,
     )
 
 
-def test_correct_grants_pass_and_probes_change_nothing(forge):
+def test_correct_grants_pass_and_default_run_never_posts_reviews(forge):
     fixture, origin = forge
     assert run(origin) == []
-    assert {m for m, _ in fixture.requests} <= {"GET", "PATCH", "POST"}
-    # The only writes are the 404 comment probe and the refused own-PR approval.
-    assert all(
-        "/issues/comments/" in p or p.endswith("/reviews")
-        for m, p in fixture.requests
-        if m != "GET"
-    )
+    assert {m for m, _ in fixture.requests} <= {"GET", "PATCH"}
+    assert all("/issues/comments/" in p for m, p in fixture.requests if m != "GET")
+    assert not any(p.endswith("/reviews") for _, p in fixture.requests)
 
 
 def test_removed_scope_names_the_role_and_capability(forge):
@@ -123,10 +120,13 @@ def test_removed_token_names_the_role(forge):
     assert (finding.role, finding.capability) == ("developer", "read")
 
 
-def test_own_pr_approval_must_be_refused(forge):
+def test_own_pr_approval_must_be_refused_when_opted_in(forge):
     fixture, origin = forge
     fixture.own_pr_approved = True
-    [finding] = run(origin)
+    # Default run does not POST a review even when self-approval is misconfigured.
+    assert run(origin) == []
+    assert not any(m == "POST" for m, _ in fixture.requests)
+    [finding] = run(origin, probe_own_approval=True)
     assert (finding.role, finding.capability) == (
         "developer",
         "approve-own-pr-refused",

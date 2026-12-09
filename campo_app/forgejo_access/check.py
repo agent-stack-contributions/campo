@@ -1,9 +1,10 @@
 """Check each role's Forgejo access in both directions.
 
 This is the one definition of "has access". Doctor and setup call `check_roles`;
-they must not reimplement it. Read and comment-scope probes do not mutate state;
-the own-PR approval probe is rejected when Forgejo enforces self-approval denial,
-but can record an approval if that control is missing.
+they must not reimplement it. By default, every probe is non-mutating. The own-PR
+approval probe is opt-in (`--probe-own-approval` / `probe_own_approval=True`) because
+it POSTs an APPROVED review that Forgejo refuses when self-approval denial is enforced,
+but would record if that control were missing.
 
 Allowed: read the repository, push branches (developer only) and comment on pull
 requests and issues (needs the `write:issue` scope).
@@ -91,7 +92,12 @@ def _read(response: HTTPResponse) -> tuple[int, Any]:
 
 
 def check_role(
-    call: Call, role: str, repository: str, login: str | None = None
+    call: Call,
+    role: str,
+    repository: str,
+    login: str | None = None,
+    *,
+    probe_own_approval: bool = False,
 ) -> list[Finding]:
     """Test one role's token in both directions and return what failed."""
     if role not in ROLES:
@@ -116,7 +122,8 @@ def check_role(
         found.append(Finding(role, "admin-refused", "the token has admin rights"))
     found += _default_branch(call, role, repo)
     found += _comment_scope(call, role, repo)
-    found += _own_approval(call, role, repo, login)
+    if probe_own_approval:
+        found += _own_approval(call, role, repo, login)
     return found
 
 
@@ -184,6 +191,8 @@ def check_roles(
     repository: str,
     roles: dict[str, tuple[str | None, str | None]],
     connect: Callable[[str, str], Call] = client,
+    *,
+    probe_own_approval: bool = False,
 ) -> list[Finding]:
     """Check every role. `roles` maps a role to its (token, login). A missing token
     fails that role instead of being skipped."""
@@ -192,7 +201,13 @@ def check_roles(
         if not token:
             found.append(Finding(role, "credential", "no token is available"))
             continue
-        found += check_role(connect(origin, token), role, repository, login)
+        found += check_role(
+            connect(origin, token),
+            role,
+            repository,
+            login,
+            probe_own_approval=probe_own_approval,
+        )
     return found
 
 
@@ -219,13 +234,25 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="a role, its token file, and optionally its Forgejo login for the "
         "own-PR approval check",
     )
+    parser.add_argument(
+        "--probe-own-approval",
+        action="store_true",
+        help="actively POST an APPROVED review on each role's own open PR to verify "
+        "Forgejo refuses self-approval (opt-in; off by default so automated checks "
+        "cannot mutate a repository that lacks the control)",
+    )
     args = parser.parse_args(argv)
     roles: dict[str, tuple[str | None, str | None]] = {}
     for spec in args.role:
         role, _, rest = spec.partition("=")
         path, _, login = rest.partition(":")
         roles[role] = (read_token(Path(path)) if path else None, login or None)
-    found = check_roles(args.origin, args.repository, roles)
+    found = check_roles(
+        args.origin,
+        args.repository,
+        roles,
+        probe_own_approval=args.probe_own_approval,
+    )
     for item in found:
         print(item)
     if not found:
