@@ -77,6 +77,37 @@ The plugin stores the repo key as `CAMPO_FORGEJO_TOKEN` in the agent's own Herme
 profile. Use the token as a Git HTTPS password or an API authorization token. Keep it
 out of remote URLs, command arguments, logs, and persistent Git configuration.
 
+## Scopes, Git sign-in and the access check
+
+Each token has the `write:repository` and `write:issue` scopes. Reviewers and the lead
+need `write:issue` to comment on pull requests. The team's repository units still cap
+what each role can do, so a reviewer's token can't push code. If an earlier enrollment
+left a token without `write:issue`, the next enrollment replaces it.
+
+The plugin also writes a Git config file, `home/.gitconfig` in the agent's Hermes
+profile (through the Dashboard's `/api/fs/write-text`). It adds a Git credential helper
+for the Forgejo address the agents use, so `git clone` and `git fetch` sign in on first
+use. Hermes refuses to save `GIT_CONFIG_*` variables, so a file is the delivery route.
+The helper reads `CAMPO_FORGEJO_TOKEN` from the environment, so the token never appears
+in a URL, command line or Git config file. Set `gitOrigin` in the access policy when
+agents reach Forgejo by another address than `forgejoOrigin`. Enrollment replaces the
+whole file, and retirement empties it.
+
+To check a role's access in both directions, run the shared check:
+
+```sh
+python3 -m campo_app.forgejo_access.check --origin https://forgejo.example.org \
+  --repository example-org/example-project \
+  --role developer=/path/to/developer-token:pc-DEVELOPER_UUID \
+  --role reviewer=/path/to/reviewer-token
+```
+
+The check exits 0 when every role can read the repository and comment, only the
+developer can push branches, and no role can push to `main`, merge or approve its own
+pull request. Otherwise it exits 1 and prints `FAIL role=... capability=...` for each
+gap. Without a login after the token path, the check skips the approve-own-PR test.
+Doctor calls `campo_app.forgejo_access.check.check_roles`. Don't copy these checks.
+
 ## Retirement and recovery
 
 The plugin records the granted account and team before it changes Forgejo. It checks the

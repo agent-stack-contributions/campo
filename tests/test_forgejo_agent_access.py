@@ -41,8 +41,32 @@ class Fixture:
         self.members = set()
         self.tokens = {}
         self.last_token_id = 0
-        self.drift = False
         self.dashboard_failure = None
+        self._extra = {
+            "drift": False,
+            "scopes": ["write:repository", "write:issue"],
+            "files": {},
+        }
+
+    @property
+    def files(self):
+        return self._extra["files"]
+
+    @property
+    def drift(self):
+        return self._extra["drift"]
+
+    @drift.setter
+    def drift(self, value):
+        self._extra["drift"] = value
+
+    @property
+    def scopes(self):
+        return self._extra["scopes"]
+
+    @scopes.setter
+    def scopes(self, value):
+        self._extra["scopes"] = value
 
     def hermes(self, method, path, data):
         if self.dashboard_failure == "unavailable":
@@ -52,6 +76,9 @@ class Fixture:
                 {"name": name, "description": row[0]}
                 for name, row in self.profiles.items()
             ]
+        if method == "POST" and path.startswith("/api/fs/write-text?profile="):
+            self.files[path.split("=", 1)[1], data["path"]] = data["content"]
+            return 200, {"ok": True}
         _, env = self.profiles[data["profile"]]
         if method == "POST" and path == "/api/env/reveal":
             return (
@@ -60,6 +87,8 @@ class Fixture:
         if method == "PUT" and path == "/api/env":
             if self.dashboard_failure == "write":
                 return 503, {}
+            if data["key"].startswith(("GIT_CONFIG_", "LD_", "DYLD_")):
+                return 400, {}  # Hermes' writer denylist refuses these names
             env[data["key"]] = data["value"]
             return 200, {}
         if method == "DELETE" and path == "/api/env":
@@ -77,13 +106,18 @@ class Fixture:
         route = f"/users/{login}/tokens"
         if method == "GET" and path.split("?")[0] == route:
             rows = [
-                {"name": row[0], "id": token_id, "token_last_eight": row[2][-8:]}
+                {
+                    "name": row[0],
+                    "id": token_id,
+                    "token_last_eight": row[2][-8:],
+                    "scopes": self.scopes,
+                }
                 for token_id, row in self.tokens.items()
                 if row[1] == login
             ]
             return 200, rows if path.endswith("page=1") else []
         if method == "POST" and path == route:
-            if data["scopes"] != ["write:repository"]:
+            if data["scopes"] != ["write:repository", "write:issue"]:
                 return 400, {}
             self.last_token_id += 1
             token_id = self.last_token_id
