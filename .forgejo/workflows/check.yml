@@ -66,12 +66,16 @@ jobs:
           export GIT_CONFIG_VALUE_0="Authorization: Basic $auth"
           export GIT_CONFIG_KEY_1=credential.helper
           export GIT_CONFIG_VALUE_1=""
-          git init --bare --quiet "$CACHE/repo"
-          git --git-dir="$CACHE/repo" -c core.hooksPath=/dev/null fetch \
+          # Drop to UID 65534 so the offline check container owns $CACHE/repo natively.
+          run_as_nobody() {
+            setpriv --reuid=65534 --regid=65534 --clear-groups "$@"
+          }
+          run_as_nobody git init --bare --quiet "$CACHE/repo"
+          run_as_nobody git --git-dir="$CACHE/repo" -c core.hooksPath=/dev/null fetch \
             --no-tags --prune "$ORIGIN/$REPOSITORY.git" \
             "+refs/heads/*:refs/heads/*" "$HEAD"
-          [ "$(git --git-dir="$CACHE/repo" rev-parse "$HEAD^{commit}")" = "$HEAD" ]
-          [ "$(git --git-dir="$CACHE/repo" rev-parse --is-shallow-repository)" = false ]
+          [ "$(run_as_nobody git --git-dir="$CACHE/repo" rev-parse "$HEAD^{commit}")" = "$HEAD" ]
+          [ "$(run_as_nobody git --git-dir="$CACHE/repo" rev-parse --is-shallow-repository)" = false ]
           echo "head=$HEAD" >> "$GITHUB_OUTPUT"
 
   execute:
@@ -92,10 +96,6 @@ jobs:
         name: Check the exported commit without credentials
         run: |
           set -uo pipefail
-          # source fetches as root (no CAP_CHOWN under --cap-drop=ALL); trust only $CACHE/repo.
-          export GIT_CONFIG_COUNT=1
-          export GIT_CONFIG_KEY_0=safe.directory
-          export GIT_CONFIG_VALUE_0="$CACHE/repo"
           code=0
           "$CHECK" run "$HEAD" --source "$CACHE/repo" --output "$CACHE/report.json" || code=$?
           case "$code" in
