@@ -30,6 +30,12 @@ MAX_TCP_PORT = 65535
 SSH_KEY_REQUIRED_FIELDS = (
     2  # OpenSSH's key type and encoded key. The comment is optional.
 )
+# Both roles share this QEMU path. The test role keeps its historical size; the
+# runner role is smaller (actions.runner bounds) and never exceeds it.
+ROLES = ("test", "runner")
+TEST_CPUS = 3
+TEST_MEMORY_GIB = 8
+MEMORY_OVERHEAD_GIB = 2  # QEMU, I/O workers and relays above guest RAM
 
 
 def arguments(parser: argparse.ArgumentParser) -> None:
@@ -173,31 +179,57 @@ def seed(
         run(directory, "ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", label)
     host_key = directory / "host"
     probe = public_key(directory / "probe.pub")
-    config = seed_config([*keys, probe], host_key, proxy)
+    write_seed(directory, name, seed_config([*keys, probe], host_key, proxy))
+    (directory / "host").unlink()
+
+
+def write_seed(
+    directory: Path, name: str, config: dict[str, Any], role: str = "test"
+) -> None:
+    """Write the cloud-init seed, the only control channel into a role's VM."""
     (directory / "user-data").write_text("#cloud-config\n" + json.dumps(config))
     (directory / "meta-data").write_text(
-        f"instance-id: campo-test-{uuid4().hex}\nlocal-hostname: {name}\n"
+        f"instance-id: campo-{role}-{uuid4().hex}\nlocal-hostname: {name}\n"
     )
     run(directory, "cloud-localds", "cloud.img", "user-data", "meta-data")
-    for item in ("host", "user-data", "meta-data"):
+    for item in ("user-data", "meta-data"):
         (directory / item).unlink()
 
 
-def network(port: int, package_port: int | None) -> str:
+def network(
+    port: int | None, package_port: int | None, forge_port: int | None = None
+) -> str:
+    """Build the restricted slirp NIC: only the listed host loopback ports.
+
+    The test role forwards SSH in. The runner role has no inbound path and gets
+    one relay to Forgejo's host loopback port instead.
+    """
     nic = (
         "user,model=virtio-net-pci,restrict=on,ipv6=off,"
-        "net=192.168.5.0/24,host=192.168.5.254,"
-        f"hostfwd=tcp:127.0.0.1:{port}-192.168.5.15:22"
+        "net=192.168.5.0/24,host=192.168.5.254"
     )
-    if package_port is not None:
-        nic += f",guestfwd=tcp:{MODEL_HOST}:{package_port}-cmd:/usr/bin/nc -w 15 127.0.0.1 {package_port}"
+    if port is not None:
+        nic += f",hostfwd=tcp:127.0.0.1:{port}-192.168.5.15:22"
+    for relay in (package_port, forge_port):
+        if relay is not None:
+            nic += f",guestfwd=tcp:{MODEL_HOST}:{relay}-cmd:/usr/bin/nc -w 15 127.0.0.1 {relay}"
     return nic
 
 
-def start_qemu(directory: Path, port: int, package_port: int | None) -> None:
+def start_qemu(
+    directory: Path,
+    nic: str,
+    *,
+    cpus: int = TEST_CPUS,
+    memory_gib: int = TEST_MEMORY_GIB,
+    drives: tuple[str, ...] = (),
+) -> None:
+    """Start a role's VM under the shared sealing, sandbox and systemd limits."""
+    if not 1 <= cpus <= TEST_CPUS or not 1 <= memory_gib <= TEST_MEMORY_GIB:
+        raise ValueError("VM size exceeds the shared test VM budget.")
     # libslirp launches the fixed relay in its own session. QEMU groups setsid
     # with privilege changes. The service and relay retain NoNewPrivileges.
-    relay = "deny" if package_port is None else "allow"
+    relay = "allow" if "guestfwd=" in nic else "deny"
     run(
         directory,
         "systemd-run",
@@ -214,7 +246,7 @@ def start_qemu(directory: Path, port: int, package_port: int | None) -> None:
         # disk writes peaked at 43 tasks. Leave room for larger bursts and rerun
         # that workload before lowering this limit or the I/O worker cap below.
         "--property=TasksMax=256",
-        "--property=MemoryMax=10G",
+        f"--property=MemoryMax={memory_gib + MEMORY_OVERHEAD_GIB}G",
         "--property=NoNewPrivileges=yes",
         "--property=StandardOutput=journal",
         "--property=StandardError=inherit",
@@ -232,9 +264,9 @@ def start_qemu(directory: Path, port: int, package_port: int | None) -> None:
         "-cpu",
         "host",
         "-smp",
-        "3",
+        str(cpus),
         "-m",
-        "8G",
+        f"{memory_gib}G",
         "-sandbox",
         f"on,obsolete=deny,elevateprivileges={relay},spawn={relay},resourcecontrol=deny",
         "-drive",
@@ -245,10 +277,11 @@ def start_qemu(directory: Path, port: int, package_port: int | None) -> None:
         "if=virtio,format=qcow2,file=disk.qcow2",
         "-drive",
         "if=virtio,format=raw,readonly=on,file=cloud.img",
+        *(item for drive in drives for item in ("-drive", drive)),
         "-serial",
         "stdio",
         "-nic",
-        network(port, package_port),
+        nic,
     )
 
 
@@ -296,10 +329,11 @@ def wait_for_ssh(directory: Path, port: int) -> None:
 
 
 def unit(directory: Path) -> str:
-    identity = json.loads((directory / "environment.json").read_text())["id"]
-    if not re.fullmatch(r"[a-f0-9]{32}", identity):
+    record = json.loads((directory / "environment.json").read_text())
+    identity, role = record["id"], record.get("role", "test")
+    if not re.fullmatch(r"[a-f0-9]{32}", identity) or role not in ROLES:
         raise ValueError("Invalid test VM service identity.")
-    return f"campo-test-{identity}.service"
+    return f"campo-{role}-{identity}.service"
 
 
 def service_state(directory: Path, property_: str) -> str:
@@ -344,13 +378,25 @@ def claimed_elsewhere(lab: "Sandbox", port: int) -> None:
 def prepare(
     directory: Path, args: argparse.Namespace, proxy: dict[str, Any] | None
 ) -> None:
-    disk = args.disk.resolve(strict=True)
+    digest = prepare_disk(directory, args.disk)
+    seed(directory, args.environment, [public_key(path) for path in args.key], proxy)
+    settings.atomic_json(
+        directory / "environment.json",
+        {"port": args.port, "base": digest, "id": uuid4().hex},
+    )
+
+
+def prepare_disk(directory: Path, sealed: Path, max_gib: int | None = None) -> str:
+    """Overlay a verified sealed disk and fresh EFI variables; return its digest."""
+    disk = sealed.resolve(strict=True)
     digest = seal_digest(disk)
     disk_info = json.loads(
         run(directory, "qemu-img", "info", "--output=json", str(disk), capture=True)
     )
     if disk_info["format"] != "qcow2" or "backing-filename" in disk_info:
         raise ValueError("Use a standalone sealed Campo qcow2 disk.")
+    if max_gib is not None and int(disk_info["virtual-size"]) > max_gib * 2**30:
+        raise ValueError(f"Use a sealed disk of at most {max_gib} GiB for this VM.")
     run(
         directory,
         "qemu-img",
@@ -365,20 +411,11 @@ def prepare(
         "disk.qcow2",
     )
     shutil.copyfile(EFI / "OVMF_VARS_4M.fd", directory / "efi.fd")
-    seed(directory, args.environment, [public_key(path) for path in args.key], proxy)
-    settings.atomic_json(
-        directory / "environment.json",
-        {"port": args.port, "base": digest, "id": uuid4().hex},
-    )
+    return digest
 
 
 def create(lab: "Sandbox", directory: Path, args: argparse.Namespace) -> None:
-    if (
-        sys.platform != "linux"
-        or platform.machine() != "x86_64"
-        or not os.access("/dev/kvm", os.R_OK | os.W_OK)
-    ):
-        raise RuntimeError("Test VMs require an x86-64 Linux host with KVM and QEMU.")
+    require_kvm("Test VMs")
     port_check(args.port)
     claimed_elsewhere(lab, args.port)
     if lab.instance_status() != "Running":
@@ -394,7 +431,7 @@ def create(lab: "Sandbox", directory: Path, args: argparse.Namespace) -> None:
     try:
         prepare(directory, args, proxy)
         package_port = int(proxy["port"]) if proxy is not None else None
-        start_qemu(directory, args.port, package_port)
+        start_qemu(directory, network(args.port, package_port))
         wait_for_ssh(directory, args.port)
         route(lab, ports)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
@@ -403,6 +440,15 @@ def create(lab: "Sandbox", directory: Path, args: argparse.Namespace) -> None:
             file=sys.stderr,
         )
         raise
+
+
+def require_kvm(what: str) -> None:
+    if (
+        sys.platform != "linux"
+        or platform.machine() != "x86_64"
+        or not os.access("/dev/kvm", os.R_OK | os.W_OK)
+    ):
+        raise RuntimeError(f"{what} require an x86-64 Linux host with KVM and QEMU.")
 
 
 def info(directory: Path) -> None:
@@ -417,6 +463,12 @@ def info(directory: Path) -> None:
 def destroy(lab: "Sandbox", directory: Path) -> None:
     if (directory / "environment.json").exists():
         route(lab, admission(directory.parent, without=directory))
+    remove(directory)
+
+
+def remove(directory: Path) -> None:
+    """Stop a role's VM unit if it is loaded, then delete its directory."""
+    if (directory / "environment.json").exists():
         if service_state(directory, "LoadState") != "not-found":
             run(directory, "systemctl", "--user", "stop", unit(directory))
     shutil.rmtree(directory)

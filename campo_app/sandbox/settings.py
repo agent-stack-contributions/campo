@@ -252,7 +252,11 @@ def load(
         ),
         **({"access": access} if access else {}),
         **({"board": conf["board"]} if "board" in conf else {}),
-        **({"actions": actions.parse(conf["actions"])} if "actions" in conf else {}),
+        **(
+            {"actions": actions.require_runner_host(actions.parse(conf["actions"]))}
+            if "actions" in conf
+            else {}
+        ),
         **(
             {"agent_approvals": approvals.parse(conf["agent_approvals"])}
             if "agent_approvals" in conf

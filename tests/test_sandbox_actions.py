@@ -21,7 +21,8 @@ def test_actions_are_off_without_the_key(tmp_path):
     assert not actions.opted_in(tmp_path, "campo")
 
 
-def test_the_key_round_trips_through_applied(tmp_path):
+def test_the_key_round_trips_through_applied(tmp_path, monkeypatch):
+    monkeypatch.setattr(actions, "require_runner_host", lambda conf: conf)
     conf = load(tmp_path, "actions:\n  repositories: [campo]\n  runner: {cpus: 3}\n")
     assert conf["actions"] == {
         "repositories": ["campo"],
