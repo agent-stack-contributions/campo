@@ -111,7 +111,12 @@ def known_failures(checkout):
 def tool_dirs(prefix):
     prefix = Path(prefix)
     dirs = [prefix / "venv/bin", prefix / "node_modules/.bin", prefix / "bin"]
-    for pattern in ("mise/installs/*/*/bin", "mise/installs/*/*"):
+    for pattern in (
+        "mise/installs/*/*/bin",
+        "mise/installs/*/*/.mise-bins",
+        "mise/installs/*/*/*",
+        "mise/installs/*/*",
+    ):
         dirs += [Path(p) for p in sorted(glob.glob(str(prefix / pattern)))]
     return [str(d) for d in dirs if d.is_dir()]
 

@@ -4,8 +4,8 @@
 # verified build (recipes/runtime-images/build.sh check TAG). Until an operator
 # records them, both stay "unbuilt" and the campo-check tree check exits 3.
 check_image:
-  image_id: sha256:c41620491fa024d3b3b3ae3fb97c1812c72db640a89a15a05b2991656caa183e
-  tree: sha256:aedf173cf1d43f6610c36f64d093ac863f8cfac380eedd3df7a4d041522a4efa
+  image_id: sha256:83ae5a2a0269516b1e0eff3ed249eb6c7e4a4362afe4da95dda02e95193530b9
+  tree: sha256:e0546db6727f1678c107383d1af36c4cf7ce194db18d05b20e894c7bb5557f50
   inputs:
     mise.toml: sha256:2db87037bf93c60602fb4c34320253b9c56a354bdf346ce267e43f653f8b745d
     mise.lock: sha256:8626dc5406b714f9cdcc1e24a1207eb86992bb282a52fa3e93aceb9f905dd888
@@ -16,7 +16,7 @@ check_image:
     package-lock.json: sha256:a71185c0a8ed37dc602a8abc1be9f095f1872af82efef88759330fc2b901fdd1
     requirements.yml: sha256:c8b3444440b4ec123b736e6ddf9552dbce80517fb21d65f66dd4f1ff24b33284
     recipes/runtime-images/check.Dockerfile: sha256:bdfc7cf90b057bc10f27267f80f3e64dc10a8c32a521af1059ab8ac5ab6a87fe
-    qualification/check/campo-check: sha256:aa68a3291bc2da736c3b8e88110bbbd63b0e9bb6c40075396cd40c2ca5e1344d
+    qualification/check/campo-check: sha256:2835f96ac7cc6fb611b27bb1d0bf172c38d53835436f45f39aaf230555c0ff2f
     HERMES_BASE_IMAGE: nousresearch/hermes-agent@sha256:3e9fe4c6ef36490f43aa0d0d80f9df64e9c92a576eee3042f1a97c8813c05355
     CHECK_MISE_VERSION: 2026.11.10
     CHECK_MISE_SHA256: b603a4f48563fc379a794d9ea2cf9f709ed276c9141068604cb0c59fa3e674a9
