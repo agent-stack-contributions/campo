@@ -329,7 +329,9 @@ class Sandbox:
             raise RuntimeError("Start the sandbox before running doctor.")
         source = self.source(self.read())
         if not self.supports_doctor(source):
-            raise RuntimeError("This sandbox's Campo revision has no doctor. Upgrade it.")
+            raise RuntimeError(
+                "This sandbox's Campo revision has no doctor. Upgrade it."
+            )
         try:
             self.guest(*entrypoint(source, "doctor"), data=b"{}")
         except subprocess.CalledProcessError as error:

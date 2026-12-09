@@ -269,7 +269,9 @@ def collect(directory: Path) -> list[Result]:
         raise RuntimeError("This sandbox has no Paperclip team yet.")
     paperclip, managed = session
     project = paperclip.object(f"/api/projects/{managed['projectId']}")
-    agents: list[dict[str, Any]] = paperclip.call(f"/api/companies/{managed['companyId']}/agents")
+    agents: list[dict[str, Any]] = paperclip.call(
+        f"/api/companies/{managed['companyId']}/agents"
+    )
     repository = team.admitted_repository(directory)
     rules = None
     if repository is None:

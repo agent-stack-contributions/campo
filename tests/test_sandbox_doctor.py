@@ -1,12 +1,13 @@
 """Doctor reports each expectation and names the role, capability and fix."""
 
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
 from campo_app.forgejo_access import check
-from campo_app.sandbox import cli, doctor
+from campo_app.sandbox import cli, doctor, sync_review, team
 from tests.test_forgejo_access_check import REPO, Forge
 
 LEAD = "11111111-1111-4111-8111-111111111111"
@@ -17,15 +18,17 @@ OWNER_ONLY = {
 }
 
 
-def connect_to(forge: Forge):
+def connect_to(forge: Forge) -> Callable[[str, str], check.Call]:
     def connect(origin: str, token: str) -> check.Call:
         return lambda method, path, body: forge.request(method, path, token)
 
     return connect
 
 
-def access(forge: Forge, **roles: str | None):
-    wanted = {name: (token, forge.logins[name]) for name, token in roles.items()}
+def access(forge: Forge, **roles: str | None) -> list[doctor.Result]:
+    wanted: dict[str, tuple[str | None, str | None]] = {
+        name: (token, forge.logins[name]) for name, token in roles.items()
+    }
     return doctor.access_results("http://forge", REPO, wanted, connect_to(forge))
 
 
@@ -59,11 +62,7 @@ def test_merge_rights_name_the_role_and_capability():
 def test_a_missing_comment_scope_is_named():
     forge = Forge()
     forge.scopes["developer"] = False
-    failed = [
-        item
-        for item in access(forge, developer="dev-token")
-        if not item.ok
-    ]
+    failed = [item for item in access(forge, developer="dev-token") if not item.ok]
     assert [item.subject for item in failed] == ["role=developer capability=comment"]
 
 
@@ -74,7 +73,7 @@ def test_doctor_calls_the_shared_access_check_without_a_copy(monkeypatch):
         seen.append((origin, repository, sorted(roles)))
         return []
 
-    monkeypatch.setattr(doctor.check, "check_roles", shared)
+    monkeypatch.setattr(check, "check_roles", shared)
     access(Forge(), developer="dev-token")
     assert seen == [("http://forge", REPO, ["developer"])]
     source = Path(doctor.__file__).read_text()
@@ -173,7 +172,7 @@ def test_check_image_states(tmp_path):
     assert not result.ok
     assert "build.sh" in result.fix
     pin(tmp_path, "sha256:abc")
-    inspected = []
+    inspected: list[str] = []
     (result,) = doctor.check_image_results(tmp_path, inspected.append)
     assert result.ok
     assert inspected == ["sha256:abc"]
@@ -215,18 +214,16 @@ def test_collect_changes_nothing(tmp_path, monkeypatch):
             return OWNER_ONLY
 
     managed = {"companyId": "c", "projectId": "p"}
-    monkeypatch.setattr(
-        doctor.sync_review, "owner", lambda directory: (Paperclip(), managed)
-    )
-    monkeypatch.setattr(doctor.team, "admitted_repository", lambda directory: "project")
+    monkeypatch.setattr(sync_review, "owner", lambda directory: (Paperclip(), managed))
+    monkeypatch.setattr(team, "admitted_repository", lambda directory: "project")
     monkeypatch.setattr(doctor, "forgejo_operator", lambda directory: Operator())
     from campo_app.sandbox import lead_access
 
     monkeypatch.setattr(lead_access, "profile_token", lambda: "dev-token")
     forge = Forge()
     forge.logins["developer"] = "pc-" + LEAD.replace("-", "")
-    monkeypatch.setattr(doctor.check, "client", connect_to(forge))
-    monkeypatch.setattr(doctor.team, "ORGANIZATION", REPO.split("/")[0])
+    monkeypatch.setattr(check, "client", connect_to(forge))
+    monkeypatch.setattr(team, "ORGANIZATION", REPO.split("/")[0])
     monkeypatch.setattr(doctor, "ROOT", tmp_path)
     monkeypatch.delenv("CAMPO_RUNNER_DOCKER_HOST", raising=False)
     results = doctor.collect(tmp_path)
@@ -277,10 +274,10 @@ def test_an_unreadable_lead_token_fails_that_role_and_the_rest_still_runs(
             return OWNER_ONLY
 
     managed = {"companyId": "c", "projectId": "p"}
-    monkeypatch.setattr(doctor.sync_review, "owner", lambda d: (Paperclip(), managed))
-    monkeypatch.setattr(doctor.team, "admitted_repository", lambda d: "project")
+    monkeypatch.setattr(sync_review, "owner", lambda d: (Paperclip(), managed))
+    monkeypatch.setattr(team, "admitted_repository", lambda d: "project")
     monkeypatch.setattr(doctor, "forgejo_operator", lambda d: Operator())
-    monkeypatch.setattr(doctor.team, "ORGANIZATION", REPO.split("/")[0])
+    monkeypatch.setattr(team, "ORGANIZATION", REPO.split("/")[0])
     monkeypatch.setattr(doctor, "ROOT", tmp_path)
     from campo_app.sandbox import lead_access
 

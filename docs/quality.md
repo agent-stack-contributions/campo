@@ -172,19 +172,20 @@ temporary copies aren't a security sandbox.
 ## Recovery drills
 
 `tests/test_recovery_drills.py` runs Quality's three recovery drills on disposable
-fixtures. They change state, so they aren't part of the read-only
+fixtures. They change state, so they aren't part of the non-mutating
 `./campo sandbox doctor`, and they don't run at the end of `apply` or `upgrade`. Each
 drill names its failure:
 
-- `duplicate-review-after-timeout`: a review task request loses its reply, and the
-  retry creates no second task.
+- `duplicate-review-after-timeout`: a review task request loses its reply, and the retry
+  creates no second task.
 - `apply-while-primary-model-down`: apply converges with a warning when the primary
   model is down and its fallback answers. It stops, naming the model, when the fallback
   is down.
 - `one-step-sync-after-rejected-proposal`: one `repo sync` of the corrected revision
   retires the rejected proposal and leaves the base unchanged.
 
-Each of the first two also runs against a broken double, to show that the drill can fail.
+Each of the first two also runs against a broken double, to show that the drill can
+fail.
 
 ## Approve once
 

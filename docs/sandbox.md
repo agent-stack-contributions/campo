@@ -194,14 +194,14 @@ the service, the role or object, the capability and the fix. It checks:
   probe with a replaced token could create a real review. The approval check is opt-in
   (`python -m campo_app.forgejo_access.check --probe-own-approval`, or
   `probe_own_approval=True`) for the disposable qualification suite. A missing token
-  fails as `credential`. Reviewer profiles aren't checked yet. If the lead's token can't be read, that role
-  fails and the other checks still run.
-- The Paperclip review gate: the project has an active lead and an independent
-  reviewer, and only the owner can merge on `main`. Without a reviewer, `in_review`
+  fails as `credential`. Reviewer profiles aren't checked yet. If doctor can't read the
+  lead's token, that role fails and the other checks still run.
+- The Paperclip review gate: the project has an active lead and an independent reviewer,
+  and the merge allowlist restricts `main` to the owner. Without a reviewer, `in_review`
   returns HTTP 422.
 - Check-environment readiness: the pinned check image in `catalog/check-image.yml`
   exists on the Docker host, and the Runner's Docker host isn't the workers' host. Set
-  `CAMPO_RUNNER_DOCKER_HOST` where the Runner config is known, and
+  `CAMPO_RUNNER_DOCKER_HOST` where you know the Runner config, and
   `CAMPO_WORKER_DOCKER_HOST` (or `DOCKER_HOST`) for the workers, in the environment
   doctor runs in. When both name the same host, or the workers use the default socket
   the Runner also uses, doctor fails. When `CAMPO_RUNNER_DOCKER_HOST` isn't set, doctor

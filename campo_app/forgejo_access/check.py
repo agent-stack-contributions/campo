@@ -172,12 +172,12 @@ def _own_approval(call: Call, role: str, repo: str, login: str | None) -> list[F
     status, user = call("GET", "/user", None)
     actual = user.get("login") if isinstance(user, dict) else None
     if status != HTTP_OK or not actual:
-        return [Finding(role, "credential", f"the token's owner is unknown (HTTP {status})")]
+        return [
+            Finding(role, "credential", f"the token's owner is unknown (HTTP {status})")
+        ]
     if actual != login:
         return [
-            Finding(
-                role, "credential", f"token belongs to {actual}, expected {login}"
-            )
+            Finding(role, "credential", f"token belongs to {actual}, expected {login}")
         ]
     status, pulls = call("GET", f"{repo}/pulls?state=open&limit=50", None)
     if status != HTTP_OK or not isinstance(pulls, list):

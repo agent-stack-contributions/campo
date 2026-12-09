@@ -7,6 +7,7 @@ double must return the named problem, so a drill that can't fail would be caught
 """
 
 import json
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -47,8 +48,12 @@ class Paperclip(services.Api):
         return self.issues[key]
 
 
-def duplicate_review_drill(tmp_path, monkeypatch, *, replays_keys: bool) -> list[str]:
-    (tmp_path / team.POLICY).write_text(json.dumps({"companyId": "c", "projectId": "p"}))
+def duplicate_review_drill(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, replays_keys: bool
+) -> list[str]:
+    (tmp_path / team.POLICY).write_text(
+        json.dumps({"companyId": "c", "projectId": "p"})
+    )
     api = Paperclip(replays_keys=replays_keys)
     monkeypatch.setattr(team, "paperclip_owner", lambda directory, managed: api)
     with pytest.raises(TimeoutError):
@@ -106,7 +111,9 @@ def lab(tmp_path, monkeypatch):
     return sandbox
 
 
-def apply_with_primary_down(lab, tmp_path, monkeypatch, *, down: str) -> list[str]:
+def apply_with_primary_down(
+    lab: cli.Sandbox, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, down: str
+) -> list[str]:
     (tmp_path / "gateway.key").write_text("fixture-gateway-key\n")
     (tmp_path / "gateway.key").chmod(0o600)
     path = tmp_path / "work.yml"
