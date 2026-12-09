@@ -54,7 +54,7 @@ def make_repo(tmp_path, prefix, tests, known="[]\n", pinned=None):
         pinned
         or "sha256:" + hashlib.sha256((prefix / "MANIFEST").read_bytes()).hexdigest()
     )
-    (repo / "catalog/check-image.yml").write_text(f"check_image:\n  tree: {tree}\n")
+    (repo / "catalog/check-image.yml").write_text(f"check_image:\n  image_id: unbuilt\n  tree: {tree}\n")
     (repo / "qualification/quality/known-failures.yml").write_text(known)
     (repo / "tests/test_sample.py").write_text(tests)
     git(repo, "init", "-q")
@@ -213,3 +213,82 @@ def test_dockerfile_verifies_galaxy_hashes_and_drops_privileges():
 def test_reference_workflow_is_marked_non_reference():
     text = (ROOT / ".github/workflows/quality.yml").read_text()
     assert "Non-reference" in text
+
+
+def test_bad_revision_is_environment_unusable(tmp_path):
+    prefix = make_prefix(tmp_path)
+    repo = make_repo(tmp_path, prefix, PASSING)
+    code = check.main(
+        ["--prefix", str(prefix), "run", "no-such-rev", "--source", str(repo),
+         "--output", str(tmp_path / "a.json")]
+    )
+    assert code == 3
+    assert not (tmp_path / "a.json").exists()
+
+
+def test_pytest_crash_is_environment_unusable(tmp_path):
+    prefix = make_prefix(tmp_path)
+    repo = make_repo(tmp_path, prefix, PASSING)
+    (repo / "tests/conftest.py").write_text("import not_a_module_xyz\n")
+    git(repo, "add", ".")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@e.test", "commit", "-qm", "x")
+    assert run(repo, prefix, tmp_path / "a.json") == 3
+    assert not (tmp_path / "a.json").exists()
+
+
+def test_missing_tool_is_environment_unusable(tmp_path):
+    prefix = make_prefix(tmp_path)
+    repo = make_repo(tmp_path, prefix, PASSING)
+    mise = (repo / "mise.toml").read_text().replace(
+        'run = "true"', 'run = "campo-no-such-tool"', 1
+    )
+    (repo / "mise.toml").write_text(mise)
+    git(repo, "add", ".")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@e.test", "commit", "-qm", "x")
+    assert run(repo, prefix, tmp_path / "a.json") == 3
+
+
+def test_unwritable_scratch_is_environment_unusable(tmp_path, monkeypatch):
+    prefix = make_prefix(tmp_path)
+    repo = make_repo(tmp_path, prefix, PASSING)
+    def boom(self, *a, **k):
+        raise OSError("read-only")
+    monkeypatch.setattr(check.Path, "symlink_to", boom)
+    assert run(repo, prefix, tmp_path / "a.json") == 3
+
+
+def test_result_records_image_id_and_os(tmp_path):
+    prefix = make_prefix(tmp_path)
+    repo = make_repo(tmp_path, prefix, PASSING)
+    run(repo, prefix, tmp_path / "a.json")
+    document = json.loads((tmp_path / "a.json").read_text())
+    assert document["image_id"] == "unbuilt"
+    assert document["os"]
+
+
+def test_node_ids_keep_spaces(tmp_path):
+    prefix = make_prefix(tmp_path)
+    tests = "import pytest\n@pytest.mark.parametrize('v', ['a b'])\ndef test_p(v):\n    assert False\n"
+    repo = make_repo(tmp_path, prefix, tests)
+    run(repo, prefix, tmp_path / "a.json")
+    document = json.loads((tmp_path / "a.json").read_text())
+    assert document["unlisted_failures"] == ["tests/test_sample.py::test_p[a b]"]
+
+
+def test_known_failure_ids_may_be_quoted(tmp_path):
+    prefix = make_prefix(tmp_path)
+    known = "- id: \"tests/test_sample.py::test_b\"\n  reason: r\n"
+    repo = make_repo(tmp_path, prefix, FAILING, known=known)
+    assert run(repo, prefix, tmp_path / "a.json") == 0
+
+
+def test_dockerfile_galaxy_versions_match_requirements_yml():
+    collections = yaml.safe_load((ROOT / "requirements.yml").read_text())["collections"]
+    dockerfile = (ROOT / "recipes/runtime-images/check.Dockerfile").read_text()
+    for item in collections:
+        name = item["name"].replace(".", "-", 1)
+        assert f"fetch {name} {item['version']} " in dockerfile
+
+
+def test_pin_inputs_cover_check_pins():
+    assert "CHECK_MISE_SHA256" in check.input_digests(ROOT)

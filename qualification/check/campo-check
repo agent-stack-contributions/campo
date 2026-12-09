@@ -10,6 +10,7 @@ import glob
 import hashlib
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -22,7 +23,9 @@ PREFIX = Path("/opt/campo-check")
 TASKS = ("code", "architecture", "docs", "security", "regressions")
 PIN = "catalog/check-image.yml"
 KNOWN = "qualification/quality/known-failures.yml"
-OUTCOME = re.compile(r"^(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS) (\S+)")
+OUTCOME = re.compile(r"^(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS) (.+?)(?: - .*)?$")
+PYTEST_OK = (0, 1)  # 0 all passed, 1 some tests failed; anything else is not a verdict
+MISSING_TOOL = 127
 EXIT_RED, EXIT_ENV = 1, 3
 
 
@@ -34,13 +37,23 @@ def sha256(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def pinned_tree(checkout):
-    """Return the tree digest pinned by the checkout, without a YAML parser."""
-    text = (Path(checkout) / PIN).read_text()
-    match = re.search(r"^  tree: (sha256:[0-9a-f]{64})$", text, re.M)
+def pinned_field(checkout, field):
+    """Return one pinned value of the checkout, without a YAML parser."""
+    try:
+        text = (Path(checkout) / PIN).read_text()
+    except OSError as error:
+        raise EnvironmentUnusable(f"cannot read {PIN}: {error}") from error
+    match = re.search(rf"^  {field}: (\S+)$", text, re.M)
     if not match:
-        raise EnvironmentUnusable(f"{PIN} has no pinned tree")
+        raise EnvironmentUnusable(f"{PIN} has no pinned {field}")
     return match.group(1)
+
+
+def pinned_tree(checkout):
+    tree = pinned_field(checkout, "tree")
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", tree):
+        raise EnvironmentUnusable(f"{PIN} has no pinned tree (found {tree!r})")
+    return tree
 
 
 def installed_tree(prefix):
@@ -70,6 +83,8 @@ def input_digests(root):
     if not base:
         raise EnvironmentUnusable("pins.env has no HERMES_BASE_IMAGE")
     digests["HERMES_BASE_IMAGE"] = base.group(1)
+    for name, value in re.findall(r"^(CHECK_[A-Z0-9_]+)=(.*)$", pins, re.M):
+        digests[name] = value or "unset"
     return digests
 
 
@@ -84,7 +99,8 @@ def known_failures(checkout):
     path = Path(checkout) / KNOWN
     if not path.exists():
         return set()
-    return set(re.findall(r"^- id: (\S+)\s*$", path.read_text(), re.M))
+    ids = re.findall(r"^- id: (.+?)\s*$", path.read_text(), re.M)
+    return {i[1:-1] if len(i) > 1 and i[0] == i[-1] and i[0] in "\"'" else i for i in ids}
 
 
 def tool_dirs(prefix):
@@ -114,9 +130,12 @@ def clean_env(prefix, scratch, clone):
 
 
 def git(*args, cwd):
-    return subprocess.run(
-        ["git", *args], cwd=cwd, capture_output=True, text=True, check=False
-    )
+    try:
+        return subprocess.run(
+            ["git", *args], cwd=cwd, capture_output=True, text=True, check=False
+        )
+    except OSError as error:
+        raise EnvironmentUnusable(f"git is unusable: {error}") from error
 
 
 def preflight(source, prefix):
@@ -138,10 +157,25 @@ def command_list(clone):
 
 
 def run_one(command, env, cwd):
-    done = subprocess.run(
-        ["sh", "-c", command], cwd=cwd, env=env, capture_output=True, text=True, check=False
-    )
+    try:
+        done = subprocess.run(
+            ["sh", "-c", command], cwd=cwd, env=env, capture_output=True, text=True, check=False
+        )
+    except OSError as error:
+        raise EnvironmentUnusable(f"cannot run {command!r}: {error}") from error
+    if done.returncode == MISSING_TOOL:
+        raise EnvironmentUnusable(f"a tool is missing (exit 127) running {command!r}")
     return done
+
+
+def os_fingerprint():
+    try:
+        text = Path("/etc/os-release").read_text()
+        name = re.search(r'^PRETTY_NAME="?(.*?)"?$', text, re.M)
+        name = name.group(1) if name else "unknown"
+    except OSError:
+        name = "unknown"
+    return f"{name}; {platform.machine()}; glibc {platform.libc_ver()[1] or 'unknown'}"
 
 
 def run_command(args):
@@ -154,29 +188,42 @@ def run_command(args):
         cloned = git("clone", "-q", "--no-local", str(source), str(clone), cwd=scratch)
         if cloned.returncode:
             raise EnvironmentUnusable(f"clone failed: {cloned.stderr.strip()}")
-        git("checkout", "-q", "--detach", args.rev, cwd=clone)
+        checkout = git("checkout", "-q", "--detach", args.rev, cwd=clone)
+        if checkout.returncode:
+            raise EnvironmentUnusable(
+                f"cannot check out {args.rev!r}: {checkout.stderr.strip()}"
+            )
         commit = git("rev-parse", "HEAD", cwd=clone).stdout.strip()
         tree = pinned_tree(clone)
         if installed_tree(prefix) != tree:
             raise EnvironmentUnusable(
                 f"installed tree {installed_tree(prefix)} differs from pinned {tree}"
             )
-        for name in ("home", "mise-cache", "mise-state", "pre-commit"):
-            (scratch / name).mkdir()
-        for link, target in ((".venv", "venv"), ("node_modules", "node_modules")):
-            (clone / link).symlink_to(prefix / target)
-        (clone / ".ansible").mkdir()
-        (clone / ".ansible/collections").symlink_to(prefix / "ansible/collections")
+        try:
+            for name in ("home", "mise-cache", "mise-state", "pre-commit"):
+                (scratch / name).mkdir()
+            for link, target in ((".venv", "venv"), ("node_modules", "node_modules")):
+                (clone / link).symlink_to(prefix / target)
+            (clone / ".ansible").mkdir()
+            (clone / ".ansible/collections").symlink_to(prefix / "ansible/collections")
+            (clone / "artifacts").mkdir(exist_ok=True)
+            commands = command_list(clone)
+        except (OSError, KeyError, tomllib.TOMLDecodeError) as error:
+            raise EnvironmentUnusable(f"cannot prepare the check run: {error!r}") from error
         env = clean_env(prefix, scratch, clone)
-        (clone / "artifacts").mkdir(exist_ok=True)
         results = {}
-        for key, command in command_list(clone):
+        for key, command in commands:
             results[key] = "pass" if run_one(command, env, clone).returncode == 0 else "fail"
         pytest = run_one(
             "python -m pytest -p no:cacheprovider -q -rA --junitxml=artifacts/pytest.xml",
             env,
             clone,
         )
+        if pytest.returncode not in PYTEST_OK:
+            raise EnvironmentUnusable(
+                f"pytest did not produce a verdict (exit {pytest.returncode}): "
+                f"{(pytest.stdout + pytest.stderr).strip()[-300:]}"
+            )
         for line in pytest.stdout.splitlines():
             match = OUTCOME.match(line)
             if match:
@@ -185,7 +232,8 @@ def run_command(args):
         document = {
             "commit": commit,
             "tree": tree,
-            "image_id": os.environ.get("CAMPO_CHECK_IMAGE_ID", "unknown"),
+            "image_id": pinned_field(clone, "image_id"),
+            "os": os_fingerprint(),
             "results": dict(sorted(results.items())),
         }
         known = known_failures(clone)
