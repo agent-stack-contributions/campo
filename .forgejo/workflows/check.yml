@@ -72,6 +72,8 @@ jobs:
             "+refs/heads/*:refs/heads/*" "$HEAD"
           [ "$(git --git-dir="$CACHE/repo" rev-parse "$HEAD^{commit}")" = "$HEAD" ]
           [ "$(git --git-dir="$CACHE/repo" rev-parse --is-shallow-repository)" = false ]
+          # Offline execute runs as UID 65534; hand over ownership so git trusts the bare repo.
+          chown -R 65534:65534 "$CACHE"
           echo "head=$HEAD" >> "$GITHUB_OUTPUT"
 
   execute:
