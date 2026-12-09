@@ -7,7 +7,9 @@ them back.
 """
 
 import json
+import platform
 import re
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -52,6 +54,22 @@ def parse(value: object) -> dict[str, Any]:
     settings.integer(runner["cpus"], 1, 3, "actions.runner.cpus")
     settings.integer(runner["memory_gib"], 2, 8, "actions.runner.memory_gib")
     return {"repositories": list(repositories), "runner": runner}
+
+
+def require_runner_host(
+    conf: dict[str, Any], system: str | None = None, machine: str | None = None
+) -> dict[str, Any]:
+    """Opting in needs the A1 Runner VM, which runs only on x86-64 Linux KVM."""
+    system = sys.platform if system is None else system
+    machine = platform.machine() if machine is None else machine
+    if conf["repositories"] and (
+        system != "linux" or machine not in ("x86_64", "AMD64")
+    ):
+        raise ValueError(
+            "actions.repositories needs an x86-64 Linux host with KVM for the "
+            "Runner VM; remove it on this host (macOS can't run Campo Actions)."
+        )
+    return conf
 
 
 def save(private: Path, value: dict[str, Any] | None) -> None:

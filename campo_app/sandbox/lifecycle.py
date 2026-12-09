@@ -13,6 +13,7 @@ from campo_app.sandbox import (
     access,
     diagnostics,
     models,
+    runner_vm,
     settings,
     tidy,
     upgrade,
@@ -357,6 +358,10 @@ def apply(lab: "Sandbox", file: Path, *, keep_failed: bool = False) -> None:
     previous_snapshot = (
         lab.read().get("recovery_snapshot") if mode in SNAPSHOT_MODES else None
     )
+    if mode in ("install", "upgrade") and runner_vm.exists(lab):
+        # A release apply retires the stateless Runner VM; recreate it afterwards.
+        runner_vm.destroy(lab, runner_vm.directory(lab), withdraw=False)
+        print("Runner VM retired for this release; run runner create after apply.")
     if mode in SNAPSHOT_MODES:
         snapshot_before_update(lab, target, journal)
     else:

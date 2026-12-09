@@ -760,6 +760,60 @@ held.
 The Runner operator admits the volume pattern in the Runner's `valid_volumes` and
 registers both lanes with the pinned check image (`docs/quality.md`).
 
+#### Start the Runner virtual machine
+
+The Runner runs in its own small VM beside the sandbox, so jobs never share a Docker
+host with the workers. It needs an x86-64 Linux host with KVM; Campo refuses
+`actions.repositories` on macOS. The VM reuses the test VM's sealed disk, cloud-init
+seed and QEMU limits. It has no SSH or other inbound path: its sole network is one relay
+to the sandbox Forgejo (plus the package proxy when you configure `packages`). Control
+it by destroying and recreating it.
+
+Bring three pinned inputs from the release host: the `forgejo-runner` binary matching
+`catalog/forgejo-runner.yml`, a `docker save` archive holding the check image and the
+runner base image (one `name:tag` each), and both image IDs. The check image ID must
+match `catalog/check-image.yml`.
+
+```sh
+./campo sandbox runner create work my-app campo-test.qcow2 \
+  --runner-binary forgejo-runner-13.2.0-linux-amd64 \
+  --images runner-images.tar \
+  --check-image-id sha256:<check image ID> \
+  --base-image-id sha256:<runner base image ID>
+./campo sandbox runner status work
+```
+
+`create` destroys any earlier Runner VM, deletes the repository's old registrations and
+registers two repository-scoped runners, one with `campo-offline` (no job network) and
+one with `campo-lan`. It never registers `ubuntu-*` labels. At boot the VM checks the
+binary's SHA-256 and each image ID before starting, then `create` waits until both
+runners are online. It uses 2 CPUs and 4 GiB by default (`actions.runner`) and a 10 GiB
+disk.
+
+`create` also provisions the execution verifier. Campo creates a dedicated
+`campo-verifier` Forgejo account with read access, issues it a `write:repository` token
+scoped to the repository, and stores that token as the `VERIFIER_TOKEN` repository
+Actions secret. Each `create` rotates the token and revokes older ones. That account's
+password and token never leave the sandbox: not to the host, a worker profile or
+Paperclip. Campo refuses to adopt an existing `campo-verifier` account it didn't create,
+or one with write access. Allow `campo-verifier` to approve in the repository's delivery
+policy (`execution_verifier` in `docs/forgejo-delivery.md`); it must differ from the
+reviewer, the authors, `owner` and you.
+
+The VM is stateless. `campo sandbox apply` retires it, and `runner status` reports when
+a pin changed; recreate it after every release apply and pin bump. Destroy it before the
+sandbox:
+
+```sh
+./campo sandbox runner destroy work             # stop the VM, delete registrations
+./campo sandbox runner destroy work --withdraw  # also delete VERIFIER_TOKEN and tokens
+```
+
+Cut over in this order: release with this code, opt the repository in, start the Runner,
+complete two native deliveries, then require `campo/check` in branch protection. To back
+out, remove `campo/check` from branch protection first, then run
+`runner destroy --withdraw` and remove the opt-in.
+
 ### Refresh an imported repository
 
 After updating your source checkout, bring the sandbox's copy up to date. Use

@@ -25,6 +25,7 @@ from campo_app.sandbox import (
     lifecycle,
     models,
     packages,
+    runner_vm,
     settings,
     testenv,
     vault,
@@ -721,6 +722,8 @@ class Sandbox:
             environments = testenv.parent_directory(self)
             if environments.is_dir() and any(environments.iterdir()):
                 raise RuntimeError("Destroy this sandbox's test environments first.")
+            if runner_vm.directory(self).is_dir():
+                raise RuntimeError("Destroy this sandbox's Runner VM first.")
         self.unpublish_access()
         if self.instance_status() is not None:
             self.run("delete", "--force", self.name)
@@ -825,6 +828,10 @@ def main() -> None:
     handoff.arguments(repo)
     test = actions.add_parser("test", help="Manage a shared disposable test VM")
     testenv.arguments(test)
+    runner = actions.add_parser(
+        "runner", help="Manage the Forgejo Actions Runner VM (x86-64 Linux KVM)"
+    )
+    runner_vm.arguments(runner)
     knowledge = actions.add_parser("vault", help="Export the shared knowledge vault")
     export = knowledge.add_subparsers(dest="vault_action", required=True).add_parser(
         "export"
@@ -901,6 +908,7 @@ def dispatch(lab: Sandbox, args: argparse.Namespace) -> None:
         "repo",
         "credentials",
         "test",
+        "runner",
         "vault",
         "task",
         "doctor",
@@ -925,8 +933,8 @@ def dispatch_existing(lab: Sandbox, args: argparse.Namespace) -> None:
     match args.action:
         case "repo":
             handoff.dispatch(lab, args)
-        case "test":
-            testenv.dispatch(lab, args)
+        case "test" | "runner":
+            (testenv if args.action == "test" else runner_vm).dispatch(lab, args)
         case "vault":
             lab.export_vault(args.out.absolute())
         case "task":
