@@ -6,7 +6,8 @@ from typing import Any
 
 import pytest
 
-from campo_app.sandbox import (
+from control_plane.sandbox import (
+    access,
     approvals,
     bundle,
     cli,
@@ -16,7 +17,7 @@ from campo_app.sandbox import (
     settings,
     upgrade,
 )
-from campo_app.sandbox import guest as guest_ops
+from control_plane.sandbox import guest as guest_ops
 
 OLD = "a" * 40
 NEW = "b" * 40
@@ -109,7 +110,7 @@ def test_apply_shows_urls_and_next_steps(browser, lab, tmp_path, monkeypatch, ca
     monkeypatch.setattr(lab, "manage", lambda *args, **kwargs: None)
     monkeypatch.setattr(lab, "urls", lambda: cli.Sandbox.urls(lab))
     monkeypatch.setattr(lifecycle, "check_host_model", lambda *args: None)
-    monkeypatch.setattr("campo_app.sandbox.access.directory", lambda *args: tmp_path)
+    monkeypatch.setattr(access, "directory", lambda *args: tmp_path)
     monkeypatch.setattr(lab, "publish_access", lambda *args: None)
 
     lifecycle.apply(lab, path)
@@ -138,7 +139,7 @@ def test_host_browser_default_only_applies_to_new_sandboxes(lab, tmp_path, monke
     monkeypatch.setattr(lab, "instance_status", lambda: None)
     monkeypatch.setattr(lab, "manage", lambda *args, **kwargs: None)
     monkeypatch.setattr(lab, "publish_access", lambda *args: None)
-    monkeypatch.setattr("campo_app.sandbox.access.directory", lambda *args: directory)
+    monkeypatch.setattr(access, "directory", lambda *args: directory)
 
     desired = lifecycle.sandbox_settings(lab, file)
     assert desired["access"]["caddy_directory"] == str(directory / "browser")
@@ -167,7 +168,7 @@ def test_applied_sandbox_keeps_browser_access_after_host_change(
     file = yaml_file(tmp_path / "work.yml", OLD)
     monkeypatch.setattr(lab, "instance_status", lambda: None)
     monkeypatch.setattr(lab, "manage", lambda *args, **kwargs: None)
-    monkeypatch.setattr("campo_app.sandbox.access.directory", lambda *args: directory)
+    monkeypatch.setattr(access, "directory", lambda *args: directory)
     monkeypatch.setattr(lab, "publish_access", lambda *args: None)
 
     lifecycle.apply(lab, file)
@@ -474,7 +475,7 @@ def test_model_apply_preserves_network_policy(guest, monkeypatch, network):
     install.PRIVATE.mkdir()
     native_path = Path("/etc/nftables.conf")
     policy = (
-        Path(__file__).resolve().parents[1] / f"campo_app/sandbox/{network}.nft"
+        Path(__file__).resolve().parents[1] / f"control_plane/sandbox/{network}.nft"
     ).read_text()
     # Both policies have a narrower rejection rule for the model bridge.
     policy = policy.replace(

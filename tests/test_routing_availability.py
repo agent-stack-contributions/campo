@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from campo_app.routing import availability as av
+from control_plane.routing import availability as av
 
 FIXTURE = Path(__file__).parent / "fixtures" / "routing" / "failed-runs.json"
 REAL = {row["id"][:8]: row for row in json.loads(FIXTURE.read_text())}

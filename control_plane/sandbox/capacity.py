@@ -1,0 +1,172 @@
+"""Start isolated Hermes workers in the sandbox's existing Compose project."""
+
+import getpass
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from control_plane.sandbox import packages, settings, team, vault
+
+UNIT = "campo-hermes-capacity"
+
+
+def enable(root: Path, private: Path, state: Path) -> None:
+    from control_plane.sandbox.install import run
+
+    socket = f"""[Socket]
+ListenStream={private / "team" / team.CAPACITY_SOCKET}
+Accept=yes
+SocketMode=0600
+SocketUser={getpass.getuser()}
+
+[Install]
+WantedBy=sockets.target
+"""
+    service = f"""[Service]
+User={getpass.getuser()}
+WorkingDirectory={root}
+ExecStart=/usr/bin/python3 -m control_plane.sandbox.capacity {private} {state}
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+UMask=0077
+NoNewPrivileges=true
+"""
+    changed = False
+    for name, content in ((f"{UNIT}.socket", socket), (f"{UNIT}@.service", service)):
+        path = Path("/etc/systemd/system") / name
+        if not path.is_file() or path.read_text() != content:
+            run("sudo", "tee", str(path), data=content, capture=True)
+            changed = True
+    if changed:
+        run("sudo", "systemctl", "daemon-reload")
+    run("sudo", "systemctl", "enable", "--now", f"{UNIT}.socket")
+
+
+def next_slot(registered: list[team.Slot], server_port: int | None) -> team.Slot:
+    used = {
+        port for _, gateway, dashboard in registered for port in (gateway, dashboard)
+    }
+    if server_port is not None:
+        used.add(server_port)
+    ports = (port for port in range(team.GATEWAY_PORT, 65536) if port not in used)
+    gateway, dashboard = next(ports, None), next(ports, None)
+    if gateway is None or dashboard is None:
+        raise RuntimeError(
+            "The sandbox has run out of Hermes gateway and Dashboard ports."
+        )
+    uid = max((slot[0] for slot in registered), default=team.FIRST_UID - 1) + 1
+    return uid, gateway, dashboard
+
+
+def deploy(private: Path, state: Path, source: Path, slot: team.Slot) -> None:
+    from control_plane.sandbox.install import read_inventory
+
+    overlay = private / "paperclip.compose.json"
+    values = json.loads(overlay.read_text())
+    base = source / "components/agent-runtime/hermes/hire/profile.compose.yml"
+    # Apply saves this guest's single localhost inventory. Use it when hiring
+    # so the worker gets the same vault that Ansible mounted for the lead.
+    inventory = read_inventory(private / "inventory.json")
+    team.register_services(
+        values,
+        base,
+        private / "team",
+        slot,
+        vault=vault.worker_path(state, inventory),
+    )
+    paperclip = state / "paperclip"
+    compose = paperclip / "site.compose.yaml"
+    previous = compose.read_text()
+    uid = slot[0]
+    worker = f"slot-{uid}"
+    # Compose reads JSON overlays as YAML. Use the same files and project as Ansible.
+    command = [
+        "docker",
+        "compose",
+        "--project-name",
+        "campo-sandbox-paperclip",
+        "--project-directory",
+        str(paperclip),
+        "-f",
+        "upstream/docker/docker-compose.yml",
+        "-f",
+        "compose.yaml",
+        "-f",
+        "site.compose.yaml",
+    ]
+    try:
+        settings.atomic_json(compose, values)
+        packages.update_overlay(compose, [worker], private)
+        subprocess.run(  # noqa: S603 -- only the sandbox operator's fixed Compose files
+            [
+                *command,
+                "run",
+                "--rm",
+                "--no-deps",
+                "--pull",
+                "never",
+                f"{worker}-store",
+            ],
+            cwd=paperclip,
+            check=True,
+            stdout=sys.stderr,
+            timeout=20,
+        )
+        subprocess.run(  # noqa: S603 -- start precisely the new worker and Dashboard
+            [
+                *command,
+                "up",
+                "--wait",
+                "--wait-timeout",
+                "30",
+                "--no-deps",
+                "--no-build",
+                "--pull",
+                "never",
+                worker,
+                f"{worker}-dashboard",
+            ],
+            cwd=paperclip,
+            check=True,
+            stdout=sys.stderr,
+            timeout=45,
+        )
+        settings.atomic_json(overlay, json.loads(compose.read_text()))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        temporary = compose.with_suffix(".restore")
+        temporary.write_text(previous)
+        temporary.replace(compose)
+        raise
+
+
+def grow(private: Path, state: Path, source: Path, requested: int) -> None:
+    with team.deployment_lock(private):
+        registered = team.slots(private)
+        if requested <= len(registered):
+            return
+        if requested != len(registered) + 1:
+            raise ValueError("Hermes capacity requests add one worker at a time.")
+        directory = private / "team"
+        policy = json.loads((directory / team.POLICY).read_text())
+        slot = next_slot(registered, urlsplit(policy["paperclipApiUrl"]).port)
+        deploy(private, state, source, slot)
+        settings.atomic_json(
+            directory / team.REGISTRY,
+            [*team.entries(directory, team.REGISTRY), team.slot_entry(slot)],
+        )
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    private_arg, state_arg = map(Path, sys.argv[1:])
+    try:
+        grow(private_arg, state_arg, Path.cwd(), int(sys.stdin.readline(24)))
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        print(f"Could not add Hermes capacity: {error}", file=sys.stderr)
+        print("unavailable")
+    else:
+        print("ready")

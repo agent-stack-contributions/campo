@@ -1,22 +1,22 @@
 [importlinter]
-root_package = campo_app
+root_package = control_plane
 
 [importlinter:contract:1]
 name = review_wake and forgejo_access stay out of the sandbox CLI
 type = forbidden
 source_modules =
-    campo_app.review_wake
-    campo_app.forgejo_access
+    control_plane.review_wake
+    control_plane.forgejo_access
 forbidden_modules =
-    campo_app.sandbox
+    control_plane.sandbox
 
 [importlinter:contract:2]
-name = campo_app.clients is a leaf package
+name = control_plane.clients is a leaf package
 type = forbidden
 source_modules =
-    campo_app.clients
+    control_plane.clients
 forbidden_modules =
-    campo_app.advisory
-    campo_app.forgejo_access
-    campo_app.review_wake
-    campo_app.sandbox
+    control_plane.advisory
+    control_plane.forgejo_access
+    control_plane.review_wake
+    control_plane.sandbox

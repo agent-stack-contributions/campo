@@ -4,8 +4,8 @@ from typing import Any, cast
 
 import pytest
 
-from campo_app.sandbox import delivery, merger, organization
-from campo_app.sandbox.services import ApiError
+from control_plane.sandbox import delivery, merger, organization
+from control_plane.sandbox.services import ApiError
 
 
 class Server:
@@ -147,7 +147,7 @@ def test_a_preserved_allowlist_keeps_the_operators_names_and_only_moves_the_merg
 def test_apply_merge_turns_the_timer_and_the_account_on_then_fully_off(
     server, tmp_path, monkeypatch
 ):
-    from campo_app.sandbox import install, team
+    from control_plane.sandbox import install, team
 
     (tmp_path / "private").mkdir()
     root = private(tmp_path / "private")

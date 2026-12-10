@@ -13,7 +13,7 @@ from typing import Any, NamedTuple
 
 import pytest
 
-from campo_app.sandbox import cache, install
+from control_plane.sandbox import cache, install
 
 
 @pytest.fixture

@@ -10,8 +10,8 @@ from typing import Any
 
 import pytest
 
-from campo_app.sandbox import board, board_chat
-from campo_app.sandbox.services import Api
+from control_plane.sandbox import board, board_chat
+from control_plane.sandbox.services import Api
 
 RECIPE = Path(__file__).resolve().parents[1] / "components/governance/board"
 CHANNEL = 14
@@ -103,7 +103,7 @@ def test_board_profiles_use_quiet_zulip_defaults_and_home_channel():
 def test_configure_lead_applies_quiet_zulip_settings_and_is_idempotent(
     tmp_path, monkeypatch
 ):
-    from campo_app.sandbox import install
+    from control_plane.sandbox import install
 
     monkeypatch.setattr(install, "PRIVATE", tmp_path)
     (tmp_path / "hermes.env").write_text("ZULIP_SITE=https://chat.example.test\n")

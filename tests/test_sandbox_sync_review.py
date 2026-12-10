@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from campo_app.sandbox import cli, forge, handoff, services, sync_review, team
+from control_plane.sandbox import cli, forge, handoff, services, sync_review, team
 
 HEAD, MAIN = "b" * 40, "a" * 40
 

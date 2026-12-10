@@ -12,7 +12,7 @@ from urllib.error import URLError
 
 import pytest
 
-from campo_app.review_wake import board, pool, reconcile, states
+from control_plane.review_wake import board, pool, reconcile, states
 
 HEAD, OLD = "b" * 40, "a" * 40
 AGENT = "11111111-2222-4333-8444-555555555555"

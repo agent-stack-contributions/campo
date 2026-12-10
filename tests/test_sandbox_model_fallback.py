@@ -2,7 +2,7 @@
 
 import pytest
 
-from campo_app.sandbox import health, lifecycle, managed_models, models, settings
+from control_plane.sandbox import health, lifecycle, managed_models, models, settings
 from tests import hermes_fallback_rules as rules
 
 REVISION = "a" * 40

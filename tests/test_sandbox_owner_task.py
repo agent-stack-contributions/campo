@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-from campo_app.sandbox import cli, owner_task, services, team
+from control_plane.sandbox import cli, owner_task, services, team
 
 AGENTS = [
     {"id": "a-lead", "name": "Campo Agent", "status": "idle"},

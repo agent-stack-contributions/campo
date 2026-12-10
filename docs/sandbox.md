@@ -190,10 +190,10 @@ exits 0 when all pass. When one fails, it exits 1 and prints the service, the ro
 object, the capability and the fix. It checks:
 
 - The standing lead's own Forgejo token (the `developer` role), through the shared
-  access check (`campo_app/forgejo_access/check.py`): what the role may do, and what
+  access check (`control_plane/forgejo_access/check.py`): what the role may do, and what
   Forgejo must refuse, such as a push to `main` or a merge. Doctor creates no review: an
   approval probe with a replaced token could record a real approval. The approval check
-  is opt-in (`python -m campo_app.forgejo_access.check --probe-own-approval`, or
+  is opt-in (`python -m control_plane.forgejo_access.check --probe-own-approval`, or
   `probe_own_approval=True`) for the disposable qualification suite (using a token that
   holds `read:user`, since Forgejo forbids `read:user` on repository-scoped agent
   tokens). A missing token fails as `credential`. Reviewer profiles aren't checked yet.
@@ -603,7 +603,7 @@ directory and receives the tracked files from the selected revision.
   build=$(mktemp -d)
   export LIMA_HOME="$build/lima"
   guest=/home/campo.guest/.local/share/campo/source
-  python3 -c 'from campo_app.sandbox.cli import lima_config; print(lima_config({}), end="")' \
+  python3 -c 'from control_plane.sandbox.cli import lima_config; print(lima_config({}), end="")' \
     > "$build/base.yaml"
   limactl start --tty=false --arch=x86_64 --name=campo-base "$build/base.yaml"
   # Reopen SSH with the Docker group that the first boot granted.
@@ -611,8 +611,8 @@ directory and receives the tracked files from the selected revision.
   limactl start --tty=false campo-base
   limactl shell --workdir=/tmp campo-base mkdir -p "$guest"
   git archive HEAD | limactl shell --workdir=/tmp campo-base tar -xf - -C "$guest"
-  limactl shell --workdir=/tmp campo-base env "PYTHONPATH=$guest" python3 -m campo_app.sandbox.cache
-  limactl shell --workdir=/tmp campo-base env "PYTHONPATH=$guest" python3 -m campo_app.sandbox.cache --seal
+  limactl shell --workdir=/tmp campo-base env "PYTHONPATH=$guest" python3 -m control_plane.sandbox.cache
+  limactl shell --workdir=/tmp campo-base env "PYTHONPATH=$guest" python3 -m control_plane.sandbox.cache --seal
   limactl stop campo-base
   qemu-img convert -O qcow2 -c -o compression_type=zstd \
     "$LIMA_HOME/campo-base/disk" "$build/campo-base.qcow2"
@@ -1056,7 +1056,7 @@ retires the Hermes profile. See [Staffing contract](staffing.md) for the full ru
 Paperclip decides who is on the team. The sandbox YAML supplies role pools, the model
 catalog and infrastructure policy, never a second roster. Every managed Hermes agent
 Campo creates (seeded peers, the Board Secretary and `sandbox staff add`) goes through
-one function, `campo_app/sandbox/staffing.py: hire`. It uses Paperclip's native
+one function, `control_plane/sandbox/staffing.py: hire`. It uses Paperclip's native
 `agent-hires` route with `adapterType: hermes_gateway` and `managedProfile: true`, and
 it does nothing if the identity already exists.
 

@@ -1,11 +1,11 @@
-# pylint allowlist for campo_app/ (CAM-81).
+# pylint allowlist for control_plane/ (CAM-81).
 #
 # This list only shrinks. Each line is "<path>:<message-id>" and must match
 # a finding that pylint still reports: tests/test_lint_gates.py fails on an
 # unlisted finding (new debt) and on a listed finding that no longer fires
 # (stale entry). Removing entries is CAM-77 refactoring work; adding one needs
 # an owner review of this file.
-campo_app/sandbox/cli.py:C0302
-campo_app/sandbox/cli.py:R0904
-campo_app/sandbox/forge.py:C0302
-campo_app/sandbox/install.py:C0302
+control_plane/sandbox/cli.py:C0302
+control_plane/sandbox/cli.py:R0904
+control_plane/sandbox/forge.py:C0302
+control_plane/sandbox/install.py:C0302

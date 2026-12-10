@@ -1,4 +1,4 @@
-"""CAM-81: the pylint and import-linter gates that run over campo_app/."""
+"""CAM-81: the pylint and import-linter gates that run over control_plane/."""
 
 import configparser
 import importlib.util
@@ -12,12 +12,12 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 PYLINT_ALLOWLIST = REPO_ROOT / "qualification" / "quality" / "pylint-allowlist.txt"
 IMPORTLINTER_CONFIG = REPO_ROOT / ".importlinter"
 
-#: ``campo_app/sandbox/cli.py:12:0: C0302: Too many lines in module (944/500) (too-many-lines)``
+#: ``control_plane/sandbox/cli.py:12:0: C0302: Too many lines in module (944/500) (too-many-lines)``
 PYLINT_FINDING = re.compile(
     r"^(?P<path>[^:]+\.py):\d+:\d+: (?P<code>[A-Z]\d{4}): .*\((?P<symbol>[a-z][a-z0-9-]*)\)$"
 )
 
-PYLINT_TARGET = "campo_app"
+PYLINT_TARGET = "control_plane"
 
 
 def allowlist() -> set[str]:
@@ -90,7 +90,7 @@ def test_the_pylint_allowlist_only_shrinks():
     assert all(entry.count(":") == 1 for entry in allowlist())
 
 
-def test_pylint_over_campo_app_matches_the_allowlist():
+def test_pylint_over_control_plane_matches_the_allowlist():
     assert importlib.util.find_spec("pylint") is not None, (
         "pylint is missing, so the gate is off: install requirements-dev.txt"
     )
@@ -111,7 +111,7 @@ def test_pylint_over_campo_app_matches_the_allowlist():
 def test_the_import_contracts_cover_the_layering_rules():
     document = configparser.ConfigParser()
     document.read(IMPORTLINTER_CONFIG, encoding="utf-8")
-    assert document["importlinter"]["root_package"] == "campo_app"
+    assert document["importlinter"]["root_package"] == "control_plane"
     contracts = [
         section
         for section in document.sections()
@@ -123,13 +123,13 @@ def test_the_import_contracts_cover_the_layering_rules():
         for contract in contracts
         for field in document[contract].get("source_modules", "").split()
     }
-    assert {"campo_app.review_wake", "campo_app.forgejo_access"} <= declared
+    assert {"control_plane.review_wake", "control_plane.forgejo_access"} <= declared
     forbidden = {
         field
         for contract in contracts
         for field in document[contract].get("forbidden_modules", "").split()
     }
-    assert "campo_app.sandbox" in forbidden
+    assert "control_plane.sandbox" in forbidden
 
 
 def test_lint_imports_keeps_every_contract():

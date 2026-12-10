@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from campo_app.sandbox import cli, settings, testenv, vault
+from control_plane.sandbox import cli, settings, testenv, vault
 
 
 def record(path: Path, value: dict[str, object]) -> None:

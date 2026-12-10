@@ -11,7 +11,7 @@ from typing import Any, ClassVar
 
 import pytest
 
-from campo_app.sandbox import hermes_dashboard, team
+from control_plane.sandbox import hermes_dashboard, team
 from tests import dashboard_fixture as dashboard
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -95,7 +95,7 @@ def test_unreadable_output_is_an_error(monkeypatch):
 
 def test_no_node_source_remains_in_the_callers():
     for name in ("organization", "managed_models", "approvals", "board_chat"):
-        source = (ROOT / f"campo_app/sandbox/{name}.py").read_text()
+        source = (ROOT / f"control_plane/sandbox/{name}.py").read_text()
         assert not re.search(r'"node"|require\("node|fetch\(|X-Hermes-Session', source)
         assert "[10:]" not in source
 

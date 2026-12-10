@@ -210,5 +210,5 @@ def test_a_test_writing_into_the_hermetic_copy_leaves_the_checkout_alone(
     hermetic_repo, tier_helpers
 ):
     before = tier_helpers.checkout_status()
-    (hermetic_repo / "campo_app" / "leaked.py").write_text("", encoding="utf-8")
+    (hermetic_repo / "control_plane" / "leaked.py").write_text("", encoding="utf-8")
     assert tier_helpers.checkout_status() == before

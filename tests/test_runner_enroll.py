@@ -7,8 +7,8 @@ from typing import Any, cast
 
 import pytest
 
-from campo_app.sandbox import actions, forge, runner_enroll, runner_vm
-from campo_app.sandbox.services import ApiError
+from control_plane.sandbox import actions, forge, runner_enroll, runner_vm
+from control_plane.sandbox.services import ApiError
 
 
 class FakeForge:

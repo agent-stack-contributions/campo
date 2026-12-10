@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from campo_app.routing.selector import SCORE_SCHEMA, select
+from control_plane.routing.selector import SCORE_SCHEMA, select
 
 NOW = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
 

@@ -8,7 +8,7 @@ from typing import Any, cast
 import pytest
 import yaml
 
-from campo_app.sandbox import actions
+from control_plane.sandbox import actions
 
 WORKFLOW = Path(".forgejo/workflows/check.yml")
 FIXTURE = Path("qualification/ci/native-delivery.fixture.yaml")

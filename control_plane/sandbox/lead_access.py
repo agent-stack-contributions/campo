@@ -1,0 +1,140 @@
+"""Use the project's Forgejo enrollment for the standing sandbox lead."""
+
+import json
+from importlib import import_module
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from control_plane.sandbox import team
+from control_plane.sandbox.install import PROFILE
+from control_plane.sandbox.services import Api, container, docker
+
+PROFILE_ENV = """
+import json
+import sys
+from hermes_cli.config import load_env, save_env_value
+
+key = "CAMPO_FORGEJO_TOKEN"
+value = json.load(sys.stdin)
+if isinstance(value, dict):
+    for name, item in value.items():
+        save_env_value(name, item)
+elif value is not None:
+    save_env_value(key, value)
+else:
+    print(json.dumps(load_env().get(key)))
+"""
+
+
+# Hermes refuses to save GIT_CONFIG_* variables, so the helper goes in the profile's Git config.
+GIT_CONFIG = """
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+path.write_text(sys.stdin.read())
+path.chmod(0o600)
+"""
+
+
+def enroll(directory: Path, forge: Api, repository: str) -> None:
+    access = import_module("recipes.forgejo-agent-access.reconcile")
+    policy = json.loads((directory / team.POLICY).read_text())
+    access_policy = json.loads((directory / "forgejo-agent-access.json").read_text())
+    lead = Api(policy["paperclipApiUrl"])
+    lead.headers["Authorization"] = (
+        "Bearer "
+        + access.read_secret(str(directory.parent / "paperclip-lead-key")).decode()
+    )
+    identity = lead.object("/api/agents/me")
+    owner = team.paperclip_owner(directory, policy)
+    agent = owner.object("/api/agents/" + access.uuid(identity["id"]))
+    project = owner.object("/api/projects/" + access.uuid(policy["projectId"]))
+    if (
+        agent["companyId"] != policy["companyId"]
+        or project["leadAgentId"] != agent["id"]
+        or agent["adapterType"] != "hermes_gateway"
+        or agent["adapterConfig"].get("apiBaseUrl") != "https://campo-hermes:8443"
+        or agent["adapterConfig"].get("managedProfile")
+        or agent["lifecycleState"] != "ready"
+    ):
+        raise RuntimeError(
+            "The saved lead key is not bound to the standing Hermes gateway."
+        )
+    enrollment = access.Enrollment.approved(
+        access_policy,
+        policy["companyId"],
+        policy["projectId"],
+        agent["id"],
+        "developer",
+    )
+    if enrollment.repository != f"{team.ORGANIZATION}/{repository}":
+        raise RuntimeError(
+            "The standing lead grant does not match the admitted repository."
+        )
+    operator = access.read_secret(str(directory / "secrets/operator")).decode()
+    reconciler = access.Reconciler(
+        access.Api(forge.origin, "Authorization", "token " + operator),
+        None,
+        enrollment,
+        access.read_secret(str(directory / "secrets/seed")),
+        team.GIT_ORIGIN,
+    )
+    target = container("hermes", PROFILE)
+    reconciler.enroll_credential(lambda: json.loads(profile_env()), profile_env)
+    docker(
+        "exec",
+        "-i",
+        "--user",
+        "hermes",
+        target,
+        "python",
+        "-c",
+        GIT_CONFIG,
+        f"/opt/data/profiles/{PROFILE}/home/.gitconfig",
+        data=reconciler.git_config,
+    )
+
+
+def profile_env(value: str | dict[str, str] | None = None) -> str:
+    """Read or write the standing lead's Hermes profile environment."""
+    return docker(
+        "exec",
+        "-i",
+        "--user",
+        "hermes",
+        "-e",
+        f"HERMES_HOME=/opt/data/profiles/{PROFILE}",
+        "--workdir",
+        "/opt/hermes",
+        container("hermes", PROFILE),
+        "python",
+        "-c",
+        PROFILE_ENV,
+        data=json.dumps(value),
+    )
+
+
+def re_enroll(private: Path, forge_endpoint: str | None) -> None:
+    """Restore the standing lead's Forgejo token when a repo is already admitted."""
+    directory = private / "team"
+    if not (directory / team.POLICY).is_file():
+        return
+    repository = team.admitted_repository(directory)
+    if not repository:
+        return
+    # Sandbox Forgejo is always published on loopback with an explicit port (matching
+    # finish_team_upgrade). Abort apply rather than warning on a missing port: silently
+    # skipping would leave the standing lead without Forgejo access until doctor runs.
+    # A future remote or portless Forgejo endpoint would need a full-URL path here.
+    forge_port = urlsplit(forge_endpoint or "").port
+    if forge_port is None:
+        raise RuntimeError("The sandbox Forgejo endpoint has no port.")
+    enroll(directory, Api(f"http://127.0.0.1:{forge_port}"), repository)
+
+
+def profile_token() -> str | None:
+    """The standing lead's own Forgejo token. Doctor tests the credential the lead
+    really holds, so a removed or replaced token shows up."""
+    value = json.loads(profile_env())
+    return value if isinstance(value, str) and value else None

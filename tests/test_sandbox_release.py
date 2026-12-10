@@ -5,16 +5,18 @@ import subprocess
 
 import pytest
 
-from campo_app.sandbox import cache, release
+from control_plane.sandbox import cache, release
 
 
-@pytest.mark.parametrize("layout", [release.LEGACY_DIR, release.PACKAGE_DIR])
+@pytest.mark.parametrize(
+    "layout", [release.LEGACY_DIR, release.PREVIOUS_DIR, release.PACKAGE_DIR]
+)
 def test_guest_entrypoint_uses_the_staged_source(tmp_path, layout):
     source = tmp_path / "staged release"
     package = source / layout
     package.mkdir(parents=True)
     (package / "__init__.py").touch()
-    if layout == release.PACKAGE_DIR:
+    if "/" in layout:
         (package.parent / "__init__.py").touch()
     (package / "guest.py").write_text(
         "import json, sys\n"
@@ -50,7 +52,7 @@ def test_package_move_preserves_prepared_input_digest():
     moved_cli = cache.PAPERCLIP_CLI_INPUT
     files[old_cli] = b"def helper():\n    from sandbox.install import ROOT, run\n"
     files[moved_cli] = files[old_cli].replace(
-        b"from sandbox.", b"from campo_app.sandbox."
+        b"from sandbox.", b"from control_plane.sandbox."
     )
 
     previous = cache.digest_inputs(
@@ -59,3 +61,18 @@ def test_package_move_preserves_prepared_input_digest():
     assert cache.digest_inputs(files.__getitem__) == previous
     files[moved_cli] += b"    run(str(ROOT))\n"
     assert cache.digest_inputs(files.__getitem__) != previous
+
+
+@pytest.mark.parametrize(
+    "layout", [release.PACKAGE_DIR, release.PREVIOUS_DIR, release.LEGACY_DIR]
+)
+def test_revision_directory_resolves_all_package_layouts(monkeypatch, layout):
+    from control_plane.sandbox import cli
+
+    monkeypatch.setattr(release, "commit_sha", lambda rev: rev)
+    monkeypatch.setattr(
+        cli,
+        "command",
+        lambda _args, capture=True: f"{layout}/paperclip_cli.py\n".encode(),
+    )
+    assert release.revision_directory("a" * 40, "paperclip_cli") == layout

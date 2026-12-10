@@ -99,7 +99,7 @@ whole file, and retirement empties it.
 To check a role's access in both directions, run the shared check:
 
 ```sh
-python3 -m campo_app.forgejo_access.check --origin https://forgejo.example.org \
+python3 -m control_plane.forgejo_access.check --origin https://forgejo.example.org \
   --repository example-org/example-project \
   --role developer=/path/to/developer-token:pc-DEVELOPER_UUID \
   --role reviewer=/path/to/reviewer-token
@@ -109,7 +109,7 @@ The check exits 0 when every role can read the repository and comment, only the
 developer can push branches, and no role can push to `main`, merge or approve its own
 pull request. Otherwise it exits 1 and prints `FAIL role=... capability=...` for each
 gap. Without a login after the token path, the check skips the approve-own-PR test.
-Doctor calls `campo_app.forgejo_access.check.check_roles`. Don't copy these checks.
+Doctor calls `control_plane.forgejo_access.check.check_roles`. Don't copy these checks.
 
 ## Retirement and recovery
 

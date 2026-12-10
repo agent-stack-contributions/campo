@@ -4,7 +4,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from campo_app.review_wake import board, policy, reconcile, states
+from control_plane.review_wake import board, policy, reconcile, states
 from tests.test_review_wake import (
     AGENT,
     HEAD,

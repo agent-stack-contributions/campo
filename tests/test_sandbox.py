@@ -18,12 +18,12 @@ from unittest.mock import Mock
 import pytest
 from ruamel.yaml import YAML
 
-from campo_app.sandbox import cache, cli, health, install, services
+from control_plane.sandbox import cache, cli, health, install, services
 
 
 def test_launcher_uses_checkout_venv_without_activation(tmp_path):
     checkout = tmp_path / "example checkout"
-    package = checkout / "campo_app/sandbox"
+    package = checkout / "control_plane/sandbox"
     package.mkdir(parents=True)
     shutil.copyfile(cli.REPO / "campo", checkout / "campo")
     (package / "cli.py").write_text(

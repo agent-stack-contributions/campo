@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from campo_app.sandbox import organization, settings, team
+from control_plane.sandbox import organization, settings, team
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -74,7 +74,7 @@ def test_seed_resumes_after_partial_setup_and_preserves_a_completed_team(
         side_effect=lambda _api, _company, peer, _dir=None: {"id": peer["id"]}
     )
     configure = Mock(side_effect=[None, RuntimeError("interrupted"), None])
-    from campo_app.sandbox import staffing
+    from control_plane.sandbox import staffing
 
     monkeypatch.setattr(organization, "native_peer", create)
     monkeypatch.setattr(staffing, "settle", configure)

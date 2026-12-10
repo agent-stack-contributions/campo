@@ -4,7 +4,7 @@ import json
 from typing import Any
 from unittest.mock import Mock
 
-from campo_app.sandbox import hermes_dashboard
+from control_plane.sandbox import hermes_dashboard
 
 
 def fake_docker() -> Mock:

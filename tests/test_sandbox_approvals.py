@@ -5,7 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from campo_app.sandbox import approvals, install, settings, team
+from control_plane.sandbox import approvals, install, settings, team
 from tests import dashboard_fixture as dashboard
 from tests.test_sandbox_model_selection import managed_agent, write_json
 

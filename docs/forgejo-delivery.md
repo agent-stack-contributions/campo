@@ -141,8 +141,8 @@ Apply adds the account to the merge allowlist of `main` and never to an approval
 allowlist, so its own reviews can't count. Branch protection also sets
 `block_on_official_review_requests`.
 
-A timer runs `campo_app.review_wake.merge` every two minutes. It merges at most one pull
-request per pass, when every condition holds on the exact current head:
+A timer runs `control_plane.review_wake.merge` every two minutes. It merges at most one
+pull request per pass, when every condition holds on the exact current head:
 
 - the base is `main`, the PR isn't a draft, it's mergeable, it comes from the same
   repository, and `campo-merge` didn't author it;

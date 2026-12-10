@@ -5,7 +5,7 @@ import tarfile
 
 import pytest
 
-from campo_app.sandbox import cli, settings, vault
+from control_plane.sandbox import cli, settings, vault
 
 
 @pytest.mark.parametrize("prepared", [False, True])

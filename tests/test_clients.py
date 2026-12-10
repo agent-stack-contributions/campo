@@ -7,9 +7,9 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from campo_app.clients.forgejo import ForgejoClient, PageCapExceeded, paginate
-from campo_app.clients.http import ClientError, JsonClient
-from campo_app.clients.paperclip import PaperclipClient
+from control_plane.clients.forgejo import ForgejoClient, PageCapExceeded, paginate
+from control_plane.clients.http import ClientError, JsonClient
+from control_plane.clients.paperclip import PaperclipClient
 
 SECRET = "s3cret-token"  # noqa: S105 -- a fixture value
 
@@ -202,9 +202,9 @@ def test_clients_is_a_leaf_package():
     import ast
     import pathlib
 
-    import campo_app.clients
+    import control_plane.clients
 
-    for path in pathlib.Path(campo_app.clients.__file__).parent.glob("*.py"):
+    for path in pathlib.Path(control_plane.clients.__file__).parent.glob("*.py"):
         for node in ast.walk(ast.parse(path.read_text())):
             names = (
                 [a.name for a in node.names]
@@ -214,8 +214,8 @@ def test_clients_is_a_leaf_package():
                 else []
             )
             for name in names:
-                assert not name.startswith("campo_app") or name.startswith(
-                    "campo_app.clients"
+                assert not name.startswith("control_plane") or name.startswith(
+                    "control_plane.clients"
                 ), f"{path.name} imports {name}"
 
 
@@ -224,8 +224,8 @@ def test_forge_pages_forwards_custom_ca_over_https(tmp_path, serve):
     import ssl
     import subprocess
 
-    from campo_app.sandbox import forge
-    from campo_app.sandbox.services import Api
+    from control_plane.sandbox import forge
+    from control_plane.sandbox.services import Api
 
     openssl = shutil.which("openssl")
     assert openssl is not None

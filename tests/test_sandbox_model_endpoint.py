@@ -10,16 +10,16 @@ from typing import Any
 
 import pytest
 
-from campo_app.sandbox import cache, cli, install, services
+from control_plane.sandbox import cache, cli, install, services
 
 
 def test_model_route_is_opt_in_and_survives_import(guest, monkeypatch):
     install.PRIVATE.mkdir()
-    directory = install.ROOT / "campo_app/sandbox"
+    directory = install.ROOT / "control_plane/sandbox"
     directory.mkdir(parents=True)
     for name in ("isolation.nft", "offline.nft"):
         (directory / name).write_bytes(
-            (cli.REPO / "campo_app/sandbox" / name).read_bytes()
+            (cli.REPO / "control_plane/sandbox" / name).read_bytes()
         )
     installed = []
 
@@ -51,7 +51,7 @@ def test_model_route_is_opt_in_and_survives_import(guest, monkeypatch):
 
 
 def test_hermes_probes_model_from_worker_container(monkeypatch):
-    from campo_app.sandbox import health
+    from control_plane.sandbox import health
 
     calls: list[tuple[str, ...]] = []
 
@@ -75,7 +75,7 @@ def test_hermes_probes_model_from_worker_container(monkeypatch):
 
 
 def test_authenticated_hermes_probe_sends_the_endpoint_bearer(monkeypatch):
-    from campo_app.sandbox import health
+    from control_plane.sandbox import health
 
     class ModelEndpoint(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -328,7 +328,7 @@ def test_up_uses_the_guest_key_after_removing_the_host_key(
     monkeypatch.setattr(lab, "run", lambda *args: b"")
     monkeypatch.setattr(lab, "check_ready", lambda _config: None)
     monkeypatch.setattr(lab, "urls", lambda: None)
-    from campo_app.sandbox import guest as guest_ops
+    from control_plane.sandbox import guest as guest_ops
 
     probes = []
     monkeypatch.setattr(
@@ -352,7 +352,7 @@ def test_up_uses_the_guest_key_after_removing_the_host_key(
 
 
 def test_health_reports_endpoint_authentication(monkeypatch):
-    from campo_app.sandbox import health
+    from control_plane.sandbox import health
 
     def reject(*_args, **_kwargs):
         raise services.ApiError("/v1/models", 401)
@@ -365,7 +365,7 @@ def test_health_reports_endpoint_authentication(monkeypatch):
 
 
 def test_endpoint_key_file_errors_are_actionable(tmp_path):
-    from campo_app.sandbox import health
+    from control_plane.sandbox import health
 
     assert health.endpoint_key({}) is None
     with pytest.raises(RuntimeError, match="api_key_file"):

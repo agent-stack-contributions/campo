@@ -7,7 +7,7 @@ that breaks the copies fails there.
 
 from typing import Any
 
-from campo_app.sandbox import managed_models, models
+from control_plane.sandbox import managed_models, models
 
 
 def merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
