@@ -15,7 +15,9 @@ import yaml
 
 from tests.native_hermes_hire.check import docker, eventually
 
-ROOT = Path(__file__).resolve().parents[1] / "recipes" / "paperclip-reporting"
+ROOT = (
+    Path(__file__).resolve().parents[1] / "components/orchestration/paperclip/reporting"
+)
 CURL_IMAGE = "curlimages/curl@sha256:9a1ed35addb45476afa911696297f8e115993df459278ed036182dd2cd22b67b"
 pytestmark = pytest.mark.skipif(
     os.environ.get("RUN_NATIVE_PAPERCLIP_REPORTING") != "1",

@@ -15,8 +15,9 @@ def build(image: str, destination: Path) -> None:
 
     destination.mkdir(parents=True, exist_ok=True)
     destination.chmod(0o755)
+    source = ROOT / "components/orchestration/paperclip/cli"
     for name in ("package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"):
-        shutil.copyfile(ROOT / "recipes" / NAME / name, destination / name)
+        shutil.copyfile(source / name, destination / name)
     args = (
         "docker",
         "run",
