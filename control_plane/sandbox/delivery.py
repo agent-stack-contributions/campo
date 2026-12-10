@@ -365,22 +365,32 @@ def credentials(
     key = (directory / "paperclip.token").read_text().strip()
     environment = directory / ENVIRONMENT
     environment.touch(mode=0o600)
-    environment.write_text(
-        "\n".join(
+    env_lines = [
+        f"PAPERCLIP_API_URL={managed['paperclipApiUrl']}",
+        f"PAPERCLIP_API_KEY={key}",
+        f"CAMPO_FORGEJO_TOKEN={token.read_text().strip()}",
+    ]
+    # Paperclip requires an active heartbeat run ID (`X-Paperclip-Run-Id`) for
+    # agent API keys writing across issues; host systemd timers run outside a
+    # heartbeat run, so stage the sandbox owner session credentials alongside
+    # the delivery key in the same mode-600 environment file.
+    owner_password = private / "paperclip-password"
+    if owner_password.is_file() and owner_password.read_text().strip():
+        env_lines.extend(
             [
-                f"PAPERCLIP_API_URL={managed['paperclipApiUrl']}",
-                f"PAPERCLIP_API_KEY={key}",
-                f"CAMPO_FORGEJO_TOKEN={token.read_text().strip()}",
-                "",
+                f"PAPERCLIP_OWNER_EMAIL={install.EMAIL}",
+                f"PAPERCLIP_OWNER_PASSWORD={owner_password.read_text().strip()}",
             ]
         )
-    )
+    env_lines.append("")
+    environment.write_text("\n".join(env_lines))
     environment.chmod(0o600)
     routing_config.stage(directory, routing)
+    qualified = repository if "/" in repository else f"{team.ORGANIZATION}/{repository}"
     return Options(
         place=Place(
             forgejo=str(conf.get("forgejo") or team.GIT_ORIGIN),
-            repository=repository,
+            repository=qualified,
             company=managed["companyId"],
             project=managed["projectId"],
         ),

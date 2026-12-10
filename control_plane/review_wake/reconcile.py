@@ -34,15 +34,15 @@ import argparse
 import json
 import os
 import sys
-from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
-from urllib.error import HTTPError
-from urllib.parse import urlencode, urlsplit
-from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+from urllib.parse import urlencode
 
 from control_plane.review_wake import board, pool, routing, states
+from control_plane.review_wake.auth import Call as Call
+from control_plane.review_wake.auth import http as http
+from control_plane.review_wake.auth import paperclip_from_env as paperclip_from_env
 from control_plane.routing import router
 
 # Forgejo caps a page at 50 by default. Paging stops at the first short page.
@@ -52,8 +52,6 @@ FAILED = "failed"
 WAITING = "waiting"
 # The longest a head may wait for its next action before the loop chases it.
 SLA_HOURS = 24.0
-
-Call = Callable[..., Any]
 
 
 @dataclass(frozen=True)
@@ -78,54 +76,6 @@ class Target:
     def repo(self) -> str:
         """The repository name half of the slug."""
         return self.slug.partition("/")[2]
-
-
-class _NoRedirect(HTTPRedirectHandler):
-    """Refuse every HTTP redirect so bearer and Forgejo tokens never leave the origin."""
-
-    def redirect_request(  # noqa: PLR0913 -- stdlib HTTPRedirectHandler signature
-        self,
-        req: Request,
-        fp: Any,
-        code: int,
-        msg: str,
-        headers: Any,
-        newurl: str,
-    ) -> Request | None:
-        raise HTTPError(req.full_url, code, msg, headers, fp)
-
-
-def http(origin: str, header: str, extra: dict[str, str] | None = None) -> Call:
-    """A JSON caller for one trusted origin. It never follows a redirect."""
-    if urlsplit(origin).scheme not in ("http", "https"):
-        raise ValueError("Expected an http or https origin.")
-    opener = build_opener(ProxyHandler({}), _NoRedirect())
-
-    def call(
-        path: str, body: dict[str, Any] | None = None, method: str | None = None
-    ) -> Any:
-        request = Request(  # noqa: S310 -- scheme checked above
-            origin.rstrip("/") + path,
-            data=None if body is None else json.dumps(body).encode(),
-            headers={
-                "Authorization": header,
-                "Content-Type": "application/json",
-                **(extra or {}),
-            },
-            method=method,
-        )
-        try:
-            with opener.open(request, timeout=15) as response:
-                payload = response.read()
-                return json.loads(payload) if payload else None
-        except HTTPError as error:
-            raise RuntimeError(
-                f"{method or 'GET'} {path} returned HTTP {error.code}"
-            ) from None
-        except (OSError, ValueError) as error:
-            raise RuntimeError(f"{method or 'GET'} {path} failed: {error}") from None
-
-    return call
 
 
 def pages(forge: Call, path: str) -> list[dict[str, Any]]:
@@ -468,11 +418,7 @@ def main() -> None:
     )
     # Tokens come from the environment so they never appear in a command line.
     forge = http(args.forgejo, "token " + os.environ["CAMPO_FORGEJO_TOKEN"])
-    paperclip = http(
-        os.environ["PAPERCLIP_API_URL"],
-        "Bearer " + os.environ["PAPERCLIP_API_KEY"],
-        {"X-Paperclip-Run-Id": os.environ.get("PAPERCLIP_RUN_ID", "")},
-    )
+    paperclip = paperclip_from_env()
     routed = route_phase(paperclip, target, args.routing)
     try:
         target = replace(target, roster=roster_for(paperclip, target, args.routing))

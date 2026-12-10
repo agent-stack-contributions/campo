@@ -390,11 +390,7 @@ def main() -> None:
     )
     # Tokens come from the environment so they never appear in a command line.
     forge = ForgejoClient(args.forgejo, os.environ["CAMPO_MERGE_TOKEN"])
-    paperclip = reconcile.http(
-        os.environ["PAPERCLIP_API_URL"],
-        "Bearer " + os.environ["PAPERCLIP_API_KEY"],
-        {"X-Paperclip-Run-Id": os.environ.get("PAPERCLIP_RUN_ID", "")},
-    )
+    paperclip = reconcile.paperclip_from_env()
     result = run(forge, paperclip, conf)
     json.dump(result, sys.stdout, indent=2)
     sys.stdout.write("\n")

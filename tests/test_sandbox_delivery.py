@@ -218,6 +218,7 @@ def test_credentials_provisions_standard_paperclip_key_scope(tmp_path):
     )
     token_file = tmp_path / "forgejo.token"
     token_file.write_text("ro-secret\n")
+    (tmp_path / "paperclip-password").write_text("owner-secret\n")
 
     posted_scopes: list[dict[str, object]] = []
 
@@ -247,7 +248,47 @@ def test_credentials_provisions_standard_paperclip_key_scope(tmp_path):
         },
     )
     assert opts is not None
+    assert opts.place.repository == "campo-team/campo"
     assert posted_scopes == [{"kind": "standard"}]
     env_text = (tmp_path / "delivery" / "delivery.env").read_text()
     assert "PAPERCLIP_API_KEY=pc-secret" in env_text
     assert "CAMPO_FORGEJO_TOKEN=ro-secret" in env_text
+    assert "PAPERCLIP_OWNER_EMAIL=owner@example.test" in env_text
+    assert "PAPERCLIP_OWNER_PASSWORD=owner-secret" in env_text
+
+
+def test_paperclip_from_env_prefers_owner_session_and_falls_back_to_bearer(
+    monkeypatch,
+):
+    from control_plane.review_wake import auth as review_auth
+
+    seen: list[tuple[str, str, str, str | None]] = []
+
+    def fake_owner(origin, email, password):
+        seen.append(("owner", origin, email, password))
+        return lambda path, body=None, method=None: {"mode": "owner"}
+
+    def fake_http(origin, header, extra=None):
+        seen.append(("http", origin, header, (extra or {}).get("X-Paperclip-Run-Id")))
+        return lambda path, body=None, method=None: {"mode": "bearer"}
+
+    monkeypatch.setattr(review_auth, "paperclip_owner", fake_owner)
+    monkeypatch.setattr(review_auth, "http", fake_http)
+    monkeypatch.setenv("PAPERCLIP_API_URL", "http://127.0.0.1:3100")
+    monkeypatch.setenv("PAPERCLIP_API_KEY", "pc-key")
+    monkeypatch.setenv("PAPERCLIP_RUN_ID", "run-123")
+    monkeypatch.setenv("PAPERCLIP_OWNER_EMAIL", "owner@example.test")
+    monkeypatch.setenv("PAPERCLIP_OWNER_PASSWORD", "owner-pw")
+
+    assert review_auth.paperclip_from_env()("/api/health") == {"mode": "owner"}
+    assert seen[-1] == (
+        "owner",
+        "http://127.0.0.1:3100",
+        "owner@example.test",
+        "owner-pw",
+    )
+
+    monkeypatch.delenv("PAPERCLIP_OWNER_EMAIL")
+    monkeypatch.delenv("PAPERCLIP_OWNER_PASSWORD")
+    assert review_auth.paperclip_from_env()("/api/health") == {"mode": "bearer"}
+    assert seen[-1] == ("http", "http://127.0.0.1:3100", "Bearer pc-key", "run-123")
