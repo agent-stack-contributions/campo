@@ -1,9 +1,11 @@
 """Check the feedback Hermes gets after a rejected Paperclip report."""
 
+import io
 import json
 import runpy
 import subprocess
 import sys
+import urllib.request
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from uuid import UUID
@@ -32,6 +34,11 @@ def report_tool(monkeypatch):
     exceptions = ModuleType("mcp.server.mcpserver.exceptions")
     monkeypatch.setattr(exceptions, "ToolError", ToolError, raising=False)
     monkeypatch.setitem(sys.modules, exceptions.__name__, exceptions)
+
+    def unreachable(*_a, **_k):
+        raise OSError("no network in tests")
+
+    monkeypatch.setattr(urllib.request, "urlopen", unreachable)
     monkeypatch.setenv("PAPERCLIP_API_URL", "http://paperclip.example.test")
     monkeypatch.setenv("PAPERCLIP_BRIDGE_API_KEY", "sample-not-a-credential")
     return runpy.run_path(str(REPORT_TOOL))["report_task"]
@@ -93,6 +100,69 @@ def test_blocked_report_passes_action_to_native_helper(report_tool, monkeypatch)
     assert report_tool(
         "CAM-1", "blocked", "The mirror is unavailable.", run_id, action
     ) == {"issue": {"status": "blocked"}}
+
+
+def stub_paperclip(monkeypatch, report_tool, issue, calls):
+    """Serve `issue` for the read and record helper calls; None makes the read fail."""
+
+    def urlopen(request, timeout):
+        if issue is None:
+            raise OSError("unreachable")
+        calls.append(("GET", request.full_url))
+        return io.BytesIO(json.dumps(issue).encode())
+
+    def update(command, **_kwargs):
+        calls.append(("helper", command[command.index("--status") + 1]))
+        return subprocess.CompletedProcess(
+            command, 0, stdout='{"issue":{"status":"blocked"}}'
+        )
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(subprocess, "run", update)
+
+
+RUN = UUID("00000000-0000-4000-8000-000000000001")
+
+
+def test_blocked_report_with_all_blockers_done_is_not_sent(report_tool, monkeypatch):
+    # CAM-22: blockers done, no review policy. Each blocked report re-woke the agent.
+    calls: list[object] = []
+    issue = {"blockedBy": [{"status": "done"}, {"status": "cancelled"}]}
+    stub_paperclip(monkeypatch, report_tool, issue, calls)
+    result = report_tool("CAM-22", "blocked", "No review path.", RUN)
+    assert result["sent"] is False
+    assert ("helper", "blocked") not in calls
+
+
+@pytest.mark.parametrize(
+    "issue",
+    [
+        {"blockedBy": [{"status": "done"}, {"status": "blocked"}]},
+        {
+            "blockedBy": [{"status": "done"}],
+            "executionBlocker": {"kind": "decision", "id": "dec-1"},
+        },
+        {"blockedBy": []},
+        {},
+        None,
+    ],
+)
+def test_blocked_report_still_sent_when_a_blocker_is_open_or_unknown(
+    report_tool, monkeypatch, issue
+):
+    calls: list[object] = []
+    stub_paperclip(monkeypatch, report_tool, issue, calls)
+    assert report_tool("CAM-22", "blocked", "Waiting.", RUN, "Do X") == {
+        "issue": {"status": "blocked"}
+    }
+    assert ("helper", "blocked") in calls
+
+
+def test_non_blocked_reports_do_not_read_the_issue(report_tool, monkeypatch):
+    calls: list[object] = []
+    stub_paperclip(monkeypatch, report_tool, {"blockedBy": [{"status": "done"}]}, calls)
+    report_tool("CAM-22", "done", "Finished.", RUN)
+    assert calls == [("helper", "done")]
 
 
 def test_stage_helper_is_idempotent_and_preserves_output_on_source_drift(tmp_path):
