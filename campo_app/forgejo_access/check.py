@@ -12,17 +12,15 @@ Refused: push to the default branch, merge into it, and approve the role's own P
 """
 
 import argparse
-import json
 import os
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from http.client import HTTPResponse
 from pathlib import Path
 from typing import Any
-from urllib.error import HTTPError
 from urllib.parse import quote
-from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+
+from campo_app.clients.forgejo import ForgejoClient
 
 BRANCH = "main"
 # Higher than any real comment ID. Forgejo checks the token scope before it looks up
@@ -34,6 +32,7 @@ ROLES = ("developer", "reviewer")
 PUSHERS = frozenset({"developer"})
 HTTP_OK, HTTP_FORBIDDEN, HTTP_NOT_FOUND = 200, 403, 404
 HTTP_UNPROCESSABLE = 422
+HTTP_ERROR = 400
 
 
 @dataclass(frozen=True)
@@ -48,47 +47,21 @@ class Finding:
         return f"FAIL role={self.role} capability={self.capability}: {self.detail}"
 
 
-class _NoRedirect(HTTPRedirectHandler):
-    def redirect_request(  # noqa: PLR0913 -- urllib override
-        self, req: Request, fp: Any, code: int, msg: str, headers: Any, newurl: str
-    ) -> None:
-        return None
-
-
 Call = Callable[[str, str, dict[str, Any] | None], tuple[int, Any]]
 
 
 def client(origin: str, token: str) -> Call:
-    """Return a function that calls Forgejo as one role and never follows redirects."""
-    opener = build_opener(ProxyHandler({}), _NoRedirect())
-    base = origin.rstrip("/") + "/api/v1"
+    """Return a function that calls Forgejo as one role and never follows redirects.
+
+    It returns (status, body). An error status has no body.
+    """
+    forgejo = ForgejoClient(origin, token, timeout=8)
 
     def call(method: str, path: str, body: dict[str, Any] | None) -> tuple[int, Any]:
-        request = Request(  # noqa: S310 -- the operator supplies the origin
-            base + path,
-            method=method,
-            headers={
-                "Authorization": "token " + token,
-                "Content-Type": "application/json",
-            },
-            data=None if body is None else json.dumps(body).encode(),
-        )
-        try:
-            with opener.open(request, timeout=8) as response:
-                return _read(response)
-        except HTTPError as error:
-            error.close()
-            return error.code, None
+        response = forgejo.request(method, path, body)
+        return response.status, response.data if response.status < HTTP_ERROR else None
 
     return call
-
-
-def _read(response: HTTPResponse) -> tuple[int, Any]:
-    raw = response.read()
-    try:
-        return response.status, json.loads(raw) if raw else None
-    except ValueError:
-        return response.status, None
 
 
 def check_role(

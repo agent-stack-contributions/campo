@@ -373,12 +373,10 @@ def status(number, state, context="campo/check", **extra):
 def test_only_the_latest_status_on_the_exact_commit_counts(
     opted, monkeypatch, rows, state
 ):
-    api_calls = Mock(return_value=rows)
-    monkeypatch.setattr(opted.api, "call", api_calls)
+    pages = Mock(return_value=rows)
+    monkeypatch.setattr(forge.Repository, "pages", pages)
     assert opted.check_state(BASE) == state
-    assert api_calls.call_args.args == (
-        f"{opted.route}/commits/{BASE}/statuses?limit=50",
-    )
+    assert pages.call_args.args == (f"/commits/{BASE}/statuses",)
 
 
 def advance_with(repository, monkeypatch, tmp_path, check):
