@@ -218,6 +218,7 @@ def test_credentials_provisions_standard_paperclip_key_scope(tmp_path):
     )
     token_file = tmp_path / "forgejo.token"
     token_file.write_text("ro-secret\n")
+    (tmp_path / "paperclip-password").write_text("owner-secret\n")
 
     posted_scopes: list[dict[str, object]] = []
 
@@ -247,7 +248,10 @@ def test_credentials_provisions_standard_paperclip_key_scope(tmp_path):
         },
     )
     assert opts is not None
+    assert opts.place.repository == "campo-team/campo"
     assert posted_scopes == [{"kind": "standard"}]
     env_text = (tmp_path / "delivery" / "delivery.env").read_text()
     assert "PAPERCLIP_API_KEY=pc-secret" in env_text
     assert "CAMPO_FORGEJO_TOKEN=ro-secret" in env_text
+    assert "PAPERCLIP_OWNER_EMAIL=owner@example.test" in env_text
+    assert "PAPERCLIP_OWNER_PASSWORD=owner-secret" in env_text
