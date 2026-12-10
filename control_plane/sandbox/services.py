@@ -28,7 +28,7 @@ CHAT = "chat.campo.localhost"
 BOT_NAME = "Campo Agent"
 PROJECT_NAME = "Sandbox"
 FORGEJO_HEALTH_PATH = "/api/healthz"
-GATEWAY_DEFAULTS = ROOT / "deploy/vars/hermes-gateway.json"
+GATEWAY_DEFAULTS = ROOT / "components/agent-runtime/hermes/deploy/hermes-gateway.json"
 
 
 class ApiError(RuntimeError):

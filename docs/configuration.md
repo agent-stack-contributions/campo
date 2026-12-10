@@ -174,9 +174,10 @@ The four-hour default gives complex engineering and verification tasks time to f
 without Paperclip terminating productive runs after one hour (observed in live sandbox
 runs), while still bounding stalled runs. The organization playbook and the starter
 agent in a new sandbox share `stack_hermes_gateway_timeout_seconds` (14,400 seconds)
-from the [recipe defaults](../deploy/vars/hermes-gateway.json). For roles in your
-inventory, override it with `task_timeout_seconds`. For agents you manage directly in
-Paperclip, set **Timeout seconds** in the Hermes Gateway settings.
+from the
+[recipe defaults](../components/agent-runtime/hermes/deploy/hermes-gateway.json). For
+roles in your inventory, override it with `task_timeout_seconds`. For agents you manage
+directly in Paperclip, set **Timeout seconds** in the Hermes Gateway settings.
 
 Synthetic API tests cover the request and response shapes. To verify that a real hire
 reaches readiness, reports its task and retires, run the

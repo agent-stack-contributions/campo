@@ -386,12 +386,18 @@ def play(
         "ANSIBLE_COLLECTIONS_PATH": str(tools / "collections"),
         "ANSIBLE_LOG_PATH": str(RECIPE_LOG),
     }
+    # Shared orchestration playbooks pass a bare name (resolved under deploy/playbooks/);
+    # component-owned playbooks pass a repo-relative path containing '/' (e.g.
+    # components/governance/board/deploy/board-governance.yml). `recipe` must remain a
+    # trusted code literal (never operator- or PR-influenced input); audit all
+    # `install.play()` callers before changing the '/' discriminator.
+    playbook = recipe if "/" in recipe else f"deploy/playbooks/{recipe}.yml"
     subprocess.run(  # noqa: S603 -- fixed executable and reviewed local inventory
         [
             str(venv / "ansible-playbook"),
             "-i",
             str(inventory),
-            f"deploy/playbooks/{recipe}.yml",
+            playbook,
         ],
         cwd=root,
         env=environment,

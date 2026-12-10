@@ -10,8 +10,12 @@ sibling provider or replace an existing one with minimal changes elsewhere.
 - [`orchestration/paperclip/`](orchestration/paperclip/) — Paperclip image overlays,
   patches, CLI, backup/restore, and reporting helpers.
 - [`memory/hindsight/`](memory/hindsight/) — Hindsight memory provider integration.
-- [`forge/forgejo/`](forge/forgejo/) — Forgejo agent-access reconciliation and helpers.
-- [`governance/board/`](governance/board/) — Board governance service and Zulip bridge.
+- [`forge/forgejo/`](forge/forgejo/) — Forgejo agent-access reconciliation, policy, and
+  snapshot playbooks.
+- [`chat/zulip/`](chat/zulip/) — Zulip host-side HTTPS ingress playbook and role.
+- [`knowledge/vault/`](knowledge/vault/) — Shared markdown knowledge vault role.
+- [`governance/board/`](governance/board/) — Board governance service, deploy playbook,
+  and Zulip bridge.
 - [`packages/repository/`](packages/repository/) — Local package repository service.
 - [`build/`](build/) — Shared image build driver, pinned inputs, and check image
   Dockerfile.

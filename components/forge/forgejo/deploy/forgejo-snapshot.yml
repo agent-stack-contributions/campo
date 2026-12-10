@@ -47,7 +47,7 @@
         mode: "0700"
       delegate_to: localhost
     - name: Capture only explicitly listed repositories
-      ansible.builtin.include_tasks: ../tasks/forgejo-snapshot.yml
+      ansible.builtin.include_tasks: tasks/forgejo-snapshot.yml
       loop: "{{ stack_forgejo_repositories }}"
       loop_control:
         loop_var: forgejo_repository

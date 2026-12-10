@@ -49,7 +49,7 @@
       ansible.builtin.set_fact:
         forgejo_page_size: "{{ [100, forgejo_api_settings.json.max_response_items] | min }}"
     - name: Configure only the listed repositories
-      ansible.builtin.include_tasks: ../tasks/forgejo-repository.yml
+      ansible.builtin.include_tasks: tasks/forgejo-repository.yml
       loop: "{{ stack_forgejo_repositories }}"
       loop_control:
         loop_var: forgejo_repository
