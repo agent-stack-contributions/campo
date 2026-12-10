@@ -1,32 +1,13 @@
 """Seed the sandbox through its native Paperclip, Hermes and Forgejo APIs."""
 
 import json
-import subprocess
 from pathlib import Path
 from typing import Any
 
-from campo_app.sandbox import (
-    hermes_dashboard,
-    managed_models,
-    paperclip_cli,
-    settings,
-    staffing,
-    team,
-)
-from campo_app.sandbox.services import Api, wait
+from campo_app.sandbox import settings, staffing, team
+from campo_app.sandbox.services import Api
 
 SEED = "organization.json"
-KEY_NAME = "Campo organization seed"
-MANAGER_BRIEF = f"""Use your own PAPERCLIP_API_KEY and PAPERCLIP_API_URL for Paperclip
-work. Send X-Paperclip-Run-Id from the current run on writes. Report your
-own task with the reporting tool. If you have hiring permission, use the
-native agent-hires endpoint for your company with adapterType hermes_gateway
-and adapterConfig {{"managedProfile": true}}. Keep all work inside your grants.
-Use your project workspace URL and branch to start your own checkout.
-The Paperclip CLI is available at {paperclip_cli.COMMAND}. Set PAPERCLIP_RUN_ID
-to the current run ID when using it from a Paperclip assignment.
-Use CAMPO_VAULT, when set, to share decisions and handoffs with your teammates.
-"""
 
 
 def save(directory: Path, seed: dict[str, Any]) -> None:
@@ -81,71 +62,36 @@ def merge_rules(forge: Api, path: str) -> dict[str, Any]:
     }
 
 
-def native_peer(api: Api, company: str, peer: dict[str, Any]) -> dict[str, Any]:
+def peer_spec(peer: dict[str, Any]) -> dict[str, Any]:
+    """A seeded peer as a hire request in the shared staffing shape.
+
+    Give the peer a `reports_to` (a Paperclip agent id) to choose its manager,
+    the way `staff add --reports-to` does; leave it out and Paperclip places it.
+    """
+    spec: dict[str, Any] = {
+        "identity": peer["id"],
+        "role": peer.get("role", staffing.PEER_ROLE),
+        "name": peer["name"],
+        "reports_to": peer.get("reports_to"),
+    }
+    if peer.get("instructions") is not None:
+        spec["instructions"] = peer["instructions"]
+    if "can_hire" in peer:
+        spec["permissions"] = {
+            "canCreateAgents": bool(peer["can_hire"]),
+            "canAssignTasks": True,
+        }
+    for key in ("seniority", "model", "access"):
+        if peer.get(key) is not None:
+            spec[key] = peer[key]
+    return spec
+
+
+def native_peer(
+    api: Api, company: str, peer: dict[str, Any], directory: Path | None = None
+) -> dict[str, Any]:
     """Seed one peer through the shared staffing path."""
-    return staffing.hire(
-        api,
-        company,
-        {
-            "identity": peer["id"],
-            "role": peer.get("role", staffing.PEER_ROLE),
-            "name": peer["name"],
-            "reports_to": None,
-        },
-    )
-
-
-def configure_peer(
-    api: Api, directory: Path, agent: dict[str, Any], peer: dict[str, Any]
-) -> None:
-    path = f"/api/agents/{agent['id']}"
-    row = wait(
-        "Hermes readiness for " + peer["name"],
-        lambda: api.object(path),
-        lambda current: current["lifecycleState"] in ("ready", "terminated")
-        or bool(current.get("lifecycleError")),
-    )
-    if row["lifecycleState"] != "ready":
-        raise RuntimeError(
-            f"{peer['name']} did not settle. Check its Paperclip lifecycle."
-        )
-    profile = "paperclip-" + row["id"]
-    config = row["adapterConfig"]
-    slots = team.entries(directory, team.POLICY) + team.entries(
-        directory, team.REGISTRY
-    )
-    slot = next(
-        (
-            item
-            for item in slots
-            if config.get("expectedProfile") == profile
-            and config.get("apiBaseUrl")
-            == f"http://127.0.0.1:{item['port']}/p/{profile}"
-        ),
-        None,
-    )
-    if slot is None:
-        raise RuntimeError("The sandbox peer has no matching managed Hermes profile.")
-    for key in api.call(path + "/keys"):
-        if key["name"] == KEY_NAME and key["revokedAt"] is None:
-            api.call(f"{path}/keys/{key['id']}", method="DELETE")
-    issued = api.call(path + "/keys", {"name": KEY_NAME})
-    try:
-        hermes_dashboard.put_soul(
-            slot,
-            profile,
-            peer["instructions"].strip() + "\n\n" + MANAGER_BRIEF,
-        )
-        hermes_dashboard.put_env(slot, profile, "PAPERCLIP_API_KEY", issued["token"])
-    except (OSError, RuntimeError, subprocess.SubprocessError):
-        api.call(f"{path}/keys/{issued['id']}", method="DELETE")
-        raise
-    managed_models.apply_peer(directory, row, peer["id"])
-    api.call(
-        path + "/permissions",
-        {"canCreateAgents": peer["can_hire"], "canAssignTasks": True},
-        method="PATCH",
-    )
+    return staffing.hire(api, company, peer_spec(peer), directory=directory)
 
 
 def enroll(directory: Path, forge: Api, repository: str) -> None:
@@ -164,8 +110,8 @@ def enroll(directory: Path, forge: Api, repository: str) -> None:
         if peer["id"] in complete:
             continue
         print(f"Setting up {peer['name']}'s Hermes profile...", flush=True)
-        agent = native_peer(api, policy["companyId"], peer)
-        configure_peer(api, directory, agent, peer)
+        agent = native_peer(api, policy["companyId"], peer, directory)
+        staffing.settle(api, directory, agent, peer_spec(peer))
         complete[peer["id"]] = agent["id"]
         settings.atomic_json(applied, complete)
         print(f"Seeded {peer['name']} with a managed Hermes profile.")

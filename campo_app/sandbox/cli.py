@@ -318,6 +318,21 @@ class Sandbox:
             raise SystemExit(error.returncode) from None
         print(result.decode().strip())
 
+    def staff(self, request: dict[str, Any]) -> None:
+        if self.instance_status() != "Running":
+            raise RuntimeError("Start the sandbox before staffing its team.")
+        source = self.source(self.read())
+        try:
+            result = self.guest(
+                *entrypoint(source, "staff"),
+                capture=True,
+                data=json.dumps(request).encode(),
+            )
+        except subprocess.CalledProcessError as error:
+            # The guest has already printed why Paperclip refused the request.
+            raise SystemExit(error.returncode) from None
+        print(result.decode().strip())
+
     def supports_doctor(self, source: str) -> bool:
         try:
             self.guest(*entrypoint(source, "check", "doctor"), data=b"")
@@ -769,33 +784,35 @@ def git_author(checkout: Path) -> tuple[str, str]:
     return name, email
 
 
+def _main_repo() -> None:
+    parser = argparse.ArgumentParser(
+        prog="campo sandbox repo", description=handoff.__doc__
+    )
+    handoff.arguments(parser)
+    args = parser.parse_args(sys.argv[3:])
+    if args.repo_action == "collect":
+        os.umask(0o077)
+        try:
+            author = (
+                git_author(args.author_from.resolve()) if args.author_from else None
+            )
+            handoff.collect(args.handoff.resolve(), args.into.absolute(), author=author)
+        except (
+            RuntimeError,
+            OSError,
+            ValueError,
+            KeyError,
+            subprocess.SubprocessError,
+        ) as error:
+            parser.exit(1, f"Campo: {error}\n")
+        return
+    args.action = "repo"
+    operate(parser, args)
+
+
 def main() -> None:
     if sys.argv[1:3] == ["sandbox", "repo"]:
-        parser = argparse.ArgumentParser(
-            prog="campo sandbox repo", description=handoff.__doc__
-        )
-        handoff.arguments(parser)
-        args = parser.parse_args(sys.argv[3:])
-        if args.repo_action == "collect":
-            os.umask(0o077)
-            try:
-                author = (
-                    git_author(args.author_from.resolve()) if args.author_from else None
-                )
-                handoff.collect(
-                    args.handoff.resolve(), args.into.absolute(), author=author
-                )
-            except (
-                RuntimeError,
-                OSError,
-                ValueError,
-                KeyError,
-                subprocess.SubprocessError,
-            ) as error:
-                parser.exit(1, f"Campo: {error}\n")
-            return
-        args.action = "repo"
-        operate(parser, args)
+        _main_repo()
         return
     parser = argparse.ArgumentParser(prog="campo", description=__doc__)
     parser.add_argument("scope", choices=["sandbox"])
@@ -860,6 +877,9 @@ def main() -> None:
         metavar="FILE",
         help="Markdown text, or - to read standard input",
     )
+    people = actions.add_parser("staff", help="List, hire or retire team agents")
+    people.add_argument("name")
+    staff_commands(people)
     args = parser.parse_args()
     if args.action == "task" and args.to and not args.title:
         parser.error("Give the task a --title.")
@@ -916,6 +936,7 @@ def dispatch(lab: Sandbox, args: argparse.Namespace) -> None:
         "runner",
         "vault",
         "task",
+        "staff",
         "doctor",
     ):
         raise RuntimeError(
@@ -923,7 +944,80 @@ def dispatch(lab: Sandbox, args: argparse.Namespace) -> None:
         )
     if not lab.state.is_file() and not lab.pending.is_file():
         raise RuntimeError(f"No Campo sandbox named {args.name}.")
+    if args.action == "staff":
+        lab.staff(staff_request(args))
+        return
     dispatch_existing(lab, args)
+
+
+def staff_commands(people: argparse.ArgumentParser) -> None:
+    """The `staff list/add/remove` command line, one subparser each."""
+    jobs = people.add_subparsers(dest="staff_action", required=True)
+    listing = jobs.add_parser(
+        "list", help="Show who is staffed, from the Paperclip record"
+    )
+    listing.add_argument("--all", action="store_true", help="include retired agents")
+    listing.add_argument("--json", action="store_true", help="print JSON")
+    hiring = jobs.add_parser("add", help="Hire one agent through the staffing path")
+    hiring.add_argument(
+        "--name",
+        dest="agent_name",
+        required=True,
+        metavar="NAME",
+        help="the agent's display name",
+    )
+    hiring.add_argument(
+        "--identity", required=True, metavar="SLUG", help="a stable slug"
+    )
+    hiring.add_argument("--role", help="a role pool from the sandbox policy")
+    hiring.add_argument(
+        "--access", help="the native Paperclip role that maps Forgejo access"
+    )
+    hiring.add_argument("--seniority", help="junior, standard or senior")
+    hiring.add_argument("--model", help="a model key from the sandbox catalog")
+    hiring.add_argument(
+        "--instructions",
+        type=Path,
+        metavar="FILE",
+        help="SOUL text that replaces the default instructions",
+    )
+    hiring.add_argument(
+        "--can-hire", action="store_true", help="let this agent create agents"
+    )
+    hiring.add_argument(
+        "--reports-to", metavar="IDENTITY", help="another agent's identity"
+    )
+    removing = jobs.add_parser("remove", help="Retire an agent and revoke its access")
+    removing.add_argument("identity", metavar="IDENTITY", help="the identity to retire")
+    removing.add_argument(
+        "--reassign-to",
+        metavar="IDENTITY",
+        help="hand this agent's reports to another identity first",
+    )
+
+
+def staff_request(args: argparse.Namespace) -> dict[str, Any]:
+    """The request the guest acts on; the host only parses the command line."""
+    if args.staff_action == "list":
+        return {"action": "list", "all": args.all, "json": args.json}
+    if args.staff_action == "remove":
+        return {
+            "action": "remove",
+            "identity": args.identity,
+            "reassign_to": args.reassign_to,
+        }
+    request: dict[str, Any] = {
+        "action": "add",
+        "identity": args.identity,
+        "name": args.agent_name,
+        "can_hire": args.can_hire,
+        "instructions": args.instructions.read_text() if args.instructions else None,
+    }
+    for key in ("role", "access", "seniority", "model", "reports_to"):
+        value = getattr(args, key)
+        if value:
+            request[key] = value
+    return request
 
 
 def task_request(args: argparse.Namespace) -> dict[str, str]:
