@@ -146,7 +146,8 @@ def test_native_reporting_acl(tmp_path):
             ),
             (admitted, "PATCH", "/api/issues/ENG-42%2Fattachments", 403),
             (admitted, "POST", "/api/issues/ENG-42/attachments", 403),
-            (admitted, "GET", "/api/issues/ENG-42", 403),
+            (admitted, "GET", "/api/issues/ENG-42", 200),
+            (admitted, "GET", "/api/issues/ENG-42/comments", 403),
             (other, "POST", "/api/issues/ENG-42/comments", 403),
         )
         for client, method, path, expected in checks:

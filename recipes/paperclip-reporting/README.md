@@ -61,12 +61,14 @@ profile only its own key. Pass the current Paperclip run ID to the task helper a
 helper as a report-only tool. Existing profiles can use the same helper with their own
 restricted tool configuration. To mark a task blocked, name the action you need to take
 before work can resume, or use an existing unresolved blocker or pending decision.
-Paperclip still requires a review path for `in_review`.
+Paperclip still requires a review path for `in_review`. The tool reads the issue before
+a blocked report and sends nothing when every blocker is already done or cancelled,
+because Paperclip would wake the agent again.
 
 Before switching a profile, post to its assigned issue during a current run. Read back
 the comment's author and `createdByRunId` from Paperclip. Try an out-of-scope write
 during that run and confirm Paperclip refuses it. The route admits identity and inbox
-reads, issue creation, comments, and status changes.
+reads, a read of one issue, issue creation, comments, and status changes.
 
 ## Add or retire a profile
 

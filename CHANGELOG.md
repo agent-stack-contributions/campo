@@ -4,6 +4,10 @@
 
 The owner must approve the first public release.
 
+- Stop a wake loop in the Paperclip report tool. Paperclip wakes an agent each time an
+  issue enters `blocked` while every linked blocker is already done, so a rejected
+  `in_review` followed by a `blocked` report re-woke it 130+ times on CAM-22. The tool
+  now declines that report. The reporting route allows `GET` on one issue for the check.
 - Raise the default Hermes Gateway run timeout (`stack_hermes_gateway_timeout_seconds`)
   from 3,600 seconds (1 hour) to 14,400 seconds (4 hours) so longer engineering tasks
   finish without timing out.

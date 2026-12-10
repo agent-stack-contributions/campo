@@ -3,6 +3,8 @@
 import json
 import os
 import subprocess
+import urllib.parse
+import urllib.request
 from typing import Literal
 from uuid import UUID
 
@@ -25,6 +27,18 @@ def report_task(
     For blocked work without a linked blocker or pending decision, use
     unblock_action to say what you need to do before you can resume.
     """
+    if status == "blocked" and blockers_all_resolved(issue):
+        # Paperclip wakes the assignee each time an issue enters blocked while
+        # every linked blocker is already done. Reporting it again loops forever.
+        return {
+            "sent": False,
+            "reason": (
+                "Every linked blocker on this issue is already done or cancelled and "
+                "no pending execution blocker/decision is open, so a blocked report "
+                "would only wake you again. Nothing was sent. "
+                "End this run, or report done or in_review if the work allows."
+            ),
+        }
     environment = {
         key: os.environ[key]
         for key in ("PATH", "PAPERCLIP_API_URL", "PAPERCLIP_BRIDGE_API_KEY")
@@ -58,6 +72,41 @@ def report_task(
     if not isinstance(report, dict):
         raise RuntimeError("The Paperclip task helper returned an invalid report")
     return report
+
+
+def blockers_all_resolved(issue: str) -> bool:
+    """True when the issue has linked blockers, none is open, and no decision blocks it.
+
+    Paperclip schema contract (verified on pinned Paperclip `GET /api/issues/{id}`):
+    - `blockedBy` is the list of linked blocker summaries, each with a `status`;
+      `"done"` and `"cancelled"` are Paperclip's terminal statuses.
+    - `executionBlocker` is non-null while a pending decision or execution gate is
+      open; when present, a `blocked` report is still legitimate and must go through.
+    - Trade-off: any HTTP/JSON read failure returns False (fail-open to sending) so
+      transient API errors never drop legitimate blocked reports, at the cost of
+      allowing the wake loop to return if Paperclip renames `blockedBy`. Re-test
+      against a real Paperclip instance before changing these field names or statuses.
+    """
+    try:
+        request = urllib.request.Request(  # noqa: S310 -- configured API URL
+            f"{os.environ['PAPERCLIP_API_URL'].rstrip('/')}/api/issues/{urllib.parse.quote(issue, safe='')}",
+            headers={
+                "Authorization": f"Bearer {os.environ['PAPERCLIP_BRIDGE_API_KEY']}"
+            },
+        )
+        with urllib.request.urlopen(request, timeout=5) as response:  # noqa: S310
+            payload = json.load(response)
+    except Exception:  # any failure falls back to sending
+        return False
+    if not isinstance(payload, dict) or payload.get("executionBlocker"):
+        return False
+    blockers = payload.get("blockedBy")
+    if not isinstance(blockers, list) or not blockers:
+        return False
+    return all(
+        isinstance(blocker, dict) and blocker.get("status") in ("done", "cancelled")
+        for blocker in blockers
+    )
 
 
 def report_error(output: str, requested_status: str) -> str:
