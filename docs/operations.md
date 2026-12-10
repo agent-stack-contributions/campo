@@ -77,7 +77,7 @@ service, firewall table, Nginx worker UID, preview port and legacy site name. Th
 firewall service must support reload and load the named file. The existing table must
 have `input` and `output` chains.
 
-Run `ansible/playbooks/zulip-ingress.yml` to admit host-side HTTPS traffic to the
+Run `deploy/playbooks/zulip-ingress.yml` to admit host-side HTTPS traffic to the
 selected container and start a loopback preview on the existing Nginx service. Test the
 preview, sign-in and service denials before freezing the source writes. After the final
 native restore, run the playbook with `zulip_ingress_activate: true` to select the new

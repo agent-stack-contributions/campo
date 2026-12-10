@@ -13,7 +13,8 @@ from uuid import UUID
 import pytest
 
 REPORT_TOOL = (
-    Path(__file__).resolve().parents[1] / "examples/native-hermes-hire/report.py"
+    Path(__file__).resolve().parents[1]
+    / "components/agent-runtime/hermes/hire/report.py"
 )
 
 
@@ -166,7 +167,10 @@ def test_non_blocked_reports_do_not_read_the_issue(report_tool, monkeypatch):
 
 
 def test_stage_helper_is_idempotent_and_preserves_output_on_source_drift(tmp_path):
-    recipe = REPORT_TOOL.parents[2] / "recipes/paperclip-reporting"
+    recipe = (
+        Path(__file__).resolve().parents[1]
+        / "components/orchestration/paperclip/reporting"
+    )
     source = tmp_path / "source"
     helper_path = (
         "packages/adapters/hermes/skills/paperclip-task-bridge/paperclip-task.mjs"

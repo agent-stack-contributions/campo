@@ -335,7 +335,7 @@ def stage_upgrade(request: dict[str, Any]) -> None:
         data = json.loads(overlay.read_text())
         profile = data["services"][install.PROFILE]
         profile["volumes"] = [
-            f"{install.ROOT}/examples/native-hermes-hire/report.py:/opt/native-hire/report.py:ro",
+            f"{install.ROOT}/components/agent-runtime/hermes/hire/report.py:/opt/native-hire/report.py:ro",
             f"{install.STATE}/paperclip/task-helper:/opt/native-hire/task-helper:ro",
             *paperclip_cli.mounts(install.PRIVATE),
         ]

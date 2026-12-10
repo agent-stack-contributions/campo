@@ -42,7 +42,7 @@ def test_native_guest_uses_the_frozen_artifact_manifest(system):
 
 def test_published_zulip_wheel_matches_the_frozen_manifest():
     recipe = (
-        ROOT / "ansible/roles/component/templates/hermes.Dockerfile.j2"
+        ROOT / "deploy/roles/component/templates/hermes.Dockerfile.j2"
     ).read_text()
     match = re.search(r"zulip==([\d.]+) --hash=sha256:([a-f0-9]{64})", recipe)
     assert match is not None

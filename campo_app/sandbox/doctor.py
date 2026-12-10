@@ -220,7 +220,7 @@ def check_image_results(
                 "check image",
                 False,
                 f"{CHECK_IMAGE_PIN} has no built image",
-                "Build it with recipes/runtime-images/build.sh check TAG and "
+                "Build it with components/build/build.sh check TAG and "
                 "record the image ID in the pin.",
             )
         ]

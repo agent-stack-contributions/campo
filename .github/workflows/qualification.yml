@@ -34,10 +34,10 @@ jobs:
         run: "mise exec -- python -m pytest -q
 
           mise exec -- ansible-playbook -i inventory/single-host/hosts.yml
-          ansible/playbooks/deploy.yml --syntax-check
+          deploy/playbooks/deploy.yml --syntax-check
 
           mise exec -- ansible-playbook -i inventory/distributed/hosts.yml
-          ansible/playbooks/upgrade.yml --syntax-check
+          deploy/playbooks/upgrade.yml --syntax-check
 
           mise exec -- ruff check tests
 

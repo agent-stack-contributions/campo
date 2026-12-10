@@ -134,7 +134,7 @@ def test_offline_firewall_admits_packages_before_rejecting_uplink(
 
 def test_rendered_listener_routes_reads_only_to_package_repositories():
     template = (
-        install.ROOT / "recipes/package-repository/packages.conf.j2"
+        install.ROOT / "components/packages/repository/packages.conf.j2"
     ).read_text()
     rendered = (
         Environment(undefined=StrictUndefined, autoescape=True)

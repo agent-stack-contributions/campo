@@ -14,4 +14,4 @@
 ^qualification/quality/.* @owner
 ^mise\.toml$ @owner
 ^pyproject\.toml$ @owner
-^ansible/.* @owner
+^deploy/.* @owner

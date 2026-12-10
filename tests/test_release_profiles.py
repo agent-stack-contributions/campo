@@ -108,7 +108,7 @@ def test_native_profiles_share_their_own_session_store_and_survive_restart(tmp_p
             "ansible-playbook",
             "-i",
             str(inventory),
-            str(ROOT / "ansible/playbooks/deploy.yml"),
+            str(ROOT / "deploy/playbooks/deploy.yml"),
         )
         ids = {name: "qualification-" + uuid4().hex for name in names}
         for i, name in enumerate(names):

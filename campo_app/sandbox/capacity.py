@@ -67,7 +67,7 @@ def deploy(private: Path, state: Path, source: Path, slot: team.Slot) -> None:
 
     overlay = private / "paperclip.compose.json"
     values = json.loads(overlay.read_text())
-    base = source / "examples/native-hermes-hire/profile.compose.yml"
+    base = source / "components/agent-runtime/hermes/hire/profile.compose.yml"
     # Apply saves this guest's single localhost inventory. Use it when hiring
     # so the worker gets the same vault that Ansible mounted for the lead.
     inventory = read_inventory(private / "inventory.json")

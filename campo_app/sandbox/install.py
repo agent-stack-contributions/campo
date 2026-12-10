@@ -309,7 +309,7 @@ def prepare_dispatch(*, with_agent: bool = True, proxy: str | None = None) -> No
             or run(
                 str(python),
                 "-c",
-                "import yaml; print(yaml.safe_load(open('recipes/paperclip-reporting/compose.yml'))"
+                "import yaml; print(yaml.safe_load(open('components/orchestration/paperclip/reporting/compose.yml'))"
                 "['services']['reporting']['image'])",
                 capture=True,
             ).strip()
@@ -387,7 +387,7 @@ def play(
             str(venv / "ansible-playbook"),
             "-i",
             str(inventory),
-            f"ansible/playbooks/{recipe}.yml",
+            f"deploy/playbooks/{recipe}.yml",
         ],
         cwd=root,
         env=environment,
@@ -438,7 +438,7 @@ def hermes_config(
                     PROFILE: {
                         "networks": {"model": {"gw_priority": 1}},
                         "volumes": [
-                            f"{ROOT}/examples/native-hermes-hire/report.py:/opt/native-hire/report.py:ro",
+                            f"{ROOT}/components/agent-runtime/hermes/hire/report.py:/opt/native-hire/report.py:ro",
                             f"{STATE}/paperclip/task-helper:/opt/native-hire/task-helper:ro",
                             *paperclip_cli.mounts(PRIVATE),
                         ],
@@ -502,7 +502,7 @@ def hermes_config(
 
 def managed_profile_config(model: dict[str, Any], key: str | None) -> dict[str, Any]:
     policy = json.loads(
-        (ROOT / "examples/native-hermes-hire/policy.example.json").read_text()
+        (ROOT / "components/agent-runtime/hermes/hire/policy.example.json").read_text()
     )
     return model_configuration(policy["profileConfig"], model, key)
 

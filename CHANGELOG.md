@@ -14,11 +14,11 @@ The owner must approve the first public release.
   catalog doesn't carry.
 - Backport Paperclip's `v2026.1207.0` (`89c6e38ad1`) self-blocked wake-loop fix into the
   Paperclip runtime image
-  (`recipes/runtime-images/paperclip-self-blocked-no-rewake.patch`). When an assignee
-  agent moves its own issue to `blocked` while linked blockers are already `done`,
-  Paperclip no longer fires `issue_blockers_resolved` either on the issue route or
-  during periodic recovery sweeps, closing the server-side loop even when agents call
-  the Paperclip REST API directly.
+  (`components/orchestration/paperclip/image/paperclip-self-blocked-no-rewake.patch`).
+  When an assignee agent moves its own issue to `blocked` while linked blockers are
+  already `done`, Paperclip no longer fires `issue_blockers_resolved` either on the
+  issue route or during periodic recovery sweeps, closing the server-side loop even when
+  agents call the Paperclip REST API directly.
 - List Forgejo collections through one shared client, `campo_app/clients`. It never ends
   a listing on a short page, because Forgejo clamps `limit` to 50 by default. It stops
   with an error after 200 pages instead of truncating. The sandbox repository sync reads

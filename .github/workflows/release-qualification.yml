@@ -274,10 +274,10 @@ jobs:
       - name: Exercise Forgejo access through live managed Hermes hires
         run: |
           set -euo pipefail
-          recipes/runtime-images/build.sh paperclip reporting-line campo-release/paperclip:managed
-          recipes/runtime-images/build.sh hermes managed campo-release/hermes:managed
-          # shellcheck source=recipes/runtime-images/pins.env
-          . recipes/runtime-images/pins.env
+          components/build/build.sh paperclip reporting-line campo-release/paperclip:managed
+          components/build/build.sh hermes managed campo-release/hermes:managed
+          # shellcheck source=components/build/pins.env
+          . components/build/pins.env
           task_source=$(mktemp -d)
           trap 'rm -rf "$task_source"' EXIT
           git -C "$task_source" init --quiet

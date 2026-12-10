@@ -171,7 +171,7 @@ def test_paperclip_runtime_uses_the_cumulative_image(cached, monkeypatch):
         if cached
         else [
             (
-                "recipes/runtime-images/build.sh",
+                "components/build/build.sh",
                 "paperclip",
                 "reporting-line",
                 cache.PAPERCLIP_RUNTIME_TAG,

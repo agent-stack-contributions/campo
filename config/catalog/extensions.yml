@@ -25,8 +25,8 @@ extensions:
       profiles.
   - id: paperclip-managed-hermes-profiles
     disposition: patched
-    source: ../recipes/runtime-images/README.md
-    example: ../examples/native-hermes-hire/README.md
+    source: ../components/build/README.md
+    example: ../components/agent-runtime/hermes/hire/README.md
     upstream:
       - https://github.com/paperclipai/paperclip/pull/23122
       - https://github.com/paperclipai/paperclip/pull/23123

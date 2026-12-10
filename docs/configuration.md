@@ -26,7 +26,7 @@ that the Vault references in a private directory too.
 5. To add memory, merge the [Hindsight inventory](../inventory/hindsight/hosts.yml) into
    your private inventory and follow the [Hindsight setup guide](hindsight.md). For
    managed hiring, choose the pinned build variants and follow the
-   [managed-profile example](../examples/native-hermes-hire/README.md).
+   [managed-profile example](../components/agent-runtime/hermes/hire/README.md).
 
 ## Ownership and endpoints
 
@@ -52,11 +52,11 @@ inventory for a reviewed build. It must be a registry reference pinned by `@sha2
 Paperclip runs that image directly. Hermes builds its Zulip adapter layer on the pinned
 base image. The default pins are in `config/catalog/components.yml`.
 
-Use the [shared runtime builds](../recipes/runtime-images/README.md) to build the same
-runtime changes as the reference deployment. Select the built Paperclip registry digest
-with `image` and the local Hermes image ID with `runtime_image`. The
-[Paperclip backup recipe](../recipes/paperclip-backup/README.md) covers the bundled
-database and application volume.
+Use the [shared runtime builds](../components/build/README.md) to build the same runtime
+changes as the reference deployment. Select the built Paperclip registry digest with
+`image` and the local Hermes image ID with `runtime_image`. The
+[Paperclip backup recipe](../components/orchestration/paperclip/backup/README.md) covers
+the bundled database and application volume.
 
 ### Use an existing Paperclip service
 
@@ -77,7 +77,7 @@ operator handles Paperclip upgrades and backups.
 The [inventory schema](../config/schemas/inventory.schema.json) defines the service
 mode, endpoint and optional health check. If your Campo host can reach a health endpoint
 for the service, uncomment `health_url`, set its address and run
-`ansible/playbooks/verify.yml`. That check confirms reachability. To verify the
+`deploy/playbooks/verify.yml`. That check confirms reachability. To verify the
 integration, check that the Paperclip environment supports your chosen adapter, then
 assign one task and confirm that the intended agent runs it and reports back.
 
@@ -128,7 +128,7 @@ networks. Use `ca_bundle_file` on Paperclip or Hermes to trust the approved priv
 gateway CA bundle. Paperclip needs an authenticated HTTPS route to remote Hermes
 gateways. Distributed deployments provide those routes through their private network.
 For Hermes task reports on a separate host, use the
-[restricted Paperclip reporting route](../recipes/paperclip-reporting/README.md).
+[restricted Paperclip reporting route](../components/orchestration/paperclip/reporting/README.md).
 
 Create each Zulip key and Paperclip gateway credential through native interfaces. Never
 clone credentials between roles. Initial owner, company and realm setup remain operator
@@ -156,7 +156,7 @@ checking their destinations and permissions.
 ## Native organization reconciliation
 
 After company bootstrap and gateway-key storage in Paperclip, run
-`ansible/playbooks/organization.yml`. It reconciles `stack_roles` through native APIs.
+`deploy/playbooks/organization.yml`. It reconciles `stack_roles` through native APIs.
 Private variables supply `stack_paperclip_origin`, `stack_paperclip_company` and
 `stack_paperclip_operator_token_file`. Each role names `profile`, `title`, `gateway_url`
 and `gateway_secret_id`. `manager_profile` may refer to an earlier role. The operator
@@ -172,7 +172,7 @@ The four-hour default gives complex engineering and verification tasks time to f
 without Paperclip terminating productive runs after one hour (observed in live sandbox
 runs), while still bounding stalled runs. The organization playbook and the starter
 agent in a new sandbox share `stack_hermes_gateway_timeout_seconds` (14,400 seconds)
-from the [recipe defaults](../ansible/vars/hermes-gateway.json). For roles in your
+from the [recipe defaults](../deploy/vars/hermes-gateway.json). For roles in your
 inventory, override it with `task_timeout_seconds`. For agents you manage directly in
 Paperclip, set **Timeout seconds** in the Hermes Gateway settings.
 
@@ -251,5 +251,5 @@ configuration:
 
 Set `CAMPO_MODEL_API_KEY` in the review role's private file if its server requires a
 key. For managed hires, set the default in the approved Hermes `profileConfig` from the
-[managed hire guide](../examples/native-hermes-hire/README.md). The sandbox shorthand
-uses the same native Hermes model settings.
+[managed hire guide](../components/agent-runtime/hermes/hire/README.md). The sandbox
+shorthand uses the same native Hermes model settings.

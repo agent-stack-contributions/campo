@@ -30,7 +30,7 @@ a socket snapshot and an unauthorized caller before removing the old files.
 ## Hold an ad hoc meeting
 
 The
-[Campo development sandbox](../../docs/development-organization.md#discuss-a-decision)
+[Campo development sandbox](../../../docs/development-organization.md#discuss-a-decision)
 sets up a private **Campo Board** channel with the Project Lead, the standing heads and
 a separate Board Secretary. The service uses its own credentials to publish meeting
 records and deliver follow-ups. Use the board when the team needs a shared decision or a

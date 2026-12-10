@@ -25,9 +25,9 @@ can point to the existing state directory. Keep the saved settings and VM data t
 ## Start and give the agent a brief
 
 Campo builds its pinned Paperclip image from the
-[shared runtime recipe](../recipes/runtime-images/README.md). The image includes the
-Hermes Gateway workspace handoff and managed profile updates. The first install builds
-it locally. A prepared disk or upgrade bundle includes it.
+[shared runtime recipe](../components/build/README.md). The image includes the Hermes
+Gateway workspace handoff and managed profile updates. The first install builds it
+locally. A prepared disk or upgrade bundle includes it.
 
 Start an OpenAI-compatible model server on the sandbox host. Bind it to loopback and
 serve a model that supports tool calls. For Ollama, port 11434 is the default. Download
@@ -631,10 +631,10 @@ directory where you keep prepared images. Use a base from a builder you trust.
 
 ## Install project packages
 
-[Deploy the shared package repository](../recipes/package-repository/README.md) once on
-the trusted host. Use [the sandbox example](../examples/sandbox/shared-packages.yml) to
-add package access to the settings file. Apply it in the usual way. Campo configures the
-agent's package clients and keeps general guest internet access closed.
+[Deploy the shared package repository](../components/packages/repository/README.md) once
+on the trusted host. Use [the sandbox example](../examples/sandbox/shared-packages.yml)
+to add package access to the settings file. Apply it in the usual way. Campo configures
+the agent's package clients and keeps general guest internet access closed.
 
 ## Share a disposable test environment
 

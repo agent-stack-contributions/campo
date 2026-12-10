@@ -86,7 +86,7 @@ Zulip returned the minutes. The chair approved no shell commands.
 
 Use the [development sandbox setup](../docs/development-organization.md#start-the-team)
 with an approved model endpoint and a throwaway repository. Start a discussion
-using the [board commands](../recipes/board-governance/README.md#hold-an-ad-hoc-meeting).
+using the [board commands](../components/governance/board/README.md#hold-an-ad-hoc-meeting).
 
 1. Check that the lead mentions the heads in Zulip, the heads answer there, and
    the secretary posts minutes from its own account.

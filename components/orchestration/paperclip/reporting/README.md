@@ -34,13 +34,13 @@ request, which tasks they can write, and which run made the report.
 
 Campo stages the pinned Paperclip helper when it applies a sandbox. If you run the
 standalone managed-profile example, build the
-[managed Paperclip image](../runtime-images/README.md) from this revision. Stage the
-helper from the pinned Paperclip checkout. Run this command from the Campo root.
+[managed Paperclip image](../../../build/README.md) from this revision. Stage the helper
+from the pinned Paperclip checkout. Run this command from the Campo root.
 
 ```sh
-sh recipes/paperclip-reporting/stage-helper.sh \
+sh components/orchestration/paperclip/reporting/stage-helper.sh \
   /path/to/pinned-paperclip /path/to/task-helper \
-  recipes/paperclip-reporting/task-helper-unblock.patch
+  components/orchestration/paperclip/reporting/task-helper-unblock.patch
 ```
 
 The staged helper includes
@@ -57,7 +57,7 @@ directory you staged. Each worker mounts it read-only.
 Issue a distinct Paperclip `task_bridge` key scoped to the reporting project. Give each
 profile only its own key. Pass the current Paperclip run ID to the task helper as
 `PAPERCLIP_RUN_ID`. The
-[managed-profile example](../../examples/native-hermes-hire/README.md) exposes the
+[managed-profile example](../../../agent-runtime/hermes/hire/README.md) exposes the
 helper as a report-only tool. Existing profiles can use the same helper with their own
 restricted tool configuration. To mark a task blocked, name the action you need to take
 before work can resume, or use an existing unresolved blocker or pending decision.
@@ -72,7 +72,7 @@ reads, a read of one issue, issue creation, comments, and status changes.
 
 ## Add or retire a profile
 
-Use the [native managed-profile example](../../examples/native-hermes-hire/README.md).
+Use the [native managed-profile example](../../../agent-runtime/hermes/hire/README.md).
 Paperclip manages the hire and retirement. Hermes starts the role in its own store. The
 retired `/staffing` endpoint has no route in this recipe. The listener forwards task
 requests for admitted profiles.

@@ -24,7 +24,7 @@ after the native run is:
 
   git diff --name-status e79ca58 HEAD
   M  qualification/sandbox-reliability.txt
-  M  recipes/package-repository/README.md
+  M  components/packages/repository/README.md
   A  tests/test_sandbox_lead_access.py
 
 The tested tree and the follow-up resolve the affected runnable paths
@@ -34,8 +34,8 @@ to the same objects:
   ansible                              7e4b61af3e6186c66b2bed9754934167614b9c23
   catalog                              777b0025aae04ba755c53eb9cdf620885fac001e
   qualification/ci                     119381902cf5f78d3f4c71bd466dd17c50199808
-  recipes/package-repository/deploy.yml    093e259c7adb782d6fa5dae5bc8d3981fbe6c07c
-  recipes/package-repository/verify-tls.sh 47e4dce3b857faed8474230adee7ce9277fa803e
+  components/packages/repository/deploy.yml    093e259c7adb782d6fa5dae5bc8d3981fbe6c07c
+  components/packages/repository/verify-tls.sh 47e4dce3b857faed8474230adee7ce9277fa803e
 
 GitHub runs the native-installation job on workflow dispatch. The
 offline Lima guest, fixture site and real-model delegation below ran

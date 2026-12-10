@@ -15,7 +15,7 @@ partition is small.
   profiles use the image. The Campo sandbox builds its lead from this variant.
 - `managed` also builds Paperclip's managed-profile lifecycle and Hermes's s6 settlement
   support. Use this pair with the
-  [managed-profile example](../../examples/native-hermes-hire/README.md). Each
+  [managed-profile example](../agent-runtime/hermes/hire/README.md). Each
   simultaneously active profile needs a separate store and Dashboard.
 - `reporting-line` is a Paperclip build on top of `managed`. It adds the reporting-line
   hiring setting and its database migration. It also sends the task repository and
@@ -35,14 +35,14 @@ prior deployed registry image. The
 [component catalog](../../config/catalog/components.yml) pins the local image ID that
 the sandbox builds and selects by default. The sandbox uses Docker 29.10.0 and its
 BuildKit 0.35.0. The managed and reporting-line builds load the Forgejo access plugin
-when you enable it in the [managed profile recipe](../forgejo-agent-access/README.md).
+when you enable it in the [managed profile recipe](../forge/forgejo/agent-access/README.md).
 
 ## Build and select the images
 
 ```sh
-recipes/runtime-images/build.sh paperclip reporting-line registry.example.test/agent/paperclip:reporting-line
-recipes/runtime-images/build.sh hermes baseline agent/hermes:baseline
-recipes/runtime-images/build.sh hermes managed agent/hermes:managed
+components/build/build.sh paperclip reporting-line registry.example.test/agent/paperclip:reporting-line
+components/build/build.sh hermes baseline agent/hermes:baseline
+components/build/build.sh hermes managed agent/hermes:managed
 ```
 
 On the Paperclip host, use the loaded image ID in

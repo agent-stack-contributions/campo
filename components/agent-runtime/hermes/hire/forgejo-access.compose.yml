@@ -3,7 +3,7 @@ services:
     environment:
       CAMPO_FORGEJO_ACCESS_POLICY_FILE: /etc/paperclip/forgejo-agent-access.json
     volumes:
-      - ../../recipes/forgejo-agent-access:/app/server/campo-plugins/forgejo-agent-access:ro
+      - ../../../forge/forgejo/agent-access:/app/server/campo-plugins/forgejo-agent-access:ro
       - ${CAMPO_FORGEJO_POLICY_FILE:?Set the Forgejo access
         policy}:/etc/paperclip/forgejo-agent-access.json:ro
       - ${CAMPO_FORGEJO_SECRET_DIR:?Set the operator-only secret

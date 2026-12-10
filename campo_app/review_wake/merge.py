@@ -54,7 +54,7 @@ OWNER_GATED = (
     "qualification/quality/**",
     "mise.toml",
     "pyproject.toml",
-    "ansible/**",
+    "deploy/**",
 )
 # Minutes a head of `main` may go without a `campo/check` before merging pauses.
 MAIN_CHECK_TIMEOUT = 30.0

@@ -7,7 +7,10 @@ from pathlib import Path
 
 import pytest
 
-RESTORE = Path(__file__).resolve().parents[1] / "recipes/paperclip-backup/restore.sh"
+RESTORE = (
+    Path(__file__).resolve().parents[1]
+    / "components/orchestration/paperclip/backup/restore.sh"
+)
 
 
 @pytest.mark.parametrize(

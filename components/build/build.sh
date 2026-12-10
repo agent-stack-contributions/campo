@@ -2,7 +2,7 @@
 set -eu
 cd "$(dirname "$0")"
 recipe=$PWD
-# shellcheck source=recipes/runtime-images/pins.env
+# shellcheck source=components/build/pins.env
 . ./pins.env
 
 usage() {
@@ -68,8 +68,8 @@ checkout() {
 overlay() {
     source_dir=$1
     patch_file=$2
-    git -C "$source_dir" apply "$recipe/$patch_file"
-    git -C "$source_dir" apply --numstat "$recipe/$patch_file" |
+    git -C "$source_dir" apply "$component_dir/$patch_file"
+    git -C "$source_dir" apply --numstat "$component_dir/$patch_file" |
         cut -f3 |
         while IFS= read -r file; do
             destination=$context/${file#server/src/}
@@ -81,10 +81,12 @@ overlay() {
         done
 }
 
+root=$(cd "$recipe/../.." && pwd)
 case "$component" in
     paperclip)
+        component_dir=$root/components/orchestration/paperclip/image
         base=$PAPERCLIP_BASE_IMAGE
-        dockerfile=paperclip.Dockerfile
+        dockerfile=$component_dir/paperclip.Dockerfile
         target=paperclip
         checkout "$work/source" "$PAPERCLIP_SOURCE" "$PAPERCLIP_BASE_REVISION"
         overlay "$work/source" paperclip-readiness.patch
@@ -94,7 +96,7 @@ case "$component" in
         overlay "$work/source" paperclip-self-blocked-no-rewake.patch
         case "$variant" in
             managed|reporting-line)
-                dockerfile=paperclip-managed.Dockerfile
+                dockerfile=$component_dir/paperclip-managed.Dockerfile
                 overlay "$work/source" paperclip-managed-profile.patch
                 overlay "$work/source" paperclip-forgejo-access.patch
                 overlay "$work/source" paperclip-unblock-notification.patch
@@ -108,8 +110,9 @@ case "$component" in
         ;;
     hermes)
         [ "$variant" != reporting-line ] || usage
+        component_dir=$root/components/agent-runtime/hermes/image
         base=$HERMES_BASE_IMAGE
-        dockerfile=hermes.Dockerfile
+        dockerfile=$component_dir/hermes.Dockerfile
         target=standing
         checkout "$work/source" "$HERMES_SOURCE" "$HERMES_BASE_REVISION"
         checkout "$work/adapter" "$HERMES_ADAPTER_SOURCE" "$HERMES_ADAPTER_REVISION"
@@ -158,6 +161,6 @@ docker buildx build \
     --output "type=docker,rewrite-timestamp=true,dest=$work/image.tar" \
     --tag "$tag" \
     --metadata-file "$work/image.json" \
-    --file "$recipe/$dockerfile" "$context"
+    --file "$dockerfile" "$context"
 docker load -i "$work/image.tar"
 cat "$work/image.json"

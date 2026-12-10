@@ -14,7 +14,7 @@ from uuid import UUID
 import pytest
 
 RECIPE = (
-    Path(__file__).resolve().parents[1] / "recipes/forgejo-agent-access/reconcile.py"
+    Path(__file__).parents[1] / "components/forge/forgejo/agent-access/reconcile.py"
 )
 MODULE = runpy.run_path(str(RECIPE))
 Api, Enrollment, Reconciler, Refusal, KEY = (

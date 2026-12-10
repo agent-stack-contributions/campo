@@ -13,7 +13,7 @@ import pytest
 from campo_app.sandbox import board, board_chat
 from campo_app.sandbox.services import Api
 
-RECIPE = Path(__file__).resolve().parents[1] / "recipes/board-governance"
+RECIPE = Path(__file__).resolve().parents[1] / "components/governance/board"
 CHANNEL = 14
 TOPIC = "Shared project principles"
 OPEN = (

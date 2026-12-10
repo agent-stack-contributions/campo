@@ -116,7 +116,7 @@ def test_two_organizations_are_configuration_only_and_paused_by_default(tmp_path
                         str(Path(sys.executable).with_name("ansible-playbook")),
                         "-i",
                         str(inventory),
-                        str(ROOT / "ansible/playbooks/organization.yml"),
+                        str(ROOT / "deploy/playbooks/organization.yml"),
                     ],
                     cwd=ROOT,
                     capture_output=True,

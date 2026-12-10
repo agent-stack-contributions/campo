@@ -8,13 +8,13 @@ qualification/*
 !qualification/ci/**
 .vale/styles/
 **/*.j2
-ansible/
+deploy/
 inventory/
 LICENSE*
 NOTICE
 THIRD_PARTY_TASK_HELPER_LICENSE
 package-lock.json
-recipes/paperclip-cli/pnpm-lock.yaml
+components/orchestration/paperclip/cli/pnpm-lock.yaml
 LICENSES/
 
 !qualification/quality/

@@ -128,10 +128,12 @@ def test_resume_keeps_model_check_visible(guest, monkeypatch):
 
 def hermes_guest(guest, monkeypatch, *, fresh=True):
     """Prepare the fake guest bits hermes_config reads; returns the guest tmp path."""
-    policy = install.ROOT / "examples" / "native-hermes-hire"
+    policy = install.ROOT / "components" / "agent-runtime" / "hermes" / "hire"
     policy.mkdir(parents=True)
     (policy / "policy.example.json").write_bytes(
-        (cli.REPO / "examples/native-hermes-hire/policy.example.json").read_bytes()
+        (
+            cli.REPO / "components/agent-runtime/hermes/hire/policy.example.json"
+        ).read_bytes()
     )
     if fresh:
         install.PRIVATE.mkdir()

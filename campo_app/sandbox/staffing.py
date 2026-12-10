@@ -115,7 +115,7 @@ def forgejo_login(agent: dict[str, Any]) -> str | None:
     """The Forgejo account the enrollment gives this agent, if its id is one.
 
     The `pc-<uuid-hex>` naming convention is owned by the Forgejo access plugin
-    (`recipes/forgejo-agent-access/reconcile.py:username`). Keep this in sync if
+    (`components/forge/forgejo/agent-access/reconcile.py:username`). Keep this in sync if
     that plugin ever changes its username format.
     """
     try:

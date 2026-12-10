@@ -302,7 +302,7 @@ def test_image_pins_match_the_catalog():
 
     pins = dict(
         line.split("=", 1)
-        for line in (ROOT / "recipes/runtime-images/pins.env").read_text().splitlines()
+        for line in (ROOT / "components/build/pins.env").read_text().splitlines()
         if line and not line.startswith("#")
     )
     hermes = yaml.safe_load((ROOT / "config/catalog/components.yml").read_text())[
