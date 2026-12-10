@@ -65,7 +65,7 @@ def test_token_with_missing_scope_is_reissued(forge_service):
     fixture.scopes = ["write:repository"]  # as listed for a token from before CAM-20
     dev.enroll()
     assert fixture.last_token_id == 2
-    fixture.scopes = ["write:repository", "write:issue", "read:user"]
+    fixture.scopes = ["write:repository", "write:issue"]
     dev.enroll()
     assert fixture.last_token_id == 2
     assert dev.usable(fixture.profiles[dev.e.profile][1][KEY])

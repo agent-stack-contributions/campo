@@ -37,10 +37,11 @@ The owner must approve the first public release.
   `.timer`) configured by the sandbox YAML `delivery:` block. It acts as its own process
   agent, "Campo Delivery Service," with a read-scoped Forgejo token; `enabled: false`
   stops and removes the timer on the next apply.
-- **Upgrade note:** the sandbox agent Forgejo token now asks for `read:user` as well as
-  `write:issue`, and enrollment checks scopes for an exact match, so the agent's next
-  lifecycle event revokes and reissues every enrolled agent token. A run still holding
-  the old token gets 401 until then.
+- **Upgrade note:** the sandbox agent Forgejo token now asks for `write:issue` alongside
+  `write:repository` (Forgejo forbids `read:user` on repository-scoped tokens), and
+  enrollment checks scopes for an exact match, so the agent's next lifecycle event
+  revokes and reissues every enrolled agent token. A run still holding the old token
+  gets 401 until then.
 - Run a second sandbox next to an existing one. New sandboxes avoid loopback ports saved
   by stopped sandboxes. Campo refuses a vault directory or test SSH port that another
   sandbox already uses.

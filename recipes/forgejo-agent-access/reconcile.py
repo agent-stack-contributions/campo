@@ -112,12 +112,12 @@ UNITS = {
 KEY = "CAMPO_FORGEJO_TOKEN"
 # Both roles comment on pull requests, so both need write:issue. The team's units
 # still cap what each role can do: a reviewer's token can't push code.
-# read:user is for the access check's own-approval probe (`check.py`,
-# `--probe-own-approval`): it reads `GET /user` to learn its own account and then
-# confirms Forgejo refuses that account's approval of its own pull request. The
-# delivery reconciler needs no extra scope: the reviews it reads already name the
-# account that wrote them, so the author's own approval never counts.
-SCOPES = ["write:repository", "write:issue", "read:user"]
+# Forgejo rejects non-repository scopes such as `read:user` with HTTP 400 when
+# `repositories` is set (only `read:issue`, `write:issue`, `read:repository`, and
+# `write:repository` are permitted on repository-scoped tokens). Keep this list
+# strictly within those four repository scopes; re-test against real Forgejo before
+# adding any scope here.
+SCOPES = ["write:repository", "write:issue"]
 
 
 def uuid(value: str) -> str:
