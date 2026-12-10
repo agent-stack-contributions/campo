@@ -6,6 +6,11 @@ from datetime import UTC, datetime, timedelta
 from control_plane.advisory.identity import rounds_to_approval
 from control_plane.advisory.trace import VERDICT_STATES, Row, _moment, _rows, _text
 
+# 7-day and 14-day post-completion follow-up windows: 7 days captures immediate
+# regressions surfaced during the next sprint/deploy cycle, while 14 days
+# captures slower integration defects without stretching the observation window
+# so far that recent deliveries drop out of the denominator. Update
+# `tests/test_advisory_telemetry.py` and `docs/advisory.md` if changed.
 WINDOWS = (7, 14)
 
 

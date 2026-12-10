@@ -7,6 +7,11 @@ from typing import Any
 from control_plane.advisory.trace import TOKEN_KEYS, Row, _cost, run_tokens
 
 BILLING_MODES = ("api", "subscription", "unknown")
+# Upstream Paperclip/Hermes heartbeat-run status and errorCode strings that
+# denote a timeout (covering both snake/kebab/compact variants emitted by
+# Paperclip runs and Hermes dispatch). If an upstream runner adds a new timeout
+# token, runs with that token will be counted as generic failures or unknown
+# until added here and covered in `tests/test_advisory_telemetry.py`.
 TIMEOUTS = ("timed_out", "timedout", "timed-out", "timeout")
 MAX_COST_DIGITS = 128
 
