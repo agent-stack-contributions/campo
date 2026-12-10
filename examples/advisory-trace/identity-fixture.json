@@ -1,0 +1,382 @@
+[
+  {
+    "issue": {
+      "identifier": "SYN-1",
+      "title": "Synthetic task 1",
+      "startedAt": "2026-01-01T00:00:00Z",
+      "completedAt": "2026-01-01T01:00:00Z"
+    },
+    "task_type": "feature",
+    "runs": [
+      {
+        "agentId": "agent-a",
+        "costUsd": null,
+        "usageJson": {
+          "model": "model-x",
+          "provider": "prov",
+          "inputTokens": 1000,
+          "outputTokens": 500
+        }
+      }
+    ],
+    "reviews": [
+      {
+        "state": "APPROVED",
+        "user": {
+          "login": "reviewer"
+        },
+        "submitted_at": "2026-01-01T00:00:00Z"
+      }
+    ],
+    "agents": {
+      "agent-a": {
+        "campoIdentity": "alpha",
+        "campoRole": "engineer"
+      },
+      "agent-b": {
+        "campoIdentity": "beta",
+        "campoRole": "engineer"
+      },
+      "agent-c": {
+        "campoIdentity": "alpha",
+        "campoRole": "reviewer"
+      },
+      "agent-d": {}
+    },
+    "defects": []
+  },
+  {
+    "issue": {
+      "identifier": "SYN-2",
+      "title": "Synthetic task 2",
+      "startedAt": "2026-01-02T00:00:00Z",
+      "completedAt": "2026-01-02T03:00:00Z"
+    },
+    "task_type": "feature",
+    "runs": [
+      {
+        "agentId": "agent-a",
+        "costUsd": null,
+        "usageJson": {
+          "model": "model-x",
+          "provider": "prov",
+          "inputTokens": 2000,
+          "outputTokens": 1000
+        }
+      },
+      {
+        "agentId": "agent-c",
+        "costUsd": null,
+        "usageJson": {
+          "model": "model-x",
+          "provider": "prov",
+          "inputTokens": 500,
+          "outputTokens": 500
+        }
+      }
+    ],
+    "reviews": [
+      {
+        "state": "REQUEST_CHANGES",
+        "user": {
+          "login": "reviewer"
+        },
+        "submitted_at": "2026-01-01T00:00:00Z"
+      },
+      {
+        "state": "COMMENT",
+        "user": {
+          "login": "reviewer"
+        },
+        "submitted_at": "2026-01-01T00:00:00Z"
+      },
+      {
+        "state": "APPROVED",
+        "user": {
+          "login": "reviewer"
+        },
+        "submitted_at": "2026-01-01T00:00:00Z"
+      }
+    ],
+    "agents": {
+      "agent-a": {
+        "campoIdentity": "alpha",
+        "campoRole": "engineer"
+      },
+      "agent-b": {
+        "campoIdentity": "beta",
+        "campoRole": "engineer"
+      },
+      "agent-c": {
+        "campoIdentity": "alpha",
+        "campoRole": "reviewer"
+      },
+      "agent-d": {}
+    },
+    "defects": [
+      {
+        "ref": "D0"
+      }
+    ]
+  },
+  {
+    "issue": {
+      "identifier": "SYN-3",
+      "title": "Synthetic task 3",
+      "startedAt": "2026-01-03T00:00:00Z",
+      "completedAt": "2026-01-03T00:30:00Z"
+    },
+    "task_type": "bugfix",
+    "runs": [
+      {
+        "agentId": "agent-a",
+        "costUsd": null,
+        "usageJson": {
+          "model": "model-x",
+          "provider": "prov",
+          "inputTokens": 300,
+          "outputTokens": 100
+        }
+      }
+    ],
+    "reviews": [
+      {
+        "state": "REQUEST_CHANGES",
+        "user": {
+          "login": "reviewer"
+        },
+        "submitted_at": "2026-01-01T00:00:00Z"
+      },
+      {
+        "state": "REQUEST_CHANGES",
+        "user": {
+          "login": "reviewer"
+        },
+        "submitted_at": "2026-01-01T00:00:00Z"
+      },
+      {
+        "state": "APPROVED",
+        "user": {
+          "login": "reviewer"
+        },
+        "submitted_at": "2026-01-01T00:00:00Z"
+      }
+    ],
+    "agents": {
+      "agent-a": {
+        "campoIdentity": "alpha",
+        "campoRole": "engineer"
+      },
+      "agent-b": {
+        "campoIdentity": "beta",
+        "campoRole": "engineer"
+      },
+      "agent-c": {
+        "campoIdentity": "alpha",
+        "campoRole": "reviewer"
+      },
+      "agent-d": {}
+    },
+    "defects": []
+  },
+  {
+    "issue": {
+      "identifier": "SYN-4",
+      "title": "Synthetic task 4",
+      "startedAt": "2026-01-04T00:00:00Z",
+      "completedAt": "2026-01-04T02:00:00Z"
+    },
+    "task_type": "feature",
+    "runs": [
+      {
+        "agentId": "agent-b",
+        "costUsd": null,
+        "usageJson": {
+          "model": "model-x",
+          "provider": "prov",
+          "inputTokens": 4000,
+          "outputTokens": 2000
+        }
+      }
+    ],
+    "reviews": [
+      {
+        "state": "APPROVED",
+        "user": {
+          "login": "reviewer"
+        },
+        "submitted_at": "2026-01-01T00:00:00Z"
+      }
+    ],
+    "agents": {
+      "agent-a": {
+        "campoIdentity": "alpha",
+        "campoRole": "engineer"
+      },
+      "agent-b": {
+        "campoIdentity": "beta",
+        "campoRole": "engineer"
+      },
+      "agent-c": {
+        "campoIdentity": "alpha",
+        "campoRole": "reviewer"
+      },
+      "agent-d": {}
+    }
+  },
+  {
+    "issue": {
+      "identifier": "SYN-5",
+      "title": "Synthetic task 5",
+      "startedAt": "2026-01-05T00:00:00Z",
+      "completedAt": null
+    },
+    "task_type": "bugfix",
+    "runs": [
+      {
+        "agentId": "agent-b",
+        "costUsd": null,
+        "usageJson": {
+          "model": "model-x",
+          "provider": "prov",
+          "inputTokens": 100,
+          "outputTokens": null
+        }
+      }
+    ],
+    "reviews": [
+      {
+        "state": "REQUEST_CHANGES",
+        "user": {
+          "login": "reviewer"
+        },
+        "submitted_at": "2026-01-01T00:00:00Z"
+      }
+    ],
+    "agents": {
+      "agent-a": {
+        "campoIdentity": "alpha",
+        "campoRole": "engineer"
+      },
+      "agent-b": {
+        "campoIdentity": "beta",
+        "campoRole": "engineer"
+      },
+      "agent-c": {
+        "campoIdentity": "alpha",
+        "campoRole": "reviewer"
+      },
+      "agent-d": {}
+    },
+    "defects": [
+      {
+        "ref": "D0"
+      },
+      {
+        "ref": "D1"
+      }
+    ]
+  },
+  {
+    "issue": {
+      "identifier": "SYN-6",
+      "title": "Synthetic task 6",
+      "startedAt": "2026-01-06T00:00:00Z",
+      "completedAt": "2026-01-06T01:00:00Z"
+    },
+    "task_type": "docs",
+    "runs": [
+      {
+        "agentId": "agent-a",
+        "costUsd": null,
+        "usageJson": {
+          "model": "model-x",
+          "provider": "prov",
+          "inputTokens": 10,
+          "outputTokens": 10
+        }
+      },
+      {
+        "agentId": "agent-b",
+        "costUsd": null,
+        "usageJson": {
+          "model": "model-x",
+          "provider": "prov",
+          "inputTokens": 10,
+          "outputTokens": 10
+        }
+      }
+    ],
+    "reviews": [
+      {
+        "state": "APPROVED",
+        "user": {
+          "login": "reviewer"
+        },
+        "submitted_at": "2026-01-01T00:00:00Z"
+      }
+    ],
+    "agents": {
+      "agent-a": {
+        "campoIdentity": "alpha",
+        "campoRole": "engineer"
+      },
+      "agent-b": {
+        "campoIdentity": "beta",
+        "campoRole": "engineer"
+      },
+      "agent-c": {
+        "campoIdentity": "alpha",
+        "campoRole": "reviewer"
+      },
+      "agent-d": {}
+    },
+    "defects": []
+  },
+  {
+    "issue": {
+      "identifier": "SYN-7",
+      "title": "Synthetic task 7",
+      "startedAt": "2026-01-07T00:00:00Z",
+      "completedAt": "2026-01-07T01:00:00Z"
+    },
+    "task_type": "docs",
+    "runs": [
+      {
+        "agentId": "agent-d",
+        "costUsd": null,
+        "usageJson": {
+          "model": "model-x",
+          "provider": "prov",
+          "inputTokens": 10,
+          "outputTokens": 10
+        }
+      }
+    ],
+    "reviews": [
+      {
+        "state": "APPROVED",
+        "user": {
+          "login": "reviewer"
+        },
+        "submitted_at": "2026-01-01T00:00:00Z"
+      }
+    ],
+    "agents": {
+      "agent-a": {
+        "campoIdentity": "alpha",
+        "campoRole": "engineer"
+      },
+      "agent-b": {
+        "campoIdentity": "beta",
+        "campoRole": "engineer"
+      },
+      "agent-c": {
+        "campoIdentity": "alpha",
+        "campoRole": "reviewer"
+      },
+      "agent-d": {}
+    },
+    "defects": []
+  }
+]

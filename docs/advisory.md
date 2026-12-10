@@ -78,3 +78,27 @@ every APPROVED or REQUEST_CHANGES verdict, including ones later dismissed or gon
 The CLI rejects a wrong-shape bundle (a non-list `runs`, `comments` or `reviews`,
 non-object items, a non-string review `state` or `agent_names` value, or a non-finite
 `costUsd` such as `1e400`) as `invalid_bundle` with exit code 2.
+
+## Per-identity rollup
+
+`./campo advisory-aggregate BUNDLES.json [--format json]` reads one local JSON list of
+trace bundles and groups finished tasks by `campoIdentity`. It makes no network calls
+and writes nothing. Add two keys to each bundle beyond the ones above: `agents`, a map
+from agent ID to `{"campoIdentity", "campoRole"}` copied from Paperclip agent metadata,
+and optionally `task_type` (a label you choose) and `defects` (one object per defect
+found after approval). Identity, role and model stay separate: the rollup groups by
+identity, lists the roles it saw, and never ranks by model.
+
+For each identity it reports review rounds to approval (verdicts up to and including the
+first APPROVED), rework rate (tasks with a REQUEST_CHANGES verdict over tasks with known
+verdicts), elapsed time, defect escapes, and tokens per approved task by task type.
+Token counts come from each run's `usageJson.inputTokens` and `outputTokens`; a task
+counts when every run reports both, so a missing count gives `"unknown"`, not zero. A
+task counts for an identity when every run came from agents with that one identity.
+`unattributed` holds tasks with no runs, an agent without an identity, or more than one
+identity. Each metric shows the count of measured tasks. Small samples aren't evidence
+for routing.
+
+A synthetic fixture and its committed output are in `examples/advisory-trace/`:
+`identity-fixture.json`, `identity-sample.md` and `identity-sample.json`. A test
+regenerates the output and fails if the committed sample drifts.
