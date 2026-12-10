@@ -84,8 +84,9 @@ identity:
 - **Deterministic ranking:** The router orders eligible candidates by lowest seniority
   that meets the ticket's tier, fewest open (`todo` or `in_progress`) tickets, track
   record (the decile of the Wilson 95% lower bound of clean deliveries for the identity
-  and pool, treated as neutral when any tied member has fewer than 5 samples), longest
-  idle since last route, and then the identity slug.
+  and pool, treated as neutral when any tied member has fewer than 5 samples; live
+  routing keeps this key neutral until a `campo-identity-score/1` snapshot producer
+  supplies scores), longest idle since last route, and then the identity slug.
 
 ## Choose who needs to weigh in
 

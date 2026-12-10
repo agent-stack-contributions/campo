@@ -236,6 +236,8 @@ def pick(  # noqa: PLR0913 -- one ticket's selector inputs
             identity_of(agent): str(agent["id"]) not in facts.unavailable
             for agent in rows
         },
+        # Track-record ordering is inert (neutral) until the campo-identity-score/1
+        # snapshot producer exists and is wired into the router pass.
         None,
         {"name": pool, **config},
         now=now,

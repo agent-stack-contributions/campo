@@ -22,6 +22,15 @@ DEFAULT_TIER = "standard"
 # standard/senior=3 allows small parallel queues without starving other pool members.
 # Re-test `tests/test_routing_config.py` and `tests/test_routing_selector.py` if changed.
 DEFAULT_MAX_OPEN = {"junior": 1, "standard": 3, "senior": 3}
+# Provider quota and escalation defaults:
+# - 30 min initial cooldown clears short burst/rate-limit windows without stalling a
+#   healthy pool; shorter risks repeat 429s, longer delays recovery.
+# - 168 h (7 d) max cooldown matches weekly subscription quota windows and bounds the
+#   heartbeat-run lookback; raising it increases scan volume toward the 5,000-run cap.
+# - 4 h escalation waits out transient bursts before paging the Lead; shorter pages on
+#   routine burst cooldowns, longer delays unblocking a stalled pool.
+# Re-test `tests/test_routing_config.py`, `tests/test_routing_availability.py`, and
+# `tests/test_routing_router.py` before changing these defaults.
 DEFAULT_COOLDOWN_MINUTES = 30
 DEFAULT_MAX_HOURS = 168
 DEFAULT_ESCALATE_AFTER_HOURS = 4
