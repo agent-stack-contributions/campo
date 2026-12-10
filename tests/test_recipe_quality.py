@@ -56,7 +56,7 @@ def test_compose_matches_the_pinned_native_schema(tmp_path, name):
 def test_authored_dockerfiles_pass_hadolint(tmp_path, name):
     component = ROOT / "ansible/roles/component"
     if name == "hermes":
-        catalog = yaml.safe_load((ROOT / "catalog/components.yml").read_text())
+        catalog = yaml.safe_load((ROOT / "config/catalog/components.yml").read_text())
         source = (component / "templates/hermes.Dockerfile.j2").read_text()
         # This template emits a Dockerfile, not HTML.
         rendered = jinja2.Template(source, undefined=jinja2.StrictUndefined).render(

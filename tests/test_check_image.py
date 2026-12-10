@@ -48,7 +48,7 @@ def make_prefix(tmp_path, tree_text="tree"):
 
 def make_repo(tmp_path, prefix, tests, known="[]\n", pinned=None):
     repo = tmp_path / "repo"
-    (repo / "catalog").mkdir(parents=True)
+    (repo / "config/catalog").mkdir(parents=True)
     (repo / "qualification/quality").mkdir(parents=True)
     (repo / "tests").mkdir()
     tasks = "".join(
@@ -59,7 +59,7 @@ def make_repo(tmp_path, prefix, tests, known="[]\n", pinned=None):
         pinned
         or "sha256:" + hashlib.sha256((prefix / "MANIFEST").read_bytes()).hexdigest()
     )
-    (repo / "catalog/check-image.yml").write_text(
+    (repo / "config/catalog/check-image.yml").write_text(
         f"check_image:\n  image_id: unbuilt\n  tree: {tree}\n"
     )
     (repo / "qualification/quality/known-failures.yml").write_text(known)
@@ -163,14 +163,14 @@ def test_compare_exits_0_only_for_identical_results(tmp_path):
 
 def test_pin_inputs_match_the_files():
     """A lockfile, Dockerfile or entry-point change without a re-pin is red."""
-    pinned = yaml.safe_load((ROOT / "catalog/check-image.yml").read_text())[
+    pinned = yaml.safe_load((ROOT / "config/catalog/check-image.yml").read_text())[
         "check_image"
     ]
     assert pinned["inputs"] == check.input_digests(ROOT)
 
 
 def test_unbuilt_pin_is_the_only_unpinned_state():
-    pinned = yaml.safe_load((ROOT / "catalog/check-image.yml").read_text())[
+    pinned = yaml.safe_load((ROOT / "config/catalog/check-image.yml").read_text())[
         "check_image"
     ]
     for field in ("image_id", "tree"):
@@ -203,7 +203,7 @@ def test_audit_is_not_part_of_check_or_security():
 def test_new_paths_have_explicit_owners():
     owners = (ROOT / ".github/CODEOWNERS").read_text()
     for path in (
-        "/catalog/check-image.yml",
+        "/config/catalog/check-image.yml",
         "/recipes/runtime-images/check.Dockerfile",
         "/qualification/check/",
     ):

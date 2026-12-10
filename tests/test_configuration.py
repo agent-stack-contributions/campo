@@ -237,7 +237,7 @@ def test_a_profile_configuration_change_recreates_its_role():
 def test_inventory_examples_match_the_public_contract(example):
     inventory = yaml.safe_load((ROOT / f"inventory/{example}/hosts.yml").read_text())
     group = inventory["all"]["children"]["agent_stack"]
-    schema = json.loads((ROOT / "schemas/inventory.schema.json").read_text())
+    schema = json.loads((ROOT / "config/schemas/inventory.schema.json").read_text())
     for host in group["hosts"].values():
         merged = {**group.get("vars", {}), **(host or {})}
         jsonschema.validate(merged, schema)
@@ -252,7 +252,7 @@ def test_inventory_examples_match_the_public_contract(example):
     ],
 )
 def test_insecure_or_credential_bearing_endpoints_are_rejected(endpoint):
-    schema = json.loads((ROOT / "schemas/inventory.schema.json").read_text())
+    schema = json.loads((ROOT / "config/schemas/inventory.schema.json").read_text())
     with pytest.raises(jsonschema.ValidationError):
         jsonschema.validate(
             {
@@ -277,7 +277,7 @@ def render(
     env.filters["hash"] = lambda text, name: hashlib.new(
         name, text.encode()
     ).hexdigest()
-    catalog = yaml.safe_load((ROOT / "catalog/components.yml").read_text())[
+    catalog = yaml.safe_load((ROOT / "config/catalog/components.yml").read_text())[
         "stack_catalog"
     ]
     return env.get_template(name + ".compose.yml.j2").render(
@@ -407,7 +407,7 @@ def test_shared_paperclip_gateway_network_keeps_the_sign_in_origin():
 
 
 def test_accepted_upstream_lock_is_pinned_without_a_second_fork():
-    extensions = yaml.safe_load((ROOT / "catalog/extensions.yml").read_text())[
+    extensions = yaml.safe_load((ROOT / "config/catalog/extensions.yml").read_text())[
         "extensions"
     ]
     lock = next(x for x in extensions if x["id"] == "zulip-topic-lock")
@@ -417,7 +417,7 @@ def test_accepted_upstream_lock_is_pinned_without_a_second_fork():
 
 
 def test_publication_policy_defaults_private_and_grants_no_visibility_admin():
-    p = yaml.safe_load((ROOT / "catalog/publication-policy.yml").read_text())
+    p = yaml.safe_load((ROOT / "config/catalog/publication-policy.yml").read_text())
     assert p["repositories"]["default_visibility"] == "private"
     assert p["repositories"]["worker_visibility_administration"] == "denied"
     assert p["upstream"]["routine_bugfix"]["submission"] == "delegated"

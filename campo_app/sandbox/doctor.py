@@ -44,7 +44,7 @@ ACCESS_FIXES = {
     "branch-protection": "Protect main in the repository settings.",
 }
 DEFAULT_DOCKER_HOST = "unix:///var/run/docker.sock"
-CHECK_IMAGE_PIN = "catalog/check-image.yml"
+CHECK_IMAGE_PIN = "config/catalog/check-image.yml"
 UNBUILT = "unbuilt"
 
 

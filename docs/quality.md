@@ -26,8 +26,8 @@ caller skips a local hook.
 
 ## One pinned check environment
 
-`catalog/check-image.yml` pins the one image that defines green. It builds `FROM` the
-pinned Hermes base so the OS matches the workers, and it adds one layer,
+`config/catalog/check-image.yml` pins the one image that defines green. It builds `FROM`
+the pinned Hermes base so the OS matches the workers, and it adds one layer,
 `/opt/campo-check`. All consumers call `/opt/campo-check/bin/campo-check`:
 
 - Authors run the staged tool tree as a non-writable mount in their worker:

@@ -9,7 +9,7 @@ import pytest
 from campo_app.advisory import identity
 
 ROOT = Path(__file__).resolve().parents[1]
-EXAMPLES = ROOT / "examples/advisory-trace"
+EXAMPLES = ROOT / "tests/fixtures/advisory/trace"
 FIXTURE = EXAMPLES / "identity-fixture.json"
 
 

@@ -24,8 +24,8 @@ from campo_app.sandbox.release import ROOT, entrypoint
 if TYPE_CHECKING:
     from campo_app.sandbox.cli import Sandbox
 
-RUNNER_PIN = ROOT / "catalog/forgejo-runner.yml"
-CHECK_PIN = ROOT / "catalog/check-image.yml"
+RUNNER_PIN = ROOT / "config/catalog/forgejo-runner.yml"
+CHECK_PIN = ROOT / "config/catalog/check-image.yml"
 # Matches the 64 GiB sparse sealed disk from `campo sandbox test prepare` (CoW overlay).
 DISK_MAX_GIB = 64
 READY_TIMEOUT = 600

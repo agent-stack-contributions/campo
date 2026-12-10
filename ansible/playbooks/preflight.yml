@@ -3,6 +3,6 @@
   hosts: agent_stack
   gather_facts: true
   vars_files:
-    - ../../catalog/components.yml
+    - ../../config/catalog/components.yml
   roles:
     - preflight

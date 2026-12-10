@@ -25,7 +25,7 @@ MANAGED_HERMES_TAG = "campo-prepared/hermes:managed"
 STANDING_HERMES_TAG = "campo-prepared/hermes:local"
 PAPERCLIP_CLI_INPUT = f"{PACKAGE_DIR}/paperclip_cli.py"
 INPUTS = (
-    "catalog/components.yml",
+    "config/catalog/components.yml",
     "qualification/ci/ubuntu-24.04.yaml",
     "requirements.lock",
     "requirements.yml",
@@ -96,7 +96,7 @@ def manifests(python: Path = HOME / "venv/bin/python") -> tuple[dict[str, Any], 
         str(python),
         "-c",
         "import json,yaml; print(json.dumps(["
-        "yaml.safe_load(open('catalog/components.yml'))['stack_catalog'],"
+        "yaml.safe_load(open('config/catalog/components.yml'))['stack_catalog'],"
         "yaml.safe_load(open('recipes/paperclip-reporting/compose.yml'))"
         "['services']['reporting']['image']]))",
         capture=True,

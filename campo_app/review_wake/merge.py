@@ -50,7 +50,7 @@ BRANCH = "main"
 # ADR-001 decision 2: only the owner may land a change to these paths.
 OWNER_GATED = (
     ".forgejo/**",
-    "catalog/**",
+    "config/catalog/**",
     "qualification/quality/**",
     "mise.toml",
     "pyproject.toml",

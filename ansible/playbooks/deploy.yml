@@ -6,7 +6,7 @@
   hosts: agent_stack
   gather_facts: false
   vars_files:
-    - ../../catalog/components.yml
+    - ../../config/catalog/components.yml
   tasks:
     - name: Prepare the shared knowledge vault
       ansible.builtin.include_role:

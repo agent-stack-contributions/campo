@@ -16,8 +16,8 @@ approved local OpenAI-compatible endpoint.
 Prepare the offline artifacts under an operator-owned directory.
 
 1. Check out the Hindsight repository at the revision in
-   [the component catalog](../catalog/components.yml). Stage the same checkout on the
-   Hindsight and Hermes hosts.
+   [the component catalog](../config/catalog/components.yml). Stage the same checkout on
+   the Hindsight and Hermes hosts.
 2. On a build host matching the server's OS, architecture and Python, resolve
    `hindsight-api-slim[local-ml,local-onnx]==1.1.0` into a pip lock with exact versions
    and wheel hashes. Download the wheels to the server's `wheelhouse` directory. Use a

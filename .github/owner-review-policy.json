@@ -4,7 +4,7 @@
     ".github/*",
     "SECURITY.md",
     "LICENSE",
-    "catalog/publication-policy.yml",
+    "config/catalog/publication-policy.yml",
     "pyproject.toml",
     "mise.*",
     "requirements*",

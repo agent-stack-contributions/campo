@@ -157,7 +157,7 @@ def test_an_unknown_runner_host_is_skipped_not_passed(runner):
 
 
 def pin(root: Path, image_id: str) -> None:
-    (root / "catalog").mkdir(exist_ok=True)
+    (root / "config/catalog").mkdir(parents=True, exist_ok=True)
     (root / doctor.CHECK_IMAGE_PIN).write_text(
         f"check_image:\n  image_id: {image_id}\n  tree: unbuilt\n"
     )

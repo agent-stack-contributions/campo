@@ -18,7 +18,7 @@ def forge(tmp_path, request):
         pytest.skip(
             "requires a disposable Docker host; executed by native-installation"
         )
-    catalog = yaml.safe_load((ROOT / "catalog/components.yml").read_text())
+    catalog = yaml.safe_load((ROOT / "config/catalog/components.yml").read_text())
     name = "native-forgejo-" + uuid4().hex[:8]
     options = getattr(request, "param", {})
     command(["docker", "network", "create", name])

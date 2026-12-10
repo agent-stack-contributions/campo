@@ -66,7 +66,7 @@ jobs:
         run: |
           mise exec -- python - "$RUNNER_TEMP/forgejo-runner" <<'PYTHON'
           import hashlib, pathlib, sys, urllib.request, yaml
-          spec = yaml.safe_load(pathlib.Path('catalog/forgejo-runner.yml').read_text())['forgejo_runner']
+          spec = yaml.safe_load(pathlib.Path('config/catalog/forgejo-runner.yml').read_text())['forgejo_runner']
           destination = pathlib.Path(sys.argv[1])
           with urllib.request.urlopen(spec['url'], timeout=60) as response:
               payload = response.read()

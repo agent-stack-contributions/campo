@@ -95,7 +95,7 @@ admitting a production runner; repository settings can't establish them.
 
 Use a disposable Ubuntu 24.04 or Debian 12 Docker host with the locked tools. Set
 `FORGEJO_RUNNER_BINARY` to the published Runner with the version and checksum in
-`catalog/forgejo-runner.yml`. CI downloads and checks that binary before running:
+`config/catalog/forgejo-runner.yml`. CI downloads and checks that binary before running:
 
 ```sh
 mkdir -p artifacts
@@ -157,7 +157,7 @@ request per pass, when every condition holds on the exact current head:
 The merge call carries `head_commit_id`, so Forgejo refuses it when the head moved after
 the check.
 
-Owner-gated paths are `.forgejo/**`, `catalog/**`, `qualification/quality/**`,
+Owner-gated paths are `.forgejo/**`, `config/catalog/**`, `qualification/quality/**`,
 `mise.toml`, `pyproject.toml` and `ansible/**`. `.forgejo/CODEOWNERS` lists them, and
 covers itself. The tests fail if the file and `merge.OWNER_GATED` disagree.
 

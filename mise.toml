@@ -27,7 +27,7 @@ run = ["ruff check --config pyproject.toml --no-respect-gitignore --fix .", "ruf
 run = ["ruff check --config pyproject.toml --no-respect-gitignore .", "ruff format --config pyproject.toml --no-respect-gitignore --check .", "mypy --config-file pyproject.toml", "pylint --rcfile pyproject.toml .github/owner_approval.py tests qualification/quality", "prettier --config .prettierrc.json --check ."]
 
 [tasks."quality:architecture"]
-run = ["ls-lint -config .ls-lint.yml", "ansible-lint --config-file .ansible-lint --offline ansible/ inventory/", "ansible-playbook -i inventory/single-host/hosts.yml ansible/playbooks/deploy.yml --syntax-check", "yamllint ansible inventory catalog examples qualification/ci", "pytest -q tests/test_recipe_quality.py"]
+run = ["ls-lint -config .ls-lint.yml", "ansible-lint --config-file .ansible-lint --offline ansible/ inventory/", "ansible-playbook -i inventory/single-host/hosts.yml ansible/playbooks/deploy.yml --syntax-check", "yamllint ansible inventory config/catalog examples qualification/ci", "pytest -q tests/test_recipe_quality.py"]
 
 [tasks."quality:docs"]
 run = ["markdownlint-cli2 --config .markdownlint-cli2.jsonc", "node qualification/quality/check-readme.mjs", "vale --config .vale.ini --no-global --minAlertLevel=warning *.md docs qualification/README.md", "lychee --offline --include-fragments --root-dir . '*.md' 'docs/**/*.md' qualification/README.md"]

@@ -111,7 +111,7 @@ RUN_NATIVE_PAPERCLIP_REPORTING=1 mise exec -- pytest -q -s tests/test_paperclip_
 Campo clears a sandbox model's fallback by sending Hermes an empty `fallback_model`
 list, and replaces one by sending a list with the new entry. The unit tests check that
 against copies of the Hermes rules. To check the copies against the pinned Hermes image,
-pull the `hermes` image from `catalog/components.yml` and run:
+pull the `hermes` image from `config/catalog/components.yml` and run:
 
 ```sh
 RUN_NATIVE_HERMES_FALLBACK=1 mise exec -- pytest -q tests/test_sandbox_hermes_fallback_native.py

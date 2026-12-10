@@ -119,7 +119,7 @@ def test_a_later_status_replaces_an_earlier_one():
     [
         ".forgejo/workflows/check.yml",
         ".forgejo/CODEOWNERS",
-        "catalog/check-image.yml",
+        "config/catalog/check-image.yml",
         "qualification/quality/x.py",
         "mise.toml",
         "pyproject.toml",
@@ -167,7 +167,7 @@ def test_codeowners_patterns_match_what_gated_says():
     ]
     probes = [
         ".forgejo/CODEOWNERS",
-        "catalog/a.yml",
+        "config/catalog/a.yml",
         "mise.toml",
         "pyproject.toml",
         "ansible/x",
