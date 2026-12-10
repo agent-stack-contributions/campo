@@ -10,6 +10,7 @@ build/
 .env.*
 !.env.example
 inventory/private/
+examples/host/inventory/private/
 artifacts/
 *.retry
 

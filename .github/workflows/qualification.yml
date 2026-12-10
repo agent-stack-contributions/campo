@@ -33,10 +33,10 @@ jobs:
       - name: Execute qualification
         run: "mise exec -- python -m pytest -q
 
-          mise exec -- ansible-playbook -i inventory/single-host/hosts.yml
+          mise exec -- ansible-playbook -i examples/host/inventory/single-host/hosts.yml
           deploy/playbooks/deploy.yml --syntax-check
 
-          mise exec -- ansible-playbook -i inventory/distributed/hosts.yml
+          mise exec -- ansible-playbook -i examples/host/inventory/distributed/hosts.yml
           deploy/playbooks/upgrade.yml --syntax-check
 
           mise exec -- ruff check tests

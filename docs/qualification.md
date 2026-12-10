@@ -15,8 +15,8 @@
 The hire and multi-host checks used a deterministic local model. The Hermes session
 check ran without model calls.
 
-The [first release results](../qualification/first-release-results.json) record the
-tested source, run IDs, test counts and security checks.
+The [first release results](../qualification/reports/first-release-results.json) record
+the tested source, run IDs, test counts and security checks.
 
 ## Sandbox quickstart
 
@@ -43,8 +43,8 @@ Removing Quality's override moved its next task to Chat Completions. Its profile
 and memory stayed the same, and Campo removed its old override key. `sandbox apply`
 refused a 32,768-token context window before creating a VM. These checks used local
 model fixtures. Provider sign-in and subscription access are separate checks. The
-[native run transcript](../qualification/sandbox-model-selection.txt) records the
-install, model requests and Paperclip run readbacks.
+[native run transcript](../qualification/reports/sandbox-model-selection.txt) records
+the install, model requests and Paperclip run readbacks.
 
 ## Whole-stack restore
 
@@ -72,12 +72,12 @@ its value. Desktop and the scheduled task called the Hindsight recall tool. Zuli
 supplied the fact to the model through automatic recall. The scheduled task ran once at
 its due time.
 
-The [restore and recall results](../qualification/recovery-results.json) record the
-recipe revision from the rehearsal. It predates this evidence. All three native session
-records came from the same profile store and matched its name and model endpoint. The
-endpoint resolved to private addresses. The
-[evidence manifest](../qualification/recovery-manifest.sha256) contains checksums for
-the private readbacks.
+The [restore and recall results](../qualification/reports/recovery-results.json) record
+the recipe revision from the rehearsal. It predates this evidence. All three native
+session records came from the same profile store and matched its name and model
+endpoint. The endpoint resolved to private addresses. The
+[evidence manifest](../qualification/reports/recovery-manifest.sha256) contains
+checksums for the private readbacks.
 
 ## Remaining coverage
 

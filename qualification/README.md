@@ -13,7 +13,7 @@ package, run this from the repository root:
 
 ```sh
 cyclonedx-py requirements requirements.lock --pyproject pyproject.toml \
-  --output-reproducible -o qualification/python-dependencies.cdx.json
+  --output-reproducible -o qualification/reports/python-dependencies.cdx.json
 ```
 
 The project metadata supplies the package name and license. The reference stack has no

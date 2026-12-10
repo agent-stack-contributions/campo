@@ -155,11 +155,11 @@ mise install --locked
 mise run setup
 ```
 
-Copy the [single-host starter inventory](inventory/single-host/hosts.yml) outside the
-checkout. It declares Paperclip, Zulip, one Hermes profile and Forgejo. Follow the
-[starter setup](docs/configuration.md#prepare-the-starter-inventory) to fill in
-addresses, model settings, service files and encrypted secret references. Hindsight and
-telemetry are optional and start disabled.
+Copy the [single-host starter inventory](examples/host/inventory/single-host/hosts.yml)
+outside the checkout. It declares Paperclip, Zulip, one Hermes profile and Forgejo.
+Follow the [starter setup](docs/configuration.md#prepare-the-starter-inventory) to fill
+in addresses, model settings, service files and encrypted secret references. Hindsight
+and telemetry are optional and start disabled.
 
 Use the [pinned Paperclip and Hermes builds](components/build/README.md) to reproduce
 the reference deployment's runtime changes and enable managed hiring. Use a disposable

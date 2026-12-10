@@ -9,7 +9,7 @@ release_tools:
     version: 7.2.1
     command:
       cyclonedx-py requirements requirements.lock --output-reproducible -o
-      qualification/python-dependencies.cdx.json
+      qualification/reports/python-dependencies.cdx.json
     coverage:
       Pinned default Python and development requirements; not a complete native
       container or optional-feature dependency graph

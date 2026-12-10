@@ -25,7 +25,7 @@ repos:
         name: Format authored documents and data
         entry: mise exec -- prettier --config .prettierrc.json --write --ignore-unknown
         language: system
-        exclude: ^(deploy/|inventory/|qualification/(?!(README\.md$|ci/))|\.vale/)|package-lock\.json$
+        exclude: ^(deploy/|examples/host/inventory/|qualification/(?!(README\.md$|ci/))|\.vale/)|package-lock\.json$
         types:
           - text
       - id: ansible-format
@@ -33,7 +33,7 @@ repos:
         entry:
           mise exec -- ansible-lint --config-file .ansible-lint --offline --fix=yaml
         language: system
-        files: ^(deploy|inventory)/.*\.ya?ml$
+        files: ^(deploy|examples/host/inventory)/.*\.ya?ml$
       - id: readme-structure
         name: README reader structure
         entry: mise exec -- node qualification/quality/check-readme.mjs

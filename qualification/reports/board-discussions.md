@@ -1,7 +1,7 @@
 # Board discussion rehearsal
 
 On 2026-12-05, a disposable Lima sandbox ran real Zulip, Hermes and Paperclip.
-The [development seed](../examples/sandbox/campo-development.yml) enrolled the
+The [development seed](../../examples/sandbox/campo-development.yml) enrolled the
 board when the first repository was imported. The configured model powered the Hermes
 replies. The two meetings discussed the order of sections in a fixture README.
 
@@ -84,9 +84,9 @@ Zulip returned the minutes. The chair approved no shell commands.
 
 ## Repeat the rehearsal
 
-Use the [development sandbox setup](../docs/development-organization.md#start-the-team)
+Use the [development sandbox setup](../../docs/development-organization.md#start-the-team)
 with an approved model endpoint and a throwaway repository. Start a discussion
-using the [board commands](../components/governance/board/README.md#hold-an-ad-hoc-meeting).
+using the [board commands](../../components/governance/board/README.md#hold-an-ad-hoc-meeting).
 
 1. Check that the lead mentions the heads in Zulip, the heads answer there, and
    the secretary posts minutes from its own account.

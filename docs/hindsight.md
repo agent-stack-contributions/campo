@@ -32,10 +32,11 @@ Prepare the offline artifacts under an operator-owned directory.
    `hindsight_tool_cache` with the archives for the pinned version in the package
    manager's `fetch-<sha256>` layout. Hermes checks and installs them during the offline
    build.
-4. Copy [the Hindsight inventory example](../inventory/hindsight/hosts.yml) to your
-   private inventory. Fill in the database connection and keys using the
-   [Vault example](../inventory/vault.example.yml). Run `openssl rand -hex 32` once per
-   tenant. Use underscores in tenant names.
+4. Copy
+   [the Hindsight inventory example](../examples/host/inventory/hindsight/hosts.yml) to
+   your private inventory. Fill in the database connection and keys using the
+   [Vault example](../examples/host/inventory/vault.example.yml). Run
+   `openssl rand -hex 32` once per tenant. Use underscores in tenant names.
 5. Keep the API on loopback. Supply a checked private HTTPS ingress for role containers
    that reach it across hosts or network namespaces. The example renders a dedicated
    virtual host into an existing Nginx installation. Use the site TLS certificate and
