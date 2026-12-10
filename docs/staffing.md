@@ -1,6 +1,6 @@
 # Staffing contract
 
-Status: Milestone 3. `campo_app/sandbox/staffing.py` and the `./campo sandbox staff`
+Status: Milestone 3. `control_plane/sandbox/staffing.py` and the `./campo sandbox staff`
 commands follow this page. Change this page in the same pull request as any change to
 the contract.
 
@@ -20,14 +20,14 @@ same request to Paperclip's native `agent-hires` route. Paperclip checks it, and
 managed-profile lifecycle sets up the whole teammate in one pass. Nobody has to run
 `apply` again after a hire.
 
-| Concern                                                       | Owner                                           |
-| ------------------------------------------------------------- | ----------------------------------------------- |
-| Who is on the team, with role, seniority, model, instructions | Paperclip agent record                          |
-| Hire checks and fields that never change                      | Paperclip, through the Campo staffing patch     |
-| Model catalog, role pools, Forgejo access per pool            | Sandbox YAML, rendered by `apply`               |
-| Model config, SOUL with manager brief, Paperclip key          | `staffing.settle` after the profile is ready    |
-| Forgejo account, team and token                               | Forgejo access plugin, `preparing` phase        |
-| `staff list`, `staff add`, `staff remove`                     | A thin CLI over `campo_app/sandbox/staffing.py` |
+| Concern                                                       | Owner                                               |
+| ------------------------------------------------------------- | --------------------------------------------------- |
+| Who is on the team, with role, seniority, model, instructions | Paperclip agent record                              |
+| Hire checks and fields that never change                      | Paperclip, through the Campo staffing patch         |
+| Model catalog, role pools, Forgejo access per pool            | Sandbox YAML, rendered by `apply`                   |
+| Model config, SOUL with manager brief, Paperclip key          | `staffing.settle` after the profile is ready        |
+| Forgejo account, team and token                               | Forgejo access plugin, `preparing` phase            |
+| `staff list`, `staff add`, `staff remove`                     | A thin CLI over `control_plane/sandbox/staffing.py` |
 
 ## The commands
 

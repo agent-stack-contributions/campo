@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from campo_app.sandbox import lifecycle, settings, state
+from control_plane.sandbox import lifecycle, settings, state
 from tests.test_sandbox_lifecycle import NEW, OLD, lab  # noqa: F401 (fixture)
 
 # An M2-era record: no state_version and the VM base kept at the top level.

@@ -4,7 +4,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from campo_app.sandbox import cache, install
+from control_plane.sandbox import cache, install
 
 RECIPE = install.ROOT / "components/build"
 USAGE_PATCHES = (

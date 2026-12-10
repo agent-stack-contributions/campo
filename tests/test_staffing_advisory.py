@@ -9,8 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from campo_app.advisory.fixture_input import SETUP_FIELDS, epoch, project
-from campo_app.advisory.report import (
+from control_plane.advisory.fixture_input import SETUP_FIELDS, epoch, project
+from control_plane.advisory.report import (
     Window,
     candidate,
     decide,
@@ -360,11 +360,11 @@ def test_fixture_uses_its_own_capture_time():
 
 def test_advisory_runs_with_only_python_and_the_report_package(tmp_path):
     shutil.copyfile(ROOT / "campo", tmp_path / "campo")
-    package = tmp_path / "campo_app"
+    package = tmp_path / "control_plane"
     package.mkdir()
-    shutil.copyfile(ROOT / "campo_app" / "__init__.py", package / "__init__.py")
+    shutil.copyfile(ROOT / "control_plane" / "__init__.py", package / "__init__.py")
     shutil.copytree(
-        ROOT / "campo_app" / "advisory",
+        ROOT / "control_plane" / "advisory",
         package / "advisory",
         ignore=shutil.ignore_patterns("__pycache__"),
     )

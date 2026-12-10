@@ -4,8 +4,8 @@ from unittest.mock import Mock, call
 
 import pytest
 
-from campo_app.sandbox import forge, services
-from campo_app.sandbox.handoff import BASE_REF
+from control_plane.sandbox import forge, services
+from control_plane.sandbox.handoff import BASE_REF
 
 BASE = "a" * 40
 
@@ -82,7 +82,7 @@ def test_add_protects_and_checks_the_imported_ref(repo, tmp_path, monkeypatch, r
     monkeypatch.setattr(forge.Repository, "protect", steps.protect)
     steps.owned.side_effect = [owned(repo, empty=True), owned(repo, empty=False)]
     monkeypatch.setattr(forge.Repository, "require_owned", steps.owned)
-    monkeypatch.setattr("campo_app.sandbox.services.time.sleep", steps.sleep)
+    monkeypatch.setattr("control_plane.sandbox.services.time.sleep", steps.sleep)
 
     forge.add(repo, tmp_path, BASE, bundle)
 
@@ -422,7 +422,7 @@ def test_an_unconfigured_repository_never_reads_check_statuses(
 
 
 def test_admission_reads_the_opt_in_from_the_saved_policy(monkeypatch, tmp_path):
-    from campo_app.sandbox import actions
+    from control_plane.sandbox import actions
 
     monkeypatch.setattr(forge, "PRIVATE", tmp_path)
     api = services.Api("http://127.0.0.1:3000")

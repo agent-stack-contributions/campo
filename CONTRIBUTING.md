@@ -14,6 +14,27 @@ decision it protects and who has the authority to make it.
 Describe what the current release does in guides and examples. Call future behavior a
 goal until people can use it.
 
+## Repository layout
+
+Keep user-facing configuration separate from implementation, and encapsulate each stack
+provider inside its own directory so you can swap or compare providers with minimal
+changes elsewhere:
+
+- `docs/` and `examples/`: end-user guides and copyable starter configs
+  (`examples/sandbox/` and `examples/host/`). Keep runtime scripts and test fixtures out
+  of `examples/`.
+- `config/`: declarative stack catalog, component pins (`config/catalog/`), and schemas
+  (`config/schemas/`).
+- `components/<domain>/<provider>/`: encapsulated stack integrations (such as
+  `components/agent-runtime/hermes/`, `components/orchestration/paperclip/`,
+  `components/memory/hindsight/`, `components/forge/forgejo/`,
+  `components/governance/board/`, `components/packages/repository/`, and shared image
+  build tooling in `components/build/`).
+- `deploy/`: thin Ansible playbooks and roles that wire enabled components together.
+- `control_plane/`: Python control plane grouped by capability (`routing/`,
+  `review_wake/`, `forgejo_access/`, `advisory/`, `clients/`, and `sandbox/`).
+- `tests/` and `qualification/`: automated tests, fixtures, and qualification harnesses.
+
 ## Keep the default path working
 
 Use the [reference deployment](docs/architecture.md#reference-deployment) when choosing

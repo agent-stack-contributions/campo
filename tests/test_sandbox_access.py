@@ -10,7 +10,7 @@ from unittest.mock import MagicMock, Mock
 
 import pytest
 
-from campo_app.sandbox import access, cli, health, install, settings
+from control_plane.sandbox import access, cli, health, install, settings
 
 
 def test_browser_urls_keep_app_origins_and_internal_bindings_separate(tmp_path):

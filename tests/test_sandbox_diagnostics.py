@@ -1,6 +1,6 @@
 """Diagnostics a failed sandbox update keeps for the operator."""
 
-from campo_app.sandbox import diagnostics
+from control_plane.sandbox import diagnostics
 
 
 def test_diagnostics_redact_values_but_keep_names():

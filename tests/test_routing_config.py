@@ -5,8 +5,8 @@ from typing import Any
 
 import pytest
 
-from campo_app.routing import config
-from campo_app.sandbox import models, settings
+from control_plane.routing import config
+from control_plane.sandbox import models, settings
 
 REVISION = "b" * 40
 
@@ -351,7 +351,7 @@ def test_apply_creates_the_labels_once_and_only_when_routing_is_on(tmp_path):
 
 
 def test_apply_creates_the_pool_labels(tmp_path, monkeypatch):
-    from campo_app.sandbox import delivery, install, team
+    from control_plane.sandbox import delivery, install, team
 
     monkeypatch.setattr(install, "PRIVATE", tmp_path)
     (tmp_path / "team").mkdir()
@@ -372,7 +372,7 @@ def test_apply_creates_the_pool_labels(tmp_path, monkeypatch):
 
 
 def test_apply_creates_nothing_before_the_team_is_set_up(tmp_path, monkeypatch):
-    from campo_app.sandbox import delivery, install
+    from control_plane.sandbox import delivery, install
 
     monkeypatch.setattr(install, "PRIVATE", tmp_path)
     api = FakeApi()

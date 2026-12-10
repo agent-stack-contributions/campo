@@ -4,10 +4,17 @@ Read the [Campo vision](docs/vision.md), the
 [reference architecture](docs/architecture.md#reference-deployment), and the
 [contributor guide](CONTRIBUTING.md) before changing how Campo installs or runs.
 
-- Keep the sandbox and host deployments on the shared recipes and component pins.
-- Group Python code by capability under `campo_app/`. Keep helpers beside the features
-  that use them. Shared capabilities must run independently of sandbox code. Keep code
-  that serves a single deployment recipe beside that recipe.
+- Keep the sandbox and host deployments on the shared components (`components/`) and
+  pins (`config/catalog/`).
+- Encapsulate each stack provider under `components/<domain>/<provider>/` (for example,
+  `components/memory/hindsight/`, `components/agent-runtime/hermes/`) with minimal
+  interfaces to other domains so you can swap or compare providers as siblings.
+- Group Python control-plane code by capability under `control_plane/`. Keep helpers
+  beside the features that use them. Shared capabilities must run independently of
+  `control_plane/sandbox/`. Keep code that serves a single component beside that
+  component under `components/`.
+- Keep `examples/` limited to copyable end-user starter configurations
+  (`examples/sandbox/` and `examples/host/`). Put test fixtures under `tests/fixtures/`.
 - Use native platform settings and integrations. When someone enables a feature, its
   dependencies belong in the same apply path.
 - Put site choices in YAML and keep credentials in private files or secret stores. Keep

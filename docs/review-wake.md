@@ -63,7 +63,7 @@ no write at all.
 
 ```sh
 CAMPO_FORGEJO_TOKEN=... PAPERCLIP_API_KEY=... PAPERCLIP_API_URL=... \
-  python -m campo_app.review_wake.reconcile \
+  python -m control_plane.review_wake.reconcile \
   --forgejo http://forgejo:3000 --repository campo-team/campo \
   --company <company-id> --project <project-id> --reviewer-pool qa \
   --routing <routing.json> --lead <agent-id> --sla-hours 24
@@ -106,8 +106,8 @@ Paperclip refuses `PATCH` to `in_review` with
 it, and it has no project-level or company-level default. So every issue the check
 creates carries `reviewPolicy: not_creator` and an `executionPolicy` review stage naming
 the head's reviewer, and every Campo creation path uses the same helper
-(`campo_app.review_wake/policy.py`). The backfill stamps open issues created before that
-rule at the start of each run; it skips its own `PR-` issues, and an issue already
+(`control_plane.review_wake/policy.py`). The backfill stamps open issues created before
+that rule at the start of each run; it skips its own `PR-` issues, and an issue already
 assigned to the reviewer gets the lead instead, because a stage participant may not be
 the issue's own assignee.
 

@@ -19,17 +19,17 @@ if __name__ == "__main__":
 
     if sys.argv[1:2] == ["advisory"]:
         sys.dont_write_bytecode = True
-        from campo_app.advisory.cli import main as advisory_main
+        from control_plane.advisory.cli import main as advisory_main
 
         advisory_main(sys.argv[2:])
     elif sys.argv[1:2] == ["advisory-trace"]:
         sys.dont_write_bytecode = True
-        from campo_app.advisory.trace import main as trace_main
+        from control_plane.advisory.trace import main as trace_main
 
         trace_main(sys.argv[2:])
     elif sys.argv[1:2] == ["advisory-aggregate"]:
         sys.dont_write_bytecode = True
-        from campo_app.advisory.identity import main as aggregate_main
+        from control_plane.advisory.identity import main as aggregate_main
 
         aggregate_main(sys.argv[2:])
     elif sys.argv[1:] in (["-h"], ["--help"]):
@@ -41,6 +41,6 @@ if __name__ == "__main__":
         parser.parse_args()
     else:
         # Keep the sandbox parser responsible for its existing commands and errors.
-        from campo_app.sandbox.cli import main
+        from control_plane.sandbox.cli import main
 
         main()

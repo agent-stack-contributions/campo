@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from campo_app.sandbox import actions, organization, settings
+from control_plane.sandbox import actions, organization, settings
 
 REVISION = "a" * 40
 

@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from campo_app.sandbox import cli, handoff, lifecycle, services, sync_review, team
+from control_plane.sandbox import cli, handoff, lifecycle, services, sync_review, team
 
 OLD = "a" * 40
 HEAD = "b" * 40
@@ -107,7 +107,9 @@ def lab(tmp_path, monkeypatch):
         monkeypatch.setattr(sandbox, name, lambda *args, **kwargs: None)
     monkeypatch.setattr(sandbox, "instance_status", lambda: None)
     monkeypatch.setattr(sandbox, "checkout_revision", lambda: OLD)
-    monkeypatch.setattr("campo_app.sandbox.access.directory", lambda *args: tmp_path)
+    monkeypatch.setattr(
+        "control_plane.sandbox.access.directory", lambda *args: tmp_path
+    )
     return sandbox
 
 

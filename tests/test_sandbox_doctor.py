@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from campo_app.forgejo_access import check
-from campo_app.sandbox import cli, doctor, sync_review, team
+from control_plane.forgejo_access import check
+from control_plane.sandbox import cli, doctor, sync_review, team
 from tests.test_forgejo_access_check import REPO, Forge
 
 LEAD = "11111111-1111-4111-8111-111111111111"
@@ -221,7 +221,7 @@ def test_collect_changes_nothing(tmp_path, monkeypatch):
     monkeypatch.setattr(
         doctor, "forgejo_operator", lambda directory, origin=None: Operator()
     )
-    from campo_app.sandbox import lead_access
+    from control_plane.sandbox import lead_access
 
     monkeypatch.setattr(lead_access, "profile_token", lambda: "dev-token")
     forge = Forge()
@@ -283,7 +283,7 @@ def test_an_unreadable_lead_token_fails_that_role_and_the_rest_still_runs(
     monkeypatch.setattr(doctor, "forgejo_operator", lambda d, origin=None: Operator())
     monkeypatch.setattr(team, "ORGANIZATION", REPO.split("/")[0])
     monkeypatch.setattr(doctor, "ROOT", tmp_path)
-    from campo_app.sandbox import lead_access
+    from control_plane.sandbox import lead_access
 
     def broken():
         raise RuntimeError("Sandbox Docker exec failed with exit 1.")

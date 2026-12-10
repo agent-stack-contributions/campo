@@ -5,7 +5,7 @@ import subprocess
 
 import pytest
 
-from campo_app.sandbox import cli, handoff
+from control_plane.sandbox import cli, handoff
 
 
 def repository(path):

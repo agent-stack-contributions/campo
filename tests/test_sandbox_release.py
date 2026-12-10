@@ -5,7 +5,7 @@ import subprocess
 
 import pytest
 
-from campo_app.sandbox import cache, release
+from control_plane.sandbox import cache, release
 
 
 @pytest.mark.parametrize("layout", [release.LEGACY_DIR, release.PACKAGE_DIR])
@@ -50,7 +50,7 @@ def test_package_move_preserves_prepared_input_digest():
     moved_cli = cache.PAPERCLIP_CLI_INPUT
     files[old_cli] = b"def helper():\n    from sandbox.install import ROOT, run\n"
     files[moved_cli] = files[old_cli].replace(
-        b"from sandbox.", b"from campo_app.sandbox."
+        b"from sandbox.", b"from control_plane.sandbox."
     )
 
     previous = cache.digest_inputs(

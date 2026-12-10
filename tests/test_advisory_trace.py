@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from campo_app.advisory import trace
+from control_plane.advisory import trace
 
 ISSUE = {
     "identifier": "CAM-1",

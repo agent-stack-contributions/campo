@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from campo_app.sandbox import cli, services, staff, staffing, team
+from control_plane.sandbox import cli, services, staff, staffing, team
 
 LEAD = "8c3e0b3c-1b1f-4a2b-9d5e-1f2a3b4c5d6e"
 REVIEWER = "1f0a3890-969d-34a2-0595-0d3cac28b2fd"
@@ -333,7 +333,7 @@ def test_retired_identity_is_refused_even_when_paperclip_hides_terminated(tmp_pa
 def test_settle_checks_model_against_policy_catalog(tmp_path, monkeypatch):
     from unittest.mock import Mock
 
-    from campo_app.sandbox import hermes_dashboard, team
+    from control_plane.sandbox import hermes_dashboard, team
 
     agent_id = "11111111-1111-1111-1111-111111111111"
     profile = "paperclip-" + agent_id

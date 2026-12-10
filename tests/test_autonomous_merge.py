@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from campo_app.clients.forgejo import ForgejoClient
-from campo_app.review_wake import merge
-from campo_app.sandbox import delivery, merger
+from control_plane.clients.forgejo import ForgejoClient
+from control_plane.review_wake import merge
+from control_plane.sandbox import delivery, merger
 
 ROOT = Path(__file__).resolve().parents[1]
 HEAD = "b" * 40
@@ -45,7 +45,7 @@ def approval(login=f"pc-{OTHER}", state="APPROVED", commit=HEAD, **extra):
 
 
 GREEN = [{"id": 1, "context": "campo/check", "status": "success"}]
-SAFE = [{"filename": "campo_app/x.py"}]
+SAFE = [{"filename": "control_plane/x.py"}]
 
 
 def decide(pr=None, reviews=None, statuses=GREEN, files=SAFE, **options):
@@ -138,7 +138,7 @@ def test_the_old_path_of_a_rename_is_gated_too():
 
 
 @pytest.mark.parametrize(
-    "path", ["docs/mise.toml.md", "campo_app/catalog.py", "x/mise.toml"]
+    "path", ["docs/mise.toml.md", "control_plane/catalog.py", "x/mise.toml"]
 )
 def test_look_alike_paths_are_not_gated(path):
     assert not merge.gated(path)
@@ -172,7 +172,7 @@ def test_codeowners_patterns_match_what_gated_says():
         "pyproject.toml",
         "deploy/x",
         "docs/mise.toml",
-        "campo_app/a.py",
+        "control_plane/a.py",
         "README.md",
     ]
     for path in probes:

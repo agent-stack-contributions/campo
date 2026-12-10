@@ -1,6 +1,6 @@
 """Review-wake classification, check-status, pagination, and scope tests."""
 
-from campo_app.review_wake import reconcile, states
+from control_plane.review_wake import reconcile, states
 from tests.test_review_wake import (
     AGENT,
     HEAD,

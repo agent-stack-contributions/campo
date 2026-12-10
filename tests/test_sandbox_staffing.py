@@ -5,7 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from campo_app.sandbox import (
+from control_plane.sandbox import (
     board,
     managed_models,
     models,
@@ -254,7 +254,7 @@ def managed(agent_id, name, **extra):
 
 
 def team_directory(tmp_path, routes, seeded, roles):
-    from campo_app.sandbox import team
+    from control_plane.sandbox import team
 
     directory = tmp_path / "team"
     directory.mkdir()

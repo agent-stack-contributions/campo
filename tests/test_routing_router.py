@@ -7,10 +7,10 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from campo_app.review_wake import reconcile
-from campo_app.routing import config as routing_config
-from campo_app.routing import router
-from campo_app.sandbox import delivery
+from control_plane.review_wake import reconcile
+from control_plane.routing import config as routing_config
+from control_plane.routing import router
+from control_plane.sandbox import delivery
 
 NOW = datetime(2026, 12, 9, 5, 0, tzinfo=UTC)
 LIMIT = "HTTP 429: Incomplete upstream response (status 429): resets 7:50am (UTC)"
@@ -384,7 +384,7 @@ def test_a_malformed_config_is_reported_and_never_raises(tmp_path, config):
 
 
 def test_the_reviewer_pool_skips_a_cooled_member_from_the_same_ledger():
-    from campo_app.review_wake import pool
+    from control_plane.review_wake import pool
 
     desk = Desk(TEAM, [], [limit_run("id-nia")])
     roster = pool.build(desk, "co", ROUTING, "engineer", NOW)
@@ -399,7 +399,7 @@ def test_the_reviewer_pool_skips_a_cooled_member_from_the_same_ledger():
 
 
 def test_truncated_lookback_holds_routing(monkeypatch):
-    from campo_app.routing import availability
+    from control_plane.routing import availability
 
     monkeypatch.setattr(
         availability, "lookback", lambda fetch, now, max_hours: ([], True)

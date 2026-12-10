@@ -5,7 +5,7 @@ from unittest.mock import Mock, call
 
 import pytest
 
-from campo_app.sandbox import lead_access, team
+from control_plane.sandbox import lead_access, team
 
 
 @pytest.mark.parametrize(
@@ -89,8 +89,8 @@ def test_standing_key_requires_the_ready_gateway_project_lead(
 
 
 def test_model_only_re_enrolls_standing_lead_when_repo_admitted(tmp_path, monkeypatch):
-    from campo_app.sandbox import guest as guest_ops
-    from campo_app.sandbox import install, settings
+    from control_plane.sandbox import guest as guest_ops
+    from control_plane.sandbox import install, settings
 
     private = tmp_path / "private"
     state = tmp_path / "state"
@@ -136,8 +136,8 @@ def test_model_only_re_enrolls_standing_lead_when_repo_admitted(tmp_path, monkey
 
 
 def test_vault_only_re_enrolls_standing_lead_when_repo_admitted(tmp_path, monkeypatch):
-    from campo_app.sandbox import approvals, install, settings, vault
-    from campo_app.sandbox import guest as guest_ops
+    from control_plane.sandbox import approvals, install, settings, vault
+    from control_plane.sandbox import guest as guest_ops
 
     private = tmp_path / "private"
     state = tmp_path / "state"

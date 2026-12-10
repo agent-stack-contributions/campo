@@ -1,0 +1,226 @@
+"""Export or admit release inputs built in an empty, connected Lima builder."""
+
+import argparse
+import json
+import os
+import re
+import shutil
+import tarfile
+from pathlib import Path
+from typing import Any
+
+from control_plane.sandbox import cache, install, paperclip_cli
+from control_plane.sandbox.cache import image_id
+
+
+def image_refs(specs: dict[str, Any], proxy: str) -> set[str]:
+    return {
+        specs["paperclip"]["database_image"],
+        specs["forgejo"]["image"],
+        *specs["zulip"]["images"].values(),
+        proxy,
+    }
+
+
+def alias(ref: str) -> str:
+    if not re.fullmatch(r".+@sha256:[a-f0-9]{64}", ref):
+        raise RuntimeError("Offline images must be pinned by a registry digest.")
+    return "campo-offline/" + ref.split("@sha256:")[1] + ":pinned"
+
+
+def read_manifest(path: Path) -> dict[str, Any]:
+    metadata: dict[str, Any] = json.loads(path.read_text())
+    if not metadata.get("managed_hermes_image"):
+        raise RuntimeError(
+            "This offline dependency bundle predates managed Hermes. "
+            "Rebuild it for the target Campo revision."
+        )
+    return metadata
+
+
+def export(destination: Path) -> None:
+    install.require_guest()
+    install.require_empty_disk(prepared=True)
+    metadata = read_manifest(cache.PREPARED / "manifest.json")
+    if metadata["inputs"] != cache.input_digest(install.ROOT):
+        raise RuntimeError(
+            "Prepare the builder from the exact target before exporting."
+        )
+    directory = cache.PREPARED / "bundle"
+    directory.mkdir(exist_ok=True)
+    wheels = directory / "wheels"
+    wheels.mkdir(exist_ok=True)
+    install.run(
+        str(install.HOME / "venv/bin/pip"),
+        "download",
+        "--only-binary=:all:",
+        "--require-hashes",
+        "-r",
+        "requirements.lock",
+        "--dest",
+        str(wheels),
+    )
+    specs, proxy = cache.manifests()
+    images = {}
+    for ref in sorted(image_refs(specs, proxy)):
+        install.run("docker", "tag", ref, alias(ref))
+        images[ref] = image_id(ref)
+    runtime = cache.STANDING_HERMES_TAG
+    if cache.managed_hermes(cached=True) != metadata["managed_hermes_image"]:
+        raise RuntimeError(
+            "Prepared managed Hermes does not match the builder manifest."
+        )
+    if image_id(runtime) != metadata["hermes_image"]:
+        raise RuntimeError(
+            "Prepared Hermes runtime does not match the builder manifest."
+        )
+    if (
+        cache.paperclip_runtime(specs["paperclip"], cached=True)
+        != metadata["paperclip_image"]
+    ):
+        raise RuntimeError(
+            "Prepared Paperclip runtime does not match the builder manifest."
+        )
+    archive = directory / "images.tar"
+    install.run(
+        "docker",
+        "image",
+        "save",
+        "-o",
+        str(archive),
+        runtime,
+        cache.PAPERCLIP_RUNTIME_TAG,
+        cache.MANAGED_HERMES_TAG,
+        *sorted({alias(ref) for ref in images}),
+    )
+    manifest = directory / "manifest.json"
+    manifest.write_text(json.dumps(metadata | {"images": images}) + "\n")
+    with tarfile.open(destination, "w") as output:
+        for name, path in {
+            "manifest.json": manifest,
+            "images.tar": archive,
+            "wheels": wheels,
+            "collections": install.HOME / "collections",
+            "paperclip": cache.PREPARED / "paperclip",
+            paperclip_cli.NAME: cache.PREPARED / paperclip_cli.NAME,
+            "zulip": cache.PREPARED / "zulip",
+        }.items():
+            output.add(path, arcname=name)
+
+
+def reuse(directory: Path, previous: Path) -> bool:
+    stage = directory / "inputs"
+    expected = cache.input_digest(install.ROOT)
+    for candidate in (stage, previous):
+        if not (candidate / ".admitted").is_file():
+            continue
+        manifest = json.loads((candidate / "manifest.json").read_text())
+        if manifest["inputs"] != expected or not manifest.get("managed_hermes_image"):
+            continue
+        if candidate != stage:
+            if stage.exists():
+                return False
+            stage.symlink_to(candidate.resolve(), target_is_directory=True)
+        return True
+    return False
+
+
+def prepare_inputs(directory: Path, stage: Path) -> None:
+    if stage.is_symlink():
+        stage.unlink()
+    elif stage.exists():
+        shutil.rmtree(stage)
+    temporary = directory / "inputs.tmp"
+    if temporary.exists():
+        shutil.rmtree(temporary)
+    temporary.mkdir(mode=0o700)
+    with tarfile.open(directory / "inputs.tar") as archive:
+        archive.extractall(temporary, filter="data")
+    temporary.replace(stage)
+
+
+def admit(directory: Path) -> tuple[dict[str, Any], Path, dict[str, Any], str]:
+    stage = directory / "inputs"
+    admitted = (stage / ".admitted").is_file()
+    if not admitted:
+        prepare_inputs(directory, stage)
+    metadata = read_manifest(stage / "manifest.json")
+    if metadata["inputs"] != cache.input_digest(install.ROOT):
+        raise RuntimeError(
+            "Offline dependency bundle does not match the target release pins."
+        )
+    interpreter = stage / "venv/bin/python"
+    if not admitted:
+        install.run("python3", "-m", "venv", str(stage / "venv"))
+        install.run(
+            str(interpreter),
+            "-m",
+            "pip",
+            "install",
+            "--no-index",
+            "--require-hashes",
+            "--find-links",
+            str(stage / "wheels"),
+            "-r",
+            "requirements.lock",
+        )
+    specs, proxy = cache.manifests(interpreter)
+    validate_sources(stage, specs)
+    paperclip_cli.validate(stage / paperclip_cli.NAME)
+    refs = image_refs(specs, proxy)
+    if set(metadata["images"]) != refs:
+        raise RuntimeError("Offline archive does not cover the pinned service images.")
+    if not admitted:
+        install.run("docker", "image", "load", "-i", str(stage / "images.tar"))
+    for ref in refs:
+        if image_id(alias(ref)) != metadata["images"][ref]:
+            raise RuntimeError(
+                "Loaded image does not match the offline builder receipt."
+            )
+    validate_runtimes(metadata, specs)
+    if not admitted:
+        (stage / ".admitted").touch()
+        (stage / "images.tar").unlink()
+    (directory / "inputs.tar").unlink(missing_ok=True)
+    return metadata, stage, specs, proxy
+
+
+def validate_runtimes(metadata: dict[str, Any], specs: dict[str, Any]) -> None:
+    image_id(metadata["hermes_image"])
+    if cache.managed_hermes(cached=True) != metadata["managed_hermes_image"]:
+        raise RuntimeError("Loaded managed Hermes does not match the builder manifest.")
+    if (
+        cache.paperclip_runtime(specs["paperclip"], cached=True)
+        != metadata["paperclip_image"]
+    ):
+        raise RuntimeError(
+            "Loaded Paperclip runtime does not match the builder manifest."
+        )
+
+
+def validate_sources(stage: Path, specs: dict[str, Any]) -> None:
+    for name in ("paperclip", "zulip"):
+        source = stage / name
+        head = install.run(
+            "git", "-C", str(source), "rev-parse", "HEAD", capture=True
+        ).strip()
+        dirty = install.run(
+            "git",
+            "-C",
+            str(source),
+            "status",
+            "--porcelain",
+            "--untracked-files=no",
+            capture=True,
+        )
+        if head != specs[name]["revision"] or dirty:
+            raise RuntimeError(
+                f"Offline {name} checkout does not match its pinned revision."
+            )
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output", type=Path)
+    os.umask(0o077)
+    export(parser.parse_args().output)

@@ -6,7 +6,7 @@ from typing import Any, cast
 
 import pytest
 
-from campo_app.advisory import identity
+from control_plane.advisory import identity
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "tests/fixtures/advisory/trace"

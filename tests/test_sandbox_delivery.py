@@ -5,7 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from campo_app.sandbox import delivery, settings
+from control_plane.sandbox import delivery, settings
 
 REVISION = "a" * 40
 AGENT = "11111111-2222-4333-8444-555555555555"
@@ -139,7 +139,9 @@ def test_the_timer_is_armed_with_a_oneshot_and_left_alone_when_unchanged(
     service = (tmp_path / SERVICE).read_text()
     assert "Type=oneshot" in service
     assert f"EnvironmentFile={tmp_path / 'delivery.env'}" in service
-    assert "ExecStart=/usr/bin/python3 -m campo_app.review_wake.reconcile" in service
+    assert (
+        "ExecStart=/usr/bin/python3 -m control_plane.review_wake.reconcile" in service
+    )
     assert "--repository campo-team/campo" in service
     assert "--company 01fe2b7e-fca6-4c2d-849c-baae4110d27d" in service
     assert "--reviewer-pool qa" in service

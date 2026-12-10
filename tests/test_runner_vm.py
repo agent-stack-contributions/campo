@@ -10,7 +10,7 @@ from typing import Any, cast
 
 import pytest
 
-from campo_app.sandbox import actions, cli, lifecycle, runner_vm, settings, testenv
+from control_plane.sandbox import actions, cli, lifecycle, runner_vm, settings, testenv
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_ID = "sha256:" + "c" * 64
@@ -308,7 +308,7 @@ def test_destroy_stops_the_vm_before_deleting_registrations(monkeypatch, tmp_pat
 
 def test_no_repository_is_hardcoded():
     for module in ("runner_vm.py", "runner_enroll.py"):
-        text = (ROOT / "campo_app/sandbox" / module).read_text()
+        text = (ROOT / "control_plane/sandbox" / module).read_text()
         assert "campo-team/campo" not in text
         assert "ubuntu-" not in text
 

@@ -9,7 +9,7 @@ from unittest.mock import Mock
 import pytest
 from ruamel.yaml import YAML
 
-from campo_app.sandbox import cli, upgrade
+from control_plane.sandbox import cli, upgrade
 
 
 @pytest.mark.parametrize(("compose_version", "expected"), [("5.8.0", 0), ("", 42)])

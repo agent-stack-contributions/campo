@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-from campo_app.sandbox import cli, diagnostics, lifecycle, settings, tidy, upgrade
+from control_plane.sandbox import cli, diagnostics, lifecycle, settings, tidy, upgrade
 
 OLD = "a" * 40
 NEW = "b" * 40
