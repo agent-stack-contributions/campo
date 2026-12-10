@@ -1,5 +1,6 @@
 """Resolve operator-owned model connections and sandbox model selections."""
 
+import hashlib
 import ipaddress
 import re
 from pathlib import Path
@@ -28,6 +29,9 @@ EXTRA_USAGE = ("allow", "notify", "ask", "stop")
 DEFAULT_EXTRA_USAGE = "notify"
 CONNECTION = {"endpoint", "port", "transport", "api_key_file"}
 BEHAVIOR = {"name", "reasoning_effort", "context_window", "extra_usage"}
+# The quota share a route draws on. Optional: derived from the credential when
+# the catalog leaves it out. See campo_app.routing.config.
+QUOTA_GROUP = "quota_group"
 EFFORTS = {"none", "minimal", "low", "medium", "high", "xhigh", "max"}
 LOCAL = ipaddress.IPv4Address("127.0.0.1")
 LAN = tuple(
@@ -109,7 +113,9 @@ def behavior(raw: dict[str, Any]) -> dict[str, Any]:
 def resolve_model(
     value: object, directory: Path, connections: dict[str, Any]
 ) -> dict[str, Any]:
-    raw = settings.mapping(value, CONNECTION | BEHAVIOR | {"connection"}, "model")
+    raw = settings.mapping(
+        value, CONNECTION | BEHAVIOR | {"connection", QUOTA_GROUP}, "model"
+    )
     alias = raw.get("connection")
     base: dict[str, Any] = {}
     if "connection" in raw:
@@ -129,12 +135,36 @@ def resolve_model(
         base.pop("endpoint", None)
         base.pop("port", None)
     model = {"transport": "chat_completions"} | base | override | behavior(raw)
+    if QUOTA_GROUP in raw:
+        model[QUOTA_GROUP] = staffing.slug(raw[QUOTA_GROUP], "model.quota_group")
     if not model.keys() & {"endpoint", "port"}:
         raise ValueError("The model needs an endpoint or port.")
     check_route(model)
     if model.get("api_key_file") is None:
         model.pop("api_key_file", None)
     return model
+
+
+def quota_group(model: dict[str, Any]) -> str:
+    """The quota share a resolved route draws on.
+
+    Two entries that share one key file -- or one Claude login -- share a
+    group, so a provider 429 on one cools the other. The catalog overrides the
+    derived group when two keys draw on one account.
+    """
+    declared = model.get(QUOTA_GROUP)
+    if isinstance(declared, str):
+        return declared
+    protocol, host, port = address(model, guest=False)
+    key = model.get("api_key_file")
+    material = "\n".join(
+        (
+            str(model.get("transport", "chat_completions")),
+            f"{protocol}://{host}:{port}",
+            str(Path(key).resolve()) if key else "",
+        )
+    )
+    return "qg-" + hashlib.sha256(material.encode()).hexdigest()[:12]
 
 
 def entry(catalog: dict[str, Any], alias: str) -> object:

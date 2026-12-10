@@ -12,13 +12,22 @@ from urllib.error import URLError
 
 import pytest
 
-from campo_app.review_wake import board, reconcile, states
+from campo_app.review_wake import board, pool, reconcile, states
 
 HEAD, OLD = "b" * 40, "a" * 40
 AGENT = "11111111-2222-4333-8444-555555555555"
 OTHER = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
 LEAD = "99999999-8888-4777-8666-555555555555"
-TARGET = reconcile.Target("campo-team/campo", "co", "proj", AGENT)
+ROSTER = pool.Roster("qa", members=(AGENT,), ranked=(AGENT,))
+
+
+def mk(roster=ROSTER, **extra):
+    return reconcile.Target(
+        "campo-team/campo", "co", "proj", "qa", roster=roster, **extra
+    )
+
+
+TARGET = mk()
 ROUTE = "/api/v1/repos/campo-team/campo"
 NOW = datetime(2026, 12, 9, 12, 0, tzinfo=UTC)
 
@@ -135,7 +144,7 @@ def test_review_that_does_not_count_still_wakes_the_reviewer(rows):
 
 def test_approved_head_wakes_the_lead_to_land_it():
     desk = Paperclip()
-    target = reconcile.Target("campo-team/campo", "co", "proj", AGENT, lead=LEAD)
+    target = mk(lead=LEAD)
     result = run(desk, [pull()], [review()], target)
     assert result == {f"PR-6@{HEAD}": "approved"}
     land = desk.one(f"PR-6@{HEAD}:land")
@@ -158,7 +167,7 @@ def test_changes_requested_wakes_the_author_and_names_the_review():
 
 def test_approval_of_an_older_commit_is_stale_and_needs_a_fresh_review():
     desk = Paperclip()
-    target = reconcile.Target("campo-team/campo", "co", "proj", AGENT, lead=LEAD)
+    target = mk(lead=LEAD)
     assert run(desk, [pull(head=OLD)], [review(commit=OLD)], target) == {
         f"PR-6@{OLD}": "approved"
     }
@@ -180,7 +189,7 @@ def test_superseded_head_task_is_closed_once():
 
 def test_superseded_land_task_is_closed_when_the_head_moves():
     desk = Paperclip()
-    target = reconcile.Target("campo-team/campo", "co", "proj", AGENT, lead=LEAD)
+    target = mk(lead=LEAD)
     run(desk, [pull(head=HEAD)], [review()], target)
     run(desk, [pull(head=OLD)], [review(commit=OLD, stale=True)], target)
     assert desk.one(f"PR-6@{HEAD}:land")["status"] == "done"
@@ -188,9 +197,7 @@ def test_superseded_land_task_is_closed_when_the_head_moves():
 
 def test_a_stalled_head_is_nudged_once_then_escalated_once():
     desk = Paperclip()
-    target = reconcile.Target(
-        "campo-team/campo", "co", "proj", AGENT, lead=LEAD, sla_hours=1
-    )
+    target = mk(lead=LEAD, sla_hours=1)
     quiet = pull(updated_at=(NOW - timedelta(minutes=90)).isoformat())
     assert run(desk, [quiet], [], target) == {f"PR-6@{HEAD}": "nudge"}
     task = desk.one(f"PR-6@{HEAD}")["id"]
@@ -204,9 +211,7 @@ def test_a_stalled_head_is_nudged_once_then_escalated_once():
 
 def test_a_reviewer_who_is_the_author_fails_loudly_instead_of_stalling():
     desk = Paperclip()
-    solo = reconcile.Target(
-        "campo-team/campo", "co", "proj", AGENT, lead=AGENT, pool=(AGENT,)
-    )
+    solo = mk(lead=AGENT)
     author = {"login": "pc-" + AGENT.replace("-", "")}
     result = run(desk, [pull(user=author)], [], solo)
     assert result[f"PR-6@{HEAD}"].startswith(reconcile.FAILED)
@@ -263,7 +268,7 @@ def test_network_and_json_errors_on_one_pr_do_not_stop_others(error):
 
 def test_a_reviewed_head_posts_nothing_new_and_only_opens_the_land_task_once():
     desk = Paperclip()
-    target = reconcile.Target("campo-team/campo", "co", "proj", AGENT, lead=LEAD)
+    target = mk(lead=LEAD)
     run(desk, [pull()], [review()], target)
     written = len(desk.sent)
     run(desk, [pull()], [review()], target)
@@ -295,18 +300,69 @@ def test_reopen_patches_before_commenting():
 def test_requested_agent_account_is_the_reviewer():
     account = "pc-" + OTHER.replace("-", "")
     requested = pull(requested_reviewers=[{"login": account}, {"login": "human"}])
-    assert reconcile.reviewer(requested, AGENT) == OTHER
-    assert (
-        reconcile.reviewer(pull(requested_reviewers=[{"login": "human"}]), AGENT)
-        == AGENT
-    )
+    assert reconcile.reviewer(requested, TARGET) == OTHER
+    human = pull(requested_reviewers=[{"login": "human"}])
+    assert reconcile.reviewer(human, TARGET) == AGENT
 
 
 def test_the_author_is_never_picked_as_the_reviewer():
     author = {"login": "pc-" + AGENT.replace("-", "")}
-    reconcile.Target("campo-team/campo", "co", "proj", OTHER, pool=(AGENT, OTHER))
-    assert reconcile.reviewer(pull(user=author), OTHER, (AGENT, OTHER)) == OTHER
-    assert reconcile.reviewer(pull(user={"login": "human"}), OTHER, (AGENT, OTHER))
+    both = mk(pool.Roster("qa", members=(AGENT, OTHER), ranked=(AGENT, OTHER)))
+    assert reconcile.reviewer(pull(user=author), both) == OTHER
+    assert reconcile.reviewer(pull(user={"login": "human"}), both) == AGENT
+
+
+COOLED = {OTHER: "tarik: quota group claude cooling until 2026-12-09T13:00Z"}
+
+
+def test_a_cooled_requested_reviewer_is_skipped_for_the_next_pool_member():
+    account = "pc-" + OTHER.replace("-", "")
+    roster = pool.Roster("qa", (AGENT, OTHER), (AGENT,), COOLED)
+    asked = pull(requested_reviewers=[{"login": account}])
+    assert reconcile.reviewer(asked, mk(roster)) == AGENT
+
+
+def test_the_head_waits_once_when_every_reviewer_is_cooling():
+    desk = Paperclip()
+    roster = pool.Roster("qa", (OTHER,), (), COOLED)
+    target = mk(roster)
+    first = run(desk, [pull()], [], target)
+    again = run(desk, [pull()], [], target)
+    assert first == again == {f"PR-6@{HEAD}": "waiting"}
+    assert f"PR-6@{HEAD}" not in desk.issues  # nobody is woken
+    tracker = desk.one("PR-6")
+    waits = [t for t in desk.bodies(tracker["id"]) if "No reviewer is available" in t]
+    assert len(waits) == 1
+    assert "tarik" in waits[0]
+    # the reset passes: the next pass opens the task for the free member
+    free = mk(pool.Roster("qa", (OTHER,), (OTHER,)))
+    assert run(desk, [pull()], [], free) == {f"PR-6@{HEAD}": "open"}
+    assert desk.one(f"PR-6@{HEAD}")["assigneeAgentId"] == OTHER
+
+
+def test_a_cooled_author_is_not_woken_for_changes():
+    desk = Paperclip()
+    author = {"login": "pc-" + OTHER.replace("-", "")}
+    rows = [review("REQUEST_CHANGES", user={"login": "reviewer"}, id=42)]
+    roster = pool.Roster("qa", (AGENT,), (AGENT,), COOLED)
+    result = run(desk, [pull(user=author)], rows, mk(roster))
+    assert result == {f"PR-6@{HEAD}": "waiting"}
+    assert "assigneeAgentId" not in desk.one("PR-6")
+    assert not [call for call in desk.sent if call[0] == "PATCH"]
+    ready = mk(pool.Roster("qa", (AGENT,), (AGENT,)))
+    assert run(desk, [pull(user=author)], rows, ready) == {
+        f"PR-6@{HEAD}": "changes-requested"
+    }
+    assert desk.one("PR-6")["assigneeAgentId"] == OTHER
+
+
+def test_the_tracker_is_assigned_to_the_lead_or_nobody():
+    desk = Paperclip()
+    run(desk, [pull()], [])
+    assert "assigneeAgentId" not in desk.one("PR-6")
+    desk = Paperclip()
+    run(desk, [pull()], [], mk(lead=LEAD))
+    assert desk.one("PR-6")["assigneeAgentId"] == LEAD
 
 
 def test_each_open_pull_request_gets_its_own_task():
@@ -381,7 +437,7 @@ def test_backfill_stamps_the_default_review_stage_exactly_once():
         "status": "todo",
         "assigneeAgentId": OTHER,
     }
-    target = reconcile.Target("campo-team/campo", "co", "proj", AGENT, lead=LEAD)
+    target = mk(lead=LEAD)
     run(desk, [pull()], [], target)
     assert desk.one("issue")["executionPolicy"] == {
         "stages": [
@@ -402,7 +458,7 @@ def test_backfill_falls_back_to_the_lead_for_an_issue_assigned_to_the_reviewer()
         "status": "todo",
         "assigneeAgentId": AGENT,
     }
-    target = reconcile.Target("campo-team/campo", "co", "proj", AGENT, lead=LEAD)
+    target = mk(lead=LEAD)
     run(desk, [pull()], [], target)
     assert desk.one("issue")["executionPolicy"]["stages"][0]["participants"] == [
         {"type": "agent", "agentId": LEAD}
@@ -420,9 +476,7 @@ def test_backfill_leaves_the_reconcilers_own_issues_alone():
 def test_wake_comments_carry_the_contract_marker_and_repeat_nothing():
     """The marker names the transition, so a second run over the same facts is silent."""
     desk = Paperclip()
-    target = reconcile.Target(
-        "campo-team/campo", "co", "proj", AGENT, lead=LEAD, sla_hours=1
-    )
+    target = mk(lead=LEAD, sla_hours=1)
     quiet = pull(updated_at=(NOW - timedelta(minutes=90)).isoformat())
     assert run(desk, [quiet], [], target) == {f"PR-6@{HEAD}": "nudge"}
     task = desk.one(f"PR-6@{HEAD}")["id"]
