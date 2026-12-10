@@ -358,7 +358,10 @@ def credentials(
     agent = identity(private, api, managed["companyId"])
     directory = private / DIRECTORY
     directory.mkdir(mode=0o700, exist_ok=True)
-    board.provision_delivery_key(directory, api, agent["id"], {"kind": UNIT})
+    # Paperclip's POST /api/agents/:id/keys only accepts scope.kind in
+    # {"standard", "task_bridge", "skill_test"}; "standard" is the general
+    # agent API key scope used by the delivery reconciler service.
+    board.provision_delivery_key(directory, api, agent["id"], {"kind": "standard"})
     key = (directory / "paperclip.token").read_text().strip()
     environment = directory / ENVIRONMENT
     environment.touch(mode=0o600)
