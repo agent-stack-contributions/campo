@@ -63,21 +63,45 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          head=$(jq -er '.workflow_run.head_sha' "$GITHUB_EVENT_PATH")
-          branch=$(jq -er '.workflow_run.head_branch' "$GITHUB_EVENT_PATH")
-          source=$(jq -er '.workflow_run.head_repository.full_name' "$GITHUB_EVENT_PATH")
-          event=$(jq -er '.workflow_run.event' "$GITHUB_EVENT_PATH")
+          # Use python3 instead of jq: the offline campo-check image omits jq, and
+          # tests/test_auto_merge.py executes this step directly in that environment.
+          head=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["workflow_run"]["head_sha"])' "$GITHUB_EVENT_PATH")
+          branch=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["workflow_run"]["head_branch"])' "$GITHUB_EVENT_PATH")
+          source=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["workflow_run"]["head_repository"]["full_name"])' "$GITHUB_EVENT_PATH")
+          event=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["workflow_run"]["event"])' "$GITHUB_EVENT_PATH")
 
+          # gh api --paginate emits concatenated JSON arrays (one per page), not a
+          # single JSON document; raw_decode parses every page, whereas json.load
+          # fails on multi-page responses.
           prs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls?state=open&base=main&per_page=100" |
-            jq -r --arg head "$head" --arg branch "$branch" --arg source "$source" \
-              --arg event "$event" --arg repo "$GITHUB_REPOSITORY" '
-                .[] | select(
-                  .draft == false and .auto_merge == null and .head.repo != null and
-                  .head.sha == $head and .head.ref == $branch and
-                  (.head.repo.full_name == $source or
-                    ($event == "pull_request_review" and $source == $repo))
-                ) | .number
-              ')
+            python3 -c '
+          import json
+          import sys
+
+          head, branch, source, event, repo = sys.argv[1:]
+          text = sys.stdin.read()
+          decoder = json.JSONDecoder()
+          index = 0
+          while True:
+              while index < len(text) and text[index].isspace():
+                  index += 1
+              if index >= len(text):
+                  break
+              pulls, index = decoder.raw_decode(text, index)
+              for pr in pulls:
+                  if (
+                      pr["draft"] is False
+                      and pr["auto_merge"] is None
+                      and pr["head"]["repo"] is not None
+                      and pr["head"]["sha"] == head
+                      and pr["head"]["ref"] == branch
+                      and (
+                          pr["head"]["repo"]["full_name"] == source
+                          or (event == "pull_request_review" and source == repo)
+                      )
+                  ):
+                      print(pr["number"])
+          ' "$head" "$branch" "$source" "$event" "$GITHUB_REPOSITORY")
 
           while IFS= read -r pr; do
             if [[ -n "$pr" ]]; then
