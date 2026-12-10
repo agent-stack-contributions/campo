@@ -205,3 +205,49 @@ def test_parse_requires_reviewer_when_enabled():
     with pytest.raises(ValueError, match=r"delivery\.reviewer"):
         delivery.parse({"enabled": True})
     assert delivery.parse({"enabled": False}) == {"enabled": False}
+
+
+def test_credentials_provisions_standard_paperclip_key_scope(tmp_path):
+    team_dir = tmp_path / "team"
+    team_dir.mkdir()
+    (team_dir / "hermes-profile-policy.json").write_text(
+        '{"companyId": "c1", "projectId": "p1", "paperclipApiUrl": "http://127.0.0.1:3100"}'
+    )
+    (team_dir / "forgejo-agent-access.json").write_text(
+        '{"companies": {"c1": {"p1": {"owner": "campo-team", "repo": "campo"}}}}'
+    )
+    token_file = tmp_path / "forgejo.token"
+    token_file.write_text("ro-secret\n")
+
+    posted_scopes: list[dict[str, object]] = []
+
+    class FakeApi:
+        def call(self, path, payload=None, method=None):
+            if path == "/api/companies/c1/agents":
+                if payload is None:
+                    return []
+                return {"id": "agent-delivery", "name": payload["name"]}
+            if path == "/api/agents/agent-delivery/keys":
+                if payload is None:
+                    return []
+                scope = payload["scope"]
+                # Mirror Paperclip's real POST /api/agents/:id/keys validation union.
+                assert scope.get("kind") in {"standard", "task_bridge", "skill_test"}
+                posted_scopes.append(scope)
+                return {"id": "key-1", "token": "pc-secret"}
+            raise AssertionError(f"Unexpected call: {method or 'GET'} {path}")
+
+    opts = delivery.credentials(
+        tmp_path,
+        {"reviewer_pool": "qa", "token_file": str(token_file)},
+        FakeApi(),
+        routing={
+            "enabled": True,
+            "pools": {"qa": {"models": ["claude-sonnet-medium"]}},
+        },
+    )
+    assert opts is not None
+    assert posted_scopes == [{"kind": "standard"}]
+    env_text = (tmp_path / "delivery" / "delivery.env").read_text()
+    assert "PAPERCLIP_API_KEY=pc-secret" in env_text
+    assert "CAMPO_FORGEJO_TOKEN=ro-secret" in env_text
