@@ -16,6 +16,7 @@ from campo_app.sandbox import (
     models,
     organization,
     settings,
+    staffing,
     team,
 )
 from tests import dashboard_fixture as dashboard
@@ -169,6 +170,13 @@ def test_model_firewall_only_admits_selected_private_addresses(tmp_path):
     )
 
 
+def serve(api):
+    """Let api.object read back the agents api.call lists."""
+    api.object.side_effect = lambda path: next(
+        agent for agent in api.call.return_value if path == f"/api/agents/{agent['id']}"
+    )
+
+
 @pytest.mark.parametrize("after_failure", [None, "retry", "revert"])
 def test_apply_updates_only_the_seeded_identity_and_retains_its_binding(
     tmp_path, monkeypatch, after_failure
@@ -197,6 +205,7 @@ def test_apply_updates_only_the_seeded_identity_and_retains_its_binding(
         profile,
         profile | {"id": "other-id", "metadata": {"campoSeedRole": "review"}},
     ]
+    serve(api)
     docker = dashboard.install(monkeypatch, managed_models)
     if after_failure is not None:
         docker.side_effect = RuntimeError("PUT /api/config returned HTTP 503")
@@ -320,6 +329,7 @@ def test_secretary_model_reaches_only_the_recorded_secretary(tmp_path, monkeypat
     impostor = secretary | {"id": "other-id", "name": "Other"}
     api = Mock()
     api.call.return_value = [secretary, impostor]
+    serve(api)
     docker = dashboard.install(monkeypatch, managed_models)
     managed_models.reconcile(directory, {"companyId": "c"}, api, default_changed=False)
     payloads = dashboard.writes(docker)
@@ -371,6 +381,7 @@ def test_reconcile_without_the_board_needs_no_secretary_record(tmp_path, monkeyp
     write_json(tmp_path / "model-keys.json", {"engineering": "coder-key"})
     api = Mock()
     api.call.return_value = [managed_agent("eng-id", "Engineering")]
+    serve(api)
     docker = dashboard.install(monkeypatch, managed_models)
     managed_models.reconcile(directory, {"companyId": "c"}, api, default_changed=False)
     assert not (directory / board.SECRETARY_RECORD).exists()
@@ -405,7 +416,7 @@ def test_board_records_its_secretary_and_the_record_chooses_its_model(
     engineering = managed_agent("eng-id", "Engineering")
     agents = {agent["id"]: agent for agent in (secretary, engineering)}
     api = Mock()
-    api.call.side_effect = lambda path: (
+    api.call.side_effect = lambda path, *_, **__: (
         [] if path.endswith("/live-runs") else list(agents.values())
     )
     api.object.side_effect = lambda route: (
@@ -414,7 +425,7 @@ def test_board_records_its_secretary_and_the_record_chooses_its_model(
         else agents[route.rsplit("/", 1)[-1]]
     )
     monkeypatch.setattr(team, "paperclip_owner", lambda *_: api)
-    monkeypatch.setattr(organization, "native_peer", lambda *_: secretary)
+    monkeypatch.setattr(staffing, "hire", lambda *_: secretary)
     docker = dashboard.install(monkeypatch, managed_models)
     roles = ("service", models.SECRETARY, "engineering")
     accounts = {role: {"email": f"{role}@example.test", "key": role} for role in roles}

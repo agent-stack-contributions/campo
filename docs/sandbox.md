@@ -445,9 +445,12 @@ local model for the lead and new hires, and Codex for review.
    `connections` in `~/.config/campo/host.yml`. Keep any existing `access` setting. Set
    your server ports and the path to the model gateway key.
 3. Set `default_model` to the entry most of the team should use. Under `agent_models`,
-   use `lead` or a peer's `id` and choose a model entry. With `board: true`,
-   `board-secretary` gives the Board Secretary its own model; otherwise it uses the
-   default, like new hires.
+   use `lead` or a peer's `id` and choose a model entry. A peer may also set `role` (a
+   lowercase slug, `peer` by default); a role name under `agent_models` sets the model
+   for every seeded peer in that role pool, and `secretary` does the same for the Board
+   Secretary. An agent's own ID wins over its role, and the role wins over the default.
+   A peer ID can't equal a role pool name. With `board: true`, `board-secretary` gives
+   the Board Secretary its own model; otherwise it uses the default, like new hires.
 4. Run `sandbox review` and `sandbox apply`. Keep the same `organization` block when
    updating an existing team. The first repository import creates the peers. Apply the
    same YAML again to change their model settings. Wait for active Paperclip work and
@@ -941,3 +944,27 @@ git fetch ../campo-review/my-app.git submission
 The `submission` branch has new commit IDs and the same file contents as `candidate`.
 The original `candidate` keeps the sandbox authors and any commit signatures. Review
 `submission` before opening a pull request through your usual Git hosting account.
+
+## Staffing and saved state
+
+Paperclip decides who is on the team. The sandbox YAML supplies role pools, the model
+catalog and infrastructure policy, never a second roster. Every managed Hermes agent
+Campo creates (seeded peers and the Board Secretary) goes through one function,
+`campo_app/sandbox/staffing.py: hire`. It uses Paperclip's native `agent-hires` route
+with `adapterType: hermes_gateway` and `managedProfile: true`, and it does nothing if
+the identity already exists. A future `sandbox staff add` must call the same function.
+
+Each agent carries `campoIdentity` (a stable lowercase slug, unique in the company and
+never changed once set) and `campoRole` (its role pool, which can change). Campo also
+keeps writing `campoSeedRole` with the identity's value, because earlier revisions find
+seeded agents by it and would otherwise seed duplicates after a downgrade. Metadata
+updates keep every other key. An agent with no identity stays unclassified and gets the
+default model. The next apply adds the new keys to agents that had `campoSeedRole`.
+
+The saved record `<name>.json` in the state directory has a top-level `state_version`. A
+record without one is version 1, the layout before this field. Reading migrates it in
+memory, so `status` and `doctor` never write it. A successful `apply` saves the migrated
+record, after copying the old file once to `<name>.json.v1.bak`; restore from that copy
+if you need to go back to an older Campo. Campo refuses a record newer than itself. The
+model, route and policy files inside the guest are rebuilt from the YAML on every apply
+and have no version.

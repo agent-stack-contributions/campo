@@ -4,6 +4,10 @@
 
 The owner must approve the first public release.
 
+- Give sandbox agents a stable `campoIdentity` and a `campoRole`, and let `agent_models`
+  set a model per role pool or per agent. One staffing function creates seeded peers and
+  the Board Secretary through Paperclip's native hire route. Saved sandbox state now has
+  a `state_version`; the first apply after upgrading keeps a `.v1.bak` copy.
 - Stop a wake loop in the Paperclip report tool. Paperclip wakes an agent each time an
   issue enters `blocked` while every linked blocker is already done, so a rejected
   `in_review` followed by a `blocked` report re-woke it 130+ times on CAM-22. The tool

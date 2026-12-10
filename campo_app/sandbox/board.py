@@ -14,6 +14,7 @@ from campo_app.sandbox import (
     models,
     organization,
     settings,
+    staffing,
     team,
 )
 from campo_app.sandbox.services import BOT_NAME, Api, find_or_create, wait, zulip_owner
@@ -89,12 +90,14 @@ def reconcile(inventory: dict[str, Any], tools: Path) -> None:
 
 def roster(api: Api, managed: dict[str, Any], peers: dict[str, str]) -> dict[str, Any]:
     company = managed["companyId"]
-    secretary = organization.native_peer(
+    secretary = staffing.hire(
         api,
         company,
         {
-            "id": SECRETARY,
+            "identity": SECRETARY,
+            "role": staffing.SECRETARY_ROLE,
             "name": SECRETARY_NAME,
+            "reports_to": None,
         },
     )
     secretary = wait(
@@ -193,10 +196,7 @@ def connect_worker(
     # Saved settings only let us skip the restart if the adapter connected.
     if unchanged and board_chat.connected(directory, agent):
         return
-    if (
-        not unchanged
-        and (agent.get("metadata") or {}).get("campoSeedRole") == SECRETARY
-    ):
+    if not unchanged and staffing.identity_of(agent) == SECRETARY:
         board_chat.install_secretary(directory, agent)
     board_chat.worker(directory, agent, environment)
     settings.atomic_json(state, applied | {agent_id: fingerprint})
