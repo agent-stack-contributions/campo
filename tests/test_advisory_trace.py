@@ -41,7 +41,7 @@ def test_full_trace() -> None:
     assert result["task"] == {"id": "CAM-1", "title": "Demo"}
     assert result["elapsed_seconds"] == 3600
     assert result["owner_relay_count"] == 1
-    assert result["cost"] == {"usd": 0.75, "runs_reporting": 2, "runs_total": 3}
+    assert result["billed_usd"] == {"usd": 0.75, "runs_reporting": 2, "runs_total": 3}
     assert result["reviews"]["rounds"] == 2
     assert result["reviews"]["verdicts"][1]["reviewer"] == "unknown"
     assert [(a["agent_name"], a["model"], a["runs"]) for a in result["agents"]] == [
@@ -49,7 +49,10 @@ def test_full_trace() -> None:
         ("Eng", "m1", 1),
         ("unknown", "unknown", 1),
     ]
-    assert "Eng (a1): m1 via p, 1 runs" in trace.render_markdown(result)
+    assert (
+        "Eng (a1): m1 via p, 1 runs, tokens in/out/cached unknown/unknown/unknown"
+        in trace.render_markdown(result)
+    )
 
 
 def test_missing_inputs_are_unknown() -> None:
@@ -59,7 +62,7 @@ def test_missing_inputs_are_unknown() -> None:
     assert result["reviews"] == {"rounds": "unknown", "verdicts": "unknown"}
     assert result["elapsed_seconds"] == "unknown"
     assert result["owner_relay_count"] == "unknown"
-    assert result["cost"]["usd"] == "unknown"
+    assert result["billed_usd"]["usd"] is None
     text = trace.render_markdown(result)
     assert "verdicts: unknown" in text
     assert "Elapsed seconds: unknown" in text
@@ -72,11 +75,11 @@ def test_no_reported_cost_is_never_zero() -> None:
         {"costUsd": "x"},
     ]
     assert trace.reported_cost(runs) == {
-        "usd": "unknown",
+        "usd": None,
         "runs_reporting": 0,
         "runs_total": 3,
     }
-    assert trace.reported_cost([{"costUsd": True}])["usd"] == "unknown"
+    assert trace.reported_cost([{"costUsd": True}])["usd"] is None
 
 
 def test_empty_lists_are_measured_zero() -> None:
@@ -186,3 +189,61 @@ def test_markdown_title_newlines_are_flattened() -> None:
     heading = trace.render_markdown(result).split("\n")
     assert heading[0] == "# Trace: C-1 a - b c"
     assert heading[1] == ""
+
+
+SUBSCRIPTION_RUN = {
+    "agentId": "a",
+    "costUsd": None,
+    "usageJson": {
+        "provider": "claude-subscription-directsdk-experimental",
+        "model": "claude-sonnet-5-5",
+        "costStatus": "unpriced",
+        "billingType": "unknown",
+        "inputTokens": 100,
+        "outputTokens": 40,
+        "cachedInputTokens": 60,
+    },
+}
+
+
+def test_tokens_measured_but_billed_usd_stays_null() -> None:
+    result = trace.build_trace(
+        {"issue": {}, "runs": [SUBSCRIPTION_RUN, SUBSCRIPTION_RUN]}
+    )
+    assert result["measured_tokens"] == {
+        "input": 200,
+        "output": 80,
+        "cached": 120,
+        "runs_reporting": 2,
+        "runs_total": 2,
+    }
+    assert result["billed_usd"]["usd"] is None
+    assert result["agents"][0]["measured_tokens"] == {
+        "input": 200,
+        "output": 80,
+        "cached": 120,
+    }
+    text = trace.render_markdown(result)
+    assert "Measured tokens: input 200, output 80, cached 120 (2 of 2" in text
+    assert "Billed USD: unknown (0 of 2" in text
+
+
+def test_unmeasured_runs_are_not_zero() -> None:
+    runs = [SUBSCRIPTION_RUN, {"agentId": "b", "usageJson": {}}, {"agentId": "c"}]
+    result = trace.build_trace({"issue": {}, "runs": runs})
+    assert result["measured_tokens"]["runs_reporting"] == 1
+    assert result["measured_tokens"]["runs_total"] == 3
+    empty = trace.measured_tokens([{"usageJson": None}])
+    assert empty["input"] == empty["output"] == empty["cached"] == "unknown"
+    assert trace.measured_tokens(None)["input"] == "unknown"
+
+
+def test_token_columns_fallback_and_partial_counts() -> None:
+    run = {"inputTokens": 5, "usageJson": {"outputTokens": 7, "cachedInputTokens": -1}}
+    assert trace.run_tokens(run) == {"input": 5, "output": 7}
+    assert (
+        trace.run_tokens({"inputTokens": True, "usageJson": {"outputTokens": "9"}})
+        is None
+    )
+    partial = trace.measured_tokens([run])
+    assert partial["cached"] == "unknown"

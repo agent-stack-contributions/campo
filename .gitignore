@@ -24,3 +24,7 @@ src/*.egg-info/
 
 # Native quality qualification output
 artifacts/
+
+# Coverage data
+.coverage
+.coverage.*
