@@ -186,6 +186,30 @@ def test_slot_dashboard_health_allows_a_slow_start(tmp_path, monkeypatch):
     assert health["retries"] == 30
 
 
+def test_slot_dashboard_configures_non_loopback_public_url(tmp_path, monkeypatch):
+    source = Path(__file__).resolve().parents[1]
+    private = tmp_path / "private"
+    (private / "team" / "secrets").mkdir(parents=True)
+    state = tmp_path / "stack"
+    (state / "paperclip").mkdir(parents=True)
+    (state / "paperclip" / "site.compose.yaml").write_text("{}\n")
+    overlay = private / "paperclip.compose.json"
+    overlay.write_text('{"services": {}, "volumes": {}}\n')
+    install.save_inventory({}, private / "inventory.json")
+    monkeypatch.setattr(subprocess, "run", Mock())
+
+    capacity.deploy(private, state, source, (11001, 18642, 18643))
+
+    environment = json.loads(overlay.read_text())["services"]["slot-11001-dashboard"][
+        "environment"
+    ]
+    # Slot Dashboards share a loopback. A non-loopback public URL turns on the
+    # login gate, so the page never carries the admin token.
+    assert environment["HERMES_DASHBOARD_PUBLIC_URL"].startswith("https://")
+    assert "127.0.0.1" not in environment["HERMES_DASHBOARD_PUBLIC_URL"]
+    assert "localhost" not in environment["HERMES_DASHBOARD_PUBLIC_URL"]
+
+
 def test_first_repository_uses_team_and_later_import_uses_owner(tmp_path, monkeypatch):
     monkeypatch.setattr(forge, "PRIVATE", tmp_path)
     directory = tmp_path / "team"
