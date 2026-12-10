@@ -10,6 +10,11 @@ from typing import Any
 SCHEMA = "campo-identity-score/1"
 FILENAME = "score-snapshot.json"
 MIN_SAMPLES = 5
+# Freshness ceiling for cached score snapshots: assumes the producer refreshes
+# on the 6h cadence in `advisory/scores.py` (`REFRESH`), leaving ~8x headroom
+# across weekend or quota pauses. Once a snapshot reaches 48h, routing silently
+# falls back to neutral order so stale scores never bias assignment; check the
+# producer timer cadence and `tests/test_identity_score.py` before changing this.
 MAX_AGE = timedelta(hours=48)
 # 5-minute skew allowance between the snapshot producer's clock and the router
 # host's clock: rejects clearly corrupted/backdated-to-future timestamps without
