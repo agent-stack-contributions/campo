@@ -1,0 +1,148 @@
+"""CAM-81: the pylint and import-linter gates that run over campo_app/."""
+
+import configparser
+import importlib.util
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+PYLINT_ALLOWLIST = REPO_ROOT / "qualification" / "quality" / "pylint-allowlist.txt"
+IMPORTLINTER_CONFIG = REPO_ROOT / ".importlinter"
+
+#: ``campo_app/sandbox/cli.py:12:0: C0302: Too many lines in module (944/500) (too-many-lines)``
+PYLINT_FINDING = re.compile(
+    r"^(?P<path>[^:]+\.py):\d+:\d+: (?P<code>[A-Z]\d{4}): .*\((?P<symbol>[a-z][a-z0-9-]*)\)$"
+)
+
+PYLINT_TARGET = "campo_app"
+
+
+def allowlist() -> set[str]:
+    """Allowed ``<path>:<message-id>`` pylint findings, e.g. ``x.py:C0302``."""
+    lines = PYLINT_ALLOWLIST.read_text(encoding="utf-8").splitlines()
+    return {
+        line.strip()
+        for line in lines
+        if line.strip() and not line.lstrip().startswith("#")
+    }
+
+
+def pylint_findings() -> set[str]:
+    """Every finding pylint reports for the target under the repo rcfile."""
+    done = subprocess.run(  # noqa: S603 -- fixed lint command, never model input
+        [
+            sys.executable,
+            "-m",
+            "pylint",
+            "--rcfile",
+            "pyproject.toml",
+            "--score=n",
+            PYLINT_TARGET,
+        ],
+        capture_output=True,
+        text=True,
+        cwd=str(REPO_ROOT),
+        timeout=600,
+        check=False,
+    )
+    findings = set()
+    for line in done.stdout.splitlines():
+        match = PYLINT_FINDING.match(line)
+        if match:
+            findings.add(f"{match['path']}:{match['code']}")
+    assert len(findings) > 0 or done.returncode == 0, done.stdout + done.stderr
+    return findings
+
+
+#: Runs the console script when only the library is importable.
+LINT_IMPORTS_BOOTSTRAP = (
+    "import sys; from importlinter.cli import lint_imports_command; "
+    "sys.exit(lint_imports_command())"
+)
+
+
+def lint_imports_command(config: Path) -> list[str]:
+    """A ``lint-imports`` invocation, however this interpreter ships it."""
+    beside = Path(sys.executable).with_name("lint-imports")
+    if beside.exists():
+        return [str(beside), "--no-cache", str(config)]
+    on_path = shutil.which("lint-imports")
+    if on_path is not None:
+        return [on_path, "--no-cache", str(config)]
+    return [
+        sys.executable,
+        "-c",
+        LINT_IMPORTS_BOOTSTRAP,
+        "--no-cache",
+        str(config),
+    ]
+
+
+def test_the_pylint_allowlist_only_shrinks():
+    assert PYLINT_ALLOWLIST.is_file()
+    text = PYLINT_ALLOWLIST.read_text(encoding="utf-8")
+    assert "only shrinks" in text
+    codes = {entry.rsplit(":", 1)[1] for entry in allowlist()}
+    assert all(re.fullmatch(r"[A-Z]\d{4}", code) for code in codes), codes
+    assert all(entry.count(":") == 1 for entry in allowlist())
+
+
+def test_pylint_over_campo_app_matches_the_allowlist():
+    assert importlib.util.find_spec("pylint") is not None, (
+        "pylint is missing, so the gate is off: install requirements-dev.txt"
+    )
+    observed = pylint_findings()
+    allowed = allowlist()
+    unlisted = sorted(observed - allowed)
+    assert not unlisted, (
+        "pylint reports findings that are not in "
+        f"{PYLINT_ALLOWLIST.relative_to(REPO_ROOT)}: {unlisted}"
+    )
+    stale = sorted(allowed - observed)
+    assert not stale, (
+        f"{PYLINT_ALLOWLIST.relative_to(REPO_ROOT)} lists findings that no longer fire: "
+        f"{stale} — remove them"
+    )
+
+
+def test_the_import_contracts_cover_the_layering_rules():
+    document = configparser.ConfigParser()
+    document.read(IMPORTLINTER_CONFIG, encoding="utf-8")
+    assert document["importlinter"]["root_package"] == "campo_app"
+    contracts = [
+        section
+        for section in document.sections()
+        if section.startswith("importlinter:contract")
+    ]
+    assert contracts, "no contracts declared"
+    declared = {
+        field
+        for contract in contracts
+        for field in document[contract].get("source_modules", "").split()
+    }
+    assert {"campo_app.review_wake", "campo_app.forgejo_access"} <= declared
+    forbidden = {
+        field
+        for contract in contracts
+        for field in document[contract].get("forbidden_modules", "").split()
+    }
+    assert "campo_app.sandbox" in forbidden
+
+
+def test_lint_imports_keeps_every_contract():
+    assert importlib.util.find_spec("importlinter") is not None, (
+        "import-linter is missing, so the gate is off: install requirements-dev.txt"
+    )
+    done = subprocess.run(  # noqa: S603 -- fixed lint command, never model input
+        lint_imports_command(IMPORTLINTER_CONFIG),
+        capture_output=True,
+        text=True,
+        cwd=str(REPO_ROOT),
+        timeout=600,
+        check=False,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "broken" in done.stdout

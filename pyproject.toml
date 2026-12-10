@@ -49,3 +49,15 @@ enable = ["too-many-lines", "too-many-instance-attributes", "too-many-public-met
 
 [tool.pylint.format]
 max-module-lines = 500
+
+[tool.pytest.ini_options]
+# Capability markers gate a test on the host it runs on instead of failing
+# everywhere. See tests/conftest.py for the probes and for CAMPO_REQUIRE.
+addopts = "--strict-markers"
+markers = [
+    "requires_docker: needs a reachable Docker daemon",
+    "requires_kvm: needs /dev/kvm for hardware-accelerated virtual machines",
+    "requires_network: needs outbound network access",
+    "requires_node: needs a node toolchain on PATH",
+    "writable_repo: uses the hermetic_repo fixture, a writable copy of the checkout",
+]
