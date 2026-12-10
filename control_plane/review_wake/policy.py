@@ -22,8 +22,6 @@ from typing import Any
 NOT_CREATOR = "not_creator"
 # The stage type Paperclip routes an `in_review` move through.
 REVIEW = "review"
-# The stage type that hands the work back to the author after a review.
-REWORK = "rework"
 
 
 def review_stage(assignee: str) -> dict[str, Any]:
@@ -34,22 +32,17 @@ def review_stage(assignee: str) -> dict[str, Any]:
     }
 
 
-def rework_stage(assignee: str) -> dict[str, Any]:
-    """The stage that returns a changes-requested head to its author."""
-    return {
-        "type": REWORK,
-        "participants": [{"type": "agent", "agentId": assignee}],
-    }
-
-
 def review_policy(assignee: str, author: str = "") -> dict[str, Any]:
-    """The two policy fields a review task needs, and nothing it does not."""
-    stages = [review_stage(assignee)]
-    if author and author != assignee:
-        stages.append(rework_stage(author))
+    """The two policy fields a review task needs, and nothing it does not.
+
+    Paperclip's `executionPolicy.stages[].type` schema only accepts `"review"` or
+    `"approval"` (it rejects `"rework"` with HTTP 400); rework handoff happens by
+    reassigning the task back to the author, not via a separate stage type.
+    """
+    _ = author
     return {
         "reviewPolicy": NOT_CREATOR,
-        "executionPolicy": {"stages": stages},
+        "executionPolicy": {"stages": [review_stage(assignee)]},
     }
 
 
