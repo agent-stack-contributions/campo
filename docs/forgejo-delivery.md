@@ -54,7 +54,7 @@ stack_forgejo_repositories:
 Run the standard Ansible command:
 
 ```sh
-ansible-playbook -i inventory/private/hosts.yml deploy/playbooks/forgejo-policy.yml
+ansible-playbook -i inventory/private/hosts.yml components/forge/forgejo/deploy/forgejo-policy.yml
 ```
 
 The playbook creates three repository-scoped teams, disables direct pushes, limits

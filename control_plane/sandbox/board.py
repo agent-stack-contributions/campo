@@ -300,7 +300,7 @@ def deploy(
     )
     install.play(
         inventory | {"board_inputs_directory": str(path)},
-        "board-governance",
+        "components/governance/board/deploy/board-governance.yml",
         tools=tools,
         inventory=install.PRIVATE / "board-inventory.json",
     )

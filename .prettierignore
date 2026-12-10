@@ -9,6 +9,8 @@ qualification/*
 .vale/styles/
 **/*.j2
 deploy/
+components/**/deploy/
+components/**/role/
 examples/host/inventory/
 LICENSE*
 NOTICE

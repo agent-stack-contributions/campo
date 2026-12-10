@@ -35,7 +35,7 @@ def test_reporting_routes_accept_uuid_and_paperclip_issue_identifier():
 
 @pytest.mark.parametrize("live", [False, True])
 def test_private_zulip_proxy_limits_hosts_and_authenticates_backend(live):
-    root = ROOT / "deploy/roles/zulip_ingress/templates"
+    root = ROOT / "components/chat/zulip/role/zulip_ingress/templates"
     env = jinja2.Environment(  # noqa: S701 -- renders native nginx configuration
         loader=jinja2.FileSystemLoader(root), undefined=jinja2.StrictUndefined
     )
