@@ -34,10 +34,16 @@ decisions to the owner.
 
 ## Tools and authority
 
-- Give every standing role a persistent Hermes profile, private workspace, terminal and
-  memory. Use the same model initially so the team can learn how each role works. Give
-  each role its own credentials. If you connect [Hindsight](hindsight.md), give each
-  profile its own bank and key.
+- Separate **identity**, **role**, and **model**: Paperclip is the single source of
+  truth for staffing (`campoIdentity` and `campoRole`), while each persistent identity
+  owns its Hermes profile (`profile_id`), private workspace, skills, credentials, and
+  memory. If you connect [Hindsight](hindsight.md), give each profile its own bank and
+  key.
+- Bind models (`model_id` and reasoning effort) independently from identity and role.
+  Teams can run two or more identities in a role pool for quota resilience, keep senior
+  identities on frontier models, and test junior or local models on bounded tasks behind
+  independent review. Keep `profile_id` and `model_id` explicit at the audit boundary on
+  runs, commits, and reviews.
 - Use Paperclip for tasks, reporting lines and status, Zulip for discussion, and Forgejo
   for branches and pull requests. Give agents access to the project repository through
   their own identity. Branch and review access should follow project grants. A role
