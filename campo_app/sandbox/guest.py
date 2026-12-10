@@ -252,6 +252,11 @@ def model_only(request: dict[str, Any]) -> None:
     install.play(
         scoped, tools=tools, inventory=install.PRIVATE / "model-inventory.json"
     )
+    # Ansible's hermes role rewrites the standing lead's .env from template,
+    # dropping CAMPO_FORGEJO_TOKEN unless re-enrolled.
+    lead_access.re_enroll(
+        install.PRIVATE, vars_["stack_components"].get("forgejo", {}).get("endpoint")
+    )
     verify(vars_, request)
     install.save_inventory(vars_, install.PRIVATE / "inventory.json")
     (install.PRIVATE / "lead-model-pending").unlink(missing_ok=True)
@@ -278,6 +283,11 @@ def vault_only(request: dict[str, Any]) -> None:
     )
     if request["model"]:
         apply_slot_settings(vars_, tools)
+        # Re-enroll here: model_only returns early when models are unchanged.
+        lead_access.re_enroll(
+            install.PRIVATE,
+            vars_["stack_components"].get("forgejo", {}).get("endpoint"),
+        )
     install.save_inventory(vars_, install.PRIVATE / "inventory.json")
     if request["model"]:
         model_only(request)
