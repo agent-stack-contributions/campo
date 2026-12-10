@@ -1,0 +1,216 @@
+"""Classify one pull-request head into its delivery state and the wake it needs.
+
+Pure: the input is the facts Forgejo hands over -- the pull request, its reviews
+and the `campo/check` statuses on the head -- plus the delivery policy. There is no
+I/O here, so the same facts always produce the same verdict and every rule below is
+testable without a server. `board.py` turns a verdict into an idempotent Paperclip
+write; `reconcile.py` is the only part that talks HTTP.
+"""
+
+import re
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+
+# A live verdict on the head. COMMENT is no verdict and PENDING is an unsent draft.
+VERDICTS = ("APPROVED", "REQUEST_CHANGES")
+# Paperclip's only terminal issue statuses. Anything else is still open.
+DONE = ("done", "cancelled")
+# The status the trusted job posts on the exact head commit.
+CHECK = "campo/check"
+# Forgejo names a managed agent's account "pc-" plus its UUID without hyphens.
+ACCOUNT = re.compile(
+    r"^pc-([0-9a-f]{8})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{12})$"
+)
+
+# Nothing has reviewed this head yet.
+NEEDS_REVIEW = "needs-review"
+# The newest live verdict on this head asked for changes.
+CHANGES_REQUESTED = "changes-requested"
+# Verdicts exist, but none on this head: the head moved after the reviews.
+STALE_APPROVAL = "stale-approval"
+# An independent approval stands on this head. Landing stays campo-merge's job.
+APPROVED = "approved"
+# Approved at this head, but `campo/check` failed, so it must not land.
+CHECK_FAILED = "check-failed"
+# A draft pull request is not offered for review.
+DRAFT = "draft"
+# States that only wait on other people, so silence past the window escalates.
+QUIET = (NEEDS_REVIEW, STALE_APPROVAL, CHANGES_REQUESTED)
+# Check states that keep an approval from landing.
+CHECK_BAD = ("failure", "error")
+# Quiet windows of silence that pass before the lead is told instead of the author.
+ESCALATE = 2.0
+
+
+@dataclass(frozen=True)
+class Policy:
+    """Who reviews, who is the fallback, and who is told when nobody moves."""
+
+    reviewer: str
+    fallback: str = ""
+    lead: str = ""
+    stall_after: float = 24.0
+
+
+@dataclass(frozen=True)
+class Verdict:
+    """One head's state and the facts the wake for it must carry."""
+
+    state: str
+    assignee: str = ""
+    reason: str = ""
+    # The Forgejo review a changes-requested wake pins the author to.
+    review_id: int = 0
+    # The Forgejo account that submitted that verdict.
+    login: str = ""
+
+
+def agent_of(login: str) -> str:
+    """The agent ID behind a Forgejo account, or "" for a human account."""
+    match = ACCOUNT.match(login or "")
+    return "-".join(match.groups()) if match else ""
+
+
+def author(pull: dict[str, Any]) -> str:
+    """The Forgejo account that authored the head: an agent's, or a person's."""
+    return (pull.get("user") or {}).get("login", "") or ""
+
+
+def author_agent(pull: dict[str, Any]) -> str:
+    """The agent that authored the head, or "" when a person opened it."""
+    return agent_of(author(pull))
+
+
+def head_of(pull: dict[str, Any]) -> str:
+    """The commit the pull request currently points at."""
+    return (pull.get("head") or {}).get("sha", "") or ""
+
+
+def live(
+    reviews: list[dict[str, Any]], head: str, author: str = ""
+) -> list[dict[str, Any]]:
+    """The reviews that record a verdict on exactly this commit.
+
+    Forgejo marks a review stale once the head moves, so a review of an older
+    commit never counts. A PENDING draft was never sent and a COMMENT is no
+    verdict, so neither counts. The author's own reviews never count.
+    """
+    return [
+        row
+        for row in reviews
+        if row.get("state") in VERDICTS
+        and not row.get("dismissed")
+        and not row.get("stale")
+        and row.get("commit_id") == head
+        and (row.get("user") or {}).get("login") != author
+    ]
+
+
+def newest(
+    reviews: list[dict[str, Any]], head: str, author: str = ""
+) -> dict[str, Any]:
+    """The latest live verdict on this commit, or {} when none stands."""
+    rows = live(reviews, head, author)
+    if not rows:
+        return {}
+    return max(
+        rows,
+        key=lambda row: (str(row.get("submitted_at") or ""), int(row.get("id") or 0)),
+    )
+
+
+def state(reviews: list[dict[str, Any]], head: str, author: str = "") -> str:
+    """The delivery state of one commit, before the check is consulted."""
+    verdict = newest(reviews, head, author)
+    if verdict:
+        return (
+            CHANGES_REQUESTED if verdict.get("state") == "REQUEST_CHANGES" else APPROVED
+        )
+    # An approval that is no longer attached to this commit: the head moved after
+    # the review, so the reviewer has to look again. Only an independent approval
+    # counts: the author's own review and a dismissed one are no verdict at all, so
+    # neither may turn a head nobody reviewed into stale-approval.
+    if any(
+        row.get("state") == "APPROVED"
+        and not row.get("dismissed")
+        and (row.get("user") or {}).get("login") != author
+        for row in reviews
+    ):
+        return STALE_APPROVAL
+    return NEEDS_REVIEW
+
+
+def check(statuses: list[dict[str, Any]], head: str = "") -> str:
+    """The `campo/check` state on this commit, or "" when it never reported."""
+    rows = [
+        row
+        for row in statuses
+        if row.get("context") == CHECK
+        and (not head or not row.get("commit_id") or row.get("commit_id") == head)
+    ]
+    if not rows:
+        return ""
+    latest = max(rows, key=lambda row: int(row.get("id") or 0))
+    return str(latest.get("status") or "")
+
+
+def quiet_hours(pull: dict[str, Any], now: datetime) -> float:
+    """Hours since the pull request last moved, from its own clocks."""
+    stamps = [pull.get("updated_at"), pull.get("created_at")]
+    latest = max((str(stamp) for stamp in stamps if stamp), default="")
+    if not latest:
+        return 0.0
+    moment = datetime.fromisoformat(latest.replace("Z", "+00:00"))
+    return max(0.0, (now - moment).total_seconds() / 3600.0)
+
+
+def waited(pull: dict[str, Any], now: datetime, hours: float) -> float:
+    """Whole quiet windows a head has waited; 0 turns chasing off entirely."""
+    if hours <= 0:
+        return 0.0
+    return quiet_hours(pull, now) / hours
+
+
+def classify(
+    pull: dict[str, Any],
+    reviews: list[dict[str, Any]],
+    statuses: list[dict[str, Any]],
+    policy: Policy,
+    now: datetime,
+) -> Verdict:
+    """The delivery state of one pull request head and who is woken for it."""
+    if pull.get("draft"):
+        return Verdict(DRAFT, reason="A draft pull request is not offered for review.")
+    head = head_of(pull)
+    login = author(pull)
+    verdict = newest(reviews, head, login)
+    where = state(reviews, head, login)
+    if where == CHANGES_REQUESTED:
+        who = (verdict.get("user") or {}).get("login", "")
+        return Verdict(
+            CHANGES_REQUESTED,
+            author_agent(pull) or policy.lead,
+            f"Review {verdict.get('id')} by {who} asked for changes at {head}.",
+            int(verdict.get("id") or 0),
+            login=who,
+        )
+    if where == APPROVED:
+        # The check gates landing, never the verdict: campo-merge still waits for
+        # green on the exact head, so a running check is not a reason to skip the
+        # wake. A failed check is: the author has to fix the commit first.
+        # Landing itself stays campo-merge's job; the wake only tells the lead it
+        # may, so it names the lead as the merger the task went to.
+        if check(statuses, head) in CHECK_BAD:
+            return Verdict(
+                CHECK_FAILED,
+                author_agent(pull),
+                f"`{CHECK}` failed on {head}, so the approval cannot land.",
+            )
+        return Verdict(APPROVED, reason=f"An independent approval stands on {head}.")
+    if where == STALE_APPROVAL:
+        return Verdict(
+            STALE_APPROVAL,
+            reason=f"No live verdict covers {head}: every approval predates it.",
+        )
+    return Verdict(NEEDS_REVIEW, reason=f"No review stands on {head}.")

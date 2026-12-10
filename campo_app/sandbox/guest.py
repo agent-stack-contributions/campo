@@ -15,6 +15,7 @@ from campo_app.sandbox import (
     board,
     bundle,
     cache,
+    delivery,
     forge,
     install,
     lead_access,
@@ -475,6 +476,14 @@ def apply_sandbox(mode: str, request: dict[str, Any]) -> None:
         board.configure(
             request.get("board", False), inventory(), tools_for(install.ROOT)
         )
+    # The reconciler runs on a timer, so every apply reconciles the timer with the
+    # operator's block -- including the apply that turns it off.
+    if request.get("delivery"):
+        print(
+            f"Delivery reconciler: {delivery.apply(request['delivery'], install.PRIVATE)}."
+        )
+    else:
+        delivery.apply(None, install.PRIVATE)
 
 
 if __name__ == "__main__":

@@ -22,6 +22,21 @@ The owner must approve the first public release.
 - Check a sandbox with `campo sandbox doctor`. It reads each role's Forgejo access, the
   review gate and the check environment, and changes nothing.
 - Give the sandbox team a task or a comment as the owner with `campo sandbox task`.
+- Drive every open pull request head to its next action with `campo_app.review_wake`: a
+  review task for a new head, the author woken when a reviewer requests changes, the
+  lead woken for an approved head, and one chase when a head goes quiet. It stays in
+  review mode without merging, and a second run over the same facts writes nothing.
+- Stamp the Paperclip review stage on issues that need it. Paperclip has no
+  project-level default, so `in_review` answered 422 until the issue named a reviewer;
+  the reconciler backfills the open ones.
+- Run the reconciler from a guest timer (`campo-delivery-reconcile.service` and
+  `.timer`) configured by the sandbox YAML `delivery:` block. It acts as its own process
+  agent, "Campo Delivery Service," with a read-scoped Forgejo token; `enabled: false`
+  stops and removes the timer on the next apply.
+- **Upgrade note:** the sandbox agent Forgejo token now asks for `read:user` as well as
+  `write:issue`, and enrollment checks scopes for an exact match, so the agent's next
+  lifecycle event revokes and reissues every enrolled agent token. A run still holding
+  the old token gets 401 until then.
 - Run a second sandbox next to an existing one. New sandboxes avoid loopback ports saved
   by stopped sandboxes. Campo refuses a vault directory or test SSH port that another
   sandbox already uses.

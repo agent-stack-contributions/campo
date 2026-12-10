@@ -44,7 +44,7 @@ class Fixture:
         self.dashboard_failure = None
         self._extra = {
             "drift": False,
-            "scopes": ["write:repository", "write:issue"],
+            "scopes": list(MODULE["SCOPES"]),
             "files": {},
         }
 
@@ -117,7 +117,7 @@ class Fixture:
             ]
             return 200, rows if path.endswith("page=1") else []
         if method == "POST" and path == route:
-            if data["scopes"] != ["write:repository", "write:issue"]:
+            if data["scopes"] != MODULE["SCOPES"]:
                 return 400, {}
             self.last_token_id += 1
             token_id = self.last_token_id
