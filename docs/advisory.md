@@ -92,8 +92,8 @@ identity, lists the roles it saw, and never ranks by model.
 For each identity it reports review rounds to approval (verdicts up to and including the
 first APPROVED), rework rate (tasks with a REQUEST_CHANGES verdict over tasks with known
 verdicts), elapsed time, defect escapes, and tokens per approved task by task type.
-Token counts come from each run's `usageJson.inputTokens` and `outputTokens`; a task
-counts when every run reports both, so a missing count gives `"unknown"`, not zero. A
+Token counts use the same source as the trace. All runs must report usage, and both
+input and output totals must be present. Otherwise tokens are `"unknown"`, not zero. A
 task counts for an identity when every run came from agents with that one identity.
 `unattributed` holds tasks with no runs, an agent without an identity, or more than one
 identity. Each metric shows the count of measured tasks. Small samples aren't evidence
@@ -102,3 +102,30 @@ for routing.
 A synthetic fixture and its committed output are in `tests/fixtures/advisory/trace/`:
 `identity-fixture.json`, `identity-sample.md` and `identity-sample.json`. A test
 regenerates the output and fails if the committed sample drifts.
+
+## Optional routing score cache
+
+The delivery form of `advisory-aggregate` takes a local JSON object with `as_of`,
+`complete`, and `bundles`. Each bundle describes one pull request and can include its
+linked issue, author metadata, reviews, and check statuses for the head and merge base.
+Use sanitized evidence: omit bodies and keep structured fields. The command doesn't
+collect live data.
+
+```bash
+./campo advisory-aggregate COLLECTION.json --format json
+./campo advisory-aggregate COLLECTION.json --format json --snapshot-directory DELIVERY_DIR
+```
+
+The second command publishes `score-snapshot.json` beside the router's `routing.json`.
+Use the directory the delivery unit already uses and keep the report and cache private.
+An incomplete collection can't publish a snapshot. `--allow-incomplete` permits a report
+without a snapshot. The writer uses a lock and replaces the file atomically. A valid
+snapshot less than six hours old stays in place. Delete the file to turn off score-based
+ordering right away.
+
+Scores use the lower 95 percent Wilson bound of clean deliveries over 90 days. An
+identity needs five measured deliveries in the pool and at most 20 percent unmeasured.
+Scores order eligible peers with equal seniority and workload. The router gives the
+whole tie group its usual order if any member has no score. It also does this if the
+cache is missing, invalid, or at least 48 hours old. Review counts, follow-up counts,
+and reported cost stay out of routing scores.

@@ -14,35 +14,32 @@ identities are counted under `unattributed` and never ranked.
 
 import argparse
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 from statistics import median
 from typing import Any, Never
 
-from control_plane.advisory.trace import UNKNOWN, Row, _rows, _text, build_trace
-
-TOKEN_KEYS = ("inputTokens", "outputTokens")
-
-
-def _token_count(value: Any) -> int | None:
-    ok = isinstance(value, int) and not isinstance(value, bool) and value >= 0
-    return value if ok else None
+from control_plane.advisory import scores
+from control_plane.advisory.trace import (
+    UNKNOWN,
+    Row,
+    _rows,
+    _text,
+    build_trace,
+    measured_tokens,
+)
 
 
 def run_tokens(runs: list[Row] | None) -> Any:
-    """Sum measured tokens; unknown unless every run reports both counts."""
+    """Use the trace token rule and leave incomplete totals unmeasured."""
     if not runs:
         return UNKNOWN
-    total = 0
-    for run in runs:
-        usage = run.get("usageJson")
-        counts = [
-            _token_count(usage.get(k)) if isinstance(usage, dict) else None
-            for k in TOKEN_KEYS
-        ]
-        if None in counts:
-            return UNKNOWN
-        total += sum(c for c in counts if c is not None)
-    return total
+    tokens = measured_tokens(runs)
+    if tokens["runs_reporting"] != len(runs) or not all(
+        isinstance(tokens[name], int) for name in ("input", "output")
+    ):
+        return UNKNOWN
+    return tokens["input"] + tokens["output"]
 
 
 def rounds_to_approval(reviews: list[Row] | None) -> tuple[Any, Any]:
@@ -224,17 +221,46 @@ class AggregateParser(argparse.ArgumentParser):
 
 def main(argv: list[str]) -> None:
     parser = AggregateParser(prog="campo advisory-aggregate", description=__doc__)
-    parser.add_argument("bundles", type=Path, help="JSON list of trace bundles")
+    parser.add_argument(
+        "bundles", type=Path, help="JSON trace list or delivery collection"
+    )
     parser.add_argument("--format", choices=("markdown", "json"), default="markdown")
+    parser.add_argument("--allow-incomplete", action="store_true")
+    parser.add_argument(
+        "--snapshot-directory", type=Path, help="Publish beside routing.json"
+    )
     args = parser.parse_args(argv)
     try:
-        result = aggregate(json.loads(args.bundles.read_text(encoding="utf-8")))
-    except (ValueError, RecursionError):
+        source = json.loads(args.bundles.read_text(encoding="utf-8"))
+        if isinstance(source, dict):
+            if not isinstance(source.get("complete"), bool):
+                raise ValueError("collection needs a completeness flag")
+            if not source["complete"] and not args.allow_incomplete:
+                parser.exit(3, "Campo advisory aggregate: incomplete_collection\n")
+            result = scores.evaluate(source)
+        else:
+            if args.snapshot_directory is not None:
+                parser.exit(
+                    2, "Campo advisory aggregate: snapshot_requires_collection\n"
+                )
+            result = aggregate(source)
+        if args.snapshot_directory is not None:
+            status = scores.publish(args.snapshot_directory, result, datetime.now(UTC))
+            if status in {"collection_invalid", "collection_incomplete"}:
+                parser.exit(3, f"Campo advisory aggregate: {status}\n")
+    except (
+        ValueError,
+        RecursionError,
+        OverflowError,
+        TypeError,
+        AttributeError,
+        KeyError,
+    ):
         parser.exit(2, "Campo advisory aggregate: invalid_bundle\n")
     except OSError:
-        parser.exit(1, "Campo advisory aggregate: bundle_unavailable\n")
+        parser.exit(1, "Campo advisory aggregate: file_unavailable\n")
     print(
         json.dumps(result, indent=2, sort_keys=True, allow_nan=False)
-        if args.format == "json"
+        if args.format == "json" or isinstance(source, dict)
         else render_markdown(result)
     )

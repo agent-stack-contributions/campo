@@ -36,9 +36,11 @@ import os
 import sys
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
+from control_plane.identity_score import FILENAME
 from control_plane.review_wake import board, pool, routing, states
 from control_plane.review_wake.auth import Call as Call
 from control_plane.review_wake.auth import http as http
@@ -380,7 +382,10 @@ def route_phase(paperclip: Call, target: Target, path: str) -> dict[str, str]:
     try:
         routing_config = load_routing(path)
         return router.run(
-            paperclip, router.Place(target.company_id, target.lead), routing_config
+            paperclip,
+            router.Place(target.company_id, target.lead),
+            routing_config,
+            score_path=Path(path).with_name(FILENAME),
         )
     except Exception as error:
         return {"routing": f"{FAILED}: {error}"}

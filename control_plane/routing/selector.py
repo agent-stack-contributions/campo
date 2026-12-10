@@ -27,27 +27,19 @@ snapshot age.
 
 from __future__ import annotations
 
-import math
 from collections.abc import Mapping, Sequence
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any
+
+from control_plane import identity_score
+from control_plane.identity_score import Snapshot, validate
 
 Row = dict[str, Any]
 
 SCHEMA = "campo-routing-select/1"
-SCORE_SCHEMA = "campo-identity-score/1"
+SCORE_SCHEMA = identity_score.SCHEMA
 SENIORITY = ("junior", "standard", "senior")
 SENIORITY_RANK = {name: rank for rank, name in enumerate(SENIORITY, start=1)}
-MIN_SAMPLES = 5
-SNAPSHOT_MAX_AGE = timedelta(hours=48)
-DECILES = 10
-
-# snapshot status -> the reason an explanation gives for a neutral group
-SNAPSHOT_REASON = {
-    "missing": "snapshot_missing",
-    "stale": "snapshot_stale",
-    "schema_mismatch": "schema_mismatch",
-}
 
 
 def _text(value: Any) -> str | None:
@@ -139,71 +131,6 @@ def _availability(raw: Any) -> dict[str, bool]:
     return out
 
 
-def _snapshot(metrics: Any, now: datetime | None) -> Row:
-    blank: Row = {"schema": None, "generated_at": None, "age": None, "scores": {}}
-    if metrics is None:
-        return {"status": "missing", **blank}
-    if not isinstance(metrics, dict):
-        raise ValueError("metrics must be a snapshot object or None")
-    schema = metrics.get("schema")
-    if schema != SCORE_SCHEMA:
-        return {"status": "schema_mismatch", **blank, "schema": schema}
-    generated_at = metrics.get("generated_at")
-    moment = _moment(generated_at)
-    if moment is None:
-        return {"status": "stale", **blank, "schema": schema}
-    age = int((now - moment).total_seconds()) if now is not None else None
-    if age is not None and age > SNAPSHOT_MAX_AGE.total_seconds():
-        return {
-            "status": "stale",
-            **blank,
-            "schema": schema,
-            "generated_at": generated_at,
-            "age": age,
-        }
-    scores = metrics.get("scores")
-    if not isinstance(scores, dict):
-        raise ValueError("snapshot scores must map pools to identities")
-    return {
-        "status": "ok",
-        "schema": schema,
-        "generated_at": generated_at,
-        "age": age,
-        "scores": scores,
-    }
-
-
-def _record(snapshot: Row, pool: str, identity: str) -> tuple[int, float | None]:
-    """The (n, score) pair for one identity; a neutral score is None."""
-    if snapshot["status"] != "ok":
-        return 0, None
-    pool_scores = snapshot["scores"].get(pool)
-    if not isinstance(pool_scores, dict):
-        return 0, None
-    entry = pool_scores.get(identity)
-    if not isinstance(entry, dict):
-        return 0, None
-    n = _count(entry.get("n"))
-    if n is None:
-        raise ValueError(
-            f"score entry {pool}/{identity}: n must be a non-negative integer"
-        )
-    score = entry.get("score")
-    if score is not None:
-        if isinstance(score, bool) or not isinstance(score, (int, float)):
-            raise ValueError(
-                f"score entry {pool}/{identity}: score must be a number or null"
-            )
-        score = float(score)
-        if not 0.0 <= score <= 1.0:
-            raise ValueError(
-                f"score entry {pool}/{identity}: score must be within [0, 1]"
-            )
-    if score is None or n < MIN_SAMPLES:
-        return n, None
-    return n, score
-
-
 def _recent(member: Row) -> tuple[int, float]:
     moment = _moment(member["last_routed"])
     return (0, 0.0) if moment is None else (1, moment.timestamp())
@@ -214,7 +141,7 @@ def _candidate(
     tier_rank: int,
     config: Row,
     available: Mapping[str, bool],
-    snapshot: Row,
+    snapshot: Snapshot,
 ) -> Row:
     rank = SENIORITY_RANK[member["seniority"]]
     if rank < tier_rank:
@@ -226,7 +153,9 @@ def _candidate(
     is_available = available.get(member["identity"], True)
     if eligible and not is_available:
         status = "unavailable"
-    n, score = _record(snapshot, config["name"], member["identity"])
+    n, score = snapshot.scores.get(config["name"], {}).get(
+        member["identity"], (0, None)
+    )
     return {
         "identity": member["identity"],
         "seniority": member["seniority"],
@@ -236,12 +165,14 @@ def _candidate(
         "status": status,
         "n": n,
         "score": score,
-        "decile": None if score is None else math.floor(score * DECILES),
+        "decile": None if score is None else round(score * 10000) // 1000,
         "last_routed": member["last_routed"],
     }
 
 
-def _rank(contenders: list[Row], snapshot: Row) -> tuple[list[Row], bool, list[str]]:
+def _rank(
+    contenders: list[Row], snapshot: Snapshot
+) -> tuple[list[Row], bool, list[str]]:
     """Order the eligible, available candidates; report how the score was used."""
     groups: dict[tuple[int, int], list[Row]] = {}
     for candidate in contenders:
@@ -252,18 +183,14 @@ def _rank(contenders: list[Row], snapshot: Row) -> tuple[list[Row], bool, list[s
     skipped: set[str] = set()
     for key in sorted(groups):
         group = groups[key]
-        fresh = snapshot["status"] == "ok" and all(
-            c["score"] is not None for c in group
-        )
+        fresh = snapshot.status == "ok" and all(c["score"] is not None for c in group)
         if len(group) >= 2 and fresh:
             applied = True
             group.sort(key=lambda c: (-c["decile"], _recent(c), c["identity"]))
         else:
             if len(group) >= 2:
                 reason = (
-                    "neutral_member"
-                    if snapshot["status"] == "ok"
-                    else SNAPSHOT_REASON[snapshot["status"]]
+                    "neutral_member" if snapshot.status == "ok" else snapshot.reason
                 )
                 skipped.add(reason)
             group.sort(key=lambda c: (_recent(c), c["identity"]))
@@ -291,7 +218,13 @@ def select(  # noqa: PLR0913 -- the five R3 inputs are the design contract; `now
     """
     config = _pool(pool)
     roster = _members(members)
-    snapshot = _snapshot(metrics, now)
+    snapshot = (
+        metrics
+        if isinstance(metrics, Snapshot)
+        else Snapshot("missing")
+        if metrics is None
+        else validate(metrics, now)
+    )
     available = _availability(availability)
 
     ticket_tier = ticket.get("tier") if isinstance(ticket, dict) else None
@@ -323,10 +256,10 @@ def select(  # noqa: PLR0913 -- the five R3 inputs are the design contract; `now
         "selected": ordered[0]["identity"] if ordered else None,
         "reason": reason,
         "snapshot": {
-            "status": snapshot["status"],
-            "schema": snapshot["schema"],
-            "generated_at": snapshot["generated_at"],
-            "age_seconds": snapshot["age"],
+            "status": snapshot.status,
+            "schema": snapshot.schema,
+            "generated_at": snapshot.generated_at,
+            "age_seconds": snapshot.age_seconds,
         },
         "track_record": {"applied": applied, "skip_reasons": skipped},
         "ranking": [c["identity"] for c in ordered],

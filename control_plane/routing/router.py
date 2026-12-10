@@ -27,9 +27,11 @@ import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
+from control_plane import identity_score
 from control_plane.routing import availability, selector
 
 Call = Callable[..., Any]
@@ -56,6 +58,14 @@ class Place:
 
 
 @dataclass
+class PassContext:
+    scores: identity_score.Snapshot = field(
+        default_factory=lambda: identity_score.Snapshot("missing")
+    )
+    routed: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
 class Facts:
     """Everything one pass reads before it decides anything."""
 
@@ -65,7 +75,7 @@ class Facts:
     cooling: dict[str, availability.Cooldown]
     runs: list[dict[str, Any]]
     open: dict[str, int]
-    routed: dict[str, str] = field(default_factory=dict)
+    context: PassContext = field(default_factory=PassContext)
 
 
 def names(issue: Mapping[str, Any]) -> list[str]:
@@ -227,7 +237,7 @@ def pick(  # noqa: PLR0913 -- one ticket's selector inputs
                 "identity": identity_of(agent),
                 "seniority": agent["metadata"][SENIORITY],
                 "open": facts.open.get(str(agent["id"]), 0),
-                "last_routed": facts.routed.get(str(agent["id"]))
+                "last_routed": facts.context.routed.get(str(agent["id"]))
                 or last.get(identity_of(agent)),
             }
             for agent in rows
@@ -236,9 +246,7 @@ def pick(  # noqa: PLR0913 -- one ticket's selector inputs
             identity_of(agent): str(agent["id"]) not in facts.unavailable
             for agent in rows
         },
-        # Track-record ordering is inert (neutral) until the campo-identity-score/1
-        # snapshot producer exists and is wired into the router pass.
-        None,
+        facts.context.scores,
         {"name": pool, **config},
         now=now,
     )
@@ -287,7 +295,7 @@ def route_issue(  # noqa: PLR0913 -- the pass's shared inputs
     facts.open[chosen] = facts.open.get(chosen, 0) + 1
     if assignee:
         facts.open[assignee] = max(facts.open.get(assignee, 1) - 1, 0)
-    facts.routed[chosen] = now.isoformat()
+    facts.context.routed[chosen] = now.isoformat()
     comment(
         api,
         issue["id"],
@@ -308,6 +316,20 @@ def explanation(
         f"(tier {result['tier']}, reason: {result['reason']}).",
         f"Ranking: {', '.join(result['ranking'])}.",
     ]
+    snapshot = result["snapshot"]
+    reasons = result["track_record"]["skip_reasons"]
+    if snapshot["status"] != "ok":
+        lines.append(f"Track record: {facts.context.scores.reason}.")
+    else:
+        records = "; ".join(
+            f"{item['identity']}: n={item['n']}, score={item['score']}"
+            for item in result["candidates"]
+            if item["status"] == "candidate"
+        )
+        suffix = f"; {', '.join(reasons)}" if reasons else ""
+        lines.append(
+            f"Track record ({snapshot['age_seconds']}s old{suffix}): {records}."
+        )
     if previous:
         lines.append("Moved from a member that became unavailable.")
     rest = skipped(result, facts, by_identity)
@@ -374,6 +396,8 @@ def run(
     place: Place,
     routing: Mapping[str, Any],
     now: datetime | None = None,
+    *,
+    score_path: Path | None = None,
 ) -> dict[str, str]:
     """One routing pass. Maps `routing:<issue>` to the action taken.
 
@@ -386,6 +410,8 @@ def run(
         return {}
     moment = now or datetime.now(UTC)
     facts = gather(api, place, routing, moment)
+    if score_path is not None:
+        facts.context.scores = identity_score.read(score_path, moment)
     done: dict[str, str] = {}
     pooled = [
         issue
