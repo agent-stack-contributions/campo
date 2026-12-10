@@ -5,8 +5,14 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from campo_app.sandbox import managed_models, paperclip_cli, settings, team
-from campo_app.sandbox.services import GATEWAY_DEFAULTS, Api, container, docker, wait
+from campo_app.sandbox import (
+    hermes_dashboard,
+    managed_models,
+    paperclip_cli,
+    settings,
+    team,
+)
+from campo_app.sandbox.services import GATEWAY_DEFAULTS, Api, wait
 
 SEED = "organization.json"
 KEY_NAME = "Campo organization seed"
@@ -19,25 +25,6 @@ Use your project workspace URL and branch to start your own checkout.
 The Paperclip CLI is available at {paperclip_cli.COMMAND}. Set PAPERCLIP_RUN_ID
 to the current run ID when using it from a Paperclip assignment.
 Use CAMPO_VAULT, when set, to share decisions and handoffs with your teammates.
-"""
-
-CONFIGURE_PROFILE = """
-const fs = require("node:fs");
-const { slot, profile, instructions, token } = JSON.parse(fs.readFileSync(0, "utf8"));
-const auth = fs.readFileSync(slot.adminTokenFile, "utf8").trim();
-async function put(path, body) {
-    const response = await fetch(new URL(path, slot.adminUrl), {
-        method: "PUT", redirect: "error", signal: AbortSignal.timeout(8000),
-        headers: { "X-Hermes-Session-Token": auth, "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-    });
-    await response.body?.cancel();
-    if (!response.ok) throw Error(`Hermes profile setup returned HTTP ${response.status}`);
-}
-(async () => {
-    await put(`/api/profiles/${profile}/soul`, { content: instructions });
-    if (token) await put("/api/env", { profile, key: "PAPERCLIP_API_KEY", value: token });
-})().catch(() => { process.exitCode = 1; });
 """
 
 
@@ -171,24 +158,12 @@ def configure_peer(
             api.call(f"{path}/keys/{key['id']}", method="DELETE")
     issued = api.call(path + "/keys", {"name": KEY_NAME})
     try:
-        docker(
-            "exec",
-            "-i",
-            container("paperclip", "server"),
-            "node",
-            "-e",
-            CONFIGURE_PROFILE,
-            data=json.dumps(
-                {
-                    "slot": slot,
-                    "profile": profile,
-                    "token": issued["token"],
-                    "instructions": peer["instructions"].strip()
-                    + "\n\n"
-                    + MANAGER_BRIEF,
-                }
-            ),
+        hermes_dashboard.put_soul(
+            slot,
+            profile,
+            peer["instructions"].strip() + "\n\n" + MANAGER_BRIEF,
         )
+        hermes_dashboard.put_env(slot, profile, "PAPERCLIP_API_KEY", issued["token"])
     except (OSError, RuntimeError, subprocess.SubprocessError):
         api.call(f"{path}/keys/{issued['id']}", method="DELETE")
         raise
