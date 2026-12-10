@@ -70,6 +70,53 @@ def _line(value: str) -> str:
     return " ".join(value.split())
 
 
+TOKEN_KEYS = {
+    "input": "inputTokens",
+    "output": "outputTokens",
+    "cached": "cachedInputTokens",
+}
+
+
+def _count(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
+
+
+def run_tokens(run: Row) -> dict[str, int] | None:
+    """Measured token counts of one run, or None when it reported none.
+
+    Reads usageJson first, then the run's own columns. A missing count is left
+    out, never filled with 0.
+    """
+    usage = run.get("usageJson")
+    usage = usage if isinstance(usage, dict) else {}
+    found = {}
+    for name, key in TOKEN_KEYS.items():
+        count = _count(usage.get(key))
+        if count is None:
+            count = _count(run.get(key))
+        if count is not None:
+            found[name] = count
+    return found or None
+
+
+def measured_tokens(runs: list[Row] | None) -> Row:
+    """Sum measured tokens. These are counts, not money: see reported_cost."""
+    if runs is None:
+        return {"runs_reporting": UNKNOWN, "runs_total": UNKNOWN} | dict.fromkeys(
+            TOKEN_KEYS, UNKNOWN
+        )
+    per_run = [t for t in (run_tokens(r) for r in runs) if t is not None]
+    totals: Row = {
+        name: sum(t[name] for t in per_run)
+        if any(name in t for t in per_run)
+        else UNKNOWN
+        for name in TOKEN_KEYS
+    }
+    return totals | {"runs_reporting": len(per_run), "runs_total": len(runs)}
+
+
 def _usage(run: Row, key: str) -> str | None:
     usage = run.get("usageJson")
     return _text(usage.get(key)) if isinstance(usage, dict) else None
@@ -91,9 +138,13 @@ def agents_and_models(runs: list[Row] | None, names: dict[str, str]) -> Any:
                 "model": model,
                 "provider": provider,
                 "runs": 0,
+                "measured_tokens": dict.fromkeys(TOKEN_KEYS, UNKNOWN),
             },
         )
         entry["runs"] += 1
+        for name, count in (run_tokens(run) or {}).items():
+            have = entry["measured_tokens"][name]
+            entry["measured_tokens"][name] = count + (0 if have == UNKNOWN else have)
     return sorted(
         seen.values(), key=lambda e: (e["agent_id"], e["model"], e["provider"])
     )
@@ -139,10 +190,14 @@ def owner_relays(comments: list[Row] | None) -> Any:
 
 
 def reported_cost(runs: list[Row] | None) -> Row:
+    """billed_usd: only what runs report as `costUsd`; null when none do.
+
+    Subscription runs report no charge, so this is never derived from tokens.
+    """
     if runs is None:
-        return {"usd": UNKNOWN, "runs_reporting": UNKNOWN, "runs_total": UNKNOWN}
+        return {"usd": None, "runs_reporting": UNKNOWN, "runs_total": UNKNOWN}
     amounts = [a for a in (_cost(r.get("costUsd")) for r in runs) if a is not None]
-    total: Any = UNKNOWN
+    total: Any = None  # billed_usd stays null when no run reports a charge
     if amounts:
         total = float(sum(amounts, Decimal(0)))
         if not math.isfinite(total):
@@ -170,12 +225,14 @@ def build_trace(bundle: Any) -> Row:
         "reviews": reviews_summary(reviews),
         "elapsed_seconds": elapsed_seconds(issue),
         "owner_relay_count": owner_relays(comments),
-        "cost": reported_cost(runs),
+        "measured_tokens": measured_tokens(runs),
+        "billed_usd": reported_cost(runs),
     }
 
 
 def render_markdown(trace: Row) -> str:
-    task, reviews, cost = trace["task"], trace["reviews"], trace["cost"]
+    task, reviews, cost = trace["task"], trace["reviews"], trace["billed_usd"]
+    tokens = trace["measured_tokens"]
     lines = [
         f"# Trace: {_line(task['id'])} {_line(task['title'])}",
         "",
@@ -190,13 +247,21 @@ def render_markdown(trace: Row) -> str:
     else:
         lines.append(f"  - verdicts: {reviews['verdicts']}")
     lines.append(
-        f"- Reported cost (USD): {cost['usd']} "
+        f"- Measured tokens: input {tokens['input']}, output {tokens['output']}, "
+        f"cached {tokens['cached']} "
+        f"({tokens['runs_reporting']} of {tokens['runs_total']} runs reported)"
+    )
+    billed = "unknown" if cost["usd"] is None else cost["usd"]
+    lines.append(
+        f"- Billed USD: {billed} "
         f"({cost['runs_reporting']} of {cost['runs_total']} runs reported)"
     )
     lines.append("- Agents and models:")
     if isinstance(trace["agents"], list):
         lines.extend(
-            f"  - {a['agent_name']} ({a['agent_id']}): {a['model']} via {a['provider']}, {a['runs']} runs"
+            f"  - {a['agent_name']} ({a['agent_id']}): {a['model']} via {a['provider']}, {a['runs']} runs, "
+            f"tokens in/out/cached {a['measured_tokens']['input']}/"
+            f"{a['measured_tokens']['output']}/{a['measured_tokens']['cached']}"
             for a in trace["agents"]
         )
     else:

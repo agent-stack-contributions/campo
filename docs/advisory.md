@@ -65,8 +65,13 @@ map from agent ID to name.
 The trace shows the task ID and title, agents and models, review rounds and verdicts,
 elapsed time (issue start to completion), Owner relays (comments from a human user) and
 reported cost. It never estimates. Any field the input doesn't measure is `"unknown"`,
-and a missing list isn't the same as an empty one. Cost sums the `costUsd` values that
-runs report and records the count of reporting runs. Each model comes from a run's
+and a missing list isn't the same as an empty one. `measured_tokens` sums the input,
+output and cached token counts that runs report (`usageJson`, then the run's own token
+columns), per trace and per agent/model, and records the count of reporting runs. A
+count no run reports stays `"unknown"`, never 0. `billed_usd` sums the `costUsd` values
+that runs report and records the count of reporting runs, staying `null` when none do.
+Tokens are measurements, not money: subscription runs report `costStatus: unpriced`, and
+the trace never turns tokens into dollars. Each model comes from a run's
 `usageJson.model`; on `hermes_gateway` runs that value can be a profile name rather than
 a model ID. The exporter groups runs by agent, model and provider. Review rounds count
 every APPROVED or REQUEST_CHANGES verdict, including ones later dismissed or gone stale.
