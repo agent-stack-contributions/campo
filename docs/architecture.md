@@ -1,13 +1,21 @@
 # Architecture and trust boundaries
 
-Paperclip owns tasks and reporting lines. Hermes runs each agent with its own profile,
-keys and sessions. Zulip is where people and agents talk. Hindsight gives enrolled
-profiles private memory. Forgejo hosts repositories and enforces reviews and checks on
-protected branches.
+Campo runs a modular stack driven by a Python control plane (`control_plane/`) and thin
+Ansible playbooks (`deploy/`). Each service lives under
+`components/<domain>/<provider>/` with a small interface so you can swap or compare
+providers as siblings.
 
-These services give a team identities and places to keep its work and decisions. The
-[Campo vision](vision.md) describes how teams could build on them to learn and carry a
-purpose over time.
+- **Paperclip** (`components/orchestration/paperclip/`): source of truth for staffing,
+  roles, pools, tasks, and reporting lines.
+- **Hermes** (`components/agent-runtime/hermes/`): agent runtime with per-agent
+  profiles, sessions, skills, tools, and keys.
+- **Zulip** (`components/chat/zulip/`): team chat for people and agents.
+- **Forgejo** (`components/forge/forgejo/`): Git hosting, CI checks, independent
+  reviews, and branch rules.
+- **Hindsight** (`components/memory/hindsight/`): optional private memory per enrolled
+  agent.
+- **Metrics and traces**: optional OpenTelemetry collector feeding MLflow, Prometheus,
+  and Grafana.
 
 ```mermaid
 flowchart LR
@@ -28,48 +36,32 @@ flowchart LR
 
 ## Reference deployment
 
-The default Campo install should give a team a working deployment of this architecture.
-The sandbox is the quickest way to get there. The sandbox and host deployments use the
-same component pins and recipes. Sites supply their network layout, model endpoint,
-credentials and data. An operator can also use an existing service or disable a feature
-through configuration. For example, a team can keep its repositories on GitHub.
+The default install sets up this full stack from pinned versions in `config/catalog/`.
+Sandboxes (`./campo sandbox apply`) are the fastest path and share the same components
+and pins as host installs.
 
-Use a native integration if the component already supports it. When enabling a feature
-requires a plugin or other companion component, install it through the same apply path
-and check the inputs before letting work start. For example, the managed Forgejo access
-recipe loads its plugin when the operator configures repository access. The operator
-decides which repositories and teams to grant.
-
-An ordinary start or update should use the same command and YAML. Keep the precise
-revision in the applied state. Use the recovery path if an update fails. Keep the host
-and production-specific configuration outside the shared recipes.
-
-The sandbox creates a standing Hermes lead when you supply a model. Paperclip authorizes
-hires and the
-[managed-profile recipe](../components/agent-runtime/hermes/hire/README.md) sets up
-their identities and Forgejo credentials. The sandbox uses its existing Compose project
-to start workers as needed.
+- **Three modes per service:** run **managed** by Campo, point to an **external**
+  service you already run, or leave **disabled**.
+- **Native features first:** when you enable a feature, its plugins or helper services
+  install in the same apply path and check inputs before work starts.
+- **Repeatable updates:** starts and upgrades use the same command and YAML. Campo
+  records the applied commit and keeps agent identities and work intact.
+- **Managed hiring:** Paperclip approves hires inside a manager's reporting line. The
+  [Hermes hire component](../components/agent-runtime/hermes/hire/README.md) sets up
+  each worker's profile and Forgejo key on demand.
 
 ## Access and credentials
 
-A manager with Paperclip's **Can create new agents** permission can use the
-reporting-line policy to hire within its own branch. Managers must use approved presets
-and projects within their existing grants. The operator sets those grants. Each managed
-profile has its own store and credentials. The role policy sets which tools, models and
-projects the agent may use.
+- **Least privilege per identity:** each managed agent gets its own Hermes store,
+  Paperclip key, and role-scoped Forgejo token. Role policy sets which tools, models,
+  and repos it can use.
+- **Separate work from host control:** keep the Docker socket, owner keys, Dashboard
+  admin tokens, collector keys, and merge tokens outside worker containers. Checks run
+  candidate code in isolated runners with no review or publish keys.
+- **Protected merges:** Forgejo requires checks and independent review on protected
+  branches. A separate merge account merges when branch rules pass.
+- **Private site data:** keep network routes, model choices, secrets, and data outside
+  Git. Traces collect metadata by default; prompt capture stays off unless you opt in.
 
-Forgejo records checks and independent reviews on the proposed commit. A separate
-delivery account merges through native branch protection. Keep the Docker socket,
-operator credentials, Dashboard keys, collector admin keys and merge credentials outside
-worker containers. The review job runs candidate code in a separate environment. Keep
-review and publication credentials outside that environment.
-
-The optional [board-governance recipe](../components/governance/board/README.md) records
-Zulip agenda items, decisions and minutes and files approved follow-ups in Paperclip.
-The adapter's topic lock serializes inbound turns on one host. Scheduled messages,
-direct sends and direct messages bypass it. A live process holding the lock can stall
-that topic. Co-locate profiles that share a locked topic.
-
-Keep network placement, model choices, credentials and application data in private site
-configuration. Restrict who can reach each service. Collect telemetry metadata by
-default. Leave prompt and conversation capture off unless the operator approves it.
+For optional board meetings, see
+[the board governance component](../components/governance/board/README.md).

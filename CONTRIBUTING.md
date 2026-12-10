@@ -1,83 +1,71 @@
 # Contributing
 
-Use supported platform settings first. Reuse maintained tools before adding code. Keep
-changes focused and add a regression test for each bug fix. Use synthetic data in tests
-and examples. Explain changes to permissions, storage and public APIs.
+Campo is a self-hosted platform for autonomous AI agent organizations. Keep changes
+focused, prefer native platform settings over custom wrappers, add regression tests for
+bug fixes, and use synthetic data in tests and examples.
 
-## Design toward the vision
+## Design principles
 
-The [Campo vision](docs/vision.md) sets the direction for the project. Favor designs
-that help a team carry work and lessons across sessions, make decisions within its
-grants, and leave a record others can learn from. When adding an approval, explain what
-decision it protects and who has the authority to make it.
-
-Describe what the current release does in guides and examples. Call future behavior a
-goal until people can use it.
+- **Build toward the vision.** Follow [the Campo vision](docs/vision.md): favor designs
+  that preserve lasting agent identities, separate identity/role/model, and leave clear
+  audit trails across sessions.
+- **Keep coupling low.** Encapsulate each stack provider inside its own folder with a
+  small, explicit interface so teams can swap or compare providers without rewiring the
+  rest of Campo.
+- **Describe what ships today.** Keep guides and examples honest about current behavior.
+  Label future behavior as a goal until it works.
 
 ## Repository layout
 
-Keep user-facing configuration separate from implementation, and encapsulate each stack
-provider inside its own directory so you can swap or compare providers with minimal
-changes elsewhere:
+Keep user-facing configuration separate from implementation:
 
 - `docs/` and `examples/`: end-user guides and copyable starter configs
   (`examples/sandbox/` and `examples/host/`). Keep runtime scripts and test fixtures out
   of `examples/`.
 - `config/`: declarative stack catalog, component pins (`config/catalog/`), and schemas
   (`config/schemas/`).
-- `components/<domain>/<provider>/`: encapsulated stack integrations (such as
-  `components/agent-runtime/hermes/`, `components/orchestration/paperclip/`,
-  `components/memory/hindsight/`, `components/forge/forgejo/`,
-  `components/governance/board/`, `components/packages/repository/`, and shared image
-  build tooling in `components/build/`).
-- `deploy/`: thin Ansible playbooks and roles that wire enabled components together.
+- `components/<domain>/<provider>/`: encapsulated stack integrations
+  (`agent-runtime/hermes/`, `orchestration/paperclip/`, `memory/hindsight/`,
+  `forge/forgejo/`, `chat/zulip/`, `knowledge/vault/`, `governance/board/`,
+  `packages/repository/`, plus shared image build tooling in `components/build/`).
+- `deploy/`: thin cross-stack Ansible playbooks and shared roles that wire enabled
+  components together.
 - `control_plane/`: Python control plane grouped by capability (`routing/`,
   `review_wake/`, `forgejo_access/`, `advisory/`, `clients/`, and `sandbox/`).
 - `tests/` and `qualification/`: automated tests, fixtures, and qualification harnesses.
 
+Every top-level directory (except `LICENSES`) and every
+`components/<domain>/<provider>/` directory must carry a non-empty `README.md`
+explaining its role.
+
 ## Keep the default path working
 
-Use the [reference deployment](docs/architecture.md#reference-deployment) when choosing
-how a feature should install and run. Put shared behavior in the recipes. Use YAML for
-site choices and private references for credentials.
+Use [the reference deployment](docs/architecture.md#reference-deployment) when deciding
+how a feature installs and runs. Both sandboxes and host deployments share the same
+components and pins. Put site choices in YAML and credentials in private references.
 
-If a change affects setup or upgrades, run the documented path in a disposable
-environment and record what you verified in the pull request. Answer one question in the
-PR description. What does the operator still have to do by hand, and why? Check that
-applying the same configuration twice keeps identities and existing work. Update the
-README when the path it shows changes. Keep builder and recovery steps in their own
-guides.
+If a change affects setup, upgrades, or recovery, test the documented path in a
+disposable environment and record what you verified in the PR. Always answer one
+question in the PR description: _What does the operator still have to do by hand, and
+why?_ Verify that applying the same config twice preserves identities and existing work.
 
 ## Clean up after the work
 
-When a feature creates temporary files, images, VMs or caches, it removes them once it
-no longer needs them, including after a failure when nothing will reuse them. If
-something stays on purpose, such as a recovery snapshot or a bundle kept for a retry,
-say why next to the code and in the guide. After qualifying a change, delete the
-disposable environments and test images you made, and list anything you kept in the pull
-request.
+Remove temporary files, images, VMs, and caches as soon as the work that needed them
+ends, including after failures. If something stays on purpose (such as a recovery
+snapshot or retry bundle), explain why next to the code and in the PR.
 
 ## Document the reason
 
-When you change a limit, default, workaround or unusual behavior, explain the choice if
-the reason isn't clear from the code. Name the constraint, failure or trade-off that
-shaped it. Where it helps, say what could break or what to test before changing it
-again. Skip comments that repeat the code.
-
-Keep the reason next to the choice. If it spans files, link to a short design note. For
-files that can't carry comments, use the schema description or link to a guide from the
-nearest authored file. Put supporting evidence in the pull request and keep the reason
-in the repository so it survives the merge.
+When you change a limit, default, or workaround whose reason isn't obvious from the
+code, record the constraint, trade-off, and what to re-test right beside the choice.
+Skip comments that restate the code.
 
 ## Run the checks
 
-Run `mise run setup`, `mise run check` and `mise exec -- pytest -q` before opening a
-pull request. Git hooks apply safe fixes and formatting. CI runs the checks again; a
-local hook isn't a merge control. Read [the quality guide](docs/quality.md) for rule
-sets, limits and exceptions.
+Run `mise run setup`, `mise run check`, and `mise exec -- pytest -q` before opening a
+PR. Git hooks apply safe fixes locally, and CI enforces the full suite. See
+[the quality guide](docs/quality.md) for rule sets and limits.
 
-Keep the independent review and delivery checks in place. Changes to permissions or
-review rules need owner approval. Record breaking changes in `CHANGELOG.md`.
-
-The repository owner approves publication of the exact source tree in a separate step.
-CI and pull request approval cover changes to the repository.
+Keep independent review and delivery checks intact. Changes to permissions, CI, or
+review policy require owner approval. Record breaking changes in `CHANGELOG.md`.
