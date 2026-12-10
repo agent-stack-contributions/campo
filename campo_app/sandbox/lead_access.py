@@ -3,6 +3,7 @@
 import json
 from importlib import import_module
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from campo_app.sandbox import team
 from campo_app.sandbox.install import PROFILE
@@ -112,6 +113,24 @@ def profile_env(value: str | dict[str, str] | None = None) -> str:
         PROFILE_ENV,
         data=json.dumps(value),
     )
+
+
+def re_enroll(private: Path, forge_endpoint: str | None) -> None:
+    """Restore the standing lead's Forgejo token when a repo is already admitted."""
+    directory = private / "team"
+    if not (directory / team.POLICY).is_file():
+        return
+    repository = team.admitted_repository(directory)
+    if not repository:
+        return
+    # Sandbox Forgejo is always published on loopback with an explicit port (matching
+    # finish_team_upgrade). Abort apply rather than warning on a missing port: silently
+    # skipping would leave the standing lead without Forgejo access until doctor runs.
+    # A future remote or portless Forgejo endpoint would need a full-URL path here.
+    forge_port = urlsplit(forge_endpoint or "").port
+    if forge_port is None:
+        raise RuntimeError("The sandbox Forgejo endpoint has no port.")
+    enroll(directory, Api(f"http://127.0.0.1:{forge_port}"), repository)
 
 
 def profile_token() -> str | None:

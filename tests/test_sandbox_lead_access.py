@@ -86,3 +86,108 @@ def test_standing_key_requires_the_ready_gateway_project_lead(
         call("/api/agents/lead"),
         call("/api/projects/project"),
     ]
+
+
+def test_model_only_re_enrolls_standing_lead_when_repo_admitted(tmp_path, monkeypatch):
+    from campo_app.sandbox import guest as guest_ops
+    from campo_app.sandbox import install, settings
+
+    private = tmp_path / "private"
+    state = tmp_path / "state"
+    monkeypatch.setattr(install, "PRIVATE", private)
+    monkeypatch.setattr(install, "STATE", state)
+    private.mkdir()
+    team_dir = private / "team"
+    team_dir.mkdir()
+    (team_dir / "hermes-profile-policy.json").write_text("{}")
+    profile = state / "hermes/profiles" / install.PROFILE
+    profile.mkdir(parents=True)
+    variables = {
+        "stack_components": {
+            "forgejo": {"endpoint": "http://127.0.0.1:41234"},
+            "hermes": {"roles": [{"name": install.PROFILE, "configuration": {}}]},
+        },
+        "stack_sensitive": {"hermes": {}},
+    }
+    settings.atomic_json(
+        private / "inventory.json",
+        {"all": {"children": {"agent_stack": {"hosts": {"localhost": variables}}}}},
+    )
+    monkeypatch.setattr(guest_ops, "offline", lambda: True)
+    monkeypatch.setattr(install, "guarded_network", lambda **kw: None)
+    monkeypatch.setattr(guest_ops, "configure_models", lambda *a, **kw: None)
+    monkeypatch.setattr(guest_ops, "verify", lambda *a, **kw: None)
+    order: list[object] = []
+    monkeypatch.setattr(install, "play", lambda *a, **kw: order.append("play"))
+    monkeypatch.setattr(team, "admitted_repository", lambda directory: "demo")
+    monkeypatch.setattr(
+        lead_access,
+        "enroll",
+        lambda directory, server, repo: order.append(
+            ("enroll", directory, server.origin, repo)
+        ),
+    )
+
+    guest_ops.model_only(
+        {"model": {"name": "gpt-6.2-sol", "port": 19439, "transport": "responses"}}
+    )
+
+    assert order == ["play", ("enroll", team_dir, "http://127.0.0.1:41234", "demo")]
+
+
+def test_vault_only_re_enrolls_standing_lead_when_repo_admitted(tmp_path, monkeypatch):
+    from campo_app.sandbox import approvals, install, settings, vault
+    from campo_app.sandbox import guest as guest_ops
+
+    private = tmp_path / "private"
+    state = tmp_path / "state"
+    monkeypatch.setattr(install, "PRIVATE", private)
+    monkeypatch.setattr(install, "STATE", state)
+    private.mkdir()
+    team_dir = private / "team"
+    team_dir.mkdir()
+    (team_dir / "hermes-profile-policy.json").write_text("{}")
+    model = {"name": "gpt-6.2-sol", "port": 19439, "transport": "responses"}
+    settings.atomic_json(private / "verified-model.json", model)
+    variables = {
+        "stack_components": {
+            "forgejo": {"endpoint": "http://127.0.0.1:41234"},
+            "hermes": {
+                "approvals": approvals.DEFAULT,
+                "roles": [{"name": install.PROFILE, "configuration": {}}],
+            },
+        },
+        "stack_sensitive": {"hermes": {}},
+    }
+    settings.atomic_json(
+        private / "inventory.json",
+        {"all": {"children": {"agent_stack": {"hosts": {"localhost": variables}}}}},
+    )
+    monkeypatch.setattr(vault, "set_inventory", lambda *a, **kw: None)
+    monkeypatch.setattr(vault, "update_workers", lambda *a, **kw: None)
+    monkeypatch.setattr(vault, "worker_path", lambda *a, **kw: None)
+    monkeypatch.setattr(guest_ops, "apply_slot_settings", lambda *a, **kw: None)
+    monkeypatch.setattr(guest_ops, "configure_packages", lambda *a, **kw: False)
+    monkeypatch.setattr(install, "read_model_key", lambda: None)
+    monkeypatch.setattr(install, "saved_model_routes", lambda: ({"default": model}, {}))
+    monkeypatch.setattr(guest_ops, "verify", lambda *a, **kw: order.append("verify"))
+    order: list[object] = []
+    monkeypatch.setattr(install, "play", lambda *a, **kw: order.append("play"))
+    monkeypatch.setattr(team, "admitted_repository", lambda directory: "demo")
+    monkeypatch.setattr(
+        lead_access,
+        "enroll",
+        lambda directory, server, repo: order.append(
+            ("enroll", directory, server.origin, repo)
+        ),
+    )
+
+    # Exercises the real model_only early-return path (models unchanged): only
+    # vault_only runs the hermes play, so vault_only must re-enroll once.
+    guest_ops.vault_only({"model": model})
+
+    assert order == [
+        "play",
+        ("enroll", team_dir, "http://127.0.0.1:41234", "demo"),
+        "verify",
+    ]
