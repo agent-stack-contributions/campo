@@ -36,6 +36,7 @@ def test_the_delivery_block_round_trips_through_applied(tmp_path):
         "lead": LEAD,
         "stall_after": 6.0,
         "enabled": True,
+        "autonomous_merge": False,
         "token_file": str(token.absolute()),
     }
     state = {

@@ -571,7 +571,12 @@ def main() -> None:
                     "Connecting the repository to the Paperclip project...", flush=True
                 )
                 team.admit_repository(PRIVATE / "team", forge, args.alias)
-                organization.protect(forge, args.alias, preserve=repository.actions)
+                organization.protect(
+                    forge,
+                    args.alias,
+                    preserve=repository.actions,
+                    merger=organization.merger_login(PRIVATE),
+                )
                 lead_access.enroll(PRIVATE / "team", forge, args.alias)
                 organization.enroll(PRIVATE / "team", forge, args.alias)
                 finish_board()

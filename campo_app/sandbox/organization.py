@@ -7,6 +7,8 @@ from typing import Any
 from campo_app.sandbox import settings, staffing, team
 from campo_app.sandbox.services import Api
 
+# The merge account `delivery.autonomous_merge` adds; see `sandbox.merger`.
+MERGER = "campo-merge"
 SEED = "organization.json"
 
 
@@ -22,34 +24,61 @@ def coordinator_instructions(directory: Path, default: str) -> str:
     return lead.strip() + "\n\n" + default
 
 
-def protect(
-    forge: Api, repository: str, *, owner: str = "owner", preserve: bool = False
-) -> None:
-    """Restrict merging to the owner.
+def merger_login(private: Path) -> str:
+    """`campo-merge` while its token stands in `private`, else \"\": off means no login."""
+    return MERGER if (private / "delivery" / "merge.token").is_file() else ""
 
-    Restrict merging to the owner.
+
+def protect(
+    forge: Api,
+    repository: str,
+    *,
+    owner: str = "owner",
+    preserve: bool = False,
+    merger: str = "",
+) -> None:
+    """Restrict merging to the owner, and to `merger` when autonomous merge is on.
 
     A `preserve` repository keeps any allowlist the operator already set, so
-    enrolling or admitting does not silently revert an Owner-chosen merger.
-    Otherwise the owner becomes the only allowed merger.
+    enrolling or admitting does not silently revert an Owner-chosen merger. Only the
+    merger itself is reconciled there: added when given, removed when not. Otherwise
+    the owner, plus the merger when given, becomes the only allowed merger. The
+    merger never enters an approvals allowlist, and a given merger also turns on
+    `block_on_official_review_requests`, so a CODEOWNERS owner must approve.
     """
     path = f"/api/v1/repos/{team.ORGANIZATION}/{repository}/branch_protections/main"
-    expected = {
-        "enable_merge_whitelist": True,
-        "merge_whitelist_usernames": [owner],
-        "merge_whitelist_teams": [],
-    }
     current = merge_rules(forge, path)
-    if current == expected:
-        return
+    users = [owner, merger] if merger else [owner]
     if (
         preserve
         and current["enable_merge_whitelist"]
         and (current["merge_whitelist_usernames"] or current["merge_whitelist_teams"])
     ):
+        kept = [name for name in current["merge_whitelist_usernames"] if name != MERGER]
+        users = [*kept, merger] if merger else kept
+    expected = {
+        "enable_merge_whitelist": True,
+        "merge_whitelist_usernames": users,
+        "merge_whitelist_teams": current["merge_whitelist_teams"] if preserve else [],
+    }
+    body = (
+        {**expected, "block_on_official_review_requests": True} if merger else expected
+    )
+    blocked = bool(forge.object(path).get("block_on_official_review_requests"))
+    if current == expected and (not merger or blocked):
         return
-    forge.call(path, expected, method="PATCH")
-    if merge_rules(forge, path) != expected:
+    forge.call(path, body, method="PATCH")
+    raw_after = forge.object(path)
+    after = {
+        "enable_merge_whitelist": bool(raw_after.get("enable_merge_whitelist")),
+        "merge_whitelist_usernames": list(
+            raw_after.get("merge_whitelist_usernames") or []
+        ),
+        "merge_whitelist_teams": list(raw_after.get("merge_whitelist_teams") or []),
+    }
+    if after != expected or (
+        merger and not bool(raw_after.get("block_on_official_review_requests"))
+    ):
         raise RuntimeError("The sandbox merge allowlist did not take effect.")
 
 
@@ -103,7 +132,7 @@ def enroll(directory: Path, forge: Api, repository: str) -> None:
     peers = json.loads(source.read_text())["peers"]
     if applied.is_file() and all(peer["id"] in complete for peer in peers):
         return
-    protect(forge, repository)
+    protect(forge, repository, merger=merger_login(directory.parent))
     policy = json.loads((directory / team.POLICY).read_text())
     api = team.paperclip_owner(directory, policy)
     for peer in peers:

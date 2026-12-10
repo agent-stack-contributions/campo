@@ -13,12 +13,16 @@ name: Campo check
 on:
   pull_request_target:
     types: [opened, synchronize, reopened]
+  # The post-merge check (CAM-79): `campo-merge` pauses when `main` goes red, so
+  # something has to post `campo/check` on the head of `main` after every merge.
+  push:
+    branches: [main]
 
 permissions:
   contents: read
 
 env:
-  HEAD: ${{ github.event.pull_request.head.sha }}
+  HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
   REPOSITORY: ${{ github.repository }}
   ORIGIN: ${{ github.server_url }}
   CHECK: /opt/campo-check/bin/campo-check

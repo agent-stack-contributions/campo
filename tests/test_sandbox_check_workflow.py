@@ -82,8 +82,13 @@ def test_the_offline_lane_checks_the_exact_head_without_a_credential():
 
 
 def test_the_workflow_checks_the_pull_request_head_and_nothing_else():
-    assert document()["env"]["HEAD"] == "${{ github.event.pull_request.head.sha }}"
+    head = "${{ github.event.pull_request.head.sha || github.sha }}"
+    assert document()["env"]["HEAD"] == head
     assert "pull_request_target" in trigger()
+
+
+def test_the_workflow_also_checks_main_after_every_merge():
+    assert trigger()["push"] == {"branches": ["main"]}
 
 
 def test_the_lan_lane_posts_campo_check_with_the_verifier_token():
