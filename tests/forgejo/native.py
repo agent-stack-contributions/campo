@@ -108,7 +108,7 @@ class Forge:
                 *(["-vvv"] if verbose else []),
                 "-i",
                 str(inventory),
-                "ansible/playbooks/forgejo-policy.yml",
+                "deploy/playbooks/forgejo-policy.yml",
             ],
             cwd=ROOT,
         )

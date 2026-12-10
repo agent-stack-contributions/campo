@@ -6,13 +6,13 @@ import pytest
 
 from campo_app.sandbox import cache, install
 
-RECIPE = install.ROOT / "recipes/runtime-images"
+RECIPE = install.ROOT / "components/build"
 USAGE_PATCHES = (
-    "hermes-served-runtime.patch",
-    "hermes-cache-tokens.patch",
-    "paperclip-hermes-cache-reads.patch",
-    "paperclip-hermes-served-model.patch",
-    "paperclip-hermes-cache-writes.patch",
+    ("components/agent-runtime/hermes/image", "hermes-served-runtime.patch"),
+    ("components/agent-runtime/hermes/image", "hermes-cache-tokens.patch"),
+    ("components/orchestration/paperclip/image", "paperclip-hermes-cache-reads.patch"),
+    ("components/orchestration/paperclip/image", "paperclip-hermes-served-model.patch"),
+    ("components/orchestration/paperclip/image", "paperclip-hermes-cache-writes.patch"),
 )
 
 
@@ -26,7 +26,7 @@ def test_lead_hermes_uses_the_patched_baseline_image(monkeypatch):
     inspect_image.assert_called_once_with(cache.STANDING_HERMES_TAG)
     assert calls == [
         (
-            "recipes/runtime-images/build.sh",
+            "components/build/build.sh",
             "hermes",
             "baseline",
             cache.STANDING_HERMES_TAG,
@@ -34,13 +34,13 @@ def test_lead_hermes_uses_the_patched_baseline_image(monkeypatch):
     ]
 
 
-@pytest.mark.parametrize("patch", USAGE_PATCHES)
-def test_runtime_images_carry_the_usage_patches(patch):
+@pytest.mark.parametrize(("directory", "patch"), USAGE_PATCHES)
+def test_runtime_images_carry_the_usage_patches(directory, patch):
     assert f'overlay "$work/source" {patch}' in (RECIPE / "build.sh").read_text()
-    assert f"recipes/runtime-images/{patch}" in cache.INPUTS
+    assert f"{directory}/{patch}" in cache.INPUTS
 
 
-@pytest.mark.parametrize("patch", USAGE_PATCHES)
-def test_usage_patches_name_their_upstream_source(patch):
-    first_line = (RECIPE / patch).read_text().splitlines()[0]
+@pytest.mark.parametrize(("directory", "patch"), USAGE_PATCHES)
+def test_usage_patches_name_their_upstream_source(directory, patch):
+    first_line = (install.ROOT / directory / patch).read_text().splitlines()[0]
     assert first_line.startswith("Upstream: ")

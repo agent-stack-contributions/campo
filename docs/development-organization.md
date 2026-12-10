@@ -188,4 +188,4 @@ service and retains the channel, profiles, and minutes.
 Open a new topic with a brief when you want a discussion before implementing a change.
 Ask the lead to bring in the heads, the secretary to record the outcome, and name any
 draft or experiment that should become a Paperclip ticket. See the
-[meeting commands](../recipes/board-governance/README.md#hold-an-ad-hoc-meeting).
+[meeting commands](../components/governance/board/README.md#hold-an-ad-hoc-meeting).

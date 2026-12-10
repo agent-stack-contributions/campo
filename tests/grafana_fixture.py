@@ -39,7 +39,7 @@ def play_fixture(inventory, name, old=False, check=True):
         "ansible-playbook",
         "-i",
         str(inventory),
-        str(ROOT / f"ansible/playbooks/{name}.yml"),
+        str(ROOT / f"deploy/playbooks/{name}.yml"),
     ]
     if old:
         args += [

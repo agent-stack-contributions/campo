@@ -204,7 +204,7 @@ def worker(
 
 
 def install_secretary(directory: Path, agent: dict[str, Any]) -> None:
-    instructions = (ROOT / "recipes/board-governance/secretary.md").read_text()
+    instructions = (ROOT / "components/governance/board/secretary.md").read_text()
     hermes_dashboard.put_soul(
         managed_models.slot_for(directory, agent),
         "paperclip-" + agent["id"],

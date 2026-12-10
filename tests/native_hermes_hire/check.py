@@ -13,7 +13,7 @@ from pathlib import Path
 from tests.native_hermes_hire import reporting
 
 HERE = Path(__file__).resolve().parent
-RECIPE = HERE.parents[1] / "examples" / "native-hermes-hire"
+RECIPE = HERE.parents[1] / "components" / "agent-runtime" / "hermes" / "hire"
 PYTHON = "/opt/hermes/.venv/bin/python"
 
 

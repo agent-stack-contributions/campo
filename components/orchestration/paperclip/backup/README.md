@@ -13,7 +13,7 @@ dump and attachment files match.
 
 ```sh
 docker compose stop server
-/path/to/stack/recipes/paperclip-backup/backup.sh /private/backups/paperclip-001
+/path/to/stack/components/orchestration/paperclip/backup/backup.sh /private/backups/paperclip-001
 docker compose start server
 ```
 
@@ -35,7 +35,7 @@ until recovery checks pass.
 
 ```sh
 export COMPOSE_PROJECT_NAME=paperclip-restore
-/path/to/stack/recipes/paperclip-backup/restore.sh /private/backups/paperclip-001
+/path/to/stack/components/orchestration/paperclip/backup/restore.sh /private/backups/paperclip-001
 docker compose up -d server
 ```
 

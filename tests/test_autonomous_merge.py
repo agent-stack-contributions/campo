@@ -123,7 +123,7 @@ def test_a_later_status_replaces_an_earlier_one():
         "qualification/quality/x.py",
         "mise.toml",
         "pyproject.toml",
-        "ansible/roles/a/tasks/main.yml",
+        "deploy/roles/a/tasks/main.yml",
     ],
 )
 def test_every_owner_gated_path_blocks_the_merge(path):
@@ -170,7 +170,7 @@ def test_codeowners_patterns_match_what_gated_says():
         "config/catalog/a.yml",
         "mise.toml",
         "pyproject.toml",
-        "ansible/x",
+        "deploy/x",
         "docs/mise.toml",
         "campo_app/a.py",
         "README.md",

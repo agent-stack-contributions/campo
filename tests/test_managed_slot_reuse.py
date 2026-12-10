@@ -7,7 +7,7 @@ from pathlib import Path
 from types import ModuleType
 
 ROOT = Path(__file__).resolve().parents[1]
-PATCH = ROOT / "recipes/runtime-images/hermes-managed-profile.patch"
+PATCH = ROOT / "components/agent-runtime/hermes/image/hermes-managed-profile.patch"
 LIFECYCLE = "hermes_cli/s6_profile_lifecycle.py"
 
 

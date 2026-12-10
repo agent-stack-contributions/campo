@@ -28,7 +28,7 @@ stack_catalog:
     revision: befbf3c535b062eb3ea4afaaf59c92013dba031d
     image: nousresearch/hermes-agent@sha256:3e9fe4c6ef36490f43aa0d0d80f9df64e9c92a576eee3042f1a97c8813c05355
     license: MIT
-    # Keep these equal to recipes/runtime-images/pins.env.
+    # Keep these equal to components/build/pins.env.
     claude_code:
       version: "2.1.306"
       url: https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases/2.1.306/linux-x64/claude

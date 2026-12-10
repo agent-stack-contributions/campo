@@ -123,7 +123,7 @@ in Zulip. Once the change is ready, follow the
 deleting the sandbox to open them in Obsidian or any Markdown editor.
 
 To install project dependencies inside the sandbox, connect the
-[shared package repository](recipes/package-repository/README.md).
+[shared package repository](components/packages/repository/README.md).
 
 For builds that need Docker, give the team a
 [shared test environment](docs/sandbox.md#share-a-disposable-test-environment).
@@ -161,15 +161,15 @@ checkout. It declares Paperclip, Zulip, one Hermes profile and Forgejo. Follow t
 addresses, model settings, service files and encrypted secret references. Hindsight and
 telemetry are optional and start disabled.
 
-Use the [pinned Paperclip and Hermes builds](recipes/runtime-images/README.md) to
-reproduce the reference deployment's runtime changes and enable managed hiring. Use a
-disposable host for the first install.
+Use the [pinned Paperclip and Hermes builds](components/build/README.md) to reproduce
+the reference deployment's runtime changes and enable managed hiring. Use a disposable
+host for the first install.
 
 ```sh
-mise exec -- ansible-playbook -i /private/hosts.yml ansible/playbooks/preflight.yml
-mise exec -- ansible-playbook -i /private/hosts.yml ansible/playbooks/deploy.yml --check
-mise exec -- ansible-playbook -i /private/hosts.yml ansible/playbooks/deploy.yml --ask-vault-pass
-mise exec -- ansible-playbook -i /private/hosts.yml ansible/playbooks/verify.yml
+mise exec -- ansible-playbook -i /private/hosts.yml deploy/playbooks/preflight.yml
+mise exec -- ansible-playbook -i /private/hosts.yml deploy/playbooks/deploy.yml --check
+mise exec -- ansible-playbook -i /private/hosts.yml deploy/playbooks/deploy.yml --ask-vault-pass
+mise exec -- ansible-playbook -i /private/hosts.yml deploy/playbooks/verify.yml
 ```
 
 Replace `/private/hosts.yml` with your inventory path. The deploy command changes
@@ -181,15 +181,16 @@ applying the playbooks.
 Use the
 [organization playbook](docs/configuration.md#native-organization-reconciliation) to
 connect standing Hermes profiles to Paperclip. For managers who need to hire other
-agents, follow the [managed-profile example](examples/native-hermes-hire/README.md). It
-shows a hire, a task report and retirement.
+agents, follow the
+[managed-profile example](components/agent-runtime/hermes/hire/README.md). It shows a
+hire, a task report and retirement.
 
 Wake a reviewer on each new commit with the [review wake-up](docs/review-wake.md).
 
 Use the [native Forgejo policy](docs/forgejo-delivery.md) to require checks and an
 independent review before merge. For an existing repository, check its runner and
 credentials before switching delivery. The optional
-[board-governance recipe](recipes/board-governance/README.md) records agenda items,
+[board-governance recipe](components/governance/board/README.md) records agenda items,
 minutes and approved follow-ups.
 
 The verify playbook checks reachability. A service without a configured probe prints

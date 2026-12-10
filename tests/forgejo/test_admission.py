@@ -101,7 +101,7 @@ def test_native_snapshot_preserves_policy_and_records_effective_grants(forge):
             "ansible-playbook",
             "-i",
             str(forge.root / "hosts.yml"),
-            "ansible/playbooks/forgejo-snapshot.yml",
+            "deploy/playbooks/forgejo-snapshot.yml",
             "-vvv",
             "-e",
             "stack_forgejo_snapshot_directory=" + str(destination),

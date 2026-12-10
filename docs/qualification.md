@@ -27,8 +27,8 @@ an upgrade change, select the new commit in YAML and apply it to the same sandbo
 that you can still open the existing task and continue the work.
 
 For the managed team path, the
-[managed-profile recipe](../examples/native-hermes-hire/README.md) has its own tests.
-Before promoting team development to the quickstart, rehearse the full path in a
+[managed-profile recipe](../components/agent-runtime/hermes/hire/README.md) has its own
+tests. Before promoting team development to the quickstart, rehearse the full path in a
 disposable sandbox. Import a repository, give the lead a brief in Paperclip, and have a
 hired teammate work in Forgejo with its own credentials. Export the tested commit and
 check that it still builds on the imported base.

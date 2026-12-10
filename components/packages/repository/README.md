@@ -21,7 +21,7 @@ signing CA needs `CA:TRUE` in basic constraints and `keyCertSign` in key usage.
 
 ```sh
 ansible-playbook -i 'package_repository,' -c local \
-  recipes/package-repository/deploy.yml -e @/private/packages/site.yml
+  components/packages/repository/deploy.yml -e @/private/packages/site.yml
 ```
 
 On the first run, deploy stops until an operator accepts the
@@ -96,7 +96,7 @@ Run the smoke test on a test repository set to read-through. It checks both pack
 routes, denies writes and administration, and warms two package files.
 
 ```sh
-sh recipes/package-repository/check.sh read-through 18443 /private/packages/ca.pem
+sh components/packages/repository/check.sh read-through 18443 /private/packages/ca.pem
 ```
 
 Apply `package_upstream: cache-only` using the deployment recipe. The cache-only check
@@ -104,7 +104,7 @@ requests the same files plus two packages that must still be uncached
 (`string-width-cjs` and `rfc3339-validator`).
 
 ```sh
-sh recipes/package-repository/check.sh cache-only 18443 /private/packages/ca.pem
+sh components/packages/repository/check.sh cache-only 18443 /private/packages/ca.pem
 ```
 
 The check only makes HTTP requests. Apply the original site configuration when you

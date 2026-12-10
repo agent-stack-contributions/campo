@@ -29,7 +29,7 @@
 
     - name: Install the shared service code
       ansible.builtin.copy:
-        src: "{{ playbook_dir }}/../../recipes/board-governance/{{ item }}"
+        src: "{{ playbook_dir }}/../../components/governance/board/{{ item }}"
         dest: "/opt/agent-organization/board-governance/{{ item }}"
         owner: root
         mode: "0644"
@@ -74,7 +74,7 @@
 
     - name: Install the shared systemd unit
       ansible.builtin.copy:
-        src: "{{ playbook_dir }}/../../recipes/board-governance/systemd/agent-organization-control.service"
+        src: "{{ playbook_dir }}/../../components/governance/board/systemd/agent-organization-control.service"
         dest: /etc/systemd/system/agent-organization-control.service
         owner: root
         mode: "0644"

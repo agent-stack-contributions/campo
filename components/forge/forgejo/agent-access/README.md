@@ -57,7 +57,7 @@ file mode `0600` and directory mode `0700`. Back up the state directory and seed
 ## Install in Paperclip
 
 Use the pinned Paperclip image and the
-[managed Hermes example](../../examples/native-hermes-hire/README.md). Use the optional
+[managed Hermes example](../../../agent-runtime/hermes/hire/README.md). Use the optional
 `forgejo-access.compose.yml` overlay with that example. Set `CAMPO_FORGEJO_POLICY_FILE`
 to the access policy above, `CAMPO_FORGEJO_SECRET_DIR` to its private operator and seed
 directory, and `CAMPO_FORGEJO_STATE_DIR` to a private writable directory owned by
@@ -129,7 +129,7 @@ Paperclip. Retire the profiles that use this policy before removing the overlay.
 
 On a disposable Linux Docker host, use the pinned Forgejo and PostgreSQL images and
 build the Paperclip `reporting-line` and Hermes `managed` images with the
-[shared build recipe](../runtime-images/README.md). From the repository root, run:
+[shared build recipe](../../../build/README.md). From the repository root, run:
 
 ```sh
 python3 -m tests.native_hermes_hire.forgejo_access \
@@ -141,5 +141,5 @@ python3 -m tests.native_hermes_hire.forgejo_access \
 Use the task helper from the pinned Paperclip checkout. The test uses both ordinary
 Paperclip hire paths with two isolated slots and checks credential cleanup and reuse.
 The on-demand
-[release qualification workflow](../../.github/workflows/release-qualification.yml) runs
-the same test in its `profiles` lane and saves the output with the run.
+[release qualification workflow](../../../../.github/workflows/release-qualification.yml)
+runs the same test in its `profiles` lane and saves the output with the run.

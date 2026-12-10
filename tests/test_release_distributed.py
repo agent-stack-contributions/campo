@@ -41,7 +41,7 @@ def play(inventory, name, check=True):
             "ansible-playbook",
             "-i",
             str(inventory),
-            str(ROOT / f"ansible/playbooks/{name}.yml"),
+            str(ROOT / f"deploy/playbooks/{name}.yml"),
         ],
         cwd=ROOT,
         capture_output=True,

@@ -4,7 +4,7 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-VERIFY = ROOT / "recipes/package-repository/verify-tls.sh"
+VERIFY = ROOT / "components/packages/repository/verify-tls.sh"
 
 
 def openssl(directory: Path, *args: str) -> None:

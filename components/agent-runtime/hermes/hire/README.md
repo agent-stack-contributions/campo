@@ -17,8 +17,8 @@ unauthenticated requests, and that both gateways start and retire.
 ## Pin the components
 
 Build the `managed` variant of both images with the
-[shared recipe](../../recipes/runtime-images/README.md). Stage the pinned Paperclip
-helper using the [reporting recipe](../../recipes/paperclip-reporting/README.md). Set
+[shared recipe](../../../build/README.md). Stage the pinned Paperclip helper using the
+[reporting recipe](../../../orchestration/paperclip/reporting/README.md). Set
 `PAPERCLIP_TASK_BRIDGE_DIR` to the directory holding the staged helper.
 
 An instance administrator can authorize a managed hire directly. Set
@@ -87,9 +87,9 @@ The provided preset gives the worker memory and reporting tools. Production admi
 also requires proof that the worker cannot read the Dashboard management credential.
 
 To give managed agents Forgejo access, approve the repository and teams once using the
-[Forgejo access recipe](../../recipes/forgejo-agent-access/README.md). Its Compose
+[Forgejo access recipe](../../../forge/forgejo/agent-access/README.md). Its Compose
 overlay tells Paperclip to load the plugin and require it for managed hires.
 
-The [disposable qualification](../../qualification/native-hermes-hire/README.md) uses
-synthetic credentials and a deterministic local model on a Docker network with no
+The [disposable qualification](../../../../qualification/native-hermes-hire/README.md)
+uses synthetic credentials and a deterministic local model on a Docker network with no
 external route.

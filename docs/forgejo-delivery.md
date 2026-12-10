@@ -54,7 +54,7 @@ stack_forgejo_repositories:
 Run the standard Ansible command:
 
 ```sh
-ansible-playbook -i inventory/private/hosts.yml ansible/playbooks/forgejo-policy.yml
+ansible-playbook -i inventory/private/hosts.yml deploy/playbooks/forgejo-policy.yml
 ```
 
 The playbook creates three repository-scoped teams, disables direct pushes, limits
@@ -158,7 +158,7 @@ The merge call carries `head_commit_id`, so Forgejo refuses it when the head mov
 the check.
 
 Owner-gated paths are `.forgejo/**`, `config/catalog/**`, `qualification/quality/**`,
-`mise.toml`, `pyproject.toml` and `ansible/**`. `.forgejo/CODEOWNERS` lists them, and
+`mise.toml`, `pyproject.toml` and `deploy/**`. `.forgejo/CODEOWNERS` lists them, and
 covers itself. The tests fail if the file and `merge.OWNER_GATED` disagree.
 
 The check workflow also runs on every push to `main`, so every merge triggers a

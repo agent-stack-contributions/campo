@@ -60,7 +60,7 @@ them to administrators to get the snapshot. Supply the inventory from
 
 ```sh
 ansible-playbook -i inventory/private/hosts.yml \
-  ansible/playbooks/forgejo-snapshot.yml \
+  deploy/playbooks/forgejo-snapshot.yml \
   -e stack_forgejo_snapshot_directory=/private/migration/before
 ```
 

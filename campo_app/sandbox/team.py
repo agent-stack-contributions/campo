@@ -71,7 +71,7 @@ def compose(
     root: Path, private: Path, image: str, bridge: Path, *, vault: Path | None = None
 ) -> dict[str, Any]:
     """Use the same store, worker and Dashboard definitions as managed installs."""
-    base = root / "examples/native-hermes-hire/profile.compose.yml"
+    base = root / "components/agent-runtime/hermes/hire/profile.compose.yml"
     team = private / "team"
     team.mkdir(mode=0o700, exist_ok=True)
     secrets = team / "secrets"
@@ -127,7 +127,7 @@ def compose(
         "volumes": [
             f"{team}:/etc/paperclip:ro",
             f"{state}:/var/lib/campo/forgejo-access",
-            f"{root}/recipes/forgejo-agent-access:/app/server/campo-plugins/forgejo-agent-access:ro",
+            f"{root}/components/forge/forgejo/agent-access:/app/server/campo-plugins/forgejo-agent-access:ro",
         ],
         "networks": {
             "default": {},

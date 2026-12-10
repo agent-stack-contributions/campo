@@ -30,13 +30,13 @@ SPDX-FileCopyrightText = ["2026 Joseph Kato", "2026 Stefan Henss and contributor
 SPDX-License-Identifier = "MIT"
 
 [[annotations]]
-path = ["recipes/runtime-images/paperclip-*.patch", "recipes/paperclip-reporting/task-helper-unblock.patch"]
+path = ["components/orchestration/paperclip/image/paperclip-*.patch", "components/orchestration/paperclip/reporting/task-helper-unblock.patch"]
 precedence = "override"
 SPDX-FileCopyrightText = ["2025 Paperclip AI", "2026 Stefan Henss and contributors"]
 SPDX-License-Identifier = "MIT"
 
 [[annotations]]
-path = ["recipes/runtime-images/hermes-*.patch"]
+path = ["components/agent-runtime/hermes/image/hermes-*.patch"]
 precedence = "override"
 SPDX-FileCopyrightText = ["2025 Nous Research", "2026 Stefan Henss and contributors"]
 SPDX-License-Identifier = "MIT"

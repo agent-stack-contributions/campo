@@ -29,28 +29,28 @@ INPUTS = (
     "qualification/ci/ubuntu-24.04.yaml",
     "requirements.lock",
     "requirements.yml",
-    "recipes/paperclip-reporting/compose.yml",
-    "recipes/paperclip-cli/package.json",
-    "recipes/paperclip-cli/pnpm-lock.yaml",
-    "recipes/paperclip-cli/pnpm-workspace.yaml",
+    "components/orchestration/paperclip/reporting/compose.yml",
+    "components/orchestration/paperclip/cli/package.json",
+    "components/orchestration/paperclip/cli/pnpm-lock.yaml",
+    "components/orchestration/paperclip/cli/pnpm-workspace.yaml",
     PAPERCLIP_CLI_INPUT,
-    "recipes/runtime-images/build.sh",
-    "recipes/runtime-images/pins.env",
-    "recipes/runtime-images/paperclip-managed.Dockerfile",
-    "recipes/runtime-images/hermes.Dockerfile",
-    "recipes/runtime-images/hermes-readiness.patch",
-    "recipes/runtime-images/hermes-served-runtime.patch",
-    "recipes/runtime-images/hermes-cache-tokens.patch",
-    "recipes/runtime-images/hermes-managed-profile.patch",
-    "recipes/runtime-images/paperclip-readiness.patch",
-    "recipes/runtime-images/paperclip-hermes-cache-reads.patch",
-    "recipes/runtime-images/paperclip-hermes-served-model.patch",
-    "recipes/runtime-images/paperclip-hermes-cache-writes.patch",
-    "recipes/runtime-images/paperclip-managed-profile.patch",
-    "recipes/runtime-images/paperclip-forgejo-access.patch",
-    "recipes/runtime-images/paperclip-unblock-notification.patch",
-    "recipes/runtime-images/paperclip-reporting-line.patch",
-    "recipes/runtime-images/paperclip-workspace-handoff.patch",
+    "components/build/build.sh",
+    "components/build/pins.env",
+    "components/orchestration/paperclip/image/paperclip-managed.Dockerfile",
+    "components/agent-runtime/hermes/image/hermes.Dockerfile",
+    "components/agent-runtime/hermes/image/hermes-readiness.patch",
+    "components/agent-runtime/hermes/image/hermes-served-runtime.patch",
+    "components/agent-runtime/hermes/image/hermes-cache-tokens.patch",
+    "components/agent-runtime/hermes/image/hermes-managed-profile.patch",
+    "components/orchestration/paperclip/image/paperclip-readiness.patch",
+    "components/orchestration/paperclip/image/paperclip-hermes-cache-reads.patch",
+    "components/orchestration/paperclip/image/paperclip-hermes-served-model.patch",
+    "components/orchestration/paperclip/image/paperclip-hermes-cache-writes.patch",
+    "components/orchestration/paperclip/image/paperclip-managed-profile.patch",
+    "components/orchestration/paperclip/image/paperclip-forgejo-access.patch",
+    "components/orchestration/paperclip/image/paperclip-unblock-notification.patch",
+    "components/orchestration/paperclip/image/paperclip-reporting-line.patch",
+    "components/orchestration/paperclip/image/paperclip-workspace-handoff.patch",
 )
 
 
@@ -97,7 +97,7 @@ def manifests(python: Path = HOME / "venv/bin/python") -> tuple[dict[str, Any], 
         "-c",
         "import json,yaml; print(json.dumps(["
         "yaml.safe_load(open('config/catalog/components.yml'))['stack_catalog'],"
-        "yaml.safe_load(open('recipes/paperclip-reporting/compose.yml'))"
+        "yaml.safe_load(open('components/orchestration/paperclip/reporting/compose.yml'))"
         "['services']['reporting']['image']]))",
         capture=True,
     )
@@ -117,7 +117,7 @@ def image_id(ref: str) -> str:
 def paperclip_runtime(spec: dict[str, Any], *, cached: bool = False) -> str:
     if not cached:
         run(
-            "recipes/runtime-images/build.sh",
+            "components/build/build.sh",
             "paperclip",
             "reporting-line",
             PAPERCLIP_RUNTIME_TAG,
@@ -133,13 +133,13 @@ def paperclip_runtime(spec: dict[str, Any], *, cached: bool = False) -> str:
 
 def managed_hermes(*, cached: bool = False) -> str:
     if not cached:
-        run("recipes/runtime-images/build.sh", "hermes", "managed", MANAGED_HERMES_TAG)
+        run("components/build/build.sh", "hermes", "managed", MANAGED_HERMES_TAG)
     return image_id(MANAGED_HERMES_TAG)
 
 
 def standing_hermes() -> str:
     # The lead runs the same patched gateway as the team, so its runs report usage alike.
-    run("recipes/runtime-images/build.sh", "hermes", "baseline", STANDING_HERMES_TAG)
+    run("components/build/build.sh", "hermes", "baseline", STANDING_HERMES_TAG)
     return image_id(STANDING_HERMES_TAG)
 
 

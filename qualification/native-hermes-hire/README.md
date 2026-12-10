@@ -1,9 +1,9 @@
 # Managed profile qualification
 
 Build the two managed images using the
-[shared build recipe](../../recipes/runtime-images/README.md). Check out the
+[shared build recipe](../../components/build/README.md). Check out the
 Paperclip base revision in its build pins and stage the task helper with the
-[reporting recipe](../../recipes/paperclip-reporting/README.md#stage-the-task-helper).
+[reporting recipe](../../components/orchestration/paperclip/reporting/README.md#stage-the-task-helper).
 
 On a disposable Linux Docker host with the pinned PostgreSQL image loaded,
 run from this repository:

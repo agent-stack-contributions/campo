@@ -27,5 +27,5 @@ zizmor.* @henss
 /mise-tasks/ @henss
 /qualification/quality/ @henss
 /config/catalog/check-image.yml @henss
-/recipes/runtime-images/check.Dockerfile @henss
+/components/build/check.Dockerfile @henss
 /qualification/check/ @henss

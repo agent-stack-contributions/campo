@@ -21,13 +21,13 @@ run = ["python -m pip install --require-hashes -r requirements-sandbox.txt", "py
 
 [tasks.format]
 description = "Apply safe formatting to authored source"
-run = ["ruff check --config pyproject.toml --no-respect-gitignore --fix .", "ruff format --config pyproject.toml --no-respect-gitignore .", "prettier --config .prettierrc.json --write .", "ansible-lint --config-file .ansible-lint --offline --fix=yaml ansible/ inventory/"]
+run = ["ruff check --config pyproject.toml --no-respect-gitignore --fix .", "ruff format --config pyproject.toml --no-respect-gitignore .", "prettier --config .prettierrc.json --write .", "ansible-lint --config-file .ansible-lint --offline --fix=yaml deploy/ inventory/"]
 
 [tasks."quality:code"]
 run = ["ruff check --config pyproject.toml --no-respect-gitignore .", "ruff format --config pyproject.toml --no-respect-gitignore --check .", "mypy --config-file pyproject.toml", "pylint --rcfile pyproject.toml .github/owner_approval.py tests qualification/quality", "prettier --config .prettierrc.json --check ."]
 
 [tasks."quality:architecture"]
-run = ["ls-lint -config .ls-lint.yml", "ansible-lint --config-file .ansible-lint --offline ansible/ inventory/", "ansible-playbook -i inventory/single-host/hosts.yml ansible/playbooks/deploy.yml --syntax-check", "yamllint ansible inventory config/catalog examples qualification/ci", "pytest -q tests/test_recipe_quality.py"]
+run = ["ls-lint -config .ls-lint.yml", "ansible-lint --config-file .ansible-lint --offline deploy/ inventory/", "ansible-playbook -i inventory/single-host/hosts.yml deploy/playbooks/deploy.yml --syntax-check", "yamllint deploy inventory config/catalog examples qualification/ci", "pytest -q tests/test_recipe_quality.py"]
 
 [tasks."quality:docs"]
 run = ["markdownlint-cli2 --config .markdownlint-cli2.jsonc", "node qualification/quality/check-readme.mjs", "vale --config .vale.ini --no-global --minAlertLevel=warning *.md docs qualification/README.md", "lychee --offline --include-fragments --root-dir . '*.md' 'docs/**/*.md' qualification/README.md"]

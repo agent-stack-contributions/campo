@@ -45,7 +45,8 @@ revision in the applied state. Use the recovery path if an update fails. Keep th
 and production-specific configuration outside the shared recipes.
 
 The sandbox creates a standing Hermes lead when you supply a model. Paperclip authorizes
-hires and the [managed-profile recipe](../examples/native-hermes-hire/README.md) sets up
+hires and the
+[managed-profile recipe](../components/agent-runtime/hermes/hire/README.md) sets up
 their identities and Forgejo credentials. The sandbox uses its existing Compose project
 to start workers as needed.
 
@@ -63,7 +64,7 @@ operator credentials, Dashboard keys, collector admin keys and merge credentials
 worker containers. The review job runs candidate code in a separate environment. Keep
 review and publication credentials outside that environment.
 
-The optional [board-governance recipe](../recipes/board-governance/README.md) records
+The optional [board-governance recipe](../components/governance/board/README.md) records
 Zulip agenda items, decisions and minutes and files approved follow-ups in Paperclip.
 The adapter's topic lock serializes inbound turns on one host. Scheduled messages,
 direct sends and direct messages bypass it. A live process holding the lock can stall

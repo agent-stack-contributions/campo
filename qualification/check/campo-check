@@ -74,7 +74,7 @@ INPUTS = (
     "package.json",
     "package-lock.json",
     "requirements.yml",
-    "recipes/runtime-images/check.Dockerfile",
+    "components/build/check.Dockerfile",
     "qualification/check/campo-check",
 )
 
@@ -83,7 +83,7 @@ def input_digests(root):
     """Digest every file and the base image that determine the image."""
     root = Path(root)
     digests = {name: "sha256:" + sha256(root / name) for name in INPUTS}
-    pins = (root / "recipes/runtime-images/pins.env").read_text()
+    pins = (root / "components/build/pins.env").read_text()
     base = re.search(r"^HERMES_BASE_IMAGE=(\S+)$", pins, re.M)
     if not base:
         raise EnvironmentUnusable("pins.env has no HERMES_BASE_IMAGE")

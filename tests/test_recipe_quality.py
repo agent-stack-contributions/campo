@@ -54,7 +54,7 @@ def test_compose_matches_the_pinned_native_schema(tmp_path, name):
 
 @pytest.mark.parametrize("name", ["hermes", "mlflow", "forgejo-runner"])
 def test_authored_dockerfiles_pass_hadolint(tmp_path, name):
-    component = ROOT / "ansible/roles/component"
+    component = ROOT / "deploy/roles/component"
     if name == "hermes":
         catalog = yaml.safe_load((ROOT / "config/catalog/components.yml").read_text())
         source = (component / "templates/hermes.Dockerfile.j2").read_text()

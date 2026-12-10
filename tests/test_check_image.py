@@ -204,14 +204,14 @@ def test_new_paths_have_explicit_owners():
     owners = (ROOT / ".github/CODEOWNERS").read_text()
     for path in (
         "/config/catalog/check-image.yml",
-        "/recipes/runtime-images/check.Dockerfile",
+        "/components/build/check.Dockerfile",
         "/qualification/check/",
     ):
         assert f"\n{path} @henss" in owners
 
 
 def test_dockerfile_verifies_galaxy_hashes_and_drops_privileges():
-    text = (ROOT / "recipes/runtime-images/check.Dockerfile").read_text()
+    text = (ROOT / "components/build/check.Dockerfile").read_text()
     assert text.count("sha256sum -c") >= 2
     assert "USER 65534:65534" in text
     assert "ENTRYPOINT []" in text
@@ -303,7 +303,7 @@ def test_known_failure_ids_may_be_quoted(tmp_path):
 
 def test_dockerfile_galaxy_versions_match_requirements_yml():
     collections = yaml.safe_load((ROOT / "requirements.yml").read_text())["collections"]
-    dockerfile = (ROOT / "recipes/runtime-images/check.Dockerfile").read_text()
+    dockerfile = (ROOT / "components/build/check.Dockerfile").read_text()
     for item in collections:
         name = item["name"].replace(".", "-", 1)
         assert f"fetch {name} {item['version']} " in dockerfile

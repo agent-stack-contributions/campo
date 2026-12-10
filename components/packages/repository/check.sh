@@ -3,7 +3,7 @@
 set -eu
 
 if [ "$#" -ne 3 ]; then
-    echo "Usage: sh recipes/package-repository/check.sh MODE PACKAGE_PORT CA_FILE" >&2
+    echo "Usage: sh components/packages/repository/check.sh MODE PACKAGE_PORT CA_FILE" >&2
     exit 2
 fi
 mode=$1

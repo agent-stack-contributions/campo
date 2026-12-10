@@ -17,7 +17,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_reporting_routes_accept_uuid_and_paperclip_issue_identifier():
-    config = (ROOT / "recipes/paperclip-reporting/haproxy.cfg").read_text()
+    config = (
+        ROOT / "components/orchestration/paperclip/reporting/haproxy.cfg"
+    ).read_text()
     routes = dict(re.findall(r"(?m)^    acl (status|comments) path_reg (\S+)$", config))
     uuid = "12345678-1234-1234-1234-123456789abc"
     for route, suffix in (("status", ""), ("comments", "/comments")):
@@ -33,7 +35,7 @@ def test_reporting_routes_accept_uuid_and_paperclip_issue_identifier():
 
 @pytest.mark.parametrize("live", [False, True])
 def test_private_zulip_proxy_limits_hosts_and_authenticates_backend(live):
-    root = ROOT / "ansible/roles/zulip_ingress/templates"
+    root = ROOT / "deploy/roles/zulip_ingress/templates"
     env = jinja2.Environment(  # noqa: S701 -- renders native nginx configuration
         loader=jinja2.FileSystemLoader(root), undefined=jinja2.StrictUndefined
     )
@@ -100,7 +102,7 @@ def test_conflicting_gateway_topology_is_denied_before_creating_state(
                     "tasks": [
                         {
                             "ansible.builtin.import_tasks": str(
-                                ROOT / "ansible/roles/component/tasks/hermes.yml"
+                                ROOT / "deploy/roles/component/tasks/hermes.yml"
                             )
                         }
                     ],
@@ -156,7 +158,7 @@ def rendered_profiles(tmp_path, approvals=None):
                         {
                             "ansible.builtin.import_tasks": str(
                                 ROOT
-                                / "ansible/roles/component/tasks/hermes-profiles.yml"
+                                / "deploy/roles/component/tasks/hermes-profiles.yml"
                             )
                         },
                         {
@@ -269,7 +271,7 @@ def test_insecure_or_credential_bearing_endpoints_are_rejected(endpoint):
 def render(
     name, uid=1001, gid=1001, *, shared_vault=False, configurations=None, **settings
 ):
-    root = ROOT / "ansible/roles/component/templates"
+    root = ROOT / "deploy/roles/component/templates"
     env = jinja2.Environment(  # noqa: S701 -- renders Compose YAML, not HTML; escaping would corrupt native values
         loader=jinja2.FileSystemLoader(root), undefined=jinja2.StrictUndefined
     )
@@ -432,8 +434,8 @@ def test_publication_policy_defaults_private_and_grants_no_visibility_admin():
 
 
 def test_upgrade_and_restore_do_not_treat_image_rollback_as_database_restore():
-    upgrade = (ROOT / "ansible/playbooks/upgrade.yml").read_text()
-    recover = (ROOT / "ansible/playbooks/recover.yml").read_text()
+    upgrade = (ROOT / "deploy/playbooks/upgrade.yml").read_text()
+    recover = (ROOT / "deploy/playbooks/recover.yml").read_text()
     assert "restore_tested" in upgrade
     assert "native_restore_complete" in recover
     assert "down --volumes" not in recover
