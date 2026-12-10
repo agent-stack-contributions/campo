@@ -13,6 +13,10 @@ from control_plane.advisory.deliveries import LANDED, delivery
 from control_plane.advisory.statistics import wilson
 
 Row = dict[str, Any]
+# 90-day lookback balances recency (so older model/prompt regimes fade out)
+# against sample size (so low-volume pool members still reach `MIN_SAMPLES`).
+# Check how many active pool identities retain >= MIN_SAMPLES deliveries and
+# re-run `tests/test_identity_score.py` before shortening or extending this.
 WINDOW_DAYS = 90
 REFRESH = timedelta(hours=6)
 FINALIZED = (*LANDED, "abandoned")

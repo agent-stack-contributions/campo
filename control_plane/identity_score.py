@@ -9,6 +9,11 @@ from typing import Any
 
 SCHEMA = "campo-identity-score/1"
 FILENAME = "score-snapshot.json"
+# Minimum measured deliveries required before an identity's Wilson score can
+# influence routing: fewer samples produce noisy rankings from 1-2 flukes,
+# while a higher floor keeps new identities in neutral rotation longer.
+# Re-test the n=4 vs n=5 boundary in `tests/test_identity_score.py` before
+# changing this floor.
 MIN_SAMPLES = 5
 # Freshness ceiling for cached score snapshots: assumes the producer refreshes
 # on the 6h cadence in `advisory/scores.py` (`REFRESH`), leaving ~8x headroom

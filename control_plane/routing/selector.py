@@ -165,6 +165,11 @@ def _candidate(
         "status": status,
         "n": n,
         "score": score,
+        # Snapshot scores are rounded to 4 decimal places on the wire, so
+        # integer-bucketing via `round(score * 10000) // 1000` avoids binary
+        # floating-point truncation drift (e.g. 0.3000 -> 2 instead of 3).
+        # Test boundary scores like 0.2999 vs 0.3000 in
+        # `tests/test_routing_selector.py` before changing this formula.
         "decile": None if score is None else round(score * 10000) // 1000,
         "last_routed": member["last_routed"],
     }
