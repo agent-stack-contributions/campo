@@ -91,6 +91,7 @@ case "$component" in
         overlay "$work/source" paperclip-hermes-cache-reads.patch
         overlay "$work/source" paperclip-hermes-served-model.patch
         overlay "$work/source" paperclip-hermes-cache-writes.patch
+        overlay "$work/source" paperclip-self-blocked-no-rewake.patch
         case "$variant" in
             managed|reporting-line)
                 dockerfile=paperclip-managed.Dockerfile

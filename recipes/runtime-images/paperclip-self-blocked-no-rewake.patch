@@ -1,0 +1,183 @@
+diff --git a/server/src/routes/issues.ts b/server/src/routes/issues.ts
+index 038d27d5..82ab3f09 100644
+--- a/server/src/routes/issues.ts
++++ b/server/src/routes/issues.ts
+@@ -279,6 +279,7 @@ import {
+   ISSUE_BLOCKERS_RESOLVED_WAKE_REASON,
+   buildIssueBlockersResolvedWakeStateKey,
+   findExistingIssueBlockersResolvedWakeForReadyState,
++  shouldWakeOnRestoredBlockedDependency,
+ } from "../services/issue-dependency-wakeups.js";
+ import { assertEnvironmentSelectionForCompany } from "./environment-selection.js";
+ import {
+@@ -15606,12 +15607,15 @@ export function issueRoutes(
+           }
+         }
+ 
+-        const restoredBlockedReadyDependency =
+-          issue.status === "blocked" &&
+-          issue.assigneeAgentId &&
+-          (existing.status !== "blocked" ||
+-            Array.isArray(req.body.blockedByIssueIds) ||
+-            existing.assigneeAgentId !== issue.assigneeAgentId);
++        const restoredBlockedReadyDependency = shouldWakeOnRestoredBlockedDependency({
++          previousStatus: existing.status,
++          nextStatus: issue.status,
++          previousAssigneeAgentId: existing.assigneeAgentId ?? null,
++          nextAssigneeAgentId: issue.assigneeAgentId ?? null,
++          blockerSetEdited: Array.isArray(req.body.blockedByIssueIds),
++          actorType: actor.actorType,
++          actorAgentId: actor.agentId ?? null,
++        });
+         if (
+           restoredBlockedReadyDependency &&
+           typeof dependencyReadinessSvc.getDependencyReadiness === "function"
+diff --git a/server/src/services/issue-dependency-wakeups.ts b/server/src/services/issue-dependency-wakeups.ts
+index c40d7ff0..6520b4d1 100644
+--- a/server/src/services/issue-dependency-wakeups.ts
++++ b/server/src/services/issue-dependency-wakeups.ts
+@@ -5,6 +5,32 @@ import { agentWakeupRequests } from "@paperclipai/db";
+ 
+ export const ISSUE_BLOCKERS_RESOLVED_WAKE_REASON = "issue_blockers_resolved";
+ 
++/**
++ * Backport of paperclipai/paperclip v2026.1207.0 (89c6e38ad1):
++ * An assignee agent setting its own issue to `blocked` while its recorded
++ * blockers are already resolved is reporting a non-dependency blocker;
++ * immediately firing `issue_blockers_resolved` creates an infinite wake loop.
++ */
++export function shouldWakeOnRestoredBlockedDependency(input: {
++  previousStatus: string;
++  nextStatus: string;
++  previousAssigneeAgentId: string | null;
++  nextAssigneeAgentId: string | null;
++  blockerSetEdited: boolean;
++  actorType: string;
++  actorAgentId: string | null;
++}): boolean {
++  if (input.nextStatus !== "blocked" || !input.nextAssigneeAgentId) return false;
++  const assigneeChanged = input.previousAssigneeAgentId !== input.nextAssigneeAgentId;
++  if (input.previousStatus === "blocked" && !input.blockerSetEdited && !assigneeChanged) return false;
++  const selfBlockedByAssignee =
++    input.actorType === "agent" &&
++    input.actorAgentId !== null &&
++    input.actorAgentId === input.nextAssigneeAgentId &&
++    !assigneeChanged;
++  return !selfBlockedByAssignee;
++}
++
+ // A wake counts as "already delivered or in flight for the current ready state"
+ // for these statuses. The level-triggered state key uses this full set so that
+ // one wake for a ready state suppresses further wakes for the SAME state. This
+diff --git a/server/src/services/recovery/service.ts b/server/src/services/recovery/service.ts
+index 0a45ab16..6ada09c1 100644
+--- a/server/src/services/recovery/service.ts
++++ b/server/src/services/recovery/service.ts
+@@ -67,6 +67,7 @@ import {
+   statusDecisions,
+   routines,
+   workAssessments,
++  workspaceOperations,
+ } from "@paperclipai/db";
+ import { parseObject, asBoolean, asNumber } from "../../adapters/utils.js";
+ import { runningProcesses } from "../../adapters/index.js";
+@@ -1138,6 +1139,77 @@ export function recoveryService(
+     return Boolean(run || deferredWake || nativeRecovery);
+   }
+ 
++  async function wasBlockedByAssigneeAgent(
++    companyId: string,
++    issueId: string,
++    agentId: string,
++    blockedTransitionAt: Date | null,
++    blockerIssueIds: string[],
++  ) {
++    if (!blockedTransitionAt) return false;
++    const row = await db
++      .select({
++        actorType: activityLog.actorType,
++        actorId: activityLog.actorId,
++        agentId: activityLog.agentId,
++        runAgentId: heartbeatRuns.agentId,
++        details: activityLog.details,
++      })
++      .from(activityLog)
++      .leftJoin(heartbeatRuns, and(
++        eq(heartbeatRuns.id, activityLog.runId),
++        eq(heartbeatRuns.companyId, companyId),
++        or(eq(heartbeatRuns.issueId, issueId), sql`${heartbeatRuns.contextSnapshot}->>'issueId' = ${issueId}`),
++      ))
++      .where(
++        and(
++          eq(activityLog.companyId, companyId),
++          eq(activityLog.entityType, "issue"),
++          eq(activityLog.entityId, issueId),
++          eq(activityLog.action, "issue.updated"),
++          // Upstream v2026.1207.0 (89c6e38ad1) 5-second lookback window covers
++          // the write delay between inserting the activity_log row and stamping
++          // issues.blocked_transition_at. Shorter risks missing the blocking
++          // event; much longer risks matching an unrelated earlier block.
++          gte(activityLog.createdAt, new Date(blockedTransitionAt.getTime() - 5_000)),
++          sql`(
++            ${activityLog.details} ?| array['status', 'toStatus', 'assigneeAgentId', 'assigneeUserId', 'blockedByIssueIds']
++            or (${activityLog.details}->'changes') ?| array['status', 'assigneeAgentId', 'assigneeUserId', 'blockedByIssueIds']
++          )`,
++        ),
++      )
++      .orderBy(desc(activityLog.createdAt), desc(activityLog.id))
++      .limit(1)
++      .then((rows) => rows[0] ?? null);
++    const details = (row?.details ?? {}) as Record<string, unknown>;
++    const selfBlocked = row?.actorType === "agent" && row.agentId === agentId && details.status === "blocked";
++    // native-status-committer commits status transitions emitted by an agent
++    // run. Exclude reasonCode "durable_dependency_blocker_bound" because that
++    // code means Paperclip itself bound a dependency blocker (not a manual
++    // self-block), so the issue must still wake once that dependency resolves.
++    const nativeSelfBlocked = row?.actorType === "system" &&
++      row.actorId === "native-status-committer" && row.runAgentId === agentId &&
++      details.source === "native_status_decision" && details.toStatus === "blocked" &&
++      details.reasonCode !== "durable_dependency_blocker_bound";
++    if (!selfBlocked && !nativeSelfBlocked) return false;
++    const newlyCompletedBlocker = await db.select({ id: issues.id }).from(issues).where(and(
++      eq(issues.companyId, companyId),
++      inArray(issues.id, blockerIssueIds),
++      gt(issues.completedAt, blockedTransitionAt),
++    )).limit(1);
++    if (newlyCompletedBlocker.length > 0) return false;
++    const newlyFinalizedBlocker = await db.select({ id: workspaceOperations.id }).from(workspaceOperations)
++      .innerJoin(issues, and(eq(issues.companyId, companyId), inArray(issues.id, blockerIssueIds),
++        eq(workspaceOperations.issueId, issues.id),
++        or(eq(issues.executionWorkspaceId, workspaceOperations.executionWorkspaceId),
++          and(isNull(workspaceOperations.executionWorkspaceId),
++            sql`${workspaceOperations.metadata}->>'owningService' = 'workspace_recovery'`))))
++      .where(and(eq(workspaceOperations.companyId, companyId), eq(workspaceOperations.phase, "workspace_finalize"),
++        eq(workspaceOperations.status, "succeeded"), gt(workspaceOperations.finishedAt, blockedTransitionAt)))
++      .limit(1);
++    return newlyFinalizedBlocker.length === 0;
++  }
++
+   async function hasPendingWakeInteraction(companyId: string, issueId: string) {
+     return db
+       .select({ id: issueThreadInteractions.id })
+@@ -5589,6 +5661,7 @@ export function recoveryService(
+       checked: 0,
+       healed: 0,
+       existingWakeSkipped: 0,
++      selfBlockedSkipped: 0,
+       livePathSkipped: 0,
+       interactionSkipped: 0,
+       pauseHoldSkipped: 0,
+@@ -5755,6 +5828,13 @@ export function recoveryService(
+           result.existingWakeSkipped += 1;
+           continue;
+         }
++        // Backport of paperclipai/paperclip v2026.1207.0 (89c6e38ad1):
++        // Do not re-wake an assignee that self-blocked while its recorded blockers
++        // were already resolved (prevents infinite wake loops).
++        if (await wasBlockedByAssigneeAgent(companyId, candidate.id, agentId, candidate.blockedTransitionAt, readiness.blockerIssueIds)) {
++          result.selfBlockedSkipped += 1;
++          continue;
++        }
+ 
+         if (
+           (await hasActiveExecutionPath(companyId, candidate.id, agentId)) ||

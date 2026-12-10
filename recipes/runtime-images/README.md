@@ -96,6 +96,10 @@ pull request asks for. `hermes-cache-tokens.patch` sits on top of
 - [Paperclip reporting-line hiring](https://github.com/henss/paperclip/commit/4c5e49380d7448f59d056c5efb79bc707362ebc8)
 - [Paperclip workspace handoff](https://github.com/paperclipai/paperclip/pull/23217)
 - [Paperclip blocked reports](https://github.com/paperclipai/paperclip/pull/23317)
+- [Paperclip self-blocked dependency wake suppression](https://github.com/paperclipai/paperclip/commit/89c6e38ad1)
+  (backported from `v2026.1207.0` so an assignee agent moving its own issue to `blocked`
+  while linked dependencies are already `done` does not trigger an
+  `issue_blockers_resolved` wake loop at route time or during recovery sweeps)
 - Paperclip usage reporting: cache reads in
   [paperclipai/paperclip#14451](https://github.com/paperclipai/paperclip/pull/14451) and
   the served model in
