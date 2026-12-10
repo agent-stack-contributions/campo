@@ -32,11 +32,22 @@ if __name__ == "__main__":
         from control_plane.advisory.identity import main as aggregate_main
 
         aggregate_main(sys.argv[2:])
+    elif sys.argv[1:2] == ["advisory-telemetry"]:
+        sys.dont_write_bytecode = True
+        from control_plane.advisory.telemetry import main as telemetry_main
+
+        telemetry_main(sys.argv[2:])
     elif sys.argv[1:] in (["-h"], ["--help"]):
         parser = argparse.ArgumentParser(prog="campo", description=__doc__)
         parser.add_argument(
             "command",
-            choices=("sandbox", "advisory", "advisory-trace", "advisory-aggregate"),
+            choices=(
+                "sandbox",
+                "advisory",
+                "advisory-trace",
+                "advisory-aggregate",
+                "advisory-telemetry",
+            ),
         )
         parser.parse_args()
     else:
