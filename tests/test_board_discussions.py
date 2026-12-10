@@ -344,3 +344,54 @@ def test_optional_vote_uses_existing_ballots_and_leaves_the_meeting_open(
     assert current["session"][0]["state"] == "open"
     assert not current["action"]
     assert ingest(message(106, 1, "Close board"))["state"] == "closed"
+
+
+def test_board_governance_playbook_path_and_sources_exist(tmp_path, monkeypatch):
+    import subprocess
+
+    import yaml
+
+    from control_plane.sandbox import install
+
+    playbook = install.ROOT / "components/governance/board/deploy/board-governance.yml"
+    assert playbook.is_file()
+    plays = yaml.safe_load(playbook.read_text())
+    prefix = "{{ playbook_dir }}/"
+    checked = []
+    for task in plays[0]["tasks"]:
+        copy = task.get("ansible.builtin.copy")
+        if not copy:
+            continue
+        src = str(copy.get("src", ""))
+        if not src.startswith(prefix):
+            continue
+        rel = src[len(prefix) :]
+        for item in task.get("loop", [None]):
+            resolved = (
+                playbook.parent
+                / (rel.replace("{{ item }}", str(item)) if item else rel)
+            ).resolve()
+            assert resolved.is_file(), f"Missing copy source: {resolved}"
+            checked.append(resolved.name)
+    assert "board_governance.py" in checked
+    assert "agent-organization-control.service" in checked
+
+    invoked = []
+    monkeypatch.setattr(install, "PRIVATE", tmp_path)
+    monkeypatch.setattr(install, "RECIPE_LOG", tmp_path / "recipe.log")
+    monkeypatch.setattr(install, "save_inventory", lambda *_a, **_kw: None)
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **_kw: invoked.append(cmd))
+    install.play(
+        {"stack_components": {}},
+        "components/governance/board/deploy/board-governance.yml",
+        tools=tmp_path,
+        inventory=tmp_path / "inv.json",
+    )
+    install.play(
+        {"stack_components": {}},
+        "deploy",
+        tools=tmp_path,
+        inventory=tmp_path / "inv.json",
+    )
+    assert invoked[0][-1] == "components/governance/board/deploy/board-governance.yml"
+    assert invoked[1][-1] == "deploy/playbooks/deploy.yml"

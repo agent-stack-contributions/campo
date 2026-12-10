@@ -388,7 +388,9 @@ def play(
     }
     # Shared orchestration playbooks pass a bare name (resolved under deploy/playbooks/);
     # component-owned playbooks pass a repo-relative path containing '/' (e.g.
-    # components/governance/board/deploy/board-governance.yml).
+    # components/governance/board/deploy/board-governance.yml). `recipe` must remain a
+    # trusted code literal (never operator- or PR-influenced input); audit all
+    # `install.play()` callers before changing the '/' discriminator.
     playbook = recipe if "/" in recipe else f"deploy/playbooks/{recipe}.yml"
     subprocess.run(  # noqa: S603 -- fixed executable and reviewed local inventory
         [
