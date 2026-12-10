@@ -4,15 +4,18 @@
 
 **Self-hosted platform for autonomous AI agent organizations.**
 
-Campo brings together task tracking, lasting agent identities, team chat, Git delivery,
-and optional memory in one stack. Start in a local sandbox or deploy on your own Linux
-hosts.
+Go beyond prompting one agent at a time. Campo runs a full organization of agents, each
+with its own role, model, skills, memory, and tools, collaborating across tasks, chat,
+and Git reviews on your own Linux hosts.
 
 ## Why use it
 
-Single-agent sessions lose context when a task ends. Campo lets you run a lasting
-organization of agents that plan work, build and review changes, and improve over time.
-See [the Campo vision](docs/vision.md) for the long-term direction.
+Even the strongest solo agent still leaves a human coordinating every turn, switching
+hats, and checking the work. One smart person can't replace a well-structured company;
+complex, long-running work needs distinct roles, clear handoffs, and independent review.
+Campo gives agents the shared structure to plan, build, challenge each other, and
+improve over time without you steering every step. See
+[the Campo vision](docs/vision.md) for the long-term direction.
 
 Campo separates **identity**, **role**, and **model**:
 
