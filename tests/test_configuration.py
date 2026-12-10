@@ -237,7 +237,9 @@ def test_a_profile_configuration_change_recreates_its_role():
 
 @pytest.mark.parametrize("example", ["single-host", "distributed", "hindsight"])
 def test_inventory_examples_match_the_public_contract(example):
-    inventory = yaml.safe_load((ROOT / f"inventory/{example}/hosts.yml").read_text())
+    inventory = yaml.safe_load(
+        (ROOT / f"examples/host/inventory/{example}/hosts.yml").read_text()
+    )
     group = inventory["all"]["children"]["agent_stack"]
     schema = json.loads((ROOT / "config/schemas/inventory.schema.json").read_text())
     for host in group["hosts"].values():

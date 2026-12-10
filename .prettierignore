@@ -9,7 +9,7 @@ qualification/*
 .vale/styles/
 **/*.j2
 deploy/
-inventory/
+examples/host/inventory/
 LICENSE*
 NOTICE
 THIRD_PARTY_TASK_HELPER_LICENSE

@@ -146,3 +146,34 @@ def test_lint_imports_keeps_every_contract():
     )
     assert done.returncode == 0, done.stdout + done.stderr
     assert "broken" in done.stdout
+
+
+def test_top_level_and_component_directories_have_non_empty_readme():
+    """Every top-level folder (except LICENSES) and component provider needs a README."""
+    git = shutil.which("git")
+    assert git is not None
+    tracked = subprocess.check_output(  # noqa: S603 -- fixed git ls-files
+        [git, "ls-files"], cwd=str(REPO_ROOT), text=True
+    ).splitlines()
+    top_dirs = {
+        parts[0]
+        for rel in tracked
+        if len(parts := rel.split("/")) > 1
+        and not parts[0].startswith(".")
+        and parts[0] != "LICENSES"
+    }
+    component_dirs = {
+        "/".join(parts[:3]) if parts[1] != "build" else "components/build"
+        for rel in tracked
+        if (parts := rel.split("/"))[0] == "components"
+        and (
+            (len(parts) > 2 and parts[1] == "build")
+            or (len(parts) > 3 and parts[1] != "build")
+        )
+    }
+    missing = []
+    for folder in sorted(top_dirs | component_dirs):
+        readme = REPO_ROOT / folder / "README.md"
+        if not readme.is_file() or not readme.read_text(encoding="utf-8").strip():
+            missing.append(folder)
+    assert not missing, f"Directories missing a non-empty README.md: {missing}"

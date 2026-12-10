@@ -2,10 +2,10 @@
 
 ## Prepare the starter inventory
 
-Copy the [single-host example](../inventory/single-host/hosts.yml) and the
-[Vault example](../inventory/vault.example.yml) to a private directory. Put the Vault
-variables in `group_vars/all/vault.yml` next to the inventory. Keep the service files
-that the Vault references in a private directory too.
+Copy the [single-host example](../examples/host/inventory/single-host/hosts.yml) and the
+[Vault example](../examples/host/inventory/vault.example.yml) to a private directory.
+Put the Vault variables in `group_vars/all/vault.yml` next to the inventory. Keep the
+service files that the Vault references in a private directory too.
 
 1. Give the host Docker Compose, `buildx` and SSH access. Point the HTTPS names at a
    private ingress that can reach the services' loopback ports. Set the Zulip
@@ -23,9 +23,10 @@ that the Vault references in a private directory too.
    profile and store its connection settings in the role's private configuration. Give
    Paperclip a reachable authenticated route to the Hermes gateway. For a shared
    internal Docker network, follow the configuration below.
-5. To add memory, merge the [Hindsight inventory](../inventory/hindsight/hosts.yml) into
-   your private inventory and follow the [Hindsight setup guide](hindsight.md). For
-   managed hiring, choose the pinned build variants and follow the
+5. To add memory, merge the
+   [Hindsight inventory](../examples/host/inventory/hindsight/hosts.yml) into your
+   private inventory and follow the [Hindsight setup guide](hindsight.md). For managed
+   hiring, choose the pinned build variants and follow the
    [managed-profile example](../components/agent-runtime/hermes/hire/README.md).
 
 ## Ownership and endpoints
@@ -61,7 +62,8 @@ the bundled database and application volume.
 ### Use an existing Paperclip service
 
 Replace the `paperclip` entry under `stack_components` in the
-[single-host starter inventory](../inventory/single-host/hosts.yml) with this entry.
+[single-host starter inventory](../examples/host/inventory/single-host/hosts.yml) with
+this entry.
 
 ```yaml
 paperclip:
