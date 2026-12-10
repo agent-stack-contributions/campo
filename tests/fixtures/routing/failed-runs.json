@@ -1,0 +1,102 @@
+[
+  {
+    "id": "0c525249-44ce-465e-abef-b0c50ec03dea",
+    "status": "failed",
+    "errorCode": "hermes_gateway_run_failed",
+    "error": "HTTP 401: Claude Code is installed but has no usable login in the environment Hermes runs it in. ",
+    "startedAt": "2026-12-09T07:43:33.197Z",
+    "finishedAt": "2026-12-09T07:43:37.068Z",
+    "createdAt": "2026-12-09T07:43:33.094Z",
+    "agentId": "agent-0"
+  },
+  {
+    "id": "1470ae05-ba25-4d17-98c3-b32a36ca8df6",
+    "status": "failed",
+    "errorCode": "hermes_gateway_run_failed",
+    "error": "HTTP 429: Incomplete upstream response (first upstream attempt: status 429, capture incomplete, native retries denied: 0, upstream said: This request would exceed your account's rate limit. Please try again later.): You've hit your session limit \u00b7 resets 7:50am (UTC) (request_id=req_011ChqYug4YwyhdD63oqbVCj)",
+    "startedAt": "2026-12-09T04:51:00.964Z",
+    "finishedAt": "2026-12-09T04:51:18.844Z",
+    "createdAt": "2026-12-09T04:51:00.900Z",
+    "agentId": "agent-1"
+  },
+  {
+    "id": "3a061180-1826-4fe1-bdad-febf814b052b",
+    "status": "failed",
+    "errorCode": "hermes_gateway_run_failed",
+    "error": "HTTP 429: Incomplete upstream response (first upstream attempt: status 429, capture incomplete, native retries denied: 0, upstream said: This request would exceed your account's rate limit. Please try again later.): You've hit your session limit \u00b7 resets 7:50am (UTC) (request_id=req_011ChqYua5dohYfYs6Vtd8Nq)",
+    "startedAt": "2026-12-09T04:18:08.180Z",
+    "finishedAt": "2026-12-09T04:51:17.976Z",
+    "createdAt": "2026-12-09T04:18:07.903Z",
+    "agentId": "agent-2"
+  },
+  {
+    "id": "12bdaaa4-2b99-4d5d-848c-d9befa0e068d",
+    "status": "failed",
+    "errorCode": "hermes_gateway_run_failed",
+    "error": "HTTP 429: Incomplete upstream response (first upstream attempt: status 429, capture incomplete, native retries denied: 0, upstream said: This request would exceed your account's rate limit. Please try again later.): You've hit your session limit \u00b7 resets 2:50am (UTC) (request_id=req_011ChqGzs6rCE3js8G3jgU9F)",
+    "startedAt": "2026-12-09T01:22:12.785Z",
+    "finishedAt": "2026-12-09T01:22:39.746Z",
+    "createdAt": "2026-12-09T01:22:12.679Z",
+    "agentId": "agent-3"
+  },
+  {
+    "id": "dba6a20a-f74e-491b-8c3a-4e63796ee8db",
+    "status": "failed",
+    "errorCode": "hermes_gateway_run_failed",
+    "error": "HTTP 429: Incomplete upstream response (first upstream attempt: status 429, capture incomplete, native retries denied: 0, upstream said: This request would exceed your account's rate limit. Please try again later.): You've hit your session limit \u00b7 resets 2:50am (UTC) (request_id=req_011ChqH1C28kLFd4YdfvLk7B)",
+    "startedAt": "2026-12-09T01:22:12.619Z",
+    "finishedAt": "2026-12-09T01:22:44.349Z",
+    "createdAt": "2026-12-09T01:22:12.464Z",
+    "agentId": "agent-4"
+  },
+  {
+    "id": "ae5199f2-be32-4a2f-af55-2257e4ec4637",
+    "status": "failed",
+    "errorCode": "hermes_gateway_run_failed",
+    "error": "HTTP 401: litellm.AuthenticationError: ChatgptException - {\n  \"error\": {\n    \"message\": \"Your authentication token has expired. Please try refreshing it.\",\n    \"type\": \"invalid_request_error\",\n    \"code\": \"token_expired\",\n    \"param\": null\n  },\n  \"status\": 401,\n  \"detail\": {\n    \"code\": \"token_expired\",\n    \"",
+    "startedAt": "2026-12-08T22:23:16.434Z",
+    "finishedAt": "2026-12-08T22:23:21.132Z",
+    "createdAt": "2026-12-08T22:23:16.371Z",
+    "agentId": "agent-5"
+  },
+  {
+    "id": "90085aef-659d-4444-bd78-576bb85a02eb",
+    "status": "failed",
+    "errorCode": "hermes_gateway_run_failed",
+    "error": "Incomplete upstream response (first upstream attempt: status None, capture incomplete, relay failure OSError, native retries denied: 0): API Error: Connection dropped (ECONNRESET)",
+    "startedAt": "2026-12-08T21:49:26.854Z",
+    "finishedAt": "2026-12-08T21:49:49.267Z",
+    "createdAt": "2026-12-08T21:49:26.746Z",
+    "agentId": "agent-6"
+  },
+  {
+    "id": "84cfcc47-a771-442c-a921-b634c1a7c5fe",
+    "status": "failed",
+    "errorCode": "hermes_gateway_run_failed",
+    "error": "Incomplete upstream response (first upstream attempt: status None, capture incomplete, relay failure OSError, native retries denied: 0): API Error: Connection dropped (ECONNRESET)",
+    "startedAt": "2026-12-08T21:30:10.798Z",
+    "finishedAt": "2026-12-08T21:30:37.937Z",
+    "createdAt": "2026-12-08T21:30:10.716Z",
+    "agentId": "agent-7"
+  },
+  {
+    "id": "4c22a8af-d47c-429d-aeb0-a45267f38b45",
+    "status": "failed",
+    "errorCode": "hermes_gateway_run_failed",
+    "error": "HTTP 429: Incomplete upstream response (first upstream attempt: status 429, capture incomplete, native retries denied: 0, upstream said: This request would exceed your account's rate limit. Please try again later.): You've hit your session limit \u00b7 resets 9:20pm (UTC) (request_id=req_011ChphCqn6YUPnYQtyfyTqR)",
+    "startedAt": "2026-12-08T17:20:10.545Z",
+    "finishedAt": "2026-12-08T17:59:31.154Z",
+    "createdAt": "2026-12-08T17:20:10.481Z",
+    "agentId": "agent-8"
+  },
+  {
+    "id": "d27977ec-750a-4615-99c4-5caa7d5d15c9",
+    "status": "failed",
+    "errorCode": "hermes_gateway_run_failed",
+    "error": "HTTP 429: Too many requests",
+    "startedAt": "2026-12-05T09:47:33.689Z",
+    "finishedAt": "2026-12-05T09:47:36.699Z",
+    "createdAt": "2026-12-05T09:47:33.638Z",
+    "agentId": "agent-9"
+  }
+]

@@ -4,6 +4,9 @@
 
 The owner must approve the first public release.
 
+- Route work through role pools: a sandbox may declare a `routing:` block that names its
+  pools, the models they draw on and the cooldown policy. A pooled model may not fall
+  back, and a second run creates no label twice.
 - Staff a teammate with everything it needs in one call, including from
   `./campo sandbox staff <sandbox> list|add|remove`: a hire can name the native
   Paperclip role its Forgejo access maps to, the sandbox catalog model it runs on and

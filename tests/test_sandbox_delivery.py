@@ -20,19 +20,44 @@ def load(tmp_path, text):
     return settings.load(path, default_revision=lambda: REVISION)
 
 
+ROUTING = (
+    "models:\n"
+    "  local: {name: local-model, port: 18818}\n"
+    "default_model: local\n"
+    "agent_models: {lead: local}\n"
+    "routing:\n"
+    "  enabled: true\n"
+    "  pools:\n"
+    "    qa:\n"
+    "      models: [local]\n"
+)
+
+
+def test_a_reviewer_pool_needs_an_enabled_routing_pool_of_that_name(tmp_path):
+    block = "delivery:\n  reviewer_pool: qa\n"
+    with pytest.raises(ValueError, match=r"routing\.enabled"):
+        load(tmp_path, block)
+    with pytest.raises(ValueError, match="not a routing pool"):
+        load(tmp_path, ROUTING.replace("    qa:", "    other:") + block)
+    with pytest.raises(ValueError, match="reviewer_pool is required"):
+        load(tmp_path, ROUTING + "delivery:\n  lead: " + LEAD + "\n")
+    with pytest.raises(ValueError, match="retired"):
+        load(tmp_path, ROUTING + f"delivery:\n  pool: [{AGENT}]\n")
+
+
 def test_the_delivery_block_round_trips_through_applied(tmp_path):
     token = tmp_path / "forgejo.token"
     token.write_text("read-only\n")
     conf = load(
         tmp_path,
-        "delivery:\n"
-        f"  reviewer: {AGENT}\n"
+        ROUTING + "delivery:\n"
+        "  reviewer_pool: qa\n"
         f"  lead: {LEAD}\n"
         f"  stall_after: 6\n"
         "  token_file: forgejo.token\n",
     )
     assert conf["delivery"] == {
-        "reviewer": AGENT,
+        "reviewer_pool": "qa",
         "lead": LEAD,
         "stall_after": 6.0,
         "enabled": True,
@@ -58,11 +83,12 @@ def test_a_sandbox_without_the_key_keeps_the_reconciler_unconfigured(tmp_path):
 @pytest.mark.parametrize(
     "block",
     [
-        {"reviewer": "not-an-agent"},
+        {"reviewer": AGENT},
+        {"reviewer_pool": "Not A Pool"},
         {"stall_after": -1},
         {"stall_after": "soon"},
         {"enabled": "yes"},
-        {"pool": AGENT},
+        {"pool": [AGENT]},
         {"forgejo": "http://forgejo:3000/with space"},
         {"unknown": 1},
     ],
@@ -97,9 +123,8 @@ def options(tmp_path):
             company="01fe2b7e-fca6-4c2d-849c-baae4110d27d",
             project="38d1a613-194b-4871-a231-c90858097457",
         ),
-        reviewer=AGENT,
+        reviewer_pool="qa",
         lead=LEAD,
-        pool=(AGENT, LEAD),
         sla_hours=6.0,
         environment=tmp_path / "delivery.env",
     )
@@ -117,9 +142,9 @@ def test_the_timer_is_armed_with_a_oneshot_and_left_alone_when_unchanged(
     assert "ExecStart=/usr/bin/python3 -m campo_app.review_wake.reconcile" in service
     assert "--repository campo-team/campo" in service
     assert "--company 01fe2b7e-fca6-4c2d-849c-baae4110d27d" in service
-    assert f"--reviewer {AGENT}" in service
+    assert "--reviewer-pool qa" in service
     assert f"--lead {LEAD}" in service
-    assert f"--pool {AGENT},{LEAD}" in service
+    assert "--pool " not in service
     assert "--sla-hours 6" in service
     timer = (tmp_path / TIMER).read_text()
     assert "OnUnitActiveSec=2min" in timer
@@ -157,7 +182,7 @@ def test_apply_waits_instead_of_installing_a_timer_that_cannot_run(
     fake_run(monkeypatch, calls)
     assert (
         delivery.apply(
-            {"reviewer": AGENT, "token_file": "/nonexistent/forgejo.token"},
+            {"reviewer_pool": "qa", "token_file": "/nonexistent/forgejo.token"},
             tmp_path,
             directory=tmp_path,
         )
