@@ -5,87 +5,8 @@ import json
 from pathlib import Path
 from typing import Any
 
-from campo_app.sandbox import models, settings, team
-from campo_app.sandbox.services import Api, container, docker
-
-# The management port is only reachable in Paperclip's network namespace. The
-# worker never gets this port's token. Native stop refuses live Hermes sessions.
-RECONFIGURE = """
-const fs = require("node:fs");
-const {phase, slot, profile, config, key, keyEnv, clearEnv = [], environment = {}} = JSON.parse(fs.readFileSync(0, "utf8"));
-const auth = fs.readFileSync(slot.adminTokenFile, "utf8").trim();
-async function request(path, method = "GET", data, allowMissing = false) {
-    const response = await fetch(new URL(path, slot.adminUrl), {
-        method, redirect: "error", signal: AbortSignal.timeout(6000),
-        headers: {"X-Hermes-Session-Token": auth, "Content-Type": "application/json"},
-        body: data === undefined ? undefined : JSON.stringify(data),
-    });
-    if (allowMissing && response.status === 404) {
-        await response.body?.cancel();
-        return;
-    }
-    if (!response.ok) {
-        await response.body?.cancel();
-        throw Error(method + " " + path.split("?")[0] + " returned HTTP " + response.status);
-    }
-    return response.json();
-}
-const suffix = "?profile=" + encodeURIComponent(profile);
-const status = () => request("/api/status" + suffix);
-const sleep = () => new Promise(resolve => setTimeout(resolve, 600));
-async function gatewayAction(verb) {
-    const action = await request("/api/gateway/" + verb + suffix, "POST");
-    for (let i = 0; i < 25; i++) {
-        const result = await request("/api/actions/gateway-" + verb + "/status?lines=1");
-        if (result.pid !== action.pid) throw Error(`Profile ${verb} action changed`);
-        if (!result.running) {
-            if (result.exit_code !== 0) throw Error(`Profile ${verb} action failed`);
-            return;
-        }
-        await sleep();
-    }
-    throw Error(`Profile ${verb} action did not finish`);
-}
-(async () => {
-    if (phase === "stop") {
-        const before = await status();
-        if (before.gateway_running) {
-            // The dashboard acknowledges the spawn before the native stop command exits.
-            await gatewayAction("stop");
-            for (let i = 0; i < 30 && (await status()).gateway_running; i++) await sleep();
-            if ((await status()).gateway_running) throw Error("Profile did not stop");
-        }
-        return;
-    }
-    if (keyEnv) {
-        const env = {profile, key: keyEnv};
-        if (key !== null) await request("/api/env", "PUT", {...env, value: key});
-        else await request("/api/env", "DELETE", env, true);
-    }
-    // A route change can move the credential to another variable; drop the old one.
-    for (const name of clearEnv) {
-        await request("/api/env", "DELETE", {profile, key: name}, true);
-    }
-    for (const [key, value] of Object.entries(environment)) {
-        await request("/api/env", "PUT", {profile, key, value});
-    }
-    await request("/api/config" + suffix, "PUT", {config});
-    // A native start also recovers a supervisor left down by an interrupted apply.
-    await gatewayAction("start");
-    for (let i = 0; i < 35; i++) {
-        const result = await request("/api/gateway/lifecycle" + suffix + "&desired=running", "PUT");
-        if (result.settled && (await status()).gateway_state === "running") return;
-        await sleep();
-    }
-    // Name the state the dashboard reports; it holds no credentials.
-    const last = await status().catch(() => ({}));
-    const state = Object.entries(last).filter(([name, value]) =>
-        name.startsWith("gateway") && ["string", "boolean", "number"].includes(typeof value));
-    const started = await request("/api/actions/gateway-start/status?lines=12").catch(() => ({lines: []}));
-    throw Error("Profile did not return to running: " + JSON.stringify(Object.fromEntries(state)).slice(0, 600)
-        + " start output: " + JSON.stringify((started.lines || []).map(line => String(line).slice(0, 200))));
-})().catch(error => { console.error(error.message); process.exitCode = 1; });
-"""
+from campo_app.sandbox import hermes_dashboard, models, settings, team
+from campo_app.sandbox.services import Api, docker
 
 
 def read(path: Path) -> dict[str, Any]:
@@ -177,10 +98,6 @@ GATEWAY_ERRORS = (
 )
 
 
-def slot_container(slot: dict[str, Any]) -> str:
-    return container("paperclip", "slot-" + Path(slot["adminTokenFile"]).name[10:])
-
-
 # Hermes reports a stopped gateway as soon as it tears down, but the process can
 # take much longer to exit: about 40 s on a loaded 3-CPU guest. A start sent in
 # that window only sets s6's want-up flag; the old process then exits 0, the
@@ -195,7 +112,7 @@ def wait_for_gateway_exit(slot: dict[str, Any], profile: str) -> None:
     try:
         docker(
             "exec",
-            slot_container(slot),
+            hermes_dashboard.slot_container(slot),
             "/command/s6-svwait",
             "-D",
             "-t",
@@ -212,7 +129,7 @@ def gateway_errors(slot: dict[str, Any], agent: dict[str, Any]) -> str:
     try:
         output = docker(
             "exec",
-            slot_container(slot),
+            hermes_dashboard.slot_container(slot),
             "sh",
             "-c",
             GATEWAY_ERRORS,
@@ -253,22 +170,35 @@ def reconfigure(
     restart_with(slot, request)
 
 
-def restart_with(slot: dict[str, Any], request: dict[str, Any]) -> None:
-    """Stop a managed gateway, wait for its process to exit, then change and start it."""
-    server = container("paperclip", "server")
-    for phase in ("stop", "start"):
-        if phase == "start":
-            wait_for_gateway_exit(slot, request["profile"])
-        docker(
-            "exec",
-            "-i",
-            server,
-            "node",
-            "-e",
-            RECONFIGURE,
-            data=json.dumps(request | {"phase": phase}),
-            reason=True,
+def config_calls(request: dict[str, Any]) -> list[dict[str, Any]]:
+    """The Dashboard writes that move a profile to a new route or environment."""
+    profile = request["profile"]
+    calls = []
+    if request.get("keyEnv"):
+        calls.append(
+            hermes_dashboard.env_call(profile, request["keyEnv"], request["key"])
         )
+    # A route change can move the credential to another variable; drop the old one.
+    for name in request.get("clearEnv", []):
+        calls.append(hermes_dashboard.env_call(profile, name, None))
+    for name, value in request.get("environment", {}).items():
+        calls.append(hermes_dashboard.env_call(profile, name, value))
+    calls.append(hermes_dashboard.config_call(profile, request["config"]))
+    return calls
+
+
+def restart_with(slot: dict[str, Any], request: dict[str, Any]) -> None:
+    """Stop a managed gateway, wait for its process to exit, then change and start it.
+
+    The management port is only reachable in Paperclip's network namespace and
+    the worker never gets its token. Native stop refuses live Hermes sessions.
+    Each step is its own Docker command, so each has the full 90 s bound.
+    """
+    profile = request["profile"]
+    hermes_dashboard.gateway_stop(slot, profile)
+    wait_for_gateway_exit(slot, profile)
+    hermes_dashboard.call(slot, profile, config_calls(request))
+    hermes_dashboard.gateway_start(slot, profile)
 
 
 def apply_peer(directory: Path, agent: dict[str, Any], role: str) -> None:

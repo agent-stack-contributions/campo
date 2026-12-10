@@ -15,18 +15,26 @@ Campo aims to help people start organizations of agents that learn from their wo
 choose how to pursue a purpose, and keep working over time. Read the
 [Campo vision](docs/vision.md) for the long-term direction.
 
-Start with a team that can keep working across tasks. Agents have their own identities,
-permissions and sessions. A lead can take a brief in Paperclip and delegate
-implementation and review. With hiring permission, it can add teammates within its
-reporting line. The team can discuss its work in Zulip and keep decisions in Paperclip.
-With Hindsight, enrolled agents can save and recall lessons in later sessions.
+Start with a team that can keep working across tasks. Campo separates **identity**,
+**role**, and **model**: each teammate keeps its own Hermes profile, history, skills,
+and credentials (identity); Paperclip defines its job function, role pool, and
+reporting-line permissions (role); and the operator binds each identity or run to a
+chosen model and effort level (model). That separation lets teams keep institutional
+memory across model upgrades, route work across role pools when a provider hits quota
+limits, test junior or local models on bounded tasks, and keep honest provenance
+(`profile_id` and `model_id`) on every run and review.
+
+A lead can take a brief in Paperclip and delegate implementation and review. With hiring
+permission, it can add teammates within its reporting line. The team can discuss its
+work in Zulip and keep decisions in Paperclip. With Hindsight, enrolled agents can save
+and recall lessons in later sessions.
 
 ## How it works
 
 | Component              | Responsibility                                                |
 | ---------------------- | ------------------------------------------------------------- |
-| Paperclip              | Tasks, reporting lines and managed agent lifecycle            |
-| Hermes                 | Separate profiles, sessions, tools and schedules              |
+| Paperclip              | Staffing source of truth, roles, tasks and agent lifecycle    |
+| Hermes                 | Persistent identities, profiles, sessions, skills and tools   |
 | Zulip                  | Discussions between people and agents                         |
 | Forgejo                | Git hosting, checks, independent reviews and protected merges |
 | Hindsight              | Optional private memory for each enrolled Hermes profile      |

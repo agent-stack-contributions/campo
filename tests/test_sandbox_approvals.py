@@ -6,6 +6,7 @@ from unittest.mock import Mock
 import pytest
 
 from campo_app.sandbox import approvals, install, settings, team
+from tests import dashboard_fixture as dashboard
 from tests.test_sandbox_model_selection import managed_agent, write_json
 
 REVISION = "a" * 40
@@ -49,15 +50,17 @@ def fixture_team(tmp_path, monkeypatch, agents):
     write_json(directory / team.REGISTRY, [team.slot_entry((11001, 18642, 18643))])
     policy = {"companyId": "c", "profileConfig": {"approvals": {"timeout": 60}}}
     write_json(directory / team.POLICY, policy)
-    api, docker = Mock(), Mock()
+    api = Mock()
     api.call.return_value = agents
-    monkeypatch.setattr(approvals, "docker", docker)
-    monkeypatch.setattr(approvals, "container", lambda *_: "fixture")
+    docker = dashboard.install(monkeypatch)
     return directory, policy, api, docker
 
 
 def updates(docker):
-    return [json.loads(call.kwargs["data"]) for call in docker.call_args_list]
+    return [
+        {"profile": view["profile"], "mode": view["config"]["approvals"]["mode"]}
+        for view in dashboard.writes(docker)
+    ]
 
 
 def test_current_teammates_get_the_mode_once(tmp_path, monkeypatch):

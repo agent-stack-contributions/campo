@@ -411,6 +411,27 @@ models:
     # the same port, transport and api_key_file
 ```
 
+## Separate identity, role, and model
+
+Campo treats **identity**, **role**, and **model** as independent axes so teams stay
+durable as models, quotas, and tasks change:
+
+- **Identity (`campoIdentity` / `profile_id`)**: a persistent teammate backed by its own
+  Hermes profile, workspace, skill library, private memory, and Forgejo/Paperclip
+  credentials. Swapping the underlying model preserves the teammate's history.
+- **Role (`campoRole`)**: the Paperclip job function, permissions, and reporting line.
+  Paperclip is the single source of truth for staffing: two or more identities can
+  belong to the same role pool for concurrency and quota resilience, and a manager with
+  hiring permission can add teammates within its reporting line.
+- **Model (`model_id` and reasoning effort)**: the inference endpoint and effort level
+  assigned to an identity or run. Operators can keep senior identities on frontier
+  models while evaluating junior or local models on bounded tasks behind independent
+  review.
+
+At the audit boundary, Paperclip runs and Forgejo activity preserve explicit provenance
+(`profile_id` and `model_id`) so operators can trace both which teammate performed the
+work and which model backed the run.
+
 ## Choose models for your team
 
 A sandbox can use a default model for the team and give its lead or seeded peers a

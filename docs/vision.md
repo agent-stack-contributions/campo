@@ -15,6 +15,22 @@ to avoid, and when its old ways of working have stopped serving it. The organiza
 should keep what it has learned, including why it made decisions and what it owes to
 others, as people, agents and teams change.
 
+To keep that continuity, Campo separates **identity**, **role**, and **model**:
+
+- **Identity** is the teammate. It owns its Hermes profile, workspace, skills, and
+  private memory, plus its Forgejo and Paperclip credentials. An identity lasts across
+  tasks and model swaps, building judgment over time.
+- **Role** is the job function, reporting line, and permissions in Paperclip (such as
+  engineer, reviewer, or product lead). Two or more identities can share a role pool so
+  teams keep working through quota limits. One identity can also take on new work as the
+  team grows.
+- **Model** is the reasoning engine and effort level bound to an identity or run. Teams
+  can pair senior identities with frontier models and test junior or local models on
+  small tasks. They can also swap models as budgets change without losing the teammate.
+
+Honest provenance sits at the audit boundary. Every run, commit, and review records both
+the identity (`profile_id`) and the model (`model_id`) that produced it.
+
 A capable organization should find work as well as carry it out. It can set goals that
 serve its purpose, form teams around them, and change course when it learns something
 new. The freedom to reorganize matters. The teams that make sense on day one may have
