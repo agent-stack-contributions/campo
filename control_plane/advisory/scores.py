@@ -21,6 +21,11 @@ FINALIZED = (*LANDED, "abandoned")
 def _scores(records: list[Row]) -> dict[str, dict[str, Row]]:
     groups: dict[tuple[str, str], list[bool | None]] = defaultdict(list)
     for row in records:
+        # Exclude deliveries whose backing model could not be verified so routing
+        # scores only attribute outcomes to confirmed identity+model bindings;
+        # if an identity's entire sample carries `model_unverified`, it drops out
+        # of scoring and routing falls back to neutral order. Before relaxing
+        # this filter, verify why attribution lacked a confirmed model record.
         if row.get("outcome") in FINALIZED and "model_unverified" not in row["flags"]:
             groups[row["role"], row["identity"]].append(row["clean"])
     scores: dict[str, dict[str, Row]] = {}

@@ -11,6 +11,11 @@ SCHEMA = "campo-identity-score/1"
 FILENAME = "score-snapshot.json"
 MIN_SAMPLES = 5
 MAX_AGE = timedelta(hours=48)
+# 5-minute skew allowance between the snapshot producer's clock and the router
+# host's clock: rejects clearly corrupted/backdated-to-future timestamps without
+# tripping on normal NTP drift. If producer and consumer clocks drift past 300s,
+# valid snapshots are classified as "future" and routing falls back to neutral
+# order; check NTP sync on both hosts before raising this bound.
 FUTURE_TOLERANCE = timedelta(seconds=300)
 RFC3339 = re.compile(
     r"\d{4}-\d\d-\d\d[Tt]\d\d:\d\d:\d\d(?:\.\d+)?(?:[Zz]|[+-]\d\d:[0-5]\d)", re.ASCII
