@@ -28,6 +28,13 @@ class FakeApi(services.Api):
         return self.call(path)
 
 
+class PagedRepository(forge.Repository):
+    """Reads lists from the route table; paging is tested with the clients."""
+
+    def pages(self, path):
+        return self.api.call(self.route + path)
+
+
 def review(user, state, commit=HEAD, **extra):
     return {
         "user": {"login": user},
@@ -46,7 +53,7 @@ ROUTE = "/api/v1/repos/campo-team/app"
 
 def repository(reviews, tmp_path=None):
     api = FakeApi({f"{ROUTE}/pulls/7/reviews": reviews, f"{ROUTE}/pulls/7/merge": None})
-    return forge.Repository(api, "app", "fixture", "campo-team", tmp_path)
+    return PagedRepository(api, "app", "fixture", "campo-team", tmp_path)
 
 
 @pytest.mark.parametrize(

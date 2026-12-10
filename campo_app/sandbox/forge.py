@@ -5,11 +5,12 @@ import json
 import os
 import sys
 from dataclasses import dataclass
-from itertools import count
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
+from campo_app.clients.forgejo import paginate
+from campo_app.clients.http import JsonClient
 from campo_app.sandbox import actions, lead_access, organization, sync_review, team
 from campo_app.sandbox.handoff import BASE_REF, RESULT_REF, git, name, oid
 from campo_app.sandbox.install import PRIVATE, guarded_network, require_guest
@@ -60,6 +61,19 @@ class Repository:
     @property
     def headers(self) -> str:
         return "Authorization: " + self.api.headers["Authorization"]
+
+    def pages(self, path: str) -> list[dict[str, Any]]:
+        """Every item of a Forgejo list under this repository, over all pages."""
+        cert = getattr(self.api, "cert", None)
+        client = JsonClient(
+            self.api.origin,
+            auth_header=self.api.headers["Authorization"],
+            headers={"Origin": self.api.origin},
+            timeout=10,
+            cafile=str(cert) if cert is not None else None,
+            cookies=True,
+        )
+        return paginate(client, self.route + path)
 
     def require_owned(self) -> dict[str, Any]:
         saved = self.api.object(self.route)
@@ -163,9 +177,7 @@ class Repository:
         replaces an earlier one, so a success on another commit or one that a newer
         run overwrote can't satisfy the gate.
         """
-        rows: list[dict[str, Any]] = self.api.call(
-            f"{self.route}/commits/{head}/statuses?limit=50"
-        )
+        rows: list[dict[str, Any]] = self.pages(f"/commits/{head}/statuses")
         # Statuses are read from the head commit's own route, so `mine` already
         # belongs to `head`; a Forgejo status carries no own `sha` to re-check.
         mine = [row for row in rows if row.get("context") == actions.CHECK]
@@ -392,9 +404,7 @@ def proposal(
 
 def approval(repository: Repository, pull: dict[str, Any], head: str) -> str:
     """approved, changes_requested or pending, from each reviewer's latest review."""
-    reviews: list[dict[str, Any]] = repository.api.call(
-        f"{repository.route}/pulls/{pull['number']}/reviews"
-    )
+    reviews: list[dict[str, Any]] = repository.pages(f"/pulls/{pull['number']}/reviews")
     latest: dict[str, dict[str, Any]] = {}
     # Forgejo's API doesn't promise an order, so sort here: a reviewer's later
     # review replaces their earlier one.
@@ -447,24 +457,18 @@ def diverged(repository: Repository, scratch: Path, head: str) -> str:
 
 def sync_pull(repository: Repository, head: str) -> dict[str, Any] | None:
     branch = f"campo-sync/{head}"
-    closed = None
-    for page in count(1):
-        rows: list[dict[str, Any]] = repository.api.call(
-            f"{repository.route}/pulls?state=all&limit=50&page={page}"
-        )
-        if not rows:
-            return closed
-        for row in rows:
-            if row["head"]["ref"] == branch and row["base"]["ref"] == "main":
-                if row["head"]["sha"] != head:
-                    raise RuntimeError(
-                        "The Forgejo pull request does not match the imported revision."
-                    )
-                if row["state"] == "open":
-                    return row
-                if row["state"] == "closed" and closed is None:
-                    closed = row
-    return None
+    closed: dict[str, Any] | None = None
+    for row in repository.pages("/pulls?state=all"):
+        if row["head"]["ref"] == branch and row["base"]["ref"] == "main":
+            if row["head"]["sha"] != head:
+                raise RuntimeError(
+                    "The Forgejo pull request does not match the imported revision."
+                )
+            if row["state"] == "open":
+                return row
+            if row["state"] == "closed" and closed is None:
+                closed = row
+    return closed
 
 
 def git_ancestor(scratch: Path, base: str, head: str) -> bool:

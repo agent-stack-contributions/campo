@@ -40,6 +40,7 @@ class ApiError(RuntimeError):
 class Api:
     def __init__(self, origin: str, cert: Path | None = None) -> None:
         self.origin = origin
+        self.cert = cert
         self.headers: dict[str, str] = {"Origin": origin}
         self.opener = build_opener(
             ProxyHandler({}),
