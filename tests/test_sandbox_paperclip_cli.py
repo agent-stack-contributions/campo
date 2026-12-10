@@ -43,3 +43,24 @@ def test_staging_makes_the_extracted_cli_traversable(tmp_path):
         == 0o755
     )
     assert (private / paperclip_cli.NAME).resolve() == archived
+
+
+def test_build_copies_manifests_from_paperclip_cli_component(tmp_path, monkeypatch):
+    from control_plane.sandbox import install
+
+    commands = []
+    destination = tmp_path / "cli"
+
+    def fake_run(*args):
+        commands.append(args)
+        for item in ("node_modules/.bin/paperclipai", "skills/paperclip/SKILL.md"):
+            target = destination / item
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("stub\n")
+
+    monkeypatch.setattr(install, "run", fake_run)
+    paperclip_cli.build("paperclip:test", destination)
+    for name in ("package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"):
+        assert (destination / name).is_file()
+    assert commands
+    assert commands[0][0] == "docker"
