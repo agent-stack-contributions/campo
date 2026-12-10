@@ -4,8 +4,8 @@ import json
 from pathlib import Path
 from typing import Any
 
-from campo_app.sandbox import managed_models, settings, team
-from campo_app.sandbox.services import Api, container, docker
+from campo_app.sandbox import hermes_dashboard, managed_models, settings, team
+from campo_app.sandbox.services import Api
 
 # Paperclip runs reach Hermes through its API server, where nobody can answer an
 # approval prompt. A flagged command waits for approvals.timeout (300 s by default)
@@ -42,20 +42,6 @@ def profile_config(config: dict[str, Any], value: str) -> dict[str, Any]:
 
 # The Dashboard of the agent's slot saves the setting. Hermes reads approvals.mode
 # from its live configuration, so a running gateway uses it without a restart.
-UPDATE = """
-const fs = require("node:fs");
-const {slot, profile, mode} = JSON.parse(fs.readFileSync(0, "utf8"));
-const auth = fs.readFileSync(slot.adminTokenFile, "utf8").trim();
-(async () => {
-    const response = await fetch(new URL("/api/config?profile=" + encodeURIComponent(profile), slot.adminUrl), {
-        method: "PUT", redirect: "error", signal: AbortSignal.timeout(6000),
-        headers: {"X-Hermes-Session-Token": auth, "Content-Type": "application/json"},
-        body: JSON.stringify({config: {approvals: {mode}}}),
-    });
-    await response.body?.cancel();
-    if (!response.ok) throw Error("PUT /api/config returned HTTP " + response.status);
-})().catch(error => { console.error(error.message); process.exitCode = 1; });
-"""
 
 
 def apply_team(directory: Path, policy: dict[str, Any], api: Api, value: str) -> None:
@@ -74,20 +60,10 @@ def apply_team(directory: Path, policy: dict[str, Any], api: Api, value: str) ->
             raise RuntimeError(
                 f"Wait for {agent['name']}'s managed profile to become ready."
             )
-        request = {
-            "slot": managed_models.slot_for(directory, agent),
-            "profile": "paperclip-" + agent["id"],
-            "mode": value,
-        }
-        docker(
-            "exec",
-            "-i",
-            container("paperclip", "server"),
-            "node",
-            "-e",
-            UPDATE,
-            data=json.dumps(request),
-            reason=True,
+        hermes_dashboard.put_config(
+            managed_models.slot_for(directory, agent),
+            "paperclip-" + agent["id"],
+            {"approvals": {"mode": value}},
         )
         applied[agent["id"]] = value
         settings.atomic_json(marker, applied)

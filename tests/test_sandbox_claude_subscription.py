@@ -18,7 +18,9 @@ from campo_app.sandbox import (
     managed_models,
     models,
     settings,
+    team,
 )
+from tests import dashboard_fixture as dashboard
 from tests import hermes_fallback_rules as rules
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -204,22 +206,20 @@ def test_token_travels_as_the_plugin_variable(tmp_path, monkeypatch):
 
 
 def test_assigned_agent_moves_its_token_to_the_plugin_variable(tmp_path, monkeypatch):
-    sent = []
+    docker = dashboard.install(monkeypatch, managed_models)
     monkeypatch.setattr(
-        managed_models,
-        "docker",
-        lambda *args, data, reason: sent.append(json.loads(data)),
+        managed_models, "slot_for", lambda *args: team.slot_entry((1, 2, 3))
     )
-    monkeypatch.setattr(managed_models, "container", lambda *args: "server")
-    monkeypatch.setattr(managed_models, "slot_for", lambda *args: {"port": 1})
     monkeypatch.setattr(managed_models, "wait_for_gateway_exit", lambda *args: None)
     agent = {"id": "a1", "name": "Architecture", "lifecycleState": "ready"}
     managed_models.apply_agent(tmp_path, agent, CLAUDE, "fixture-token", assigned=True)
-    request = sent[-1]
-    assert request["phase"] == "start"
-    assert request["keyEnv"] == models.OAUTH_TOKEN_ENV
-    assert request["key"] == "fixture-token"
-    assert request["clearEnv"] == [models.ASSIGNED_KEY_ENV]
+    request = dashboard.writes(docker)[-1]
+    # The token and the cleared variable travel on stdin only, never in argv.
+    assert request["env"] == {
+        models.OAUTH_TOKEN_ENV: "fixture-token",
+        models.ASSIGNED_KEY_ENV: None,
+    }
+    assert "fixture-token" not in repr([c.args for c in docker.call_args_list])
     assert request["config"]["model"]["provider"] == models.CLAUDE_PROVIDER
     assert request["config"]["model"]["base_url"] is None
 
