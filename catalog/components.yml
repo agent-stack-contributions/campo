@@ -5,7 +5,11 @@ stack_catalog:
     source: https://github.com/paperclipai/paperclip.git
     revision: 1b4c803816e82b0265c8422e1a804327a7ed8c54
     compose: docker/docker-compose.yml
-    sandbox_image_id: sha256:bb1362c3ee47e4ca12f7cb99e32fb5fa8fc10a8015b5c562a8fb0171da52cc20
+    # Pin the sandbox builder VM's OCI v1 manifest digest (Docker 29.10.0 /
+    # BuildKit 0.35.0), not a host Docker v2 manifest digest: the config digest
+    # is identical, but host Docker emits a different mediaType and causes
+    # `campo sandbox apply` to reject the pin.
+    sandbox_image_id: sha256:647c112e7bd4384df43f0fa30127e45a15e966a27959308816c001d2b6fad369
     database_image: postgres@sha256:e742a2668255221388004f3a42b6150a2103f5054ab3a4a93ae9e4f01e551c35
     license: MIT
   zulip:
