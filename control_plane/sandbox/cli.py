@@ -581,6 +581,7 @@ class Sandbox:
         model = config.get("model")
         public_model = models.public(model) if model else None
         selections = config.get("agent_models")
+        catalog = models.catalog(config)
         model_request = (
             {
                 "agent_models": {
@@ -591,6 +592,10 @@ class Sandbox:
             if selections is not None
             else {}
         )
+        if catalog:
+            model_request["catalog"] = {
+                alias: models.public(route) for alias, route in catalog.items()
+            }
         return self.guest(
             *entrypoint(self.source(config), "guest", mode),
             capture=capture,

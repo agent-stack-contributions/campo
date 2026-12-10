@@ -101,6 +101,7 @@ def operation(lab: "Sandbox", desired: dict[str, Any]) -> tuple[str, dict[str, A
     for field in (
         "packages",
         "agent_models",
+        "catalog",
         "agent_approvals",
         "board",
         "vault",
@@ -224,7 +225,8 @@ def snapshot_before_update(
 def preflight_models(config: dict[str, Any]) -> dict[str, str | None]:
     keys = {}
     seen: set[tuple[Any, ...]] = set()
-    for role, route in models.assignments(config).items():
+
+    def check(role: str, route: dict[str, Any]) -> None:
         backup = route.get("fallback")
         if isinstance(backup, dict):
             # The role's key belongs to the fallback route; the primary is checked bare.
@@ -237,6 +239,16 @@ def preflight_models(config: dict[str, Any]) -> dict[str, str | None]:
         else:
             check_route_model(route, seen)
             keys[role] = endpoint_key(route)
+
+    assignments = models.assignments(config)
+    for role, route in assignments.items():
+        check(role, route)
+    # Every catalog alias is reachable and keyed on its own, so `staff add
+    # --model` can settle a teammate onto the alias instead of a role's
+    # assignment.
+    for alias, route in models.catalog(config).items():
+        if alias not in assignments:
+            check(alias, route)
     return keys
 
 
