@@ -255,7 +255,16 @@ def register_services(
             # the container still turns healthy on its first successful check.
             "start_period": "300s",
         },
-        "environment": {"GATEWAY_HEALTH_URL": f"http://127.0.0.1:{port}/health"},
+        "environment": {
+            "GATEWAY_HEALTH_URL": f"http://127.0.0.1:{port}/health",
+            # Slot Dashboards share one loopback. Without this, the Dashboard
+            # writes its admin token into the page it serves on 127.0.0.1, so any
+            # teammate on the shared network could read it. A non-loopback public
+            # URL turns on the login gate, which withholds the token from the page
+            # and still accepts it as a Bearer credential for Paperclip. The host
+            # is a reserved name and is never contacted.
+            "HERMES_DASHBOARD_PUBLIC_URL": "https://dashboard.invalid",
+        },
         "volumes": [
             data,
             f"{store}:/var/lib/hermes-slot",
