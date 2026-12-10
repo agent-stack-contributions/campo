@@ -122,6 +122,60 @@ The test's bridge network binds Forgejo to loopback. Candidate execution has no 
 The trusted test driver can administer its fixture and Docker; candidate code has
 neither access. The test removes its container and data volume on exit.
 
+## Autonomous merge (`delivery.autonomous_merge`)
+
+Off by default. The `reference` sandbox turns it on in its `delivery:` block, next to
+the `lead` it needs:
+
+```yaml
+delivery:
+  lead: <agent id>
+  autonomous_merge: true
+  main_check_timeout: 30 # minutes without a check on main before merging pauses
+```
+
+Applying it creates (or reuses) one non-admin Forgejo account, `campo-merge`, with write
+access to the admitted repository. Its token has `write:repository` and `read:user` and
+nothing else: pause and revert tasks go through Paperclip, so it needs no `write:issue`.
+Apply adds the account to the merge allowlist of `main` and never to an approvals
+allowlist, so its own reviews can't count. Branch protection also sets
+`block_on_official_review_requests`.
+
+A timer runs `campo_app.review_wake.merge` every two minutes. It merges at most one pull
+request per pass, when every condition holds on the exact current head:
+
+- the base is `main`, the PR isn't a draft, it's mergeable, it comes from the same
+  repository, and `campo-merge` didn't author it;
+- an APPROVED review of that head exists from an account that's neither the author,
+  `campo-merge`, nor the author's own Paperclip agent (`pc-<uuid>` logins map to agents;
+  two logins of one agent count once);
+- `campo/check` is `success` on that head, no live review asks for changes, and no
+  official review request is open;
+- no changed file matches an owner-gated path. The merger reads the files API in full
+  and checks both the old and new paths of a rename.
+
+The merge call carries `head_commit_id`, so Forgejo refuses it when the head moved after
+the check.
+
+Owner-gated paths are `.forgejo/**`, `catalog/**`, `qualification/quality/**`,
+`mise.toml`, `pyproject.toml` and `ansible/**`. `.forgejo/CODEOWNERS` lists them, and
+covers itself. The tests fail if the file and `merge.OWNER_GATED` disagree.
+
+The check workflow also runs on every push to `main`, so every merge triggers a
+`campo/check` on the new head. If that check fails, errors, or is still missing after
+`main_check_timeout`, the next pass opens a Paperclip issue with idempotency key
+`main-red@<sha>`, titled `` `main is red at <sha>: fix or revert` `` and assigned to the
+lead. While any such issue is open, nothing merges. When `main` turns green again, the
+same pass closes it.
+
+Kill switch: set `autonomous_merge: false` (or remove the key) and apply. The next apply
+removes `campo-merge` from the merge allowlist, revokes its token, deletes its token
+file, stops and removes the timer, and disables the account. The account stays,
+login-prohibited, so the audit trail keeps its name. Creating the account is the one
+step that's never undone.
+
+Public GitHub stays human-gated; none of this touches it.
+
 ## Limits and remaining admission work
 
 The native path relies on Forgejo and the trusted verifier. It doesn't provide a

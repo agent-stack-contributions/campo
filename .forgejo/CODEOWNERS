@@ -1,0 +1,17 @@
+# Owner-only paths on the sandbox Forgejo (ADR-001 decision 2, CAM-79).
+#
+# `campo-merge` may land an approved, green pull request unless it touches one of
+# these paths. Branch protection sets `block_on_official_review_requests`, so a
+# pending owner request blocks the merge, and `campo-merge` is not in any allowlist
+# that could override it. The file lives under `.forgejo/`, which the first rule
+# covers, so changing it is itself an owner-reviewed change.
+#
+# Forgejo reads these patterns as regular expressions against repo-relative paths
+# (no leading slash). Verified on Forgejo 15: a leading `/` fails to match, while
+# `^`-anchored regexes trigger official `@owner` review requests and block merge.
+^\.forgejo/.* @owner
+^catalog/.* @owner
+^qualification/quality/.* @owner
+^mise\.toml$ @owner
+^pyproject\.toml$ @owner
+^ansible/.* @owner

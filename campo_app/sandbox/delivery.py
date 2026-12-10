@@ -20,11 +20,12 @@ Both secrets live in a single mode-600 environment file, because a unit's
 
 import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from campo_app.sandbox import board, install, services, settings, team
+from campo_app.sandbox import board, install, merger, services, settings, team
 
 # The unit pair the timer drives, and the file the service reads its secrets from.
 UNIT = "campo-delivery-reconcile"
@@ -34,7 +35,17 @@ ENVIRONMENT = "delivery.env"
 DIRECTORY = "delivery"
 IDENTITY = "Campo Delivery Service"
 # Fields of the operator's `delivery:` block, and the reconciler's own default.
-FIELDS = {"reviewer", "lead", "pool", "stall_after", "enabled", "token_file", "forgejo"}
+FIELDS = {
+    "reviewer",
+    "lead",
+    "pool",
+    "stall_after",
+    "enabled",
+    "token_file",
+    "forgejo",
+    "autonomous_merge",
+    "main_check_timeout",
+}
 # Default stall threshold (24 h) and upper bound (720 h = 30 days) for `stall_after`:
 # 24 h lets an overnight or 5-hour-quota-paused reviewer finish without false chases
 # while still escalating a genuinely forgotten PR within a day; the 720 h cap catches
@@ -43,6 +54,11 @@ FIELDS = {"reviewer", "lead", "pool", "stall_after", "enabled", "token_file", "f
 # changing either bound.
 SLA_HOURS = 24.0
 MAX_SLA_HOURS = 24 * 30
+# The second unit pair: `campo-merge` lands approved pull requests (CAM-79).
+MERGE_UNIT = "campo-delivery-merge"
+MERGE_SERVICE = f"{MERGE_UNIT}.service"
+MERGE_TIMER = f"{MERGE_UNIT}.timer"
+MERGE_ENVIRONMENT = "delivery-merge.env"
 
 
 def _agent(value: object, label: str) -> str:
@@ -83,13 +99,25 @@ def _when(conf: dict[str, Any], result: dict[str, Any]) -> None:
     if "enabled" in conf and type(conf["enabled"]) is not bool:
         raise ValueError("delivery.enabled must be true or false")
     result["enabled"] = conf.get("enabled", True)
+    # Off unless the operator says so: only the `reference` sandbox turns it on.
+    if "autonomous_merge" in conf and type(conf["autonomous_merge"]) is not bool:
+        raise ValueError("delivery.autonomous_merge must be true or false")
+    if result["enabled"] or "autonomous_merge" in conf:
+        result["autonomous_merge"] = conf.get("autonomous_merge", False)
+    if "main_check_timeout" in conf:
+        minutes = conf["main_check_timeout"]
+        if type(minutes) not in (int, float) or not 1 <= minutes <= 24 * 60:
+            raise ValueError(
+                "delivery.main_check_timeout must be minutes between 1 and 1440"
+            )
+        result["main_check_timeout"] = float(minutes)
 
 
 def parse(value: object, directory: Path | None = None) -> dict[str, Any]:
     """The operator's `delivery:` block, or the defaults when it is absent.
 
     `reviewer` is the agent the reconciler falls back to; `lead` is the agent that
-    lands an approved head until CAM-79 owns that. `token_file` is the read-only
+    names who hears of a red `main`. `token_file` is the read-only
     Forgejo credential the service reads at start, and `enabled` defaults to true:
     a sandbox with a Forgejo team wants the loop closed without being asked.
     """
@@ -107,6 +135,8 @@ def parse(value: object, directory: Path | None = None) -> dict[str, Any]:
         )
     if "forgejo" in conf:
         result["forgejo"] = _argument(conf["forgejo"], "delivery.forgejo")
+    if result.get("autonomous_merge") and "lead" not in result:
+        raise ValueError("delivery.autonomous_merge needs delivery.lead")
     return result
 
 
@@ -130,6 +160,22 @@ class Options:
     pool: tuple[str, ...] = ()
     sla_hours: float = SLA_HOURS
     environment: Path = Path("/dev/null")
+    main_check_timeout: float = 30.0
+
+    def merge_command(self) -> str:
+        """The merge service's command line: it needs the lead, to tell of a red main."""
+        forwarded = [
+            ("--forgejo", self.place.forgejo),
+            ("--repository", self.place.repository),
+            ("--company", self.place.company),
+            ("--project", self.place.project),
+            ("--lead", self.lead),
+            ("--main-check-timeout", f"{self.main_check_timeout:g}"),
+        ]
+        arguments = " ".join(
+            f"{name} {_argument(value, name)}" for name, value in forwarded
+        )
+        return f"/usr/bin/python3 -m campo_app.review_wake.merge {arguments}"
 
     def command(self) -> str:
         """The reconciler's own command line, as the unit starts it."""
@@ -190,6 +236,36 @@ Unit={SERVICE}
 WantedBy=timers.target
 """
     return {SERVICE: service, TIMER: timer}
+
+
+def merge_units(options: Options, environment: Path) -> dict[str, str]:
+    """The oneshot that lets `campo-merge` land a pull request, and its timer."""
+    service = f"""[Unit]
+Description=Land approved Campo pull requests as campo-merge
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory={install.ROOT}
+EnvironmentFile={environment}
+ExecStart={options.merge_command()}
+UMask=0077
+NoNewPrivileges=true
+"""
+    timer = f"""[Unit]
+Description=Wake the Campo merge service
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=2min
+RandomizedDelaySec=20s
+Persistent=true
+Unit={MERGE_SERVICE}
+
+[Install]
+WantedBy=timers.target
+"""
+    return {MERGE_SERVICE: service, MERGE_TIMER: timer}
 
 
 def _stage(directory: Path, name: str, content: str) -> bool:
@@ -298,6 +374,10 @@ def credentials(private: Path, conf: dict[str, Any], api: Any) -> Options | None
         pool=tuple(conf.get("pool", ())),
         sla_hours=float(conf.get("stall_after", SLA_HOURS)),
         environment=environment,
+        # Default 30 min: long enough for a 5-15 min offline campo/check run plus runner
+        # queue delay without false pauses, short enough to halt merges within half an
+        # hour if the runner stops posting checks on main.
+        main_check_timeout=float(conf.get("main_check_timeout", 30.0)),
     )
 
 
@@ -312,11 +392,73 @@ def owner(private: Path) -> Any | None:
         return None
 
 
+def merge_enable(directory: Path, options: Options, private: Path) -> None:
+    """Install the merge timer, with `campo-merge`'s token in its own env file."""
+    delivery = private / DIRECTORY
+    environment = delivery / MERGE_ENVIRONMENT
+    keep = (delivery / ENVIRONMENT).read_text().splitlines()
+    shared = [line for line in keep if line.startswith("PAPERCLIP_")]
+    token = (delivery / merger.TOKEN).read_text().strip()
+    environment.touch(mode=0o600)
+    environment.write_text("\n".join([*shared, f"CAMPO_MERGE_TOKEN={token}", ""]))
+    environment.chmod(0o600)
+    changed = False
+    for name, content in merge_units(options, environment).items():
+        changed = _stage(directory, name, content) or changed
+    if changed:
+        install.run("sudo", "systemctl", "daemon-reload")
+    install.run("sudo", "systemctl", "enable", "--now", MERGE_TIMER)
+
+
+def merge_disable(directory: Path, private: Path) -> None:
+    """Stop the merge timer and delete its units and its env file (the token's copy)."""
+    present = [
+        name for name in (MERGE_SERVICE, MERGE_TIMER) if (directory / name).is_file()
+    ]
+    if present:
+        install.run("sudo", "systemctl", "disable", "--now", MERGE_TIMER)
+    for name in present:
+        install.run("sudo", "rm", "-f", str(directory / name))
+    (private / DIRECTORY / MERGE_ENVIRONMENT).unlink(missing_ok=True)
+    if present:
+        install.run("sudo", "systemctl", "daemon-reload")
+
+
+def apply_merge(
+    conf: dict[str, Any] | None,
+    private: Path,
+    options: Options | None,
+    directory: Path,
+    forge: Callable[[], Any] | None,
+) -> str:
+    """Reconcile `campo-merge` with `delivery.autonomous_merge`: on, or fully off.
+
+    Off removes the account from the merge allowlist first, then revokes its token
+    and stops its timer, so a failure part-way leaves it with less power, never more.
+    """
+    repository = team.admitted_repository(private / "team")
+    server = forge() if forge and repository else None
+    if merger.enabled(conf) and options is not None and server and repository:
+        (private / DIRECTORY).mkdir(mode=0o700, exist_ok=True)
+        merger.enable(private / DIRECTORY, server, repository)
+        merger.protect(server, repository, private)
+        merge_enable(directory, options, private)
+        return "enabled"
+    token = private / DIRECTORY / merger.TOKEN
+    if server and repository and (token.is_file() or merger.exists(server)):
+        token.unlink(missing_ok=True)
+        merger.protect(server, repository, private)
+    merger.disable(private / DIRECTORY, server)
+    merge_disable(directory, private)
+    return "disabled"
+
+
 def apply(
     conf: dict[str, Any] | None,
     private: Path,
     api: Any = None,
     directory: Path = Path("/etc/systemd/system"),
+    forge: Callable[[], Any] | None = None,
 ) -> str:
     """Reconcile the guest timer with the operator's `delivery:` block.
 
@@ -324,13 +466,33 @@ def apply(
     no admitted repository, no project or no read-only token has nothing to
     reconcile yet, and silence would read like success. `enabled: false` stops
     and removes the timer rather than leaving the previous apply's copy behind.
+    `forge` opens the owner's session on the sandbox Forgejo for `campo-merge`.
     """
     if not conf or not conf.get("enabled", True):
         disable(directory)
+        apply_merge(conf, private, None, directory, forge)
         return "disabled"
     options = credentials(private, conf, api or owner(private))
     if options is None:
         disable(directory)
+        apply_merge(conf, private, None, directory, forge)
         return "waiting for a repository, a project and a read-only token"
     enable(directory, options)
-    return "enabled"
+    merge = apply_merge(conf, private, options, directory, forge)
+    return "enabled" + (", autonomous merge on" if merge == "enabled" else "")
+
+
+def apply_from_inventory(
+    conf: dict[str, Any] | None, private: Path, vars_: dict[str, Any]
+) -> str:
+    """Reconcile delivery timers using the sandbox's saved Forgejo endpoint."""
+    from urllib.parse import urlsplit
+
+    from campo_app.sandbox import forge as sandbox_forge
+
+    endpoint = vars_["stack_components"]["forgejo"]["endpoint"]
+    return apply(
+        conf,
+        private,
+        forge=lambda: sandbox_forge.local_forge(urlsplit(endpoint).port or 0),
+    )
