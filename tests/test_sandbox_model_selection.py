@@ -18,6 +18,7 @@ from campo_app.sandbox import (
     settings,
     team,
 )
+from tests import dashboard_fixture as dashboard
 
 ROOT = Path(__file__).resolve().parents[1]
 REVISION = "a" * 40
@@ -191,13 +192,12 @@ def test_apply_updates_only_the_seeded_identity_and_retains_its_binding(
             "apiBaseUrl": "http://127.0.0.1:18642/p/paperclip-review-id",
         },
     }
-    api, docker = Mock(), Mock()
+    api = Mock()
     api.call.return_value = [
         profile,
         profile | {"id": "other-id", "metadata": {"campoSeedRole": "review"}},
     ]
-    monkeypatch.setattr(managed_models, "docker", docker)
-    monkeypatch.setattr(managed_models, "container", lambda *_: "fixture")
+    docker = dashboard.install(monkeypatch, managed_models)
     if after_failure is not None:
         docker.side_effect = RuntimeError("PUT /api/config returned HTTP 503")
         with pytest.raises(RuntimeError, match="HTTP 503"):
@@ -205,23 +205,25 @@ def test_apply_updates_only_the_seeded_identity_and_retains_its_binding(
                 directory, {"companyId": "c"}, api, default_changed=False
             )
         # The first call stops the gateway; the next one reads the gateway log.
-        failed_payload = json.loads(docker.call_args_list[0].kwargs["data"])
-        assert failed_payload["phase"] == "stop"
+        failed = dashboard.requests(docker)
+        assert [request["op"] for request in failed] == ["gateway_stop"]
         marker = directory / "managed-models.json"
         assert json.loads(marker.read_text()) == {"review-id": None}
-        docker.reset_mock(side_effect=True)
+        docker.reset_mock()
+        docker.side_effect = dashboard.fake_docker().side_effect
         if after_failure == "revert":
             write_json(tmp_path / "model-routes.json", {"default": default})
         managed_models.reconcile(
             directory, {"companyId": "c"}, api, default_changed=False
         )
-        assert docker.call_count == 3
-        recovered = json.loads(docker.call_args.kwargs["data"])
-        assert recovered["profile"] == failed_payload["profile"]
+        # stop, s6 wait, writes, start
+        assert docker.call_count == 4
+        recovered = dashboard.writes(docker)[-1]
+        assert recovered["profile"] == failed[0]["profile"]
         if after_failure == "retry":
-            assert recovered == failed_payload | {"phase": "start"}
+            assert recovered["env"][models.ASSIGNED_KEY_ENV] == "review-key"
         else:
-            assert recovered["key"] is None
+            assert recovered["env"][models.ASSIGNED_KEY_ENV] is None
             assert recovered["config"]["model"]["default"] == "local"
         assert json.loads(marker.read_text())["review-id"] is not None
         return
@@ -230,29 +232,28 @@ def test_apply_updates_only_the_seeded_identity_and_retains_its_binding(
         managed_models.reconcile(
             directory, {"companyId": "c"}, api, default_changed=False
         )
-    payload = json.loads(docker.call_args.kwargs["data"])
-    assert docker.call_count == 3
+    payload = dashboard.writes(docker)[-1]
+    assert docker.call_count == 4
     assert payload["profile"] == "paperclip-review-id"
-    assert payload["key"] == "review-key"
+    assert payload["env"][models.ASSIGNED_KEY_ENV] == "review-key"
     assert payload["config"]["model"]["key_env"] == models.ASSIGNED_KEY_ENV
     assert "review-key" not in (directory / "managed-models.json").read_text()
 
     write_json(tmp_path / "model-routes.json", {"default": default})
     managed_models.reconcile(directory, {"companyId": "c"}, api, default_changed=False)
-    changed = json.loads(docker.call_args.kwargs["data"])
+    changed = dashboard.writes(docker)[-1]
     assert changed["profile"] == payload["profile"]
-    assert changed["key"] is None
+    assert changed["env"][models.ASSIGNED_KEY_ENV] is None
     assert changed["config"]["model"]["default"] == "local"
 
 
 def test_restart_waits_for_the_old_gateway_process_before_starting(monkeypatch):
-    docker = Mock()
-    monkeypatch.setattr(managed_models, "docker", docker)
-    monkeypatch.setattr(managed_models, "container", lambda *_: "fixture")
+    docker = dashboard.install(monkeypatch, managed_models)
     slot = team.slot_entry((11001, 18642, 18643))
-    managed_models.restart_with(slot, {"profile": "paperclip-review-id"})
-    stop, wait, start = docker.call_args_list
-    assert json.loads(stop.kwargs["data"])["phase"] == "stop"
+    request = {"profile": "paperclip-review-id", "config": {"model": {}}}
+    managed_models.restart_with(slot, request)
+    stop, wait, writes, start = docker.call_args_list
+    assert json.loads(stop.kwargs["data"])["op"] == "gateway_stop"
     # A start sent while the stopped process still exits is undone by s6.
     assert wait.args[-5:] == (
         "/command/s6-svwait",
@@ -261,12 +262,14 @@ def test_restart_waits_for_the_old_gateway_process_before_starting(monkeypatch):
         managed_models.GATEWAY_EXIT_WAIT_MS,
         "/run/hermes-service/gateway-paperclip-review-id",
     )
-    assert json.loads(start.kwargs["data"])["phase"] == "start"
+    # Writes and start are separate commands, each with the full 90 s bound.
+    assert json.loads(writes.kwargs["data"])["op"] == "calls"
+    assert json.loads(start.kwargs["data"])["op"] == "gateway_start"
 
     docker.reset_mock()
     docker.side_effect = [None, RuntimeError("exec failed with exit 1"), None]
     with pytest.raises(RuntimeError, match="did not exit after its stop"):
-        managed_models.restart_with(slot, {"profile": "paperclip-review-id"})
+        managed_models.restart_with(slot, request)
     assert docker.call_count == 2
 
 
@@ -315,18 +318,13 @@ def test_secretary_model_reaches_only_the_recorded_secretary(tmp_path, monkeypat
     }
     # Another agent carrying the Secretary's marker keeps the default model.
     impostor = secretary | {"id": "other-id", "name": "Other"}
-    api, docker = Mock(), Mock()
+    api = Mock()
     api.call.return_value = [secretary, impostor]
-    monkeypatch.setattr(managed_models, "docker", docker)
-    monkeypatch.setattr(managed_models, "container", lambda *_: "fixture")
+    docker = dashboard.install(monkeypatch, managed_models)
     managed_models.reconcile(directory, {"companyId": "c"}, api, default_changed=False)
-    payloads = [
-        json.loads(call.kwargs["data"])
-        for call in docker.call_args_list
-        if "data" in call.kwargs
-    ]
+    payloads = dashboard.writes(docker)
     assert {payload["profile"] for payload in payloads} == {"paperclip-secretary-id"}
-    assert payloads[-1]["key"] == "notes-key"
+    assert payloads[-1]["env"][models.ASSIGNED_KEY_ENV] == "notes-key"
     assert payloads[-1]["config"]["model"]["default"] == "notes"
 
     # Removing the board-secretary choice returns the Secretary to the default model.
@@ -336,13 +334,9 @@ def test_secretary_model_reaches_only_the_recorded_secretary(tmp_path, monkeypat
     )
     write_json(tmp_path / "model-keys.json", {})
     managed_models.reconcile(directory, {"companyId": "c"}, api, default_changed=False)
-    reset = [
-        json.loads(call.kwargs["data"])
-        for call in docker.call_args_list
-        if "data" in call.kwargs
-    ]
+    reset = dashboard.writes(docker)
     assert {payload["profile"] for payload in reset} == {"paperclip-secretary-id"}
-    assert reset[-1]["key"] is None
+    assert reset[-1]["env"][models.ASSIGNED_KEY_ENV] is None
     assert reset[-1]["config"]["model"]["default"] == "local"
     applied = json.loads((directory / "managed-models.json").read_text())
     assert set(applied) == {"secretary-id"}
@@ -362,14 +356,6 @@ def managed_agent(agent_id, name):
     }
 
 
-def pushed(docker):
-    return [
-        json.loads(call.kwargs["data"])
-        for call in docker.call_args_list
-        if "data" in call.kwargs
-    ]
-
-
 def test_reconcile_without_the_board_needs_no_secretary_record(tmp_path, monkeypatch):
     directory = tmp_path / "team"
     directory.mkdir()
@@ -383,15 +369,14 @@ def test_reconcile_without_the_board_needs_no_secretary_record(tmp_path, monkeyp
         },
     )
     write_json(tmp_path / "model-keys.json", {"engineering": "coder-key"})
-    api, docker = Mock(), Mock()
+    api = Mock()
     api.call.return_value = [managed_agent("eng-id", "Engineering")]
-    monkeypatch.setattr(managed_models, "docker", docker)
-    monkeypatch.setattr(managed_models, "container", lambda *_: "fixture")
+    docker = dashboard.install(monkeypatch, managed_models)
     managed_models.reconcile(directory, {"companyId": "c"}, api, default_changed=False)
     assert not (directory / board.SECRETARY_RECORD).exists()
-    payloads = pushed(docker)
+    payloads = dashboard.writes(docker)
     assert {payload["profile"] for payload in payloads} == {"paperclip-eng-id"}
-    assert payloads[-1]["key"] == "coder-key"
+    assert payloads[-1]["env"][models.ASSIGNED_KEY_ENV] == "coder-key"
     assert payloads[-1]["config"]["model"]["default"] == "coder"
 
 
@@ -430,9 +415,7 @@ def test_board_records_its_secretary_and_the_record_chooses_its_model(
     )
     monkeypatch.setattr(team, "paperclip_owner", lambda *_: api)
     monkeypatch.setattr(organization, "native_peer", lambda *_: secretary)
-    docker = Mock()
-    monkeypatch.setattr(managed_models, "docker", docker)
-    monkeypatch.setattr(managed_models, "container", lambda *_: "fixture")
+    docker = dashboard.install(monkeypatch, managed_models)
     roles = ("service", models.SECRETARY, "engineering")
     accounts = {role: {"email": f"{role}@example.test", "key": role} for role in roles}
     connected = []
@@ -451,9 +434,9 @@ def test_board_records_its_secretary_and_the_record_chooses_its_model(
     board.reconcile({"stack_components": {"zulip": zulip}}, tmp_path / "tools")
     record = json.loads((directory / board.SECRETARY_RECORD).read_text())
     assert record == {models.SECRETARY: "secretary-id"}
-    first = pushed(docker)
+    first = dashboard.writes(docker)
     assert {payload["profile"] for payload in first} == {"paperclip-secretary-id"}
-    assert first[-1]["key"] == "notes-key"
+    assert first[-1]["env"][models.ASSIGNED_KEY_ENV] == "notes-key"
     assert first[-1]["config"]["model"]["default"] == "notes"
     assert connected == ["secretary-id", "eng-id"]
 
@@ -464,6 +447,6 @@ def test_board_records_its_secretary_and_the_record_chooses_its_model(
         {"default": local, models.SECRETARY: {"name": "minutes", "port": 4000}},
     )
     managed_models.reconcile(directory, {"companyId": "c"}, api, default_changed=False)
-    later = pushed(docker)
+    later = dashboard.writes(docker)
     assert {payload["profile"] for payload in later} == {"paperclip-secretary-id"}
     assert later[-1]["config"]["model"]["default"] == "minutes"
