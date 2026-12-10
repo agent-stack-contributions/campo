@@ -10,7 +10,7 @@
 # (no leading slash). Verified on Forgejo 15: a leading `/` fails to match, while
 # `^`-anchored regexes trigger official `@owner` review requests and block merge.
 ^\.forgejo/.* @owner
-^catalog/.* @owner
+^config/catalog/.* @owner
 ^qualification/quality/.* @owner
 ^mise\.toml$ @owner
 ^pyproject\.toml$ @owner

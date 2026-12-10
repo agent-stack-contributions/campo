@@ -305,7 +305,7 @@ def test_image_pins_match_the_catalog():
         for line in (ROOT / "recipes/runtime-images/pins.env").read_text().splitlines()
         if line and not line.startswith("#")
     )
-    hermes = yaml.safe_load((ROOT / "catalog/components.yml").read_text())[
+    hermes = yaml.safe_load((ROOT / "config/catalog/components.yml").read_text())[
         "stack_catalog"
     ]["hermes"]
     assert hermes["claude_code"]["version"] == pins["CLAUDE_CODE_VERSION"]

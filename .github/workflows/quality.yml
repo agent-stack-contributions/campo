@@ -1,4 +1,4 @@
-# Non-reference: the pinned check image (catalog/check-image.yml) defines the
+# Non-reference: the pinned check image (config/catalog/check-image.yml) defines the
 # offline check environment; GitHub Actions runs this workflow alongside it.
 name: Deterministic quality
 "on":

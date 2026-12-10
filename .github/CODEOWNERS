@@ -5,7 +5,7 @@
 /.github/ @henss
 /SECURITY.md @henss
 /LICENSE @henss
-/catalog/publication-policy.yml @henss
+/config/catalog/publication-policy.yml @henss
 pyproject.toml @henss
 /mise.* @henss
 requirements* @henss
@@ -26,6 +26,6 @@ zizmor.* @henss
 /mise/ @henss
 /mise-tasks/ @henss
 /qualification/quality/ @henss
-/catalog/check-image.yml @henss
+/config/catalog/check-image.yml @henss
 /recipes/runtime-images/check.Dockerfile @henss
 /qualification/check/ @henss

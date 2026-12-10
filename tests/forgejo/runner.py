@@ -78,7 +78,7 @@ def capture_actions(forge):
 @contextmanager
 def native_runners(forge):
     binary = Path(os.environ["FORGEJO_RUNNER_BINARY"]).resolve()
-    lock = yaml.safe_load((ROOT / "catalog/forgejo-runner.yml").read_text())[
+    lock = yaml.safe_load((ROOT / "config/catalog/forgejo-runner.yml").read_text())[
         "forgejo_runner"
     ]
     assert hashlib.sha256(binary.read_bytes()).hexdigest() == lock["sha256"]

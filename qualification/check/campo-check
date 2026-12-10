@@ -21,7 +21,7 @@ from pathlib import Path
 
 PREFIX = Path("/opt/campo-check")
 TASKS = ("code", "architecture", "docs", "security", "regressions")
-PIN = "catalog/check-image.yml"
+PIN = "config/catalog/check-image.yml"
 KNOWN = "qualification/quality/known-failures.yml"
 # Subtest lines (`SUBFAILED(i=1) <id>`, `SUBFAILED[<repr of msg>] (i=1) <id>`) embed raw
 # reprs that can contain `]`, `)` or spaces, so they are not parsed with a pattern.

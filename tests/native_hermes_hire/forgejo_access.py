@@ -57,7 +57,7 @@ class AccessFixture(TwoSlots):
         state_dir.mkdir(mode=0o700)
         self.secret("first-dashboard", self.policy.with_name("admin-token").read_text())
         self.secret("second-dashboard", self.second_token.read_text())
-        image = yaml.safe_load((ROOT / "catalog/components.yml").read_text())[
+        image = yaml.safe_load((ROOT / "config/catalog/components.yml").read_text())[
             "stack_catalog"
         ]["forgejo"]["image"]
         with Path(self.compose[2]).open("a") as env:

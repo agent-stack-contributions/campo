@@ -7,8 +7,8 @@ uses synthetic data. The command writes the report to standard output.
 ```bash
 ./campo advisory
 ./campo advisory --format json
-./campo advisory --fixture examples/staffing-advisory-fixture.json
-./campo advisory --fixture examples/staffing-advisory-fixture.json --format json
+./campo advisory --fixture tests/fixtures/advisory/staffing-advisory-fixture.json
+./campo advisory --fixture tests/fixtures/advisory/staffing-advisory-fixture.json --format json
 ```
 
 The report covers one code change per issue. Each change needs a review and native
@@ -99,6 +99,6 @@ task counts for an identity when every run came from agents with that one identi
 identity. Each metric shows the count of measured tasks. Small samples aren't evidence
 for routing.
 
-A synthetic fixture and its committed output are in `examples/advisory-trace/`:
+A synthetic fixture and its committed output are in `tests/fixtures/advisory/trace/`:
 `identity-fixture.json`, `identity-sample.md` and `identity-sample.json`. A test
 regenerates the output and fails if the committed sample drifts.

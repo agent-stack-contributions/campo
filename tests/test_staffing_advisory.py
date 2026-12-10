@@ -20,7 +20,7 @@ from campo_app.advisory.report import (
 )
 
 ROOT = Path(__file__).resolve().parents[1]
-DEMO = ROOT / "examples/staffing-advisory-fixture.json"
+DEMO = ROOT / "tests/fixtures/advisory/staffing-advisory-fixture.json"
 
 
 def demo():

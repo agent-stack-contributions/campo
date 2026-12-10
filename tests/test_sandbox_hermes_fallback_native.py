@@ -27,7 +27,7 @@ pytestmark = pytest.mark.skipif(
 
 
 def hermes_image():
-    catalog = yaml.safe_load((ROOT / "catalog/components.yml").read_text())
+    catalog = yaml.safe_load((ROOT / "config/catalog/components.yml").read_text())
     return catalog["stack_catalog"]["hermes"]["image"]
 
 

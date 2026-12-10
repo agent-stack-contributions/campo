@@ -63,7 +63,7 @@ def recovery_inventory(tmp_path, identity, password):
         "GF_SECURITY_ADMIN_USER=owner\nGF_SECURITY_ADMIN_PASSWORD=" + password + "\n"
     )
     env.chmod(0o600)
-    current = yaml.safe_load((ROOT / "catalog/components.yml").read_text())[
+    current = yaml.safe_load((ROOT / "config/catalog/components.yml").read_text())[
         "stack_catalog"
     ]["grafana"]["image"]
     assert current != BEFORE
