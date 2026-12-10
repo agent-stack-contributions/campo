@@ -62,6 +62,31 @@ project grant. Check the actual merge and reviewer settings before relying on th
 separation above. The team design requires separate identities and native settings.
 Names and profile instructions alone can't enforce permissions.
 
+## Role-pool and quota-aware routing
+
+To avoid stalling work when one teammate hits a provider rate limit or quota cap, the
+development organization can address tasks to a role pool rather than a single named
+identity:
+
+- **Address by role and tier:** Add native Paperclip labels (`pool:<role>` and optional
+  `tier:junior|standard|senior`) to an unassigned `todo` ticket when any qualified pool
+  member can take the work. Tickets without a single `pool:` label remain untouched as
+  direct assignments, and `in_progress`, `in_review`, and `blocked` tickets are never
+  reassigned.
+- **Preserve identity and model provenance:** The router updates `assigneeAgentId`
+  alone. It never mutates `campoModel` or sets `assigneeAdapterOverrides`, so each
+  teammate's track record remains clean and comparable.
+- **Quota-aware availability and escalation:** Campo tracks cooldowns per `quota_group`
+  (derived from each pooled model's credential or explicit `quota_group` setting) from
+  failed Paperclip runs, and probes keyless local endpoints at `<base>/models` before
+  assignment. If no member is available, the router posts one waiting comment and
+  escalates once to the Lead after `escalate_after_hours`.
+- **Deterministic ranking:** The router orders eligible candidates by lowest seniority
+  that meets the ticket's tier, fewest open (`todo` or `in_progress`) tickets, track
+  record (the decile of the Wilson 95% lower bound of clean deliveries for the identity
+  and pool, treated as neutral when any tied member has fewer than 5 samples), longest
+  idle since last route, and then the identity slug.
+
 ## Choose who needs to weigh in
 
 Require independent review for each pull request. Bring in the other heads when the work

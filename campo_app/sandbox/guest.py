@@ -489,11 +489,7 @@ def apply_sandbox(mode: str, request: dict[str, Any]) -> None:
         board.configure(
             request.get("board", False), inventory(), tools_for(install.ROOT)
         )
-    outcome = delivery.apply_from_inventory(
-        request.get("delivery"), install.PRIVATE, inventory()
-    )
-    if request.get("delivery"):
-        print(f"Delivery reconciler: {outcome}.")
+    delivery.apply_guest(request, install.PRIVATE, inventory())
 
 
 if __name__ == "__main__":

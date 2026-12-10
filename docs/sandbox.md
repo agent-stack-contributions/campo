@@ -519,6 +519,61 @@ address and private environment file as site values. Set the model and effort un
 role's native `configuration`. See
 [model settings for a host install](configuration.md#model-settings-for-a-host-install).
 
+## Route work through pools
+
+A `routing` block maps each role pool to the sandbox model catalog entries that can
+serve it. The YAML names pools, models and policy. It never names an identity, agent ID
+or agent name. Seniority and the model stay in Paperclip metadata.
+
+```yaml
+routing:
+  enabled: true
+  pools:
+    engineer:
+      models: [codex-medium, claude-sonnet-medium]
+      default_tier: standard
+      max_open: { junior: 1, standard: 3, senior: 3 }
+    qa:
+      models: [claude-sonnet-medium]
+  cooldown: { default_minutes: 30, max_hours: 168 }
+  escalate_after_hours: 4
+```
+
+Pool names are lowercase role slugs. They match the roles under `agent_models`. A pool
+name can't equal a peer ID: rename the peer or its role. `default_tier` accepts
+`junior`, `standard` or `senior`. `max_open` caps the ticket count a member at that tier
+holds at once: the ones assigned to it that are `todo` or `in_progress`.
+
+`cooldown.default_minutes` is the wait a provider 429 imposes when its error carries no
+reset time, doubling with each consecutive hit. `cooldown.max_hours` clamps that wait
+(weekly caps). `escalate_after_hours` is when a pooled ticket nobody could take goes to
+the Lead, once. Campo refuses an unknown key in the block.
+
+When `routing.enabled`, a pooled model can't fall back; the pool serves as the fallback.
+Remove `fallback` from the entry or move the entry outside every pool. A model entry may
+set `quota_group` to share a rate limit with other entries. An entry without one takes a
+group derived from its credential, so two pools that share a key share a quota group.
+
+Campo creates one Paperclip label per pool (`pool:<name>`) and one per tier
+(`tier:junior`, `tier:standard`, `tier:senior`). Label sync reads the company labels
+first and creates the missing ones, so a second run adds nothing.
+
+Each pooled model also maps to a quota group for provider-limit cooldowns, and Campo
+probes any keyless local endpoint at `<base>/models` before assigning work to its
+members.
+
+On each reconciler pass, the router checks `todo` tickets that carry one `pool:<name>`
+label and no user assignee:
+
+- The router assigns unassigned `todo` tickets (`assigneeAgentId`) to the highest-ranked
+  available member of the pool; direct assignments without a `pool:` label stay
+  untouched, and Campo never reassigns `in_progress`, `in_review`, or `blocked` tickets.
+- The router moves a `todo` ticket it routed earlier to another available member if its
+  current assignee became unavailable and no non-limit run of the ticket has started.
+- When no pool member is available, the router posts one waiting comment and, after
+  `escalate_after_hours`, assigns the ticket once to the Lead without retrying.
+- The router never writes `assigneeAdapterOverrides` or changes an agent's model.
+
 ## Start from a prepared disk
 
 If you have a prepared Campo disk and its matching `.sha256` file, put them in the same
@@ -773,12 +828,16 @@ or pushes.
 
 ```yaml
 delivery:
-  reviewer: <agent-id> # the agent woken when a head needs a review
+  reviewer_pool: qa # the routing pool whose available members review heads
   lead: <agent-id> # the agent handed an approved head; defaults to the project lead
   stall_after: 24 # hours of silence before the first chase
   token_file: ../secrets/forgejo-read.token # read-scoped Forgejo credential
   enabled: true # optional; false stops and removes the timer
 ```
+
+`reviewer_pool` must name a pool of an enabled `routing` block. Campo retires
+`delivery.reviewer` and `delivery.pool` (agent IDs) and refuses them with a clear
+message: move the reviewers into the pool by role and seniority instead.
 
 The operator stages the credential file for Campo to read at apply time; nothing here
 writes to Forgejo, so a read-scoped token is enough. See `docs/forgejo-delivery.md` for

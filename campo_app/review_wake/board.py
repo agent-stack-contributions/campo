@@ -61,7 +61,7 @@ def tracker(api: Call, target: Any, pull: dict[str, Any]) -> dict[str, Any]:
                 "reassigned as ownership of the head moves between agents."
             ),
             "projectId": target.project_id,
-            "assigneeAgentId": target.default_reviewer,
+            **({"assigneeAgentId": target.lead} if target.lead else {}),
             "status": "todo",
             "idempotencyKey": f"PR-{number}",
             "allowDuplicate": True,

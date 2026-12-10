@@ -1,27 +1,23 @@
-"""Pick the agent that reviews one head, or refuse rather than loop.
+"""Pick the agent that reviews one head, or say why nobody can.
 
 An agent's own pull request is never routed to it: Paperclip refuses a review
 stage whose participant is the issue's creator, and a self-review is no review.
-The requested Forgejo reviewer wins when Forgejo names an agent, then the
-configured pool, then the default, and `""` means nobody is left who may review.
+A Forgejo-requested agent wins while it is available, then the best available
+member of `delivery.reviewer_pool` (see `pool.Roster`). There is no other source
+of reviewers: no agent-ID list and no default agent.
 """
 
 from typing import Any
 
-from campo_app.review_wake import states
+from campo_app.review_wake import pool, states
 
 
-def reviewer(
-    pull: dict[str, Any], pool: tuple[str, ...] = (), default: str = ""
-) -> str:
-    """The agent that should review this head, or "" when none is eligible."""
-    author = states.author_agent(pull)
-    asked = [
+def choose(pull: dict[str, Any], roster: pool.Roster | None) -> pool.Choice:
+    """The reviewer for this head: an agent, a wait, or neither (`Choice()`)."""
+    if roster is None:
+        return pool.Choice()
+    asked = tuple(
         states.agent_of((person or {}).get("login", ""))
         for person in (pull.get("requested_reviewers") or [])
-    ]
-    candidates = tuple(asked) + tuple(pool) + ((default,) if default else ())
-    for candidate in candidates:
-        if candidate and candidate != author:
-            return candidate
-    return ""
+    )
+    return roster.choose(states.author_agent(pull), asked)

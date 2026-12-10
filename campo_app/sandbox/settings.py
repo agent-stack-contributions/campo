@@ -201,6 +201,7 @@ def load(
     default_revision: Callable[[], str],
     default_access: Callable[[], dict[str, Any] | None] | None = None,
 ) -> dict[str, Any]:
+    from campo_app.routing import config as routing_config
     from campo_app.sandbox import actions, approvals, delivery
     from campo_app.sandbox.models import model_plan
     from campo_app.sandbox.vault import settings as vault_settings
@@ -222,6 +223,7 @@ def load(
             "vault",
             "actions",
             "delivery",
+            "routing",
         },
         "sandbox",
     )
@@ -231,6 +233,16 @@ def load(
         raise ValueError("board must be true or false")
     if conf.get("board") and not conf.get("organization", {}).get("peers"):
         raise ValueError("board requires a seeded organization with peers")
+    routing = (
+        routing_config.parse(
+            conf["routing"],
+            conf.get("models"),
+            identities(conf),
+            path.parent,
+        )
+        if "routing" in conf
+        else None
+    )
     plan = model_plan(conf, path.parent)
     if "organization" in conf and plan["model"] is None:
         raise ValueError("organization requires a model")
@@ -257,6 +269,7 @@ def load(
         ),
         "vm": vm,
         **plan,
+        **({"routing": routing} if routing else {}),
         **vault_settings(conf.get("vault"), path.parent),
         **(
             {"organization": organization_seed(conf["organization"])}
@@ -271,7 +284,7 @@ def load(
             else {}
         ),
         **(
-            {"delivery": delivery.parse(conf["delivery"], path.parent)}
+            {"delivery": delivery.parse(conf["delivery"], path.parent, routing)}
             if "delivery" in conf
             else {}
         ),
@@ -285,6 +298,18 @@ def load(
             if "packages" in conf
             else {}
         ),
+    }
+
+
+def identities(conf: dict[str, Any]) -> set[str]:
+    """The model-assignment names a routing pool may not take."""
+    names = {"lead"}
+    if conf.get("board"):
+        from campo_app.sandbox.models import SECRETARY
+
+        names.add(SECRETARY)
+    return names | {
+        peer["id"] for peer in conf.get("organization", {}).get("peers", [])
     }
 
 
@@ -319,6 +344,8 @@ def applied(state: dict[str, Any]) -> dict[str, Any]:
         config["actions"] = state["actions"]
     if "delivery" in state:
         config["delivery"] = state["delivery"]
+    if "routing" in state:
+        config["routing"] = state["routing"]
     return config
 
 

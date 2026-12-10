@@ -25,7 +25,32 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from campo_app.sandbox import board, install, merger, services, settings, team
+from campo_app.routing import config as routing_config
+from campo_app.sandbox import board, install, services, settings, team
+from campo_app.sandbox.delivery_merge import (
+    MERGE_ENVIRONMENT as MERGE_ENVIRONMENT,
+)
+from campo_app.sandbox.delivery_merge import (
+    MERGE_SERVICE as MERGE_SERVICE,
+)
+from campo_app.sandbox.delivery_merge import (
+    MERGE_TIMER as MERGE_TIMER,
+)
+from campo_app.sandbox.delivery_merge import (
+    MERGE_UNIT as MERGE_UNIT,
+)
+from campo_app.sandbox.delivery_merge import (
+    apply_merge as apply_merge,
+)
+from campo_app.sandbox.delivery_merge import (
+    merge_disable as merge_disable,
+)
+from campo_app.sandbox.delivery_merge import (
+    merge_enable as merge_enable,
+)
+from campo_app.sandbox.delivery_merge import (
+    merge_units as merge_units,
+)
 
 # The unit pair the timer drives, and the file the service reads its secrets from.
 UNIT = "campo-delivery-reconcile"
@@ -36,9 +61,8 @@ DIRECTORY = "delivery"
 IDENTITY = "Campo Delivery Service"
 # Fields of the operator's `delivery:` block, and the reconciler's own default.
 FIELDS = {
-    "reviewer",
+    "reviewer_pool",
     "lead",
-    "pool",
     "stall_after",
     "enabled",
     "token_file",
@@ -54,11 +78,10 @@ FIELDS = {
 # changing either bound.
 SLA_HOURS = 24.0
 MAX_SLA_HOURS = 24 * 30
-# The second unit pair: `campo-merge` lands approved pull requests (CAM-79).
-MERGE_UNIT = "campo-delivery-merge"
-MERGE_SERVICE = f"{MERGE_UNIT}.service"
-MERGE_TIMER = f"{MERGE_UNIT}.timer"
-MERGE_ENVIRONMENT = "delivery-merge.env"
+# The agent-ID reviewer and pool, replaced by `reviewer_pool` (M3.2-R5).
+RETIRED = ("reviewer", "pool")
+# `parse` skips the routing cross-check unless the settings loader passes routing.
+UNCHECKED: Any = object()
 
 
 def _agent(value: object, label: str) -> str:
@@ -78,15 +101,12 @@ def _argument(value: str, label: str) -> str:
 
 def _who(conf: dict[str, Any], result: dict[str, Any]) -> None:
     """The agents a delivery block names, validated."""
-    for field in ("reviewer", "lead"):
-        if field in conf:
-            result[field] = _agent(conf[field], f"delivery.{field}")
-    if "pool" not in conf:
-        return
-    pool = conf["pool"]
-    if not isinstance(pool, list):
-        raise ValueError("delivery.pool must be a list of agent IDs")
-    result["pool"] = tuple(_agent(agent, "delivery.pool entry") for agent in pool)
+    if "lead" in conf:
+        result["lead"] = _agent(conf["lead"], "delivery.lead")
+    if "reviewer_pool" in conf:
+        result["reviewer_pool"] = routing_config.pool_name_of(
+            conf["reviewer_pool"], "delivery.reviewer_pool"
+        )
 
 
 def _when(conf: dict[str, Any], result: dict[str, Any]) -> None:
@@ -113,28 +133,39 @@ def _when(conf: dict[str, Any], result: dict[str, Any]) -> None:
         result["main_check_timeout"] = float(minutes)
 
 
-def parse(value: object, directory: Path | None = None) -> dict[str, Any]:
+def parse(
+    value: object, directory: Path | None = None, routing: Any = UNCHECKED
+) -> dict[str, Any]:
     """The operator's `delivery:` block, or the defaults when it is absent.
 
-    `reviewer` is the agent the reconciler falls back to; `lead` is the agent that
+    `reviewer_pool` names the routing pool whose available members review heads
+    (`delivery.reviewer` and `delivery.pool` are retired); `lead` is the agent that
     names who hears of a red `main`. `token_file` is the read-only
     Forgejo credential the service reads at start, and `enabled` defaults to true:
     a sandbox with a Forgejo team wants the loop closed without being asked.
     """
     if value is None:
         return {}
+    for retired in RETIRED:
+        if isinstance(value, dict) and retired in value:
+            raise ValueError(
+                f"delivery.{retired} is retired: name a routing pool with "
+                "delivery.reviewer_pool instead of agent IDs."
+            )
     conf = settings.mapping(value, FIELDS, "delivery")
     result: dict[str, Any] = {}
     _who(conf, result)
     _when(conf, result)
-    if result["enabled"] and "reviewer" not in result:
-        raise ValueError("delivery.reviewer is required when delivery is enabled")
+    if result["enabled"] and "reviewer_pool" not in result:
+        raise ValueError("delivery.reviewer_pool is required when delivery is enabled")
     if "token_file" in conf:
         result["token_file"] = settings.file_ref(
             conf["token_file"], directory or Path.cwd(), "delivery.token_file"
         )
     if "forgejo" in conf:
         result["forgejo"] = _argument(conf["forgejo"], "delivery.forgejo")
+    if routing is not UNCHECKED and result["enabled"]:
+        routing_config.require_pool(result.get("reviewer_pool"), routing)
     if result.get("autonomous_merge") and "lead" not in result:
         raise ValueError("delivery.autonomous_merge needs delivery.lead")
     return result
@@ -155,9 +186,8 @@ class Options:
     """Everything one `ExecStart` line needs, with the secrets kept out of it."""
 
     place: Place
-    reviewer: str
+    reviewer_pool: str
     lead: str = ""
-    pool: tuple[str, ...] = ()
     sla_hours: float = SLA_HOURS
     environment: Path = Path("/dev/null")
     main_check_timeout: float = 30.0
@@ -184,13 +214,15 @@ class Options:
             ("--repository", self.place.repository),
             ("--company", self.place.company),
             ("--project", self.place.project),
-            ("--reviewer", self.reviewer),
+            ("--reviewer-pool", self.reviewer_pool),
         ]
         if self.lead:
             forwarded.append(("--lead", self.lead))
-        if self.pool:
-            forwarded.append(("--pool", ",".join(self.pool)))
         forwarded.append(("--sla-hours", f"{self.sla_hours:g}"))
+        staged = self.environment.parent / routing_config.STAGED
+        if staged.is_file():
+            # Staged by `routing.config.stage` only while routing is enabled.
+            forwarded.append(("--routing", str(staged)))
         arguments = " ".join(
             f"{name} {_argument(value, name)}" for name, value in forwarded
         )
@@ -236,36 +268,6 @@ Unit={SERVICE}
 WantedBy=timers.target
 """
     return {SERVICE: service, TIMER: timer}
-
-
-def merge_units(options: Options, environment: Path) -> dict[str, str]:
-    """The oneshot that lets `campo-merge` land a pull request, and its timer."""
-    service = f"""[Unit]
-Description=Land approved Campo pull requests as campo-merge
-After=network-online.target
-
-[Service]
-Type=oneshot
-WorkingDirectory={install.ROOT}
-EnvironmentFile={environment}
-ExecStart={options.merge_command()}
-UMask=0077
-NoNewPrivileges=true
-"""
-    timer = f"""[Unit]
-Description=Wake the Campo merge service
-
-[Timer]
-OnBootSec=3min
-OnUnitActiveSec=2min
-RandomizedDelaySec=20s
-Persistent=true
-Unit={MERGE_SERVICE}
-
-[Install]
-WantedBy=timers.target
-"""
-    return {MERGE_SERVICE: service, MERGE_TIMER: timer}
 
 
 def _stage(directory: Path, name: str, content: str) -> bool:
@@ -325,7 +327,9 @@ def identity(private: Path, api: Any, company: str) -> Any:
     )
 
 
-def credentials(private: Path, conf: dict[str, Any], api: Any) -> Options | None:
+def credentials(
+    private: Path, conf: dict[str, Any], api: Any, routing: Any = None
+) -> Options | None:
     """Write the service's environment file and describe its command line.
 
     `None` means the sandbox is not ready for the timer: nothing is admitted, the
@@ -344,6 +348,13 @@ def credentials(private: Path, conf: dict[str, Any], api: Any) -> Options | None
         return None
     if api is None:
         return None
+    pool = str(conf.get("reviewer_pool", ""))
+    if not pool or not isinstance(routing, dict) or not routing.get("enabled"):
+        # Review-wake picks reviewers only from a routing pool; without one it
+        # would have nobody to wake, so the timer is not installed.
+        return None
+    if pool not in routing.get("pools", {}):
+        raise ValueError(f"delivery.reviewer_pool {pool} is not a routing pool")
     agent = identity(private, api, managed["companyId"])
     directory = private / DIRECTORY
     directory.mkdir(mode=0o700, exist_ok=True)
@@ -362,6 +373,7 @@ def credentials(private: Path, conf: dict[str, Any], api: Any) -> Options | None
         )
     )
     environment.chmod(0o600)
+    routing_config.stage(directory, routing)
     return Options(
         place=Place(
             forgejo=str(conf.get("forgejo") or team.GIT_ORIGIN),
@@ -369,9 +381,8 @@ def credentials(private: Path, conf: dict[str, Any], api: Any) -> Options | None
             company=managed["companyId"],
             project=managed["projectId"],
         ),
-        reviewer=str(conf["reviewer"]),
+        reviewer_pool=pool,
         lead=str(conf.get("lead", "")),
-        pool=tuple(conf.get("pool", ())),
         sla_hours=float(conf.get("stall_after", SLA_HOURS)),
         environment=environment,
         # Default 30 min: long enough for a 5-15 min offline campo/check run plus runner
@@ -392,73 +403,32 @@ def owner(private: Path) -> Any | None:
         return None
 
 
-def merge_enable(directory: Path, options: Options, private: Path) -> None:
-    """Install the merge timer, with `campo-merge`'s token in its own env file."""
-    delivery = private / DIRECTORY
-    environment = delivery / MERGE_ENVIRONMENT
-    keep = (delivery / ENVIRONMENT).read_text().splitlines()
-    shared = [line for line in keep if line.startswith("PAPERCLIP_")]
-    token = (delivery / merger.TOKEN).read_text().strip()
-    environment.touch(mode=0o600)
-    environment.write_text("\n".join([*shared, f"CAMPO_MERGE_TOKEN={token}", ""]))
-    environment.chmod(0o600)
-    changed = False
-    for name, content in merge_units(options, environment).items():
-        changed = _stage(directory, name, content) or changed
-    if changed:
-        install.run("sudo", "systemctl", "daemon-reload")
-    install.run("sudo", "systemctl", "enable", "--now", MERGE_TIMER)
+def route_pools(private: Path, routing: Any) -> list[str]:
+    """Create the pool and tier labels a `routing:` block declares, once.
 
-
-def merge_disable(directory: Path, private: Path) -> None:
-    """Stop the merge timer and delete its units and its env file (the token's copy)."""
-    present = [
-        name for name in (MERGE_SERVICE, MERGE_TIMER) if (directory / name).is_file()
-    ]
-    if present:
-        install.run("sudo", "systemctl", "disable", "--now", MERGE_TIMER)
-    for name in present:
-        install.run("sudo", "rm", "-f", str(directory / name))
-    (private / DIRECTORY / MERGE_ENVIRONMENT).unlink(missing_ok=True)
-    if present:
-        install.run("sudo", "systemctl", "daemon-reload")
-
-
-def apply_merge(
-    conf: dict[str, Any] | None,
-    private: Path,
-    options: Options | None,
-    directory: Path,
-    forge: Callable[[], Any] | None,
-) -> str:
-    """Reconcile `campo-merge` with `delivery.autonomous_merge`: on, or fully off.
-
-    Off removes the account from the merge allowlist first, then revokes its token
-    and stops its timer, so a failure part-way leaves it with less power, never more.
+    Idempotent: the sync reads the company's labels before it writes, so a
+    second apply adds nothing. A sandbox with no routing block, or with routing
+    disabled, creates nothing, and before the team exists there is no company to
+    label, so a missing policy is a no-op.
     """
-    repository = team.admitted_repository(private / "team")
-    server = forge() if forge and repository else None
-    if merger.enabled(conf) and options is not None and server and repository:
-        (private / DIRECTORY).mkdir(mode=0o700, exist_ok=True)
-        merger.enable(private / DIRECTORY, server, repository)
-        merger.protect(server, repository, private)
-        merge_enable(directory, options, private)
-        return "enabled"
-    token = private / DIRECTORY / merger.TOKEN
-    if server and repository and (token.is_file() or merger.exists(server)):
-        token.unlink(missing_ok=True)
-        merger.protect(server, repository, private)
-    merger.disable(private / DIRECTORY, server)
-    merge_disable(directory, private)
-    return "disabled"
+    if not isinstance(routing, dict) or not routing.get("enabled"):
+        return []
+    api = owner(private)
+    policy = private / "team" / team.POLICY
+    if api is None or not policy.is_file():
+        return []
+    return routing_config.apply(
+        api, json.loads(policy.read_text())["companyId"], routing
+    )
 
 
-def apply(
+def apply(  # noqa: PLR0913 -- the apply request's own pieces
     conf: dict[str, Any] | None,
     private: Path,
     api: Any = None,
     directory: Path = Path("/etc/systemd/system"),
     forge: Callable[[], Any] | None = None,
+    routing: Any = None,
 ) -> str:
     """Reconcile the guest timer with the operator's `delivery:` block.
 
@@ -472,7 +442,7 @@ def apply(
         disable(directory)
         apply_merge(conf, private, None, directory, forge)
         return "disabled"
-    options = credentials(private, conf, api or owner(private))
+    options = credentials(private, conf, api or owner(private), routing)
     if options is None:
         disable(directory)
         apply_merge(conf, private, None, directory, forge)
@@ -482,8 +452,24 @@ def apply(
     return "enabled" + (", autonomous merge on" if merge == "enabled" else "")
 
 
+def apply_guest(request: dict[str, Any], private: Path, vars_: dict[str, Any]) -> None:
+    """Reconcile delivery timers and routing labels from a guest apply request."""
+    outcome = apply_from_inventory(
+        request.get("delivery"), private, vars_, routing=request.get("routing")
+    )
+    if request.get("delivery"):
+        print(f"Delivery reconciler: {outcome}.")
+    created = route_pools(private, request.get("routing"))
+    if created:
+        print(f"Routing labels: created {', '.join(created)}.", flush=True)
+
+
 def apply_from_inventory(
-    conf: dict[str, Any] | None, private: Path, vars_: dict[str, Any]
+    conf: dict[str, Any] | None,
+    private: Path,
+    vars_: dict[str, Any],
+    *,
+    routing: dict[str, Any] | None = None,
 ) -> str:
     """Reconcile delivery timers using the sandbox's saved Forgejo endpoint."""
     from urllib.parse import urlsplit
@@ -495,4 +481,5 @@ def apply_from_inventory(
         conf,
         private,
         forge=lambda: sandbox_forge.local_forge(urlsplit(endpoint).port or 0),
+        routing=routing,
     )

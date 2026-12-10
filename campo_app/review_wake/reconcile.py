@@ -35,18 +35,21 @@ import json
 import os
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
 from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
-from campo_app.review_wake import board, routing, states
+from campo_app.review_wake import board, pool, routing, states
+from campo_app.routing import router
 
 # Forgejo caps a page at 50 by default. Paging stops at the first short page.
 PAGE = 50
 FAILED = "failed"
+# The action reported when the agent that must act is cooling: nothing was woken.
+WAITING = "waiting"
 # The longest a head may wait for its next action before the loop chases it.
 SLA_HOURS = 24.0
 
@@ -60,10 +63,11 @@ class Target:
     slug: str
     company_id: str
     project_id: str
-    default_reviewer: str
+    reviewer_pool: str
     lead: str = ""
-    pool: tuple[str, ...] = field(default=())
     sla_hours: float = SLA_HOURS
+    # Built once per pass from Paperclip (`pool.build`); never configured.
+    roster: pool.Roster | None = field(default=None, compare=False)
 
     @property
     def owner(self) -> str:
@@ -148,22 +152,73 @@ def pages(forge: Call, path: str) -> list[dict[str, Any]]:
     raise RuntimeError(f"GET {path} exceeded 1000-page safety limit")
 
 
-def reviewer(
-    pull: dict[str, Any], default: str = "", pool: tuple[str, ...] = ()
-) -> str:
-    """The agent that should review this head, or "" when none is eligible."""
-    return routing.reviewer(pull, pool, default)
+def reviewer(pull: dict[str, Any], target: Target) -> str:
+    """The agent that should review this head, or "" when none can now."""
+    return routing.choose(pull, target.roster).agent
+
+
+def _lead(target: Target) -> str:
+    """The agent that lands approved heads: the configured lead, else the best reviewer."""
+    if target.lead:
+        return target.lead
+    roster = target.roster
+    return roster.ranked[0] if roster and roster.ranked else ""
 
 
 def wake(paperclip: Call, target: Target, pull: dict[str, Any], head: str) -> str:
     """Create the review task for this head, or reopen it if it closed unactioned."""
     where = board.tracker(paperclip, target, pull)
-    assignee = reviewer(pull, target.default_reviewer, target.pool)
-    return board.ensure(paperclip, target, board.Head(pull, head, where), assignee)
+    return _review(paperclip, target, board.Head(pull, head, where))
+
+
+def _review(paperclip: Call, target: Target, task: board.Head) -> str:
+    """Open the head's review task for an available pool member, or wait for one."""
+    choice = routing.choose(task.pull, target.roster)
+    if choice.agent:
+        action, _ = board.provide(paperclip, target, task, choice.agent)
+        return action
+    if not choice.waiting:
+        raise RuntimeError(
+            f"no eligible reviewer: pool {target.reviewer_pool} has no member "
+            "besides the author of this pull request"
+        )
+    board.comment_once(
+        paperclip,
+        task.where["id"],
+        f"No reviewer is available in pool `{target.reviewer_pool}`; the review of "
+        f"`{task.head}` waits until a member is. Skipped: " + "; ".join(choice.waiting),
+        task.stamp("review-wait"),
+    )
+    return WAITING
+
+
+def _author_cooling(  # noqa: PLR0913 -- one wait comment's parts
+    paperclip: Call,
+    roster: pool.Roster | None,
+    task: board.Head,
+    author: str,
+    note: str,
+    mark: str,
+) -> bool:
+    """Hold the head while its author is cooling: the fix is that identity's."""
+    why = roster.cooling(author) if roster else ""
+    if not why:
+        return False
+    board.comment_once(
+        paperclip,
+        task.where["id"],
+        f"{note}\n\nThe author is not available ({why}). Nobody is woken: the "
+        "fix stays with that identity and resumes when it is available.",
+        task.stamp(mark),
+    )
+    return True
 
 
 def _changes_requested(
-    paperclip: Call, task: board.Head, verdict: states.Verdict
+    paperclip: Call,
+    task: board.Head,
+    verdict: states.Verdict,
+    roster: pool.Roster | None = None,
 ) -> str:
     """Wake the author, pinned to the review that asked for the changes."""
     head = task.head
@@ -179,12 +234,19 @@ def _changes_requested(
             paperclip, task.where["id"], note, task.stamp("changes-human")
         )
         return states.CHANGES_REQUESTED
+    if _author_cooling(paperclip, roster, task, author, note, "changes-wait"):
+        return WAITING
     board.assign(paperclip, task.where, author)
     board.comment_once(paperclip, task.where["id"], note, task.stamp("changes"))
     return states.CHANGES_REQUESTED
 
 
-def _check_failed(paperclip: Call, task: board.Head, verdict: states.Verdict) -> str:
+def _check_failed(
+    paperclip: Call,
+    task: board.Head,
+    verdict: states.Verdict,
+    roster: pool.Roster | None = None,
+) -> str:
     """An approved head cannot land until `campo/check` is green: wake the author."""
     author = board.author_agent(task.pull)
     note = (
@@ -197,6 +259,8 @@ def _check_failed(paperclip: Call, task: board.Head, verdict: states.Verdict) ->
             paperclip, task.where["id"], note, task.stamp("check-failed-human")
         )
         return states.CHECK_FAILED
+    if _author_cooling(paperclip, roster, task, author, note, "check-failed-wait"):
+        return WAITING
     board.assign(paperclip, task.where, author)
     board.comment_once(paperclip, task.where["id"], note, task.stamp("check-failed"))
     return states.CHECK_FAILED
@@ -206,7 +270,7 @@ def _approved(
     paperclip: Call, target: Target, task: board.Head
 ) -> tuple[str, dict[str, Any]]:
     """Wake the lead to land an approved head. Merging stays outside this check."""
-    lead = target.lead or target.default_reviewer
+    lead = _lead(target)
     if not lead or lead == board.author_agent(task.pull):
         raise RuntimeError("no eligible merger: the lead authored this pull request")
     _, landed = board.provide(paperclip, target, task, lead, purpose="land")
@@ -227,7 +291,7 @@ def _chase(paperclip: Call, target: Target, task: board.Head, quiet: float) -> s
     number, head = task.number, task.head
     chased = _head_task(paperclip, target, task)
     if quiet >= states.ESCALATE:
-        board.assign(paperclip, task.where, target.lead or target.default_reviewer)
+        board.assign(paperclip, task.where, _lead(target))
         board.comment_once(
             paperclip,
             chased,
@@ -249,8 +313,8 @@ def _chase(paperclip: Call, target: Target, task: board.Head, quiet: float) -> s
 def _policy(target: Target) -> states.Policy:
     """The delivery policy as the pure classifier wants it."""
     return states.Policy(
-        reviewer=target.default_reviewer,
-        fallback=target.default_reviewer,
+        reviewer="",
+        fallback="",
         lead=target.lead,
         stall_after=target.sla_hours,
     )
@@ -272,18 +336,13 @@ def route_pull(
     task = board.Head(pull, states.head_of(pull), where)
     action = state
     if state in (states.NEEDS_REVIEW, states.STALE_APPROVAL):
-        assignee = routing.reviewer(pull, target.pool, target.default_reviewer)
-        if not assignee:
-            raise RuntimeError(
-                "no eligible reviewer: every candidate authored this pull request"
-            )
-        action, _ = board.provide(paperclip, target, task, assignee)
+        action = _review(paperclip, target, task)
     elif state == states.CHANGES_REQUESTED:
-        action = _changes_requested(paperclip, task, verdict)
+        action = _changes_requested(paperclip, task, verdict, target.roster)
     elif state == states.APPROVED:
         action, _ = _approved(paperclip, target, task)
     elif state == states.CHECK_FAILED:
-        action = _check_failed(paperclip, task, verdict)
+        action = _check_failed(paperclip, task, verdict, target.roster)
     _supersede(paperclip, target, task)
     quiet = states.waited(pull, now, target.sla_hours)
     if state in states.QUIET and quiet >= 1:
@@ -322,7 +381,8 @@ def reconcile(
     # is patched before the pulls are routed. A board that refuses the list must
     # not cost the pulls their run, so the backfill reports and stands down.
     try:
-        board.backfill(paperclip, target, target.default_reviewer, target.lead)
+        ranked = target.roster.ranked if target.roster else ()
+        board.backfill(paperclip, target, ranked[0] if ranked else "", target.lead)
     except (RuntimeError, OSError, ValueError) as error:
         print(f"review-wake backfill skipped: {error}", file=sys.stderr)
     done: dict[str, str] = {}
@@ -341,31 +401,69 @@ def reconcile(
     return done
 
 
+def load_routing(path: str) -> dict[str, Any]:
+    """The staged routing settings, which review-wake needs for its reviewer pool."""
+    if not path:
+        raise ValueError("--reviewer-pool needs --routing (routing must be enabled)")
+    with open(path, encoding="utf-8") as handle:
+        return dict(json.load(handle))
+
+
+def roster_for(
+    paperclip: Call, target: Target, path: str, now: datetime | None = None
+) -> pool.Roster:
+    """The reviewer pool's members and availability, from the shared module."""
+    return pool.build(
+        paperclip, target.company_id, load_routing(path), target.reviewer_pool, now
+    )
+
+
+def route_phase(paperclip: Call, target: Target, path: str) -> dict[str, str]:
+    """The router phase: it runs before review-wake and never stops it.
+
+    The routing block is the operator's `routing:` settings, written by apply
+    as a JSON file without secrets. An unreadable file or a failing pass is
+    reported under `routing` and the review-wake phase still runs.
+    """
+    if not path:
+        return {}
+    try:
+        routing_config = load_routing(path)
+        return router.run(
+            paperclip, router.Place(target.company_id, target.lead), routing_config
+        )
+    except Exception as error:
+        return {"routing": f"{FAILED}: {error}"}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--forgejo", required=True, help="Forgejo origin")
     parser.add_argument("--repository", required=True, help="owner/repo")
     parser.add_argument("--company", required=True)
     parser.add_argument("--project", required=True)
-    parser.add_argument("--reviewer", required=True, help="default reviewer agent ID")
-    parser.add_argument("--lead", default="", help="agent that lands approved heads")
     parser.add_argument(
-        "--pool", default="", help="comma-separated agent IDs to spread reviews over"
+        "--reviewer-pool",
+        required=True,
+        help="routing pool (role) whose available members review heads",
     )
+    parser.add_argument("--lead", default="", help="agent that lands approved heads")
     parser.add_argument(
         "--sla-hours",
         type=float,
         default=SLA_HOURS,
         help="hours a head may wait before it is chased (0 turns chasing off)",
     )
+    parser.add_argument(
+        "--routing", default="", help="JSON file with the routing settings"
+    )
     args = parser.parse_args()
     target = Target(
         args.repository,
         args.company,
         args.project,
-        args.reviewer,
+        args.reviewer_pool,
         lead=args.lead,
-        pool=tuple(agent.strip() for agent in args.pool.split(",") if agent.strip()),
         sla_hours=args.sla_hours,
     )
     # Tokens come from the environment so they never appear in a command line.
@@ -375,7 +473,17 @@ def main() -> None:
         "Bearer " + os.environ["PAPERCLIP_API_KEY"],
         {"X-Paperclip-Run-Id": os.environ.get("PAPERCLIP_RUN_ID", "")},
     )
-    result = reconcile(forge, paperclip, target)
+    routed = route_phase(paperclip, target, args.routing)
+    try:
+        target = replace(target, roster=roster_for(paperclip, target, args.routing))
+    except Exception as error:
+        # Without the availability facts nobody may be woken: a cooled account
+        # would be woken blind. The pass reports it and the next tick retries.
+        result = {**routed, "review-wake": f"{FAILED}: {error}"}
+        json.dump(result, sys.stdout, indent=2)
+        sys.stdout.write("\n")
+        sys.exit(1)
+    result = {**routed, **reconcile(forge, paperclip, target)}
     json.dump(result, sys.stdout, indent=2)
     sys.stdout.write("\n")
     if any(value.startswith(FAILED) for value in result.values()):

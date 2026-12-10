@@ -25,10 +25,25 @@ latest live verdict wins.
 | `approved`          | a live approval and no live request for changes             | opens the land task for the lead, pinned to the head; `campo/check` gates it |
 | `stalled`           | any of the above with no Forgejo activity for `--sla-hours` | nudges once; at twice the SLA it escalates to the lead once                  |
 
-Routing order is the agent Forgejo lists as a requested reviewer (`pc-` plus the agent's
-UUID, which is what a CODEOWNERS request looks like), then the configured pool, then the
-default reviewer. Campo skips the author. If nobody remains except the author, the check
-reports the head as failed instead of looping.
+Reviewers come from one routing pool, `delivery.reviewer_pool` (a role such as `qa`),
+read through the same membership and availability module as the router: a cooling quota
+group takes its agents out of the pool without persisting state. The order picks the
+agent Forgejo lists as a requested reviewer (`pc-` plus the agent's UUID, which is what
+a CODEOWNERS request looks like) while available, then the pool's best available member
+(fewest open tickets, then the most junior). Campo always skips the author, with no
+agent-ID list and no default reviewer.
+
+Campo wakes nobody while their quota group is cooling:
+
+- every eligible reviewer cooling: the head waits, with one comment per head naming who
+  Campo skipped and why. The first pass after a reset opens the review task;
+- the author cooling on a `changes-requested` or `check-failed` head: the head waits
+  (one comment) and the fix stays with that identity, never handed to someone else;
+- no one except the author left in the pool: the check reports the head as failed
+  instead of looping.
+
+A pass that can't read availability reports `failed` and wakes nobody. Review-wake needs
+`--routing`, so it requires a sandbox with `routing.enabled`.
 
 Keys are per head: the review task is `PR-<number>@<sha>`, the land task is
 `PR-<number>@<sha>:land`, and the tracker is `PR-<number>`. Campo creates each one
@@ -50,8 +65,8 @@ no write at all.
 CAMPO_FORGEJO_TOKEN=... PAPERCLIP_API_KEY=... PAPERCLIP_API_URL=... \
   python -m campo_app.review_wake.reconcile \
   --forgejo http://forgejo:3000 --repository campo-team/campo \
-  --company <company-id> --project <project-id> --reviewer <agent-id> \
-  --lead <agent-id> --pool <agent-id,agent-id> --sla-hours 24
+  --company <company-id> --project <project-id> --reviewer-pool qa \
+  --routing <routing.json> --lead <agent-id> --sla-hours 24
 ```
 
 `--forgejo` must be the bare origin: the HTTP client refuses every redirect, so it never
@@ -70,7 +85,7 @@ still going. Configure it in the sandbox YAML:
 
 ```yaml
 delivery:
-  reviewer: <agent-id> # the agent woken when the head needs a review
+  reviewer_pool: qa # the routing pool whose available members review heads
   lead: <agent-id> # the agent handed an approved head; defaults to the project lead
   stall_after: 24 # hours of silence before the first chase
   token_file: ../secrets/forgejo-read.token # read-scoped Forgejo credential
@@ -95,3 +110,26 @@ the head's reviewer, and every Campo creation path uses the same helper
 rule at the start of each run; it skips its own `PR-` issues, and an issue already
 assigned to the reviewer gets the lead instead, because a stage participant may not be
 the issue's own assignee.
+
+## Router phase
+
+The delivery reconciler runs the router before review-wake, in the same `oneshot` run.
+The router stays off unless the sandbox turns `routing:` on; apply then stages the block
+as `routing.json` beside the service environment (mode 0600, no secrets) and the unit
+gains `--routing <file>`. Turning routing off removes the file and the flag.
+
+Each pass reads agents, heartbeat runs and open tickets, then handles every `todo`
+ticket that has one `pool:<name>` label (a `tier:<level>` label raises the required
+seniority). It writes `assigneeAgentId` and a comment carrying a
+`campo:routing:<ticket>:<identity>:<n>` marker that names the chosen member, the ranking
+and each skipped member with its reason.
+
+- No available member: one waiting comment, never retried. After `escalate_after_hours`
+  the ticket goes to the Lead once.
+- A ticket the router assigned moves again while in `todo` if its last marker names its
+  current assignee, no run of it has started (a provider-limit failure doesn't count),
+  and that member is now unavailable.
+- Campo leaves alone a ticket without a pool label, a direct assignment, or one
+  reassigned after the marker.
+- It never sets `assigneeAdapterOverrides` or changes a model or profile. Campo reports
+  any router failure under `routing`, and review-wake still runs.

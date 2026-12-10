@@ -385,23 +385,22 @@ def test_fulfilled_requested_reviewer_who_approved_head_does_not_block():
 
 
 def test_the_flag_defaults_to_false():
-    conf = delivery.parse({"reviewer": AGENT, "lead": LEAD})
+    conf = delivery.parse({"reviewer_pool": "qa", "lead": LEAD})
     assert conf["autonomous_merge"] is False
     assert not merger.enabled(conf)
     assert not merger.enabled(None)
 
 
 def test_the_flag_needs_a_lead_and_a_boolean():
-    rev = "11111111-1111-4111-8111-111111111111"
-    assert delivery.parse({"autonomous_merge": True, "lead": LEAD, "reviewer": rev})[
-        "autonomous_merge"
-    ]
+    assert delivery.parse(
+        {"autonomous_merge": True, "lead": LEAD, "reviewer_pool": "qa"}
+    )["autonomous_merge"]
     with pytest.raises(ValueError, match=r"needs delivery\.lead"):
-        delivery.parse({"autonomous_merge": True, "reviewer": rev})
+        delivery.parse({"autonomous_merge": True, "reviewer_pool": "qa"})
     with pytest.raises(ValueError, match="true or false"):
-        delivery.parse({"autonomous_merge": "yes", "lead": LEAD})
+        delivery.parse({"autonomous_merge": "yes", "lead": LEAD, "reviewer_pool": "qa"})
     with pytest.raises(ValueError, match="main_check_timeout"):
-        delivery.parse({"main_check_timeout": 0})
+        delivery.parse({"main_check_timeout": 0, "reviewer_pool": "qa"})
 
 
 # --- the account and the allowlist, in both directions ---------------------------
