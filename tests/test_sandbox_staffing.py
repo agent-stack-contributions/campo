@@ -13,6 +13,7 @@ from campo_app.sandbox import (
     settings,
     staffing,
 )
+from tests import dashboard_fixture as dashboard
 
 SPEC = {"identity": "review", "role": "reviewers", "name": "Review", "reports_to": None}
 
@@ -38,6 +39,46 @@ def company(agents):
     )
     api.writes = writes
     return api
+
+
+def test_retire_revokes_every_live_key_and_reports_how_many():
+    agent = {
+        "id": "a-1",
+        "name": "Review",
+        "lifecycleState": "ready",
+        "metadata": {"campoIdentity": "review", "campoRole": "reviewers"},
+    }
+    keys = [
+        {"id": "k-1", "revokedAt": None},
+        {"id": "k-2", "revokedAt": "2026-12-01T00:00:00Z"},
+        {"id": "k-3", "revokedAt": None},
+    ]
+    api = Mock()
+    api.call.side_effect = lambda path, body=None, *, method=None: (
+        [agent]
+        if path == "/api/companies/c/agents"
+        else keys
+        if path == "/api/agents/a-1/keys"
+        else {}
+    )
+    api.object.side_effect = lambda path: agent if path == "/api/agents/a-1" else {}
+    retirement = staffing.retire(api, "c", "review")
+    assert retirement == {"agent": agent, "revoked": 2}
+    api.call.assert_any_call("/api/agents/a-1/keys/k-1", method="DELETE")
+    api.call.assert_any_call("/api/agents/a-1/keys/k-3", method="DELETE")
+    api.call.assert_any_call("/api/agents/a-1/terminate", method="POST")
+    api.call.assert_any_call(
+        "/api/agents/a-1",
+        {
+            "metadata": {
+                "campoIdentity": None,
+                "campoRole": None,
+                "campoSeedRole": None,
+                "campoRetired": "review",
+            }
+        },
+        method="PATCH",
+    )
 
 
 def test_hire_uses_the_native_hire_endpoint_with_both_markers_and_a_managed_profile():
@@ -124,6 +165,45 @@ def test_hire_refuses_duplicates_bad_slugs_a_name_clash_and_a_pending_approval()
         staffing.hire(waiting, "c", SPEC)
 
 
+def test_a_hire_records_the_role_pool_model_and_seniority_once():
+    api = company([])
+    agent = staffing.hire(
+        api,
+        "c",
+        SPEC
+        | {
+            "role": "engineers",
+            "access": "engineer",
+            "model": "codex-medium",
+            "seniority": "senior",
+        },
+    )
+    ((_, body, _),) = api.writes
+    # The native Paperclip role is the role pool's access role, not the pool name.
+    assert body["role"] == "engineer"
+    assert body["metadata"] == {
+        "campoIdentity": "review",
+        "campoRole": "engineers",
+        "campoSeedRole": "review",
+        "campoSeniority": "senior",
+        "campoModel": "codex-medium",
+    }
+    assert agent["metadata"]["campoModel"] == "codex-medium"
+    # The model is set once: hiring the same identity again changes nothing.
+    staffing.hire(api, "c", SPEC | {"role": "engineers", "access": "engineer"})
+    assert len(api.writes) == 1
+
+
+def test_the_request_does_not_depend_on_who_asks():
+    """Paperclip authorizes the caller; the record it writes is the same."""
+    operator, agent_actor = company([]), company([])
+    spec = SPEC | {"model": "codex-medium"}
+    operator_hire = staffing.hire(operator, "c", spec)
+    actor_hire = staffing.hire(agent_actor, "c", spec)
+    assert operator.writes[0] == agent_actor.writes[0]
+    assert operator_hire["metadata"] == actor_hire["metadata"]
+
+
 def test_unclassified_agents_have_no_identity_or_role():
     agent = {"id": "a", "metadata": {"campoBoardService": True}}
     assert staffing.identity_of(agent) is None
@@ -192,12 +272,11 @@ def team_directory(tmp_path, routes, seeded, roles):
     return directory
 
 
-def pushed(docker):
-    return [
-        json.loads(call.kwargs["data"])
-        for call in docker.call_args_list
-        if "data" in call.kwargs
-    ]
+def serve(api):
+    """Let api.object read back the agents api.call lists."""
+    api.object.side_effect = lambda path: next(
+        agent for agent in api.call.return_value if path == f"/api/agents/{agent['id']}"
+    )
 
 
 def test_identity_choice_beats_the_role_pool_which_beats_the_default(
@@ -235,6 +314,7 @@ def test_identity_choice_beats_the_role_pool_which_beats_the_default(
 
     api = Mock()
     api.call.return_value = agents
+    serve(api)
     docker = dashboard.install(monkeypatch, managed_models)
     managed_models.reconcile(directory, {"companyId": "c"}, api, default_changed=False)
     used = {
@@ -242,7 +322,8 @@ def test_identity_choice_beats_the_role_pool_which_beats_the_default(
         for payload in dashboard.writes(docker)
     }
     assert used == {"paperclip-docs-id": "slow", "paperclip-notes-id": "fast"}
-    assert api.call.call_count == 1  # complete metadata needs no backfill write
+    # The identity marker is already complete: reconcile reads, it does not write.
+    assert all(call.kwargs.get("method") != "PATCH" for call in api.call.call_args_list)
 
 
 def test_reconcile_backfills_agents_seeded_before_identity_metadata(
@@ -262,7 +343,7 @@ def test_reconcile_backfills_agents_seeded_before_identity_metadata(
     api = Mock()
     api.call.return_value = [legacy]
     api.object.return_value = legacy
-    monkeypatch.setattr(managed_models, "docker", Mock())
+    dashboard.install(monkeypatch, managed_models)
     managed_models.reconcile(directory, {"companyId": "c"}, api, default_changed=False)
     patch = next(
         c for c in api.call.call_args_list if c.kwargs.get("method") == "PATCH"
@@ -352,3 +433,34 @@ def test_an_identity_cannot_share_a_role_pool_name(tmp_path):
     with pytest.raises(ValueError, match="role"):
         config(tmp_path, {}, peers=bad_role)
     assert models.SECRETARY == "board-secretary"
+
+
+def test_retire_refusal_keeps_keys_and_metadata_intact():
+    agent = {
+        "id": "a1",
+        "name": "Ada",
+        "lifecycleState": "ready",
+        "metadata": {"campoIdentity": "ada", "campoRole": "engineering"},
+    }
+    calls: list[tuple[str, str]] = []
+
+    def handle(path, body=None, method=None):
+        verb = method or ("POST" if body is not None else "GET")
+        calls.append((verb, path))
+        if path == "/api/companies/c/agents":
+            return [agent]
+        if path == "/api/agents/a1/keys":
+            return [{"id": "k1", "revokedAt": None}]
+        if path == "/api/agents/a1/terminate":
+            raise RuntimeError("Agent still has a live run.")
+        raise AssertionError(f"Unexpected call after terminate refusal: {verb} {path}")
+
+    api = Mock()
+    api.call.side_effect = handle
+    with pytest.raises(RuntimeError, match="live run"):
+        staffing.retire(api, "c", "ada")
+    assert calls == [
+        ("GET", "/api/companies/c/agents"),
+        ("GET", "/api/agents/a1/keys"),
+        ("POST", "/api/agents/a1/terminate"),
+    ]

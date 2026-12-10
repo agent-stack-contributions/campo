@@ -945,14 +945,60 @@ The `submission` branch has new commit IDs and the same file contents as `candid
 The original `candidate` keeps the sandbox authors and any commit signatures. Review
 `submission` before opening a pull request through your usual Git hosting account.
 
+## Staff the team
+
+`./campo sandbox staff` is a thin alias for the staffing path the sandbox uses to seed
+its peers. It holds no rules of its own: it parses the command line, sends the request
+to the guest, waits, and prints what Paperclip returned. The sandbox must be running
+(`./campo sandbox up`) and have a Paperclip team.
+
+```console
+$ ./campo sandbox staff reference list
+identity  name         role     seniority  model  access  state  forgejo
+lead      Campo Agent  product  senior     -      member  ready  pc-8c3e0b3c1b1f4a2b9d5e1f2a3b4c5d6e
+```
+
+`list` prints the identity, name, role pool, seniority, model catalog key, Paperclip
+access role, lifecycle state and Forgejo login of every managed agent the sandbox can
+see. It skips humans the sandbox didn't staff. `--all` adds retired agents, whose state
+is `terminated`; `--json` prints the same rows as JSON.
+
+```console
+$ ./campo sandbox staff reference add --identity reviewer --name Reviewer \
+    --role qa --access qa --seniority standard --model claude-sonnet-medium
+Hired Reviewer as reviewer (1f0a3890-969d-34a2-0595-0d3cac28b2fd), role qa, model claude-sonnet-medium.
+```
+
+`add` hires one teammate through `staffing.hire`, the same request the YAML seed sends.
+`--role` names a pool from the sandbox policy, `--access` names the native Paperclip
+role its Forgejo access maps to, `--model` a catalog key, and `--seniority` is `junior`,
+`standard` or `senior`. `--instructions FILE` replaces the default SOUL text,
+`--can-hire` lets the teammate create agents, and `--reports-to <identity>` names its
+manager. Campo then settles the hire (`staffing.settle`), so the teammate comes back
+`ready` in one pass. Paperclip's checks decide: Paperclip refuses a duplicate identity,
+a name in use, or a pool or model the sandbox doesn't carry and returns the reason. If
+Paperclip is waiting for an approval, Campo names the approval to confirm and stops.
+
+```console
+$ ./campo sandbox staff reference remove reviewer
+Retired reviewer (1f0a3890-969d-34a2-0595-0d3cac28b2fd): revoked 2 Paperclip key(s).
+```
+
+`remove` retires the identity through `staffing.retire`: it revokes the agent's
+Paperclip API keys, terminates the profile and tombstones the identity, so you can't
+hire the same identity again. `--reassign-to <identity>` hands its direct reports to
+another teammate first. Campo waits for the agent to reach `terminated` and prints the
+count of revoked keys; Paperclip's `terminating` phase revokes the Forgejo token and
+retires the Hermes profile. See [Staffing contract](staffing.md) for the full rules.
+
 ## Staffing and saved state
 
 Paperclip decides who is on the team. The sandbox YAML supplies role pools, the model
 catalog and infrastructure policy, never a second roster. Every managed Hermes agent
-Campo creates (seeded peers and the Board Secretary) goes through one function,
-`campo_app/sandbox/staffing.py: hire`. It uses Paperclip's native `agent-hires` route
-with `adapterType: hermes_gateway` and `managedProfile: true`, and it does nothing if
-the identity already exists. A future `sandbox staff add` must call the same function.
+Campo creates (seeded peers, the Board Secretary and `sandbox staff add`) goes through
+one function, `campo_app/sandbox/staffing.py: hire`. It uses Paperclip's native
+`agent-hires` route with `adapterType: hermes_gateway` and `managedProfile: true`, and
+it does nothing if the identity already exists.
 
 Each agent carries `campoIdentity` (a stable lowercase slug, unique in the company and
 never changed once set) and `campoRole` (its role pool, which can change). Campo also
@@ -960,6 +1006,18 @@ keeps writing `campoSeedRole` with the identity's value, because earlier revisio
 seeded agents by it and would otherwise seed duplicates after a downgrade. Metadata
 updates keep every other key. An agent with no identity stays unclassified and gets the
 default model. The next apply adds the new keys to agents that had `campoSeedRole`.
+
+A hire can name the native Paperclip role its Forgejo access maps to (`access`, with
+default `general`), the sandbox model catalog key it runs on and its seniority. Campo
+records those as `campoModel` and `campoSeniority` next to the identity. Campo records
+the model once: a second hire of the same identity keeps the original model, and `apply`
+leaves a teammate's model to Paperclip instead of configuring it again.
+
+`staffing.settle` finishes the hire in the lifecycle `preparing` phase: it waits for the
+managed profile to become ready, gives the agent its own Paperclip key and its SOUL, and
+refuses a model the sandbox catalog doesn't carry. `staffing.retire` revokes the agent's
+keys, terminates it and tombstones the identity, so you can't hire the same identity
+again. `staffing.roster` lists the live managed agents the sandbox can see.
 
 The saved record `<name>.json` in the state directory has a top-level `state_version`. A
 record without one is version 1, the layout before this field. Reading migrates it in

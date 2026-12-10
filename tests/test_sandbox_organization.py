@@ -70,10 +70,14 @@ def test_seed_resumes_after_partial_setup_and_preserves_a_completed_team(
     protect = Mock()
     monkeypatch.setattr(organization, "protect", protect)
     monkeypatch.setattr(team, "paperclip_owner", Mock(return_value=owner))
-    create = Mock(side_effect=lambda _api, _company, peer: {"id": peer["id"]})
+    create = Mock(
+        side_effect=lambda _api, _company, peer, _dir=None: {"id": peer["id"]}
+    )
     configure = Mock(side_effect=[None, RuntimeError("interrupted"), None])
+    from campo_app.sandbox import staffing
+
     monkeypatch.setattr(organization, "native_peer", create)
-    monkeypatch.setattr(organization, "configure_peer", configure)
+    monkeypatch.setattr(staffing, "settle", configure)
 
     with pytest.raises(RuntimeError, match="interrupted"):
         organization.enroll(tmp_path, forge, "project")

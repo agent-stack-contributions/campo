@@ -4,6 +4,11 @@
 
 The owner must approve the first public release.
 
+- Staff a teammate with everything it needs in one call, including from
+  `./campo sandbox staff <sandbox> list|add|remove`: a hire can name the native
+  Paperclip role its Forgejo access maps to, the sandbox catalog model it runs on and
+  its seniority. Campo records the model as `campoModel` once, and refuses a model the
+  catalog doesn't carry.
 - Backport Paperclip's `v2026.1207.0` (`89c6e38ad1`) self-blocked wake-loop fix into the
   Paperclip runtime image
   (`recipes/runtime-images/paperclip-self-blocked-no-rewake.patch`). When an assignee
@@ -11,7 +16,6 @@ The owner must approve the first public release.
   Paperclip no longer fires `issue_blockers_resolved` either on the issue route or
   during periodic recovery sweeps, closing the server-side loop even when agents call
   the Paperclip REST API directly.
-
 - List Forgejo collections through one shared client, `campo_app/clients`. It never ends
   a listing on a short page, because Forgejo clamps `limit` to 50 by default. It stops
   with an error after 200 pages instead of truncating. The sandbox repository sync reads

@@ -425,7 +425,7 @@ def test_board_records_its_secretary_and_the_record_chooses_its_model(
         else agents[route.rsplit("/", 1)[-1]]
     )
     monkeypatch.setattr(team, "paperclip_owner", lambda *_: api)
-    monkeypatch.setattr(staffing, "hire", lambda *_: secretary)
+    monkeypatch.setattr(staffing, "hire", lambda *_, **__: secretary)
     docker = dashboard.install(monkeypatch, managed_models)
     roles = ("service", models.SECRETARY, "engineering")
     accounts = {role: {"email": f"{role}@example.test", "key": role} for role in roles}
