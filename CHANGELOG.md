@@ -25,6 +25,8 @@ The owner must approve the first public release.
 - Summarize a real task run with `./campo advisory-trace`.
 - Check a sandbox with `campo sandbox doctor`. It reads each role's Forgejo access, the
   review gate and the check environment, and changes nothing.
+- Group advisory traces per `campoIdentity` with `./campo advisory-aggregate`: review
+  rounds, rework rate, elapsed time, defect escapes and tokens by task type.
 - Give the sandbox team a task or a comment as the owner with `campo sandbox task`.
 - Drive every open pull request head to its next action with `campo_app.review_wake`: a
   review task for a new head, the author woken when a reviewer requests changes, the

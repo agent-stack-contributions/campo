@@ -1,0 +1,81 @@
+{
+  "identities": {
+    "alpha": {
+      "approved_tasks": 3,
+      "defect_escapes": {
+        "tasks_measured": 3,
+        "total": 1
+      },
+      "elapsed_seconds": {
+        "mean": 5400.0,
+        "median": 3600,
+        "tasks_measured": 3
+      },
+      "review_rounds_to_approval": {
+        "max": 3,
+        "mean": 2.0,
+        "tasks_measured": 3
+      },
+      "rework_rate": {
+        "rate": 0.6667,
+        "tasks_measured": 3,
+        "tasks_reworked": 2
+      },
+      "roles": ["engineer", "engineer+reviewer"],
+      "tasks": 3,
+      "token_efficiency_by_task_type": {
+        "bugfix": {
+          "approved_tasks_with_tokens": 1,
+          "tasks": 1,
+          "tokens": 400,
+          "tokens_per_approved_task": 400.0
+        },
+        "feature": {
+          "approved_tasks_with_tokens": 2,
+          "tasks": 2,
+          "tokens": 5500,
+          "tokens_per_approved_task": 2750.0
+        }
+      }
+    },
+    "beta": {
+      "approved_tasks": 1,
+      "defect_escapes": {
+        "tasks_measured": 1,
+        "total": 2
+      },
+      "elapsed_seconds": {
+        "mean": 7200.0,
+        "median": 7200,
+        "tasks_measured": 1
+      },
+      "review_rounds_to_approval": {
+        "max": 1,
+        "mean": 1.0,
+        "tasks_measured": 1
+      },
+      "rework_rate": {
+        "rate": 0.5,
+        "tasks_measured": 2,
+        "tasks_reworked": 1
+      },
+      "roles": ["engineer"],
+      "tasks": 2,
+      "token_efficiency_by_task_type": {
+        "bugfix": {
+          "approved_tasks_with_tokens": 0,
+          "tasks": 1,
+          "tokens": "unknown",
+          "tokens_per_approved_task": "unknown"
+        },
+        "feature": {
+          "approved_tasks_with_tokens": 1,
+          "tasks": 1,
+          "tokens": 6000,
+          "tokens_per_approved_task": 6000.0
+        }
+      }
+    }
+  },
+  "unattributed": ["SYN-6", "SYN-7"]
+}
