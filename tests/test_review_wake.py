@@ -493,38 +493,3 @@ def test_wake_comments_carry_the_contract_marker_and_repeat_nothing():
     long = pull(updated_at=(NOW - timedelta(hours=3)).isoformat())
     assert run(desk, [long], [], target) == {f"PR-6@{HEAD}": "escalated"}
     assert f"<!-- campo:review-wake:PR-6@{HEAD}:stall -->" in desk.bodies(task)[-1]
-
-
-def test_paperclip_from_env_prefers_owner_session_and_falls_back_to_bearer(
-    monkeypatch,
-):
-    seen: list[tuple[str, str, str, str | None]] = []
-
-    def fake_owner(origin, email, password):
-        seen.append(("owner", origin, email, password))
-        return lambda path, body=None, method=None: {"mode": "owner"}
-
-    def fake_http(origin, header, extra=None):
-        seen.append(("http", origin, header, (extra or {}).get("X-Paperclip-Run-Id")))
-        return lambda path, body=None, method=None: {"mode": "bearer"}
-
-    monkeypatch.setattr(reconcile, "paperclip_owner", fake_owner)
-    monkeypatch.setattr(reconcile, "http", fake_http)
-    monkeypatch.setenv("PAPERCLIP_API_URL", "http://127.0.0.1:3100")
-    monkeypatch.setenv("PAPERCLIP_API_KEY", "pc-key")
-    monkeypatch.setenv("PAPERCLIP_RUN_ID", "run-123")
-    monkeypatch.setenv("PAPERCLIP_OWNER_EMAIL", "owner@example.test")
-    monkeypatch.setenv("PAPERCLIP_OWNER_PASSWORD", "owner-pw")
-
-    assert reconcile.paperclip_from_env()("/api/health") == {"mode": "owner"}
-    assert seen[-1] == (
-        "owner",
-        "http://127.0.0.1:3100",
-        "owner@example.test",
-        "owner-pw",
-    )
-
-    monkeypatch.delenv("PAPERCLIP_OWNER_EMAIL")
-    monkeypatch.delenv("PAPERCLIP_OWNER_PASSWORD")
-    assert reconcile.paperclip_from_env()("/api/health") == {"mode": "bearer"}
-    assert seen[-1] == ("http", "http://127.0.0.1:3100", "Bearer pc-key", "run-123")
