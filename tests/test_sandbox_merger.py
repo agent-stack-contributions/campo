@@ -194,3 +194,13 @@ def test_protect_refuses_when_block_on_official_review_requests_does_not_stick()
     srv: Any = DroppingServer()
     with pytest.raises(RuntimeError, match="did not take effect"):
         organization.protect(srv, "campo", merger="campo-merge")
+
+
+def test_disable_succeeds_when_delivery_directory_does_not_exist(tmp_path):
+    """Disabling when campo-merge exists in Forgejo but no local delivery dir exists."""
+    srv: Any = Server()
+    srv.users["campo-merge"] = {"login": "campo-merge", "prohibit_login": False}
+    missing_dir = tmp_path / "delivery"
+    merger.disable(missing_dir, srv)
+    assert srv.users["campo-merge"]["prohibit_login"] is True
+    assert not missing_dir.exists()

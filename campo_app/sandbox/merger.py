@@ -119,8 +119,15 @@ def disable(directory: Path, forge: Api | None) -> None:
     (directory / TOKEN).unlink(missing_ok=True)
     if forge is None or not exists(forge):
         return
+    password_file = directory / PASSWORD
     try:
-        _revoke(forge, _password(directory))
+        # Forgejo token revocation requires campo-merge's own password; when no
+        # password file exists, skip revoke and rely on prohibit_login below.
+        # Trade-off: any pre-existing tokens stay in Forgejo's token table until
+        # rotated, so verify on the target Forgejo version that prohibit_login
+        # rejects API token calls before relying on it for lost-password recovery.
+        if password_file.is_file():
+            _revoke(forge, password_file.read_text().strip())
     finally:
         # Disabling must not wait on a revoke that failed: the account goes dark first.
         _disable(forge, True)
