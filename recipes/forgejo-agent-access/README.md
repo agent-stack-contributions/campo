@@ -79,16 +79,13 @@ out of remote URLs, command arguments, logs, and persistent Git configuration.
 
 ## Scopes, Git sign-in and the access check
 
-Each token has the `write:repository`, `write:issue` and `read:user` scopes. Reviewers
-and the lead need `write:issue` to comment on pull requests. `read:user` is for the
-access check's own-approval probe (`campo_app/forgejo_access/check.py`,
-`--probe-own-approval`): the probe reads `GET /user` to learn which account the token
-belongs to, then confirms Forgejo refuses that account's approval of its own pull
-request. The delivery reconciler needs no such scope: every review it reads already
-names the account that wrote it, so it never counts the author's own approval as an
-independent one. The team's repository units still cap what each role can do, so a
-reviewer's token can't push code. If an earlier enrollment left a token without one of
-these scopes, the next enrollment replaces it.
+Each token has the `write:repository` and `write:issue` scopes. Reviewers and the lead
+need `write:issue` to comment on pull requests. Forgejo forbids user-level scopes such
+as `read:user` on repository-scoped tokens (HTTP 400). The delivery reconciler needs no
+extra scope: every review it reads already names the account that wrote it, so it never
+counts the author's own approval as an independent one. The team's repository units
+still cap what each role can do, so a reviewer's token can't push code. If an earlier
+enrollment left a token without one of these scopes, the next enrollment replaces it.
 
 The plugin also writes a Git config file, `home/.gitconfig` in the agent's Hermes
 profile (through the Dashboard's `/api/fs/write-text`). It adds a Git credential helper
