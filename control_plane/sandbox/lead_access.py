@@ -37,8 +37,11 @@ path.chmod(0o600)
 """
 
 
+ACCESS_MODULE = "components.forge.forgejo.agent-access.reconcile"
+
+
 def enroll(directory: Path, forge: Api, repository: str) -> None:
-    access = import_module("recipes.forgejo-agent-access.reconcile")
+    access = import_module(ACCESS_MODULE)
     policy = json.loads((directory / team.POLICY).read_text())
     access_policy = json.loads((directory / "forgejo-agent-access.json").read_text())
     lead = Api(policy["paperclipApiUrl"])

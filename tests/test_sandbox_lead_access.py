@@ -191,3 +191,11 @@ def test_vault_only_re_enrolls_standing_lead_when_repo_admitted(tmp_path, monkey
         ("enroll", team_dir, "http://127.0.0.1:41234", "demo"),
         "verify",
     ]
+
+
+def test_access_module_imports_reconciler():
+    import importlib
+
+    module = importlib.import_module(lead_access.ACCESS_MODULE)
+    assert callable(module.read_secret)
+    assert callable(module.uuid)
