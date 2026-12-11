@@ -120,6 +120,7 @@ case "$component" in
         overlay "$work/source" hermes-readiness.patch
         overlay "$work/source" hermes-served-runtime.patch
         overlay "$work/source" hermes-cache-tokens.patch
+        overlay "$work/source" hermes-run-cost.patch
         if [ "$variant" = managed ]; then
             target=managed
             overlay "$work/source" hermes-managed-profile.patch
