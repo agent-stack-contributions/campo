@@ -17,7 +17,7 @@ def test_model_route_is_opt_in_and_survives_import(guest, monkeypatch):
     install.PRIVATE.mkdir()
     directory = install.ROOT / "control_plane/sandbox"
     directory.mkdir(parents=True)
-    for name in ("isolation.nft", "offline.nft"):
+    for name in ("isolation.nft", "offline.nft", "internet.nft"):
         (directory / name).write_bytes(
             (cli.REPO / "control_plane/sandbox" / name).read_bytes()
         )
@@ -33,11 +33,11 @@ def test_model_route_is_opt_in_and_survives_import(guest, monkeypatch):
         return ""
 
     monkeypatch.setattr(install, "run", run)
-    install.guarded_network(offline=True)
+    install.guarded_network(policy=install.OFFLINE)
     assert "192.168.5.2" not in installed[-1]
     (install.PRIVATE / "model.json").write_text('{"name":"local","port":11434}')
-    for offline in (False, True):
-        install.guarded_network(offline=offline)
+    for policy in (install.SETUP, install.OFFLINE):
+        install.guarded_network(policy=policy)
         output, forward = installed[-1].split("chain forward {", 1)
         assert "192.168.5.2" not in output
         assert (

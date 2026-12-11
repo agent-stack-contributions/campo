@@ -4,6 +4,15 @@
 
 The owner must approve the first public release.
 
+- Let a sandbox opt in to internet access with a top-level `internet_access: true`
+  (default `false`). The guest firewall then lets the lead and worker containers reach
+  public addresses while keeping private, link-local and cloud-metadata addresses
+  blocked, and keeping the guest itself, Paperclip, Forgejo, Zulip and the memory
+  containers closed. When the sandbox sets `packages:`, agents keep using the shared
+  package repository as the sole package index; when the sandbox omits `packages:`,
+  agents install straight from public registries (PyPI and npm) with a default three-day
+  release-age delay and npm install scripts off. A host install refuses the setting, and
+  `campo sandbox status` and `campo sandbox doctor` report it.
 - Share large files with sandbox agents without growing a repository: a sandbox may
   declare a `files:` block with an `inputs` folder the agents read and an `outputs`
   folder they write. Campo mounts each folder once for both the virtual machine and the

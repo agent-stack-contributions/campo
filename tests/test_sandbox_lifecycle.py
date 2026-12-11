@@ -411,7 +411,7 @@ def test_model_change_only_deploys_hermes_and_keeps_native_files(guest, monkeypa
         "run",
         lambda *args, **kw: '{"model":"local","plugins":{"enabled":["zulip"]}}',
     )
-    monkeypatch.setattr(guest_ops, "offline", lambda: True)
+    (install.PRIVATE / install.OFFLINE_MARKER).touch()
     firewall = []
     monkeypatch.setattr(install, "guarded_network", lambda **kw: firewall.append(kw))
     calls = []
@@ -432,7 +432,7 @@ def test_model_change_only_deploys_hermes_and_keeps_native_files(guest, monkeypa
         ("verify", set(variables["stack_components"])),
         ("verify", set(variables["stack_components"])),
     ]
-    assert firewall == [{"offline": True, "install_tools": False}]
+    assert firewall == [{"policy": install.OFFLINE, "install_tools": False}]
     role = guest_ops.inventory()["stack_components"]["hermes"]["roles"][0]
     assert role["configuration"]["model"]["default"] == "new-model"
     assert role["configuration"]["plugins"] == {"enabled": ["zulip"]}
@@ -495,4 +495,5 @@ def test_model_apply_preserves_network_policy(guest, monkeypatch, network):
     monkeypatch.setattr(
         Path, "is_file", lambda path: path == native_path or real_is_file(path)
     )
-    assert guest_ops.offline() is (network == "offline")
+    expected = install.OFFLINE if network == "offline" else install.SETUP
+    assert install.network_policy(install.PRIVATE) == expected

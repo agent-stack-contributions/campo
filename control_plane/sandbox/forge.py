@@ -13,7 +13,14 @@ from control_plane.clients.forgejo import paginate
 from control_plane.clients.http import JsonClient
 from control_plane.sandbox import actions, lead_access, organization, sync_review, team
 from control_plane.sandbox.handoff import BASE_REF, RESULT_REF, git, name, oid
-from control_plane.sandbox.install import PRIVATE, guarded_network, require_guest
+from control_plane.sandbox.install import (
+    OFFLINE,
+    PRIVATE,
+    SETUP,
+    guarded_network,
+    network_policy,
+    require_guest,
+)
 from control_plane.sandbox.services import Api, ApiError, wait, wait_for_http
 
 PROTECTION = {
@@ -541,7 +548,9 @@ def admission(api: Api, alias: str, operation: str, *, importing: bool) -> Repos
 
 def lock() -> None:
     require_guest()
-    guarded_network(offline=True)
+    # The first repository import closes the guest unless it was opened on purpose.
+    policy = network_policy(PRIVATE)
+    guarded_network(policy=OFFLINE if policy == SETUP else policy)
 
 
 def finish_board() -> None:

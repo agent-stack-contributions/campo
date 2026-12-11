@@ -13,6 +13,11 @@ CERTIFICATES = re.compile(
     r"(?:\s*-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----)+\s*"
 )
 TARGET = "/run/campo-packages"
+# Three days matches the standard supply-chain cooldown: most compromised PyPI/npm
+# releases are detected and yanked within 24-72 hours, while legitimate security patches
+# remain reachable within the same week. Before changing this default, verify pip/uv/npm
+# resolution with `tests/test_sandbox_packages.py` and `tests/test_sandbox_internet_access.py`.
+DEFAULT_SAFETY_AGE_DAYS = 3
 SYSTEM_CA_BUNDLE = Path("/etc/ssl/certs/ca-certificates.crt")
 ENV_KEYS = {
     "PIP_INDEX_URL",
@@ -82,24 +87,16 @@ def configure(private: Path, config: dict[str, Any] | None) -> bool:
     return changed
 
 
-def client_environment(config: dict[str, Any]) -> dict[str, str]:
-    host = f"https://{MODEL_HOST}:{config['port']}"
-    py_index = host + config["pypi_path"]
-    certificate = TARGET + "/ca.pem"
+def safety_environment(age: int) -> dict[str, str]:
+    """Release-delay and install-script defaults for clients that reach a registry.
+
+    These are defaults an agent can change, not enforcement. Python source packages
+    still run their own build code when installed.
+    """
     env = {
-        "PIP_INDEX_URL": py_index,
-        "PIP_CERT": certificate,
-        "UV_DEFAULT_INDEX": py_index,
-        "SSL_CERT_FILE": certificate,
-        "NODE_EXTRA_CA_CERTS": certificate,
-        "npm_config_registry": host + config["npm_path"],
-        "npm_config_cafile": certificate,
         "npm_config_ignore_scripts": "true",
-        "npm_config_audit": "false",
-        "npm_config_omit_lockfile_registry_resolved": "true",
         "pnpm_config_ignore_scripts": "true",
     }
-    age = config["minimum_age_days"]
     if age:
         env.update(
             {
@@ -112,9 +109,34 @@ def client_environment(config: dict[str, Any]) -> dict[str, str]:
     return env
 
 
-def update_overlay(path: Path, services: list[str], private: Path) -> bool:
+def client_environment(config: dict[str, Any]) -> dict[str, str]:
+    host = f"https://{MODEL_HOST}:{config['port']}"
+    py_index = host + config["pypi_path"]
+    certificate = TARGET + "/ca.pem"
+    return {
+        "PIP_INDEX_URL": py_index,
+        "PIP_CERT": certificate,
+        "UV_DEFAULT_INDEX": py_index,
+        "SSL_CERT_FILE": certificate,
+        "NODE_EXTRA_CA_CERTS": certificate,
+        "npm_config_registry": host + config["npm_path"],
+        "npm_config_cafile": certificate,
+        "npm_config_audit": "false",
+        "npm_config_omit_lockfile_registry_resolved": "true",
+    } | safety_environment(config["minimum_age_days"])
+
+
+def update_overlay(
+    path: Path,
+    services: list[str],
+    private: Path,
+    *,
+    safety_age: int | None = None,
+) -> bool:
     data = json.loads(path.read_text())
     config = saved(private)
+    # With no shared repository, internet access still gets the safety defaults.
+    safety = safety_environment(safety_age) if safety_age is not None else {}
     mount = f"{private / 'packages'}:{TARGET}:ro"
     touched = False
     for name in services:
@@ -124,13 +146,20 @@ def update_overlay(path: Path, services: list[str], private: Path) -> bool:
         original = service.copy()
         env = service.get("environment", {})
         volumes = service.get("volumes", [])
-        if mount not in volumes and not config:
+        if (
+            mount not in volumes
+            and not config
+            and not safety
+            and not ENV_KEYS & env.keys()
+        ):
             continue
         service["environment"] = {k: v for k, v in env.items() if k not in ENV_KEYS}
         service["volumes"] = [value for value in volumes if value != mount]
         if config:
             service["environment"].update(client_environment(config))
             service["volumes"].append(mount)
+        else:
+            service["environment"].update(safety)
         touched |= service != original
     if touched:
         settings.atomic_json(path, data)

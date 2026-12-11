@@ -78,13 +78,97 @@ def run(*argv: str, capture: bool = False, data: str | None = None) -> str:
     )
 
 
+# The three guest firewall policies. `setup` keeps the install-time rule set,
+# `offline` closes the guest, and `internet` opens public addresses to the agent
+# containers only.
+SETUP = "setup"
+OFFLINE = "offline"
+INTERNET = "internet"
+POLICY_FILES = {
+    SETUP: "isolation.nft",
+    OFFLINE: "offline.nft",
+    INTERNET: "internet.nft",
+}
+INTERNET_MARKER = "internet-access"
+OFFLINE_MARKER = "offline"
+
+
+def closed_guest() -> bool:
+    """True when a guest was closed before the markers existed.
+
+    An older Campo release recorded the policy only in the rules file it left behind.
+    """
+    path = Path("/etc/nftables.conf")
+    return path.is_file() and any(
+        line.strip() == "oifname @uplinks counter reject"
+        for line in path.read_text().splitlines()
+    )
+
+
+def network_policy(private: Path) -> str:
+    """The saved guest firewall policy. A recorded opt-in outranks the offline marker.
+
+    The offline marker is one-way, so an older Campo release that doesn't know the
+    opt-in marker still closes the guest. The opt-in marker is the positive record.
+    """
+    if (private / INTERNET_MARKER).exists():
+        return INTERNET
+    if (private / OFFLINE_MARKER).exists() or closed_guest():
+        return OFFLINE
+    return SETUP
+
+
+def save_network_access(request: dict[str, Any]) -> bool:
+    """Record the opt-in before the firewall is written, so the policy reads it back.
+
+    Turning the setting off also records the offline marker, so the guest fails closed.
+    An absent setting on a guest that never opted in changes nothing.
+    """
+    marker = PRIVATE / INTERNET_MARKER
+    if request.get("internet_access"):
+        if marker.exists():
+            return False
+        marker.touch(mode=0o600)
+        return True
+    if not marker.exists():
+        return False
+    marker.unlink(missing_ok=True)
+    (PRIVATE / OFFLINE_MARKER).touch(mode=0o600)
+    return True
+
+
+def package_safety_age(private: Path) -> int | None:
+    """The release-delay default for clients that reach a registry directly.
+
+    With no shared repository a client still gets the delay, so a package published in
+    the last few days is not installed straight away.
+    """
+    if (private / INTERNET_MARKER).exists() and not packages.saved(private):
+        return packages.DEFAULT_SAFETY_AGE_DAYS
+    return None
+
+
+def rewrite_firewall(private: Path) -> None:
+    """Write the guest firewall, closing the guest unless it opted in.
+
+    A guest still on the setup policy has not been closed by a repository
+    import yet, so it fails closed here instead of leaving public egress open
+    off the back of the saved setup policy. This mirrors the closure the first
+    repository import makes in forge.lock.
+    """
+    policy = network_policy(private)
+    guarded_network(policy=OFFLINE if policy == SETUP else policy, install_tools=False)
+
+
 def guarded_network(
     *,
-    offline: bool = False,
+    policy: str = SETUP,
     install_tools: bool = True,
     test_ports: list[int] | None = None,
 ) -> None:
-    if not offline and install_tools:
+    if policy not in POLICY_FILES:
+        raise RuntimeError("Unknown sandbox network policy.")
+    if policy == SETUP and install_tools:
         run("sudo", "apt-get", "install", "-y", "--no-install-recommends", "nftables")
     uplinks = {
         row["dev"]
@@ -96,7 +180,7 @@ def guarded_network(
     if not uplinks or any(not item.replace("-", "").isalnum() for item in uplinks):
         raise RuntimeError("Could not identify the guest's outbound interfaces.")
     rules = (
-        (ROOT / PACKAGE_DIR / ("offline.nft" if offline else "isolation.nft"))
+        (ROOT / PACKAGE_DIR / POLICY_FILES[policy])
         .read_text()
         .replace(
             "table inet campo_sandbox {",
@@ -116,8 +200,8 @@ def guarded_network(
             + f"        oifname @uplinks ip daddr {MODEL_HOST} tcp dport {int(package_port)} return\n",
         )
     routes = model_ports(PRIVATE, package_port)
-    if routes:
-        rules = add_model_routes(rules, routes)
+    if routes or policy == INTERNET:
+        rules = add_model_routes(rules, routes, internet=policy == INTERNET)
     if test_ports is None:
         test_ports = testenv_network.test_routes(PRIVATE)
     rules = testenv_network.allow_tests(rules, test_ports, team.MODEL_BRIDGE)
@@ -127,8 +211,12 @@ def guarded_network(
     run("sudo", "nft", "-f", "-", data=rules)
     run("sudo", "tee", "/etc/nftables.conf", data=rules, capture=True)
     run("sudo", "systemctl", "enable", "nftables.service")
-    if offline:
-        (PRIVATE / "offline").touch(mode=0o600)
+    if policy == INTERNET:
+        (PRIVATE / INTERNET_MARKER).touch(mode=0o600)
+    elif policy == OFFLINE:
+        # Keep the offline marker: an older release reads it and stays closed.
+        (PRIVATE / OFFLINE_MARKER).touch(mode=0o600)
+        (PRIVATE / INTERNET_MARKER).unlink(missing_ok=True)
     ensure_loopback_name(CHAT)
 
 
@@ -146,7 +234,9 @@ def model_ports(private: Path, package_port: int | None) -> set[tuple[str, int]]
     return allowed
 
 
-def add_model_routes(rules: str, routes: set[tuple[str, int]]) -> str:
+def add_model_routes(
+    rules: str, routes: set[tuple[str, int]], *, internet: bool = False
+) -> str:
     marker = "hook forward priority -5; policy accept;\n"
     if rules.count(marker) != 1:
         raise RuntimeError("Could not locate the sandbox forward firewall hook.")
@@ -155,7 +245,15 @@ def add_model_routes(rules: str, routes: set[tuple[str, int]]) -> str:
         f"        {bridge} ip daddr {host} tcp dport {port} return\n"
         for host, port in sorted(routes)
     )
-    return rules.replace(marker, marker + allow + f"        {bridge} counter reject\n")
+    # With internet access on, the agent bridges may reach public addresses. Private,
+    # LAN and metadata addresses still hit the private_destinations reject, and every
+    # other bridge still stops at the offline reject below.
+    tail = (
+        f"        {bridge} jump private_destinations\n        {bridge} counter accept\n"
+        if internet
+        else f"        {bridge} counter reject\n"
+    )
+    return rules.replace(marker, marker + allow + tail)
 
 
 def ensure_loopback_name(host: str) -> None:
@@ -681,8 +779,8 @@ def main(
         # Owner setup exports the sandbox's Zulip certificate.
         packages.configure(PRIVATE, package_config)
         start_hermes(inventory, ports["paperclip"], configured, model, image)
-    if packages.saved(PRIVATE):
-        guarded_network(offline=True, install_tools=False)
+    if packages.saved(PRIVATE) or (PRIVATE / INTERNET_MARKER).exists():
+        rewrite_firewall(PRIVATE)
     (PRIVATE / "installed").touch()
 
 
@@ -785,11 +883,12 @@ def start_hermes(
     )
     wait(
         "Hermes Zulip attachment",
-        lambda: json.loads(gateway_state.read_text())
-        if gateway_state.is_file()
-        else {},
-        lambda state: state.get("platforms", {}).get("zulip", {}).get("state")
-        == "connected",
+        lambda: (
+            json.loads(gateway_state.read_text()) if gateway_state.is_file() else {}
+        ),
+        lambda state: (
+            state.get("platforms", {}).get("zulip", {}).get("state") == "connected"
+        ),
     )
     activate_agent(configured)
 

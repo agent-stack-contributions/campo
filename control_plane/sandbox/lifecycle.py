@@ -104,6 +104,7 @@ def operation(lab: "Sandbox", desired: dict[str, Any]) -> tuple[str, dict[str, A
         "catalog",
         "agent_approvals",
         "board",
+        "internet_access",
         "vault",
         "files",
         "actions",
@@ -149,14 +150,20 @@ def update_operation(
             return "model"
         return (
             "packages"
-            if previous.get("packages") or desired.get("packages")
+            if previous.get("packages")
+            or desired.get("packages")
+            or previous.get("internet_access")
+            or desired.get("internet_access")
             else "resume"
         )
-    if previous["model"] != desired["model"] or previous.get("packages") != desired.get(
-        "packages"
+    if (
+        previous["model"] != desired["model"]
+        or previous.get("packages") != desired.get("packages")
+        or previous.get("internet_access") != desired.get("internet_access")
     ):
         raise RuntimeError(
-            "Upgrade this legacy VM before changing its model or package settings."
+            "Upgrade this legacy VM before changing its model, package or internet "
+            "access settings."
         )
     return "resume"
 
@@ -371,6 +378,11 @@ def apply(lab: "Sandbox", file: Path, *, keep_failed: bool = False) -> None:
     target = pending_target(lab, mode, proposed, desired) | {
         "state_version": state.CURRENT
     }
+    if target.get("internet_access"):
+        print(
+            "Internet access is on for this sandbox: agents can reach public sites and "
+            "can send data out.\nSee docs/sandbox.md#let-agents-use-the-internet."
+        )
     if mode in ("install", "upgrade"):
         lab.validate_revision(target["revision"])
         target["source"] = lab.release_source(target["revision"])

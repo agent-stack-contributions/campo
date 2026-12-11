@@ -121,7 +121,7 @@ def test_offline_firewall_admits_packages_before_rejecting_uplink(
         return ""
 
     monkeypatch.setattr(install, "run", capture)
-    install.guarded_network(offline=True, install_tools=False)
+    install.guarded_network(policy=install.OFFLINE, install_tools=False)
 
     assert len(applied) == 1
     output, forward = applied[0].split("chain forward", maxsplit=1)

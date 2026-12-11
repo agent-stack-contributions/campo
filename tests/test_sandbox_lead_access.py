@@ -113,7 +113,6 @@ def test_model_only_re_enrolls_standing_lead_when_repo_admitted(tmp_path, monkey
         private / "inventory.json",
         {"all": {"children": {"agent_stack": {"hosts": {"localhost": variables}}}}},
     )
-    monkeypatch.setattr(guest_ops, "offline", lambda: True)
     monkeypatch.setattr(install, "guarded_network", lambda **kw: None)
     monkeypatch.setattr(guest_ops, "configure_models", lambda *a, **kw: None)
     monkeypatch.setattr(guest_ops, "verify", lambda *a, **kw: None)
