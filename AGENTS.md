@@ -21,9 +21,12 @@ Campo is a self-hosted platform for running autonomous AI agent organizations. R
 - **Separate user config from code.** Keep `examples/` for copyable end-user starter
   configs (`examples/sandbox/` and `examples/host/`). Put declarative pins and schemas
   under `config/` and test fixtures under `tests/fixtures/`.
-- **Prefer native platform features.** Use supported upstream settings and plugins
-  before adding custom wrappers. When enabling a feature needs companion components,
-  install them in the same apply path.
+- **Prefer native platform features and proven libraries.** Use supported upstream
+  settings, plugins, and permissively licensed open-source packages (via the vetted
+  package proxy in offline sandboxes) before writing custom wrappers, parsers, scorers,
+  or linters. If a needed package isn't in the offline cache, request it instead of
+  reimplementing it. When enabling a feature needs companion components, install them in
+  the same apply path.
 - **Keep secrets and trust boundaries intact.** Put site choices in YAML and credentials
   in private files or secret stores. Never weaken access boundaries when changing
   defaults.
