@@ -157,6 +157,7 @@ For review and fix measurements, add these fields to each bundle:
 Use timestamps with UTC offsets. Unknown results appear as `-` in the table and `null`
 in JSON. The `campo-delivery-telemetry/1` export is descriptive; it doesn't write a
 `campo-identity-score/1` routing snapshot or change routing.
+
 ## Optional routing score cache
 
 The delivery form of `advisory-aggregate` takes a local JSON object with `as_of`,
