@@ -204,6 +204,7 @@ def load(
     from control_plane.routing import config as routing_config
     from control_plane.sandbox import actions, approvals, delivery
     from control_plane.sandbox.models import model_plan
+    from control_plane.sandbox.vault import files_settings
     from control_plane.sandbox.vault import settings as vault_settings
 
     conf = mapping(
@@ -221,6 +222,7 @@ def load(
             "organization",
             "board",
             "vault",
+            "files",
             "actions",
             "delivery",
             "routing",
@@ -271,6 +273,7 @@ def load(
         **plan,
         **({"routing": routing} if routing else {}),
         **vault_settings(conf.get("vault"), path.parent),
+        **files_settings(conf.get("files"), path.parent),
         **(
             {"organization": organization_seed(conf["organization"])}
             if "organization" in conf
@@ -328,6 +331,7 @@ def catalog_settings(value: dict[str, Any] | None) -> dict[str, Any]:
 
 def applied(state: dict[str, Any]) -> dict[str, Any]:
     from control_plane.sandbox.models import saved_route
+    from control_plane.sandbox.vault import files_settings
     from control_plane.sandbox.vault import settings as vault_settings
 
     vm = state.get("vm", DEFAULT_VM | {"base": state.get("base")})
@@ -337,6 +341,7 @@ def applied(state: dict[str, Any]) -> dict[str, Any]:
         "vm": vm,
         "model": saved_route(model, Path.cwd()) if model else None,
         **vault_settings(state.get("vault"), Path.cwd()),
+        **files_settings(state.get("files"), Path.cwd()),
         **catalog_settings(state.get("catalog")),
     }
     if "agent_models" in state:

@@ -9,8 +9,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from control_plane.sandbox import paperclip_cli
-from control_plane.sandbox import vault as knowledge
+from control_plane.sandbox import paperclip_cli, vault
 from control_plane.sandbox.services import Api, ApiError, find_or_create
 from control_plane.sandbox.settings import atomic_json
 
@@ -68,7 +67,12 @@ def workers(private: Path) -> list[str]:
 
 
 def compose(
-    root: Path, private: Path, image: str, bridge: Path, *, vault: Path | None = None
+    root: Path,
+    private: Path,
+    image: str,
+    bridge: Path,
+    *,
+    mounts: object = None,
 ) -> dict[str, Any]:
     """Use the same store, worker and Dashboard definitions as managed installs."""
     base = root / "components/agent-runtime/hermes/hire/profile.compose.yml"
@@ -139,7 +143,7 @@ def compose(
     volumes: dict[str, dict[str, Any]] = {}
     overlay = {"services": services, "volumes": volumes}
     for slot in slots(private):
-        register_services(overlay, base, team, slot, vault=vault)
+        register_services(overlay, base, team, slot, mounts=mounts)
     return {
         **overlay,
         "networks": {
@@ -157,7 +161,7 @@ def register_services(
     team: Path,
     slot: Slot,
     *,
-    vault: Path | None = None,
+    mounts: object = None,
 ) -> None:
     uid, port, admin_port = slot
     prefix = f"slot-{uid}"
@@ -214,7 +218,7 @@ def register_services(
             *paperclip_cli.mounts(team.parent),
         ],
     }
-    knowledge.bind_worker(services[prefix], vault)
+    vault.bind_worker(services[prefix], mounts)
     trust = team.parent / "zulip-trust.pem"
     if trust.is_file():
         # urllib and requests read process-level trust settings. Share the public

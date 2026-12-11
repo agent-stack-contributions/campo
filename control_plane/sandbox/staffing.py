@@ -54,6 +54,8 @@ Use your project workspace URL and branch to start your own checkout.
 Set PAPERCLIP_RUN_ID to the current run ID when using the Paperclip CLI from a
 Paperclip assignment.
 Use CAMPO_VAULT, when set, to share decisions and handoffs with your teammates.
+Use CAMPO_INPUTS, when set, to read large inputs, and CAMPO_OUTPUTS, when
+set, to write large results that outlive the sandbox.
 """
 
 

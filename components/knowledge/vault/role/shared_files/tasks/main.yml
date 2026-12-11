@@ -1,0 +1,36 @@
+---
+# File exchange folders for host deployments. The sandbox control plane does the
+# same work for its VMs in control_plane/sandbox/vault.py.
+- name: Check the declared file folders
+  ansible.builtin.assert:
+    that:
+      - (stack_files_inputs | default('/inputs')) is match('^/[^/]')
+      - (stack_files_outputs | default('/outputs')) is match('^/[^/]')
+      - stack_files_inputs is not defined or stack_files_outputs is not defined or
+        (stack_files_inputs != stack_files_outputs and
+         not stack_files_inputs.startswith(stack_files_outputs + '/') and
+         not stack_files_outputs.startswith(stack_files_inputs + '/'))
+    fail_msg: "File folders need absolute paths that are not nested inside one another."
+
+- name: Look for the declared inputs folder
+  ansible.builtin.stat:
+    path: "{{ stack_files_inputs }}"
+  register: stack_files_inputs_stat
+  when: stack_files_inputs is defined
+
+- name: Refuse to create the inputs folder
+  ansible.builtin.assert:
+    that:
+      - stack_files_inputs_stat.stat.isdir | default(false)
+    fail_msg: "stack_files_inputs must be an existing directory. Campo never creates inputs."
+  when: stack_files_inputs is defined
+
+- name: Create the outputs folder for the admitted worker UIDs
+  ansible.builtin.file:
+    path: "{{ stack_files_outputs }}"
+    state: directory
+    # Each worker uses a different UID. The sticky bit lets them share a
+    # directory while protecting one another's files from deletion or replacement.
+    mode: "1777"
+  become: true
+  when: stack_files_outputs is defined

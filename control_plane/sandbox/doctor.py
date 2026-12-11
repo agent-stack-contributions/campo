@@ -1,18 +1,17 @@
-"""Check a sandbox's setup without changing configuration or data (`campo sandbox doctor`).
+"""Check a sandbox's setup without applying configuration (`campo sandbox doctor`).
 
-Doctor is the non-mutating check mode of apply. It reads the saved team policy and probes
-the same expectations apply sets up: each role's Forgejo access, the Paperclip review gate
-and the check environment. When the sandbox's `delivery:` block enables the delivery
-reconciler, it also checks the reconciler timer and its environment file. The Forgejo
-access rules live in
-`control_plane.forgejo_access.check`; doctor calls them and never copies them.
+Doctor reads the saved team policy and probes the same expectations apply sets up: each
+role's Forgejo access, the Paperclip review gate and the check environment. When the
+sandbox's `delivery:` block enables the delivery reconciler, it also checks the
+reconciler timer and its environment file. Doctor calls the shared Forgejo access rules
+in `control_plane.forgejo_access.check`.
 
 Doctor signs in as the Paperclip owner (creating a server-side session) to read project
-and agent state; every other probe is a read or a request the server refuses before it
-changes repository, issue or configuration state. The mutating recovery drills (a
-duplicate review after a timeout, apply while the primary model is down, recovery from a
-rejected sync proposal) run in the disposable test suite (`tests/test_recovery_drills.py`),
-not here.
+and agent state. The file-folder checks try to write and remove a probe file. Other
+probes read state or make requests the server refuses before anything changes. The
+mutating recovery drills (a duplicate review after a timeout, apply while the primary
+model is down, recovery from a rejected sync proposal) run in the disposable test suite
+(`tests/test_recovery_drills.py`), not here.
 
 Exit code 0: every check passed. Exit code 1: at least one failed; each failure names
 the service, the role or object, the capability and the fix.
@@ -24,13 +23,13 @@ import re
 import subprocess
 import sys
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from uuid import UUID
 
 from control_plane.forgejo_access import check
-from control_plane.sandbox import delivery, organization, sync_review, team
+from control_plane.sandbox import delivery, file_checks, organization, sync_review, team
+from control_plane.sandbox.doctor_result import Result as Result
 from control_plane.sandbox.release import ROOT
 from control_plane.sandbox.services import Api, ApiError, container, docker
 
@@ -50,26 +49,6 @@ ACCESS_FIXES = {
 DEFAULT_DOCKER_HOST = "unix:///var/run/docker.sock"
 CHECK_IMAGE_PIN = "config/catalog/check-image.yml"
 UNBUILT = "unbuilt"
-
-
-@dataclass(frozen=True)
-class Result:
-    """One named expectation. `subject` is a role, an object or a service part."""
-
-    service: str
-    subject: str
-    ok: bool
-    detail: str = ""
-    fix: str = ""
-    # True when doctor can't tell. A skipped check is shown, never reported as a PASS,
-    # and doesn't fail the run.
-    skipped: bool = False
-
-    def __str__(self) -> str:
-        label = "SKIP" if self.skipped else "PASS" if self.ok else "FAIL"
-        head = f"{label} {self.service} {self.subject}"
-        text = f"{head}: {self.detail}" if self.detail else head
-        return text if self.ok and not self.skipped else f"{text}\n  fix: {self.fix}"
 
 
 def access_results(
@@ -458,6 +437,7 @@ def main() -> None:
     try:
         results = collect(PRIVATE / "team")
         results += delivery_results(PRIVATE, request.get("delivery"))
+        results += file_checks.file_results(request.get("files") or {})
     except (OSError, ValueError, KeyError, RuntimeError, ApiError) as error:
         sys.exit(f"Campo: doctor could not read the sandbox: {error}")
     print(render(results), flush=True)

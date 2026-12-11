@@ -26,10 +26,16 @@ def test_team_starts_empty_and_keeps_registered_workers_isolated(tmp_path):
     (tmp_path / "zulip-trust.pem").write_text("Fixture trust roots\n")
     knowledge = tmp_path / "knowledge" / "vault"
     overlay = team.compose(
-        source, tmp_path, "fixture/hermes:local", bridge, vault=knowledge
+        source, tmp_path, "fixture/hermes:local", bridge, mounts=[("vault", knowledge)]
     )
     assert (
-        team.compose(source, tmp_path, "fixture/hermes:local", bridge, vault=knowledge)
+        team.compose(
+            source,
+            tmp_path,
+            "fixture/hermes:local",
+            bridge,
+            mounts=[("vault", knowledge)],
+        )
         == overlay
     )
     assert env.read_text().count("HERMES_PROFILE_IMAGE=") == 1

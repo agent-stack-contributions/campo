@@ -4,6 +4,14 @@
 
 The owner must approve the first public release.
 
+- Share large files with sandbox agents without growing a repository: a sandbox may
+  declare a `files:` block with an `inputs` folder the agents read and an `outputs`
+  folder they write. Campo mounts each folder once for both the virtual machine and the
+  workers, blocks writes to inputs at the mount and the container bind, refuses to let
+  two sandboxes write one folder, and leaves a sandbox with no `files:` block untouched.
+  `campo sandbox files <name>` reports each folder with warnings for a missing folder,
+  wrong permissions or low free space, and `campo sandbox doctor` probes both
+  directions. Host deployments use `stack_files_inputs` and `stack_files_outputs`.
 - Let `campo sandbox doctor` check the delivery reconciler a sandbox asked for: an
   enabled `delivery:` block makes doctor verify `campo-delivery-reconcile.timer` is
   active and `private/delivery/delivery.env` is mode `0600`, and a sandbox with no

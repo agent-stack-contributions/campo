@@ -17,7 +17,9 @@ def test_vault_is_the_only_mount_on_cold_and_prepared_disks(tmp_path, prepared):
         image.touch()
         image.with_suffix(".qcow2.sha256").write_text("a" * 64)
     folder = tmp_path / "team notes"
-    config = YAML(typ="safe").load(cli.lima_config({}, image, vault_path=folder))
+    config = YAML(typ="safe").load(
+        cli.lima_config({}, image, folders=[("vault", folder)])
+    )
     assert config["mountType"] == "9p"
     assert config["mounts"] == [
         {
@@ -52,7 +54,7 @@ def test_vault_mount_edits_preserve_unrelated_mounts(tmp_path):
     assert vault.lima_edits(live, None) == [
         '.mounts = [{"location": "/srv/other", "mountPoint": "/mnt/other", "writable": false}]'
     ]
-    with pytest.raises(RuntimeError, match="vault needs 9p"):
+    with pytest.raises(RuntimeError, match="shared folders need 9p"):
         vault.lima_edits(live | {"mountType": "virtiofs"}, notes)
 
 

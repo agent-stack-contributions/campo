@@ -6,6 +6,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -207,6 +208,7 @@ def config(
     browser_urls: dict[str, str] | None = None,
     *,
     external_vault: bool = False,
+    files: Iterable[str] = (),
 ) -> dict[str, Any]:
     browser_urls = browser_urls or {}
     origin = f"http://127.0.0.1:{ports['paperclip']}"
@@ -247,17 +249,11 @@ def config(
             components[name]["browser_endpoint"] = browser_urls[name]
     for component in components.values():
         component.update(mode="managed", installation="new")
-    return {
+    inventory: dict[str, Any] = {
         "ansible_connection": "local",
         "ansible_python_interpreter": sys.executable,
         "stack_id": STACK,
         "stack_root": str(STATE),
-        "stack_shared_vault": True,
-        **(
-            {"stack_shared_vault_mount": str(vault.EXTERNAL_MOUNT)}
-            if external_vault
-            else {}
-        ),
         "stack_components": components,
         "stack_sensitive": {
             "paperclip": {
@@ -268,6 +264,8 @@ def config(
             "forgejo": {"env_file": str(PRIVATE / "forgejo.env")},
         },
     }
+    vault.set_inventory(inventory, external_vault, files)
+    return inventory
 
 
 def prepare_dispatch(*, with_agent: bool = True, proxy: str | None = None) -> None:
@@ -639,6 +637,7 @@ def main(
         ports,
         deployment.get("browser_urls"),
         external_vault=deployment.get("external_vault", False),
+        files=vault.file_kinds(deployment),
     )
     native = {
         name: values["endpoint"]
@@ -670,7 +669,7 @@ def main(
             model,
             api_key,
             deployment.get("organization"),
-            vault_path=vault.worker_path(STATE, inventory),
+            mounts=vault.worker_paths(STATE, inventory),
         )
     if model is None:
         inventory["stack_components"]["paperclip"].pop("ca_bundle_file")
@@ -702,7 +701,7 @@ def prepare_team(
     key: str | None,
     seed: dict[str, Any] | None = None,
     *,
-    vault_path: Path | None = None,
+    mounts: object = None,
 ) -> None:
     file = PRIVATE / "paperclip.compose.json"
     overlay = json.loads(file.read_text())
@@ -712,7 +711,7 @@ def prepare_team(
         PRIVATE,
         image,
         STATE / "paperclip/task-helper",
-        vault=vault_path,
+        mounts=mounts,
     )
     server = overlay["services"]["server"]
     server["environment"].update(addition["services"]["server"].pop("environment"))

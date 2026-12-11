@@ -105,6 +105,7 @@ def operation(lab: "Sandbox", desired: dict[str, Any]) -> tuple[str, dict[str, A
         "agent_approvals",
         "board",
         "vault",
+        "files",
         "actions",
     ):
         if field not in desired:
@@ -135,7 +136,11 @@ def update_operation(
 ) -> str:
     if previous["revision"] != desired["revision"]:
         return "upgrade"
-    if previous.get("vault") != desired.get("vault"):
+    # File folders take the same reconciliation path as the vault: edit the
+    # sandbox mounts and restart. The mode keeps its old name for the journal.
+    if previous.get("vault") != desired.get("vault") or previous.get(
+        "files"
+    ) != desired.get("files"):
         return "vault"
     if old.get("source"):
         # A sandbox with workers reconciles their Compose settings through this path,
@@ -355,9 +360,10 @@ def fail_update(
 
 def apply(lab: "Sandbox", file: Path, *, keep_failed: bool = False) -> None:
     desired = sandbox_settings(lab, file)
-    vault_path = vault.host_path(desired, lab.state.parent)
-    if vault_path is not None:
-        vault.require_exclusive(vault_path, lab.state.parent, lab.name)
+    # Writable folders, including the vault, belong to one sandbox at a time.
+    vault.require_mounts(
+        vault.folders(desired, lab.state.parent), lab.state.parent, lab.name
+    )
     if desired.get("access"):
         access.directory(desired["access"])
     clear_completed(lab)

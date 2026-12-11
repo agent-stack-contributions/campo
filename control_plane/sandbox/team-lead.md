@@ -26,4 +26,6 @@ When you update or assign another task during a Paperclip run, send that run's I
 reporting tool to record the outcome on your own task, passing the issue ID by itself.
 
 Use `$CAMPO_VAULT`, when set, to share decisions and handoffs. Point teammates to it
-when you assign work that needs those notes.
+when you assign work that needs those notes. Use `$CAMPO_INPUTS`, when set, to read
+large inputs, and `$CAMPO_OUTPUTS`, when set, to write large results that outlive the
+sandbox.
