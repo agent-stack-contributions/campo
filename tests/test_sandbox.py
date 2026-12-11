@@ -47,7 +47,7 @@ def test_launcher_uses_checkout_venv_without_activation(tmp_path):
     assert arguments == ["sandbox", "status", "dev"]
 
 
-def test_status_finds_existing_vm_through_linked_xdg_registry(tmp_path):
+def test_status_finds_existing_vm_through_linked_xdg_registry(tmp_path, hermetic):
     xdg_state = tmp_path / "xdg"
     xdg_state.mkdir()
     existing = tmp_path / "existing-campo"
@@ -57,28 +57,19 @@ def test_status_finds_existing_vm_through_linked_xdg_registry(tmp_path):
     (existing / "campo-dev.json").write_text(json.dumps({"revision": "a" * 40}))
     (vm / "instances.jsonl").write_text('{"name": "campo-dev", "status": "Stopped"}\n')
 
-    lima = tmp_path / "limactl"
-    lima.write_text(
-        "#!/bin/sh\n"
-        'test "$*" = "list --json" || exit 1\n'
-        'printf "%s\\n" "$LIMA_HOME" > "$LIMA_HOME_READBACK"\n'
-        'cat "$LIMA_HOME/instances.jsonl"\n'
+    hermetic.tool(
+        "limactl",
+        f'test "$*" = "list --json" || exit 1\n'
+        f'printf "%s\\n" "$LIMA_HOME" > "{hermetic.root / "lima-home"}"\n'
+        f'cat "$LIMA_HOME/instances.jsonl"',
     )
-    lima.chmod(0o700)
-    readback = tmp_path / "lima-home"
-    finished = subprocess.run(  # noqa: S603 -- Python runs Campo with a fixture limactl
+    readback = hermetic.root / "lima-home"
+    finished = hermetic.run(
         [sys.executable, str(cli.REPO / "campo"), "sandbox", "status", "dev"],
-        env=dict(
-            os.environ,
-            PATH=f"{tmp_path}{os.pathsep}{os.defpath}",
-            XDG_STATE_HOME=str(xdg_state),
-            LIMA_HOME_READBACK=str(readback),
-        ),
-        capture_output=True,
-        check=True,
-        text=True,
-        timeout=10,
+        env={"XDG_STATE_HOME": str(xdg_state)},
+        timeout=60,
     )
+    assert finished.returncode == 0, finished.stderr
     assert Path(readback.read_text().strip()) == vm.resolve()
     assert "campo-dev: Stopped" in finished.stdout
     assert f"Last applied revision: {'a' * 40}" in finished.stdout
@@ -253,21 +244,27 @@ def test_paperclip_and_its_database_restart_after_guest_boot(guest, monkeypatch)
         assert overlay["services"][service]["restart"] == "unless-stopped"
 
 
-def test_prints_guest_credentials_without_capturing_stdout(tmp_path, capfd):
-    lima = tmp_path / "limactl"
-    lima.write_text(
-        "#!/bin/sh\nset -eu\n"
-        'test "$1" = shell && test "$4" = cat\n'
+def test_prints_guest_credentials_without_capturing_stdout(
+    tmp_path, hermetic, monkeypatch, capfd
+):
+    hermetic.apply(monkeypatch)
+    lima = hermetic.tool(
+        "limactl",
+        'test "$1" = shell && test "$4" = cat || exit 1\n'
         "printf '%s\\n' 'Paperclip: sample sign-in' 'Zulip: sample sign-in' "
-        "'Forgejo: sample sign-in'\n"
+        "'Forgejo: sample sign-in'",
     )
-    lima.chmod(0o700)
     lab = cli.Sandbox(str(lima), tmp_path, "campo-test")
     lab.state.write_text(
         json.dumps({"ports": {"paperclip": 3100, "zulip": 4200, "forgejo": 5300}})
     )
 
     cli.dispatch(lab, argparse.Namespace(action="credentials", name="test"))
+
+    assert hermetic.invoked("limactl") == [
+        "shell --workdir=/home/campo.guest campo-test cat "
+        f"{cli.GUEST}/private/credentials.txt"
+    ]
 
     assert capfd.readouterr().out.splitlines() == [
         "Paperclip     http://127.0.0.1:3100",

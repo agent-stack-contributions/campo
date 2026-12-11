@@ -130,8 +130,12 @@ def test_conflicting_gateway_topology_is_denied_before_creating_state(
     assert not state.exists()
 
 
-def rendered_profiles(tmp_path, approvals=None):
-    """Run the shared Hermes profile tasks and return each role's config.yaml."""
+def rendered_profiles(tmp_path, approvals=None, env=None):
+    """Run the shared Hermes profile tasks and return each role's config.yaml.
+
+    `env` lets a caller run Ansible through a closed environment (`hermetic`):
+    the render must not depend on the ambient PATH, HOME or rootfs.
+    """
     output = tmp_path / "profiles.json"
     value = {
         "roles": [
@@ -187,6 +191,7 @@ def rendered_profiles(tmp_path, approvals=None):
         text=True,
         capture_output=True,
         timeout=45,
+        env=env,
     )
     if result.returncode:
         return result.stdout
@@ -199,15 +204,17 @@ def rendered_profiles(tmp_path, approvals=None):
 @pytest.mark.parametrize(
     ("approvals", "mode"), [(False, "off"), ("off", "off"), ("smart", "smart")]
 )
-def test_a_component_approval_mode_applies_to_every_role(tmp_path, approvals, mode):
-    config = rendered_profiles(tmp_path, approvals)["synthetic-role"]
+def test_a_component_approval_mode_applies_to_every_role(
+    tmp_path, hermetic, approvals, mode
+):
+    config = rendered_profiles(tmp_path, approvals, hermetic.env())["synthetic-role"]
     # A bare YAML off arrives as false and must reach Hermes as off.
     assert config["approvals"] == {"mode": mode, "timeout": 60}
     assert config["gateway"] == {"standalone": True}
 
 
-def test_without_a_component_approval_mode_each_role_keeps_its_own(tmp_path):
-    config = rendered_profiles(tmp_path)["synthetic-role"]
+def test_without_a_component_approval_mode_each_role_keeps_its_own(tmp_path, hermetic):
+    config = rendered_profiles(tmp_path, env=hermetic.env())["synthetic-role"]
     assert config["approvals"] == {"mode": "manual", "timeout": 60}
 
 

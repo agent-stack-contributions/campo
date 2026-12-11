@@ -1,6 +1,7 @@
 """Execute Ansible against a synthetic API contract; not a native Paperclip qualification."""
 
 import json
+import socket
 import subprocess
 import sys
 import threading
@@ -9,6 +10,7 @@ from pathlib import Path
 from typing import Any, cast
 from uuid import uuid4
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -59,7 +61,27 @@ class Contract(BaseHTTPRequestHandler):
         self.reply(200, role)
 
 
-def test_two_organizations_are_configuration_only_and_paused_by_default(tmp_path):
+def usable_loopback() -> bool:
+    """True when this host can listen on 127.0.0.1 at all.
+
+    The offline check container runs the suite with `--network=none`, where the
+    loopback interface is unreachable (`docker run --network none` leaves `lo`
+    down). That is a host prerequisite, not a defect in the organization
+    playbook, so the test skips with a reason instead of failing red there.
+    """
+    try:
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+    except OSError:
+        return False
+    return True
+
+
+def test_two_organizations_are_configuration_only_and_paused_by_default(
+    tmp_path, hermetic
+):
+    if not usable_loopback():
+        pytest.skip("needs a loopback listener; the offline check image has no network")
     agents: dict[str, dict[str, Any]] = {}
 
     server = ContractServer(("127.0.0.1", 0), Contract)
@@ -122,6 +144,7 @@ def test_two_organizations_are_configuration_only_and_paused_by_default(tmp_path
                     capture_output=True,
                     text=True,
                     timeout=120,
+                    env=hermetic.env(),
                 )
                 assert completed.returncode == 0, completed.stdout + completed.stderr
             owned = [
