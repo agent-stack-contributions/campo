@@ -61,6 +61,14 @@ When you change a limit, default, or workaround whose reason isn't obvious from 
 code, record the constraint, trade-off, and what to re-test right beside the choice.
 Skip comments that restate the code.
 
+## Write in plain English
+
+Avoid dense internal jargon in code, comments, docs, and PR titles. Dense compound nouns
+spread across models and make files hard to review cold. Describe what a mechanism does
+in plain words (for example, "the background timer that syncs Forgejo pull requests with
+Paperclip tasks" instead of bare "delivery reconciler"). If a project term is
+unavoidable, define it in [the glossary](docs/glossary.md) and explain it on first use.
+
 ## Run the checks
 
 Run `mise run setup`, `mise run check`, and `mise exec -- pytest -q` before opening a

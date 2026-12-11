@@ -1,0 +1,10 @@
+extends: substitution
+message: "Prefer plain English ('%s') over dense internal shorthand ('%s'), or define it in docs/glossary.md."
+level: warning
+ignorecase: true
+swap:
+  '\bdelivery reconciler\b': "background timer that syncs pull requests with Paperclip"
+  '\breview-wake\b': "pull-request review sync"
+  '\bhead task\b': "per-commit review task"
+  '\bcooldown ledger\b': "quota cooldown history"
+  '\bcapability-tier\b': "model-tier"
