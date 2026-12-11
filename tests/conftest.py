@@ -7,7 +7,8 @@ import shutil
 import socket
 import subprocess
 import sys
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -289,3 +290,106 @@ def _checkout_is_not_test_scratch():
         "tests modified the checkout instead of a temporary directory: "
         + "; ".join(added)
     )
+
+
+# The offline check image ships a different userland than a worker, so a test that
+# executes an authored script must never find its tools by reading the ambient
+# PATH, HOME or rootfs (CAM-68). `hermetic` gives such a test a closed environment.
+SYSTEM_TOOLS = "/usr/bin:/bin"
+
+
+@dataclass
+class Hermetic:
+    """A closed PATH, HOME and scratch area for tests that execute a script.
+
+    The test provides every tool the script may use through `tool()`. Only that
+    stub directory is on PATH ahead of the host's core utilities, and HOME, the
+    XDG roots, TMPDIR and the working directory all live under the test's own
+    `tmp_path`, so the verdict cannot depend on the ambient environment of the
+    host (or container) that runs the suite.
+    """
+
+    root: Path
+
+    def __post_init__(self) -> None:
+        self.bin.mkdir()
+        for name in ("home", "tmp", "config", "state", "cache", "data"):
+            (self.root / name).mkdir(exist_ok=True)
+
+    @property
+    def bin(self) -> Path:
+        """The only directory ahead of the host's core utilities on PATH."""
+        return self.root / "bin"
+
+    @property
+    def calls(self) -> Path:
+        """The file every stub appends its argv to."""
+        return self.root / "calls.log"
+
+    def tool(self, name: str, body: str) -> Path:
+        """Write an executable `/bin/sh` stub that records each call it serves."""
+        path = self.bin / name
+        path.write_text(
+            "#!/bin/sh\n"
+            "[ -n \"${HERMETIC_CALLS:-}\" ] && printf '%s\\n' "
+            f'"{name} $*" >> "$HERMETIC_CALLS"\n'
+            f"{body}\n"
+        )
+        path.chmod(0o755)
+        return path
+
+    def invoked(self, name: str) -> list[str]:
+        """The argv of every call `name` served, in order."""
+        if not self.calls.exists():
+            return []
+        return [
+            line.split(" ", 1)[1] if " " in line else ""
+            for line in self.calls.read_text().splitlines()
+            if line.split(" ", 1)[0] == name
+        ]
+
+    def env(self, **extra: str) -> dict[str, str]:
+        """The environment to hand a child process, plus test-specific extras."""
+        return {
+            "PATH": f"{self.bin}:{SYSTEM_TOOLS}",
+            "HOME": str(self.root / "home"),
+            "TMPDIR": str(self.root / "tmp"),
+            "XDG_CONFIG_HOME": str(self.root / "config"),
+            "XDG_STATE_HOME": str(self.root / "state"),
+            "XDG_CACHE_HOME": str(self.root / "cache"),
+            "XDG_DATA_HOME": str(self.root / "data"),
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "HERMETIC_CALLS": str(self.calls),
+            **extra,
+        }
+
+    def run(
+        self,
+        argv: Sequence[str],
+        *,
+        env: dict[str, str] | None = None,
+        cwd: Path | None = None,
+        timeout: float | None = None,
+        check: bool = False,
+    ) -> subprocess.CompletedProcess[str]:
+        """Run `argv` with the closed environment and captured output."""
+        return subprocess.run(  # noqa: S603 -- fixed fixture argument vectors
+            argv,
+            env=self.env(**(env or {})),
+            cwd=cwd or self.root,
+            capture_output=True,
+            text=True,
+            check=check,
+            timeout=timeout,
+        )
+
+    def apply(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Point this process at the same closed environment for an in-process test."""
+        for name, value in self.env().items():
+            monkeypatch.setenv(name, value)
+
+
+@pytest.fixture
+def hermetic(tmp_path: Path) -> Hermetic:
+    """A hermetic process environment for tests that execute an authored script."""
+    return Hermetic(tmp_path)

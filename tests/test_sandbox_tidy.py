@@ -1,6 +1,5 @@
 """Check that a finished apply removes what the sandbox no longer needs."""
 
-import os
 import subprocess
 import sys
 
@@ -62,27 +61,26 @@ def test_cleanup_failure_keeps_the_applied_sandbox(lab, monkeypatch, capsys):
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="the guest runs GNU rm")
-def test_cleanup_script_keeps_the_applied_and_mounted_releases(tmp_path):
+def test_cleanup_script_keeps_the_applied_and_mounted_releases(tmp_path, hermetic):
     releases = tmp_path / "releases"
     for name in ("applied", "mounted", "superseded"):
         (releases / name / "source").mkdir(parents=True)
-    tools = tmp_path / "bin"
-    tools.mkdir()
-    docker = tools / "docker"
     # A fake engine: one container that mounts the "mounted" release.
-    docker.write_text(
-        "#!/bin/sh\n"
+    hermetic.tool(
+        "docker",
         'case "$1" in\n'
         "  ps) echo container ;;\n"
         f"  inspect) echo '{releases}/mounted/source/compose.yml' ;;\n"
-        "esac\n"
+        "esac",
     )
-    docker.chmod(0o755)
-    result = subprocess.run(  # noqa: S603 -- runs the tracked script against a local Docker stub
-        ["/bin/sh", "-c", tidy.REMOVE_SUPERSEDED, "sh", "applied", str(releases)],
-        capture_output=True,
-        check=True,
-        env={**os.environ, "PATH": f"{tools}:{os.environ['PATH']}"},
+    result = hermetic.run(
+        ["/bin/sh", "-c", tidy.REMOVE_SUPERSEDED, "sh", "applied", str(releases)]
     )
-    assert result.stdout.split() == [b"superseded"]
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == ["superseded"]
     assert sorted(path.name for path in releases.iterdir()) == ["applied", "mounted"]
+    # The guest's engine stub answered, so no host `docker` was involved.
+    assert hermetic.invoked("docker")[:2] == [
+        "ps -aq",
+        "inspect --format {{range .Mounts}}{{.Source}} {{end}} container",
+    ]

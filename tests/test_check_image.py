@@ -16,7 +16,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "qualification/check/campo-check"
 # Baseline offline-container failures tracked in CAM-65; lower as CAM-65 fixes them.
-KNOWN_FAILURE_CAP = 28
+KNOWN_FAILURE_CAP = 17
 ENTRY_FIELDS = {"id", "reason", "follow_up", "owner", "remove_when"}
 
 
