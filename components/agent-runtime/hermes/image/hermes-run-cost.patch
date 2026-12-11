@@ -1,0 +1,75 @@
+Upstream: none yet; the settled-cost half of https://github.com/NousResearch/hermes-agent/pull/166097
+Carried: Campo addition on top of hermes-cache-tokens.patch (head d7c42f349a6338e4880ed16b357547b4381a2a70)
+
+Hermes prices a turn in agent/turn_usage.py and keeps the settled estimated cost
+on the agent session (session_estimated_cost_usd, session_cost_status,
+session_cost_source); a provider profile may report an actual price
+(profile.get_usage_cost) and otherwise the pricing engine estimates it from the
+model catalog. The gateway's /v1/runs turn usage carried only token counters, so
+a Paperclip run recorded costUsd: null and billingType: unknown even when Hermes
+had settled a cost. Carry the turn's settled estimated cost delta beside the
+token deltas, mirroring how those counters are already reported as a per-turn
+change rather than the session running total. Tokens are never converted to
+money here.
+
+diff --git a/gateway/run_turn_runner.py b/gateway/run_turn_runner.py
+index f5b1b87..500d561 100644
+--- a/gateway/run_turn_runner.py
++++ b/gateway/run_turn_runner.py
+@@ -89,6 +89,40 @@ def _session_counter(agent, attr: str) -> int:
+     return int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0
+ 
+ 
++# The session's settled cost, as the pricing engine left it: ``session_estimated_cost_usd`` is a
++# running total the engine adds to on every API call, and ``session_cost_status`` /
++# ``session_cost_source`` are the latest settled labels. Tokens are never converted to money here.
++# Carried beside the turn's token deltas on the /v1/runs usage (as ``cost_usd`` for Paperclip's
++# hermes_gateway adapter and ``estimated_cost_usd`` for Hermes ledgers) so a cost poller records
++# the settled price instead of null.
++_COST_LABELS = (("cost_status", "session_cost_status"), ("cost_source", "session_cost_source"))
++
++
++def _session_cost(agent) -> float:
++    """The session's running settled cost; a missing or non-numeric one (test doubles) reads as 0.0."""
++    value = getattr(agent, "session_estimated_cost_usd", 0.0)
++    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0
++
++
++def _reported_cost(agent, before_cost: float) -> dict:
++    """This turn's settled estimated cost: the change since ``before_cost``, with the latest labels.
++
++    The session accumulator is a running total, so carrying it raw would re-book a continued
++    session's earlier spend on every later run. A turn that added no priced cost carries only its
++    labels, so an unpriced turn is not reported downstream as a priced ``0``.
++    """
++    reported: dict = {}
++    delta = _session_cost(agent) - before_cost
++    if delta > 0:
++        reported["cost_usd"] = delta
++        reported["estimated_cost_usd"] = delta
++    for key, attr in _COST_LABELS:
++        value = getattr(agent, attr, None)
++        if isinstance(value, str) and value:
++            reported[key] = value
++    return reported
++
++
+ # run_conversation result keys the gateway projection carries verbatim so a finite viewer's
+ # `-z --usage-file` ledger (hermes_cli/oneshot._USAGE_KEYS) reads what the in-process path did.
+ _LEDGER_PASSTHROUGH_KEYS = (
+@@ -1146,6 +1179,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
+             from gateway.session_results import execution_result
+             captured = execution_result.get()
+             before = {key: _session_counter(agent, attr) for key, attr in _API_USAGE_COUNTERS}
++            before_cost = _session_cost(agent)
+             with notification_turn(agent, muted=ctx.mute_notification_reply, session_id=ctx.session_id or ""):
+                 from gateway.response_filters import silence_allowed
+                 # Where a bare marker would become the "needed a reply" warning, the agent ends a
+@@ -1166,6 +1200,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
+                                      'total_tokens': usage['input_tokens'] + usage['output_tokens'],
+                                      'cache_read_tokens': usage['cache_read_tokens'],
+                                      'cache_write_tokens': usage['cache_write_tokens']}
++                captured['usage'].update(_reported_cost(agent, before_cost))
+                 _settle_api_runtime(agent, result, captured)
+             return result
+         finally:

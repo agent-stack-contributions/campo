@@ -41,6 +41,7 @@ INPUTS = (
     "components/agent-runtime/hermes/image/hermes-readiness.patch",
     "components/agent-runtime/hermes/image/hermes-served-runtime.patch",
     "components/agent-runtime/hermes/image/hermes-cache-tokens.patch",
+    "components/agent-runtime/hermes/image/hermes-run-cost.patch",
     "components/agent-runtime/hermes/image/hermes-managed-profile.patch",
     "components/orchestration/paperclip/image/paperclip-readiness.patch",
     "components/orchestration/paperclip/image/paperclip-hermes-cache-reads.patch",

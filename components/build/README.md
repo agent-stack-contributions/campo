@@ -80,14 +80,21 @@ out of the reporting-line image.
 Every variant reports the usage of each Paperclip task run that Hermes serves. Hermes
 reports the model that answered the run and its cache reads and writes, counted for that
 run only. Paperclip books cache reads apart from new input, names the cache writes
-inside new input, and records the model that answered. Without these patches, Paperclip
-records every Hermes run with an unknown model and counts cache reads as new input.
+inside new input, and records the model that answered. Hermes also reports the settled
+estimated cost and billing labels the pricing engine produced for the run (a per-run
+delta, like the token counters, which may be provider-reported or catalog-priced when no
+provider price exists), so a priced run is recorded with its settled cost instead of
+`null`/`unknown`. Without these patches, Paperclip records every Hermes run with an
+unknown model, drops the settled cost, and counts cache reads as new input.
 
 Each usage patch carries one open upstream pull request, named with the commit it was
 taken from in the patch's first lines. `paperclip-hermes-cache-writes.patch` is the
 exception: it adds the cache-write count that the review of the Paperclip cache-read
 pull request asks for. `hermes-cache-tokens.patch` sits on top of
 `hermes-served-runtime.patch` because the two pull requests change neighbouring lines.
+`hermes-run-cost.patch` is the second exception: it carries the settled estimated cost
+(provider-reported or catalog-priced) beside the token counters as a per-run delta, the
+settled-cost half of the same cache-token pull request.
 
 ## Contribution sources
 
