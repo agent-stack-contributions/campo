@@ -300,18 +300,19 @@ def model_plan(conf: dict[str, Any], directory: Path) -> dict[str, Any]:
         raise ValueError(
             "Choose declared models for the default and agent assignments."
         )
+    aliases = sorted(catalog)
     configured = (
         settings.host_settings()
         if any(
             isinstance(catalog[alias], dict) and "connection" in catalog[alias]
-            for alias in {default, *choices.values()}
+            for alias in aliases
         )
         else {}
     )
     connections = configured.get("connections", {})
     selected = {
         alias: resolve_model(entry(catalog, alias), directory, connections)
-        for alias in sorted({default, *choices.values()})
+        for alias in aliases
     }
     for alias, model in selected.items():
         if isinstance(catalog[alias], dict) and "fallback" in catalog[alias]:
@@ -321,6 +322,11 @@ def model_plan(conf: dict[str, Any], directory: Path) -> dict[str, Any]:
         "agent_models": {
             role: selected[alias] for role, alias in sorted(choices.items())
         },
+        # Every declared catalog alias is staged as a route of its own, so
+        # `staff add --model <catalog-key>` settles a teammate onto the alias
+        # instead of only the role assignments (`staffing.settle` pushes
+        # `routes[model]`). Role assignments still win on a name clash.
+        "catalog": {alias: selected[alias] for alias in aliases},
     }
 
 
@@ -328,6 +334,11 @@ def assignments(config: dict[str, Any]) -> dict[str, dict[str, Any]]:
     if not config.get("model"):
         return {}
     return {"default": config["model"], **config.get("agent_models", {})}
+
+
+def catalog(config: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Staged routes by catalog alias, as `model_plan` resolved them."""
+    return config.get("catalog") or {}
 
 
 def key_env(model: dict[str, Any], default: str) -> str:

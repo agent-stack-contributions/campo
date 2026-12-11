@@ -1071,7 +1071,8 @@ A hire can name the native Paperclip role its Forgejo access maps to (`access`, 
 default `general`), the sandbox model catalog key it runs on and its seniority. Campo
 records those as `campoModel` and `campoSeniority` next to the identity. Campo records
 the model once: a second hire of the same identity keeps the original model, and `apply`
-leaves a teammate's model to Paperclip instead of configuring it again.
+leaves a teammate's model to Paperclip instead of configuring it again. Campo stages
+every `models` entry as its own route, so `--model` accepts any catalog key.
 
 `staffing.settle` finishes the hire in the lifecycle `preparing` phase: it waits for the
 managed profile to become ready, gives the agent its own Paperclip key and its SOUL, and

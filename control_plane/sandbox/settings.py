@@ -313,6 +313,19 @@ def identities(conf: dict[str, Any]) -> set[str]:
     }
 
 
+def catalog_settings(value: dict[str, Any] | None) -> dict[str, Any]:
+    """Staged catalog routes, replayable as `model_plan`'s `catalog` output."""
+    from control_plane.sandbox.models import saved_route
+
+    if value is None:
+        return {}
+    return {
+        "catalog": {
+            alias: saved_route(route, Path.cwd()) for alias, route in value.items()
+        }
+    }
+
+
 def applied(state: dict[str, Any]) -> dict[str, Any]:
     from control_plane.sandbox.models import saved_route
     from control_plane.sandbox.vault import settings as vault_settings
@@ -324,6 +337,7 @@ def applied(state: dict[str, Any]) -> dict[str, Any]:
         "vm": vm,
         "model": saved_route(model, Path.cwd()) if model else None,
         **vault_settings(state.get("vault"), Path.cwd()),
+        **catalog_settings(state.get("catalog")),
     }
     if "agent_models" in state:
         config["agent_models"] = {
