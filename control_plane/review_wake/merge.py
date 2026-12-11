@@ -106,13 +106,6 @@ def _login(row: dict[str, Any]) -> str:
     return str((row.get("user") or {}).get("login") or "")
 
 
-def _independent(login: str, author: str, merger: str) -> bool:
-    if not login or login in (author, merger):
-        return False
-    agent = states.agent_of(author)
-    return not (agent and states.agent_of(login) == agent)
-
-
 def _verdicts(reviews: list[dict[str, Any]], head: str) -> list[dict[str, Any]]:
     """Reviews that record a live verdict on exactly this head, any author."""
     return [
@@ -168,7 +161,9 @@ def _judged(pull: dict[str, Any], reviews: list[dict[str, Any]], merger: str) ->
     # `@owner` via `.forgejo/CODEOWNERS` + `block_on_official_review_requests`.
     # Public GitHub keeps its own separate maintainer + automated-reviewer gate.
     for row in verdicts:
-        if row.get("state") == "APPROVED" and _independent(_login(row), author, merger):
+        if row.get("state") == "APPROVED" and states.independent(
+            _login(row), author, merger
+        ):
             return ""
     return f"no independent approval stands on {head}"
 

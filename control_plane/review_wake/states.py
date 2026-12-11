@@ -72,6 +72,13 @@ def agent_of(login: str) -> str:
     return "-".join(match.groups()) if match else ""
 
 
+def independent(login: str, author: str, merger: str) -> bool:
+    if not login or login in (author, merger):
+        return False
+    agent = agent_of(author)
+    return not (agent and agent_of(login) == agent)
+
+
 def author(pull: dict[str, Any]) -> str:
     """The Forgejo account that authored the head: an agent's, or a person's."""
     return (pull.get("user") or {}).get("login", "") or ""

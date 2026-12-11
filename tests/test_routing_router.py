@@ -408,3 +408,47 @@ def test_truncated_lookback_holds_routing(monkeypatch):
     with pytest.raises(RuntimeError, match="truncated"):
         router.run(desk, router.Place("co", "lead"), ROUTING, NOW)
     assert desk.writes == []
+
+
+@pytest.mark.parametrize(
+    ("mode", "chosen", "detail"),
+    [
+        ("valid", "zeta", "zeta: n=9, score=0.7"),
+        ("missing", "alpha", "snapshot_missing"),
+        ("bad", "alpha", "snapshot_invalid"),
+        ("stale", "alpha", "snapshot_stale"),
+    ],
+)
+def test_reconciler_uses_the_optional_snapshot_next_to_routing(
+    tmp_path, mode, chosen, detail
+):
+    from control_plane import identity_score
+
+    roster = [agent("alpha", "standard", "a"), agent("zeta", "standard", "b")]
+    desk = Desk(roster, [ticket()])
+    routing_path = tmp_path / "routing.json"
+    routing_path.write_text(json.dumps(ROUTING))
+    path = tmp_path / identity_score.FILENAME
+    if mode == "bad":
+        path.write_text("{")
+    elif mode != "missing":
+        when = datetime.now(UTC) - timedelta(hours=48 if mode == "stale" else 0)
+        path.write_text(
+            json.dumps(
+                {
+                    "schema": identity_score.SCHEMA,
+                    "generated_at": stamp(when),
+                    "scores": {
+                        "engineer": {
+                            "alpha": {"n": 5, "score": 0.3},
+                            "zeta": {"n": 9, "score": 0.7},
+                        }
+                    },
+                }
+            )
+        )
+    target = reconcile.Target("o/r", "co", "proj", "qa")
+    assert reconcile.route_phase(desk, target, str(routing_path)) == {
+        "routing:CAM-1": f"routed to {chosen}"
+    }
+    assert detail in desk.comments["issue-CAM-1"][0]["body"]

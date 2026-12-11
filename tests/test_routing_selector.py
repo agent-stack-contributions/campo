@@ -166,7 +166,7 @@ def test_decile_difference_under_one_tenth_falls_through_to_recency() -> None:
 
 
 def test_fewer_than_five_deliveries_is_neutral() -> None:
-    scores = {"engineer": {"rookie": record(4, 0.9), "veteran": record(9, 0.5)}}
+    scores = {"engineer": {"rookie": record(4, None), "veteran": record(9, 0.5)}}
     result = select(
         {},
         [
@@ -425,10 +425,33 @@ def test_malformed_availability_is_rejected() -> None:
         select({}, [member("a")], {"a": "yes"}, None, pool())
 
 
-def test_malformed_score_entries_are_rejected() -> None:
-    bad_range = snapshot({"engineer": {"a": record(5, 1.5)}})
-    with pytest.raises(ValueError, match="within"):
-        select({}, [member("a")], {}, bad_range, pool(), now=NOW)
-    bad_n = snapshot({"engineer": {"a": {"n": "many", "score": 0.5}}})
-    with pytest.raises(ValueError, match="non-negative integer"):
-        select({}, [member("a")], {}, bad_n, pool(), now=NOW)
+@pytest.mark.parametrize(
+    "entry", [record(5, 1.5), record(4, 0.9), {"n": "many", "score": 0.5}]
+)
+def test_malformed_score_entries_neutralize_the_entire_snapshot(entry: Any) -> None:
+    metrics = snapshot(
+        {"unrelated-pool": {"a": entry}, "engineer": {"z": record(9, 0.9)}}
+    )
+    result = select({}, [member("a"), member("z")], {}, metrics, pool(), now=NOW)
+    assert result["ranking"] == ["a", "z"]
+    assert result["track_record"]["skip_reasons"] == ["snapshot_invalid"]
+    assert all(row["score"] is None for row in result["candidates"])
+
+
+@pytest.mark.parametrize(
+    ("score", "decile"),
+    [
+        (0.0, 0),
+        (0.2999, 2),
+        (0.3, 3),
+        (0.5999, 5),
+        (0.6, 6),
+        (0.6999, 6),
+        (0.7, 7),
+        (1.0, 10),
+    ],
+)
+def test_score_decile_uses_the_four_decimal_wire_value(score, decile):
+    metrics = snapshot({"engineer": {"a": record(5, score)}})
+    result = select({}, [member("a")], {}, metrics, pool(), now=NOW)
+    assert result["candidates"][0]["decile"] == decile
