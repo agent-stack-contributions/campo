@@ -4,6 +4,10 @@
 
 The owner must approve the first public release.
 
+- Let `campo sandbox doctor` check the delivery reconciler a sandbox asked for: an
+  enabled `delivery:` block makes doctor verify `campo-delivery-reconcile.timer` is
+  active and `private/delivery/delivery.env` is mode `0600`, and a sandbox with no
+  enabled block prints `SKIP`.
 - Route work through role pools: a sandbox may declare a `routing:` block that names its
   pools, the models they draw on and the cooldown policy. A pooled model may not fall
   back, and a second run creates no label twice.

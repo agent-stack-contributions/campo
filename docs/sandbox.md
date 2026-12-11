@@ -211,6 +211,12 @@ object, the capability and the fix. It checks:
   the Runner also uses, doctor fails. When `CAMPO_RUNNER_DOCKER_HOST` isn't set, doctor
   can't see the Runner's config, so it prints `SKIP` with a fix line instead of a
   `PASS`. A skip doesn't fail the run.
+- The delivery reconciler, when the sandbox's `delivery:` block enables it: doctor
+  verifies `campo-delivery-reconcile.timer` is active and
+  `private/delivery/delivery.env` exists with mode `0600`, naming the object and the fix
+  when the timer is down or the file is missing or readable by group or other. A sandbox
+  whose delivery block is absent or `enabled: false` prints `SKIP`, so a sandbox that
+  never asked for the reconciler still passes.
 
 Doctor doesn't run `mise run check`; the check image does. It never runs the recovery
 drills, which change state. Those run in the disposable test suite
