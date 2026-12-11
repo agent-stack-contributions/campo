@@ -2,7 +2,8 @@
 
 Guides for running and working on Campo.
 
-- Start with [the vision](vision.md) and [stack layout](architecture.md).
+- Start with [the vision](vision.md), [stack layout](architecture.md), and
+  [the glossary](glossary.md).
 - For sandboxes, read [the sandbox guide](sandbox.md),
   [team setup](development-organization.md), and [staffing](staffing.md).
 - For host setups, read [host config](configuration.md), [ops](operations.md), and

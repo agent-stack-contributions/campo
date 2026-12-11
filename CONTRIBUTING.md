@@ -12,6 +12,11 @@ bug fixes, and use synthetic data in tests and examples.
 - **Keep coupling low.** Encapsulate each stack provider inside its own folder with a
   small, explicit interface so teams can swap or compare providers without rewiring the
   rest of Campo.
+- **Reuse proven libraries before building.** Check the existing stack and the vetted
+  package proxy (`campo-pypi` / `campo-npm` in offline sandboxes) before writing custom
+  parsers, linters, readability calculators, or evaluation harnesses. Prefer well-known
+  open-source packages with compatible licenses; if a package is missing from an offline
+  sandbox cache, open a short library request instead of reimplementing it.
 - **Describe what ships today.** Keep guides and examples honest about current behavior.
   Label future behavior as a goal until it works.
 
@@ -60,6 +65,14 @@ snapshot or retry bundle), explain why next to the code and in the PR.
 When you change a limit, default, or workaround whose reason isn't obvious from the
 code, record the constraint, trade-off, and what to re-test right beside the choice.
 Skip comments that restate the code.
+
+## Write in plain English
+
+Avoid dense internal jargon in code, comments, docs, and PR titles. Dense compound nouns
+spread across models and make files hard to review cold. Describe what a mechanism does
+in plain words (for example, "the background timer that syncs Forgejo pull requests with
+Paperclip tasks" instead of bare "delivery reconciler"). If a project term is
+unavoidable, define it in [the glossary](docs/glossary.md) and explain it on first use.
 
 ## Run the checks
 

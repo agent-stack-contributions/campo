@@ -177,3 +177,23 @@ def test_top_level_and_component_directories_have_non_empty_readme():
         if not readme.is_file() or not readme.read_text(encoding="utf-8").strip():
             missing.append(folder)
     assert not missing, f"Directories missing a non-empty README.md: {missing}"
+
+
+def test_glossary_and_plain_vocabulary_vale_rule_exist():
+    """Keep docs/glossary.md and the Vale plain-vocabulary rule wired together."""
+    glossary = REPO_ROOT / "docs" / "glossary.md"
+    assert glossary.is_file(), "docs/glossary.md is missing"
+    text = glossary.read_text(encoding="utf-8").lower()
+    for term in (
+        "delivery reconciler",
+        "review-wake",
+        "head task",
+        "role pool",
+        "slot",
+    ):
+        assert f"## {term}" in text, f"docs/glossary.md must define '{term}'"
+
+    vale_rule = REPO_ROOT / ".vale" / "styles" / "Quality" / "PlainVocabulary.yml"
+    assert vale_rule.is_file(), "Vale Quality/PlainVocabulary.yml rule is missing"
+    vale_ini = (REPO_ROOT / ".vale.ini").read_text(encoding="utf-8")
+    assert "Quality.PlainVocabulary" in vale_ini
