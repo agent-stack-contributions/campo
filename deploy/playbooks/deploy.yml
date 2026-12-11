@@ -13,6 +13,11 @@
         name: shared_vault
       when: stack_shared_vault | default(false)
 
+    - name: Prepare the shared file folders
+      ansible.builtin.include_role:
+        name: shared_files
+      when: stack_files_inputs is defined or stack_files_outputs is defined
+
     - name: Apply each declared component
       ansible.builtin.include_role:
         name: component

@@ -18,6 +18,14 @@
       "type": "string",
       "pattern": "^/.+"
     },
+    "stack_files_inputs": {
+      "type": "string",
+      "pattern": "^/.+"
+    },
+    "stack_files_outputs": {
+      "type": "string",
+      "pattern": "^/.+"
+    },
     "stack_components": {
       "type": "object",
       "additionalProperties": {

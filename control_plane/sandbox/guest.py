@@ -16,6 +16,7 @@ from control_plane.sandbox import (
     bundle,
     cache,
     delivery,
+    file_checks,
     forge,
     install,
     lead_access,
@@ -269,7 +270,7 @@ def model_only(request: dict[str, Any]) -> None:
 
 def vault_only(request: dict[str, Any]) -> None:
     vars_ = inventory()
-    vault.set_inventory(vars_, request.get("external_vault", False))
+    vault.set_requested_inventory(vars_, request)
     components, sensitive = {}, {}
     if request["model"]:
         components["hermes"] = vars_["stack_components"]["hermes"]
@@ -277,7 +278,7 @@ def vault_only(request: dict[str, Any]) -> None:
         vault.update_workers(
             install.PRIVATE / "paperclip.compose.json",
             team.workers(install.PRIVATE),
-            vault.worker_path(install.STATE, vars_),
+            vault.worker_paths(install.STATE, vars_),
         )
     tools = tools_for(install.ROOT)
     install.play(
@@ -306,7 +307,7 @@ def stage_upgrade(request: dict[str, Any]) -> None:
     _, proxy = cache.manifests(tools / "venv/bin/python")
     model = request.get("model")
     vars_ = inventory()
-    vault.set_inventory(vars_, request.get("external_vault", False))
+    vault.set_requested_inventory(vars_, request)
     vars_["stack_local_images"] = {ref: bundle.alias(ref) for ref in metadata["images"]}
     vars_["ansible_python_interpreter"] = str(tools / "venv/bin/python")
     vars_["stack_components"]["paperclip"]["runtime_image"] = metadata[
@@ -350,7 +351,7 @@ def stage_upgrade(request: dict[str, Any]) -> None:
             metadata["managed_hermes_image"],
             model,
             request.get("api_key"),
-            vault_path=vault.worker_path(install.STATE, vars_),
+            mounts=vault.worker_paths(install.STATE, vars_),
         )
     configure_packages(request)
     install.play(
@@ -455,11 +456,7 @@ def save_policies(request: dict[str, Any]) -> None:
 def main(mode: str, request: dict[str, Any]) -> None:
     os.umask(0o077)
     install.require_guest()
-    # Upgrade inputs and the idle check run before the VM has its new mount.
-    if mode in {"install", "upgrade", "model", "resume", "vault"} and request.get(
-        "external_vault"
-    ):
-        vault.require_mount()
+    file_checks.require_guest_mounts(mode, request)
     match mode:
         case "install" | "upgrade" | "model" | "vault":
             save_policies(request)

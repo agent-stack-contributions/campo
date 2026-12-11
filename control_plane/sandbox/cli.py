@@ -21,6 +21,7 @@ from uuid import uuid4
 from control_plane.sandbox import (
     access,
     approvals,
+    file_checks,
     handoff,
     lifecycle,
     models,
@@ -150,7 +151,7 @@ def lima_config(
     vm: dict[str, Any] | None = None,
     *,
     template: str | None = None,
-    vault_path: Path | None = None,
+    folders: list[tuple[str, Path]] | None = None,
 ) -> str:
     # JSON is also YAML. Only forward the three declared user-facing listeners.
     forwards = [
@@ -205,11 +206,11 @@ def lima_config(
             + json.dumps(images)
             + "\nmounts: []\ncontainerd: {system: false, user: false}"
         )
-    if vault_path is not None:
+    shared = vault.mounts(folders or [])
+    if shared:
+        mounts = [vault.lima_mount(path, kind) for kind, path in shared]
         base = base.replace(
-            "\nmounts: []",
-            f"\nmountType: 9p\nmounts: {json.dumps([vault.lima_mount(vault_path)])}",
-            1,
+            "\nmounts: []", f"\nmountType: 9p\nmounts: {json.dumps(mounts)}", 1
         )
     return (
         base + probes + after + "\nuser: {name: campo, uid: 1000, shell: /bin/bash}\n"
@@ -352,12 +353,35 @@ class Sandbox:
             )
         # Send the saved `delivery:` block so doctor can check the reconciler the
         # operator asked for; a sandbox without one keeps the empty request.
-        request = {"delivery": config["delivery"]} if config.get("delivery") else {}
+        request: dict[str, Any] = {}
+        if config.get("delivery"):
+            request["delivery"] = config["delivery"]
+        if config.get("files"):
+            request["files"] = vault.applied_files(config)
         try:
             self.guest(*entrypoint(source, "doctor"), data=json.dumps(request).encode())
         except subprocess.CalledProcessError as error:
             # The guest has already printed which checks failed and how to fix them.
             raise SystemExit(error.returncode) from None
+
+    def show_files(self) -> None:
+        """Print every folder shared with this sandbox. Nothing is mounted."""
+        config = self.read()
+        shared = vault.declared(config)
+        print(f"Folders shared with {self.name}:")
+        if not shared:
+            print("  none. Add a `files:` block to the sandbox file, then apply it.")
+            return
+        live = lima_mounts(self.state.parent, self.name)
+        for kind, path in shared:
+            spec = vault.FOLDERS[kind]
+            mode = "read-write" if spec["writable"] else "read-only"
+            print(f"  {vault.LABELS[kind]}: {path}")
+            at = "mounted" if str(spec["mount"]) in live else "not mounted yet"
+            print(f"    agents read it as {spec['worker']} (${spec['env']}), {mode}")
+            print(f"    sandbox mount {spec['mount']} ({at})")
+            for note in file_checks.notes(kind, path, self.state.parent):
+                print(f"    {note}")
 
     def export_vault(self, destination: Path) -> None:
         if self.instance_status() != "Running":
@@ -446,12 +470,12 @@ class Sandbox:
             raise RuntimeError("The selected revision must be a commit.")
 
     def boot(self, config: dict[str, Any], *, resize: bool = False) -> None:
-        vault_path = vault.host_path(config, self.state.parent)
+        folders = vault.folders(config, self.state.parent)
         vm = config.get("vm", settings.DEFAULT_VM | {"base": config.get("base")})
         bindings = config["ports"]
         status = self.instance_status()
         if resize:
-            self.reconfigure(vm, vault_path)
+            self.reconfigure(vm, folders)
             status = self.instance_status()
         if status != "Running":
             require_free_ports(bindings)
@@ -461,9 +485,7 @@ class Sandbox:
                     "The first boot needs at least 28 GiB free for the guest and images."
                 )
             image = Path(vm["base"]) if vm["base"] else None
-            self.template.write_text(
-                lima_config(bindings, image, vm, vault_path=vault_path)
-            )
+            self.template.write_text(lima_config(bindings, image, vm, folders=folders))
             self.run(
                 "start",
                 "--tty=false",
@@ -492,7 +514,7 @@ class Sandbox:
             "The guest is still shutting down. Retry once it has stopped."
         )
 
-    def reconfigure(self, vm: dict[str, Any], vault_path: Path | None) -> None:
+    def reconfigure(self, vm: dict[str, Any], folders: list[tuple[str, Path]]) -> None:
         path = self.state.parent / "vm" / self.name / "lima.yaml"
         if not path.is_file():
             raise RuntimeError(
@@ -502,7 +524,7 @@ class Sandbox:
 
         live = YAML(typ="safe").load(path.read_text())
         memory = f"{vm['memory_gib']}GiB"
-        edits = vault.lima_edits(live, vault_path)
+        edits = vault.lima_edits(live, folders)
         if live.get("cpus", 3) != vm["cpus"] or live.get("memory", "8GiB") != memory:
             edits.append(f'.cpus = {vm["cpus"]} | .memory = "{memory}"')
         if not edits:
@@ -618,6 +640,7 @@ class Sandbox:
                     "delivery": config.get("delivery"),
                     "routing": config.get("routing"),
                     "external_vault": bool(config.get("vault")),
+                    "files": config.get("files") or {},
                     "packages": packages.request(config.get("packages"))
                     if mode in {"install", "upgrade", "model", "packages", "vault"}
                     else None,
@@ -768,6 +791,17 @@ class Sandbox:
         self.pending.unlink(missing_ok=True)
 
 
+def lima_mounts(state: Path, name: str) -> set[str]:
+    """The guest mount points recorded in a sandbox's Lima configuration."""
+    path = state / "vm" / name / "lima.yaml"
+    if not path.is_file():
+        return set()
+    from ruamel.yaml import YAML
+
+    live = YAML(typ="safe").load(path.read_text()) or {}
+    return {str(mount.get("mountPoint")) for mount in live.get("mounts") or []}
+
+
 def git_author(checkout: Path) -> tuple[str, str]:
     identity = (
         command(
@@ -864,6 +898,8 @@ def main() -> None:
         "runner", help="Manage the Forgejo Actions Runner VM (x86-64 Linux KVM)"
     )
     runner_vm.arguments(runner)
+    shared = actions.add_parser("files", help="Show the folders shared with a sandbox")
+    shared.add_argument("name")
     knowledge = actions.add_parser("vault", help="Export the shared knowledge vault")
     export = knowledge.add_subparsers(dest="vault_action", required=True).add_parser(
         "export"
@@ -945,6 +981,7 @@ def dispatch(lab: Sandbox, args: argparse.Namespace) -> None:
         "test",
         "runner",
         "vault",
+        "files",
         "task",
         "staff",
         "doctor",
@@ -1038,12 +1075,19 @@ def task_request(args: argparse.Namespace) -> dict[str, str]:
     return request | {"issue": args.comment_on}
 
 
+def confirmed_destroy(lab: Sandbox, args: argparse.Namespace) -> None:
+    if args.yes or input(f"Delete {args.name} and all its sandbox data? [y/N] ") == "y":
+        lab.destroy()
+
+
 def dispatch_existing(lab: Sandbox, args: argparse.Namespace) -> None:
     match args.action:
         case "repo":
             handoff.dispatch(lab, args)
         case "test" | "runner":
             (testenv if args.action == "test" else runner_vm).dispatch(lab, args)
+        case "files":
+            lab.show_files()
         case "vault":
             lab.export_vault(args.out.absolute())
         case "task":
@@ -1059,8 +1103,4 @@ def dispatch_existing(lab: Sandbox, args: argparse.Namespace) -> None:
             lab.unpublish_access()
             lab.run("stop", lab.name)
         case "destroy":
-            if (
-                args.yes
-                or input(f"Delete {args.name} and all its sandbox data? [y/N] ") == "y"
-            ):
-                lab.destroy()
+            confirmed_destroy(lab, args)

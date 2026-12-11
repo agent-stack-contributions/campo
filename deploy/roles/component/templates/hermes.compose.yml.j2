@@ -1,3 +1,11 @@
+{# Folders a worker may write to, for HERMES_WRITE_SAFE_ROOT.
+   The worker paths, variable names and the read-only flag below mirror the
+   FOLDERS table in control_plane/sandbox/vault.py; tests/test_sandbox_files.py
+   fails when the two drift apart. #}
+{% set write_root = '/opt/data'
+   + (':/opt/knowledge' if stack_shared_vault | default(false) else '')
+   + (':/opt/files/outputs' if stack_files_outputs is defined else '') %}
+
 services:
 {% for role in component.value.roles %}
   {{ role.profile }}:
@@ -23,10 +31,19 @@ services:
       ZULIP_TOPIC_SESSIONS: 'true'
 {% if stack_shared_vault | default(false) %}
       CAMPO_VAULT: /opt/knowledge
+{% endif %}
+{% if stack_files_inputs is defined %}
+      CAMPO_INPUTS: /opt/files/inputs
+{% endif %}
+{% if stack_files_outputs is defined %}
+      CAMPO_OUTPUTS: /opt/files/outputs
+{% endif %}
+{% if (stack_shared_vault | default(false)) or (stack_files_outputs is defined) %}
       # The pinned Hermes image sets HERMES_WRITE_SAFE_ROOT=/opt/data; add the
-      # mounted vault so Hermes file tools allow writes alongside shell access.
+      # mounted folders agents may write so Hermes file tools allow writes
+      # alongside shell access. Inputs stay out of this list on purpose.
       # Recheck agent/file_safety.py:get_safe_write_roots() before upgrading Hermes.
-      HERMES_WRITE_SAFE_ROOT: /opt/data:/opt/knowledge
+      HERMES_WRITE_SAFE_ROOT: {{ write_root }}
 {% endif %}
 {% if component.value.ca_bundle_file is defined %}
       SSL_CERT_FILE: /run/gateway-ca.pem
@@ -37,6 +54,12 @@ services:
       - {{ (component_root + '/topic-locks:/run/topic-locks') | to_json }}
 {% if stack_shared_vault | default(false) %}
       - {{ ((stack_shared_vault_mount | default(stack_root + '/knowledge/vault')) + ':/opt/knowledge') | to_json }}
+{% endif %}
+{% if stack_files_inputs is defined %}
+      - {{ (stack_files_inputs + ':/opt/files/inputs:ro') | to_json }}
+{% endif %}
+{% if stack_files_outputs is defined %}
+      - {{ (stack_files_outputs + ':/opt/files/outputs') | to_json }}
 {% endif %}
 {% if component.value.ca_bundle_file is defined %}
       - {{ (component_root + '/gateway-ca.pem:/run/gateway-ca.pem:ro') | to_json }}

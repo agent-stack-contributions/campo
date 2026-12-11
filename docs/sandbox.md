@@ -288,6 +288,71 @@ the vault under `stack_root/knowledge/vault` and mount it into the managed Herme
 workers on that host. Use one deployment account to read or back up that folder.
 Separate hosts have separate vaults.
 
+## Share files with agents
+
+Agents hand small files to each other as Paperclip attachments on the task. For a large
+dataset the operator drops in, or a deliverable the operator wants to inspect on the
+host, tell the sandbox which two folders to share instead:
+
+```yaml
+files:
+  inputs: /srv/campo-files/development/inputs # the agent reads these
+  outputs: /srv/campo-files/development/outputs # the agent writes these
+```
+
+Both folders must already exist on the host. A relative path resolves next to the
+sandbox file, the same way `vault.path` does. Omit either key to leave that folder
+unshared. A sandbox with no `files` block changes nothing: no mount, no environment
+variable and no restart.
+
+| Folder          | The operator puts files here | The agent sees                          | Mode       |
+| --------------- | ---------------------------- | --------------------------------------- | ---------- |
+| `files.inputs`  | at the host path             | `/opt/files/inputs` (`$CAMPO_INPUTS`)   | read       |
+| `files.outputs` | at the host path             | `/opt/files/outputs` (`$CAMPO_OUTPUTS`) | read/write |
+
+Nothing outside those two folders is reachable, and the agent can't write to inputs:
+Campo marks the VM share `ro` (no writes) and binds the container path `:ro` as well. An
+outputs folder belongs to one sandbox at a time, so two sandboxes can't write the same
+files by accident. A sandbox may not claim a folder inside or above another sandbox's
+folder, or one inside the Campo sandbox state directory.
+
+Run `campo sandbox apply` to attach the folders. Change a path and apply again to move
+it; remove the key and apply to detach it. Detaching keeps the files where they are.
+Campo waits for you to finish any active Paperclip work before it restarts the same
+virtual machine, then the folders stay attached across stop and resume.
+
+```sh
+./campo sandbox files work
+```
+
+`files` prints each folder, where the agent reads it, whether the VM mounts it yet, and
+a warning when a folder is missing, when an entry in the folder's top two levels is out
+of reach for the agent's user, or when less than 10 GiB is free. Agents run as users
+other than the one that runs Campo, so a folder that opens for you can still shut them
+out. `campo sandbox doctor` checks those entries and writes one short probe file to each
+folder to confirm that inputs refuse it and outputs accept it.
+
+An outputs folder is where an agent can fill a disk, so watch the free space the status
+command reports and prune old results. Campo opens an attached outputs folder to every
+user and sets the sticky bit, so agents that run as different users can all write there
+and can't remove each other's files. Keep credentials and private material out of shared
+folders; anyone who can read the folder on the host can read them.
+
+Host deployments declare the same two folders in the Ansible inventory:
+
+```yaml
+stack_files_inputs: /srv/campo-files/development/inputs
+stack_files_outputs: /srv/campo-files/development/outputs
+```
+
+The deployment creates the outputs folder, requires the inputs folder to exist, and
+binds both into the managed Hermes workers on that host.
+
+Use attachments when the file belongs with the task: a report, a patch, a screenshot.
+Use a shared folder when the file is too large or you have a set of data files for the
+task, or when an agent keeps producing new versions of it. Either way the repository
+stays for source code, not for data or deliverables.
+
 ## Change settings or adopt an older sandbox
 
 Existing sandboxes keep their layout when upgraded. Create a new sandbox to use the
