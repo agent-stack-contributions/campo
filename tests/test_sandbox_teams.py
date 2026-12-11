@@ -1,5 +1,6 @@
 """Exercise the sandbox's native team configuration without starting services."""
 
+import hashlib
 import json
 import subprocess
 from pathlib import Path
@@ -208,6 +209,59 @@ def test_slot_dashboard_configures_non_loopback_public_url(tmp_path, monkeypatch
     assert environment["HERMES_DASHBOARD_PUBLIC_URL"].startswith("https://")
     assert "127.0.0.1" not in environment["HERMES_DASHBOARD_PUBLIC_URL"]
     assert "localhost" not in environment["HERMES_DASHBOARD_PUBLIC_URL"]
+
+
+def test_team_renders_fresh_dashboard_token_pairs_after_removal(tmp_path):
+    source = Path(__file__).resolve().parents[1]
+    bridge = tmp_path / "paperclip" / "task-helper"
+    (tmp_path / "paperclip.env").write_text("")
+    directory = tmp_path / "team"
+    directory.mkdir()
+    pooled = (11001, 18642, 18643)
+    registered = (11002, 18644, 18645)
+    (directory / team.POLICY).write_text(
+        json.dumps({"slots": [team.slot_entry(pooled)]})
+    )
+    (directory / team.REGISTRY).write_text(json.dumps([team.slot_entry(registered)]))
+    team.compose(source, tmp_path, "fixture/hermes:local", bridge)
+    keys = [
+        directory / "secrets" / f"dashboard-{slot[0]}" for slot in (pooled, registered)
+    ]
+
+    # Keep raw credentials out of assertion introspection and --showlocals.
+    def fingerprint(path: Path) -> bytes:
+        return hashlib.sha256(path.read_bytes()).digest()
+
+    previous = {
+        fingerprint(path)
+        for key in keys
+        for path in (key, key.with_suffix(".dashboard"))
+    }
+    for key in keys:
+        key.unlink()
+        key.with_suffix(".dashboard").unlink()
+
+    team.compose(source, tmp_path, "fixture/hermes:local", bridge)
+
+    rotated = [fingerprint(key) for key in keys]
+    assert all(value not in previous for value in rotated)
+    assert len(set(rotated)) == len(keys)
+    assert all(
+        fingerprint(key.with_suffix(".dashboard")) == fingerprint(key) for key in keys
+    )
+    assert all((key.stat().st_mode & 0o777) == 0o600 for key in keys)
+    assert all(
+        (key.with_suffix(".dashboard").stat().st_mode & 0o777) == 0o444 for key in keys
+    )
+    assert team.slots(tmp_path) == [pooled, registered]
+
+    team.compose(source, tmp_path, "fixture/hermes:local", bridge)
+
+    preserved = all(
+        fingerprint(key) == fingerprint(key.with_suffix(".dashboard")) == value
+        for key, value in zip(keys, rotated, strict=True)
+    )
+    assert preserved
 
 
 def test_first_repository_uses_team_and_later_import_uses_owner(tmp_path, monkeypatch):
