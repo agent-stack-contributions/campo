@@ -344,13 +344,17 @@ class Sandbox:
         """Run the read-only checks in the guest. Its report streams to the terminal."""
         if self.instance_status() != "Running":
             raise RuntimeError("Start the sandbox before running doctor.")
-        source = self.source(self.read())
+        config = self.read()
+        source = self.source(config)
         if not self.supports_doctor(source):
             raise RuntimeError(
                 "This sandbox's Campo revision has no doctor. Upgrade it."
             )
+        # Send the saved `delivery:` block so doctor can check the reconciler the
+        # operator asked for; a sandbox without one keeps the empty request.
+        request = {"delivery": config["delivery"]} if config.get("delivery") else {}
         try:
-            self.guest(*entrypoint(source, "doctor"), data=b"{}")
+            self.guest(*entrypoint(source, "doctor"), data=json.dumps(request).encode())
         except subprocess.CalledProcessError as error:
             # The guest has already printed which checks failed and how to fix them.
             raise SystemExit(error.returncode) from None

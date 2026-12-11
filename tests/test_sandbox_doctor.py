@@ -1,5 +1,6 @@
 """Doctor reports each expectation and names the role, capability and fix."""
 
+import json
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -7,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from control_plane.forgejo_access import check
-from control_plane.sandbox import cli, doctor, sync_review, team
+from control_plane.sandbox import cli, doctor, install, sync_review, team
 from tests.test_forgejo_access_check import REPO, Forge
 
 LEAD = "11111111-1111-4111-8111-111111111111"
@@ -294,3 +295,171 @@ def test_an_unreadable_lead_token_fails_that_role_and_the_rest_still_runs(
     assert [item.subject for item in failed] == ["role=developer capability=credential"]
     assert any(item.service == "paperclip" for item in results)
     assert any(item.service == "check-environment" for item in results)
+
+
+def delivery_env(tmp_path: Path, mode: int = 0o600) -> Path:
+    (tmp_path / "delivery").mkdir(exist_ok=True)
+    environment = tmp_path / "delivery" / "delivery.env"
+    environment.write_text("PAPERCLIP_API_KEY=x\n")
+    environment.chmod(mode)
+    return environment
+
+
+def test_delivery_check_passes_an_active_timer_and_a_private_file(tmp_path):
+    delivery_env(tmp_path)
+    results = doctor.delivery_results(
+        tmp_path, {"enabled": True}, lambda timer: "active"
+    )
+    assert [(item.subject, item.ok) for item in results] == [
+        ("timer campo-delivery-reconcile.timer", True),
+        ("environment private/delivery/delivery.env", True),
+    ]
+    assert "mode 0600" in str(results[1])
+
+
+def test_delivery_check_skips_a_disabled_or_absent_block(tmp_path):
+    for conf in (None, {}, {"enabled": False}):
+        (result,) = doctor.delivery_results(tmp_path, conf, lambda timer: "active")
+        assert result.skipped
+        assert result.ok
+        assert "delivery" in result.service
+    assert doctor.render([result]).endswith("doctor: all 0 checks passed (1 skipped)")
+
+
+def test_delivery_check_fails_a_missing_environment_file(tmp_path):
+    (tmp_path / "delivery").mkdir()
+    results = doctor.delivery_results(
+        tmp_path, {"enabled": True}, lambda timer: "active"
+    )
+    failed = [item for item in results if not item.ok]
+    assert [item.subject for item in failed] == [
+        "environment private/delivery/delivery.env"
+    ]
+    assert "missing" in failed[0].detail
+    assert "apply" in failed[0].fix
+
+
+def test_delivery_check_fails_a_readable_environment_file(tmp_path):
+    delivery_env(tmp_path, mode=0o644)
+    results = doctor.delivery_results(
+        tmp_path, {"enabled": True}, lambda timer: "active"
+    )
+    failed = [item for item in results if not item.ok]
+    assert [item.subject for item in failed] == [
+        "environment private/delivery/delivery.env"
+    ]
+    assert "0644" in failed[0].detail
+    assert "group or other" in failed[0].detail
+
+
+def test_delivery_check_fails_an_inactive_timer(tmp_path):
+    delivery_env(tmp_path)
+    results = doctor.delivery_results(
+        tmp_path, {"enabled": True}, lambda timer: "inactive"
+    )
+    failed = [item for item in results if not item.ok]
+    assert [item.subject for item in failed] == ["timer campo-delivery-reconcile.timer"]
+    assert "inactive" in failed[0].detail
+    assert "apply" in failed[0].fix
+
+
+def test_delivery_check_skips_a_timer_systemd_cannot_report(tmp_path):
+    delivery_env(tmp_path)
+    results = doctor.delivery_results(tmp_path, {"enabled": True}, lambda timer: "")
+    skipped = [item for item in results if item.skipped]
+    assert [item.subject for item in skipped] == [
+        "timer campo-delivery-reconcile.timer"
+    ]
+    assert all(item.ok for item in results)
+
+
+def test_timer_state_reads_the_state_every_unit_can_report(monkeypatch):
+    calls = []
+
+    def fake_run(*argv, **kwargs):
+        calls.append(argv)
+        return "inactive\n"
+
+    monkeypatch.setattr(install, "run", fake_run)
+    assert doctor.timer_state("campo-delivery-reconcile.timer") == "inactive"
+    assert calls == [
+        (
+            "systemctl",
+            "show",
+            "--value",
+            "--property",
+            "ActiveState",
+            "campo-delivery-reconcile.timer",
+        )
+    ]
+
+
+def test_timer_state_returns_empty_when_systemd_is_unreachable(monkeypatch):
+    def unreachable(*argv, **kwargs):
+        raise subprocess.CalledProcessError(1, argv)
+
+    monkeypatch.setattr(install, "run", unreachable)
+    assert doctor.timer_state("campo-delivery-reconcile.timer") == ""
+
+
+def test_timer_state_keeps_the_state_a_failing_show_still_printed(
+    tmp_path, monkeypatch
+):
+    """The reviewer's exact reproduction: a failing read must not hide "inactive"."""
+
+    def failing_show(*argv, **kwargs):
+        raise subprocess.CalledProcessError(3, argv, output="inactive")
+
+    monkeypatch.setattr(install, "run", failing_show)
+    assert doctor.timer_state("campo-delivery-reconcile.timer") == "inactive"
+    delivery_env(tmp_path)
+    results = doctor.delivery_results(tmp_path, {"enabled": True})
+    failed = [item for item in results if not item.ok]
+    assert [item.subject for item in failed] == ["timer campo-delivery-reconcile.timer"]
+    assert "inactive" in failed[0].detail
+
+
+def test_delivery_check_fails_a_down_timer_through_the_real_state_reader(
+    tmp_path, monkeypatch
+):
+    """A stopped timer must fail through `timer_state`, not just a stub value.
+
+    `is-active` exits non-zero for an inactive unit, so the old reader could never
+    return "inactive" and this path was dead. `show --property ActiveState` exits 0.
+    """
+    delivery_env(tmp_path)
+    monkeypatch.setattr(install, "run", lambda *argv, **kwargs: "inactive\n")
+    results = doctor.delivery_results(tmp_path, {"enabled": True})
+    failed = [item for item in results if not item.ok]
+    assert [item.subject for item in failed] == ["timer campo-delivery-reconcile.timer"]
+    assert "inactive" in failed[0].detail
+    assert "FAIL delivery timer campo-delivery-reconcile.timer" in doctor.render(
+        results
+    )
+
+
+def test_delivery_check_skips_a_non_mapping_block(tmp_path):
+    blocks: list[object] = [None, True, "yes", 1, []]
+    for conf in blocks:
+        (result,) = doctor.delivery_results(tmp_path, conf)
+        assert result.skipped
+        assert result.ok
+
+
+def test_cli_sends_the_delivery_block_to_the_guest_doctor(tmp_path, monkeypatch):
+    lab = cli.Sandbox("limactl", tmp_path, "campo-fixture")
+    monkeypatch.setattr(lab, "instance_status", lambda: "Running")
+    monkeypatch.setattr(lab, "read", lambda: {"delivery": {"enabled": True}})
+    monkeypatch.setattr(lab, "supports_doctor", lambda source: True)
+    monkeypatch.setattr(lab, "source", lambda config: "/src")
+    sent = []
+
+    def guest(*args, **kwargs):
+        sent.append(kwargs.get("data"))
+        return b""
+
+    monkeypatch.setattr(lab, "guest", guest)
+    lab.doctor()
+    payload = sent[-1]
+    assert payload is not None
+    assert json.loads(payload) == {"delivery": {"enabled": True}}
