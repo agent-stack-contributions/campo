@@ -292,3 +292,18 @@ def test_paperclip_from_env_prefers_owner_session_and_falls_back_to_bearer(
     monkeypatch.delenv("PAPERCLIP_OWNER_PASSWORD")
     assert review_auth.paperclip_from_env()("/api/health") == {"mode": "bearer"}
     assert seen[-1] == ("http", "http://127.0.0.1:3100", "Bearer pc-key", "run-123")
+
+
+def test_review_policy_emits_only_paperclip_accepted_stage_types():
+    from control_plane.review_wake import policy as rw_policy
+
+    payload = rw_policy.review_policy("reviewer-id", "author-id")
+    assert payload["reviewPolicy"] == "not_creator"
+    stages = payload["executionPolicy"]["stages"]
+    assert stages == [
+        {
+            "type": "review",
+            "participants": [{"type": "agent", "agentId": "reviewer-id"}],
+        }
+    ]
+    assert all(stage["type"] in {"review", "approval"} for stage in stages)

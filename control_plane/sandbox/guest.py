@@ -229,7 +229,11 @@ def model_only(request: dict[str, Any]) -> None:
     key = request.get("api_key")
     verified = install.PRIVATE / "verified-model.json"
     routes, keys = install.saved_model_routes()
-    requested = {"default": model, **request.get("agent_models", {})}
+    requested = {
+        "default": model,
+        **request.get("catalog", {}),
+        **request.get("agent_models", {}),
+    }
     if (
         not packages_changed
         and not approvals_changed

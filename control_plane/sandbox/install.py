@@ -733,7 +733,11 @@ def prepare_team(
 def save_model_routes(model: dict[str, Any], request: dict[str, Any]) -> None:
     atomic_json(
         PRIVATE / "model-routes.json",
-        {"default": model, **request.get("agent_models", {})},
+        {
+            "default": model,
+            **request.get("catalog", {}),
+            **request.get("agent_models", {}),
+        },
     )
     atomic_json(PRIVATE / "model-keys.json", request.get("model_keys", {}))
 

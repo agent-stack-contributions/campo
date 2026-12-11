@@ -119,7 +119,14 @@ def test_preflight_checks_each_route_with_its_own_key(tmp_path, monkeypatch):
         ("deepseek", 19439, "fixture-gateway-key"),
         ("local-model", 18818, None),
     ]
-    assert keys == {"default": "fixture-gateway-key", "lead": "fixture-gateway-key"}
+    # Every catalog alias is staged as a route of its own, so the alias names
+    # resolve to the same endpoint and key as the roles that already use them.
+    assert keys == {
+        "default": "fixture-gateway-key",
+        "lead": "fixture-gateway-key",
+        "gateway": "fixture-gateway-key",
+        "local": "fixture-gateway-key",
+    }
 
 
 def test_guest_check_sends_the_key_to_the_fallback_only(tmp_path, monkeypatch):
