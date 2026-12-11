@@ -103,6 +103,61 @@ A synthetic fixture and its committed output are in `tests/fixtures/advisory/tra
 `identity-fixture.json`, `identity-sample.md` and `identity-sample.json`. A test
 regenerates the output and fails if the committed sample drifts.
 
+## Delivery telemetry
+
+Read a local JSON list of advisory trace bundles and print a table or export JSON:
+
+```bash
+./campo advisory-telemetry BUNDLES.json --as-of 2026-01-21T00:00:00Z
+./campo advisory-telemetry BUNDLES.json --as-of 2026-01-21T00:00:00Z --json
+```
+
+This command makes no network calls and writes to standard output. The operator selects
+a task cohort and exports its records as of the given timestamp. Include open, failed,
+and cancelled tasks alongside deliveries. Supply one bundle per issue, with its
+`issue.identifier` and full `runs` list, including unsuccessful attempts. Use an empty
+list when the task had no runs. Include run IDs when available; the command rejects
+duplicate issue identifiers and duplicate run IDs.
+
+Each run counts toward its own `campoIdentity` (from the bundle's `agents` map) and
+`usageJson.model`. The command doesn't look up current model bindings. The run failure
+or timeout rate uses all supplied runs as its denominator, even if an outcome is missing
+or still running. Timeouts count apart from failures. A task counts as done when
+`issue.status` is `done`, or, if status is absent, `issue.completedAt` records
+completion. Each task counts once per view. A task has no attribution in a view if it
+has no runs, mixed labels, or a run without a label for that view. In JSON, the group
+name for unattributed rows is `null`.
+
+Billing groups separate API, subscription, and unknown usage. Use `billingMode: api` or
+`billingMode: subscription` on the run if known. The command treats
+`costStatus: unpriced` as subscription and, without a subscription marker, treats
+`costStatus: priced` or a measured `costUsd` as API. Billing groups report observed
+token counts and sum reported `costUsd` values. The JSON totals are decimal strings, or
+`null` when no run reported cost. Missing costs aren't zero, and Campo doesn't convert
+tokens or subscription fees into per-run prices. Table cost cells show reported dollars
+and the count of runs reporting cost over all runs in that group.
+
+For review and fix measurements, add these fields to each bundle:
+
+- `reviews`: the complete Forgejo review history for the delivery PR. Rounds count
+  `REQUEST_CHANGES` and `APPROVED` verdicts in `submitted_at` order through the first
+  approval. Comments don't count.
+- `merged_at`: the PR merge timestamp, and `agent_reviewers`: the Forgejo logins of
+  agent reviewers. A catch is one agent `REQUEST_CHANGES` verdict before merge, even if
+  it came after the first approval. An explicit empty reviewer list means there were no
+  agent reviewers. Without merge or reviewer evidence, the catch count is unknown.
+- `follow_up_fixes`: linked corrective work, with each item's `createdAt`, and
+  `follow_ups_observed_through`: the timestamp through which those links had full
+  coverage. An empty list means no fixes appeared within that coverage. The 7-day and
+  14-day rates count a completed task once if a linked fix opened after completion and
+  through the window's end. A task enters each denominator when both the observation
+  coverage and `--as-of` reach that end. Table cells show the affected task count over
+  measured tasks.
+
+Use timestamps with UTC offsets. Unknown results appear as `-` in the table and `null`
+in JSON. The `campo-delivery-telemetry/1` export is descriptive; it doesn't write a
+`campo-identity-score/1` routing snapshot or change routing.
+
 ## Optional routing score cache
 
 The delivery form of `advisory-aggregate` takes a local JSON object with `as_of`,
