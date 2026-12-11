@@ -74,6 +74,19 @@ def test_an_approved_green_ordinary_change_may_land():
         ("fork", {"pr": pull(head={"sha": HEAD, "repo": {"full_name": "x/y"}})}),
         ("not mergeable", {"pr": pull(mergeable=False)}),
         ("authored by merger", {"pr": pull(user={"login": "campo-merge"})}),
+        (
+            "owner sync",
+            {
+                "pr": pull(
+                    user={"login": "owner"},
+                    head={
+                        "sha": HEAD,
+                        "ref": f"campo-sync/{HEAD}",
+                        "repo": {"full_name": SLUG},
+                    },
+                )
+            },
+        ),
         ("no review", {"reviews": []}),
         ("stale approval", {"reviews": [approval(commit="a" * 40)]}),
         ("flagged stale", {"reviews": [approval(stale=True)]}),
@@ -99,6 +112,16 @@ def test_an_approved_green_ordinary_change_may_land():
 )
 def test_each_rule_holds_a_head_back(name, arguments):
     assert not decide(**arguments).ok, name
+
+
+def test_the_sync_prefix_matches_the_branch_repo_sync_opens():
+    source = (ROOT / "control_plane/sandbox/forge.py").read_text()
+    assert f'branch = f"{merge.SYNC_PREFIX}{{head}}"' in source
+
+
+def test_an_ordinary_branch_named_like_sync_elsewhere_still_lands():
+    branch = {"sha": HEAD, "ref": "feature/campo-sync/x", "repo": {"full_name": SLUG}}
+    assert decide(pr=pull(head=branch)).ok
 
 
 def test_the_author_is_the_same_agent_under_another_login():

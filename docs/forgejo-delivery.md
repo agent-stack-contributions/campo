@@ -146,6 +146,8 @@ pull request per pass, when every condition holds on the exact current head:
 
 - the base is `main`, the PR isn't a draft, it's mergeable, it comes from the same
   repository, and `campo-merge` didn't author it;
+- it isn't a `campo-sync/` PR: `campo sandbox repo sync` lands those itself with a
+  fast-forward;
 - an APPROVED review of that head exists from an account that's neither the author,
   `campo-merge`, nor the author's own Paperclip agent (`pc-<uuid>` logins map to agents;
   two logins of one agent count once);
