@@ -177,3 +177,75 @@ and their track record starts a new period.
 
 The `staff` commands don't write host state. Agents hired before this change keep their
 model through `agent_models` until the owner confirms their seniority and catalog key.
+
+### Rotate managed slot Dashboard tokens
+
+Rotate these tokens after upgrading from a revision that served them in the slot
+Dashboard page. First deploy a revision that sets `HERMES_DASHBOARD_PUBLIC_URL` on all
+slot Dashboards. The reserved `dashboard.invalid` address enables the Hermes login gate
+without exposing a new hostname or changing Paperclip's loopback admin address. Don't
+start a replacement token on a Dashboard that lacks the gate.
+
+Before deleting any files, stage an upgrade to a different revision that also has the
+login gate. For example, use the revision containing this runbook if the sandbox is
+running an earlier gated revision. Applying the same revision doesn't render the team
+again, so it won't regenerate the files.
+
+During an operator maintenance window, pause managed profile changes and capacity
+growth. In the sandbox guest, use `/home/campo.guest/.local/share/campo` as the base
+directory. Read the slot UIDs and admin ports from `slots` in
+`private/team/hermes-profile-policy.json` and from `private/team/hermes-runtimes.json`.
+Include parked slots and UID 11001 if present (the first managed slot, referenced by
+`HERMES_ADMIN_TOKEN_FILE`.
+
+For each running Dashboard, confirm that `HERMES_DASHBOARD_PUBLIC_URL` is
+`https://dashboard.invalid` and run the unauthenticated status check below before
+removing any files. Don't dump the container environment. Note the container ID so you
+can check that the upgrade made a new one. From the guest, stop and remove the Dashboard
+containers. For example, for UID 11001 (replace the service with each service from your
+inventory):
+
+```sh
+cd /home/campo.guest/.local/share/campo/stack/paperclip
+docker compose --project-name campo-sandbox-paperclip \
+  -f upstream/docker/docker-compose.yml -f compose.yaml -f site.compose.yaml \
+  stop slot-11001-dashboard
+docker compose --project-name campo-sandbox-paperclip \
+  -f upstream/docker/docker-compose.yml -f compose.yaml -f site.compose.yaml \
+  rm -f slot-11001-dashboard
+```
+
+Don't remove volumes or worker containers. Removing the Dashboard containers makes the
+upgrade create new file mounts. A restart alone can keep the old file mounted.
+
+Still in the guest, remove both `private/team/secrets/dashboard-<uid>` (Paperclip's
+copy) and `private/team/secrets/dashboard-<uid>.dashboard` (the Dashboard's copy) for
+each UID, before starting the apply. Don't copy their contents into backups, terminal
+output, or logs. The render creates each missing file. If you remove the Paperclip copy
+alone, the Dashboard copy still holds the old token.
+
+From the host, deploy the staged revision by
+[applying the sandbox config](sandbox.md#update-an-existing-sandbox). The apply stops
+the VM to take a disk snapshot. After it succeeds, confirm each Dashboard has a new
+container ID with a creation time after its replacement token file.
+
+If the apply fails or restores a snapshot, verify that the login gate is still in place
+and stop any affected Dashboards. Restoring a snapshot replaces the guest disk: a
+snapshot taken before deletion can bring back retired tokens. Restrict access to all
+such snapshots until Campo prunes them. Campo keeps the previous release snapshot until
+the next update. Don't copy retired credentials back into use. Repeat the rotation
+before resuming work, or keep those Dashboards stopped.
+
+For each slot, verify that Paperclip can make an authenticated `GET /api/status` request
+using its configured token file. Expect HTTP 200; keep the token out of command
+arguments and discard the response body. Have Quality run the following from a worker on
+the shared loopback (replace `18643` with the slot's admin port):
+
+```sh
+curl --silent --show-error --output /dev/null --write-out '%{http_code}\n' \
+  http://127.0.0.1:18643/api/status
+```
+
+Expect HTTP 401 or 403, not HTTP 200 or a connection failure. Record slot IDs and
+pass/fail results. Return parked slots to their previous state and resume profile
+changes after all checks pass.
