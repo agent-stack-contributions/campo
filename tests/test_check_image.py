@@ -16,7 +16,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "qualification/check/campo-check"
 # Baseline offline-container failures tracked in CAM-65; lower as CAM-65 fixes them.
-KNOWN_FAILURE_CAP = 17
+KNOWN_FAILURE_CAP = 7
 ENTRY_FIELDS = {"id", "reason", "follow_up", "owner", "remove_when"}
 
 
@@ -37,10 +37,21 @@ def git(cwd, *args):
 
 
 def make_prefix(tmp_path, tree_text="tree"):
+    """A stand-in for the installed check prefix and its pinned venv python.
+
+    campo-check runs the nested `python -m pytest` through clean_env(), which
+    strips the ambient environment. The installed prefix venv's python imports
+    pytest from its own site-packages, so this stand-in must be just as
+    self-contained: it carries the running interpreter's import path.
+    """
     prefix = tmp_path / "prefix"
     (prefix / "venv/bin").mkdir(parents=True)
     wrapper = prefix / "venv/bin/python"
-    wrapper.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    dirs = (str(e) for e in sys.path if e and Path(e).is_dir())
+    import_path = ":".join(dict.fromkeys(dirs))
+    wrapper.write_text(
+        f'#!/bin/sh\nexport PYTHONPATH="{import_path}"\nexec "{sys.executable}" "$@"\n'
+    )
     wrapper.chmod(0o755)
     (prefix / "MANIFEST").write_text(tree_text)
     return prefix
