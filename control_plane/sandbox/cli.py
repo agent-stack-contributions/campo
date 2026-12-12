@@ -639,6 +639,7 @@ class Sandbox:
                     "agent_approvals": config.get("agent_approvals", approvals.DEFAULT),
                     "actions": config.get("actions"),
                     "delivery": config.get("delivery"),
+                    "sandbox_name": self.name.removeprefix("campo-"),
                     "routing": config.get("routing"),
                     "external_vault": bool(config.get("vault")),
                     "files": config.get("files") or {},

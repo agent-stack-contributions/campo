@@ -79,7 +79,7 @@ class Place:
 
 
 @dataclass(frozen=True)
-class Options:
+class Options:  # pylint: disable=too-many-instance-attributes
     """Everything one `ExecStart` line needs, with the secrets kept out of it."""
 
     place: Place
@@ -89,6 +89,8 @@ class Options:
     environment: Path = Path("/dev/null")
     main_check_timeout: float = 30.0
     owner_gated: str = ""
+    autonomous_merge: bool = False
+    sandbox: str = ""
 
     def merge_command(self) -> str:
         """The merge service's command line: it needs the lead, to tell of a red main."""
@@ -115,10 +117,16 @@ class Options:
             ("--company", self.place.company),
             ("--project", self.place.project),
             ("--reviewer-pool", self.reviewer_pool),
+            ("--landing", "merge" if self.autonomous_merge else "export"),
+            ("--landing-sweep-stamp", f"/var/lib/{UNIT}/land-task-sweep-v1"),
         ]
         if self.lead:
             forwarded.append(("--lead", self.lead))
         forwarded.append(("--sla-hours", f"{self.sla_hours:g}"))
+        if self.sandbox:
+            forwarded.append(("--sandbox", self.sandbox))
+        if self.owner_gated:
+            forwarded.append(("--owner-gated", self.owner_gated))
         staged = self.environment.parent / routing_config.STAGED
         if staged.is_file():
             # Staged by `routing.config.stage` only while routing is enabled.
@@ -145,6 +153,8 @@ Type=oneshot
 WorkingDirectory={install.ROOT}
 EnvironmentFile={options.environment}
 ExecStart={options.command()}
+StateDirectory={UNIT}
+StateDirectoryMode=0700
 UMask=0077
 NoNewPrivileges=true
 """
@@ -262,7 +272,12 @@ def _stage_owner_gated(private: Path, conf: dict[str, Any]) -> str:
 
 
 def credentials(
-    private: Path, conf: dict[str, Any], api: Any, routing: Any = None
+    private: Path,
+    conf: dict[str, Any],
+    api: Any,
+    routing: Any = None,
+    *,
+    sandbox: str = "",
 ) -> Options | None:
     """Write the service's environment file and describe its command line.
 
@@ -344,6 +359,8 @@ def credentials(
         # hour if the runner stops posting checks on main.
         main_check_timeout=float(conf.get("main_check_timeout", 30.0)),
         owner_gated=gated,
+        autonomous_merge=bool(conf.get("autonomous_merge")),
+        sandbox=sandbox,
     )
 
 
@@ -384,6 +401,8 @@ def apply(  # noqa: PLR0913 -- the apply request's own pieces
     directory: Path = Path("/etc/systemd/system"),
     forge: Callable[[], Any] | None = None,
     routing: Any = None,
+    *,
+    sandbox: str = "",
 ) -> str:
     """Reconcile the guest timer with the operator's `delivery:` block.
 
@@ -397,7 +416,9 @@ def apply(  # noqa: PLR0913 -- the apply request's own pieces
         disable(directory)
         apply_merge(conf, private, None, directory, forge)
         return "disabled"
-    options = credentials(private, conf, api or owner(private), routing)
+    options = credentials(
+        private, conf, api or owner(private), routing, sandbox=sandbox
+    )
     if options is None:
         disable(directory)
         apply_merge(conf, private, None, directory, forge)
@@ -410,7 +431,11 @@ def apply(  # noqa: PLR0913 -- the apply request's own pieces
 def apply_guest(request: dict[str, Any], private: Path, vars_: dict[str, Any]) -> None:
     """Reconcile delivery timers and routing labels from a guest apply request."""
     outcome = apply_from_inventory(
-        request.get("delivery"), private, vars_, routing=request.get("routing")
+        request.get("delivery"),
+        private,
+        vars_,
+        routing=request.get("routing"),
+        sandbox=request.get("sandbox_name", ""),
     )
     if request.get("delivery"):
         print(f"Delivery reconciler: {outcome}.")
@@ -425,6 +450,7 @@ def apply_from_inventory(
     vars_: dict[str, Any],
     *,
     routing: dict[str, Any] | None = None,
+    sandbox: str = "",
 ) -> str:
     """Reconcile delivery timers using the sandbox's saved Forgejo endpoint."""
     from urllib.parse import urlsplit
@@ -437,4 +463,5 @@ def apply_from_inventory(
         private,
         forge=lambda: sandbox_forge.local_forge(urlsplit(endpoint).port or 0),
         routing=routing,
+        sandbox=sandbox,
     )

@@ -4,7 +4,7 @@ When an author pushes to a pull request, nobody tells the reviewer. A review of 
 commit no longer counts, because Forgejo marks it stale when the head moves. This check
 reads one repository's open pull requests and drives each one to its next action in
 Paperclip: a review task for the new head, the author woken when a reviewer requests
-changes, or the lead woken when an approved head may land.
+changes, or the tracker updated to say who lands an approved head.
 
 This check never approves, never merges and never writes a branch. Landing is
 `campo-merge`'s job, behind the owner's opt-in (CAM-79).

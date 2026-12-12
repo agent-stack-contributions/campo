@@ -42,7 +42,8 @@ from urllib.parse import urlencode
 
 from control_plane.clients.forgejo import ForgejoClient, paginate
 from control_plane.clients.http import ClientError
-from control_plane.review_wake import reconcile, states
+from control_plane.review_wake import board, states
+from control_plane.review_wake.auth import paperclip_from_env
 
 Call = Callable[..., Any]
 LIMIT = 100
@@ -167,7 +168,13 @@ def _shape(pull: dict[str, Any], repository: str, merger: str, branch: str) -> s
     return ""
 
 
-def _judged(pull: dict[str, Any], reviews: list[dict[str, Any]], merger: str) -> str:
+def _judged(
+    pull: dict[str, Any],
+    reviews: list[dict[str, Any]],
+    merger: str,
+    *,
+    owner_pending: bool,
+) -> str:
     """Why the reviews on the head do not allow a merge; else ''."""
     head, author = states.head_of(pull), states.author(pull)
     verdicts = _verdicts(reviews, head)
@@ -182,6 +189,7 @@ def _judged(pull: dict[str, Any], reviews: list[dict[str, Any]], merger: str) ->
         row
         for row in (pull.get("requested_reviewers") or [])
         if str(row.get("login") or "") not in approved_logins
+        and not (owner_pending and row.get("login") == "owner")
     ]
     if pending_reviewers or pull.get("requested_reviewers_teams"):
         return "an official review request is still open"
@@ -209,6 +217,29 @@ class Facts:
     owner_globs: tuple[str, ...] = OWNER_GATED
 
 
+def ready(
+    facts: Facts,
+    *,
+    repository: str,
+    merger: str = MERGER,
+    branch: str = BRANCH,
+    for_export: bool = False,
+) -> Decision:
+    """Judge one head. Export leaves the sandbox CODEOWNERS review to the owner."""
+    pull, head = facts.pull, states.head_of(facts.pull)
+    owned = touched(facts.files, facts.owner_globs)
+    why = _shape(pull, repository, merger, branch) or _judged(
+        pull, facts.reviews, merger, owner_pending=for_export and bool(owned)
+    )
+    if why:
+        return Decision(False, why)
+    if states.check(facts.statuses, head) != "success":
+        return Decision(False, f"{states.CHECK} is not success on {head}")
+    if owned and not for_export:
+        return Decision(False, "owner-gated paths: " + ", ".join(owned))
+    return Decision(True, f"approved and green at {head}")
+
+
 def eligible(
     facts: Facts,
     *,
@@ -217,21 +248,10 @@ def eligible(
     merger: str = MERGER,
     branch: str = BRANCH,
 ) -> Decision:
-    """The merge predicate. Pure: the same facts always give the same answer."""
+    """Keep the merge kill switch outside the shared readiness rules."""
     if not enabled:
         return Decision(False, "delivery.autonomous_merge is off")
-    pull, head = facts.pull, states.head_of(facts.pull)
-    why = _shape(pull, repository, merger, branch) or _judged(
-        pull, facts.reviews, merger
-    )
-    if why:
-        return Decision(False, why)
-    if states.check(facts.statuses, head) != "success":
-        return Decision(False, f"{states.CHECK} is not success on {head}")
-    owned = touched(facts.files, facts.owner_globs)
-    if owned:
-        return Decision(False, "owner-gated paths: " + ", ".join(owned))
-    return Decision(True, f"approved and green at {head}")
+    return ready(facts, repository=repository, merger=merger, branch=branch)
 
 
 def main_state(
@@ -286,8 +306,8 @@ class Conf:
     """Where `campo-merge` works and whom it tells."""
 
     slug: str
-    company: str
-    project: str
+    company_id: str
+    project_id: str
     lead: str
     enabled: bool = True
     timeout: float = MAIN_CHECK_TIMEOUT
@@ -298,11 +318,11 @@ class Conf:
 
 def pause(paperclip: Call, conf: Conf, head: str, why: str) -> None:
     """Open the fix-or-revert issue for a red head of `main`, once per head."""
-    for existing in open_pauses(paperclip, conf.company, conf.project):
+    for existing in open_pauses(paperclip, conf.company_id, conf.project_id):
         if _is_pause(existing, head):
             return
     issue = paperclip(
-        f"/api/companies/{conf.company}/issues",
+        f"/api/companies/{conf.company_id}/issues",
         {
             "title": f"main is red at {head[:12]}: fix or revert",
             "description": (
@@ -312,7 +332,7 @@ def pause(paperclip: Call, conf: Conf, head: str, why: str) -> None:
                 f"`{states.CHECK}` is green on the head of `{BRANCH}`.\n\n"
                 f"<!-- campo:{PAUSE_PREFIX}{head} -->"
             ),
-            "projectId": conf.project,
+            "projectId": conf.project_id,
             "assigneeAgentId": conf.lead,
             "status": "todo",
             "idempotencyKey": f"{PAUSE_PREFIX}{head}",
@@ -342,7 +362,7 @@ def guard_main(forge: ForgejoClient, paperclip: Call, conf: Conf, now: datetime)
     if where in ("red", "missing"):
         pause(paperclip, conf, head, where)
         return f"paused: {states.CHECK} is {where} on {BRANCH} at {head}"
-    rows = open_pauses(paperclip, conf.company, conf.project)
+    rows = open_pauses(paperclip, conf.company_id, conf.project_id)
     if where == "green":
         for row in rows:
             paperclip(f"/api/issues/{row['id']}", {"status": "done"}, "PATCH")
@@ -350,7 +370,7 @@ def guard_main(forge: ForgejoClient, paperclip: Call, conf: Conf, now: datetime)
     return f"paused: {BRANCH} at {head} is not green yet" if rows else ""
 
 
-def land(forge: ForgejoClient, conf: Conf, pull: dict[str, Any]) -> str:
+def land(forge: ForgejoClient, conf: Conf, pull: dict[str, Any]) -> tuple[str, str]:
     """Evaluate one pull request and merge it on its evaluated head, or say why not."""
     base = f"/repos/{conf.slug}/pulls/{pull['number']}"
     # The list view's `mergeable` can be stale: judge the pull request itself.
@@ -365,13 +385,13 @@ def land(forge: ForgejoClient, conf: Conf, pull: dict[str, Any]) -> str:
     )
     verdict = eligible(facts, repository=conf.slug, enabled=conf.enabled)
     if not verdict.ok:
-        return f"held: {verdict.reason}"
+        return head, f"held: {verdict.reason}"
     response = forge.request(
         "POST", f"{base}/merge", {"Do": "merge", "head_commit_id": head}
     )
     if not 200 <= response.status < 300:
-        return f"refused: HTTP {response.status}"
-    return f"merged at {head}"
+        return head, f"refused: HTTP {response.status}"
+    return head, f"merged at {head}"
 
 
 def run(
@@ -387,11 +407,17 @@ def run(
     for pull in paginate(forge, f"/repos/{conf.slug}/pulls?state=open"):
         key = f"PR-{pull['number']}@{states.head_of(pull)}"
         try:
-            done[key] = land(forge, conf, pull)
+            head, result = land(forge, conf, pull)
         except (ClientError, RuntimeError, OSError, ValueError) as error:
-            done[key] = f"{reconcile.FAILED}: {error}"
+            done[key] = f"failed: {error}"
             continue
-        if done[key].startswith("merged"):
+        key = board.key(pull["number"], head)
+        done[key] = result
+        try:
+            board.report_merge(paperclip, conf, pull, head, result)
+        except (RuntimeError, OSError, ValueError) as error:
+            done[f"{key}:tracker"] = f"failed: {error}"
+        if result.startswith("merged"):
             # One landing per pass: the next pull request is judged against the
             # new `main`, and a bad merge stops at one.
             break
@@ -424,11 +450,11 @@ def main() -> None:
     )
     # Tokens come from the environment so they never appear in a command line.
     forge = ForgejoClient(args.forgejo, os.environ["CAMPO_MERGE_TOKEN"])
-    paperclip = reconcile.paperclip_from_env()
+    paperclip = paperclip_from_env()
     result = run(forge, paperclip, conf)
     json.dump(result, sys.stdout, indent=2)
     sys.stdout.write("\n")
-    if any(value.startswith(reconcile.FAILED) for value in result.values()):
+    if any(value.startswith("failed") for value in result.values()):
         sys.exit(1)
 
 

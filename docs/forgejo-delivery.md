@@ -122,10 +122,32 @@ The test's bridge network binds Forgejo to loopback. Candidate execution has no 
 The trusted test driver can administer its fixture and Docker; candidate code has
 neither access. The test removes its container and data volume on exit.
 
+## Who lands a pull request
+
+By default, the owner lands changes. When an independent reviewer approves the current
+commit and `campo/check` passes, the delivery tracker gets the `campo:ready-to-export`
+label. The tracker comment gives the owner a command like this one:
+
+```sh
+./campo sandbox repo export work --ref my-app=feature \
+  --expect my-app=0123456789abcdef0123456789abcdef01234567 --out ../campo-handoff
+```
+
+The command checks that the branch still points to the reviewed commit. A new commit
+clears the label and replaces the old instructions once the new commit passes review and
+checks. The comment lists any changed paths that need the owner. An open code-owner
+review request for those paths doesn't hold up the export. Other open review requests
+and requests for changes still count.
+
+With `autonomous_merge: true`, the tracker tells you that the merge timer takes over.
+Changes to paths that need the owner still get the export label and command once ready.
+Neither mode creates a `Land PR` task. The first delivery pass after the upgrade closes
+old tasks of that kind and points to the tracker.
+
 ## Autonomous merge (`delivery.autonomous_merge`)
 
-Off by default. The `reference` sandbox turns it on in its `delivery:` block, next to
-the `lead` it needs:
+To let the timer land changes, set `autonomous_merge: true` in the `delivery:` block and
+name a `lead`:
 
 ```yaml
 delivery:

@@ -50,6 +50,11 @@ def _create(api: Call, target: Any, payload: dict[str, Any]) -> dict[str, Any]:
 def tracker(api: Call, target: Any, pull: dict[str, Any]) -> dict[str, Any]:
     """The one delivery issue for a pull request: one per PR, reused forever."""
     number = pull["number"]
+    existing = find_tracker(
+        api, target.company_id, target.project_id, target.slug, number
+    )
+    if existing is not None:
+        return existing
     return _create(
         api,
         target,
@@ -57,7 +62,7 @@ def tracker(api: Call, target: Any, pull: dict[str, Any]) -> dict[str, Any]:
             "title": f"Delivery PR #{number}: {pull.get('title', '')}"[:200],
             "description": (
                 f"Delivery tracker for pull request #{number} of "
-                f"`{target.owner}/{target.repo}`. One task per head; this issue is "
+                f"`{target.slug}`. One task per head; this issue is "
                 "reassigned as ownership of the head moves between agents."
             ),
             "projectId": target.project_id,
@@ -92,7 +97,6 @@ def provide(
     target: Any,
     task: Head,
     assignee: str,
-    purpose: str = "review",
 ) -> tuple[str, dict[str, Any]]:
     """Ensure a head's task exists, open and assigned; report what changed.
 
@@ -100,34 +104,21 @@ def provide(
     caller can report the same thing whether the task is new or already there.
     """
     number, head, where = task.number, task.head, task.where
-    suffix = "" if purpose == "review" else f":{purpose}"
     payload: dict[str, Any] = {
-        "title": (
-            f"Review PR #{number} at {head[:12]}"
-            if purpose == "review"
-            else f"Land PR #{number} at {head[:12]}"
-        ),
+        "title": f"Review PR #{number} at {head[:12]}",
         "description": (
             f"Pull request #{number} of `{target.owner}/{target.repo}` is at commit "
-            f"`{head}` and "
-            + (
-                "needs an independent review. Approve it, or request changes with "
-                "the exact reason -- the author is woken with your review ID."
-                if purpose == "review"
-                else "carries an independent approval, so it may land. `campo/check` "
-                "must be green on this exact commit."
-            )
+            f"`{head}` and needs an independent review. Approve it, or request "
+            "changes with the exact reason -- the author is woken with your review ID."
         ),
         "projectId": target.project_id,
         "parentId": where["id"],
         "assigneeAgentId": assignee,
         "status": "todo",
-        "idempotencyKey": key(number, head) + suffix,
+        "idempotencyKey": key(number, head),
         "allowDuplicate": True,
     }
-    if purpose == "review":
-        # The stage and the rule that make `in_review` legal on this task.
-        payload.update(policy.review_policy(assignee, author_agent(task.pull)))
+    payload.update(policy.review_policy(assignee, author_agent(task.pull)))
     issue = _create(api, target, payload)
     if issue.get("status") in states.DONE:
         api(
@@ -149,7 +140,7 @@ def provide(
 
 def ensure(api: Call, target: Any, task: Head, assignee: str) -> str:
     """The review wake for one head, as an action name."""
-    action, _ = provide(api, target, task, assignee, "review")
+    action, _ = provide(api, target, task, assignee)
     return action
 
 
@@ -164,7 +155,7 @@ def comment_once(api: Call, issue_id: str, body: str, mark: str) -> str:
     """Post a note once. `mark` names the transition, so a rerun stays quiet."""
     note = f"{body}\n\n<!-- {mark} -->"
     for row in api(f"/api/issues/{issue_id}/comments") or []:
-        if mark in str(row.get("body") or ""):
+        if f"<!-- {mark} -->" in str(row.get("body") or ""):
             return ""
     res = api(
         f"/api/issues/{issue_id}/comments",
@@ -184,7 +175,7 @@ def close(api: Call, issue: dict[str, Any], body: str, mark: str) -> None:
     comment_once(api, issue["id"], body, mark)
 
 
-def _list_issues(
+def list_issues(
     api: Call, company_id: str, params: dict[str, Any]
 ) -> list[dict[str, Any]]:
     """List company issues across all pages, failing loudly if PAGE_BOUND is hit.
@@ -220,13 +211,57 @@ def _list_issues(
     )
 
 
+def find_tracker(
+    api: Call, company: str, project: str, slug: str, number: int
+) -> dict[str, Any] | None:
+    """Find the repository's tracker even when Paperclip drops idempotencyKey."""
+    prefix = f"Delivery tracker for pull request #{number} of `{slug}`."
+    rows = list_issues(
+        api, company, {"projectId": project, "q": f"Delivery PR #{number}"}
+    )
+    return next(
+        (
+            row
+            for row in rows
+            if row.get("projectId") == project
+            and str(row.get("description") or "").startswith(prefix)
+        ),
+        None,
+    )
+
+
+def report_merge(
+    api: Call, conf: Any, pull: dict[str, Any], head: str, result: str
+) -> None:
+    """Record each head's merge outcome without a new task."""
+    merged = result.startswith("merged")
+    where = (
+        tracker(api, conf, pull)
+        if merged
+        else find_tracker(
+            api, conf.company_id, conf.project_id, conf.slug, pull["number"]
+        )
+    )
+    if not where:
+        return
+    task = Head(pull, head, where)
+    comment_once(
+        api,
+        where["id"],
+        f"`campo-merge` at `{head}`: {result}.",
+        task.stamp("merged" if merged else "merge-" + result),
+    )
+    if merged and where.get("status") not in states.DONE:
+        api(f"/api/issues/{where['id']}", {"status": "done"}, "PATCH")
+
+
 def children(api: Call, target: Any, where: dict[str, Any]) -> list[dict[str, Any]]:
     """The tasks under a tracker, found by parent.
 
     The company issue list is asked for this parent and the answer is filtered
     again here, so a server that ignores the filter still yields the right tasks.
     """
-    rows = _list_issues(api, target.company_id, {"parentId": where["id"]})
+    rows = list_issues(api, target.company_id, {"parentId": where["id"]})
     return [row for row in rows if row.get("parentId") == where["id"]]
 
 
@@ -254,7 +289,7 @@ def backfill(api: Call, target: Any, reviewer: str, lead: str = "") -> list[str]
     the issue's own assignee or creator.
     """
     touched = []
-    for row in _list_issues(api, target.company_id, {"projectId": target.project_id}):
+    for row in list_issues(api, target.company_id, {"projectId": target.project_id}):
         if row.get("projectId") != target.project_id or (
             row.get("executionPolicy") and row.get("reviewPolicy")
         ):

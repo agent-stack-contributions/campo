@@ -163,6 +163,17 @@ def test_the_timer_is_armed_with_a_oneshot_and_left_alone_when_unchanged(
     ]
 
 
+def test_delivery_mode_uses_the_same_config_as_the_merge_timer(tmp_path):
+    from dataclasses import replace
+
+    base = replace(options(tmp_path), sandbox="work", owner_gated="/etc/gated.json")
+    assert "--landing export" in base.command()
+    assert "--landing merge" in replace(base, autonomous_merge=True).command()
+    assert "--sandbox work" in base.command()
+    assert "--owner-gated /etc/gated.json" in base.command()
+    assert "--landing-sweep-stamp /var/lib/" in base.command()
+
+
 def test_disabling_stops_the_timer_and_removes_both_units(tmp_path, monkeypatch):
     calls: list[list[str]] = []
     fake_run(monkeypatch, calls)
