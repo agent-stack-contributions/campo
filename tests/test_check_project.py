@@ -8,6 +8,10 @@ from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
 
+import pytest
+
+from tests import test_check_image as check_image_tests
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "qualification/check/campo-check"
 
@@ -225,3 +229,49 @@ def test_project_installs_locked_wheel_and_reports_green_and_red(tmp_path):
     red_data = json.loads(red.read_text())
     assert red_data["results"] == {"check": "fail", "install": "pass"}
     assert red_data["unlisted_failures"] == ["check"]
+
+
+def test_run_checks_pin_in_exported_commit_for_bare_repo(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Forgejo Actions passes a bare repository to `campo-check run`."""
+    prefix = check_image_tests.make_prefix(tmp_path)
+    repo = check_image_tests.make_repo(tmp_path, prefix, check_image_tests.PASSING)
+    bare = tmp_path / "bare.git"
+    _git(tmp_path, "clone", "--bare", str(repo), str(bare))
+
+    report = tmp_path / "bare-report.json"
+    code = check.main(
+        [
+            "--prefix",
+            str(prefix),
+            "run",
+            "HEAD",
+            "--source",
+            str(bare),
+            "--output",
+            str(report),
+        ]
+    )
+    assert code == 0
+    assert json.loads(report.read_text())["unlisted_failures"] == []
+
+    # A bare repo without the Campo pin still exits 3 with the project hint.
+    unpinned = _make_project_repo(tmp_path, None)
+    bare_unpinned = tmp_path / "unpinned.git"
+    _git(tmp_path, "clone", "--bare", str(unpinned), str(bare_unpinned))
+    capsys.readouterr()
+    code_unpinned = check.main(
+        [
+            "--prefix",
+            str(prefix),
+            "run",
+            "HEAD",
+            "--source",
+            str(bare_unpinned),
+            "--output",
+            str(tmp_path / "unpinned.json"),
+        ]
+    )
+    assert code_unpinned == 3
+    assert "has no Campo pin" in capsys.readouterr().err

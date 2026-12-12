@@ -238,19 +238,19 @@ def export_commit(source, rev, wanted, scratch):
 def run_command(args):
     source = Path(args.source).resolve()
     prefix = Path(args.prefix)
-    # Finding 2: a repository without Campo's pin is not a broken environment, it
-    # is the wrong subcommand. Say so, and never fall back to checking nothing.
-    if not (source / PIN).is_file():
-        raise EnvironmentUnusable(
-            f"this repository has no Campo pin ({PIN}); use `campo-check project` "
-            "from your workflow (see examples/project)"
-        )
     preflight(source, prefix)
     resolved = resolve(source, args.rev)
     wanted = resolved.stdout.strip()
     scratch = make_scratch()
     try:
         clone, commit = export_commit(source, args.rev, wanted, scratch)
+        # Check the exported commit rather than the source path: Forgejo Actions
+        # fetches into a bare repository that has no working tree on disk.
+        if not (clone / PIN).is_file():
+            raise EnvironmentUnusable(
+                f"this repository has no Campo pin ({PIN}); use `campo-check project` "
+                "from your workflow (see examples/project)"
+            )
         tree = pinned_tree(clone)
         if installed_tree(prefix) != tree:
             raise EnvironmentUnusable(
