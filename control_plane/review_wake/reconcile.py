@@ -19,7 +19,7 @@ and the matching rule runs:
     the approval no longer reaches it. Treat the head as needing review, and
     close the task for the superseded head.
 ``approved``
-    The newest live verdict on the head approves it. Wake the lead to land it.
+    The newest live verdict on the head approves it. Report who lands it on the tracker.
     This check never merges; landing is `campo-merge`'s job and stays behind the
     owner's opt-in.
 ``stalled``
@@ -41,10 +41,11 @@ from typing import Any
 from urllib.parse import urlencode
 
 from control_plane.identity_score import FILENAME
-from control_plane.review_wake import board, pool, routing, states
+from control_plane.review_wake import board, landing, merge, pool, routing, states
 from control_plane.review_wake.auth import Call as Call
 from control_plane.review_wake.auth import http as http
 from control_plane.review_wake.auth import paperclip_from_env as paperclip_from_env
+from control_plane.review_wake.landing import Mode as LandingMode
 from control_plane.routing import router
 
 # Forgejo caps a page at 50 by default. Paging stops at the first short page.
@@ -57,7 +58,7 @@ SLA_HOURS = 24.0
 
 
 @dataclass(frozen=True)
-class Target:
+class Target:  # pylint: disable=too-many-instance-attributes
     """One Forgejo repository paired with one Paperclip project."""
 
     slug: str
@@ -68,6 +69,7 @@ class Target:
     sla_hours: float = SLA_HOURS
     # Built once per pass from Paperclip (`pool.build`); never configured.
     roster: pool.Roster | None = field(default=None, compare=False)
+    landing: LandingMode = field(default_factory=LandingMode)
 
     @property
     def owner(self) -> str:
@@ -110,7 +112,7 @@ def reviewer(pull: dict[str, Any], target: Target) -> str:
 
 
 def _lead(target: Target) -> str:
-    """The agent that lands approved heads: the configured lead, else the best reviewer."""
+    """The configured lead, or the best reviewer, for stalled heads."""
     if target.lead:
         return target.lead
     roster = target.roster
@@ -203,7 +205,7 @@ def _check_failed(
     author = board.author_agent(task.pull)
     note = (
         f"{verdict.reason} Push the fix: a green check on the new head lets "
-        "the lead land it."
+        "delivery continue."
     )
     if not author:
         # A human author cannot be woken through Paperclip, so tell the lead once.
@@ -216,17 +218,6 @@ def _check_failed(
     board.assign(paperclip, task.where, author)
     board.comment_once(paperclip, task.where["id"], note, task.stamp("check-failed"))
     return states.CHECK_FAILED
-
-
-def _approved(
-    paperclip: Call, target: Target, task: board.Head
-) -> tuple[str, dict[str, Any]]:
-    """Wake the lead to land an approved head. Merging stays outside this check."""
-    lead = _lead(target)
-    if not lead or lead == board.author_agent(task.pull):
-        raise RuntimeError("no eligible merger: the lead authored this pull request")
-    _, landed = board.provide(paperclip, target, task, lead, purpose="land")
-    return states.APPROVED, landed
 
 
 def _head_task(paperclip: Call, target: Target, task: board.Head) -> str:
@@ -275,24 +266,36 @@ def _policy(target: Target) -> states.Policy:
 def route_pull(
     paperclip: Call,
     target: Target,
-    pull: dict[str, Any],
     verdict: states.Verdict,
     now: datetime,
+    facts: merge.Facts,
 ) -> str:
     """Run the rule for this head's verdict and report what was done."""
+    pull = facts.pull
     state = verdict.state
     if state == states.DRAFT:
-        # A draft is not offered for review: no tracker, no task, no comment.
+        # A draft gets no new tracker; clear any marker it already has.
+        existing = board.find_tracker(
+            paperclip, target.company_id, target.project_id, target.slug, pull["number"]
+        )
+        if existing:
+            landing.clear(
+                paperclip,
+                target.company_id,
+                board.Head(pull, states.head_of(pull), existing),
+            )
         return states.DRAFT
     where = board.tracker(paperclip, target, pull)
     task = board.Head(pull, states.head_of(pull), where)
     action = state
+    if state == states.APPROVED:
+        landing.update(paperclip, target, task, facts)
+    else:
+        landing.clear(paperclip, target.company_id, task)
     if state in (states.NEEDS_REVIEW, states.STALE_APPROVAL):
         action = _review(paperclip, target, task)
     elif state == states.CHANGES_REQUESTED:
         action = _changes_requested(paperclip, task, verdict, target.roster)
-    elif state == states.APPROVED:
-        action, _ = _approved(paperclip, target, task)
     elif state == states.CHECK_FAILED:
         action = _check_failed(paperclip, task, verdict, target.roster)
     _supersede(paperclip, target, task)
@@ -338,6 +341,10 @@ def reconcile(
     except (RuntimeError, OSError, ValueError) as error:
         print(f"review-wake backfill skipped: {error}", file=sys.stderr)
     done: dict[str, str] = {}
+    try:
+        landing.sweep(paperclip, target, target.landing.sweep_stamp)
+    except (RuntimeError, OSError, ValueError) as error:
+        done["landing-sweep"] = f"{FAILED}: {error}"
     for pull in pages(forge, f"{route}/pulls?state=open"):
         head = pull["head"]["sha"]
         key = board.key(pull["number"], head)
@@ -345,7 +352,15 @@ def reconcile(
             rows = pages(forge, f"{route}/pulls/{pull['number']}/reviews")
             checks = pages(forge, f"{route}/commits/{head}/statuses")
             verdict = states.classify(pull, rows, checks, _policy(target), moment)
-            done[key] = route_pull(paperclip, target, pull, verdict, moment)
+            facts = merge.Facts(pull, rows, checks, [], target.landing.owner_globs)
+            if (
+                verdict.state == states.APPROVED
+                and states.check(checks, head) == "success"
+            ):
+                facts = landing.facts_for(
+                    forge, pages, f"{route}/pulls/{pull['number']}", facts
+                )
+            done[key] = route_pull(paperclip, target, verdict, moment, facts)
         except (RuntimeError, OSError, ValueError) as error:
             # One bad pull request (HTTP, network/URLError, timeout or JSON) must not
             # delay the others until the next run.
@@ -402,7 +417,15 @@ def main() -> None:
         required=True,
         help="routing pool (role) whose available members review heads",
     )
-    parser.add_argument("--lead", default="", help="agent that lands approved heads")
+    parser.add_argument("--lead", default="", help="agent told about stalled heads")
+    parser.add_argument("--landing", choices=("merge", "export"), default="export")
+    parser.add_argument(
+        "--sandbox", default="<name>", help="sandbox name for the export command"
+    )
+    parser.add_argument(
+        "--owner-gated", default="", help="JSON file listing owner-gated paths"
+    )
+    parser.add_argument("--landing-sweep-stamp", type=Path)
     parser.add_argument(
         "--sla-hours",
         type=float,
@@ -420,6 +443,14 @@ def main() -> None:
         args.reviewer_pool,
         lead=args.lead,
         sla_hours=args.sla_hours,
+        landing=landing.Mode(
+            args.landing,
+            args.sandbox,
+            merge.owner_gated_from(args.owner_gated)
+            if args.owner_gated
+            else merge.OWNER_GATED,
+            args.landing_sweep_stamp,
+        ),
     )
     # Tokens come from the environment so they never appear in a command line.
     forge = http(args.forgejo, "token " + os.environ["CAMPO_FORGEJO_TOKEN"])

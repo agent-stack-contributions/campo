@@ -4,6 +4,11 @@
 
 The owner must approve the first public release.
 
+- Stop opening `Land PR` tasks. When a reviewed commit passes its check, the tracker
+  shows `campo:ready-to-export` and a command for the owner. If automatic merging is on,
+  the timer lands changes that don't need the owner and reports the result on the
+  tracker. The first delivery pass closes old landing tasks.
+
 - Give every managed agent a default plain-English writing rule. Peers get it in the
   manager brief, the lead in its instructions, and the lead copies it to the teammates
   it hires. Agents also read their checkout's `AGENTS.md` for project writing rules. The
@@ -36,7 +41,7 @@ The owner must approve the first public release.
   `campo sandbox files <name>` reports each folder with warnings for a missing folder,
   wrong permissions or low free space, and `campo sandbox doctor` probes both
   directions. Host deployments use `stack_files_inputs` and `stack_files_outputs`.
-- Let `campo sandbox doctor` check the delivery reconciler a sandbox asked for: an
+- Let `campo sandbox doctor` check the timer that syncs pull requests with Paperclip: an
   enabled `delivery:` block makes doctor verify `campo-delivery-reconcile.timer` is
   active and `private/delivery/delivery.env` is mode `0600`, and a sandbox with no
   enabled block prints `SKIP`.
@@ -116,7 +121,7 @@ The owner must approve the first public release.
   revokes and reissues every enrolled agent token. A run still holding the old token
   gets 401 until then.
 - Run a second sandbox next to an existing one. New sandboxes avoid loopback ports saved
-  by stopped sandboxes. Campo refuses a vault directory or test SSH port that another
+  by stopped sandboxes. Campo refuses a notes directory or test SSH port that another
   sandbox already uses.
 - Open a reviewer task for every new pull request head with `campo_app.review_wake`. See
   [the review wake-up](docs/review-wake.md).

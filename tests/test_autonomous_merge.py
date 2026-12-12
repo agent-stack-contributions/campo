@@ -275,8 +275,14 @@ class Board:
 
     def __init__(self):
         self.issues = {}
+        self.comments = {}
 
     def __call__(self, path, body=None, method=None):
+        if path.endswith("/comments"):
+            rows = self.comments.setdefault(path, [])
+            if body is not None:
+                rows.append(body)
+            return rows
         if path.endswith("/issues") and body is not None:
             key = body["idempotencyKey"]
             self.issues.setdefault(key, {"id": key, "status": "todo", **body})

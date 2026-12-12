@@ -43,15 +43,20 @@ def review(state="APPROVED", commit=HEAD, **extra):
 
 
 class Forge:
-    def __init__(self, pulls, reviews, statuses=None):
+    def __init__(self, pulls, reviews, statuses=None, files=None):
         self.pulls, self.reviews = pulls, reviews
         self.statuses = statuses or []
+        self.files = files or []
 
     def __call__(self, path, body=None, method=None):
         if "/reviews" in path:
             return self.reviews if "page=1&" in path else []
         if "/statuses" in path:
             return self.statuses if "page=1&" in path else []
+        if "/files" in path:
+            return self.files if "page=1&" in path else []
+        if "?" not in path:
+            return next(p for p in self.pulls if path.endswith(f"/pulls/{p['number']}"))
         return self.pulls if "page=1&" in path else []
 
 
@@ -60,10 +65,17 @@ class Paperclip:
 
     def __init__(self):
         self.issues, self.comments, self.sent = {}, {}, []
+        self.labels = []
 
     def __call__(self, path, body=None, method=None):
         route = path.split("?")[0]
         self.sent.append((method or ("POST" if body else "GET"), path, body))
+        if route.endswith("/labels"):
+            if body is None:
+                return self.labels
+            label = {"id": f"label-{len(self.labels)}", **body}
+            self.labels.append(label)
+            return label
         if method == "PATCH":
             self.find(path).update(body)
             return self.find(path)
@@ -71,6 +83,8 @@ class Paperclip:
             if route.endswith("/comments"):
                 issue_id = route.split("/")[3]
                 return [{"body": text} for text in self.comments.get(issue_id, [])]
+            if route.startswith("/api/issues/"):
+                return self.find(route)
             return list(self.issues.values())
         if route.endswith("/comments"):
             issue_id = route.split("/")[3]
@@ -99,7 +113,16 @@ def pull(number=6, head=HEAD, **extra):
         "updated_at": NOW.isoformat(),
         "created_at": (NOW - timedelta(hours=2)).isoformat(),
     }
-    return {"number": number, "title": "t", "head": {"sha": head}, **stamps, **extra}
+    return {
+        "number": number,
+        "title": "t",
+        "state": "open",
+        "mergeable": True,
+        "base": {"ref": "main"},
+        "head": {"sha": head, "ref": "feature", "repo": {"full_name": TARGET.slug}},
+        **stamps,
+        **extra,
+    }
 
 
 def run(desk, pulls, reviews, target=TARGET, now=NOW):
@@ -142,18 +165,6 @@ def test_review_that_does_not_count_still_wakes_the_reviewer(rows):
     assert desk.one(f"PR-6@{HEAD}")["assigneeAgentId"] == AGENT
 
 
-def test_approved_head_wakes_the_lead_to_land_it():
-    desk = Paperclip()
-    target = mk(lead=LEAD)
-    result = run(desk, [pull()], [review()], target)
-    assert result == {f"PR-6@{HEAD}": "approved"}
-    land = desk.one(f"PR-6@{HEAD}:land")
-    assert land["assigneeAgentId"] == LEAD
-    assert land["parentId"] == desk.one("PR-6")["id"]
-    assert "executionPolicy" not in land
-    assert f"PR-6@{HEAD}" not in desk.issues
-
-
 def test_changes_requested_wakes_the_author_and_names_the_review():
     desk = Paperclip()
     author = {"login": "pc-" + AGENT.replace("-", "")}
@@ -185,14 +196,6 @@ def test_superseded_head_task_is_closed_once():
     before = len(desk.sent)
     run(desk, [pull(head=HEAD)], [])
     assert [method for method, _, _ in desk.sent[before:]].count("PATCH") == 0
-
-
-def test_superseded_land_task_is_closed_when_the_head_moves():
-    desk = Paperclip()
-    target = mk(lead=LEAD)
-    run(desk, [pull(head=HEAD)], [review()], target)
-    run(desk, [pull(head=OLD)], [review(commit=OLD, stale=True)], target)
-    assert desk.one(f"PR-6@{HEAD}:land")["status"] == "done"
 
 
 def test_a_stalled_head_is_nudged_once_then_escalated_once():
@@ -264,21 +267,6 @@ def test_network_and_json_errors_on_one_pr_do_not_stop_others(error):
     result = reconcile.reconcile(Flaky([pull(6), pull(7, OLD)], []), desk, TARGET, NOW)
     assert result[f"PR-6@{HEAD}"].startswith(reconcile.FAILED)
     assert result[f"PR-7@{OLD}"] == "open"
-
-
-def test_a_reviewed_head_posts_nothing_new_and_only_opens_the_land_task_once():
-    desk = Paperclip()
-    target = mk(lead=LEAD)
-    run(desk, [pull()], [review()], target)
-    written = len(desk.sent)
-    run(desk, [pull()], [review()], target)
-    second = [(method, path) for method, path, _ in desk.sent[written:]]
-    assert [row for row in second if row[0] == "PATCH"] == []
-    assert not any(
-        path.endswith("/comments") and body for _, path, body in desk.sent[written:]
-    )
-    assert set(desk.issues) == {"PR-6", f"PR-6@{HEAD}:land"}
-    assert not desk.bodies(desk.one("PR-6")["id"])
 
 
 def test_reopen_patches_before_commenting():
@@ -373,6 +361,8 @@ def test_each_open_pull_request_gets_its_own_task():
 
 def test_task_outside_project_is_refused():
     def elsewhere(path, body=None, method=None):
+        if "?" in path:
+            return []
         return {"id": "x", "status": "todo", "projectId": "other"}
 
     with pytest.raises(RuntimeError, match="outside"):
