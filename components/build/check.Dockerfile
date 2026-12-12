@@ -16,12 +16,13 @@ ENV MISE_DATA_DIR=/opt/campo-check/mise \
 USER root
 WORKDIR /src
 COPY mise.toml mise.lock requirements.lock requirements-sandbox.txt requirements-dev.txt requirements.yml package.json package-lock.json ./
+# Install mise under /opt/campo-check/bin so the final single-layer image ships it for pre-commit hooks.
 RUN set -eu; \
     mkdir -p /opt/campo-check/bin /opt/campo-check/ansible/collections; \
-    curl -fsSL -o /usr/local/bin/mise "https://github.com/jdx/mise/releases/download/v${MISE_VERSION}/mise-v${MISE_VERSION}-linux-x64"; \
-    echo "${MISE_SHA256}  /usr/local/bin/mise" | sha256sum -c -; \
-    chmod 0755 /usr/local/bin/mise; \
-    MISE_TRUSTED_CONFIG_PATHS=/src mise install --locked
+    curl -fsSL -o /opt/campo-check/bin/mise "https://github.com/jdx/mise/releases/download/v${MISE_VERSION}/mise-v${MISE_VERSION}-linux-x64"; \
+    echo "${MISE_SHA256}  /opt/campo-check/bin/mise" | sha256sum -c -; \
+    chmod 0755 /opt/campo-check/bin/mise; \
+    MISE_TRUSTED_CONFIG_PATHS=/src /opt/campo-check/bin/mise install --locked
 ENV PATH=/opt/campo-check/mise/shims:${PATH}
 RUN set -eu; \
     python -m venv /opt/campo-check/venv; \

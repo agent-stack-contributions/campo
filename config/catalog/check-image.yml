@@ -4,8 +4,8 @@
 # verified build (components/build/build.sh check TAG). Until an operator
 # records them, both stay "unbuilt" and the campo-check tree check exits 3.
 check_image:
-  image_id: sha256:899598156cea28b64c9fb387aa985be76cbf57cbf51b7faed9125a6724eacf6b
-  tree: sha256:21df4f63956c5b5886f7058ed6582b37eea94d908c7f30d8d5d3e26175b864f9
+  image_id: sha256:30bd9f6cee1b58bb610d2077cdc0d3e5412f50fb3e703baefed64eaf920567e5
+  tree: sha256:aac7132756891adb49eeed5a6915f003ba300163dc702b26ba0ef46274298649
   inputs:
     mise.toml: sha256:176cf636e11228e78a5d2ec042f5d762549b2a89c20cad6bf3072b37014d48f0
     mise.lock: sha256:8626dc5406b714f9cdcc1e24a1207eb86992bb282a52fa3e93aceb9f905dd888
@@ -15,8 +15,8 @@ check_image:
     package.json: sha256:71eb6470a3fb6fcf4b6b5512037401fc30783f21fbbb99653f134144ee2547ff
     package-lock.json: sha256:a71185c0a8ed37dc602a8abc1be9f095f1872af82efef88759330fc2b901fdd1
     requirements.yml: sha256:c8b3444440b4ec123b736e6ddf9552dbce80517fb21d65f66dd4f1ff24b33284
-    components/build/check.Dockerfile: sha256:fe3a8c2f6bb68245edd2a92557f466b9179f781a15deec20bd4d98bd4d456289
-    qualification/check/campo-check: sha256:51e2869cdd6315ecd2de843d62495c811d60ad7367a10cde2e82cb1065e374bf
+    components/build/check.Dockerfile: sha256:453af799526286420a92c55344910dd2143e96e3bafee1bdce7d4631f1a60e31
+    qualification/check/campo-check: sha256:6bc88c5185a44900ba591549a77bb37d66f3570d2049f4f3cbf408c573088202
     examples/repository/.vale.ini: sha256:07fb4438a1481131f458d47d149141b8bb48ffe4b27fc6365f953e253793fca6
     examples/repository/.vale/styles/config/vocabularies/project/accept.txt: sha256:b5f0b730c72b9cd98995e645ebd17a569ee27efb2f9892c0457dcbd4955b762d
     examples/repository/.vale/styles/config/vocabularies/project/reject.txt: sha256:2ab724f1e40f8e8da80e73688301c7d295e6d9ee27e2457a007c349c280f0fb1
