@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -222,26 +223,22 @@ def test_collect_changes_nothing(tmp_path, monkeypatch):
     monkeypatch.setattr(
         doctor, "forgejo_operator", lambda directory, origin=None: Operator()
     )
-    from control_plane.sandbox import lead_access
+    from control_plane.sandbox import access_check
 
-    monkeypatch.setattr(lead_access, "profile_token", lambda: "dev-token")
-    forge = Forge()
-    forge.logins["developer"] = "pc-" + LEAD.replace("-", "")
-    monkeypatch.setattr(check, "client", connect_to(forge))
+    access_check.save_status(
+        tmp_path,
+        {
+            "agent": LEAD,
+            "state": "ok",
+            "checked_at": int(time.time()),
+        },
+    )
     monkeypatch.setattr(team, "ORGANIZATION", REPO.split("/")[0])
     monkeypatch.setattr(doctor, "ROOT", tmp_path)
     monkeypatch.delenv("CAMPO_RUNNER_DOCKER_HOST", raising=False)
-    results = doctor.collect(tmp_path)
+    results = doctor.collect(tmp_path / "team")
     assert all(method == "GET" for method, _ in sent)
     assert not [item for item in results if not item.ok], results
-    # Besides reads, Forgejo gets only the shared check's refused scope probe: an edit of
-    # a comment that doesn't exist. Doctor never calls /user or creates a review.
-    assert not [p for _, p in forge.requests if p.endswith(("/user", "/reviews"))]
-    writes = [r for r in forge.requests if r[0] != "GET"]
-    assert [(m, p.rsplit("/", 2)[-2]) for m, p in writes if m == "PATCH"] == [
-        ("PATCH", "comments")
-    ]
-    assert all(p.endswith("/2147483647") for _, p in writes)
 
 
 def test_cli_exposes_doctor_and_exits_with_the_guest_status(tmp_path, monkeypatch):
@@ -264,9 +261,7 @@ def test_cli_exposes_doctor_and_exits_with_the_guest_status(tmp_path, monkeypatc
     assert calls[-1] == "doctor"
 
 
-def test_an_unreadable_lead_token_fails_that_role_and_the_rest_still_runs(
-    tmp_path, monkeypatch
-):
+def test_missing_access_status_fails_but_other_checks_still_run(tmp_path, monkeypatch):
     class Paperclip:
         def object(self, path):
             return {"leadAgentId": LEAD}
@@ -284,15 +279,9 @@ def test_an_unreadable_lead_token_fails_that_role_and_the_rest_still_runs(
     monkeypatch.setattr(doctor, "forgejo_operator", lambda d, origin=None: Operator())
     monkeypatch.setattr(team, "ORGANIZATION", REPO.split("/")[0])
     monkeypatch.setattr(doctor, "ROOT", tmp_path)
-    from control_plane.sandbox import lead_access
-
-    def broken():
-        raise RuntimeError("Sandbox Docker exec failed with exit 1.")
-
-    monkeypatch.setattr(lead_access, "profile_token", broken)
-    results = doctor.collect(tmp_path)
+    results = doctor.collect(tmp_path / "team")
     failed = [item for item in results if not item.ok]
-    assert [item.subject for item in failed] == ["role=developer capability=credential"]
+    assert [item.subject for item in failed] == ["standing lead credential"]
     assert any(item.service == "paperclip" for item in results)
     assert any(item.service == "check-environment" for item in results)
 

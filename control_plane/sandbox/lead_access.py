@@ -1,8 +1,10 @@
 """Use the project's Forgejo enrollment for the standing sandbox lead."""
 
 import json
+import time
 from importlib import import_module
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlsplit
 
 from control_plane.sandbox import team
@@ -40,7 +42,8 @@ path.chmod(0o600)
 ACCESS_MODULE = "components.forge.forgejo.agent-access.reconcile"
 
 
-def enroll(directory: Path, forge: Api, repository: str) -> None:
+def grant(directory: Path, repository: str, *, saved_only: bool = False) -> Any:
+    """Resolve the shared grant for the verified standing lead."""
     access = import_module(ACCESS_MODULE)
     policy = json.loads((directory / team.POLICY).read_text())
     access_policy = json.loads((directory / "forgejo-agent-access.json").read_text())
@@ -65,14 +68,14 @@ def enroll(directory: Path, forge: Api, repository: str) -> None:
             "The saved lead key is not bound to the standing Hermes gateway."
         )
     if access_policy.get("version") == 2:
-        enrollment = access.Enrollment.for_agent(
-            access_policy,
-            policy["companyId"],
-            policy["projectId"],
-            agent["id"],
-            agent.get("metadata") or {},
-        )
+        keys = (access_policy, policy["companyId"], policy["projectId"], agent["id"])
+        enrollment = access.Enrollment.for_agent(*keys, agent.get("metadata") or {})
+        if saved_only and enrollment != access.Enrollment.for_agent(*keys):
+            raise RuntimeError("The standing lead grant changed; apply it first.")
     else:
+        if saved_only:
+            raise RuntimeError("The standing lead needs the shared grant policy.")
+        # An older guest can restore its model before apply migrates the policy.
         enrollment = access.Enrollment.approved(
             access_policy,
             policy["companyId"],
@@ -84,16 +87,37 @@ def enroll(directory: Path, forge: Api, repository: str) -> None:
         raise RuntimeError(
             "The standing lead grant does not match the admitted repository."
         )
+    return enrollment
+
+
+def reconciler_for(directory: Path, origin: str, enrollment: Any) -> Any:
+    access = import_module(ACCESS_MODULE)
     operator = access.read_secret(str(directory / "secrets/operator")).decode()
-    reconciler = access.Reconciler(
-        access.Api(forge.origin, "Authorization", "token " + operator),
+    return access.Reconciler(
+        access.Api(origin, "Authorization", "token " + operator),
         None,
         enrollment,
         access.read_secret(str(directory / "secrets/seed")),
         team.GIT_ORIGIN,
     )
+
+
+def enroll(directory: Path, forge: Api, repository: str) -> None:
+    enrollment = grant(directory, repository)
+    reconciler = reconciler_for(directory, forge.origin, enrollment)
     target = container("hermes", PROFILE)
-    reconciler.enroll_credential(lambda: json.loads(profile_env()), profile_env)
+    issued = None
+
+    def store(value: str) -> None:
+        nonlocal issued
+        profile_env(value)
+        issued = (value[-8:], int(time.time()))
+
+    reconciler.enroll_credential(profile_token, store)
+    if enrollment.version == 2 and issued:
+        from control_plane.sandbox import access_check
+
+        access_check.record_enrollment(directory.parent, enrollment.agent, *issued)
     if enrollment.version == 2 and not enrollment.grants:
         profile_env("")
     docker(
@@ -150,7 +174,6 @@ def re_enroll(private: Path, forge_endpoint: str | None) -> None:
 
 
 def profile_token() -> str | None:
-    """The standing lead's own Forgejo token. Doctor tests the credential the lead
-    really holds, so a removed or replaced token shows up."""
+    """Read the credential the standing lead actually uses."""
     value = json.loads(profile_env())
     return value if isinstance(value, str) and value else None

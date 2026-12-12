@@ -540,22 +540,15 @@ def admission(
         return repository
     team.admitted_repository(directory)  # Reject ambiguous legacy policies.
     admitted = repository_access.aliases(directory)
-    if (
-        importing
-        and access is not None
-        and (alias in admitted or alias in access["repositories"])
-    ):
+    rules = (access or {}).get("repositories", {})
+    if importing and rules and (alias in admitted or alias in rules):
         repository_access.validate_aliases(access, admitted | {alias})
         managed = json.loads((directory / team.POLICY).read_text())
         paperclip = team.paperclip_owner(directory, managed)
         repository_access.validate_subjects(
             directory, access, repository_access.roster(managed, paperclip)
         )
-    if (
-        admitted
-        and alias not in admitted
-        and (not importing or access is None or alias not in access["repositories"])
-    ):
+    if admitted and alias not in admitted and (not importing or alias not in rules):
         return repository
     if not admitted or alias not in admitted:
         # Keep a matching legacy import in its existing namespace.
@@ -623,16 +616,20 @@ def main() -> None:
                 print(
                     "Connecting the repository to the Paperclip project...", flush=True
                 )
-                repository_access.configure(directory, forge, access, args.alias)
-                organization.protect(
-                    forge,
-                    args.alias,
-                    preserve=repository.actions,
-                    merger=organization.merger_login(PRIVATE),
-                )
-                organization.enroll(directory, forge, args.alias)
-                repository_access.configure(directory, forge, access)
-                repository_access.refresh(directory, forge)
+                from control_plane.sandbox import access_check
+
+                with team.deployment_lock(PRIVATE):
+                    repository_access.configure(directory, forge, access, args.alias)
+                    organization.protect(
+                        forge,
+                        args.alias,
+                        preserve=repository.actions,
+                        merger=organization.merger_login(PRIVATE),
+                    )
+                    organization.enroll(directory, forge, args.alias)
+                    repository_access.configure(directory, forge, access)
+                    repository_access.refresh(directory, forge)
+                    access_check.apply(PRIVATE, args.port)
                 finish_board()
                 print(f"Linked {repository.owner}/{args.alias} to the Sandbox project.")
         elif args.action == "sync":

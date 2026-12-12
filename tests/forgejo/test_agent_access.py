@@ -1,12 +1,15 @@
 """Opt-in live checks against the pinned disposable Forgejo fixture."""
 
 import base64
+import json
 import os
 import subprocess
 from dataclasses import replace
+from urllib.parse import urlsplit
 
 import pytest
 
+from control_plane.sandbox import access_check, lead_access, repository_access
 from tests.test_forgejo_agent_access import (
     COMPANY,
     DEVELOPER,
@@ -193,7 +196,9 @@ def test_agent_credential_with_git_and_pr_api(forge, service, tmp_path):  # noqa
     assert rev.usable(rev_token)
 
 
-def test_union_credential_migrates_without_revoking_before_install(forge):
+def test_union_credential_migrates_without_revoking_before_install(
+    forge, tmp_path, monkeypatch
+):
     owner = "sample-studio"
     a, b = f"{owner}/example-project", f"{owner}/second-project"
     assert (
@@ -280,3 +285,31 @@ def test_union_credential_migrates_without_revoking_before_install(forge):
     assert not denied.account(create=False)
     for target in (a, b):
         assert forge.api("outsider", "GET", "/repos/" + target)[0] == 404
+
+    verify_revoked_lead_repair(tmp_path, monkeypatch, new, load, store)
+
+
+def verify_revoked_lead_repair(tmp_path, monkeypatch, new, load, store):
+    # Revoke the stored lead credential on the real Forgejo, then run one tick.
+    mounted = tmp_path / "team"
+    mounted.mkdir()
+    (mounted / repository_access.FILE).write_text(
+        json.dumps(
+            {
+                "version": 2,
+                "primaryRepository": new.e.repo,
+            }
+        )
+    )
+    monkeypatch.setattr(lead_access, "grant", lambda *_a, **_kw: new.e)
+    monkeypatch.setattr(lead_access, "reconciler_for", lambda *_a: new)
+    monkeypatch.setattr(lead_access, "profile_token", load)
+    monkeypatch.setattr(lead_access, "profile_env", store)
+    revoked = load()
+    assert access_check.probe(new, revoked) == "ok"
+    access_check.tokens.revoke(new, new.managed_tokens())
+    assert access_check.probe(new, revoked) == "stale"
+    access_check.tick(tmp_path, urlsplit(new.forge.origin).port, 10000)
+    assert load() != revoked
+    assert new.usable(load())
+    assert access_check.read_status(tmp_path)["state"] == "ok"

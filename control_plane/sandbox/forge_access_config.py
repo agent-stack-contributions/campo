@@ -26,7 +26,17 @@ def parse(value: object) -> dict[str, Any]:
     forge = settings.mapping(value, {"access"}, "forge")
     if "access" not in forge:
         return {}
-    access = settings.mapping(forge["access"], {"repositories"}, "forge.access")
+    access = settings.mapping(
+        forge["access"], {"repositories", "self_heal"}, "forge.access"
+    )
+    # Enable automatic repair of revoked lead tokens by default so unattended
+    # sandboxes recover from token loss without manual intervention; the timer
+    # still refuses to change team memberships or override wrong grants.
+    heal = access.get("self_heal", True)
+    if not isinstance(heal, bool):
+        raise ValueError("forge.access.self_heal must be true or false.")
+    if "repositories" not in access:
+        return {"access": {"self_heal": heal}}
     rows = access.get("repositories")
     if not isinstance(rows, dict) or len(rows) > policy.MAX_REPOSITORIES:
         raise ValueError(
@@ -49,4 +59,4 @@ def parse(value: object) -> dict[str, Any]:
         } | {
             "identities": {role: subjects(names) for role, names in identities.items()},
         }
-    return {"access": {"repositories": repositories}}
+    return {"access": {"repositories": repositories, "self_heal": heal}}

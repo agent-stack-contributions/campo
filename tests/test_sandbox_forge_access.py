@@ -7,6 +7,7 @@ from typing import Any, cast
 import pytest
 
 from control_plane.sandbox import (
+    access_check,
     board,
     delivery,
     forge,
@@ -218,6 +219,8 @@ def test_apply_sandbox_rotates_single_repo_to_v2_and_refreshes_agents(
     monkeypatch.setattr(guest, "model_only", lambda _req: None)
     monkeypatch.setattr(guest, "inventory", lambda: {})
     monkeypatch.setattr(delivery, "apply_guest", lambda *_a: None)
+    timers = []
+    monkeypatch.setattr(access_check, "apply", lambda *a: timers.append(a))
     monkeypatch.setattr(board, "configure", lambda *_a: None)
     monkeypatch.setattr(forge, "local_forge", lambda _port: fake_forge)
     monkeypatch.setattr(team, "paperclip_owner", lambda *_a: object())
@@ -253,6 +256,7 @@ def test_apply_sandbox_rotates_single_repo_to_v2_and_refreshes_agents(
         "dev-1": {f"{team.ORGANIZATION}/app": "developer"}
     }
     assert enrolled == ["app"]
+    assert timers == [(private, 33689)]
     assert docker_calls == [
         (
             "exec",

@@ -189,15 +189,9 @@ read project and agent state). It reads the same expectations that `apply` sets 
 exits 0 when all pass. When one fails, it exits 1 and prints the service, the role or
 object, the capability and the fix. It checks:
 
-- The standing lead's own Forgejo token (the `developer` role), through the shared
-  access check (`control_plane/forgejo_access/check.py`): what the role may do, and what
-  Forgejo must refuse, such as a push to `main` or a merge. Doctor creates no review: an
-  approval probe with a replaced token could record a real approval. The approval check
-  is opt-in (`python -m control_plane.forgejo_access.check --probe-own-approval`, or
-  `probe_own_approval=True`) for the disposable qualification suite (using a token that
-  holds `read:user`, since Forgejo forbids `read:user` on repository-scoped agent
-  tokens). A missing token fails as `credential`. Reviewer profiles aren't checked yet.
-  If doctor can't read the lead's token, that role fails and the other checks still run.
+- The standing lead's Forgejo access, read from the guest timer's saved status. Doctor
+  doesn't read the token or try to replace it. A check older than 30 minutes isn't
+  evidence of current access. The timer doesn't check managed teammate profiles yet.
 - The Paperclip review gate: the project has an active lead and an independent reviewer,
   and the merge allowlist restricts `main` to the owner. Without a reviewer, `in_review`
   returns HTTP 422.
@@ -1023,6 +1017,20 @@ repository. Include one rule for each team repository, up to 20.
 Each repository has its own Paperclip workspace. One credential covers the repositories
 an agent can access. Campo checks the replacement and saves it before removing the old
 credential. Use `sandbox apply` to change rules for repositories already on the team.
+
+### Recover the standing lead's Forgejo access
+
+The guest checks the lead's credential every 15 minutes. On the next check, Campo
+replaces a revoked token at most once an hour. If the repository denies access or
+reports the wrong permissions, Campo leaves the grant alone. Run `./campo sandbox apply`
+to restore the approved grant. After three failed repair attempts in a row, the guest
+files one issue for the Paperclip owner.
+
+To stop automatic checks and repairs, set `forge.access.self_heal: false` in your
+sandbox YAML and apply it. The switch defaults to `true`, and you can set it without
+repository rules. Doctor still reads `private/access/status.json` and reports when
+automatic checks stay off. The delivery timer keeps its separate Forgejo credential with
+read access.
 
 ### Opt a repository in to Forgejo Actions
 
