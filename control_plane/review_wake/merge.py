@@ -7,7 +7,9 @@ and merges through one `ForgejoClient` that holds `campo-merge`'s own token.
 A pull request merges only when, on its exact current head:
 
 * the base is `main`, it is not a draft, it is mergeable, it comes from the same
-  repository, and its author is not `campo-merge`;
+  repository, its author is not `campo-merge`, and it is not an owner's
+  `campo-sync/` pull request (`campo sandbox repo sync` lands those itself, as a
+  fast-forward);
 * an APPROVED review of that head exists from an account that is not the author,
   not `campo-merge` and not the author's own Paperclip agent (`pc-<uuid>` logins
   map to agents, so two logins of one agent are one voice);
@@ -59,6 +61,9 @@ OWNER_GATED = (
 # Minutes a head of `main` may go without a `campo/check` before merging pauses.
 MAIN_CHECK_TIMEOUT = 30.0
 PAUSE_PREFIX = "main-red@"
+# `campo sandbox repo sync` proposes `campo-sync/<sha>` and lands it itself with a
+# fast-forward (`sandbox.forge.advance`). A merge commit here would break that sync.
+SYNC_PREFIX = "campo-sync/"
 
 
 def glob_regex(glob: str) -> str:
@@ -132,6 +137,8 @@ def _shape(pull: dict[str, Any], repository: str, merger: str, branch: str) -> s
         return "the head is not in this repository (fork)"
     if author == merger:
         return f"{merger} authored this pull request"
+    if str((pull.get("head") or {}).get("ref") or "").startswith(SYNC_PREFIX):
+        return "the owner lands sync pull requests"
     if pull.get("mergeable") is not True:
         return "the pull request is not mergeable"
     return ""
