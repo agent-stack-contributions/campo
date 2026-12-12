@@ -26,6 +26,8 @@ const plugin = definePlugin({
       ...event,
       binding: {
         role: agent.role,
+        campoRole: agent.metadata?.campoRole,
+        campoIdentity: agent.metadata?.campoIdentity,
         gateway: config.apiBaseUrl,
         dashboard: config.managedProfileAdminOrigin,
         profile: config.expectedProfile,

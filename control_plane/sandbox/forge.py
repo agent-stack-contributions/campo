@@ -11,7 +11,13 @@ from typing import Any
 
 from control_plane.clients.forgejo import paginate
 from control_plane.clients.http import JsonClient
-from control_plane.sandbox import actions, lead_access, organization, sync_review, team
+from control_plane.sandbox import (
+    actions,
+    organization,
+    repository_access,
+    sync_review,
+    team,
+)
 from control_plane.sandbox.handoff import BASE_REF, RESULT_REF, git, name, oid
 from control_plane.sandbox.install import (
     OFFLINE,
@@ -188,7 +194,7 @@ class Repository:
         # Statuses are read from the head commit's own route, so `mine` already
         # belongs to `head`; a Forgejo status carries no own `sha` to re-check.
         mine = [row for row in rows if row.get("context") == actions.CHECK]
-        latest = max(mine, key=lambda row: (row.get("id", 0)), default=None)
+        latest = max(mine, key=lambda row: row.get("id", 0), default=None)
         return str(latest["status"]) if latest else "pending"
 
     def protect(self, *, create: bool = False) -> None:
@@ -519,16 +525,39 @@ def export(
     git(scratch, "bundle", "create", str(bundle), BASE_REF, RESULT_REF)
 
 
-def admission(api: Api, alias: str, operation: str, *, importing: bool) -> Repository:
+def admission(
+    api: Api,
+    alias: str,
+    operation: str,
+    *,
+    importing: bool,
+    access: dict[str, Any] | None = None,
+) -> Repository:
     directory = PRIVATE / "team"
     opted = actions.opted_in(PRIVATE, alias)
     repository = Repository(api, alias, operation, actions=opted)
     if not (directory / "hermes-profile-policy.json").is_file():
         return repository
-    admitted = team.admitted_repository(directory)
-    if admitted not in (None, alias):
+    team.admitted_repository(directory)  # Reject ambiguous legacy policies.
+    admitted = repository_access.aliases(directory)
+    if (
+        importing
+        and access is not None
+        and (alias in admitted or alias in access["repositories"])
+    ):
+        repository_access.validate_aliases(access, admitted | {alias})
+        managed = json.loads((directory / team.POLICY).read_text())
+        paperclip = team.paperclip_owner(directory, managed)
+        repository_access.validate_subjects(
+            directory, access, repository_access.roster(managed, paperclip)
+        )
+    if (
+        admitted
+        and alias not in admitted
+        and (not importing or access is None or alias not in access["repositories"])
+    ):
         return repository
-    if admitted is None:
+    if not admitted or alias not in admitted:
         # Keep a matching legacy import in its existing namespace.
         try:
             repository.require_owned()
@@ -571,7 +600,22 @@ def main() -> None:
     operation, *selection = json.load(sys.stdin)
     os.umask(0o077)
     forge = local_forge(args.port)
-    repository = admission(forge, args.alias, operation, importing=args.action == "add")
+    directory = PRIVATE / "team"
+    access = repository_access.saved(directory)
+    if args.action == "add" and selection:
+        from control_plane.sandbox import forge_access_config
+
+        access = forge_access_config.parse({"access": json.loads(selection[0])})[
+            "access"
+        ]
+        repository_access.validate_aliases(
+            access, repository_access.aliases(directory) | {args.alias}
+        )
+        if not (directory / team.POLICY).is_file():
+            raise ValueError("Forgejo access rules require a sandbox team.")
+    repository = admission(
+        forge, args.alias, operation, importing=args.action == "add", access=access
+    )
     with TemporaryDirectory() as temp:
         if args.action == "add":
             add(repository, Path(temp), args.base, args.bundle)
@@ -579,15 +623,16 @@ def main() -> None:
                 print(
                     "Connecting the repository to the Paperclip project...", flush=True
                 )
-                team.admit_repository(PRIVATE / "team", forge, args.alias)
+                repository_access.configure(directory, forge, access, args.alias)
                 organization.protect(
                     forge,
                     args.alias,
                     preserve=repository.actions,
                     merger=organization.merger_login(PRIVATE),
                 )
-                lead_access.enroll(PRIVATE / "team", forge, args.alias)
-                organization.enroll(PRIVATE / "team", forge, args.alias)
+                organization.enroll(directory, forge, args.alias)
+                repository_access.configure(directory, forge, access)
+                repository_access.refresh(directory, forge)
                 finish_board()
                 print(f"Linked {repository.owner}/{args.alias} to the Sandbox project.")
         elif args.action == "sync":

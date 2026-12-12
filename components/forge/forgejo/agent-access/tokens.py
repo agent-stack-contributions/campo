@@ -1,0 +1,213 @@
+"""Manage account memberships and rotate repository-scoped credentials."""
+
+import hmac
+import re
+import secrets
+from collections.abc import Callable
+from importlib import import_module
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from policy import Refusal
+    from reconcile import Reconciler
+else:
+    _prefix = f"{__package__}." if __package__ else ""
+    Refusal = import_module(f"{_prefix}policy").Refusal
+
+UNITS = {
+    "developer": {"repo.code": "write", "repo.pulls": "write"},
+    "reviewer": {"repo.code": "read", "repo.pulls": "write"},
+}
+KEY = "CAMPO_FORGEJO_TOKEN"
+# Both roles comment on pull requests, so both need write:issue. The team's units
+# still cap what each role can do: a reviewer's token can't push code.
+# Forgejo rejects non-repository scopes such as `read:user` with HTTP 400 when
+# `repositories` is set (only `read:issue`, `write:issue`, `read:repository`, and
+# `write:repository` are permitted on repository-scoped tokens). Keep this list
+# strictly within those four repository scopes; re-test against real Forgejo before
+# adding any scope here.
+SCOPES = ["write:repository", "write:issue"]
+
+
+def expected(reconciler: "Reconciler") -> dict[str, str]:
+    e = reconciler.e
+    return e.grants if e.version == 2 else {e.repository: e.role}
+
+
+def team_map(reconciler: "Reconciler") -> dict[str, dict[str, int]]:
+    e = reconciler.e
+    return e.teams if e.version == 2 else {e.repository: {e.role: e.team}}
+
+
+def check_teams(reconciler: "Reconciler") -> None:
+    for repository, roles in team_map(reconciler).items():
+        for role, team_id in roles.items():
+            path = f"/api/v1/teams/{team_id}"
+            _, team = reconciler.forge.call("GET", path)
+            repos = list(reconciler.forge.pages(path + "/repos"))
+            if (
+                team.get("permission") != UNITS[role]["repo.code"]
+                or team.get("units_map") != UNITS[role]
+                or team.get("includes_all_repositories") is not False
+                or team.get("can_create_org_repo") is not False
+                or len(repos) != 1
+                or repos[0]["full_name"] != repository
+                or repos[0]["private"] is not True
+            ):
+                raise Refusal(
+                    "Forgejo team does not match approved repository and role"
+                )
+    if reconciler.e.version == 2:
+        _, probe = reconciler.forge.call(
+            "GET", "/api/v1/repos/" + reconciler.e.negative[-1]
+        )
+        if (
+            probe.get("private") is not True
+            or probe.get("full_name") != reconciler.e.negative[-1]
+        ):
+            raise Refusal("Negative probe must be an existing private repository")
+
+
+def managed_tokens(reconciler: "Reconciler") -> list[dict[str, Any]]:
+    return [
+        t
+        for t in reconciler.forge.pages(
+            reconciler.tokens, authorization=reconciler.basic
+        )
+        if t["name"].startswith("campo-")
+    ]
+
+
+def revoke(reconciler: "Reconciler", tokens: list[dict[str, Any]]) -> None:
+    for token in tokens:
+        token_id = token["id"]
+        if type(token_id) is not int or token_id <= 0:
+            raise Refusal("Invalid Forgejo token ID")
+        reconciler.forge.call(
+            "DELETE",
+            f"{reconciler.tokens}/{token_id}",
+            ok=(204, 404),
+            authorization=reconciler.basic,
+        )
+
+
+def usable(reconciler: "Reconciler", value: object) -> bool:
+    if not isinstance(value, str) or not re.fullmatch(r"[a-f0-9]{40}", value):
+        return False
+
+    def probe(repository: str) -> tuple[int, Any]:
+        return reconciler.forge.call(
+            "GET",
+            "/api/v1/repos/" + repository,
+            ok=(200, 401, 403, 404),
+            authorization="token " + value,
+        )
+
+    grants = expected(reconciler)
+    for repository, role in grants.items():
+        status, row = probe(repository)
+        if (
+            status != 200
+            or row["full_name"] != repository
+            or not all(
+                row["permissions"].get(key) is expected_value
+                for key, expected_value in {
+                    "pull": True,
+                    "push": role == "developer",
+                    "admin": False,
+                }.items()
+            )
+        ):
+            return False
+    return bool(grants) and all(
+        probe(repository)[0] == 404 for repository in reconciler.e.negative
+    )
+
+
+def memberships(reconciler: "Reconciler", *, remove_all: bool = False) -> None:
+    grants = {} if remove_all else expected(reconciler)
+    for repository, roles in team_map(reconciler).items():
+        for role, team_id in roles.items():
+            path = f"/api/v1/teams/{team_id}/members/{reconciler.e.login}"
+            if grants.get(repository) == role:
+                reconciler.forge.call("PUT", path, ok=(204,))
+            else:
+                reconciler.forge.call("DELETE", path, ok=(204, 404))
+                if reconciler.forge.call("GET", path, ok=(200, 404))[0] != 404:
+                    raise Refusal("Managed team membership remains")
+
+
+def retire(reconciler: "Reconciler") -> None:
+    if not reconciler.account(create=False):
+        return
+    try:
+        revoke(reconciler, managed_tokens(reconciler))
+        if managed_tokens(reconciler):
+            raise Refusal("Managed credentials remain after retirement")
+    finally:
+        memberships(reconciler, remove_all=True)
+
+
+def enroll(
+    reconciler: "Reconciler",
+    load: Callable[[], str | None],
+    store: Callable[[str], None],
+) -> None:
+    e = reconciler.e
+    check_teams(reconciler)
+    if not expected(reconciler):
+        retire(reconciler)
+        return
+    reconciler.account(create=True)
+    rows = managed_tokens(reconciler)
+    name = e.token_name
+    if e.version == 1 and any(t["name"] != name for t in rows):
+        raise Refusal(
+            "Existing enrollment differs; retire the original grant before changing it"
+        )
+    memberships(reconciler)
+    value = load()
+    matching = [
+        t
+        for t in rows
+        if (t["name"] == name or (e.version == 2 and t["name"].startswith(name + "-")))
+        and isinstance(value, str)
+        and value[-8:] == t.get("token_last_eight")
+    ]
+    if (
+        len(matching) == 1
+        and (e.version == 2 or len(rows) == 1)
+        and set(matching[0].get("scopes") or []) == set(SCOPES)
+        and usable(reconciler, value)
+    ):
+        revoke(reconciler, [t for t in rows if t["id"] != matching[0]["id"]])
+        return
+    if e.version == 1:
+        revoke(reconciler, rows)
+        rows = []
+    elif any(t["name"] == name for t in rows):
+        # A retry cannot recover the plaintext of an unconfirmed issuance.
+        name += "-" + secrets.token_hex(4)
+    _, issued = reconciler.forge.call(
+        "POST",
+        reconciler.tokens,
+        {
+            "name": name,
+            "scopes": SCOPES,
+            "repositories": [
+                {"owner": owner, "name": repo}
+                for owner, repo in (
+                    target.split("/") for target in sorted(expected(reconciler))
+                )
+            ],
+        },
+        ok=(201,),
+        authorization=reconciler.basic,
+    )
+    if not usable(reconciler, issued["sha1"]):
+        revoke(reconciler, [issued])
+        raise Refusal("New Forgejo credential failed effective permission check")
+    store(issued["sha1"])
+    if not hmac.compare_digest(load() or "", issued["sha1"]):
+        raise Refusal("Hermes did not retain the issued credential")
+    revoke(reconciler, rows)

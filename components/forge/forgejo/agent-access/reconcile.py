@@ -4,26 +4,38 @@
 import argparse
 import base64
 import fcntl
-import hashlib
 import hmac
 import json
 import os
-import re
 import sys
 from collections.abc import Callable, Iterator
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
+from importlib import import_module
 from pathlib import Path
 from stat import S_ISDIR
 from tempfile import NamedTemporaryFile
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from uuid import UUID
 
-
-class Refusal(RuntimeError):
-    """An enrollment could not safely converge."""
+if TYPE_CHECKING:
+    import tokens
+    from policy import Enrollment, Refusal, is_v2, repository_role, uuid
+    from tokens import KEY
+    from tokens import SCOPES as SCOPES
+else:
+    _prefix = f"{__package__}." if __package__ else ""
+    _policy = import_module(f"{_prefix}policy")
+    tokens = import_module(f"{_prefix}tokens")
+    Enrollment = _policy.Enrollment
+    Refusal = _policy.Refusal
+    is_v2 = _policy.is_v2
+    repository_role = _policy.repository_role
+    uuid = _policy.uuid
+    KEY = tokens.KEY
+    SCOPES = tokens.SCOPES
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -105,84 +117,6 @@ class Api:
         raise Refusal("Pagination did not terminate")
 
 
-UNITS = {
-    "developer": {"repo.code": "write", "repo.pulls": "write"},
-    "reviewer": {"repo.code": "read", "repo.pulls": "write"},
-}
-KEY = "CAMPO_FORGEJO_TOKEN"
-# Both roles comment on pull requests, so both need write:issue. The team's units
-# still cap what each role can do: a reviewer's token can't push code.
-# Forgejo rejects non-repository scopes such as `read:user` with HTTP 400 when
-# `repositories` is set (only `read:issue`, `write:issue`, `read:repository`, and
-# `write:repository` are permitted on repository-scoped tokens). Keep this list
-# strictly within those four repository scopes; re-test against real Forgejo before
-# adding any scope here.
-SCOPES = ["write:repository", "write:issue"]
-
-
-def uuid(value: str) -> str:
-    if str(UUID(value)) != value:
-        raise Refusal("Expected a canonical Paperclip UUID")
-    return value
-
-
-@dataclass(frozen=True)
-class Enrollment:
-    company: str
-    project: str
-    agent: str
-    role: str
-    owner: str
-    repo: str
-    team: int
-
-    @classmethod
-    def approved(
-        cls,
-        policy: dict[str, Any],
-        company: str,
-        project: str,
-        agent: str,
-        role: str,
-    ) -> "Enrollment":
-        company, project, agent = map(uuid, (company, project, agent))
-        row = policy["companies"][company][project]
-        owner, repo = row["owner"], row["repo"]
-        team = row["teams"][role]
-        if (
-            role not in UNITS
-            or type(team) is not int
-            or team <= 0
-            or not all(re.fullmatch(r"[a-z0-9][a-z0-9_.-]*", x) for x in (owner, repo))
-            or len(set(row["teams"].values())) != len(row["teams"])
-        ):
-            raise Refusal("Invalid approved repository or role mapping")
-        return cls(company, project, agent, role, owner, repo, team)
-
-    @property
-    def login(self) -> str:
-        return "pc-" + UUID(self.agent).hex
-
-    @property
-    def profile(self) -> str:
-        return "paperclip-" + self.agent
-
-    @property
-    def marker(self) -> str:
-        return f"Managed by Paperclip company {self.company} for agent {self.agent}"
-
-    @property
-    def repository(self) -> str:
-        return f"{self.owner}/{self.repo}"
-
-    @property
-    def token_name(self) -> str:
-        identity = (
-            f"{self.company}/{self.project}/{self.role}/{self.repository}/{self.team}"
-        )
-        return "campo-" + hashlib.sha256(identity.encode()).hexdigest()[:24]
-
-
 class Reconciler:
     def __init__(
         self,
@@ -203,8 +137,6 @@ class Reconciler:
             + base64.b64encode(f"{self.e.login}:{self.password}".encode()).decode()
         )
         self.tokens = f"/api/v1/users/{self.e.login}/tokens"
-        self.membership = f"/api/v1/teams/{self.e.team}/members/{self.e.login}"
-        self.repository = f"/api/v1/repos/{self.e.repository}"
         self.env = {"profile": self.e.profile, "key": KEY}
 
     @property
@@ -265,58 +197,13 @@ class Reconciler:
         return True
 
     def check_team(self) -> None:
-        path = f"/api/v1/teams/{self.e.team}"
-        _, team = self.forge.call("GET", path)
-        repos = list(self.forge.pages(path + "/repos"))
-        expected_permission = UNITS[self.e.role]["repo.code"]
-        if (
-            team.get("permission") != expected_permission
-            or team.get("units_map") != UNITS[self.e.role]
-            or team.get("includes_all_repositories") is not False
-            or team.get("can_create_org_repo") is not False
-            or len(repos) != 1
-            or repos[0]["full_name"] != self.e.repository
-            or repos[0]["private"] is not True
-        ):
-            raise Refusal("Forgejo team does not match approved repository and role")
+        tokens.check_teams(self)
 
     def managed_tokens(self) -> list[dict[str, Any]]:
-        return [
-            t
-            for t in self.forge.pages(self.tokens, authorization=self.basic)
-            if t["name"].startswith("campo-")
-        ]
-
-    def revoke(self, tokens: list[dict[str, Any]]) -> None:
-        for token in tokens:
-            token_id = token["id"]
-            if type(token_id) is not int or token_id <= 0:
-                raise Refusal("Invalid Forgejo token ID")
-            self.forge.call(
-                "DELETE",
-                f"{self.tokens}/{token_id}",
-                ok=(204, 404),
-                authorization=self.basic,
-            )
+        return tokens.managed_tokens(self)
 
     def usable(self, value: object) -> bool:
-        if not isinstance(value, str) or not re.fullmatch(r"[a-f0-9]{40}", value):
-            return False
-        status, repository = self.forge.call(
-            "GET",
-            self.repository,
-            ok=(200, 401, 403, 404),
-            authorization="token " + value,
-        )
-        return (
-            status == 200
-            and repository["full_name"] == self.e.repository
-            and (
-                repository["permissions"]["pull"] is True
-                and repository["permissions"]["push"] is (self.e.role == "developer")
-                and repository["permissions"]["admin"] is False
-            )
-        )
+        return tokens.usable(self, value)
 
     def enroll(self) -> None:
         self.profile(required=True)
@@ -331,6 +218,9 @@ class Reconciler:
         def store(value: str) -> None:
             hermes.call("PUT", "/api/env", {**self.env, "value": value})
 
+        if self.e.version == 2 and not self.e.grants:
+            self.retire()
+            return
         self.enroll_credential(loaded, store)
         hermes.call(
             "POST",
@@ -341,54 +231,10 @@ class Reconciler:
     def enroll_credential(
         self, load: Callable[[], str | None], store: Callable[[str], None]
     ) -> None:
-        self.check_team()
-        self.account(create=True)
-        tokens = self.managed_tokens()
-        if any(t["name"] != self.e.token_name for t in tokens):
-            raise Refusal(
-                "Existing enrollment differs; retire the original grant before changing it"
-            )
-        self.forge.call("PUT", self.membership, ok=(204,))
-        if len(tokens) == 1 and set(tokens[0].get("scopes") or []) == set(SCOPES):
-            value = load()
-            if (
-                isinstance(value, str)
-                and value[-8:] == tokens[0].get("token_last_eight")
-                and self.usable(value)
-            ):
-                return
-        # Forgejo returns the plaintext only at issuance. Revoke orphaned tokens before retrying delivery.
-        self.revoke(tokens)
-        _, issued = self.forge.call(
-            "POST",
-            self.tokens,
-            {
-                "name": self.e.token_name,
-                "scopes": SCOPES,
-                "repositories": [{"owner": self.e.owner, "name": self.e.repo}],
-            },
-            ok=(201,),
-            authorization=self.basic,
-        )
-        if not self.usable(issued["sha1"]):
-            self.revoke([issued])
-            raise Refusal("New Forgejo credential failed effective permission check")
-        store(issued["sha1"])
-        if not hmac.compare_digest(load() or "", issued["sha1"]):
-            raise Refusal("Hermes did not retain the issued credential")
+        tokens.enroll(self, load, store)
 
     def retire_forgejo(self) -> None:
-        if not self.account(create=False):
-            return
-        try:
-            self.revoke(self.managed_tokens())
-            if self.managed_tokens():
-                raise Refusal("Managed credentials remain after retirement")
-        finally:
-            self.forge.call("DELETE", self.membership, ok=(204, 404))
-            status, _ = self.forge.call("GET", self.membership, ok=(200, 404))
-            if status != 404:
-                raise Refusal("Managed team membership remains after retirement")
+        tokens.retire(self)
 
     def clear_profile(self, *, required: bool) -> None:
         if self.profile(required=required):
@@ -525,13 +371,6 @@ def managed_slots(
     return slots
 
 
-def repository_role(approved: dict[str, Any], paperclip_role: str) -> str:
-    role = approved["roles"].get(paperclip_role, approved.get("defaultRole"))
-    if not isinstance(role, str):
-        raise Refusal("The hire's Paperclip role has no approved Forgejo team.")
-    return role
-
-
 def choose_grant(policy: dict[str, Any], event: Event) -> Grant:
     binding = event.binding
     if binding is None:
@@ -540,9 +379,16 @@ def choose_grant(policy: dict[str, Any], event: Event) -> Grant:
     if managed["companyId"] != event.company:
         raise Refusal("The managed profile belongs to another company policy")
     project = uuid(managed["projectId"])
-    approved = policy["companies"][event.company][project]
-    role = repository_role(approved, binding["role"])
-    enrollment = Enrollment.approved(policy, event.company, project, event.agent, role)
+    if is_v2(policy):
+        enrollment = Enrollment.for_agent(
+            policy, event.company, project, event.agent, binding
+        )
+    else:
+        approved = policy["companies"][event.company][project]
+        role = repository_role(approved, binding["role"])
+        enrollment = Enrollment.approved(
+            policy, event.company, project, event.agent, role
+        )
     gateway = urlsplit(binding["gateway"])
     expected = urlsplit(managed["gatewayHost"])
     if (
@@ -601,7 +447,11 @@ def apply_event(
         if event.company not in policy["companies"] and grant is None:
             return "complete"
         proposed = choose_grant(policy, event)
-        if grant is not None and grant != proposed:
+        if grant is not None and (
+            grant.dashboard != proposed.dashboard
+            or grant.slot != proposed.slot
+            or (not is_v2(policy) and grant != proposed)
+        ):
             raise Refusal("Approved binding changed during enrollment")
         grant = proposed
     row = {
@@ -642,6 +492,29 @@ def lifecycle(policy: dict[str, Any], event: Event) -> str:
         return reconcile_event(policy, event, path)
 
 
+def refresh(policy: dict[str, Any]) -> None:
+    if not is_v2(policy) or not policy["companies"]:
+        return
+    managed = json.loads(Path(policy["hermesPolicyFile"]).read_text())
+    company, project = map(uuid, (managed["companyId"], managed["projectId"]))
+    directory = state_directory(policy)
+    for agent in policy["agents"][company]:
+        path = directory / f"{company}.{uuid(agent)}"
+        with path.with_suffix(path.suffix + ".lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if not path.is_file():
+                continue  # The standing lead and not-yet-prepared slots have no saved grant.
+            row = json.loads(path.read_text())
+            if row["phase"] != "preparing" or not row.get("grant"):
+                continue
+            grant = Grant.restore(row["grant"])
+            grant = replace(
+                grant, enrollment=Enrollment.for_agent(policy, company, project, agent)
+            )
+            save(path, {**row, "grant": asdict(grant)})
+            grant.reconciler().enroll()
+
+
 def check_setup(path: Path, company: str, paperclip_role: str) -> str | None:
     """Check the project before a hire can reserve a slot or create an account."""
     try:
@@ -653,10 +526,14 @@ def check_setup(path: Path, company: str, paperclip_role: str) -> str | None:
         project = uuid(managed["projectId"])
         if not policy["companies"]:
             return None
-        role = repository_role(policy["companies"][company][project], paperclip_role)
-        enrollment = Enrollment.approved(
-            policy, company, project, str(UUID(int=0)), role
-        )
+        agent = str(UUID(int=0))
+        if is_v2(policy):
+            enrollment = Enrollment.for_agent(policy, company, project, agent)
+        else:
+            role = repository_role(
+                policy["companies"][company][project], paperclip_role
+            )
+            enrollment = Enrollment.approved(policy, company, project, agent, role)
         operator = read_secret(policy["operatorTokenFile"]).decode()
         seed = read_secret(policy["setupSeedFile"])
         forge = Api(policy["forgejoOrigin"], "Authorization", "token " + operator)
@@ -676,8 +553,12 @@ def check_setup(path: Path, company: str, paperclip_role: str) -> str | None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--policy", required=True, type=Path)
+    parser.add_argument("--refresh", action="store_true")
     parser.add_argument("--check", nargs=2, metavar=("COMPANY", "ROLE"))
     args = parser.parse_args()
+    if args.refresh:
+        refresh(json.loads(args.policy.read_text()))
+        return 0
     if args.check:
         print(json.dumps({"error": check_setup(args.policy, *args.check)}))
         return 0

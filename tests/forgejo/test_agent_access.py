@@ -3,6 +3,9 @@
 import base64
 import os
 import subprocess
+from dataclasses import replace
+
+import pytest
 
 from tests.test_forgejo_agent_access import (
     COMPANY,
@@ -55,7 +58,7 @@ def test_agent_credential_with_git_and_pr_api(forge, service, tmp_path):  # noqa
         },
     )
     assert status == 201
-    teams = {}
+    teams: dict[str, dict[str, int]] = {}
     for role, code in (("developer", "write"), ("reviewer", "read")):
         status, team = forge.api(
             "owner",
@@ -188,3 +191,92 @@ def test_agent_credential_with_git_and_pr_api(forge, service, tmp_path):  # noqa
     assert status == 401
     git(dev.e.login, dev_token, "ls-remote", url, denied=True)
     assert rev.usable(rev_token)
+
+
+def test_union_credential_migrates_without_revoking_before_install(forge):
+    owner = "sample-studio"
+    a, b = f"{owner}/example-project", f"{owner}/second-project"
+    assert (
+        forge.api(
+            "owner",
+            "POST",
+            f"/orgs/{owner}/repos",
+            {
+                "name": "second-project",
+                "private": True,
+                "auto_init": True,
+            },
+        )[0]
+        == 201
+    )
+    teams: dict[str, dict[str, int]] = {}
+    for target in (a, b):
+        teams[target] = {}
+        for role, code in (("developer", "write"), ("reviewer", "read")):
+            status, team = forge.api(
+                "owner",
+                "POST",
+                f"/orgs/{owner}/teams",
+                {
+                    "name": target.split("/")[1] + "-" + role,
+                    "permission": code,
+                    "units": ["repo.code", "repo.pulls"],
+                    "units_map": {"repo.code": code, "repo.pulls": "write"},
+                    "includes_all_repositories": False,
+                    "can_create_org_repo": False,
+                },
+            )
+            assert status == 201
+            teams[target][role] = team["id"]
+            assert (
+                forge.api("owner", "PUT", f"/teams/{team['id']}/repos/{target}")[0]
+                == 204
+            )
+    api = Api(forge.origin, "Authorization", "token " + forge.tokens["owner"])
+    seed = b"disposable native union test seed"
+    v1 = Enrollment(
+        COMPANY,
+        PROJECT,
+        DEVELOPER,
+        "developer",
+        owner,
+        "example-project",
+        teams[a]["developer"],
+    )
+    old = Reconciler(api, None, v1, seed)
+    v2 = replace(
+        v1,
+        version=2,
+        grants={a: "developer", b: "reviewer"},
+        teams=teams,
+        negative=(f"{owner}/unrelated-project",),
+    )
+    new = Reconciler(api, None, v2, seed)
+    env: dict[str, str] = {}
+
+    def load():
+        return env.get(KEY)
+
+    def store(value):
+        env[KEY] = value
+
+    def interrupt(_value):
+        raise RuntimeError("fixture interrupted before install")
+
+    old.enroll_credential(load, store)
+    previous = load()
+    with pytest.raises(RuntimeError, match="fixture interrupted"):
+        new.enroll_credential(load, interrupt)
+    assert load() == previous
+    assert old.usable(previous)
+    new.enroll_credential(load, store)
+    assert new.usable(load())
+    assert not old.usable(previous)
+    assert len(new.managed_tokens()) == 1
+    # An authenticated account with only an unrelated repository must see neither target.
+    unauthorized = replace(v2, agent=REVIEWER, grants={}, negative=(a, b, *v2.negative))
+    denied = Reconciler(api, None, unauthorized, seed)
+    denied.enroll_credential(lambda: None, interrupt)
+    assert not denied.account(create=False)
+    for target in (a, b):
+        assert forge.api("outsider", "GET", "/repos/" + target)[0] == 404

@@ -227,9 +227,12 @@ def load(
             "actions",
             "delivery",
             "routing",
+            "forge",
         },
         "sandbox",
     )
+    from control_plane.sandbox import forge_access_config
+
     if "organization" in conf:
         organization_seed(conf["organization"])
     if "board" in conf and type(conf["board"]) is not bool:
@@ -274,6 +277,11 @@ def load(
         ),
         "vm": vm,
         **plan,
+        **(
+            {"forge": forge_access_config.parse(conf["forge"])}
+            if "forge" in conf
+            else {}
+        ),
         **({"routing": routing} if routing else {}),
         **vault_settings(conf.get("vault"), path.parent),
         **files_settings(conf.get("files"), path.parent),
@@ -376,6 +384,10 @@ def applied(state: dict[str, Any]) -> dict[str, Any]:
         config["actions"] = state["actions"]
     if "delivery" in state:
         config["delivery"] = state["delivery"]
+    if "forge" in state:
+        from control_plane.sandbox import forge_access_config
+
+        config["forge"] = forge_access_config.parse(state["forge"])
     if "routing" in state:
         config["routing"] = state["routing"]
     return config

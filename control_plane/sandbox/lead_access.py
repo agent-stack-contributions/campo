@@ -64,13 +64,22 @@ def enroll(directory: Path, forge: Api, repository: str) -> None:
         raise RuntimeError(
             "The saved lead key is not bound to the standing Hermes gateway."
         )
-    enrollment = access.Enrollment.approved(
-        access_policy,
-        policy["companyId"],
-        policy["projectId"],
-        agent["id"],
-        "developer",
-    )
+    if access_policy.get("version") == 2:
+        enrollment = access.Enrollment.for_agent(
+            access_policy,
+            policy["companyId"],
+            policy["projectId"],
+            agent["id"],
+            agent.get("metadata") or {},
+        )
+    else:
+        enrollment = access.Enrollment.approved(
+            access_policy,
+            policy["companyId"],
+            policy["projectId"],
+            agent["id"],
+            "developer",
+        )
     if enrollment.repository != f"{team.ORGANIZATION}/{repository}":
         raise RuntimeError(
             "The standing lead grant does not match the admitted repository."
@@ -85,6 +94,8 @@ def enroll(directory: Path, forge: Api, repository: str) -> None:
     )
     target = container("hermes", PROFILE)
     reconciler.enroll_credential(lambda: json.loads(profile_env()), profile_env)
+    if enrollment.version == 2 and not enrollment.grants:
+        profile_env("")
     docker(
         "exec",
         "-i",
@@ -95,7 +106,9 @@ def enroll(directory: Path, forge: Api, repository: str) -> None:
         "-c",
         GIT_CONFIG,
         f"/opt/data/profiles/{PROFILE}/home/.gitconfig",
-        data=reconciler.git_config,
+        data=reconciler.git_config
+        if enrollment.version == 1 or enrollment.grants
+        else "",
     )
 
 

@@ -2,11 +2,10 @@
 
 import base64
 import json
-import runpy
-import shutil
 import subprocess
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib import import_module
 from pathlib import Path
 from threading import Thread
 from uuid import UUID
@@ -16,7 +15,7 @@ import pytest
 RECIPE = (
     Path(__file__).parents[1] / "components/forge/forgejo/agent-access/reconcile.py"
 )
-MODULE = runpy.run_path(str(RECIPE))
+MODULE = vars(import_module("components.forge.forgejo.agent-access.reconcile"))
 Api, Enrollment, Reconciler, Refusal, KEY = (
     MODULE[key] for key in ("Api", "Enrollment", "Reconciler", "Refusal", "KEY")
 )
@@ -41,12 +40,24 @@ class Fixture:
         self.members = set()
         self.tokens = {}
         self.last_token_id = 0
-        self.dashboard_failure = None
+        self.teams = {
+            "1": ("fixture-org/project", "write"),
+            "2": ("fixture-org/project", "read"),
+        }
         self._extra = {
             "drift": False,
             "scopes": list(MODULE["SCOPES"]),
             "files": {},
+            "dashboard_failure": None,
         }
+
+    @property
+    def dashboard_failure(self):
+        return self._extra["dashboard_failure"]
+
+    @dashboard_failure.setter
+    def dashboard_failure(self, value):
+        self._extra["dashboard_failure"] = value
 
     @property
     def files(self):
@@ -138,10 +149,12 @@ class Fixture:
             return 201, {}
         if path.startswith("/users/"):
             return (200, {}) if path.split("/")[2] in self.accounts else (404, {})
+        if path == "/repos/fixture-org/probe":
+            return 200, {"full_name": "fixture-org/probe", "private": True}
         if path.startswith("/teams/"):
             _, _, team, *parts = path.split("/")
+            repository, permission = self.teams[team]
             if not parts:
-                permission = "write" if team == "1" else "read"
                 return 200, {
                     "permission": permission,
                     "includes_all_repositories": self.drift,
@@ -150,7 +163,7 @@ class Fixture:
                 }
             if parts[0].startswith("repos?"):
                 return 200, (
-                    [{"full_name": "fixture-org/project", "private": True}]
+                    [{"full_name": repository, "private": True}]
                     if path.endswith("page=1")
                     else []
                 )
@@ -186,7 +199,14 @@ class Fixture:
         repo = path.removeprefix("/repos/")
         if not any(repo == f"{r['owner']}/{r['name']}" for r in match[3]):
             return 404, {}
-        can_push = ("1", match[1]) in self.members
+        units = [
+            level
+            for team, (name, level) in self.teams.items()
+            if name == repo and (team, match[1]) in self.members
+        ]
+        if not units:
+            return 404, {}
+        can_push = "write" in units
         return 200, {
             "full_name": repo,
             "permissions": {"pull": True, "push": can_push, "admin": False},
@@ -310,6 +330,8 @@ def test_hire_without_a_repository_does_not_need_forgejo_credentials(tmp_path):
 
 
 def test_setup_returns_json_when_role_has_no_forgejo_team(service, tmp_path):
+    from tests.test_forgejo_agent_access_v2 import lifecycle_policy
+
     _, origin = service
     policy = lifecycle_policy(tmp_path, origin)
     result = subprocess.run(  # noqa: S603 -- local setup check with synthetic inputs
@@ -348,153 +370,3 @@ def test_rejects_unapproved_project_profile_collision_and_team_drift(service):
     assert not fixture.accounts
     assert not fixture.members
     assert not fixture.tokens
-
-
-def test_lifecycle_retry_drift_outage_and_version_fencing(service, tmp_path):
-    fixture, origin = service
-    dev = reconciler(service)
-    policy = lifecycle_policy(tmp_path, origin)
-    assert invoke_hook(policy, lifecycle_request("terminating", 2)) == "complete"
-    prepare = lifecycle_request("preparing", 1)
-    prepare["binding"]["dashboard"] = "http://127.0.0.1:1"
-    assert invoke_hook(policy, prepare) == "pending"
-    assert not fixture.accounts
-
-    prepare["binding"]["dashboard"] = origin
-    fixture.dashboard_failure = "write"
-    assert invoke_hook(policy, prepare) == "pending"
-    assert KEY not in fixture.profiles[dev.e.profile][1]
-    fixture.dashboard_failure = None
-    assert invoke_hook(policy, prepare) == "complete"
-    assert invoke_hook(policy, prepare) == "complete"
-    token = fixture.profiles[dev.e.profile][1][KEY]
-    assert dev.usable(token)
-    assert fixture.last_token_id == 2
-
-    # Retirement retains the original grant after the site policies change.
-    update_policy(policy, companies={}, hermesPolicyFile="/unavailable")
-    fixture.dashboard_failure = "unavailable"
-    terminate = lifecycle_request("terminating", 2)
-    assert invoke_hook(policy, terminate) == "pending"
-    assert not fixture.members
-    assert not fixture.tokens
-    assert not dev.usable(token)
-    assert KEY in fixture.profiles[dev.e.profile][1]
-    assert invoke_hook(policy, prepare) == "pending"
-    assert (
-        invoke_hook(policy, lifecycle_request("terminating", 2, operation=8))
-        == "pending"
-    )
-
-    fixture.dashboard_failure = None
-    assert invoke_hook(policy, terminate) == "complete"
-    assert invoke_hook(policy, terminate) == "complete"
-    assert invoke_hook(policy, lifecycle_request("preparing", 3)) == "pending"
-    assert dev.e.login in fixture.accounts
-    assert KEY not in fixture.profiles[dev.e.profile][1]
-
-
-def lifecycle_policy(tmp_path, origin):
-    operator, dashboard, seed = (
-        tmp_path / name for name in ("operator", "dashboard", "seed")
-    )
-    for path, value in (
-        (operator, "synthetic-operator"),
-        (dashboard, "synthetic-hermes"),
-        (seed, "synthetic test seed, never a real credential"),
-    ):
-        path.touch(mode=0o600)
-        path.write_text(value)
-    state = tmp_path / "state"
-    state.mkdir(mode=0o700)
-    hermes_policy = tmp_path / "hermes-policy.json"
-    hermes_policy.write_text(
-        json.dumps(
-            {
-                "companyId": COMPANY,
-                "projectId": PROJECT,
-                "gatewayHost": "http://127.0.0.1",
-                "slots": [
-                    {
-                        "port": 18642,
-                        "adminUrl": origin,
-                        "adminTokenFile": str(dashboard),
-                    }
-                ],
-            }
-        )
-    )
-    path = tmp_path / "policy.json"
-    path.write_text(
-        json.dumps(
-            {
-                **POLICY,
-                "forgejoOrigin": origin,
-                "operatorTokenFile": str(operator),
-                "setupSeedFile": str(seed),
-                "stateDirectory": str(state),
-                "hermesPolicyFile": str(hermes_policy),
-                "companies": {
-                    COMPANY: {
-                        PROJECT: {
-                            **POLICY["companies"][COMPANY][PROJECT],
-                            "roles": {"engineer": "developer", "qa": "reviewer"},
-                        }
-                    }
-                },
-            }
-        )
-    )
-    return path
-
-
-def update_policy(policy, **patch):
-    policy.write_text(json.dumps({**json.loads(policy.read_text()), **patch}))
-
-
-def lifecycle_request(phase, version, operation=7):
-    return {
-        "companyId": COMPANY,
-        "agentId": DEVELOPER,
-        "operationId": str(UUID(int=operation)),
-        "version": version,
-        "phase": phase,
-        "binding": {
-            "role": "engineer",
-            "profile": f"paperclip-{DEVELOPER}",
-            "gateway": f"http://127.0.0.1:18642/p/paperclip-{DEVELOPER}",
-            "dashboard": None,
-        },
-    }
-
-
-def invoke_hook(policy, request):
-    node = shutil.which("node")
-    assert node is not None
-    hook = RECIPE.with_name("lifecycle.mjs").as_uri()
-    script = """
-        const { createOnAgentLifecycle } = await import(process.argv[1]);
-        const callback = createOnAgentLifecycle({python: process.argv[2], policy: process.argv[3]});
-        console.log(JSON.stringify(await callback(JSON.parse(process.argv[4]))));
-    """
-    result = subprocess.run(  # noqa: S603 -- local lifecycle contract, no shell or real credentials
-        [
-            node,
-            "--input-type=module",
-            "-e",
-            script,
-            hook,
-            sys.executable,
-            str(policy),
-            json.dumps(request),
-        ],
-        capture_output=True,
-        text=True,
-        timeout=10,
-        check=False,
-    )
-    assert result.returncode == 0, result.stderr
-    response = json.loads(result.stdout)
-    assert response["operationId"] == request["operationId"]
-    assert response["version"] == request["version"]
-    return response["status"]

@@ -25,6 +25,7 @@ from control_plane.sandbox import (
     organization,
     packages,
     paperclip_cli,
+    repository_access,
     settings,
     team,
     vault,
@@ -367,8 +368,7 @@ def finish_team_upgrade(forge_endpoint: str, default_changed: bool) -> None:
     api = team.paperclip_owner(directory, policy)
     managed_models.reconcile(directory, policy, api, default_changed=default_changed)
     approvals.apply_team(directory, policy, api, approvals.mode(install.PRIVATE))
-    repository = team.admitted_repository(directory)
-    if repository:
+    for repository in sorted(repository_access.aliases(directory)):
         forge_port = urlsplit(forge_endpoint).port
         if forge_port is None:
             raise RuntimeError("The sandbox Forgejo endpoint has no port.")
@@ -379,7 +379,6 @@ def finish_team_upgrade(forge_endpoint: str, default_changed: bool) -> None:
             preserve=actions.opted_in(install.PRIVATE, repository),
             merger=organization.merger_login(install.PRIVATE),
         )
-        lead_access.enroll(directory, server, repository)
 
 
 def configure_packages(request: dict[str, Any]) -> bool:
@@ -473,6 +472,9 @@ def main(mode: str, request: dict[str, Any]) -> None:
 
 
 def apply_sandbox(mode: str, request: dict[str, Any]) -> None:
+    directory = install.PRIVATE / "team"
+    access = request.get("forge_access")
+    repository_access.validate_aliases(access, repository_access.aliases(directory))
     if mode == "install":
         install_sandbox(request)
     else:
@@ -480,6 +482,13 @@ def apply_sandbox(mode: str, request: dict[str, Any]) -> None:
             {"upgrade": stage_upgrade, "model": model_only, "vault": vault_only}[mode](
                 request
             )
+    if (directory / team.POLICY).is_file() and (
+        access is not None or repository_access.aliases(directory)
+    ):
+        with team.deployment_lock(install.PRIVATE):
+            server = forge.local_forge(request["ports"]["forgejo"])
+            repository_access.configure(directory, server, access)
+            repository_access.refresh(directory, server)
     if request.get("board") or (install.PRIVATE / board.ENABLED).is_file():
         board.configure(
             request.get("board", False), inventory(), tools_for(install.ROOT)

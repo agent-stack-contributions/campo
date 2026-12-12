@@ -108,6 +108,7 @@ def operation(lab: "Sandbox", desired: dict[str, Any]) -> tuple[str, dict[str, A
         "vault",
         "files",
         "actions",
+        "forge",
     ):
         if field not in desired:
             target.pop(field, None)

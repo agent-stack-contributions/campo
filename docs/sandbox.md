@@ -990,6 +990,40 @@ The sandbox includes Paperclip's CLI and skill. The CLI is available at
 and the current run ID. Paperclip records task assignments and reports against that run
 and checks each agent's permissions.
 
+### Give teammates access to more repositories
+
+Without `forge.access`, the first team repository keeps its default access. Later
+imports stay under **owner**. To add a second team repository, list both aliases in your
+sandbox settings. Pass those settings to the import command:
+
+```sh
+./campo sandbox repo add work data-pipeline "$HOME/projects/data-pipeline" --ref HEAD --access-config work.yml
+```
+
+```yaml
+forge:
+  access:
+    repositories:
+      my-app:
+        developer: [developer]
+        reviewer: [qa]
+      data-pipeline:
+        reviewer: [developer, qa]
+        identities:
+          developer: [lead]
+```
+
+Use the staffing role (`campoRole`) or name an agent under `identities`
+(`campoIdentity`). Model routing doesn't grant access. Unknown names stop the change.
+Developers can push branches and review pull requests. Reviewers can read code and
+review pull requests but can't push. A matching developer rule takes precedence over a
+matching reviewer rule. An agent that matches neither rule has no access to that
+repository. Include one rule for each team repository, up to 20.
+
+Each repository has its own Paperclip workspace. One credential covers the repositories
+an agent can access. Campo checks the replacement and saves it before removing the old
+credential. Use `sandbox apply` to change rules for repositories already on the team.
+
 ### Opt a repository in to Forgejo Actions
 
 Actions stay off in every imported repository unless the sandbox YAML names it. The list
