@@ -354,6 +354,10 @@ class Hermetic:
             "PATH": f"{self.bin}:{SYSTEM_TOOLS}",
             "HOME": str(self.root / "home"),
             "TMPDIR": str(self.root / "tmp"),
+            # Ansible resolves ~/.ansible/tmp via /etc/passwd, which points to
+            # /nonexistent for UID 65534 in the offline check container.
+            "ANSIBLE_LOCAL_TEMP": str(self.root / "tmp" / "ansible-local"),
+            "ANSIBLE_REMOTE_TEMP": str(self.root / "tmp" / "ansible-remote"),
             "XDG_CONFIG_HOME": str(self.root / "config"),
             "XDG_STATE_HOME": str(self.root / "state"),
             "XDG_CACHE_HOME": str(self.root / "cache"),

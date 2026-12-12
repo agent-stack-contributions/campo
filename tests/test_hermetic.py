@@ -71,6 +71,8 @@ def test_the_environment_is_closed_and_complete(tmp_path, hermetic):
         "PATH",
         "HOME",
         "TMPDIR",
+        "ANSIBLE_LOCAL_TEMP",
+        "ANSIBLE_REMOTE_TEMP",
         "XDG_CONFIG_HOME",
         "XDG_STATE_HOME",
         "XDG_CACHE_HOME",
