@@ -18,12 +18,12 @@ from control_plane.sandbox import (
     delivery,
     file_checks,
     forge,
+    guest_network,
     install,
     lead_access,
     managed_models,
     models,
     organization,
-    packages,
     paperclip_cli,
     repository_access,
     settings,
@@ -381,27 +381,7 @@ def finish_team_upgrade(forge_endpoint: str, default_changed: bool) -> None:
         )
 
 
-def configure_packages(request: dict[str, Any]) -> bool:
-    access_changed = install.save_network_access(request)
-    configured = request.get("packages") or packages.saved(install.PRIVATE)
-    changed = packages.configure(install.PRIVATE, request.get("packages"))
-    # Reconcile a previously interrupted apply, a changed file or a changed setting.
-    if configured or changed or access_changed:
-        install.rewrite_firewall(install.PRIVATE)
-    safety_age = install.package_safety_age(install.PRIVATE)
-    for filename, services in (
-        ("hermes.compose.json", [install.PROFILE]),
-        ("paperclip.compose.json", team.workers(install.PRIVATE)),
-    ):
-        path = install.PRIVATE / filename
-        if path.exists():
-            changed = (
-                packages.update_overlay(
-                    path, services, install.PRIVATE, safety_age=safety_age
-                )
-                or changed
-            )
-    return changed
+configure_packages = guest_network.configure_packages
 
 
 def require_idle(ports: dict[str, int]) -> None:
@@ -421,17 +401,13 @@ def require_idle(ports: dict[str, int]) -> None:
             )
 
 
-def install_sandbox(request: dict[str, Any]) -> None:
-    os.environ.update(
-        CAMPO_REQUIRE_PREPARED=str(int(request["prepared"])),
-        CAMPO_INSTANCE_ID=request["instance_id"],
-    )
+def install_sandbox(request: dict[str, Any], image: str | None) -> None:
     install.main(
         request["ports"],
         request.get("model"),
         request.get("api_key"),
-        request.get("packages"),
         request,
+        image=image,
     )
     verify(inventory(), request)
     if request.get("model"):
@@ -448,12 +424,18 @@ def save_policies(request: dict[str, Any]) -> None:
 
 def main(mode: str, request: dict[str, Any]) -> None:
     os.umask(0o077)
-    install.require_guest()
+    if mode != "install":
+        install.require_guest()
     file_checks.require_guest_mounts(mode, request)
     match mode:
         case "install" | "upgrade" | "model" | "vault":
+            image = None
+            if mode == "install":
+                image = install.admit(request)
+            else:
+                install.require_installed()
             save_policies(request)
-            apply_sandbox(mode, request)
+            apply_sandbox(mode, request, image=image)
         case "resume":
             verify_model(request.get("model"))
         case "packages":
@@ -471,12 +453,14 @@ def main(mode: str, request: dict[str, Any]) -> None:
             raise RuntimeError("Unknown guest operation.")
 
 
-def apply_sandbox(mode: str, request: dict[str, Any]) -> None:
+def apply_sandbox(
+    mode: str, request: dict[str, Any], *, image: str | None = None
+) -> None:
     directory = install.PRIVATE / "team"
     access = request.get("forge_access")
     repository_access.validate_aliases(access, repository_access.aliases(directory))
     if mode == "install":
-        install_sandbox(request)
+        install_sandbox(request, image)
     else:
         with team.deployment_lock(install.PRIVATE):
             {"upgrade": stage_upgrade, "model": model_only, "vault": vault_only}[mode](

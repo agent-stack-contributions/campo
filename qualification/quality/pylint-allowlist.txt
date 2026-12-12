@@ -8,4 +8,3 @@
 control_plane/sandbox/cli.py:C0302
 control_plane/sandbox/cli.py:R0904
 control_plane/sandbox/forge.py:C0302
-control_plane/sandbox/install.py:C0302
