@@ -46,18 +46,6 @@ def tools_for(source: Path) -> Path:
     return staged if (staged / "venv/bin/ansible-playbook").is_file() else install.HOME
 
 
-def offline() -> bool:
-    # Older guests recorded the policy only in the persistent nftables file.
-    policy = Path("/etc/nftables.conf")
-    return (install.PRIVATE / "offline").exists() or (
-        policy.is_file()
-        and any(
-            line.strip() == "oifname @uplinks counter reject"
-            for line in policy.read_text().splitlines()
-        )
-    )
-
-
 def apply_model(
     vars_: dict[str, Any], tool_root: Path, model: dict[str, Any], key: str | None
 ) -> None:
@@ -190,7 +178,7 @@ def configure_models(
     if lead_changed(request) or lead_pending.is_file():
         lead_pending.touch(mode=0o600)
     selected, selected_key = model_request(request)
-    install.guarded_network(offline=offline(), install_tools=False)
+    install.rewrite_firewall(install.PRIVATE)
     if lead_pending.is_file():
         apply_model(vars_, tools, selected, selected_key)
     if key_changed or packages_changed or updating.is_file():
@@ -375,7 +363,7 @@ def finish_team_upgrade(forge_endpoint: str, default_changed: bool) -> None:
         return
     paperclip_cli.register_skill(policy["profileConfig"])
     settings.atomic_json(directory / team.POLICY, policy)
-    install.guarded_network(offline=offline(), install_tools=False)
+    install.rewrite_firewall(install.PRIVATE)
     api = team.paperclip_owner(directory, policy)
     managed_models.reconcile(directory, policy, api, default_changed=default_changed)
     approvals.apply_team(directory, policy, api, approvals.mode(install.PRIVATE))
@@ -395,11 +383,13 @@ def finish_team_upgrade(forge_endpoint: str, default_changed: bool) -> None:
 
 
 def configure_packages(request: dict[str, Any]) -> bool:
+    access_changed = install.save_network_access(request)
     configured = request.get("packages") or packages.saved(install.PRIVATE)
     changed = packages.configure(install.PRIVATE, request.get("packages"))
-    # Reconcile a previously interrupted apply as well as a changed file.
-    if configured or changed:
-        install.guarded_network(offline=True, install_tools=False)
+    # Reconcile a previously interrupted apply, a changed file or a changed setting.
+    if configured or changed or access_changed:
+        install.rewrite_firewall(install.PRIVATE)
+    safety_age = install.package_safety_age(install.PRIVATE)
     for filename, services in (
         ("hermes.compose.json", [install.PROFILE]),
         ("paperclip.compose.json", team.workers(install.PRIVATE)),
@@ -407,7 +397,10 @@ def configure_packages(request: dict[str, Any]) -> bool:
         path = install.PRIVATE / filename
         if path.exists():
             changed = (
-                packages.update_overlay(path, services, install.PRIVATE) or changed
+                packages.update_overlay(
+                    path, services, install.PRIVATE, safety_age=safety_age
+                )
+                or changed
             )
     return changed
 
@@ -447,6 +440,7 @@ def install_sandbox(request: dict[str, Any]) -> None:
 
 
 def save_policies(request: dict[str, Any]) -> None:
+    install.save_network_access(request)
     if "agent_approvals" in request:
         approvals.save(install.PRIVATE, request["agent_approvals"])
     if "actions" in request:

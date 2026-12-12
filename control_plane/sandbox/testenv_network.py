@@ -44,14 +44,16 @@ def allow_tests(rules: str, ports: list[int], bridge: str) -> str:
 
 
 def main() -> None:
-    from control_plane.sandbox import guest, install, settings, team
+    from control_plane.sandbox import install, settings, team
 
     os.umask(0o077)
     install.require_guest()
     ports = test_ports(json.load(sys.stdin))
     with team.deployment_lock(install.PRIVATE):
         install.guarded_network(
-            offline=guest.offline(), install_tools=False, test_ports=ports
+            policy=install.network_policy(install.PRIVATE),
+            install_tools=False,
+            test_ports=ports,
         )
         settings.atomic_json(install.PRIVATE / ROUTES, {"ports": ports})
 

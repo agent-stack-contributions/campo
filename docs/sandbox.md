@@ -707,6 +707,67 @@ on the trusted host. Use [the sandbox example](../examples/sandbox/shared-packag
 to add package access to the settings file. Apply it in the usual way. Campo configures
 the agent's package clients and keeps general guest internet access closed.
 
+## Let agents use the internet
+
+A sandbox keeps agents off the internet by default. Some work needs it: trying out
+libraries, reading online documentation or installing public packages as you go. For
+that work, add this line to the settings file and apply it:
+
+```yaml
+internet_access: true
+```
+
+Agents can then reach public websites and install packages from PyPI and npm with `pip`,
+`uv`, `npm` or `pnpm`. You don't need to change any firewall or proxy settings. Agents
+still can't reach your local network, other machines on private addresses or a cloud
+provider's metadata service. Core Campo services and the VM itself stay offline. Test
+VMs and the Runner VM aren't affected.
+
+Campo keeps name resolution working for the agent containers, so package tools can find
+the registries they use.
+
+### What you give up
+
+Turn this on for work where these trade-offs are acceptable.
+
+- **Agents can send data out.** An agent can send anything it can read to any website.
+  That includes your repositories, task descriptions, shared files and notes. Use this
+  setting with data you would be comfortable sharing with the sites the agents visit.
+- **Agents can leak their own credentials.** Each agent holds keys for Paperclip,
+  Forgejo and its model. A tricked or faulty agent could send them out. After the work
+  ends, replace those keys, or remove the sandbox.
+- **Web pages can steer agents.** Agents treat what they read as input. A page or
+  package description can contain instructions meant to mislead them. Agents run
+  commands without asking a person first, so nobody checks a command before it runs.
+- **New packages are less vetted.** Without a
+  [shared package repository](#install-project-packages), packages come straight from
+  the public registries. Campo still asks package tools to skip releases newer than
+  three days and to skip npm install scripts. These are defaults, and an agent can
+  change them. Some Python packages run their own build code when installed.
+- **Downloads use VM disk.** Large libraries and each agent's own environments fill the
+  VM disk, whose size you choose when you create the sandbox. Prefer CPU builds when the
+  VM has no GPU.
+
+If you also set `packages`, agents keep using the shared repository. They get new
+packages when it fetches from the public registries. Leave `packages` out to install
+straight from the public registries instead.
+
+### Turn it off again
+
+Remove the line, or set it to `false`, and apply. Campo closes the connections straight
+away. It doesn't remove installed packages or downloaded files, and it can't take back
+anything already sent. Before you return to confidential work, replace the agents' keys
+or start a new sandbox.
+
+A sandbox pinned to an older Campo revision doesn't know this setting, so it refuses the
+settings file until you remove the line. After `./campo sandbox recover work` restores a
+sandbox from its snapshot, apply again so the firewall matches the setting.
+
+`./campo sandbox status` shows whether internet access is on. `./campo sandbox doctor`
+reports when the firewall doesn't match the setting. On a host install without a sandbox
+VM, Campo doesn't manage this setting. Use the host's firewall instead, and block cloud
+metadata addresses from Docker networks.
+
 ## Share a disposable test environment
 
 Run project builds in a test VM when they need Docker. The test VM runs next to the

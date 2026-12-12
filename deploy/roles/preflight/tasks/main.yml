@@ -111,3 +111,13 @@
   loop_control:
     label: "{{ item.key }}"
   when: item.value.mode == 'managed' and item.key in ['paperclip', 'zulip', 'hermes']
+
+- name: Refuse sandbox-only internet access on a host install
+  ansible.builtin.assert:
+    that:
+      - not (internet_access | default(false) | bool)
+    fail_msg: >-
+      internet_access only applies to a Campo sandbox, which owns its own guest
+      firewall. Remove it from this host inventory. To let agents reach the internet on
+      a host install, add a DOCKER-USER rule that blocks 169.254.169.254 and private
+      ranges from Docker networks, then rely on the host's own firewall.

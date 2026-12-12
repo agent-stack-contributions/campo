@@ -635,6 +635,7 @@ class Sandbox:
                     **model_request,
                     "organization": config.get("organization"),
                     "board": config.get("board", False),
+                    "internet_access": config.get("internet_access", False),
                     "agent_approvals": config.get("agent_approvals", approvals.DEFAULT),
                     "actions": config.get("actions"),
                     "delivery": config.get("delivery"),
@@ -761,6 +762,8 @@ class Sandbox:
             print(f"Unfinished apply: {json.loads(self.pending.read_text())['mode']}")
         if self.state.exists():
             print(f"Last applied revision: {self.read()['revision']}")
+            access = "on" if self.read().get("internet_access") else "off"
+            print(f"Internet access: {access}")
         if status == "Running" and self.state.exists():
             self.urls()
             self.guest(*entrypoint(self.source(self.read()), "install", "--status"))

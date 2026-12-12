@@ -221,6 +221,7 @@ def load(
             "access",
             "organization",
             "board",
+            "internet_access",
             "vault",
             "files",
             "actions",
@@ -235,6 +236,8 @@ def load(
         raise ValueError("board must be true or false")
     if conf.get("board") and not conf.get("organization", {}).get("peers"):
         raise ValueError("board requires a seeded organization with peers")
+    if "internet_access" in conf and type(conf["internet_access"]) is not bool:
+        raise ValueError("internet_access must be true or false")
     routing = (
         routing_config.parse(
             conf["routing"],
@@ -280,7 +283,8 @@ def load(
             else {}
         ),
         **({"access": access} if access else {}),
-        **({"board": conf["board"]} if "board" in conf else {}),
+        **strict_flag(conf, "board"),
+        **strict_flag(conf, "internet_access"),
         **(
             {"actions": actions.require_runner_host(actions.parse(conf["actions"]))}
             if "actions" in conf
@@ -329,6 +333,15 @@ def catalog_settings(value: dict[str, Any] | None) -> dict[str, Any]:
     }
 
 
+def strict_flag(state: dict[str, Any], name: str) -> dict[str, Any]:
+    """A true/false setting, kept out of the record when it was never set."""
+    if name not in state:
+        return {}
+    if type(state[name]) is not bool:
+        raise ValueError(f"{name} must be true or false")
+    return {name: state[name]}
+
+
 def applied(state: dict[str, Any]) -> dict[str, Any]:
     from control_plane.sandbox.models import saved_route
     from control_plane.sandbox.vault import files_settings
@@ -355,8 +368,8 @@ def applied(state: dict[str, Any]) -> dict[str, Any]:
         config["access"] = browser_access(state["access"], Path.cwd())
     if "organization" in state:
         config["organization"] = organization_seed(state["organization"])
-    if "board" in state:
-        config["board"] = state["board"]
+    config.update(strict_flag(state, "board"))
+    config.update(strict_flag(state, "internet_access"))
     if "agent_approvals" in state:
         config["agent_approvals"] = state["agent_approvals"]
     if "actions" in state:

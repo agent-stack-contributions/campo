@@ -1,0 +1,5 @@
+---
+internet_access: true
+# Add the model block from local-model.yml or responses.yml for agent work.
+# Leave `packages` out to install straight from the public registries. With both set,
+# agents keep using the shared repository.
