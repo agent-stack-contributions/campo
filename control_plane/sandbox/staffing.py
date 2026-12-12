@@ -281,31 +281,28 @@ def hire(
     return agent
 
 
-def _check_model(directory: Path, model: str | None) -> dict[str, Any]:
+def _check_model(directory: Path, model: str | None) -> None:
     from control_plane.sandbox import managed_models
 
-    routes: dict[str, Any] = managed_models.read(directory.parent / "model-routes.json")
     if model is None:
-        return routes
+        return
+    routes = managed_models.read(directory.parent / "model-routes.json")
+    names = managed_models.read(directory.parent / "model-route-names.json")
     policy = json.loads((directory / team.POLICY).read_text())
     catalog = (policy.get("staffing") or {}).get("models", {})
-    if model not in catalog and model not in routes:
+    if managed_models.catalog_key(model, routes, names) is None and (
+        names or model not in catalog
+    ):
         raise RuntimeError(f"Add {model} to the sandbox model catalog.")
-    return routes
 
 
-def _push_model(
-    directory: Path,
-    row: dict[str, Any],
-    settled: dict[str, Any],
-    routes: dict[str, Any],
-) -> None:
+def _push_model(directory: Path, row: dict[str, Any], settled: dict[str, Any]) -> None:
     from control_plane.sandbox import managed_models
 
     model = settled.get("model")
-    if model is not None and model in routes:
-        managed_models.apply_peer(directory, row, model)
-    elif model is None:
+    if model is not None:
+        managed_models.apply_peer(directory, row, model, catalog=True)
+    else:
         managed_models.apply_peer(directory, row, settled["identity"])
 
 
@@ -347,7 +344,7 @@ def settle(
     )
     if slot is None:
         raise RuntimeError("The sandbox peer has no matching managed Hermes profile.")
-    routes = _check_model(directory, settled.get("model"))
+    _check_model(directory, settled.get("model"))
     for key in api.call(path + "/keys"):
         if key["name"] == KEY_NAME and key["revokedAt"] is None:
             api.call(f"{path}/keys/{key['id']}", method="DELETE")
@@ -362,7 +359,7 @@ def settle(
     except (OSError, RuntimeError, subprocess.SubprocessError):
         api.call(f"{path}/keys/{issued['id']}", method="DELETE")
         raise
-    _push_model(directory, row, settled, routes)
+    _push_model(directory, row, settled)
     permissions = settled.get("permissions")
     if permissions is not None:
         api.call(path + "/permissions", permissions, method="PATCH")

@@ -201,11 +201,17 @@ def restart_with(slot: dict[str, Any], request: dict[str, Any]) -> None:
     hermes_dashboard.gateway_start(slot, profile)
 
 
-def apply_peer(directory: Path, agent: dict[str, Any], role: str) -> None:
+def apply_peer(
+    directory: Path, agent: dict[str, Any], role: str, *, catalog: bool = False
+) -> None:
     routes = read(directory.parent / "model-routes.json")
-    if role in routes:
-        key = read(directory.parent / "model-keys.json").get(role)
-        apply_agent(directory, agent, routes[role], key, assigned=True)
+    names = read(directory.parent / "model-route-names.json")
+    route = catalog_key(role, routes, names) if catalog else role
+    if not catalog and role not in names.get("assignments", routes):
+        return
+    if route is not None and route in routes:
+        key = read(directory.parent / "model-keys.json").get(route)
+        apply_agent(directory, agent, routes[route], key, assigned=True)
 
 
 def require_idle(api: Api, company: str) -> None:
@@ -213,6 +219,72 @@ def require_idle(api: Api, company: str) -> None:
         raise RuntimeError(
             "Wait for active Paperclip runs before changing model settings."
         )
+
+
+def is_managed(agent: dict[str, Any]) -> bool:
+    return bool((agent.get("adapterConfig") or {}).get("managedProfile"))
+
+
+def seeded_identities(directory: Path) -> dict[str, str]:
+    seeded = read(directory / "organization-seeded.json")
+    # The board records the Secretary it created; a metadata marker alone is not trusted.
+    seeded |= read(directory / "board-secretary.json")
+    return {agent_id: identity for identity, agent_id in seeded.items()}
+
+
+def seeded_identity(agent: dict[str, Any], seeds: dict[str, str]) -> str | None:
+    # An identity is immutable; neither an unseeded nor a conflicting one is trusted.
+    identity = seeds.get(agent["id"])
+    return identity if staffing.identity_of(agent) in (None, identity) else None
+
+
+def catalog_key(
+    alias: str, routes: dict[str, Any], names: dict[str, Any]
+) -> str | None:
+    # Older sandboxes have a flat route file without catalog/assignment provenance.
+    key: str | None = names.get("catalog", {}).get(alias) if names else alias
+    if key in routes and key not in ("lead", "default"):
+        return key
+    return None
+
+
+def route_for(
+    agent: dict[str, Any],
+    routes: dict[str, Any],
+    identity: str | None,
+    role: str | None,
+    names: dict[str, Any],
+) -> str | None:
+    """The assigned route, or None when the teammate inherits the default.
+
+    A removed catalog entry aborts `apply` rather than skipping that teammate:
+    Paperclip is the staffing source of truth, so skipping would silently leave
+    the teammate running on a deleted/stale model or fall back to a paid
+    `default_model` while `apply` reported success. Before changing this to skip
+    or warn, test that `campo sandbox doctor` and `staff list` surface the
+    orphaned binding and that `reconcile` never silently overwrites it with
+    `default_model`.
+    """
+    explicit = staffing.model_of(agent)
+    if explicit is not None:
+        key = catalog_key(explicit, routes, names)
+        if key is None:
+            raise RuntimeError(
+                f"{agent['name']} has a Paperclip campoModel ({explicit!r}) that is "
+                "not in the sandbox model catalog. Restore it in models and apply again."
+            )
+        return key
+    assignments = names.get("assignments", routes)
+    return next(
+        (
+            name
+            for name in (identity, role)
+            if name in assignments
+            and name in routes
+            and name not in ("lead", "default")
+        ),
+        None,
+    )
 
 
 def reconcile(
@@ -223,39 +295,26 @@ def reconcile(
     default_changed: bool,
 ) -> None:
     routes = read(directory.parent / "model-routes.json")
+    names = read(directory.parent / "model-route-names.json")
     keys = read(directory.parent / "model-keys.json")
     applied = read(directory / "managed-models.json")
-    seeded = read(directory / "organization-seeded.json")
-    # The board records the Secretary it created; a metadata marker alone is not trusted.
-    seeded |= read(directory / "board-secretary.json")
-    seed_identities = {agent_id: identity for identity, agent_id in seeded.items()}
+    seeds = seeded_identities(directory)
     declared = staffing.declared_roles(read(directory / "organization.json"))
     default = directory.parent / "model-key"
     default_key = default.read_text().strip() if default.is_file() else None
     for agent in api.call(f"/api/companies/{policy['companyId']}/agents"):
-        adapter = agent.get("adapterConfig") or {}
-        if not adapter.get("managedProfile") or agent["lifecycleState"] == "terminated":
+        if not is_managed(agent) or agent["lifecycleState"] == "terminated":
             continue
-        # Only agents Campo seeded are trusted with an identity. Backfill agents
-        # staffed before campoIdentity and campoRole existed, then read them.
-        identity = seed_identities.get(agent["id"])
-        metadata = agent.get("metadata") or {}
-        role = declared.get(identity or "", staffing.PEER_ROLE)
-        if identity and staffing.identity_of(agent) not in (None, identity):
-            identity = None  # Identity is immutable: a conflicting one is not trusted.
-        elif identity and (
-            metadata.get(staffing.IDENTITY) != identity
-            or metadata.get(staffing.ROLE) != role
-        ):
-            agent = staffing.classify(api, agent, identity, role)
-        key = next(
-            (
-                name
-                for name in (identity, staffing.role_of(agent) if identity else None)
-                if name in routes and name not in ("lead", "default")
-            ),
-            None,
-        )
+        identity = seeded_identity(agent, seeds)
+        role = declared.get(identity, staffing.PEER_ROLE) if identity else None
+        if identity and role:
+            metadata = agent.get("metadata") or {}
+            if (
+                metadata.get(staffing.IDENTITY) != identity
+                or staffing.role_of(agent) != role
+            ):
+                agent = staffing.classify(api, agent, identity, role)
+        key = route_for(agent, routes, identity, role, names)
         if key is not None:
             apply_agent(directory, agent, routes[key], keys.get(key), assigned=True)
         elif default_changed or agent["id"] in applied:

@@ -201,6 +201,10 @@ object, the capability and the fix. It checks:
 - The Paperclip review gate: the project has an active lead and an independent reviewer,
   and the merge allowlist restricts `main` to the owner. Without a reviewer, `in_review`
   returns HTTP 422.
+- Ready managed teammates: doctor compares each live Hermes profile with the model that
+  Paperclip records (`campoModel`). If Paperclip has no model, it checks the seeded
+  assignment or the sandbox default. A missing catalog entry or a profile that differs
+  from the expected model fails the check.
 - Check-environment readiness: when `config/catalog/check-image.yml` exists in the
   revision, doctor verifies the pinned check image exists on the Docker host (when the
   pin file is absent, doctor prints `SKIP` with a fix line instead of `PASS`). It also

@@ -325,7 +325,7 @@ def model_plan(conf: dict[str, Any], directory: Path) -> dict[str, Any]:
         # Every declared catalog alias is staged as a route of its own, so
         # `staff add --model <catalog-key>` settles a teammate onto the alias
         # instead of only the role assignments (`staffing.settle` pushes
-        # `routes[model]`). Role assignments still win on a name clash.
+        # that catalog route). Catalog aliases and role assignments stay distinct.
         "catalog": {alias: selected[alias] for alias in aliases},
     }
 
@@ -339,6 +339,11 @@ def assignments(config: dict[str, Any]) -> dict[str, dict[str, Any]]:
 def catalog(config: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """Staged routes by catalog alias, as `model_plan` resolved them."""
     return config.get("catalog") or {}
+
+
+def catalog_route_key(alias: str, assigned: dict[str, Any]) -> str:
+    # Catalog aliases are slugs when hired; the separator cannot occur in one.
+    return f"catalog:{alias}" if alias in assigned else alias
 
 
 def key_env(model: dict[str, Any], default: str) -> str:
