@@ -3,44 +3,4 @@
 # Every entry needs: id (pytest node ID or command ID such as quality:docs#3),
 # reason, follow_up (an open CAM task), owner and remove_when.
 # The entry count is capped by tests; raising the cap needs maintainer review.
-- id: qualification/quality/test_native_gates.py::test_native_document_format_hook
-  reason: Pre-commit native hook test fails inside read-only offline check container
-  follow_up: CAM-65
-  owner: Tarik (Engineer)
-  remove_when:
-    CAM-65 adapts pre-commit hook tests for the offline read-only check container
-- id: qualification/quality/test_native_gates.py::test_native_format_hook
-  reason: Pre-commit native hook test fails inside read-only offline check container
-  follow_up: CAM-65
-  owner: Tarik (Engineer)
-  remove_when:
-    CAM-65 adapts pre-commit hook tests for the offline read-only check container
-- id: qualification/quality/test_native_gates.py::test_staged_secret
-  reason: Pre-commit secret hook test fails inside read-only offline check container
-  follow_up: CAM-65
-  owner: Tarik (Engineer)
-  remove_when:
-    CAM-65 adapts pre-commit hook tests for the offline read-only check container
-- id: qualification/quality/test_readme.py::test_native_readme_hook_rejects_then_accepts
-  reason: Pre-commit README hook test fails inside read-only offline check container
-  follow_up: CAM-65
-  owner: Tarik (Engineer)
-  remove_when:
-    CAM-65 adapts pre-commit hook tests for the offline read-only check container
-- id: "quality:regressions#1"
-  reason:
-    Runs qualification/quality pytest suite containing the four offline hook failures
-    above
-  follow_up: CAM-65
-  owner: Tarik (Engineer)
-  remove_when: CAM-65 resolves the four qualification/quality hook test failures
-- id: "tests/test_auto_merge.py::test_auto_merge_requests_only_the_current_ready_pr[pull_request-contributor/campo]"
-  reason: jq is absent from the Hermes base image used by campo-check
-  follow_up: CAM-65
-  owner: Tarik (Engineer)
-  remove_when: CAM-65 adds jq to the check image or replaces jq in the test/script
-- id: "tests/test_auto_merge.py::test_auto_merge_requests_only_the_current_ready_pr[pull_request_review-henss/campo]"
-  reason: jq is absent from the Hermes base image used by campo-check
-  follow_up: CAM-65
-  owner: Tarik (Engineer)
-  remove_when: CAM-65 adds jq to the check image or replaces jq in the test/script
+[]

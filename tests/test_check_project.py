@@ -275,3 +275,10 @@ def test_run_checks_pin_in_exported_commit_for_bare_repo(
     )
     assert code_unpinned == 3
     assert "has no Campo pin" in capsys.readouterr().err
+
+
+def test_clean_env_pins_offline_mise_data_dir(tmp_path: Path) -> None:
+    """Offline pre-commit hooks use the image's pre-installed mise tools."""
+    env = check.clean_env(tmp_path / "prefix", tmp_path / "scratch", tmp_path / "clone")
+    assert env["MISE_DATA_DIR"] == str(tmp_path / "prefix" / "mise")
+    assert env["MISE_OFFLINE"] == "1"

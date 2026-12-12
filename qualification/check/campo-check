@@ -143,10 +143,13 @@ def clean_env(prefix, scratch, clone):
     return {
         "PATH": path,
         "HOME": str(scratch / "home"),
+        # Point mise at the image's pre-installed tools so offline pre-commit hooks never download.
+        "MISE_DATA_DIR": str(Path(prefix) / "mise"),
         "MISE_CACHE_DIR": str(scratch / "mise-cache"),
         "MISE_STATE_DIR": str(scratch / "mise-state"),
         "PRE_COMMIT_HOME": str(scratch / "pre-commit"),
         "MISE_TRUSTED_CONFIG_PATHS": str(clone),
+        "MISE_OFFLINE": "1",
         "ANSIBLE_COLLECTIONS_PATH": str(clone / ".ansible/collections"),
         "VIRTUAL_ENV": str(Path(prefix) / "venv"),
         "PYTHONDONTWRITEBYTECODE": "1",
