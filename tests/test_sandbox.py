@@ -234,10 +234,8 @@ def test_staged_checkout_preserves_symlinks(guest):
 
 def test_paperclip_and_its_database_restart_after_guest_boot(guest, monkeypatch):
     install.PRIVATE.mkdir()
-    (install.PRIVATE / "hermes.pem").touch()
-    monkeypatch.setattr(install, "run", lambda *args, **kwargs: "fixture/image")
 
-    install.prepare_dispatch()
+    install.prepare_dispatch(with_agent=False)
 
     overlay = json.loads((install.PRIVATE / "paperclip.compose.json").read_text())
     for service in ("server", "db"):

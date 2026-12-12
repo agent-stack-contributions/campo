@@ -73,14 +73,7 @@ def apply_model(
     ]
     if key is not None:
         lines.append(f"{models.key_env(model, install.MODEL_KEY_ENV)}={key}")
-    write_private(env, "\n".join(lines) + "\n")
-
-
-def write_private(path: Path, text: str) -> None:
-    new = path.with_suffix(path.suffix + ".tmp")
-    new.write_text(text)
-    new.chmod(0o600)
-    new.replace(path)
+    settings.atomic_text(env, "\n".join(lines) + "\n")
 
 
 def verify(
@@ -133,7 +126,7 @@ def model_request(request: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
     settings.atomic_json(install.PRIVATE / "model.json", model)
     install.save_model_routes(model, request)
     if key is not None:
-        write_private(install.PRIVATE / "model-key", key + "\n")
+        settings.atomic_text(install.PRIVATE / "model-key", key + "\n")
     else:
         (install.PRIVATE / "model-key").unlink(missing_ok=True)
     selected = request.get("agent_models", {})

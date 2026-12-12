@@ -6,13 +6,14 @@ import subprocess
 import sys
 from collections.abc import Iterable
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 from urllib.parse import urlsplit
 
 from control_plane.sandbox import vault
 from control_plane.sandbox.release import PACKAGE_DIR, ROOT
 from control_plane.sandbox.services import CHAT, FORGEJO_HEALTH_PATH, STACK
-from control_plane.sandbox.settings import atomic_json
+from control_plane.sandbox.settings import atomic_json, atomic_text, read_private
 
 ZULIP_SECRETS = (
     "postgres_password",
@@ -96,29 +97,9 @@ def prepare_dispatch(*, with_agent: bool = True, proxy: str | None = None) -> No
 
     pem = install.PRIVATE / "hermes.pem"
     cert = install.PRIVATE / "hermes.crt"
-    if with_agent and not pem.is_file():
-        key = install.PRIVATE / "hermes.key"
-        install.run(
-            "openssl",
-            "req",
-            "-x509",
-            "-newkey",
-            "rsa:2048",
-            "-noenc",
-            "-days",
-            "365",
-            "-subj",
-            "/CN=campo-hermes",
-            "-addext",
-            "subjectAltName=DNS:campo-hermes",
-            "-keyout",
-            str(key),
-            "-out",
-            str(cert),
-            capture=True,
-        )
-        pem.write_bytes(cert.read_bytes() + key.read_bytes())
-        key.unlink()
+    if with_agent:
+        prepare_dispatch_tls(pem, cert)
+
     services: dict[str, Any] = {
         "db": {"restart": "unless-stopped"},
         "server": {
@@ -159,16 +140,57 @@ def prepare_dispatch(*, with_agent: bool = True, proxy: str | None = None) -> No
     )
 
 
+def prepare_dispatch_tls(pem: Path, cert: Path) -> None:
+    from control_plane.sandbox import install
+
+    combined = read_private(pem)
+    if combined is None:
+        with TemporaryDirectory(dir=pem.parent) as staging:
+            key = Path(staging) / "hermes.key"
+            certificate = Path(staging) / "hermes.crt"
+            install.run(
+                "openssl",
+                "req",
+                "-x509",
+                "-newkey",
+                "rsa:2048",
+                "-noenc",
+                "-days",
+                "365",
+                "-subj",
+                "/CN=campo-hermes",
+                "-addext",
+                "subjectAltName=DNS:campo-hermes",
+                "-keyout",
+                str(key),
+                "-out",
+                str(certificate),
+                capture=True,
+            )
+            combined = certificate.read_text() + key.read_text()
+            atomic_text(pem, combined)
+    # The bundle is the source of truth if a write is interrupted before the
+    # separate CA certificate is published.
+    body, end, _ = combined.partition("-----END CERTIFICATE-----")
+    if not end:
+        raise RuntimeError("The Hermes dispatch bundle has no certificate.")
+    public = body + end
+    if read_private(cert) != public:
+        atomic_text(cert, public + "\n")
+
+
 def prepare_files() -> None:
     from control_plane.sandbox import install
 
     password = install.token("database-password")
-    (install.PRIVATE / "paperclip.env").write_text(
+    atomic_text(
+        install.PRIVATE / "paperclip.env",
         f"BETTER_AUTH_SECRET={install.token('paperclip-auth')}\nPAPERCLIP_DB_PASSWORD={password}\n"
-        f"PAPERCLIP_DATABASE_URL=postgresql://paperclip:{password}@db:5432/paperclip\n"
+        f"PAPERCLIP_DATABASE_URL=postgresql://paperclip:{password}@db:5432/paperclip\n",
     )
-    (install.PRIVATE / "forgejo.env").write_text(
-        "FORGEJO__database__DB_TYPE=sqlite3\nFORGEJO__security__INSTALL_LOCK=true\n"
+    atomic_text(
+        install.PRIVATE / "forgejo.env",
+        "FORGEJO__database__DB_TYPE=sqlite3\nFORGEJO__security__INSTALL_LOCK=true\n",
     )
     (install.PRIVATE / "zulip").mkdir(exist_ok=True)
     for name in ZULIP_SECRETS:
