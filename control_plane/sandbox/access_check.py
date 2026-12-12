@@ -1,6 +1,7 @@
 """Check the standing lead's Forgejo credential from inside the sandbox guest."""
 
 import argparse
+import getpass
 import json
 import re
 import time
@@ -303,6 +304,13 @@ def units(private: Path, port: int) -> dict[str, str]:
     # at least 2x this interval if you change OnUnitActiveSec.
     source = _argument(str(install.ROOT), "Campo source")
     directory = _argument(str(private), "Campo private directory")
+    # Pass CAMPO_GUEST_HOME explicitly so versioned releases under
+    # `<home>/releases/<rev>/source` resolve `install.STATE` to `<home>/state`
+    # instead of `<home>/releases/<rev>/state`.
+    guest_home = _argument(str(private.parent), "Campo guest home")
+    # Match capacity.py: Lima names the guest home `/home/campo.guest`, while
+    # the Linux account itself is the current user (`campo`), not `campo.guest`.
+    user = _argument(getpass.getuser(), "Campo guest user")
     return {
         SERVICE: f"""[Unit]
 Description=Check the standing lead's Forgejo credential
@@ -310,7 +318,8 @@ After=network-online.target docker.service
 
 [Service]
 Type=oneshot
-User=campo.guest
+User={user}
+Environment=CAMPO_GUEST_HOME={guest_home}
 WorkingDirectory={source}
 ExecStart=/usr/bin/python3 -m control_plane.sandbox.access_check {directory} {port}
 UMask=0077
