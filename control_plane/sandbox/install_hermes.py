@@ -14,6 +14,7 @@ from control_plane.sandbox import (
 )
 from control_plane.sandbox.release import PACKAGE_DIR
 from control_plane.sandbox.services import Agent
+from control_plane.sandbox.settings import atomic_text, read_private
 
 
 def hermes_config(
@@ -54,7 +55,8 @@ def hermes_config(
     bot = configured.bot
     chat_host = inventory["stack_components"]["zulip"]["hostname"].partition(":")[0]
     env = install.PRIVATE / "hermes.env"
-    env.write_text(
+    atomic_text(
+        env,
         f"API_SERVER_HOST=0.0.0.0\nAPI_SERVER_PORT=8642\nAPI_SERVER_KEY={install.token('gateway-key')}\n"
         f"PAPERCLIP_API_URL=http://paperclip:{paperclip_port}\nPAPERCLIP_BRIDGE_API_KEY={configured.bridge_key}\n"
         f"ZULIP_EMAIL={bot['email']}\nZULIP_API_KEY={bot['api_key']}\nZULIP_SITE=https://{chat_host}\n"
@@ -67,7 +69,7 @@ def hermes_config(
             if api_key
             else ""
         )
-        + "\n"
+        + "\n",
     )
     settings = managed_profile_config(model, api_key)
     paperclip_cli.register_skill(settings)
@@ -139,10 +141,7 @@ def model_configuration(
 def read_model_key() -> str | None:
     from control_plane.sandbox import install
 
-    path = install.PRIVATE / "model-key"
-    if not path.is_file():
-        return None
-    return path.read_text().strip() or None
+    return read_private(install.PRIVATE / "model-key")
 
 
 def resume_model_key(api_key: str | None) -> str | None:
@@ -156,9 +155,10 @@ def resume_model_key(api_key: str | None) -> str | None:
         saved_key = (
             next(
                 (
-                    line.partition("=")[2]
+                    value
                     for line in env.read_text().splitlines()
                     if line.startswith(prefixes)
+                    and (value := line.partition("=")[2].strip())
                 ),
                 None,
             )
@@ -167,7 +167,5 @@ def resume_model_key(api_key: str | None) -> str | None:
     if api_key is not None and api_key != saved_key:
         raise RuntimeError("Use a new sandbox name to change the model endpoint key.")
     if saved_key and model_key is None:
-        path = install.PRIVATE / "model-key"
-        path.write_text(saved_key + "\n")
-        path.chmod(0o600)
+        atomic_text(install.PRIVATE / "model-key", saved_key + "\n")
     return saved_key

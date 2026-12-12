@@ -21,6 +21,7 @@ from urllib.request import (
 )
 
 from control_plane.sandbox.release import ROOT
+from control_plane.sandbox.settings import atomic_text, read_private
 
 T = TypeVar("T")
 STACK = "campo-sandbox"
@@ -209,7 +210,10 @@ def enroll_agent(
         },
     )
     key_file = directory / "paperclip-reporting-key"
-    if not key_file.exists():
+    bridge_key = read_private(key_file)
+    if bridge_key is None:
+        # Retrying after an interrupted write issues a new key without revoking
+        # the earlier server-side key; operators rotate orphaned keys if needed.
         key = api.call(
             f"/api/agents/{agent['id']}/keys",
             {
@@ -217,8 +221,9 @@ def enroll_agent(
                 "scope": {"kind": "task_bridge", "projectId": project},
             },
         )
-        key_file.write_text(key["token"])
-    return agent["id"], key_file.read_text()
+        bridge_key = str(key["token"])
+        atomic_text(key_file, bridge_key)
+    return agent["id"], bridge_key
 
 
 def zulip_owner(api: Api, email: str, password: str) -> None:
@@ -328,7 +333,8 @@ def owner_setup(
         stage_zulip_trust(directory)
     zulip_owner(zulip, email, token("zulip-password"))
     forgejo_owner(Api(origins["forgejo"]), email, token("forgejo-password"))
-    (directory / "credentials.txt").write_text(
+    atomic_text(
+        directory / "credentials.txt",
         "".join(
             f"{label}: {user} / {token(key)}\n"
             for label, user, key in (
@@ -336,7 +342,7 @@ def owner_setup(
                 ("Zulip", email, "zulip-password"),
                 ("Forgejo", "owner", "forgejo-password"),
             )
-        )
+        ),
     )
     if not with_agent:
         return None
@@ -361,7 +367,8 @@ def setup_agent(
     # Zulip can mask an owner's login address in bot-visible events.
     bot["owner_email"] = bot_view.call(f"/api/v1/users/{owner_id}")["user"]["email"]
     key_file = directory / "paperclip-lead-key"
-    if (directory / "team").is_dir() and not key_file.is_file():
+    lead_key = read_private(key_file)
+    if (directory / "team").is_dir() and lead_key is None:
         paperclip.call(
             f"/api/companies/{company}",
             {
@@ -378,10 +385,11 @@ def setup_agent(
             {"canCreateAgents": True, "canAssignTasks": True},
             method="PATCH",
         )
+        # Retrying after an interrupted write issues a new key without revoking
+        # the earlier server-side key; operators rotate orphaned keys if needed.
         issued = paperclip.call(f"/api/agents/{agent}/keys", {"name": "Sandbox lead"})
-        key_file.write_text(issued["token"] + "\n")
-        key_file.chmod(0o600)
-    lead_key = key_file.read_text().strip() if key_file.is_file() else None
+        lead_key = str(issued["token"])
+        atomic_text(key_file, lead_key + "\n")
     return Agent(paperclip, company, agent, bridge, bot, lead_key)
 
 

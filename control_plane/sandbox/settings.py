@@ -5,6 +5,7 @@ import os
 import re
 from collections.abc import Callable
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any
 
 DEFAULT_VM = {"cpus": 3, "memory_gib": 8, "disk_gib": 64, "base": None}
@@ -399,12 +400,27 @@ def document(value: dict[str, Any] | list[dict[str, Any]]) -> str:
 
 
 def atomic_json(path: Path, value: dict[str, Any] | list[dict[str, Any]]) -> None:
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    fd = os.open(
-        temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600
-    )
-    with os.fdopen(fd, "w") as stream:
-        stream.write(document(value))
-        stream.flush()
-        os.fsync(stream.fileno())
-    temporary.replace(path)
+    atomic_text(path, document(value))
+
+
+def atomic_text(path: Path, text: str) -> None:
+    """Publish a complete private file using a fresh 0600 sibling."""
+    with NamedTemporaryFile(
+        dir=path.parent, mode="w", encoding="utf-8", delete=False
+    ) as stream:
+        temporary = Path(stream.name)
+        try:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def read_private(path: Path) -> str | None:
+    """Return a nonblank credential, or None for a missing or blank file."""
+    try:
+        return path.read_text(encoding="utf-8").strip() or None
+    except FileNotFoundError:
+        return None

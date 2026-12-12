@@ -108,7 +108,7 @@ from control_plane.sandbox.services import (
     stage_zulip_trust,
     wait,
 )
-from control_plane.sandbox.settings import atomic_json
+from control_plane.sandbox.settings import atomic_json, atomic_text, read_private
 
 HOME = Path(os.environ.get("CAMPO_GUEST_HOME", str(ROOT.parent)))
 PRIVATE = HOME / "private"
@@ -146,9 +146,10 @@ def run(*argv: str, capture: bool = False, data: str | None = None) -> str:
 
 def token(name: str) -> str:
     path = PRIVATE / name
-    if not path.exists():
-        path.write_text(secrets.token_hex(24) + "\n")
-    return path.read_text().strip()
+    if (value := read_private(path)) is None:
+        value = secrets.token_hex(24)
+        atomic_text(path, value + "\n")
+    return value
 
 
 def prepare_guest(*, cached: bool = False) -> None:
@@ -189,9 +190,7 @@ def prepared_image(*, required: bool) -> str | None:
     marker = PREPARED / "manifest.json"
     if not marker.is_file():
         if required:
-            raise RuntimeError(
-                "The selected disk is missing the prepared Campo inputs."
-            )
+            raise RuntimeError("The selected disk is missing prepared Campo inputs.")
         return None
     metadata = json.loads(marker.read_text())
     if metadata["inputs"] != input_digest(ROOT):
@@ -202,10 +201,12 @@ def prepared_image(*, required: bool) -> str | None:
 
 
 def require_empty_disk(*, prepared: bool, allow_policy_files: bool = False) -> None:
+    # A blank instance-id retries a crashed write; installed, state/private, and
+    # docker ps/volume checks still block takeover (test all four before editing).
     marker, installed = HOME / "instance-id", PRIVATE / "installed"
     if (
-        marker.exists()
-        or marker.is_symlink()
+        marker.is_symlink()
+        or (marker.exists() and (not marker.is_file() or read_private(marker)))
         or installed.exists()
         or installed.is_symlink()
     ):
@@ -214,11 +215,11 @@ def require_empty_disk(*, prepared: bool, allow_policy_files: bool = False) -> N
         raise RuntimeError(ORPHAN_DISK)
     if PRIVATE.exists() and not (allow_policy_files and policy_only()):
         raise RuntimeError(ORPHAN_DISK)
-    if (prepared or PRIVATE.exists()) and (
+    if (prepared or PRIVATE.exists() or marker.exists()) and (
         run("docker", "ps", "-aq", capture=True).strip()
         or run("docker", "volume", "ls", "-q", capture=True).strip()
     ):
-        if PRIVATE.exists():
+        if PRIVATE.exists() or marker.exists():
             raise RuntimeError(ORPHAN_DISK)
         raise RuntimeError(
             "A prepared disk must have no containers or service volumes."
@@ -235,17 +236,18 @@ def policy_only() -> bool:
 def admit_instance(
     instance_id: str, *, prepared: bool, allow_policy_files: bool = False
 ) -> None:
-    if not instance_id:
+    if not instance_id.strip():
         raise RuntimeError("The sandbox install request has no instance ID.")
     marker = HOME / "instance-id"
-    if not marker.is_symlink() and marker.is_file():
-        if marker.read_text().strip() != instance_id or PRIVATE.is_symlink():
+    owner = (
+        read_private(marker) if not marker.is_symlink() and marker.is_file() else None
+    )
+    if owner is not None:
+        if owner != instance_id or PRIVATE.is_symlink():
             raise RuntimeError(OCCUPIED_DISK)
         return
     require_empty_disk(prepared=prepared, allow_policy_files=allow_policy_files)
-    pending = marker.with_suffix(".tmp")
-    pending.write_text(instance_id + "\n")
-    pending.replace(marker)
+    atomic_text(marker, instance_id + "\n")
 
 
 def admit(request: dict[str, Any]) -> str | None:
@@ -304,8 +306,8 @@ def main(
         return
     if model is not None:
         if api_key is not None:
-            (PRIVATE / "model-key").write_text(api_key + "\n")
-        (PRIVATE / "model.json").write_text(json.dumps(model) + "\n")
+            atomic_text(PRIVATE / "model-key", api_key + "\n")
+        atomic_json(PRIVATE / "model.json", model)
     deployment = deployment or {}
     package_config = deployment.get("packages")
     if model is not None and "agent_models" in deployment:
@@ -436,8 +438,7 @@ def saved_model_routes() -> tuple[dict[str, Any], dict[str, Any]]:
 def save_team_model_key(key: str | None, model: dict[str, Any]) -> None:
     environment = PRIVATE / "team/model.env"
     name = models.key_env(model, MODEL_KEY_ENV)
-    environment.write_text(f"{name}={key}\n" if key else "")
-    environment.chmod(0o600)
+    atomic_text(environment, f"{name}={key}\n" if key else "")
 
 
 def start_hermes(
