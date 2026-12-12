@@ -163,13 +163,21 @@ def drain(port: int, password_file: Path, timeout: int) -> None:
 
 def resume(marker: Path) -> None:
     if marker.is_file():
-        groups: list[list[str]] = json.loads(marker.read_text())
-        for group in reversed(groups):
-            docker("start", *group)
+        saved = json.loads(marker.read_text())
+        # New markers record the explicit start order (db -> server -> gateways
+        # -> dashboards) because gateways join `server`'s network namespace and
+        # dashboards join their slot's network namespace. Keep list fallback
+        # for markers written before this change.
+        groups: list[list[str]] = (
+            saved["start"] if isinstance(saved, dict) else list(reversed(saved))
+        )
+        for group in groups:
+            if group:
+                docker("start", *group)
         marker.unlink()
 
 
-def gateways() -> list[str]:
+def service_containers(pattern: str) -> list[str]:
     rows = docker(
         "ps",
         "--filter",
@@ -180,29 +188,41 @@ def gateways() -> list[str]:
     return [
         container
         for container, service in (row.split(maxsplit=1) for row in rows)
-        if service == "hermes-dispatch" or re.fullmatch(r"slot-[0-9]+", service)
+        if re.fullmatch(pattern, service)
     ]
+
+
+def gateways() -> list[str]:
+    return service_containers(r"hermes-dispatch|slot-[0-9]+")
+
+
+def dashboards() -> list[str]:
+    return service_containers(r"slot-[0-9]+-dashboard")
 
 
 def stop_services(marker: Path, server: str) -> None:
-    groups = [
-        [server],
-        gateways(),
-        containers("db"),
-    ]
+    gw = gateways()
+    dash = dashboards()
+    db = containers("db")
+    # Stop server first so Paperclip flushes and stops accepting runs, then
+    # dashboards/gateways, then db. Resume cannot simply reverse stop order:
+    # gateways share server's network namespace and dashboards share their
+    # slot's network namespace, so start must run db -> server -> gateways ->
+    # dashboards.
+    stop_groups = [group for group in ([server], dash, gw, db) if group]
+    start_groups = [group for group in (db, [server], gw, dash) if group]
     pending = marker.with_suffix(".tmp")
-    pending.write_text(json.dumps([group for group in groups if group]))
+    pending.write_text(json.dumps({"start": start_groups}))
     pending.replace(marker)
     try:
-        for group in groups:
-            if group:
-                docker(
-                    "stop",
-                    "--time",
-                    str(STOP_GRACE_SECONDS),
-                    *group,
-                    timeout=STOP_GRACE_SECONDS + DOCKER_SECONDS,
-                )
+        for group in stop_groups:
+            docker(
+                "stop",
+                "--time",
+                str(STOP_GRACE_SECONDS),
+                *group,
+                timeout=STOP_GRACE_SECONDS + DOCKER_SECONDS,
+            )
     except (OSError, subprocess.SubprocessError):
         resume(marker)
         raise

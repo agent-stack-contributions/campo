@@ -134,6 +134,7 @@ def test_stops_services_in_order_and_restores_them(tmp_path, monkeypatch, fail):
     marker = tmp_path / "quiesced-containers.json"
     monkeypatch.setattr(drain_guest, "containers", lambda _: ["db"])
     monkeypatch.setattr(drain_guest, "gateways", lambda: ["gateway"])
+    monkeypatch.setattr(drain_guest, "dashboards", lambda: ["dashboard"])
     calls = []
 
     def docker(action, *args, **kwargs):
@@ -152,11 +153,13 @@ def test_stops_services_in_order_and_restores_them(tmp_path, monkeypatch, fail):
         drain_guest.resume(marker)
     assert calls == [
         ("stop", "server"),
+        ("stop", "dashboard"),
         ("stop", "gateway"),
         ("stop", "db"),
         ("start", "db"),
-        ("start", "gateway"),
         ("start", "server"),
+        ("start", "gateway"),
+        ("start", "dashboard"),
     ]
     assert not marker.exists()
 
