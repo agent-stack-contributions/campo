@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from control_plane.sandbox import cache, cli, install, services, staffing
+from control_plane.sandbox import cache, cli, install, instance, services, staffing
 from control_plane.sandbox.release import PACKAGE_DIR
 
 
@@ -356,9 +356,9 @@ def test_up_uses_the_guest_key_after_removing_the_host_key(
             }
         )
     )
-    monkeypatch.setattr(cli, "command", lambda *args, **kwargs: b"archive")
+    monkeypatch.setattr(instance, "command", lambda *args, **kwargs: b"archive")
     monkeypatch.setattr(lab, "instance_status", lambda: "Stopped")
-    monkeypatch.setattr(lab, "run", lambda *args: b"")
+    monkeypatch.setattr(lab, "run", lambda *args, **kwargs: b"")
     monkeypatch.setattr(lab, "check_ready", lambda _config: None)
     monkeypatch.setattr(lab, "urls", lambda: None)
     from control_plane.sandbox import guest as guest_ops
@@ -370,6 +370,8 @@ def test_up_uses_the_guest_key_after_removing_the_host_key(
 
     def call_guest(*args, capture=False, data=None):
         assert not capture
+        if args[:4] == ("python3", "-u", "-", "resume"):
+            return b""
         request = json.loads(data)
         assert args[-1] == "resume"
         assert request["api_key"] is None

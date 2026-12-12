@@ -67,11 +67,11 @@ def test_package_move_preserves_prepared_input_digest():
     "layout", [release.PACKAGE_DIR, release.PREVIOUS_DIR, release.LEGACY_DIR]
 )
 def test_revision_directory_resolves_all_package_layouts(monkeypatch, layout):
-    from control_plane.sandbox import cli
+    from control_plane.sandbox import vm
 
     monkeypatch.setattr(release, "commit_sha", lambda rev: rev)
     monkeypatch.setattr(
-        cli,
+        vm,
         "command",
         lambda _args, capture=True: f"{layout}/paperclip_cli.py\n".encode(),
     )
