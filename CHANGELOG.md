@@ -4,6 +4,10 @@
 
 The owner must approve the first public release.
 
+- Add `forge.access` rules for teams that work in more than one Forgejo repository. Give
+  agents developer or reviewer access by staffing role or identity. Campo checks and
+  saves one credential for the approved repositories before it removes the old one.
+  Without rules, the first team repository keeps its default access.
 - Stop opening `Land PR` tasks. When a reviewed commit passes its check, the tracker
   shows `campo:ready-to-export` and a command for the owner. If automatic merging is on,
   the timer lands changes that don't need the owner and reports the result on the

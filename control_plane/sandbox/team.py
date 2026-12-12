@@ -318,16 +318,17 @@ def organization(api: Api) -> None:
         )
 
 
-def repository_team(api: Api, repository: str) -> int:
-    units = {"repo.code": "write", "repo.pulls": "write"}
+def repository_team(api: Api, repository: str, role: str = "developer") -> int:
+    permission = "write" if role == "developer" else "read"
+    units = {"repo.code": permission, "repo.pulls": "write"}
     # Reuse the repository team from older sandboxes regardless of Paperclip role.
-    name = f"{repository}-developer"
+    name = f"{repository}-{role}"
     row = find_or_create(
         api,
         f"/api/v1/orgs/{ORGANIZATION}/teams",
         name,
         {
-            "permission": "write",
+            "permission": permission,
             "units": list(units),
             "units_map": units,
             "includes_all_repositories": False,
@@ -335,7 +336,7 @@ def repository_team(api: Api, repository: str) -> int:
         },
     )
     if (
-        row["permission"] != "write"
+        row["permission"] != permission
         or row["units_map"] != units
         or row["includes_all_repositories"]
         or row["can_create_org_repo"]
@@ -354,14 +355,17 @@ def admitted_repository(directory: Path) -> str | None:
     policy = directory / "forgejo-agent-access.json"
     if not policy.is_file():
         return None
-    approved = json.loads(policy.read_text()).get("companies", {})
+    value = json.loads(policy.read_text())
+    if value.get("version") == 2:
+        return str(value["primaryRepository"])
+    approved = value.get("companies", {})
     repositories = {
-        str(project["repo"])
-        for projects in approved.values()
-        for project in projects.values()
+        str(row["repo"]) for projects in approved.values() for row in projects.values()
     }
     if len(repositories) > 1:
-        raise RuntimeError("The sandbox team policy admits more than one repository.")
+        raise RuntimeError(
+            "The legacy sandbox team policy admits more than one repository."
+        )
     return next(iter(repositories), None)
 
 
@@ -380,66 +384,8 @@ def paperclip_owner(directory: Path, managed: dict[str, Any]) -> Api:
 
 
 def admit_repository(directory: Path, forge: Api, repository: str) -> None:
-    managed = json.loads((directory / POLICY).read_text())
-    company, project = managed["companyId"], managed["projectId"]
-    paperclip = paperclip_owner(directory, managed)
-    workspace = f"/api/projects/{project}/workspaces"
-    repository_url = f"{GIT_ORIGIN}/{ORGANIZATION}/{repository}.git"
-    entries = paperclip.call(workspace)
-    if not any(
-        row["repoUrl"] == repository_url and row["repoRef"] == "main" for row in entries
-    ):
-        if entries:
-            raise RuntimeError(
-                "The Paperclip project already has a different workspace."
-            )
-        paperclip.call(
-            workspace,
-            {
-                "name": repository,
-                "sourceType": "git_repo",
-                "repoUrl": repository_url,
-                "repoRef": "main",
-                "defaultRef": "main",
-                "isPrimary": True,
-            },
-        )
-    operator = directory / "secrets/operator"
-    if not operator.is_file():
-        token = forge.call(
-            "/api/v1/users/owner/tokens",
-            {
-                "name": "campo-managed-repository-access",
-                "scopes": ["all"],
-            },
-        )
-        operator.write_text(token["sha1"] + "\n")
-        operator.chmod(0o600)
-    seed = directory / "secrets/seed"
-    if not seed.is_file():
-        seed.write_text(secrets.token_hex(32) + "\n")
-        seed.chmod(0o600)
-    atomic_json(
-        directory / "forgejo-agent-access.json",
-        {
-            "forgejoOrigin": FORGE_ORIGIN,
-            # Agents reach Forgejo by this name, so their Git credential helper uses it.
-            "gitOrigin": GIT_ORIGIN,
-            "operatorTokenFile": "/etc/paperclip/secrets/operator",
-            "setupSeedFile": "/etc/paperclip/secrets/seed",
-            "hermesPolicyFile": f"/etc/paperclip/{POLICY}",
-            "hermesRuntimeRegistryFile": f"/etc/paperclip/{REGISTRY}",
-            "stateDirectory": "/var/lib/campo/forgejo-access",
-            "companies": {
-                company: {
-                    project: {
-                        "owner": ORGANIZATION,
-                        "repo": repository,
-                        "teams": {"developer": repository_team(forge, repository)},
-                        "roles": {},
-                        "defaultRole": "developer",
-                    }
-                }
-            },
-        },
+    from control_plane.sandbox import repository_access
+
+    repository_access.configure(
+        directory, forge, repository_access.saved(directory), repository
     )

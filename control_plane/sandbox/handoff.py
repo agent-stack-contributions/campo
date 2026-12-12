@@ -228,7 +228,13 @@ def atomic_json(path: Path, record: dict[str, Any]) -> None:
     pending.replace(path)
 
 
-def add(lab: "Sandbox", alias: str, source: Path, revision: str) -> None:
+def add(
+    lab: "Sandbox",
+    alias: str,
+    source: Path,
+    revision: str,
+    access_config: Path | None = None,
+) -> None:
     name(alias)
     record = lab.repository_state / (alias + ".json")
     print(f"Preparing a Git bundle for {alias}...", flush=True)
@@ -245,7 +251,20 @@ def add(lab: "Sandbox", alias: str, source: Path, revision: str) -> None:
             binding = {"base": commit, "operation": uuid4().hex, "ready": False}
             record.parent.mkdir(mode=0o700, exist_ok=True)
             atomic_json(record, binding)
-        lab.repo("add", alias, commit, binding["operation"], upload=bundle)
+        extra: tuple[str, ...] = ()
+        if access_config is not None:
+            from control_plane.sandbox import forge_access_config, settings
+
+            settings_file = settings.read_yaml(access_config)
+            if not isinstance(settings_file, dict):
+                raise ValueError("The settings file must contain a mapping.")
+            access = forge_access_config.parse(settings_file.get("forge", {})).get(
+                "access"
+            )
+            if access is None:
+                raise ValueError("The settings file must contain forge.access.")
+            extra = (json.dumps(access),)
+        lab.repo("add", alias, commit, binding["operation"], *extra, upload=bundle)
         atomic_json(record, {**binding, "ready": True})
     print(f"Imported {alias} at {commit} into sandbox Forgejo.")
 
@@ -375,7 +394,7 @@ def export(
 
 def dispatch(lab: "Sandbox", args: argparse.Namespace) -> None:
     if args.repo_action == "add":
-        add(lab, args.alias, args.source.resolve(), args.ref)
+        add(lab, args.alias, args.source.resolve(), args.ref, args.access_config)
     elif args.repo_action == "sync":
         sync(lab, args.alias, args.source.resolve(), args.ref)
     else:
@@ -392,6 +411,12 @@ def arguments(parser: argparse.ArgumentParser) -> None:
         ),
     ):
         repository = actions.add_parser(action, help=description)
+        if action == "add":
+            repository.add_argument(
+                "--access-config",
+                type=Path,
+                help="sandbox YAML with access rules for this import",
+            )
         repository.add_argument("name", help="sandbox name")
         repository.add_argument("alias", help="repository name in Forgejo")
         repository.add_argument("source", type=Path, help="local Git checkout")
