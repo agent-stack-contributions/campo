@@ -212,3 +212,10 @@ def test_a_test_writing_into_the_hermetic_copy_leaves_the_checkout_alone(
     before = tier_helpers.checkout_status()
     (hermetic_repo / "control_plane" / "leaked.py").write_text("", encoding="utf-8")
     assert tier_helpers.checkout_status() == before
+
+
+def test_hermetic_env_pins_ansible_temp_directories(hermetic):
+    env = hermetic.env()
+    for variable in ("ANSIBLE_LOCAL_TEMP", "ANSIBLE_REMOTE_TEMP"):
+        path = Path(env[variable])
+        assert path.is_relative_to(hermetic.root / "tmp")
