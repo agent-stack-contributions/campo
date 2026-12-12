@@ -30,6 +30,7 @@ from uuid import UUID
 from control_plane.forgejo_access import check
 from control_plane.sandbox import delivery, file_checks, organization, sync_review, team
 from control_plane.sandbox.doctor_checks import disk_results, network_results
+from control_plane.sandbox.doctor_models import model_results
 from control_plane.sandbox.doctor_result import Result as Result
 from control_plane.sandbox.release import ROOT
 from control_plane.sandbox.services import Api, ApiError, container, docker
@@ -422,6 +423,7 @@ def collect(directory: Path) -> list[Result]:
                     "Protect main in the repository settings.",
                 )
             )
+    results += model_results(directory, agents)
     results += review_gate_results(project, agents, rules)
     results += check_image_results(ROOT)
     results += docker_host_results(

@@ -259,8 +259,7 @@ def preflight_models(config: dict[str, Any]) -> dict[str, str | None]:
     # --model` can settle a teammate onto the alias instead of a role's
     # assignment.
     for alias, route in models.catalog(config).items():
-        if alias not in assignments:
-            check(alias, route)
+        check(models.catalog_route_key(alias, assignments), route)
     return keys
 
 

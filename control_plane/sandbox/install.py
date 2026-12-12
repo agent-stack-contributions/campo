@@ -828,13 +828,18 @@ def prepare_team(
 
 
 def save_model_routes(model: dict[str, Any], request: dict[str, Any]) -> None:
+    assigned = {"default": model, **request.get("agent_models", {})}
+    catalog = request.get("catalog", {})
+    catalog_keys = {
+        alias: models.catalog_route_key(alias, assigned) for alias in catalog
+    }
     atomic_json(
         PRIVATE / "model-routes.json",
-        {
-            "default": model,
-            **request.get("catalog", {}),
-            **request.get("agent_models", {}),
-        },
+        assigned | {key: catalog[alias] for alias, key in catalog_keys.items()},
+    )
+    atomic_json(
+        PRIVATE / "model-route-names.json",
+        {"catalog": catalog_keys, "assignments": list(assigned)},
     )
     atomic_json(PRIVATE / "model-keys.json", request.get("model_keys", {}))
 
