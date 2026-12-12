@@ -123,8 +123,8 @@ def test_resume_keeps_model_check_visible(guest, monkeypatch):
 
     monkeypatch.setattr(install, "check_hermes_model", unavailable)
     with pytest.raises(RuntimeError, match="Hermes cannot read"):
-        install.main({}, {"name": "local", "port": 11434})
-    install.main({})
+        install.main({}, {"name": "local", "port": 11434}, image="unused")
+    install.main({}, image="unused")
 
 
 def hermes_guest(guest, monkeypatch, *, fresh=True):
@@ -281,7 +281,13 @@ def test_endpoint_key_never_reaches_state_or_logs(guest, monkeypatch):
     )
     monkeypatch.setattr(install, "STATE", guest / "state")
     model = {"name": "gpt-5", "port": 4000, "transport": "responses"}
-    install.main({"paperclip": 1, "zulip": 2, "forgejo": 3}, model, "endpoint-secret")
+    image = install.admit({"instance_id": "new-instance", "prepared": True})
+    install.main(
+        {"paperclip": 1, "zulip": 2, "forgejo": 3},
+        model,
+        "endpoint-secret",
+        image=image,
+    )
     assert (install.PRIVATE / "model-key").read_text() == "endpoint-secret\n"
     assert stat.S_IMODE((install.PRIVATE / "model-key").stat().st_mode) == 0o600
     assert "endpoint-secret" not in (install.PRIVATE / "model.json").read_text()
@@ -307,10 +313,12 @@ def test_resume_uses_stored_endpoint_key(guest, monkeypatch):
         "check_hermes_model",
         lambda profile, name, port, api_key=None: seen.append(api_key),
     )
-    install.main({}, {"name": "gpt-5", "port": 4000})
+    install.main({}, {"name": "gpt-5", "port": 4000}, image="unused")
     assert seen == ["stored-secret"]
     with pytest.raises(RuntimeError, match="Use a new sandbox name"):
-        install.main({}, {"name": "gpt-5", "port": 4000}, "replacement-key")
+        install.main(
+            {}, {"name": "gpt-5", "port": 4000}, "replacement-key", image="unused"
+        )
 
 
 @pytest.mark.parametrize("saved_file_exists", [True, False])

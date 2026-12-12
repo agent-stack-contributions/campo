@@ -184,7 +184,7 @@ def test_existing_proof_cannot_skip_incompatible_base(guest):
     install.PRIVATE.mkdir()
     (install.PRIVATE / "proof.json").write_text("{}")
     with pytest.raises(RuntimeError, match="pinned inputs"):
-        install.main({})
+        install.admit({"instance_id": "new-instance", "prepared": True})
     assert not (guest / "instance-id").exists()
 
 
@@ -196,8 +196,8 @@ def test_new_instance_rejects_old_credentials_and_proof(guest):
     old_credentials = install.PRIVATE / "credentials.txt"
     old_credentials.write_text("synthetic old credentials")
     (install.PRIVATE / "proof.json").write_text("{}")
-    with pytest.raises(RuntimeError, match="already contains a Campo sandbox"):
-        install.main({})
+    with pytest.raises(RuntimeError, match="unfinished Campo setup"):
+        install.admit({"instance_id": "new-instance", "prepared": True})
     assert old_credentials.read_text() == "synthetic old credentials"
     assert not (guest / "instance-id").exists()
 
@@ -471,7 +471,8 @@ def test_default_setup_provisions_no_agent_or_work(guest, monkeypatch):
         owner_options.append(with_agent)
 
     monkeypatch.setattr(install, "owner_setup", setup)
-    install.main({"paperclip": 1234, "forgejo": 2345, "zulip": 3456})
+    image = install.admit({"instance_id": "new-instance", "prepared": True})
+    install.main({"paperclip": 1234, "forgejo": 2345, "zulip": 3456}, image=image)
     assert (install.PRIVATE / "installed").is_file()
     assert not (install.PRIVATE / "model.json").exists()
     assert not (install.PRIVATE / "hermes.env").exists()

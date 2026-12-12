@@ -1,0 +1,235 @@
+"""Read guest network policy and render the sandbox firewall rules."""
+
+import json
+from pathlib import Path
+from typing import Any
+
+from control_plane.sandbox import models, packages, team, testenv_network
+from control_plane.sandbox.health import MODEL_HOST
+from control_plane.sandbox.release import PACKAGE_DIR
+from control_plane.sandbox.services import CHAT
+
+# The three guest firewall policies. `setup` keeps the install-time rule set,
+# `offline` closes the guest, and `internet` opens public addresses to the agent
+# containers only.
+SETUP = "setup"
+OFFLINE = "offline"
+INTERNET = "internet"
+POLICY_FILES = {
+    SETUP: "isolation.nft",
+    OFFLINE: "offline.nft",
+    INTERNET: "internet.nft",
+}
+INTERNET_MARKER = "internet-access"
+OFFLINE_MARKER = "offline"
+
+
+def closed_guest() -> bool:
+    """True when a guest was closed before the markers existed.
+
+    An older Campo release recorded the policy only in the rules file it left behind.
+    """
+    path = Path("/etc/nftables.conf")
+    return path.is_file() and any(
+        line.strip() == "oifname @uplinks counter reject"
+        for line in path.read_text().splitlines()
+    )
+
+
+def network_policy(private: Path) -> str:
+    """The saved guest firewall policy. A recorded opt-in outranks the offline marker.
+
+    The offline marker is one-way, so an older Campo release that doesn't know the
+    opt-in marker still closes the guest. The opt-in marker is the positive record.
+    """
+    from control_plane.sandbox import install
+
+    if (private / INTERNET_MARKER).exists():
+        return INTERNET
+    if (private / OFFLINE_MARKER).exists() or install.closed_guest():
+        return OFFLINE
+    return SETUP
+
+
+def save_network_access(request: dict[str, Any]) -> bool:
+    """Record the opt-in before the firewall is written, so the policy reads it back.
+
+    Turning the setting off also records the offline marker, so the guest fails closed.
+    An absent setting on a guest that never opted in changes nothing.
+    """
+    from control_plane.sandbox import install
+
+    marker = install.PRIVATE / INTERNET_MARKER
+    if request.get("internet_access"):
+        if marker.exists():
+            return False
+        marker.touch(mode=0o600)
+        return True
+    if not marker.exists():
+        return False
+    marker.unlink(missing_ok=True)
+    (install.PRIVATE / OFFLINE_MARKER).touch(mode=0o600)
+    return True
+
+
+def package_safety_age(private: Path) -> int | None:
+    """The release-delay default for clients that reach a registry directly.
+
+    With no shared repository a client still gets the delay, so a package published in
+    the last few days is not installed straight away.
+    """
+    if (private / INTERNET_MARKER).exists() and not packages.saved(private):
+        return packages.DEFAULT_SAFETY_AGE_DAYS
+    return None
+
+
+def rewrite_firewall(private: Path) -> None:
+    """Write the guest firewall, closing the guest unless it opted in.
+
+    A guest still on the setup policy has not been closed by a repository
+    import yet, so it fails closed here instead of leaving public egress open
+    off the back of the saved setup policy. This mirrors the closure the first
+    repository import makes in forge.lock.
+    """
+    from control_plane.sandbox import install
+
+    policy = network_policy(private)
+    install.guarded_network(
+        policy=OFFLINE if policy == SETUP else policy, install_tools=False
+    )
+
+
+def guarded_network(
+    *,
+    policy: str = SETUP,
+    install_tools: bool = True,
+    test_ports: list[int] | None = None,
+) -> None:
+    from control_plane.sandbox import install
+
+    if policy not in POLICY_FILES:
+        raise RuntimeError("Unknown sandbox network policy.")
+    if policy == SETUP and install_tools:
+        install.run(
+            "sudo", "apt-get", "install", "-y", "--no-install-recommends", "nftables"
+        )
+    uplinks = {
+        row["dev"]
+        for family in ("-4", "-6")
+        for row in json.loads(
+            install.run("ip", family, "-json", "route", "show", "default", capture=True)
+        )
+    }
+    if not uplinks or any(not item.replace("-", "").isalnum() for item in uplinks):
+        raise RuntimeError("Could not identify the guest's outbound interfaces.")
+    rules = (
+        (install.ROOT / PACKAGE_DIR / POLICY_FILES[policy])
+        .read_text()
+        .replace(
+            "table inet campo_sandbox {",
+            "table inet campo_sandbox {\n    set uplinks { type ifname; elements = "
+            + json.dumps(sorted(uplinks)).replace("[", "{").replace("]", "}")
+            + "; }",
+        )
+    )
+    package_port = packages.saved(install.PRIVATE).get("port")
+    if package_port is not None:
+        output = "hook output priority -5; policy accept;\n"
+        if rules.count(output) != 1:
+            raise RuntimeError("Could not locate the sandbox output firewall hook.")
+        rules = rules.replace(
+            output,
+            output
+            + f"        oifname @uplinks ip daddr {MODEL_HOST} tcp dport {int(package_port)} return\n",
+        )
+    routes = model_ports(install.PRIVATE, package_port)
+    if routes or policy == INTERNET:
+        rules = add_model_routes(rules, routes, internet=policy == INTERNET)
+    if test_ports is None:
+        test_ports = testenv_network.test_routes(install.PRIVATE)
+    rules = testenv_network.allow_tests(rules, test_ports, team.MODEL_BRIDGE)
+    # Persist only our table. Do not flush Docker's rules on load.
+    rules = "destroy table inet campo_sandbox\n" + rules
+    install.run("sudo", "nft", "--check", "-f", "-", data=rules)
+    install.run("sudo", "nft", "-f", "-", data=rules)
+    install.run("sudo", "tee", "/etc/nftables.conf", data=rules, capture=True)
+    install.run("sudo", "systemctl", "enable", "nftables.service")
+    if policy == INTERNET:
+        (install.PRIVATE / INTERNET_MARKER).touch(mode=0o600)
+    elif policy == OFFLINE:
+        # Keep the offline marker: an older release reads it and stays closed.
+        (install.PRIVATE / OFFLINE_MARKER).touch(mode=0o600)
+        (install.PRIVATE / INTERNET_MARKER).unlink(missing_ok=True)
+    ensure_loopback_name(CHAT)
+
+
+def model_ports(private: Path, package_port: int | None) -> set[tuple[str, int]]:
+    file = private / "model-routes.json"
+    if file.is_file():
+        routes = json.loads(file.read_text())
+    elif (private / "model.json").is_file():
+        routes = {"default": json.loads((private / "model.json").read_text())}
+    else:
+        return set()
+    allowed = {models.address(model, guest=True)[1:] for model in routes.values()}
+    if package_port is not None:
+        allowed.add((MODEL_HOST, package_port))
+    return allowed
+
+
+def add_model_routes(
+    rules: str, routes: set[tuple[str, int]], *, internet: bool = False
+) -> str:
+    from control_plane.sandbox import install
+
+    marker = "hook forward priority -5; policy accept;\n"
+    if rules.count(marker) != 1:
+        raise RuntimeError("Could not locate the sandbox forward firewall hook.")
+    bridge = f'iifname {{ "{install.MODEL_BRIDGE}", "{team.MODEL_BRIDGE}" }} oifname @uplinks'
+    allow = "".join(
+        f"        {bridge} ip daddr {host} tcp dport {port} return\n"
+        for host, port in sorted(routes)
+    )
+    # With internet access on, the agent bridges may reach public addresses. Private,
+    # LAN and metadata addresses still hit the private_destinations reject, and every
+    # other bridge still stops at the offline reject below.
+    tail = (
+        f"        {bridge} jump private_destinations\n        {bridge} counter accept\n"
+        if internet
+        else f"        {bridge} counter reject\n"
+    )
+    return rules.replace(marker, marker + allow + tail)
+
+
+def ensure_loopback_name(host: str) -> None:
+    from control_plane.sandbox import install
+
+    if host not in Path("/etc/hosts").read_text().split():
+        install.run(
+            "sudo", "tee", "-a", "/etc/hosts", data=f"127.0.0.1 {host}\n", capture=True
+        )
+
+
+def configure_packages(request: dict[str, Any]) -> bool:
+    from control_plane.sandbox import install
+
+    access_changed = install.save_network_access(request)
+    configured = request.get("packages") or packages.saved(install.PRIVATE)
+    changed = packages.configure(install.PRIVATE, request.get("packages"))
+    # Reconcile a previously interrupted apply, a changed file or a changed setting.
+    if configured or changed or access_changed:
+        install.rewrite_firewall(install.PRIVATE)
+    safety_age = install.package_safety_age(install.PRIVATE)
+    for filename, services in (
+        ("hermes.compose.json", [install.PROFILE]),
+        ("paperclip.compose.json", team.workers(install.PRIVATE)),
+    ):
+        path = install.PRIVATE / filename
+        if path.exists():
+            changed = (
+                packages.update_overlay(
+                    path, services, install.PRIVATE, safety_age=safety_age
+                )
+                or changed
+            )
+    return changed
