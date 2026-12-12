@@ -90,6 +90,10 @@ def test_each_lane_runs_one_label_and_offline_has_no_network():
         assert config["container"]["privileged"] is False
         assert config["container"]["docker_host"] == "-"
         assert config["container"]["valid_volumes"] == ["campo-check-*"]
+        assert (
+            "--tmpfs=/tmp:rw,exec,nosuid,nodev,size=1g"
+            in config["container"]["options"]
+        )
     assert "ubuntu" not in json.dumps(configs)
 
 

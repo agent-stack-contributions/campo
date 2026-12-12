@@ -46,8 +46,11 @@ JOB_TIMEOUT = "1h"
 # Offline execute runs as USER 65534; LAN source/publish start as root and drop to
 # 65534 via setpriv (SETUID/SETGID). CHOWN is omitted so jobs stay least-privilege;
 # the runner's chown /workspace warning is non-fatal (retest execute + publish if changed).
+# Docker's --tmpfs defaults to noexec; pass exec so hermetic test suites and campo-check
+# can execute temporary stub scripts under /tmp while nosuid, nodev, --read-only,
+# --cap-drop=ALL, --security-opt=no-new-privileges and --pids-limit=512 stay intact.
 JOB_OPTIONS = (
-    "--read-only --tmpfs=/tmp:rw,nosuid,nodev,size=1g -v /run/act -v /workspace "
+    "--read-only --tmpfs=/tmp:rw,exec,nosuid,nodev,size=1g -v /run/act -v /workspace "
     "--cap-drop=ALL --cap-add=SETUID --cap-add=SETGID "
     "--security-opt=no-new-privileges --pids-limit=512"
 )
