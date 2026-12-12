@@ -51,12 +51,18 @@ def _login(forge: Api, password: str) -> Api:
     return own
 
 
-def _disable(forge: Api, prohibit: bool) -> None:
-    forge.call(
-        f"/api/v1/admin/users/{ACCOUNT}",
-        {"login_name": ACCOUNT, "source_id": 0, "prohibit_login": prohibit},
-        method="PATCH",
-    )
+def _disable(forge: Api, prohibit: bool, password: str | None = None) -> None:
+    body: dict[str, Any] = {
+        "login_name": ACCOUNT,
+        "source_id": 0,
+        "prohibit_login": prohibit,
+    }
+    if password is not None:
+        # Sync Forgejo's password when re-enabling an existing account whose
+        # local merge-password file was missing or rotated.
+        body["password"] = password
+        body["must_change_password"] = False
+    forge.call(f"/api/v1/admin/users/{ACCOUNT}", body, method="PATCH")
 
 
 def _password(directory: Path) -> str:
@@ -92,7 +98,7 @@ def enable(directory: Path, forge: Api, repository: str) -> None:
             },
         )
     else:
-        _disable(forge, False)
+        _disable(forge, False, password=password)
     account = _login(forge, password).object("/api/v1/user")
     if account.get("login") != ACCOUNT or account.get("is_admin") is not False:
         raise RuntimeError(f"{ACCOUNT} is not the expected non-admin account.")

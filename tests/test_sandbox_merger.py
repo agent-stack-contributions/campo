@@ -43,6 +43,8 @@ class Server:
             return {}
         if path == "/api/v1/admin/users/campo-merge":
             self.users["campo-merge"]["prohibit_login"] = body["prohibit_login"]
+            if "password" in body:
+                self.users["campo-merge"]["password"] = body["password"]
             return {}
         if path == "/api/v1/user":
             return self.users["campo-merge"]
@@ -204,3 +206,29 @@ def test_disable_succeeds_when_delivery_directory_does_not_exist(tmp_path):
     merger.disable(missing_dir, srv)
     assert srv.users["campo-merge"]["prohibit_login"] is True
     assert not missing_dir.exists()
+
+
+def test_reenabling_existing_account_syncs_missing_local_password(
+    monkeypatch, tmp_path
+):
+    """Re-enabling an existing Forgejo merger account must sync a fresh local password."""
+    srv = Server()
+    srv.users["campo-merge"] = {
+        "login": "campo-merge",
+        "is_admin": False,
+        "prohibit_login": True,
+        "password": "stale-password",
+    }
+
+    def checked_login(_forge, password):
+        if srv.users["campo-merge"]["password"] != password:
+            raise ApiError("/api/v1/user", 401)
+        return srv
+
+    monkeypatch.setattr(merger, "_login", checked_login)
+    root = private(tmp_path)
+    merger.enable(root / "delivery", cast(Any, srv), "campo")
+    local_password = (root / "delivery" / merger.PASSWORD).read_text().strip()
+    assert srv.users["campo-merge"]["password"] == local_password
+    assert srv.users["campo-merge"]["prohibit_login"] is False
+    assert (root / "delivery" / merger.TOKEN).read_text() == "secret-token"
