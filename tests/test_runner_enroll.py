@@ -234,3 +234,39 @@ def test_runner_create_refuses_without_kvm(monkeypatch):
     monkeypatch.setattr("sys.platform", "darwin")
     with pytest.raises(RuntimeError, match="Runner VMs require an x86-64 Linux host"):
         runner_vm.create(cast(Any, object()), argparse.Namespace())
+
+
+def test_dispatch_runs_the_default_workflow_on_main_without_a_push(monkeypatch):
+    """The first check runs on the head of main, with no commit to push."""
+    fake = FakeForge()
+    result = enrolled(monkeypatch, fake, "dispatch")
+    assert result == {"dispatched": True, "branch": "main"}
+    assert (
+        "POST",
+        "/api/v1/repos/owner/demo/actions/workflows/check.yml/dispatches",
+        {"ref": "main"},
+    ) in fake.calls
+
+
+def test_the_dispatch_workflow_and_branch_are_not_the_requests_choice(monkeypatch):
+    """The workflow file and the ref are module constants, not request input."""
+    fake = FakeForge()
+    monkeypatch.setattr(runner_enroll, "Api", lambda _origin: fake)
+    monkeypatch.setattr(
+        runner_enroll,
+        "repository",
+        lambda api, alias, op: forge.Repository(api, alias, op, actions=True),
+    )
+    runner_enroll.handle(
+        cast(Any, fake),
+        {
+            "action": "dispatch",
+            "alias": "demo",
+            "operation": "op",
+            "instance": "0a1b2c3d",
+            "workflow": "evil.yml",
+            "branch": "evil",
+        },
+    )
+    paths = [path for _method, path, _body in fake.calls]
+    assert paths == ["/api/v1/repos/owner/demo/actions/workflows/check.yml/dispatches"]

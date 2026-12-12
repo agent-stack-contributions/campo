@@ -772,6 +772,65 @@ test VM before destroying its parent sandbox.
 ./campo sandbox test destroy work app-check --yes
 ```
 
+## Work on your own project
+
+A repository that isn't Campo is a _project repository_. Campo still runs the check gate
+on it, but the gate has to learn what your project knows: the command to run, the
+hash-locked dependency file, and the files that stay with you. The starter files are in
+`examples/project/`, and the sandbox seed that lists a project repository is
+`examples/sandbox/greenfield-project.yml`.
+
+A project repository has no `config/catalog/check-image.yml`, so `campo-check run` can't
+find the Campo pin. Use `campo-check project` instead. The command and the lock come
+from the `env:` block of the workflow on your default branch, never from the pull
+request under test, so a candidate can't change what runs. A missing lock, an empty
+wheel cache or an empty command stops the check with exit 3, so `autonomous_merge` never
+merges on an unproven check. The `workflow_dispatch` that checks a fresh `main` runs the
+file from the dispatched ref, so every job in both copies refuses a dispatch that's not
+on `refs/heads/main`. That runtime guard is the layer a candidate can read; the layer a
+candidate can't edit is the repository's own branch and tag guard. Admit a project
+repository that carries writers with `guard_canonical_refs: true` (see
+[Forgejo delivery](forgejo-delivery.md)); otherwise a writer can create another ref
+whose workflow reads the repository secrets and post a check this gate never produced.
+
+The network lane has the internet, and it downloads every locked wheel into the run's
+cache. The offline lane has no network and no token, and installs them with
+`pip install --no-index --require-hashes`. The lock comes from the commit under test, so
+the network lane accepts hash-pinned version pins (`name==version --hash=sha256:...`,
+plus an optional PEP 508 environment marker on either side of the hashes), including the
+multi-line form `pip-compile --generate-hashes` and `uv pip compile --generate-hashes`
+emit: the guard joins a pin whose hashes sit on backslash-continued lines into one
+logical line before matching it, the way pip's parser reads it. A comment line is never
+a continuation: pip's parser exempts a line matching `(^|\s+)#`, so a comment ending in
+a backslash can't hide the pin or option on the line after it. The guard refuses any
+direct reference, remote address, VCS, local path or pip option line before pip runs,
+because `--only-binary=:all:` doesn't stop pip from building a source distribution on
+that lane. Generate the lock without emitted index lines
+(`pip-compile --generate-hashes --no-emit-index-url --no-emit-trusted-host`;
+`uv pip compile` emits none).
+
+Copy `.forgejo/` and your lock into the project and push them to `main` before you
+import it, then follow the order in
+[Import and export repositories](#import-and-export-repositories-with-forgejo):
+`repo add`, `runner create`, and the apply that names the repository in
+`actions.repositories`. A freshly imported `main` has no push behind it, so the Runner
+dispatches the check once on the head of `main`; without that the first merge would wait
+for a check that never comes.
+
+`delivery.owner_gated` lists the paths the owner still reviews on a project repository:
+
+```yaml
+delivery:
+  reviewer_pool: qa
+  autonomous_merge: true
+  owner_gated: [".forgejo/**", "requirements.lock"]
+```
+
+`.forgejo/**` is always gated, and the list can't drop it. The starter
+`.forgejo/CODEOWNERS` matches the list, so the owner requests and the merger agree. A
+mixed-model sandbox doesn't make a review independent: independence is a different agent
+with its own Forgejo login, whatever model it uses.
+
 ## Update an existing sandbox
 
 A new sandbox uses the commit checked out in the Campo repository unless you set

@@ -163,6 +163,12 @@ Owner-gated paths are `.forgejo/**`, `config/catalog/**`, `qualification/quality
 `mise.toml`, `pyproject.toml` and `deploy/**`. `.forgejo/CODEOWNERS` lists them, and
 covers itself. The tests fail if the file and `merge.OWNER_GATED` disagree.
 
+On a project repository (a repository that isn't Campo), the list is
+`delivery.owner_gated` instead, and `.forgejo/**` is always in it. The starter
+`examples/project/.forgejo/CODEOWNERS` matches that list, and the check workflow lives
+there too, so a project repository uses `campo-check project` rather than
+`campo-check run`. See [Work on your own project](sandbox.md#work-on-your-own-project).
+
 The check workflow also runs on every push to `main`, so every merge triggers a
 `campo/check` on the new head. If that check fails, errors, or is still missing after
 `main_check_timeout`, the next pass opens a Paperclip issue with idempotency key

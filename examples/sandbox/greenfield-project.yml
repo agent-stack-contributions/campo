@@ -1,0 +1,50 @@
+---
+# A sandbox that checks and merges your own project repository (CAM-243).
+# Planning and review use one provider, implementation another, so a review is
+# independent of the code it reads. Independence comes from the reviewer having
+# its own Forgejo login, not from the model.
+models:
+  planner:
+    connection: codex
+    name: your-planning-model
+    reasoning_effort: high
+  builder:
+    connection: local
+    name: your-coding-model
+default_model: planner
+agent_models:
+  build: builder
+
+organization:
+  lead_instructions:
+    Plan the work as small issues, assign them and ask for review before merge.
+  peers:
+    - id: build
+      name: Build
+      can_hire: false
+      instructions: Implement one issue per pull request, with tests.
+    - id: review
+      name: Review
+      can_hire: false
+      instructions: Review from your own checkout and record what you ran.
+
+routing:
+  enabled: true
+  pools:
+    qa: { models: [planner] }
+
+packages:
+  port: 18443
+  ca_file: /private/packages/ca.pem
+
+actions:
+  repositories: [my-project]
+
+delivery:
+  reviewer_pool: qa
+  token_file: ../secrets/forgejo-read.token
+  # The lead defaults to the project lead, so no `lead` is set here.
+  autonomous_merge: true
+  # `.forgejo/**` is always gated; add the dependency lock so changes to the
+  # workflow or the dependency set wait for you.
+  owner_gated: [".forgejo/**", "requirements.lock"]

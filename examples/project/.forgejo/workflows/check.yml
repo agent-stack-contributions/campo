@@ -1,0 +1,303 @@
+# The offline check gate for a project repository you own (CAM-243).
+#
+# Same three jobs as Campo's own `check.yml`: a network lane fetches the exact
+# commit and its locked wheels, an offline lane runs the command, and a network
+# lane posts the status. Every step is a local shell command, so no lane fetches
+# third-party code. The file lives on the default branch and reads the command and
+# the lock from `env:` here, so a candidate cannot choose what runs. A
+# `workflow_dispatch` run executes the file from the dispatched ref, so every
+# job refuses a dispatch that is not on the default branch: only
+# `refs/heads/main` may run this workflow by hand.
+name: Project check
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+  push:
+    branches: [main]
+  # A freshly imported `main` has no push or pull request behind it, so
+  # `runner create` dispatches this workflow once to give the head of `main` a
+  # status and keep the merge timer from stalling.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+  REPOSITORY: ${{ github.repository }}
+  ORIGIN: ${{ github.server_url }}
+  CHECK: /opt/campo-check/bin/campo-check
+  CACHE: /cache
+  # The two values your project sets. The command names the check; the lock names
+  # the hash-pinned dependency file. Both are read from this file on the default
+  # branch, never from the commit under test.
+  CHECK_COMMAND: python -m compileall -q . && python -m pytest -q
+  LOCK: requirements.lock
+
+concurrency:
+  group: project-check
+  cancel-in-progress: false
+
+jobs:
+  source:
+    name: Fetch the commit and its locked wheels
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    runs-on: campo-lan
+    timeout-minutes: 10
+    container:
+      volumes:
+        - campo-check-${{ github.run_id }}:/cache
+    outputs:
+      head: ${{ steps.export.outputs.head }}
+    steps:
+      - id: export
+        name: Fetch the exact head, then download the locked wheels
+        env:
+          READ_TOKEN: ${{ secrets.READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          case "$HEAD" in
+            ""|*[!0-9a-f]*)
+              echo "refusing a head that is not lower-case hex: $HEAD" >&2
+              exit 1
+              ;;
+          esac
+          if [ "${#HEAD}" -ne 40 ]; then
+            echo "refusing a head that is not a full revision: $HEAD" >&2
+            exit 1
+          fi
+          rm -rf "$CACHE/repo" "$CACHE/report.json" "$CACHE/wheels" "$CACHE/state"
+          mkdir -p "$CACHE" "$CACHE/wheels"
+          # Execute runs as unprivileged UID 65534 and reads the wheels it needs.
+          chmod 0777 "$CACHE" "$CACHE/wheels"
+          auth="$(printf '%s:%s' campo-verifier "$READ_TOKEN" | base64 | tr -d '\n')"
+          export GIT_TERMINAL_PROMPT=0
+          export GIT_CONFIG_COUNT=2
+          export GIT_CONFIG_KEY_0=http.extraHeader
+          export GIT_CONFIG_VALUE_0="Authorization: Basic $auth"
+          export GIT_CONFIG_KEY_1=credential.helper
+          export GIT_CONFIG_VALUE_1=""
+          # Drop to UID 65534 so the offline check container owns $CACHE/repo natively.
+          run_as_nobody() {
+            setpriv --reuid=65534 --regid=65534 --clear-groups "$@"
+          }
+          run_as_nobody git init --bare --quiet "$CACHE/repo"
+          run_as_nobody git --git-dir="$CACHE/repo" -c core.hooksPath=/dev/null fetch \
+            --no-tags --prune "$ORIGIN/$REPOSITORY.git" \
+            "+refs/heads/*:refs/heads/*" "$HEAD"
+          [ "$(run_as_nobody git --git-dir="$CACHE/repo" rev-parse "$HEAD^{commit}")" = "$HEAD" ]
+          # Stage every locked wheel on the network lane. The offline lane installs
+          # them with `--no-index`, so it never needs the network.
+          git --git-dir="$CACHE/repo" show "$HEAD:$LOCK" > "$CACHE/lock"
+          # The lock is candidate-controlled data: it ships in the commit under
+          # test. `--only-binary=:all:` does not hold for a direct reference, so a
+          # line like `pkg @ file:///...tgz` or `pkg @ git+https://...` makes pip
+          # build an sdist whose backend runs on this lane, with the network, the
+          # shared cache volume and (until the unset below) the read token. Refuse
+          # anything that is not a hash-pinned version pin, so the lane only ever
+          # fetches prebuilt wheels and never runs a build backend. The generated
+          # form is accepted: a pin whose hashes sit on their own `\`-continued
+          # lines (`pip-compile --generate-hashes`, `uv pip compile
+          # --generate-hashes`) is joined into one logical line before matching,
+          # and a PEP 508 environment marker is allowed either side of the hashes
+          # (`idna==3.10 ; python_version >= "3.9" \`, as pip-compile writes it,
+          # or `idna==3.10 --hash=... ; marker`).
+          # Options are refused, including a `--index-url`/`--extra-index-url`
+          # line, so the lock is generated without emitted index lines
+          # (`pip-compile --generate-hashes --no-emit-index-url
+          # --no-emit-trusted-host`; `uv pip compile` emits none).
+          python3 -I - "$CACHE/lock" <<'LOCK_PY'
+          import re
+          import sys
+          from pathlib import Path
+
+          NAME_AND_VERSION = r"[A-Za-z0-9][A-Za-z0-9._-]*(?:\[[A-Za-z0-9._,-]+\])?==[^@\s;]+"
+          HASH = r"--hash=sha256:[0-9a-fA-F]{64}"
+          # pip's requirements parser (`pip._internal.req.req_file.join_lines`)
+          # continues a physical line ending in a backslash, except a comment
+          # line: a line matching `(^|\s+)#` is a standalone comment, and the
+          # physical line after it is a live requirement or option. Mirror that
+          # split exactly -- a comment must never glue the following line onto
+          # itself, or a lock can hide a live line (a direct reference, an index
+          # option) behind a comment ending in a backslash.
+          # `pip-compile --generate-hashes` and `uv pip compile --generate-hashes`
+          # join a requirement to each of its hashes with a trailing backslash, so
+          # one pin spans several physical lines; those lines do not start with
+          # `#`, so they are still joined into one logical line before matching.
+          comment = re.compile(r"(^|\s+)#")
+          logical = []
+          number_of = None
+          pending = []
+          for number, physical in enumerate(
+              Path(sys.argv[1]).read_text(encoding="utf-8").splitlines(), 1
+          ):
+              if not physical.endswith("\\") or comment.match(physical):
+                  if comment.match(physical):
+                      physical = f" {physical}"
+                  if pending:
+                      pending.append(physical)
+                      logical.append((number_of, "".join(pending)))
+                      pending = []
+                  else:
+                      logical.append((number, physical))
+              else:
+                  if not pending:
+                      number_of = number
+                  pending.append(physical.strip("\\"))
+          if pending:
+              logical.append((number_of, "".join(pending)))
+
+
+          def parse(line):
+              """Split a logical line into its pin, marker and hashes, or None.
+
+              The line is accepted only when it is one `name[extras]==version`
+              pin, at most one PEP 508 marker clause and one or more
+              `--hash=sha256:<64 hex>` options. `pip-compile` writes the marker
+              before the hashes (`idna==3.10 ; python_version >= "3.9" \\`), a
+              hand-written pin keeps it after them, so the hashes are removed
+              wherever they sit and the rest has to be a bare pin. Anything else
+              -- a direct reference, URL, VCS, path or pip option -- leaves a
+              leftover and is refused.
+              """
+              rest = line
+              hashes = 0
+              while True:
+                  match = re.search(rf"(?:^|\s){HASH}(?=\s|$)", rest)
+                  if match is None:
+                      break
+                  rest = f"{rest[: match.start()]} {rest[match.end() :]}".strip()
+                  hashes += 1
+              pin, separator, marker = rest.partition(";")
+              if not hashes or (separator and not marker.strip()):
+                  return None
+              if re.fullmatch(NAME_AND_VERSION, pin.strip()) is None:
+                  return None
+              if separator and ("@" in marker or re.search(r"(?:^|\s)-", marker)):
+                  return None
+              return rest
+
+
+          for number, raw in logical:
+              line = raw.strip()
+              if not line or line.startswith("#"):
+                  continue
+              if parse(line) is None:
+                  raise SystemExit(
+                      f"{sys.argv[1]}:{number}: refusing a lock line that is not a "
+                      f"hash-pinned version pin (no direct references, URLs, VCS, "
+                      f"paths or options): {line!r}"
+                  )
+          LOCK_PY
+          # The read token and its git auth leave the environment before pip runs,
+          # so even a wheel cannot read the credential out of it.
+          unset READ_TOKEN auth GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 \
+            GIT_CONFIG_KEY_1 GIT_CONFIG_VALUE_1
+          python3 -m pip download --quiet --only-binary=:all: --require-hashes \
+            -r "$CACHE/lock" -d "$CACHE/wheels"
+          chmod -R a+rX "$CACHE/wheels"
+          echo "head=$HEAD" >> "$GITHUB_OUTPUT"
+
+  execute:
+    name: Run the command on the offline lane
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    runs-on: campo-offline
+    needs: source
+    timeout-minutes: 30
+    container:
+      volumes:
+        - campo-check-${{ github.run_id }}:/cache
+    env:
+      GITHUB_TOKEN: ""
+      FORGEJO_TOKEN: ""
+    outputs:
+      exit: ${{ steps.check.outputs.exit }}
+    steps:
+      - id: check
+        name: Check the exported commit against the staged wheels
+        run: |
+          set -uo pipefail
+          code=0
+          "$CHECK" project "$HEAD" --source "$CACHE/repo" --lock "$LOCK" \
+            --wheels "$CACHE/wheels" --command "$CHECK_COMMAND" \
+            --output "$CACHE/report.json" || code=$?
+          case "$code" in
+            0|1|3) ;;
+            *)
+              echo "campo-check exited with an unusable code: $code" >&2
+              code=3
+              ;;
+          esac
+          echo "exit=$code" >> "$GITHUB_OUTPUT"
+          exit 0
+
+  publish:
+    name: Post campo/check on the exact commit
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    runs-on: campo-lan
+    needs: [source, execute]
+    timeout-minutes: 5
+    container:
+      volumes:
+        - campo-check-${{ github.run_id }}:/cache
+    steps:
+      - name: Publish the commit status with the verifier token
+        env:
+          VERIFIER_TOKEN: ${{ secrets.VERIFIER_TOKEN }}
+          EXIT: ${{ needs.execute.outputs.exit }}
+        run: |
+          set -euo pipefail
+          case "${EXIT:-}" in
+            0)
+              state=success
+              description="campo-check passed on the exact commit"
+              ;;
+            1)
+              state=failure
+              description="campo-check found failures on the exact commit"
+              ;;
+            *)
+              state=error
+              description="check environment unusable on the exact commit"
+              ;;
+          esac
+          python3 -I - "$state" "$description" <<'PY'
+          import json
+          import os
+          import sys
+          import urllib.request
+
+          state, description = sys.argv[1], sys.argv[2]
+          origin = os.environ["ORIGIN"].rstrip("/")
+          repository = os.environ["REPOSITORY"]
+          commit = os.environ["HEAD"]
+          url = f"{origin}/api/v1/repos/{repository}/statuses/{commit}"
+          payload = json.dumps(
+              {
+                  "context": "campo/check",
+                  "state": state,
+                  "description": description,
+                  "target_url": f"{origin}/{repository}/actions",
+              }
+          ).encode()
+          request = urllib.request.Request(
+              url,
+              data=payload,
+              method="POST",
+              headers={
+                  "Authorization": "token " + os.environ["VERIFIER_TOKEN"],
+                  "Content-Type": "application/json",
+              },
+          )
+          with urllib.request.urlopen(request, timeout=30) as response:
+              if response.status not in (200, 201):
+                  raise SystemExit(f"status API answered {response.status}")
+          print(f"posted campo/check {state} on {commit}")
+          PY
+
+      - name: Clear the per-run volume
+        if: always()
+        run: >-
+          setpriv --reuid=65534 --regid=65534 --clear-groups rm -rf "$CACHE/repo"
+          "$CACHE/report.json" "$CACHE/wheels" "$CACHE/state"

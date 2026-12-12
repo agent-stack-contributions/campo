@@ -53,6 +53,21 @@ The owner must approve the first public release.
 - Ship the offline check workflow an admitted repository runs at
   `.forgejo/workflows/check.yml`: no remote actions, restricted to Campo runner labels,
   and a `campo/check` status posted for the exact head commit.
+- Let a project repository carry its own check as well as the default Campo check. A
+  greenfield project's command and lock run in the same offline gate, and both come from
+  the default-branch workflow, never from the commit under test. A missing lock, an
+  empty wheel cache or an empty command exits 3, so `autonomous_merge` never merges on a
+  check it couldn't prove. The network lane accepts hash-pinned version pins, in the
+  multi-line form `pip-compile --generate-hashes` and `uv pip compile` emit (an optional
+  PEP 508 environment marker may stand on either side of the hashes), and refuses a lock
+  that uses a direct reference, remote address, VCS, path or pip option line, so it
+  never builds a source distribution there. A comment line is never a continuation,
+  matching pip's parser, so a comment ending in a backslash can't hide the line after
+  it. The first check on a fresh `main` runs by a `workflow_dispatch` that every job
+  restricts to the default branch, so every job refuses a hand dispatch on any other
+  ref. Two behaviors changed: `credentials()` now raises when a sandbox has no lead to
+  wake, and `_require_actions()` refuses `autonomous_merge` when `actions.repositories`
+  is unset.
 - Describe the long-term direction in the Campo vision.
 - Summarize a real task run with `./campo advisory-trace`.
 - Check a sandbox with `campo sandbox doctor`. It reads each role's Forgejo access, the
