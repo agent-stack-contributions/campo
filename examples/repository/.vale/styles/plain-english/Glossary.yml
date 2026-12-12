@@ -1,0 +1,14 @@
+# Jargon and the plain words to use instead. Add the project's own terms here.
+# Vale's `substitution` rule: the key is a regular expression, the value the
+# suggested replacement.
+extends: substitution
+message: "Use '%s' instead of '%s', or explain the term where you first use it."
+level: warning
+ignorecase: true
+swap:
+  in order to: to
+  leverage: use
+  utilize: use
+  facilitate: help
+  going forward: from now on
+  out of the box: by default

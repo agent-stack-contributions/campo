@@ -1,0 +1,193 @@
+# Campo starter (CAM-217): the plain-English docs check for a project repository
+# admitted to Forgejo Actions. Copy this file to `.forgejo/workflows/docs.yml`.
+#
+# It runs `campo-check docs` from the pinned check image on the offline lane and
+# posts the advisory `campo/docs` commit status. It works with no Vale files in the
+# repository: the image then uses Campo's default plain-English settings. A
+# repository's own `.vale.ini` replaces them. The Runner sets CAMPO_DOCS_CHECK from
+# the sandbox YAML's `actions.docs_check`; `off` skips the check and posts nothing.
+#
+# Every step is a local shell command: no `uses:` runs, so no lane reaches the
+# internet for third-party code. The file lives on the default branch and a
+# `pull_request_target` reads the pull request's exact head commit, so a candidate
+# cannot change this file or the commit it selects. One named volume per run carries
+# the pre-fetched commit from the network lane to the offline lane.
+name: Campo docs
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+  # Also post `campo/docs` on the head of `main` after every merge.
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+  REPOSITORY: ${{ github.repository }}
+  ORIGIN: ${{ github.server_url }}
+  CHECK: /opt/campo-check/bin/campo-check
+  CACHE: /cache
+
+concurrency:
+  group: campo-docs
+  cancel-in-progress: false
+
+jobs:
+  source:
+    name: Export the exact commit
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    runs-on: campo-lan
+    timeout-minutes: 5
+    container:
+      volumes:
+        - campo-check-docs-${{ github.run_id }}:/cache
+    outputs:
+      head: ${{ steps.export.outputs.head }}
+    steps:
+      - id: export
+        name: Fetch the exact head with the read token
+        env:
+          READ_TOKEN: ${{ secrets.READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          case "$HEAD" in
+            ""|*[!0-9a-f]*)
+              echo "refusing a head that is not lower-case hex: $HEAD" >&2
+              exit 1
+              ;;
+          esac
+          if [ "${#HEAD}" -ne 40 ]; then
+            echo "refusing a head that is not a full revision: $HEAD" >&2
+            exit 1
+          fi
+          rm -rf "$CACHE/repo" "$CACHE/docs.json"
+          mkdir -p "$CACHE"
+          # Execute runs as unprivileged UID 65534 and writes docs.json into $CACHE.
+          chmod 0777 "$CACHE"
+          auth="$(printf '%s:%s' campo-verifier "$READ_TOKEN" | base64 | tr -d '\n')"
+          export GIT_TERMINAL_PROMPT=0
+          export GIT_CONFIG_COUNT=2
+          export GIT_CONFIG_KEY_0=http.extraHeader
+          export GIT_CONFIG_VALUE_0="Authorization: Basic $auth"
+          export GIT_CONFIG_KEY_1=credential.helper
+          export GIT_CONFIG_VALUE_1=""
+          # Drop to UID 65534 so the offline check container owns $CACHE/repo natively.
+          run_as_nobody() {
+            setpriv --reuid=65534 --regid=65534 --clear-groups "$@"
+          }
+          run_as_nobody git init --bare --quiet "$CACHE/repo"
+          run_as_nobody git --git-dir="$CACHE/repo" -c core.hooksPath=/dev/null fetch \
+            --no-tags --prune "$ORIGIN/$REPOSITORY.git" \
+            "+refs/heads/*:refs/heads/*" "$HEAD"
+          [ "$(run_as_nobody git --git-dir="$CACHE/repo" rev-parse "$HEAD^{commit}")" = "$HEAD" ]
+          [ "$(run_as_nobody git --git-dir="$CACHE/repo" rev-parse --is-shallow-repository)" = false ]
+          echo "head=$HEAD" >> "$GITHUB_OUTPUT"
+
+  execute:
+    name: Check the docs on the offline lane
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    runs-on: campo-offline
+    needs: source
+    timeout-minutes: 15
+    container:
+      volumes:
+        - campo-check-docs-${{ github.run_id }}:/cache
+    env:
+      GITHUB_TOKEN: ""
+      FORGEJO_TOKEN: ""
+    outputs:
+      docs: ${{ steps.docs.outputs.exit }}
+    steps:
+      - id: docs
+        name: Check the Markdown of the exported commit with Vale
+        run: |
+          set -uo pipefail
+          if [ "${CAMPO_DOCS_CHECK:-on}" = off ]; then
+            echo "campo/docs is off in the sandbox settings"
+            echo "exit=off" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          code=0
+          "$CHECK" docs "$HEAD" --source "$CACHE/repo" --output "$CACHE/docs.json" || code=$?
+          case "$code" in
+            0|1|3) ;;
+            *)
+              echo "campo-check docs exited with an unusable code: $code" >&2
+              code=3
+              ;;
+          esac
+          echo "exit=$code" >> "$GITHUB_OUTPUT"
+          exit 0
+
+  publish:
+    name: Post campo/docs on the exact commit
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    runs-on: campo-lan
+    needs: [source, execute]
+    timeout-minutes: 5
+    container:
+      volumes:
+        - campo-check-docs-${{ github.run_id }}:/cache
+    steps:
+      - name: Publish the commit status with the verifier token
+        env:
+          VERIFIER_TOKEN: ${{ secrets.VERIFIER_TOKEN }}
+          DOCS: ${{ needs.execute.outputs.docs }}
+        run: |
+          set -euo pipefail
+          post() {
+            python3 -I - "$1" "$2" "$3" <<'PY'
+          import json
+          import os
+          import sys
+          import urllib.request
+
+          context, state, description = sys.argv[1], sys.argv[2], sys.argv[3]
+          origin = os.environ["ORIGIN"].rstrip("/")
+          repository = os.environ["REPOSITORY"]
+          commit = os.environ["HEAD"]
+          url = f"{origin}/api/v1/repos/{repository}/statuses/{commit}"
+          payload = json.dumps(
+              {
+                  "context": context,
+                  "state": state,
+                  "description": description,
+                  "target_url": f"{origin}/{repository}/actions",
+              }
+          ).encode()
+          request = urllib.request.Request(
+              url,
+              data=payload,
+              method="POST",
+              headers={
+                  "Authorization": "token " + os.environ["VERIFIER_TOKEN"],
+                  "Content-Type": "application/json",
+              },
+          )
+          with urllib.request.urlopen(request, timeout=30) as response:
+              if response.status not in (200, 201):
+                  raise SystemExit(f"status API answered {response.status}")
+          print(f"posted {context} {state} on {commit}")
+          PY
+          }
+          # The Runner sets the switch on this lane too, so an execute job that
+          # stopped early still posts nothing when the check is off.
+          if [ "${CAMPO_DOCS_CHECK:-on}" = off ]; then
+            DOCS=off
+          fi
+          case "${DOCS:-}" in
+            off) echo "campo/docs is off: no status posted" ;;
+            0) post campo/docs success "Vale found no errors in the Markdown" ;;
+            1) post campo/docs failure "Vale found errors in the Markdown" ;;
+            *) post campo/docs error "docs check environment unusable on the exact commit" ;;
+          esac
+
+      - name: Clear the per-run volume
+        if: always()
+        run: >-
+          setpriv --reuid=65534 --regid=65534 --clear-groups rm -rf "$CACHE/repo"
+          "$CACHE/docs.json"

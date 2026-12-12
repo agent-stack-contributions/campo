@@ -10,7 +10,8 @@ from typing import Any
 
 import pytest
 
-from control_plane.sandbox import cache, cli, install, services
+from control_plane.sandbox import cache, cli, install, services, staffing
+from control_plane.sandbox.release import PACKAGE_DIR
 
 
 def test_model_route_is_opt_in_and_survives_import(guest, monkeypatch):
@@ -159,6 +160,30 @@ def hermes_configuration(model, api_key=None):
     return inventory, inventory["stack_components"]["hermes"]["roles"][0][
         "configuration"
     ]
+
+
+def test_lead_instructions_end_with_the_writing_rule(guest, monkeypatch):
+    hermes_guest(guest, monkeypatch)
+    lead = install.ROOT / PACKAGE_DIR / "team-lead.md"
+    lead.parent.mkdir(parents=True, exist_ok=True)
+    lead.write_bytes((cli.REPO / PACKAGE_DIR / "team-lead.md").read_bytes())
+    inventory = install.config({"paperclip": 3100, "zulip": 8443, "forgejo": 3300})
+    install.hermes_config(
+        inventory,
+        3100,
+        services.Agent(
+            paperclip=services.Api("http://127.0.0.1"),
+            company="company",
+            agent="agent",
+            bridge_key="bridge-key",
+            bot={"email": "bot@t", "api_key": "bot-key", "owner_email": "owner@t"},
+            lead_key="lead-key",
+        ),
+        {"name": "local", "port": 11434},
+    )
+    role = inventory["stack_components"]["hermes"]["roles"][0]
+    assert role["instructions"].startswith("You lead the Sandbox project.")
+    assert role["instructions"].endswith(staffing.WRITING_BRIEF)
 
 
 def test_responses_transport_uses_named_codex_provider(guest, monkeypatch):

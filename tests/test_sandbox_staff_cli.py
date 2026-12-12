@@ -360,7 +360,8 @@ def test_settle_checks_model_against_policy_catalog(tmp_path, monkeypatch):
         [] if path.endswith("/keys") and body is None else {"id": "k1", "token": "tok"}
     )
     put_env = Mock()
-    monkeypatch.setattr(hermes_dashboard, "put_soul", Mock())
+    put_soul = Mock()
+    monkeypatch.setattr(hermes_dashboard, "put_soul", put_soul)
     monkeypatch.setattr(hermes_dashboard, "put_env", put_env)
 
     with pytest.raises(
@@ -381,6 +382,10 @@ def test_settle_checks_model_against_policy_catalog(tmp_path, monkeypatch):
     )
     assert settled["id"] == agent_id
     put_env.assert_called_once()
+    # Every settled SOUL ends with the default plain-English writing rule.
+    soul = put_soul.call_args.args[2]
+    assert soul.endswith(staffing.WRITING_BRIEF)
+    assert staffing.MANAGER_BRIEF.endswith(staffing.WRITING_BRIEF)
 
 
 def test_add_forwards_access_and_skips_settle_for_existing_ready_agent(

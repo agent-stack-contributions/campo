@@ -1,9 +1,13 @@
 """The offline check workflow: Campo lanes only, no remote actions, fixture contract."""
 
+import http.server
+import json
+import re
 import shutil
 import subprocess
+import threading
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, ClassVar, cast
 
 import pytest
 import yaml
@@ -11,6 +15,7 @@ import yaml
 from control_plane.sandbox import actions
 
 WORKFLOW = Path(".forgejo/workflows/check.yml")
+STARTER = Path("examples/repository/.forgejo/workflows/docs.yml")
 FIXTURE = Path("qualification/ci/native-delivery.fixture.yaml")
 
 
@@ -164,5 +169,146 @@ def test_the_check_workflow_passes_the_repo_yamllint():
         pytest.skip("yamllint is not installed")
     subprocess.run(  # noqa: S603 -- fixed repo linter over a tracked file
         [yamllint, "--config-file", ".yamllint", str(WORKFLOW)],
+        check=True,
+    )
+
+
+def test_the_offline_lane_also_checks_the_docs_unless_switched_off():
+    docs = next(step for step in steps("execute") if step.get("id") == "docs")
+    assert '"$CHECK" docs "$HEAD" --source "$CACHE/repo"' in docs["run"]
+    assert f'"${{{actions.DOCS_SWITCH}:-on}}" = off' in docs["run"]
+    assert jobs()["execute"]["outputs"]["docs"] == "${{ steps.docs.outputs.exit }}"
+    assert "secrets" not in docs["run"]
+
+
+def publish_script(workflow: Path = WORKFLOW) -> str:
+    publish = yaml.safe_load(workflow.read_text())["jobs"]["publish"]["steps"]
+    return str(next(step["run"] for step in publish if "/statuses/" in step["run"]))
+
+
+class StatusServer(http.server.BaseHTTPRequestHandler):
+    posted: ClassVar[list[dict[str, Any]]] = []
+
+    def do_POST(self) -> None:
+        size = int(self.headers["Content-Length"])
+        body = json.loads(self.rfile.read(size))
+        StatusServer.posted.append(body | {"path": self.path})
+        self.send_response(201)
+        self.end_headers()
+
+    def log_message(self, *args: Any) -> None:
+        return
+
+
+def publish(
+    tmp_path: Path, workflow: Path = WORKFLOW, **outputs: str
+) -> list[tuple[str, str]]:
+    """Run the real publish script against a local stand-in for the status API."""
+    StatusServer.posted = []
+    server = http.server.HTTPServer(("127.0.0.1", 0), StatusServer)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    script = tmp_path / "publish.sh"
+    script.write_text(publish_script(workflow))
+    env = {
+        "PATH": "/usr/local/bin:/usr/bin:/bin",
+        "ORIGIN": f"http://127.0.0.1:{server.server_port}",
+        "REPOSITORY": "team/project",
+        "HEAD": "a" * 40,
+        "VERIFIER_TOKEN": "test-token",
+        "NO_PROXY": "*",
+    } | outputs
+    try:
+        subprocess.run(["bash", str(script)], env=env, check=True, capture_output=True)  # noqa: S603, S607
+    finally:
+        server.shutdown()
+        thread.join()
+    assert all(
+        item["path"] == f"/api/v1/repos/team/project/statuses/{'a' * 40}"
+        for item in StatusServer.posted
+    )
+    return [(item["context"], item["state"]) for item in StatusServer.posted]
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash is not installed")
+@pytest.mark.parametrize(
+    ("outputs", "posted"),
+    [
+        (
+            {"EXIT": "0", "DOCS": "0"},
+            [(actions.CHECK, "success"), (actions.DOCS, "success")],
+        ),
+        (
+            {"EXIT": "0", "DOCS": "1"},
+            [(actions.CHECK, "success"), (actions.DOCS, "failure")],
+        ),
+        (
+            {"EXIT": "1", "DOCS": "3"},
+            [(actions.CHECK, "failure"), (actions.DOCS, "error")],
+        ),
+        ({"EXIT": "0", "DOCS": "off"}, [(actions.CHECK, "success")]),
+        (
+            {"EXIT": "", "DOCS": "", actions.DOCS_SWITCH: "off"},
+            [(actions.CHECK, "error")],
+        ),
+    ],
+)
+def test_publish_posts_docs_as_its_own_context(tmp_path, outputs, posted):
+    """A docs result never changes campo/check, and `off` posts no campo/docs."""
+    assert publish(tmp_path, **outputs) == posted
+
+
+def starter() -> dict[Any, Any]:
+    return cast("dict[Any, Any]", yaml.safe_load(STARTER.read_text()))
+
+
+def test_the_starter_docs_workflow_passes_the_campo_workflow_audit():
+    assert actions.audit_workflow(str(WORKFLOW), STARTER.read_text()) == []
+    assert not re.search(r"^\s*(- )?uses:", STARTER.read_text(), re.MULTILINE)
+    for name, job in starter()["jobs"].items():
+        assert job["runs-on"] in set(actions.LABELS), name
+        volume = job["container"]["volumes"]
+        assert volume == ["campo-check-docs-${{ github.run_id }}:/cache"]
+    assert starter()["concurrency"]["group"] != document()["concurrency"]["group"]
+    assert starter()["permissions"] == {"contents": "read"}
+    assert starter()[True] == trigger()
+
+
+def test_the_starter_shares_the_fetch_and_docs_steps_with_campo():
+    """The starter runs the same exact-commit fetch and docs step, never `run`."""
+    ours = starter()["jobs"]
+    assert ours["source"]["steps"][0]["env"] == steps("source")[0]["env"]
+    fetch = ours["source"]["steps"][0]["run"].replace('"$CACHE/docs.json"', "")
+    assert "git --git-dir" in fetch
+    for line in steps("source")[0]["run"].splitlines():
+        if "git" in line or "HEAD" in line:
+            assert line in fetch
+    docs = next(step for step in steps("execute") if step.get("id") == "docs")
+    assert ours["execute"]["steps"] == [docs]
+    assert ours["execute"]["env"] == {"GITHUB_TOKEN": "", "FORGEJO_TOKEN": ""}
+    assert '"$CHECK" run' not in STARTER.read_text()
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash is not installed")
+@pytest.mark.parametrize(
+    ("outputs", "posted"),
+    [
+        ({"DOCS": "0"}, [(actions.DOCS, "success")]),
+        ({"DOCS": "1"}, [(actions.DOCS, "failure")]),
+        ({"DOCS": ""}, [(actions.DOCS, "error")]),
+        ({"DOCS": "off"}, []),
+        ({"DOCS": "", actions.DOCS_SWITCH: "off"}, []),
+    ],
+)
+def test_the_starter_posts_only_campo_docs(tmp_path, outputs, posted):
+    assert publish(tmp_path, STARTER, **outputs) == posted
+
+
+def test_the_starter_passes_the_repo_yamllint():
+    yamllint = shutil.which("yamllint")
+    if yamllint is None:
+        pytest.skip("yamllint is not installed")
+    subprocess.run(  # noqa: S603 -- fixed repo linter over a tracked file
+        [yamllint, "--config-file", ".yamllint", str(STARTER)],
         check=True,
     )

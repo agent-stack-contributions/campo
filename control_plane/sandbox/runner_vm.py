@@ -93,7 +93,7 @@ def check_image_id(requested: str) -> str:
 
 
 def runner_config(
-    forge_port: int, runner: dict[str, Any], tags: dict[str, str]
+    forge_port: int, runner: dict[str, Any], tags: dict[str, str], docs: bool = True
 ) -> dict[str, Any]:
     """forgejo-runner v13 config for one lane: one connection with one label.
 
@@ -108,7 +108,7 @@ def runner_config(
             "capacity": 1,
             "timeout": JOB_TIMEOUT,
             "shutdown_timeout": "30s",
-            "envs": {},
+            "envs": {actions.DOCS_SWITCH: "on" if docs else "off"},
             "env_file": "",
             "fetch_interval": "5s",
             "report_interval": "5s",
@@ -179,12 +179,12 @@ WantedBy=multi-user.target
 def seed_config(
     forge_port: int,
     runners: list[dict[str, Any]],
-    images: dict[str, dict[str, str]],
+    images: dict[str, Any],
     pin: str,
     proxy: dict[str, Any] | None,
 ) -> dict[str, Any]:
-    """The Runner VM's whole configuration. images holds lane tags and IDs."""
-    tags, ids = images["tags"], images["ids"]
+    """The Runner VM's whole configuration: images has lane tags, IDs and "docs"."""
+    tags, ids, docs = images["tags"], images["ids"], images.get("docs", True)
     files = [
         {
             "path": f"{INSTALL}/{r['label']}.{ext}",
@@ -193,7 +193,7 @@ def seed_config(
         }
         for r in runners
         for ext, body in (
-            ("yml", json.dumps(runner_config(forge_port, r, tags), indent=2)),
+            ("yml", json.dumps(runner_config(forge_port, r, tags, docs), indent=2)),
             ("token", r["token"]),
         )
     ] + [
@@ -278,11 +278,13 @@ def create(lab: "Sandbox", args: argparse.Namespace) -> None:
     }
     if not IMAGE_ID.fullmatch(ids["campo-lan"]):
         raise ValueError("Use a full runner base image ID such as sha256:<64 hex>.")
-    images, proxy = (
+    images, proxy, docs = (
         args.images.resolve(strict=True),
         packages.request(config.get("packages")),
+        actions.docs_check(config.get("actions")),
     )
     tags = image_tags(images, ids)
+    lanes = {"tags": tags, "ids": ids, "docs": docs}
     if not Path("/usr/bin/nc").is_file():
         raise RuntimeError("Install netcat-openbsd on the host to relay Forgejo.")
     target = directory(lab)
@@ -296,9 +298,7 @@ def create(lab: "Sandbox", args: argparse.Namespace) -> None:
         base = testenv.prepare_disk(target, args.disk, DISK_MAX_GIB)
         registered = enroll(lab, request | {"action": "enroll"})["runners"]
         forge_port = int(config["ports"]["forgejo"])
-        seed = seed_config(
-            forge_port, registered, {"tags": tags, "ids": ids}, pin["sha256"], proxy
-        )
+        seed = seed_config(forge_port, registered, lanes, pin["sha256"], proxy)
         testenv.write_seed(target, f"runner-{instance}", seed, role="runner")
         settings.atomic_json(
             target / "environment.json",

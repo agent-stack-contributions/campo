@@ -19,7 +19,8 @@ teammates can push branches and open or review pull requests. Follow the reposit
 merge rules. Request `adapterType: "hermes_gateway"` with
 `adapterConfig: {"managedProfile": true}`. Use the project workspace URL and branch from
 Paperclip. Each teammate can use its own Forgejo credential to work in a separate
-checkout. Wait for its native readiness before expecting a result.
+checkout. Wait for its native readiness before expecting a result. Copy the writing rule
+at the end of these instructions into each new teammate's instructions.
 
 When you update or assign another task during a Paperclip run, send that run's ID in the
 `X-Paperclip-Run-Id` header. Use the run ID from your current assignment. Use the

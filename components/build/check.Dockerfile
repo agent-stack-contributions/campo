@@ -39,6 +39,9 @@ RUN set -eu; \
     fetch community-docker 5.4.0 "$GALAXY_COMMUNITY_DOCKER_SHA256"; \
     fetch community-library_inventory_filtering_v1 1.1.5 "$GALAXY_LIBRARY_INVENTORY_FILTERING_SHA256"
 COPY qualification/check/campo-check /opt/campo-check/bin/campo-check
+# The default plain-English Vale settings for `campo-check docs` (CAM-217).
+COPY examples/repository/.vale.ini /opt/campo-check/docs/.vale.ini
+COPY examples/repository/.vale /opt/campo-check/docs/.vale
 RUN set -eu; \
     find /opt/campo-check -type f ! -name '*.pyc' -print0 | sort -z | xargs -0 sha256sum | sed 's#  /opt/campo-check/#  #' > /tmp/MANIFEST; \
     mv /tmp/MANIFEST /opt/campo-check/MANIFEST; \
