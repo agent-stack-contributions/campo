@@ -1,0 +1,5 @@
+# Owner-only paths for this project. Keep in step with `delivery.owner_gated` in
+# the sandbox file. `.forgejo/**` is covered by the first rule, so changing the
+# workflow or this file is itself an owner-reviewed change.
+^\.forgejo/.* @owner
+^requirements\.lock$ @owner

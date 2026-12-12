@@ -19,14 +19,21 @@ Both secrets live in a single mode-600 environment file, because a unit's
 """
 
 import json
-import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from control_plane.routing import config as routing_config
-from control_plane.sandbox import board, install, services, settings, team
+from control_plane.sandbox import actions, board, install, services, team
+from control_plane.sandbox.delivery_config import (
+    OWNER_GATED_FILE,
+    SLA_HOURS,
+    _argument,
+)
+from control_plane.sandbox.delivery_config import (
+    parse as parse,
+)
 from control_plane.sandbox.delivery_merge import (
     MERGE_ENVIRONMENT as MERGE_ENVIRONMENT,
 )
@@ -59,116 +66,6 @@ TIMER = f"{UNIT}.timer"
 ENVIRONMENT = "delivery.env"
 DIRECTORY = "delivery"
 IDENTITY = "Campo Delivery Service"
-# Fields of the operator's `delivery:` block, and the reconciler's own default.
-FIELDS = {
-    "reviewer_pool",
-    "lead",
-    "stall_after",
-    "enabled",
-    "token_file",
-    "forgejo",
-    "autonomous_merge",
-    "main_check_timeout",
-}
-# Default stall threshold (24 h) and upper bound (720 h = 30 days) for `stall_after`:
-# 24 h lets an overnight or 5-hour-quota-paused reviewer finish without false chases
-# while still escalating a genuinely forgotten PR within a day; the 720 h cap catches
-# typos (such as passing seconds instead of hours) that would silently disable stall
-# detection. Re-test stall/escalation timing in `tests/test_review_wake.py` before
-# changing either bound.
-SLA_HOURS = 24.0
-MAX_SLA_HOURS = 24 * 30
-# The agent-ID reviewer and pool, replaced by `reviewer_pool` (M3.2-R5).
-RETIRED = ("reviewer", "pool")
-# `parse` skips the routing cross-check unless the settings loader passes routing.
-UNCHECKED: Any = object()
-
-
-def _agent(value: object, label: str) -> str:
-    if not isinstance(value, str) or not re.fullmatch(
-        r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", value
-    ):
-        raise ValueError(f"{label} must be a Paperclip agent ID")
-    return value
-
-
-def _argument(value: str, label: str) -> str:
-    """A unit `ExecStart` argument: systemd splits on whitespace, so none may be in it."""
-    if not value or not re.fullmatch(r"[A-Za-z0-9._:/@+=,-]{1,200}", value):
-        raise ValueError(f"{label} must be a single unquoted argument")
-    return value
-
-
-def _who(conf: dict[str, Any], result: dict[str, Any]) -> None:
-    """The agents a delivery block names, validated."""
-    if "lead" in conf:
-        result["lead"] = _agent(conf["lead"], "delivery.lead")
-    if "reviewer_pool" in conf:
-        result["reviewer_pool"] = routing_config.pool_name_of(
-            conf["reviewer_pool"], "delivery.reviewer_pool"
-        )
-
-
-def _when(conf: dict[str, Any], result: dict[str, Any]) -> None:
-    """The timing and on/off switches a delivery block names, validated."""
-    if "stall_after" in conf:
-        hours = conf["stall_after"]
-        if type(hours) not in (int, float) or not 0 <= hours <= MAX_SLA_HOURS:
-            raise ValueError("delivery.stall_after must be hours between 0 and 720")
-        result["stall_after"] = float(hours)
-    if "enabled" in conf and type(conf["enabled"]) is not bool:
-        raise ValueError("delivery.enabled must be true or false")
-    result["enabled"] = conf.get("enabled", True)
-    # Off unless the operator says so: only the `reference` sandbox turns it on.
-    if "autonomous_merge" in conf and type(conf["autonomous_merge"]) is not bool:
-        raise ValueError("delivery.autonomous_merge must be true or false")
-    if result["enabled"] or "autonomous_merge" in conf:
-        result["autonomous_merge"] = conf.get("autonomous_merge", False)
-    if "main_check_timeout" in conf:
-        minutes = conf["main_check_timeout"]
-        if type(minutes) not in (int, float) or not 1 <= minutes <= 24 * 60:
-            raise ValueError(
-                "delivery.main_check_timeout must be minutes between 1 and 1440"
-            )
-        result["main_check_timeout"] = float(minutes)
-
-
-def parse(
-    value: object, directory: Path | None = None, routing: Any = UNCHECKED
-) -> dict[str, Any]:
-    """The operator's `delivery:` block, or the defaults when it is absent.
-
-    `reviewer_pool` names the routing pool whose available members review heads
-    (`delivery.reviewer` and `delivery.pool` are retired); `lead` is the agent that
-    names who hears of a red `main`. `token_file` is the read-only
-    Forgejo credential the service reads at start, and `enabled` defaults to true:
-    a sandbox with a Forgejo team wants the loop closed without being asked.
-    """
-    if value is None:
-        return {}
-    for retired in RETIRED:
-        if isinstance(value, dict) and retired in value:
-            raise ValueError(
-                f"delivery.{retired} is retired: name a routing pool with "
-                "delivery.reviewer_pool instead of agent IDs."
-            )
-    conf = settings.mapping(value, FIELDS, "delivery")
-    result: dict[str, Any] = {}
-    _who(conf, result)
-    _when(conf, result)
-    if result["enabled"] and "reviewer_pool" not in result:
-        raise ValueError("delivery.reviewer_pool is required when delivery is enabled")
-    if "token_file" in conf:
-        result["token_file"] = settings.file_ref(
-            conf["token_file"], directory or Path.cwd(), "delivery.token_file"
-        )
-    if "forgejo" in conf:
-        result["forgejo"] = _argument(conf["forgejo"], "delivery.forgejo")
-    if routing is not UNCHECKED and result["enabled"]:
-        routing_config.require_pool(result.get("reviewer_pool"), routing)
-    if result.get("autonomous_merge") and "lead" not in result:
-        raise ValueError("delivery.autonomous_merge needs delivery.lead")
-    return result
 
 
 @dataclass(frozen=True)
@@ -191,6 +88,7 @@ class Options:
     sla_hours: float = SLA_HOURS
     environment: Path = Path("/dev/null")
     main_check_timeout: float = 30.0
+    owner_gated: str = ""
 
     def merge_command(self) -> str:
         """The merge service's command line: it needs the lead, to tell of a red main."""
@@ -202,6 +100,8 @@ class Options:
             ("--lead", self.lead),
             ("--main-check-timeout", f"{self.main_check_timeout:g}"),
         ]
+        if self.owner_gated:
+            forwarded.append(("--owner-gated", self.owner_gated))
         arguments = " ".join(
             f"{name} {_argument(value, name)}" for name, value in forwarded
         )
@@ -327,6 +227,40 @@ def identity(private: Path, api: Any, company: str) -> Any:
     )
 
 
+def _require_actions(private: Path, conf: dict[str, Any], repository: str) -> None:
+    """Refuse `autonomous_merge` unless Actions can run the check on the repository.
+
+    Without Actions there is no `campo/check`, so nothing would ever merge and the
+    pause issue would open instead. The refusal names both halves of the fix.
+    """
+    if not conf.get("autonomous_merge"):
+        return
+    if actions.opted_in(private, repository.split("/")[-1]):
+        return
+    raise ValueError(
+        f"delivery.autonomous_merge needs Actions on the admitted repository "
+        f"{repository}: list it in `actions.repositories`, and run on an "
+        "x86-64 Linux host with KVM so the Runner VM can post the check."
+    )
+
+
+def _stage_owner_gated(private: Path, conf: dict[str, Any]) -> str:
+    """Write the project's owner-gated globs where only root can read them.
+
+    The list can be long and `_argument` refuses `*`, so the merge service reads it
+    from a mode-600 file instead of a command line. An empty setting means "not
+    configured": the merge service then applies Campo's own list.
+    """
+    if not conf.get("owner_gated"):
+        return ""
+    directory = private / DIRECTORY
+    directory.mkdir(mode=0o700, exist_ok=True)
+    staged = directory / OWNER_GATED_FILE
+    staged.write_text(json.dumps(conf["owner_gated"], indent=2) + "\n")
+    staged.chmod(0o600)
+    return str(staged)
+
+
 def credentials(
     private: Path, conf: dict[str, Any], api: Any, routing: Any = None
 ) -> Options | None:
@@ -343,6 +277,7 @@ def credentials(
     repository = team.admitted_repository(private / "team")
     if not repository or not managed.get("companyId") or not managed.get("projectId"):
         return None
+    _require_actions(private, conf, repository)
     token = Path(str(conf.get("token_file", "")))
     if not token.is_file() or not token.read_text().strip():
         return None
@@ -358,6 +293,7 @@ def credentials(
     agent = identity(private, api, managed["companyId"])
     directory = private / DIRECTORY
     directory.mkdir(mode=0o700, exist_ok=True)
+    gated = _stage_owner_gated(private, conf)
     # Paperclip's POST /api/agents/:id/keys only accepts scope.kind in
     # {"standard", "task_bridge", "skill_test"}; "standard" is the general
     # agent API key scope used by the delivery reconciler service.
@@ -386,6 +322,11 @@ def credentials(
     environment.write_text("\n".join(env_lines))
     environment.chmod(0o600)
     routing_config.stage(directory, routing)
+    lead = str(conf.get("lead", "")) or str(
+        api.object(f"/api/projects/{managed['projectId']}").get("leadAgentId") or ""
+    )
+    if not lead:
+        raise ValueError("the project has no lead agent for a red main to reach")
     qualified = repository if "/" in repository else f"{team.ORGANIZATION}/{repository}"
     return Options(
         place=Place(
@@ -395,13 +336,14 @@ def credentials(
             project=managed["projectId"],
         ),
         reviewer_pool=pool,
-        lead=str(conf.get("lead", "")),
+        lead=lead,
         sla_hours=float(conf.get("stall_after", SLA_HOURS)),
         environment=environment,
         # Default 30 min: long enough for a 5-15 min offline campo/check run plus runner
         # queue delay without false pauses, short enough to halt merges within half an
         # hour if the runner stops posting checks on main.
         main_check_timeout=float(conf.get("main_check_timeout", 30.0)),
+        owner_gated=gated,
     )
 
 

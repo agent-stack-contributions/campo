@@ -9,6 +9,7 @@ ignore:
   - .mise
   - .github
   - .forgejo
+  - "**/.forgejo"
   - .vale
   - .venv
   - .pytest_cache

@@ -3,7 +3,10 @@
 # Every step is a local shell command: no `uses:` runs, so no lane reaches the
 # internet for third-party code. The file lives on the default branch and a
 # `pull_request_target` reads the pull request's exact head commit, so a candidate
-# cannot change this file or the commit it selects.
+# cannot change this file or the commit it selects. A `workflow_dispatch` run
+# executes the file from the ref it is dispatched on, so every job refuses a
+# dispatch that is not on the default branch: only `refs/heads/main` may run
+# this workflow by hand.
 #
 # One named volume per run carries the pre-fetched commit from the network lane to
 # the offline lane and the machine-readable report back. The Runner operator admits
@@ -17,6 +20,12 @@ on:
   # something has to post `campo/check` on the head of `main` after every merge.
   push:
     branches: [main]
+  # A freshly imported `main` has no push and no pull request behind it, so a
+  # Runner starts with a hand-off to a repository that has never posted a check
+  # (CAM-243). `runner create` dispatches this workflow once on the head of
+  # `main`, which gives that commit a `campo/check` status and keeps the merge
+  # timer from stalling on a repository that is otherwise ready to merge.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -35,6 +44,7 @@ concurrency:
 jobs:
   source:
     name: Export the exact commit
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
     runs-on: campo-lan
     timeout-minutes: 5
     container:
@@ -84,6 +94,7 @@ jobs:
 
   execute:
     name: Run the check on the offline lane
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
     runs-on: campo-offline
     needs: source
     timeout-minutes: 30
@@ -114,6 +125,7 @@ jobs:
 
   publish:
     name: Post campo/check on the exact commit
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
     runs-on: campo-lan
     needs: [source, execute]
     timeout-minutes: 5

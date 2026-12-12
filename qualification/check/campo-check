@@ -194,6 +194,13 @@ def os_fingerprint():
 def run_command(args):
     source = Path(args.source).resolve()
     prefix = Path(args.prefix)
+    # Finding 2: a repository without Campo's pin is not a broken environment, it
+    # is the wrong subcommand. Say so, and never fall back to checking nothing.
+    if not (source / PIN).is_file():
+        raise EnvironmentUnusable(
+            f"this repository has no Campo pin ({PIN}); use `campo-check project` "
+            "from your workflow (see examples/project)"
+        )
     preflight(source, prefix)
     # Resolve REV where the user's refs are, not in the scratch clone.
     resolved = git("rev-parse", "--verify", "--quiet", f"{args.rev}^{{commit}}", cwd=source)
@@ -304,6 +311,167 @@ def run_command(args):
     return EXIT_RED if red else 0
 
 
+def spawn(argv, env, cwd):
+    try:
+        return subprocess.run(
+            argv, cwd=cwd, env=env, capture_output=True, text=True, check=False
+        )
+    except OSError as error:
+        raise EnvironmentUnusable(f"cannot run {argv[0]}: {error}") from error
+
+
+def tree_digest(root):
+    """A digest of the files under `root`, so a report says what was installed."""
+    root = Path(root)
+    if not root.exists():
+        return "absent"
+    digest = hashlib.sha256()
+    for path in sorted(root.rglob("*")):
+        if path.is_file():
+            digest.update(str(path.relative_to(root)).encode())
+            digest.update(sha256(path).encode())
+    return digest.hexdigest()
+
+
+def project_env(scratch, venv):
+    """The project command's environment: its own venv first, nothing inherited."""
+    first = [str(Path(venv) / "bin")] if venv else []
+    return {
+        "PATH": ":".join([*first, "/usr/local/bin", "/usr/bin", "/bin"]),
+        "HOME": str(scratch / "home"),
+        "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+        "PIP_NO_INPUT": "1",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "TZ": "UTC",
+        "LANG": "C.UTF-8",
+    }
+
+
+def project_command(args):
+    """Check a project repository with the command its default-branch workflow names.
+
+    Campo's own gate is `campo-check run`, which needs the pinned image. A project
+    repository has no pin, so the command comes from the workflow on the project's
+    default branch and the dependencies from a hash-locked wheel set that the
+    workflow's `source` job downloaded on a networked lane. Nothing here chooses
+    what runs by reading the candidate commit, and there is no fallback: a missing
+    lock, an empty wheel directory or an unusable command is exit 3, never a pass.
+    """
+    source = Path(args.source).resolve()
+    if not args.command.strip():
+        raise EnvironmentUnusable("--command is required: name the command to check with")
+    if not args.lock:
+        raise EnvironmentUnusable("--lock is required: name the hash-locked file")
+    if not args.wheels:
+        raise EnvironmentUnusable("--wheels is required: stage the locked wheels first")
+    wheels = Path(args.wheels).resolve()
+    if not wheels.is_dir():
+        raise EnvironmentUnusable(f"wheel directory {wheels} does not exist")
+    if not [p for p in wheels.iterdir() if p.is_file()]:
+        raise EnvironmentUnusable(f"{wheels} holds no wheels to install")
+    resolved = git("rev-parse", "--verify", "--quiet", f"{args.rev}^{{commit}}", cwd=source)
+    if resolved.returncode or not resolved.stdout.strip():
+        raise EnvironmentUnusable(f"cannot resolve {args.rev!r} in {source}")
+    wanted = resolved.stdout.strip()
+    try:
+        scratch = Path(tempfile.mkdtemp(prefix="campo-project-"))
+    except OSError as error:
+        raise EnvironmentUnusable(f"cannot create scratch: {error!r}") from error
+    try:
+        clone = scratch / "repo"
+        cloned = git("clone", "-q", "--no-local", str(source), str(clone), cwd=scratch)
+        if cloned.returncode:
+            raise EnvironmentUnusable(f"clone failed: {cloned.stderr.strip()}")
+        git(
+            "-c",
+            "uploadpack.allowAnySHA1InWant=true",
+            "fetch",
+            "-q",
+            "--no-tags",
+            str(source),
+            wanted,
+            cwd=clone,
+        )
+        checkout = git("checkout", "-q", "--detach", wanted, cwd=clone)
+        if checkout.returncode:
+            raise EnvironmentUnusable(f"cannot check out {args.rev!r}: {checkout.stderr.strip()}")
+        commit = git("rev-parse", "HEAD", cwd=clone).stdout.strip()
+        if commit != wanted:
+            raise EnvironmentUnusable(f"checked out {commit}, expected {wanted}")
+        lock = Path(args.lock)
+        if lock.is_absolute() or ".." in lock.parts:
+            raise EnvironmentUnusable(f"--lock must name a file inside the repository: {args.lock}")
+        if not (clone / lock).is_file():
+            raise EnvironmentUnusable(f"{args.lock} is missing from {commit[:12]}")
+        (scratch / "home").mkdir()
+        venv = scratch / "venv"
+        created = spawn(
+            [sys.executable, "-m", "venv", str(venv)],
+            project_env(scratch, None),
+            scratch,
+        )
+        if created.returncode:
+            raise EnvironmentUnusable(
+                f"cannot create a virtualenv (exit {created.returncode}): "
+                f"{(created.stdout + created.stderr).strip()[-300:]}"
+            )
+        env = project_env(scratch, venv)
+        results = {}
+        install = spawn(
+            [
+                str(venv / "bin/python"),
+                "-m",
+                "pip",
+                "install",
+                "--no-index",
+                "--find-links",
+                str(wheels),
+                "--require-hashes",
+                "--requirement",
+                str(lock),
+            ],
+            env,
+            clone,
+        )
+        if install.returncode:
+            # The lock and the staged wheels disagree. That is the project's to fix,
+            # so it is red, not an unusable environment.
+            results["install"] = "fail"
+            print((install.stdout + install.stderr).strip()[-2000:], file=sys.stderr)
+        else:
+            results["install"] = "pass"
+            results["check"] = (
+                "pass" if run_one(args.command, env, clone).returncode == 0 else "fail"
+            )
+        site = next(venv.glob("lib/python*/site-packages"), None)
+        document = {
+            "mode": "project",
+            "commit": commit,
+            "command": args.command,
+            "lock": str(lock),
+            "lock_digest": sha256(clone / lock),
+            "tree": tree_digest(site) if site else "absent",
+            "os": os_fingerprint(),
+            "results": dict(sorted(results.items())),
+        }
+        document["unlisted_failures"] = sorted(
+            key for key, state in results.items() if state == "fail"
+        )
+    except EnvironmentUnusable:
+        raise
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+    out = Path(args.output or f"artifacts/check/{commit}.json")
+    try:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n")
+    except OSError as error:
+        raise EnvironmentUnusable(f"cannot write {out}: {error!r}") from error
+    red = document["unlisted_failures"]
+    print(f"{commit} {'red' if red else 'green'}: {out}")
+    return EXIT_RED if red else 0
+
+
 def attribute_subtest(line, results):
     """Return the parent node a SUBFAILED line belongs to (longest id the line ends with)."""
     best = None
@@ -348,7 +516,7 @@ def audit_command(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="campo-check")
     parser.add_argument("--prefix", default=str(PREFIX))
-    sub = parser.add_subparsers(dest="command", required=True)
+    sub = parser.add_subparsers(dest="subcommand", required=True)
     run = sub.add_parser("run")
     run.add_argument("rev", nargs="?", default="HEAD")
     run.add_argument("--source", default=".")
@@ -360,11 +528,22 @@ def main(argv=None):
     inp.add_argument("--source", default=".")
     aud = sub.add_parser("audit")
     aud.add_argument("--source", default=".")
+    project = sub.add_parser("project")
+    project.add_argument("rev", nargs="?", default="HEAD")
+    project.add_argument("--source", default=".")
+    project.add_argument("--lock", required=True)
+    project.add_argument("--wheels", required=True)
+    project.add_argument("--command", required=True)
+    project.add_argument("--output")
     args = parser.parse_args(argv)
     try:
-        return {"run": run_command, "compare": compare_command, "audit": audit_command, "inputs": inputs_command}[
-            args.command
-        ](args)
+        return {
+            "run": run_command,
+            "compare": compare_command,
+            "audit": audit_command,
+            "inputs": inputs_command,
+            "project": project_command,
+        }[args.subcommand](args)
     except EnvironmentUnusable as error:
         print(f"environment unusable: {error}", file=sys.stderr)
         return EXIT_ENV

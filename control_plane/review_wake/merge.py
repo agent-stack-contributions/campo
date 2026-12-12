@@ -36,6 +36,7 @@ import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
@@ -89,14 +90,36 @@ def gated(path: str, globs: tuple[str, ...] = OWNER_GATED) -> bool:
     return False
 
 
-def touched(files: list[dict[str, Any]]) -> list[str]:
+def touched(
+    files: list[dict[str, Any]], globs: tuple[str, ...] = OWNER_GATED
+) -> list[str]:
     """The owner-gated paths a pull request changes: new and old path of a rename."""
     found: list[str] = []
     for row in files:
         for name in (row.get("filename"), row.get("previous_filename")):
-            if name and gated(str(name)) and str(name) not in found:
+            if name and gated(str(name), globs) and str(name) not in found:
                 found.append(str(name))
     return found
+
+
+def owner_gated_from(path: str) -> tuple[str, ...]:
+    """The operator's owner-gated globs, read from the sandbox's mode-600 file.
+
+    `delivery.owner_gated` names the paths only the owner may merge, so a project
+    can gate its own lock file. The list can be long and `_argument` rejects `*`,
+    so it arrives as JSON rather than on the command line. A missing or malformed
+    file is an error: silently falling back to Campo's own list would stop gating
+    the project's dependency lock. `.forgejo/**` is always gated, whatever the
+    file says, because it holds the workflow that chooses the check command.
+    """
+    globs = json.loads(Path(path).read_text())
+    if not isinstance(globs, list) or not all(
+        isinstance(glob, str) and glob for glob in globs
+    ):
+        raise ValueError(f"{path} must be a JSON list of path globs")
+    if OWNER_GATED[0] not in globs:
+        return (OWNER_GATED[0], *globs)
+    return tuple(globs)
 
 
 @dataclass(frozen=True)
@@ -183,6 +206,7 @@ class Facts:
     reviews: list[dict[str, Any]]
     statuses: list[dict[str, Any]]
     files: list[dict[str, Any]]
+    owner_globs: tuple[str, ...] = OWNER_GATED
 
 
 def eligible(
@@ -204,7 +228,7 @@ def eligible(
         return Decision(False, why)
     if states.check(facts.statuses, head) != "success":
         return Decision(False, f"{states.CHECK} is not success on {head}")
-    owned = touched(facts.files)
+    owned = touched(facts.files, facts.owner_globs)
     if owned:
         return Decision(False, "owner-gated paths: " + ", ".join(owned))
     return Decision(True, f"approved and green at {head}")
@@ -267,6 +291,9 @@ class Conf:
     lead: str
     enabled: bool = True
     timeout: float = MAIN_CHECK_TIMEOUT
+    # Paths only the owner may merge. Defaults to Campo's own list, which is what
+    # every sandbox without `delivery.owner_gated` keeps.
+    owner_gated: tuple[str, ...] = OWNER_GATED
 
 
 def pause(paperclip: Call, conf: Conf, head: str, why: str) -> None:
@@ -334,12 +361,9 @@ def land(forge: ForgejoClient, conf: Conf, pull: dict[str, Any]) -> str:
         paginate(forge, f"{base}/reviews"),
         paginate(forge, f"/repos/{conf.slug}/commits/{head}/statuses"),
         paginate(forge, f"{base}/files"),
+        owner_globs=conf.owner_gated,
     )
-    verdict = eligible(
-        facts,
-        repository=conf.slug,
-        enabled=conf.enabled,
-    )
+    verdict = eligible(facts, repository=conf.slug, enabled=conf.enabled)
     if not verdict.ok:
         return f"held: {verdict.reason}"
     response = forge.request(
@@ -382,6 +406,11 @@ def main() -> None:
     parser.add_argument("--project", required=True)
     parser.add_argument("--lead", required=True, help="agent told when main is red")
     parser.add_argument("--main-check-timeout", type=float, default=MAIN_CHECK_TIMEOUT)
+    parser.add_argument(
+        "--owner-gated",
+        default=None,
+        help="JSON file listing the globs only the owner may merge",
+    )
     args = parser.parse_args()
     conf = Conf(
         args.repository,
@@ -389,6 +418,9 @@ def main() -> None:
         args.project,
         args.lead,
         timeout=args.main_check_timeout,
+        owner_gated=(
+            owner_gated_from(args.owner_gated) if args.owner_gated else OWNER_GATED
+        ),
     )
     # Tokens come from the environment so they never appear in a command line.
     forge = ForgejoClient(args.forgejo, os.environ["CAMPO_MERGE_TOKEN"])

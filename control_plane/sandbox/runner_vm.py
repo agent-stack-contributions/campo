@@ -6,31 +6,39 @@ Docker daemon is the VM's own, isolated from Campo's worker containers.
 """
 
 import argparse
-import hashlib
 import json
-import re
 import subprocess
 import sys
-import tarfile
 import time
 from pathlib import Path
 from secrets import token_hex
 from typing import TYPE_CHECKING, Any
 
-from control_plane.sandbox import actions, packages, settings, testenv
+from control_plane.sandbox import actions, packages, runner_pins, settings, testenv
 from control_plane.sandbox.health import MODEL_HOST
-from control_plane.sandbox.release import ROOT, entrypoint
+from control_plane.sandbox.release import entrypoint
+from control_plane.sandbox.runner_pins import (
+    CHECK_PIN as CHECK_PIN,
+)
+from control_plane.sandbox.runner_pins import (
+    IMAGE_ID as IMAGE_ID,
+)
+from control_plane.sandbox.runner_pins import (
+    image_tags as image_tags,
+)
+from control_plane.sandbox.runner_pins import (
+    payload as payload,
+)
+from control_plane.sandbox.runner_pins import (
+    runner_pin as runner_pin,
+)
 
 if TYPE_CHECKING:
     from control_plane.sandbox.cli import Sandbox
 
-RUNNER_PIN = ROOT / "config/catalog/forgejo-runner.yml"
-CHECK_PIN = ROOT / "config/catalog/check-image.yml"
 # Matches the 64 GiB sparse sealed disk from `campo sandbox test prepare` (CoW overlay).
 DISK_MAX_GIB = 64
 READY_TIMEOUT = 600
-IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
-IMAGE_REF = re.compile(r"[a-z0-9][a-z0-9._/-]{0,127}:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}")
 INSTALL = "/opt/campo-runner"
 # The runner timeout must stay at least twice the measured campo-check time.
 JOB_TIMEOUT = "1h"
@@ -74,95 +82,14 @@ def directory(lab: "Sandbox") -> Path:
     return lab.state.with_suffix(f".{lab.read()['instance_id']}.runner")
 
 
-def runner_pin() -> dict[str, str]:
-    pin = settings.read_yaml(RUNNER_PIN)
-    if not isinstance(pin, dict) or not isinstance(pin.get("forgejo_runner"), dict):
-        raise ValueError(f"{RUNNER_PIN} has no forgejo_runner pin.")
-    value = pin["forgejo_runner"]
-    if not re.fullmatch(r"[0-9a-f]{64}", str(value.get("sha256", ""))):
-        raise ValueError(f"{RUNNER_PIN} has no runner SHA-256.")
-    return {key: str(item) for key, item in value.items()}
-
-
 def _pinned_check_image() -> str | None:
-    if not CHECK_PIN.is_file():
-        return None
-    pin = settings.read_yaml(CHECK_PIN)
-    return (
-        str(pin.get("check_image", {}).get("image_id", ""))
-        if isinstance(pin, dict)
-        else None
-    )
+    """The catalog's check image ID, or None when the pin is not recorded yet."""
+    return runner_pins.pinned_check_image(CHECK_PIN)
 
 
 def check_image_id(requested: str) -> str:
     """Return the check image ID; a recorded catalog pin must match it."""
-    if not IMAGE_ID.fullmatch(requested):
-        raise ValueError("Use a full image ID such as sha256:<64 hex digits>.")
-    recorded = _pinned_check_image()
-    if recorded == "unbuilt":
-        raise ValueError(
-            f"Record the built check image ID in {CHECK_PIN.name} before starting a Runner VM."
-        )
-    if recorded is not None and recorded != requested:
-        raise ValueError(f"The check image ID does not match {CHECK_PIN.name}.")
-    return requested
-
-
-def sha256(path: Path) -> str:
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
-
-
-def image_tags(archive: Path, wanted: dict[str, str]) -> dict[str, str]:
-    """Map each lane to the one tag the archive gives its pinned image ID."""
-    with tarfile.open(archive) as bundle:
-        member = bundle.extractfile("manifest.json")
-        if member is None:
-            raise ValueError(f"{archive} is not a docker save archive.")
-        manifest = json.load(member)
-        oci_file = (
-            bundle.extractfile("index.json")
-            if "index.json" in bundle.getnames()
-            else None
-        )
-        oci = json.load(oci_file).get("manifests", []) if oci_file else []
-    tags: dict[str, str] = {}
-    for lane, image_id in wanted.items():
-        digest = image_id.split(":", 1)[1]
-        refs = [
-            tag
-            for entry in manifest
-            if Path(str(entry.get("Config", ""))).name.removesuffix(".json") == digest
-            for tag in entry.get("RepoTags") or []
-        ] or [
-            str(
-                a.get("io.containerd.image.name")
-                or a.get("org.opencontainers.image.ref.name", "")
-            ).removeprefix("docker.io/library/")
-            for m in oci
-            if m.get("digest") == image_id
-            for a in (m.get("annotations") or {},)
-        ]
-        if len(refs) != 1 or not IMAGE_REF.fullmatch(refs[0]):
-            raise ValueError(
-                f"{archive} must hold {image_id} under exactly one name:tag."
-            )
-        tags[lane] = refs[0]
-    return tags
-
-
-def payload(target: Path, binary: Path, pin: dict[str, str]) -> None:
-    """Pack the verified runner binary as a raw read-only drive."""
-    if sha256(binary) != pin["sha256"]:
-        raise ValueError(
-            f"{binary} does not match forgejo-runner {pin['version']} in the catalog."
-        )
-    with tarfile.open(target, "w", format=tarfile.USTAR_FORMAT) as bundle:
-        info = bundle.gettarinfo(str(binary), arcname="forgejo-runner")
-        info.mode, info.uid, info.gid, info.uname, info.gname = 0o755, 0, 0, "", ""
-        with binary.open("rb") as stream:
-            bundle.addfile(info, stream)
+    return runner_pins.check_image_id(requested, CHECK_PIN)
 
 
 def runner_config(
@@ -399,6 +326,7 @@ def create(lab: "Sandbox", args: argparse.Namespace) -> None:
             ),
         )
         wait_ready(lab, target, request)
+        trigger_initial_check(lab, request)
     except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError):
         print(
             f"Runner VM setup stopped. See {target}; use runner destroy to clean up.",
@@ -420,6 +348,31 @@ def wait_ready(lab: "Sandbox", target: Path, request: dict[str, Any]) -> None:
         "The Runner VM did not come online. Check journalctl --user -u "
         f"{testenv.unit(target)} for campo-runner lines."
     )
+
+
+def trigger_initial_check(lab: "Sandbox", request: dict[str, Any]) -> None:
+    """Start one default-branch check run on the head of main.
+
+    A freshly imported repository has no check status on ``main``, so the merge
+    timer waits out its whole window after import. One dispatch of the
+    default-branch workflow closes that window without a push. The dispatch is
+    best-effort: if Forgejo refuses it, the Runner is still up, the failure is
+    printed, and the lead can re-run the check from the workflow itself.
+    """
+    try:
+        enroll(lab, request | {"action": "dispatch"})
+    except (
+        OSError,
+        RuntimeError,
+        ValueError,
+        KeyError,
+        subprocess.SubprocessError,
+    ) as error:
+        print(
+            f"Could not start the initial check on main: {error}. "
+            "Run the check workflow from the repository to start it.",
+            file=sys.stderr,
+        )
 
 
 def record(target: Path) -> dict[str, Any]:

@@ -8,6 +8,9 @@ The host sends a request on stdin and receives JSON on stdout:
   and returns two fresh ones (one per Campo label) for the Runner VM's seed.
 - ``status`` returns the repository's runners without any credential.
 - ``withdraw`` deletes the registrations, the secret and the verifier's tokens.
+- ``dispatch`` asks Forgejo to run the default-branch workflow once on the
+  head of ``main``, so a freshly imported repository gets a check status with
+  no push. The workflow file and the branch are constants in this module.
 
 The verifier password and token exist only in this process and in Forgejo's
 secret store. They never reach the host, a worker profile or Paperclip.
@@ -37,6 +40,10 @@ TOKEN_NAME = "campo-verifier-actions"  # noqa: S105 -- a label
 # Identities the verifier must never be: the merger/admin and Campo's own seats.
 RESERVED = frozenset({"owner", "admin", "root", "campo", "campo-team"})
 READY = frozenset({"idle", "active"})
+# The default-branch workflow the dispatch runs, and the branch it runs on.
+# Constants, so a candidate can never choose the workflow or the ref.
+WORKFLOW = "check.yml"
+DEFAULT_BRANCH = "main"
 
 
 def repository(api: Api, alias: str, operation: str) -> forge.Repository:
@@ -229,6 +236,22 @@ def withdraw(api: Api, repo: forge.Repository) -> None:
         account.call(f"{route}/{token['id']}", method="DELETE")
 
 
+def dispatch(api: Api, repo: forge.Repository) -> dict[str, Any]:
+    """Ask Forgejo to run the default-branch workflow once on the head of main.
+
+    A freshly imported repository has no check status on ``main``, so the merge
+    timer waits out its whole window before the first merge. One dispatch closes
+    that window without a push, and the lead can use it again to re-run the
+    check after a runner outage.
+    """
+    api.call(
+        f"{repo.route}/actions/workflows/{WORKFLOW}/dispatches",
+        {"ref": DEFAULT_BRANCH},
+        method="POST",
+    )
+    return {"dispatched": True, "branch": DEFAULT_BRANCH}
+
+
 def handle(api: Api, request: dict[str, Any]) -> dict[str, Any]:
     action = request["action"]
     repo = repository(api, request["alias"], request["operation"])
@@ -248,6 +271,8 @@ def handle(api: Api, request: dict[str, Any]) -> dict[str, Any]:
     if action == "withdraw":
         withdraw(api, repo)
         return {"runners": []}
+    if action == "dispatch":
+        return dispatch(api, repo)
     raise ValueError(f"Unknown Runner enrollment action {action}.")
 
 

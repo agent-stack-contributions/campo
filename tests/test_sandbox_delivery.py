@@ -207,7 +207,8 @@ def test_parse_requires_reviewer_when_enabled():
     assert delivery.parse({"enabled": False}) == {"enabled": False}
 
 
-def test_credentials_provisions_standard_paperclip_key_scope(tmp_path):
+def delivery_ready(tmp_path):
+    """A sandbox with an admitted repository, a read-only token and an owner login."""
     team_dir = tmp_path / "team"
     team_dir.mkdir()
     (team_dir / "hermes-profile-policy.json").write_text(
@@ -219,42 +220,117 @@ def test_credentials_provisions_standard_paperclip_key_scope(tmp_path):
     token_file = tmp_path / "forgejo.token"
     token_file.write_text("ro-secret\n")
     (tmp_path / "paperclip-password").write_text("owner-secret\n")
+    return token_file
 
-    posted_scopes: list[dict[str, object]] = []
 
-    class FakeApi:
-        def call(self, path, payload=None, method=None):
-            if path == "/api/companies/c1/agents":
-                if payload is None:
-                    return []
-                return {"id": "agent-delivery", "name": payload["name"]}
-            if path == "/api/agents/agent-delivery/keys":
-                if payload is None:
-                    return []
-                scope = payload["scope"]
-                # Mirror Paperclip's real POST /api/agents/:id/keys validation union.
-                assert scope.get("kind") in {"standard", "task_bridge", "skill_test"}
-                posted_scopes.append(scope)
-                return {"id": "key-1", "token": "pc-secret"}
-            raise AssertionError(f"Unexpected call: {method or 'GET'} {path}")
+class FakeDeliveryApi:
+    """The two Paperclip calls `credentials` makes, and the project it reads."""
 
+    def __init__(self, scopes):
+        self.scopes = scopes
+
+    def call(self, path, payload=None, method=None):
+        if path == "/api/companies/c1/agents":
+            if payload is None:
+                return []
+            return {"id": "agent-delivery", "name": payload["name"]}
+        if path == "/api/agents/agent-delivery/keys":
+            if payload is None:
+                return []
+            scope = payload["scope"]
+            # Mirror Paperclip's real POST /api/agents/:id/keys validation union.
+            assert scope.get("kind") in {"standard", "task_bridge", "skill_test"}
+            self.scopes.append(scope)
+            return {"id": "key-1", "token": "pc-secret"}
+        raise AssertionError(f"Unexpected call: {method or 'GET'} {path}")
+
+    def object(self, path):
+        if path == "/api/projects/p1":
+            return {"leadAgentId": "agent-lead"}
+        raise AssertionError(f"Unexpected object: {path}")
+
+
+DELIVERY_ROUTING = {
+    "enabled": True,
+    "pools": {"qa": {"models": ["claude-sonnet-medium"]}},
+}
+
+
+def test_credentials_provisions_standard_paperclip_key_scope(tmp_path):
+    token_file = delivery_ready(tmp_path)
+    scopes: list[dict[str, object]] = []
     opts = delivery.credentials(
         tmp_path,
         {"reviewer_pool": "qa", "token_file": str(token_file)},
-        FakeApi(),
-        routing={
-            "enabled": True,
-            "pools": {"qa": {"models": ["claude-sonnet-medium"]}},
-        },
+        FakeDeliveryApi(scopes),
+        routing=DELIVERY_ROUTING,
     )
     assert opts is not None
     assert opts.place.repository == "campo-team/campo"
-    assert posted_scopes == [{"kind": "standard"}]
+    assert opts.lead == "agent-lead"
+    assert scopes == [{"kind": "standard"}]
     env_text = (tmp_path / "delivery" / "delivery.env").read_text()
     assert "PAPERCLIP_API_KEY=pc-secret" in env_text
     assert "CAMPO_FORGEJO_TOKEN=ro-secret" in env_text
     assert "PAPERCLIP_OWNER_EMAIL=owner@example.test" in env_text
     assert "PAPERCLIP_OWNER_PASSWORD=owner-secret" in env_text
+
+
+def test_credentials_stages_the_owner_gated_list(tmp_path):
+    """The merge service reads the project's globs from a root-only file."""
+    token_file = delivery_ready(tmp_path)
+    opts = delivery.credentials(
+        tmp_path,
+        {
+            "reviewer_pool": "qa",
+            "token_file": str(token_file),
+            "owner_gated": [".forgejo/**", "requirements.lock"],
+        },
+        FakeDeliveryApi([]),
+        routing=DELIVERY_ROUTING,
+    )
+    assert opts is not None
+    staged = Path(opts.owner_gated)
+    assert staged.read_text() == '[\n  ".forgejo/**",\n  "requirements.lock"\n]\n'
+    assert staged.stat().st_mode & 0o777 == 0o600
+    assert f"--owner-gated {staged}" in opts.merge_command()
+
+
+def test_autonomous_merge_needs_actions_on_the_admitted_repository(tmp_path):
+    token_file = delivery_ready(tmp_path)
+    block = {
+        "reviewer_pool": "qa",
+        "token_file": str(token_file),
+        "autonomous_merge": True,
+    }
+    with pytest.raises(ValueError, match="Actions"):
+        delivery.credentials(
+            tmp_path,
+            block,
+            FakeDeliveryApi([]),
+            routing=DELIVERY_ROUTING,
+        )
+    (tmp_path / "actions-policy.json").write_text(
+        '{"repositories": ["campo"], "runner": {"cpus": 2, "memory_gib": 4}}'
+    )
+    opts = delivery.credentials(
+        tmp_path,
+        block,
+        FakeDeliveryApi([]),
+        routing=DELIVERY_ROUTING,
+    )
+    assert opts is not None
+    assert opts.merge_command().startswith("/usr/bin/python3 -m control_plane.")
+
+
+def test_owner_gated_keeps_the_workflow_always_gated():
+    conf = delivery.parse({"enabled": False, "owner_gated": ["requirements.lock"]})
+    assert conf["owner_gated"] == [".forgejo/**", "requirements.lock"]
+    assert "owner_gated" not in delivery.parse({"enabled": False})
+    with pytest.raises(ValueError, match="non-empty list"):
+        delivery.parse({"enabled": False, "owner_gated": []})
+    with pytest.raises(ValueError, match="can't start with"):
+        delivery.parse({"enabled": False, "owner_gated": [".forgejo/**", "!x"]})
 
 
 def test_paperclip_from_env_prefers_owner_session_and_falls_back_to_bearer(

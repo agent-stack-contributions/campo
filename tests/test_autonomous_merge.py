@@ -48,12 +48,15 @@ GREEN = [{"id": 1, "context": "campo/check", "status": "success"}]
 SAFE = [{"filename": "control_plane/x.py"}]
 
 
-def decide(pr=None, reviews=None, statuses=GREEN, files=SAFE, **options):
+def decide(
+    pr=None, reviews=None, statuses=GREEN, files=SAFE, owner_globs=None, **options
+):
     facts = merge.Facts(
         pr or pull(),
         [approval()] if reviews is None else reviews,
         statuses,
         files,
+        merge.OWNER_GATED if owner_globs is None else owner_globs,
     )
     return merge.eligible(
         facts,
@@ -152,6 +155,28 @@ def test_a_later_status_replaces_an_earlier_one():
 def test_every_owner_gated_path_blocks_the_merge(path):
     assert merge.gated(path)
     assert not decide(files=[{"filename": path}]).ok
+
+
+def test_a_project_can_gate_its_own_lock_file():
+    """`delivery.owner_gated` widens the list, so a project gates its own lock."""
+    globs = (".forgejo/**", "requirements.lock")
+    assert merge.touched([{"filename": "requirements.lock"}], globs)
+    assert not decide(files=[{"filename": "requirements.lock"}], owner_globs=globs).ok
+    assert decide(files=[{"filename": "requirements.lock"}]).ok
+
+
+def test_the_globs_file_is_read_with_the_workflow_always_gated(tmp_path):
+    path = tmp_path / "owner-gated.json"
+    path.write_text('["requirements.lock"]')
+    assert merge.owner_gated_from(str(path)) == (".forgejo/**", "requirements.lock")
+    path.write_text('["requirements.lock", ".forgejo/**"]')
+    assert set(merge.owner_gated_from(str(path))) == {
+        ".forgejo/**",
+        "requirements.lock",
+    }
+    path.write_text('{"globs": []}')
+    with pytest.raises(ValueError, match="JSON list"):
+        merge.owner_gated_from(str(path))
 
 
 def test_the_old_path_of_a_rename_is_gated_too():
@@ -414,12 +439,15 @@ def test_the_flag_defaults_to_false():
     assert not merger.enabled(None)
 
 
-def test_the_flag_needs_a_lead_and_a_boolean():
+def test_the_flag_needs_only_a_boolean():
     assert delivery.parse(
         {"autonomous_merge": True, "lead": LEAD, "reviewer_pool": "qa"}
     )["autonomous_merge"]
-    with pytest.raises(ValueError, match=r"needs delivery\.lead"):
-        delivery.parse({"autonomous_merge": True, "reviewer_pool": "qa"})
+    # A starter sandbox omits `lead`: apply fills in the project lead Campo
+    # created, so the copy an owner starts from stays short.
+    starter = delivery.parse({"autonomous_merge": True, "reviewer_pool": "qa"})
+    assert starter["autonomous_merge"]
+    assert "lead" not in starter
     with pytest.raises(ValueError, match="true or false"):
         delivery.parse({"autonomous_merge": "yes", "lead": LEAD, "reviewer_pool": "qa"})
     with pytest.raises(ValueError, match="main_check_timeout"):

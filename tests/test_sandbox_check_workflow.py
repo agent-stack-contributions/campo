@@ -91,6 +91,24 @@ def test_the_workflow_also_checks_main_after_every_merge():
     assert trigger()["push"] == {"branches": ["main"]}
 
 
+def test_a_freshly_imported_main_can_be_checked_by_hand():
+    # CAM-243: a Runner dispatches the workflow once on a fresh import, so the
+    # head of `main` gets a status with no push or pull request to trigger one.
+    assert "workflow_dispatch" in trigger()
+
+
+def test_a_hand_dispatch_only_runs_on_the_default_branch():
+    # CAM-243: `workflow_dispatch` executes the file from the ref it is dispatched
+    # on, so a branch could carry its own edited copy and run candidate-chosen
+    # steps with the read and verifier tokens. Every job refuses a dispatch that is
+    # not on the default branch; the condition reads the event's ref, not the file.
+    guard = (
+        "github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'"
+    )
+    for job in ("source", "execute", "publish"):
+        assert jobs()[job]["if"] == guard
+
+
 def test_the_lan_lane_posts_campo_check_with_the_verifier_token():
     publish = jobs()["publish"]
     assert publish["runs-on"] == "campo-lan"
