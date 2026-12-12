@@ -4,13 +4,15 @@ import hashlib
 import json
 import subprocess
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from shutil import rmtree
+from tempfile import mkdtemp
 from typing import TYPE_CHECKING, Any
 
 from ruamel.yaml import YAML
 
 from control_plane.sandbox import cache, settings
 from control_plane.sandbox.release import GUEST, entrypoint, revision_directory
+from control_plane.sandbox.vm import SandboxVM, command, lima_config
 
 if TYPE_CHECKING:
     from control_plane.sandbox.cli import Sandbox
@@ -20,7 +22,7 @@ PREVIOUS_UBUNTU_BOOTSTRAP = (
 )
 
 
-def refresh_bootstrap(lab: "Sandbox", template: Path) -> None:
+def refresh_bootstrap(lab: SandboxVM, template: Path) -> None:
     """Replace the old stock script before waking a stopped offline guest."""
     definition = lab.state.parent / "vm" / lab.name / "lima.yaml"
     if not definition.is_file():
@@ -44,8 +46,6 @@ def refresh_bootstrap(lab: "Sandbox", template: Path) -> None:
 
 def inputs(lab: "Sandbox", target: dict[str, Any]) -> Path | None:
     """Stage the target's pinned inputs; return the host bundle uploaded, if any."""
-    from control_plane.sandbox.cli import command
-
     revision = target["revision"]
     try:
         package_directory = revision_directory(revision, "upgrade")
@@ -76,11 +76,14 @@ def inputs(lab: "Sandbox", target: dict[str, Any]) -> Path | None:
 
 
 def build_bundle(lab: "Sandbox", revision: str, archive: Path) -> None:
-    from control_plane.sandbox.cli import command, lima_config
-
-    with TemporaryDirectory(prefix="build-", dir=lab.state.parent) as directory:
-        root = Path(directory)
-        template = root / "builder.yaml"
+    root = Path(mkdtemp(prefix="build-", dir=lab.state.parent))
+    builder = SandboxVM(lab.lima, root, "builder", lima_home=root / "vm")
+    builder.drain_options = lab.drain_options
+    template = root / "builder.yaml"
+    source = f"{GUEST}/source"
+    remote_archive = f"{GUEST}/upgrade-inputs.tar"
+    temporary = archive.with_suffix(".tmp")
+    try:
         pinned_template = command(
             ["git", "show", f"{revision}:qualification/ci/ubuntu-24.04.yaml"],
             capture=True,
@@ -88,37 +91,51 @@ def build_bundle(lab: "Sandbox", revision: str, archive: Path) -> None:
         template.write_text(
             lima_config({}, vm=settings.DEFAULT_VM, template=pinned_template)
         )
-        lima = ["env", f"LIMA_HOME={root / 'vm'}", lab.lima]
-        shell = [*lima, "shell", "--workdir=/tmp", "builder"]
-        source = f"{GUEST}/source"
-        remote_archive = f"{GUEST}/upgrade-inputs.tar"
-        temporary = archive.with_suffix(".tmp")
-        try:
+        builder.run(
+            "start",
+            "--tty=false",
+            "--arch=x86_64",
+            "--name",
+            builder.name,
+            str(template),
+        )
+        builder.shutdown_for_snapshot()
+        builder.run("start", "--tty=false", builder.name)
+        builder.guest("mkdir", "-p", source, data=b"")
+        code = command(["git", "archive", revision], capture=True)
+        builder.guest("tar", "-xf", "-", "-C", source, data=code)
+        builder.guest(*entrypoint(source, "cache"), data=b"")
+        builder.guest(*entrypoint(source, "bundle", remote_archive), data=b"")
+        with temporary.open("wb") as output:
             command(
                 [
-                    *lima,
-                    "start",
-                    "--tty=false",
-                    "--arch=x86_64",
-                    "--name",
-                    "builder",
-                    str(template),
-                ]
-            )
-            command([*lima, "stop", "builder"])
-            command([*lima, "start", "--tty=false", "builder"])
-            command([*shell, "mkdir", "-p", source], data=b"")
-            code = command(["git", "archive", revision], capture=True)
-            command([*shell, "tar", "-xf", "-", "-C", source], data=code)
-            command([*shell, *entrypoint(source, "cache")], data=b"")
-            command(
-                [*shell, *entrypoint(source, "bundle", remote_archive)],
+                    "env",
+                    f"LIMA_HOME={builder.lima_home}",
+                    builder.lima,
+                    "shell",
+                    "--workdir=/tmp",
+                    builder.name,
+                    "cat",
+                    remote_archive,
+                ],
+                output=output,
                 data=b"",
             )
-            with temporary.open("wb") as output:
-                command([*shell, "cat", remote_archive], output=output, data=b"")
-            temporary.replace(archive)
-        finally:
-            temporary.unlink(missing_ok=True)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+    finally:
+        try:
             if (root / "vm/builder/lima.yaml").is_file():
-                command([*lima, "delete", "--force", "builder"])
+                status = builder.instance_status()
+                if status == "Running":
+                    builder.shutdown_for_snapshot()
+                # No force: Lima must refuse to delete a VM that is still live.
+                builder.run("delete", builder.name)
+            rmtree(root)
+        except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+            temporary.unlink(missing_ok=True)
+            raise RuntimeError(
+                f"Could not clean up the builder at {root}: {error}"
+            ) from error
+    temporary.replace(archive)

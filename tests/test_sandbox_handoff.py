@@ -5,7 +5,7 @@ import subprocess
 
 import pytest
 
-from control_plane.sandbox import cli, handoff
+from control_plane.sandbox import cli, handoff, instance
 
 
 def repository(path):
@@ -216,7 +216,7 @@ def test_import_shows_progress_before_guest_provisioning(tmp_path, monkeypatch, 
         json.dumps({"instance_id": "fixture", "ports": {"forgejo": 3300}})
     )
     monkeypatch.setattr(lab, "instance_status", lambda: "Running")
-    monkeypatch.setattr(cli, "command", lambda *args, **kwargs: b"")
+    monkeypatch.setattr(instance, "command", lambda *args, **kwargs: b"")
 
     def guest(*args, capture=False, data=None):
         if args[0] == "mktemp":

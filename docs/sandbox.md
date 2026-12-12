@@ -179,6 +179,15 @@ LIMA_HOME="${XDG_STATE_HOME:-$HOME/.local/state}/campo/vm" \
 ./campo sandbox destroy work
 ```
 
+Before you reboot the host, run `./campo sandbox stop work`. Campo waits up to 10
+minutes for current Paperclip runs to finish. If they're still active or Campo can't
+check them, the sandbox stays up. Use `--drain-timeout 900` to wait longer for work to
+finish, or `--drain-timeout 0` to check once. If you can risk cutting work short, use
+`--force` to skip the wait. Paperclip may ask you to review interrupted work.
+
+After the host comes back, run `./campo sandbox up work` to start the saved sandbox.
+Stopping keeps your data. A sudden loss of power can cut a run short.
+
 ```sh
 ./campo sandbox doctor work
 ```
@@ -907,7 +916,7 @@ never sends its projects or credentials to the builder. The first update takes l
 when the cache is empty.
 
 Finish active tasks before updating and wait for the update to finish before starting
-new work. Campo checks for active Paperclip runs, then stops the VM for a
+new work. Campo waits for active Paperclip runs, then stops the VM for a
 [Lima disk snapshot](https://lima-vm.io/docs/config/snapshots/). It checks the
 deployment before recording the new revision. If the update fails, Campo restores the
 snapshot and checks the previous revision. After an interruption,

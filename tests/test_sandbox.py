@@ -18,7 +18,7 @@ from unittest.mock import Mock
 import pytest
 from ruamel.yaml import YAML
 
-from control_plane.sandbox import cache, cli, health, install, services
+from control_plane.sandbox import cache, cli, health, install, instance, services, vm
 
 
 def test_launcher_uses_checkout_venv_without_activation(tmp_path):
@@ -111,7 +111,7 @@ def test_sandbox_list(scenario, tmp_path, monkeypatch, capsys):
             b'{"name":"campo-unregistered","status":"Running"}\n'
         )
     )
-    monkeypatch.setattr(cli, "command", read_lima)
+    monkeypatch.setattr(vm, "command", read_lima)
     monkeypatch.setattr(shutil, "which", lambda _: lima)
     monkeypatch.setattr(sys, "argv", ["campo", "sandbox", "list"])
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
@@ -287,7 +287,7 @@ def test_refuses_a_base_template_without_probes(tmp_path, monkeypatch):
     template = tmp_path / "qualification/ci/ubuntu-24.04.yaml"
     template.parent.mkdir(parents=True)
     template.write_text("provision: []\n")
-    monkeypatch.setattr(cli, "REPO", tmp_path)
+    monkeypatch.setattr(vm, "REPO", tmp_path)
 
     with pytest.raises(RuntimeError, match="missing its probes section"):
         cli.lima_config({})
@@ -315,7 +315,7 @@ def test_refuses_a_prepared_template_without_images(tmp_path, monkeypatch):
     template = tmp_path / "qualification/ci/ubuntu-24.04.yaml"
     template.parent.mkdir(parents=True)
     template.write_text("vmType: qemu\nprobes:\n  - script: test\n")
-    monkeypatch.setattr(cli, "REPO", tmp_path)
+    monkeypatch.setattr(vm, "REPO", tmp_path)
 
     with pytest.raises(RuntimeError, match="missing its images section"):
         cli.lima_config({}, tmp_path / "campo-base.qcow2")
@@ -384,8 +384,8 @@ def test_old_lima_conflict_does_not_block_resume(tmp_path, monkeypatch):
     lab.forwarding_log.parent.mkdir(parents=True)
     lab.forwarding_log.write_text("127.0.0.1:34567: address already in use\n")
     monkeypatch.setattr(lab, "instance_status", lambda: "Stopped")
-    monkeypatch.setattr(cli, "require_free_ports", lambda _ports: None)
-    monkeypatch.setattr(lab, "run", lambda *args: b"")
+    monkeypatch.setattr(vm, "require_free_ports", lambda _ports: None)
+    monkeypatch.setattr(lab, "run", lambda *args, **kwargs: b"")
     monkeypatch.setattr(lab, "check_ready", lambda _config: None)
     announced = []
     monkeypatch.setattr(lab, "urls", lambda: announced.append(True))
@@ -409,7 +409,7 @@ def test_up_checks_forwarded_services_even_when_vm_is_running(tmp_path, monkeypa
         assert cert == "synthetic cert"
         raise RuntimeError("Host endpoint unavailable")
 
-    monkeypatch.setattr(cli, "check_forwarded", unavailable)
+    monkeypatch.setattr(instance, "check_forwarded", unavailable)
     with pytest.raises(RuntimeError, match="Host endpoint unavailable"):
         lab.up()
     assert not urls_printed

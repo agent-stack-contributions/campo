@@ -1,0 +1,431 @@
+"""Operate an applied Campo sandbox and its guest services."""
+
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+from control_plane.sandbox import (
+    access,
+    approvals,
+    file_checks,
+    lifecycle,
+    models,
+    packages,
+    runner_vm,
+    settings,
+    testenv,
+    vault,
+)
+from control_plane.sandbox.health import check_forwarded
+from control_plane.sandbox.release import GUEST, entrypoint
+from control_plane.sandbox.vm import SandboxVM, command, lima_mounts
+
+
+class Sandbox(SandboxVM):
+    def repo(
+        self,
+        action: str,
+        alias: str,
+        commit: str,
+        *extra: str,
+        upload: Path | None = None,
+        download: Path | None = None,
+    ) -> str:
+        if self.instance_status() != "Running":
+            raise RuntimeError("Start the sandbox before transferring a repository.")
+        config = self.read()
+        release_source = self.source(config)
+        if upload is not None:
+            print(f"Sending {alias} to the sandbox...", flush=True)
+            self.guest(*entrypoint(release_source, "lock"), data=b"")
+        directory = self.guest("mktemp", "-d", capture=True, data=b"").decode().strip()
+        remote = directory + "/handoff.bundle"
+        shell = [self.lima, "shell", "--workdir=/tmp", self.name]
+        try:
+            if upload is not None:
+                with upload.open("rb") as source, open(os.devnull, "wb") as sink:
+                    command([*shell, "tee", remote], source=source, output=sink)
+                if action == "add":
+                    print(f"Importing {alias} into Forgejo...", flush=True)
+                else:
+                    print(
+                        f"Preparing a Forgejo pull request for {alias}...", flush=True
+                    )
+            result = self.guest(
+                *entrypoint(
+                    release_source,
+                    "forge",
+                    action,
+                    str(config["ports"]["forgejo"]),
+                    alias,
+                    commit,
+                    remote,
+                ),
+                capture=upload is None or action == "sync",
+                data=json.dumps(extra).encode(),
+            )
+            if download is not None:
+                with download.open("wb") as output:
+                    command([*shell, "cat", remote], output=output)
+            return result.decode()
+        finally:
+            self.guest("rm", "-r", "--", directory, data=b"")
+
+    def owner_task(self, request: dict[str, str]) -> None:
+        if self.instance_status() != "Running":
+            raise RuntimeError("Start the sandbox before giving its team a task.")
+        source = self.source(self.read())
+        try:
+            result = self.guest(
+                *entrypoint(source, "owner_task"),
+                capture=True,
+                data=json.dumps(request).encode(),
+            )
+        except subprocess.CalledProcessError as error:
+            # The guest has already printed why Paperclip refused the request.
+            raise SystemExit(error.returncode) from None
+        print(result.decode().strip())
+
+    def staff(self, request: dict[str, Any]) -> None:
+        if self.instance_status() != "Running":
+            raise RuntimeError("Start the sandbox before staffing its team.")
+        source = self.source(self.read())
+        try:
+            result = self.guest(
+                *entrypoint(source, "staff"),
+                capture=True,
+                data=json.dumps(request).encode(),
+            )
+        except subprocess.CalledProcessError as error:
+            # The guest has already printed why Paperclip refused the request.
+            raise SystemExit(error.returncode) from None
+        print(result.decode().strip())
+
+    def supports_doctor(self, source: str) -> bool:
+        try:
+            self.guest(*entrypoint(source, "check", "doctor"), data=b"")
+        except subprocess.CalledProcessError:
+            return False
+        return True
+
+    def doctor(self) -> None:
+        """Run the read-only checks in the guest. Its report streams to the terminal."""
+        if self.instance_status() != "Running":
+            raise RuntimeError("Start the sandbox before running doctor.")
+        config = self.read()
+        source = self.source(config)
+        if not self.supports_doctor(source):
+            raise RuntimeError(
+                "This sandbox's Campo revision has no doctor. Upgrade it."
+            )
+        # Send the saved `delivery:` block so doctor can check the reconciler the
+        # operator asked for; a sandbox without one keeps the empty request.
+        request: dict[str, Any] = {}
+        if config.get("delivery"):
+            request["delivery"] = config["delivery"]
+        if config.get("files"):
+            request["files"] = vault.applied_files(config)
+        try:
+            self.guest(*entrypoint(source, "doctor"), data=json.dumps(request).encode())
+        except subprocess.CalledProcessError as error:
+            # The guest has already printed which checks failed and how to fix them.
+            raise SystemExit(error.returncode) from None
+
+    def show_files(self) -> None:
+        """Print every folder shared with this sandbox. Nothing is mounted."""
+        config = self.read()
+        shared = vault.declared(config)
+        print(f"Folders shared with {self.name}:")
+        if not shared:
+            print("  none. Add a `files:` block to the sandbox file, then apply it.")
+            return
+        live = lima_mounts(self.state.parent, self.name)
+        for kind, path in shared:
+            spec = vault.FOLDERS[kind]
+            mode = "read-write" if spec["writable"] else "read-only"
+            print(f"  {vault.LABELS[kind]}: {path}")
+            at = "mounted" if str(spec["mount"]) in live else "not mounted yet"
+            print(f"    agents read it as {spec['worker']} (${spec['env']}), {mode}")
+            print(f"    sandbox mount {spec['mount']} ({at})")
+            for note in file_checks.notes(kind, path, self.state.parent):
+                print(f"    {note}")
+
+    def export_vault(self, destination: Path) -> None:
+        if self.instance_status() != "Running":
+            raise RuntimeError("Start the sandbox before exporting its vault.")
+        if destination.exists() or destination.is_symlink():
+            raise RuntimeError(f"Choose a new export folder: {destination}")
+        external = bool(self.read().get("vault"))
+        directory = (
+            str(vault.EXTERNAL_MOUNT) if external else GUEST + "/stack/knowledge/vault"
+        )
+        shell = [self.lima, "shell", "--workdir=/tmp", self.name]
+        try:
+            check = (
+                ["mountpoint", "-q", directory]
+                if external
+                else ["test", "-d", directory]
+            )
+            command([*shell, *check], data=b"")
+        except subprocess.CalledProcessError:
+            raise RuntimeError("No shared vault in this sandbox.") from None
+        with tempfile.TemporaryFile() as output:
+            command(
+                [
+                    *shell,
+                    "tar",
+                    "-C",
+                    directory,
+                    "--exclude=./.obsidian",
+                    "-cf",
+                    "-",
+                    ".",
+                ],
+                data=b"",
+                output=output,
+            )
+            output.seek(0)
+            vault.extract(output, destination)
+        print(f"Shared vault exported to {destination}")
+
+    def up(self) -> None:
+        lifecycle.clear_completed(self)
+        if self.pending.exists():
+            raise RuntimeError(
+                "An apply is incomplete. Use sandbox status, then retry apply or recover."
+            )
+        if not self.state.exists():
+            raise RuntimeError(
+                "No applied settings. Run sandbox apply NAME FILE first."
+            )
+        config = self.read()
+        if self.instance_status() is None:
+            raise RuntimeError(
+                "The existing Lima VM is missing; refusing to recreate it."
+            )
+        previous_log = self.forwarding_log_position()
+        self.boot(config)
+        try:
+            self.resume(config)
+            self.check_ready(config)
+        finally:
+            self.check_forwarding_conflicts(config["ports"], previous_log)
+        self.publish_access(config)
+        self.urls()
+
+    def stage_source(self, config: dict[str, Any]) -> None:
+        destination = self.source(config)
+        payload = command(["git", "archive", config["revision"]], capture=True)
+        self.guest(
+            "sh",
+            "-c",
+            'set -eu; if [ -d "$1" ]; then cat >/dev/null; exit; fi; mkdir -p "$1.tmp"; tar -xf - -C "$1.tmp"; mv -T "$1.tmp" "$1"',
+            "sh",
+            destination,
+            data=payload,
+        )
+
+    def upload_bundle(self, config: dict[str, Any], bundle: Path) -> None:
+        hub = f"{GUEST}/releases/{config['revision']}"
+        # Pipe over Lima SSH; don't mount the host or put multi-GiB artifacts in RAM.
+        with bundle.open("rb") as source:
+            command(
+                [
+                    self.lima,
+                    "shell",
+                    "--workdir=/tmp",
+                    self.name,
+                    "sh",
+                    "-c",
+                    'set -eu; umask 077; cat > "$1.tmp"; mv -T "$1.tmp" "$1"',
+                    "sh",
+                    hub + "/inputs.tar",
+                ],
+                source=source,
+            )
+
+    def manage(
+        self,
+        config: dict[str, Any],
+        mode: str,
+        *,
+        key: str | None = None,
+        model_keys: dict[str, str | None] | None = None,
+        capture: bool = False,
+    ) -> bytes:
+        model = config.get("model")
+        public_model = models.public(model) if model else None
+        selections = config.get("agent_models")
+        catalog = models.catalog(config)
+        model_request = (
+            {
+                "agent_models": {
+                    role: models.public(route) for role, route in selections.items()
+                },
+                "model_keys": model_keys or {},
+            }
+            if selections is not None
+            else {}
+        )
+        if catalog:
+            model_request["catalog"] = {
+                alias: models.public(route) for alias, route in catalog.items()
+            }
+        return self.guest(
+            *entrypoint(self.source(config), "guest", mode),
+            capture=capture,
+            data=json.dumps(
+                {
+                    "ports": config["ports"],
+                    "browser_urls": access.urls(
+                        self.name.removeprefix("campo-"), config.get("access")
+                    ),
+                    "model": public_model,
+                    **model_request,
+                    "organization": config.get("organization"),
+                    "board": config.get("board", False),
+                    "internet_access": config.get("internet_access", False),
+                    "agent_approvals": config.get("agent_approvals", approvals.DEFAULT),
+                    "actions": config.get("actions"),
+                    "delivery": config.get("delivery"),
+                    "sandbox_name": self.name.removeprefix("campo-"),
+                    "forge_access": config.get("forge", {}).get("access"),
+                    "routing": config.get("routing"),
+                    "external_vault": bool(config.get("vault")),
+                    "files": config.get("files") or {},
+                    "packages": packages.request(config.get("packages"))
+                    if mode in {"install", "upgrade", "model", "packages", "vault"}
+                    else None,
+                    "api_key": key,
+                    "prepared": bool(settings.applied(config)["vm"]["base"]),
+                    "instance_id": config.get("instance_id", ""),
+                    "previous_source": self.source(self.read())
+                    if self.state.exists()
+                    else None,
+                }
+            ).encode(),
+        )
+
+    def resume(self, config: dict[str, Any]) -> None:
+        if config.get("source"):
+            self.manage(config, "resume")
+        elif config.get("model"):
+            model = {k: v for k, v in config["model"].items() if k != "api_key_file"}
+            self.guest(
+                *entrypoint(
+                    f"{GUEST}/source",
+                    "install",
+                    json.dumps(config["ports"]),
+                    json.dumps(model),
+                ),
+                data=b"{}",
+            )
+
+    def check_ready(self, config: dict[str, Any]) -> None:
+        certificate = self.guest(
+            "cat", GUEST + "/private/zulip.crt", capture=True
+        ).decode()
+        links = access.urls(self.name.removeprefix("campo-"), config.get("access"))
+        if links:
+            check_forwarded(
+                config["ports"], certificate, urlsplit(links["zulip"]).hostname
+            )
+        else:
+            check_forwarded(config["ports"], certificate)
+
+    def publish_access(self, config: dict[str, Any]) -> None:
+        if config.get("access"):
+            cert = self.guest(
+                "cat", GUEST + "/private/zulip.crt", capture=True
+            ).decode()
+            access.sync(
+                self.name.removeprefix("campo-"),
+                config["access"],
+                config["instance_id"],
+                config["ports"],
+                cert,
+            )
+
+    def stop(self) -> None:
+        status = self.instance_status()
+        if status == "Running":
+            self.quiesce()
+            self.poweroff()
+            self.unpublish_access()
+        elif status in (None, "Stopped"):
+            self.unpublish_access()
+        else:
+            raise RuntimeError(f"Cannot stop the sandbox while the VM is {status}.")
+
+    def unpublish_access(self) -> None:
+        if self.state.is_file():
+            config = self.read()
+        elif self.pending.is_file():
+            config = json.loads(self.pending.read_text())["target"]
+        else:
+            return
+        if config.get("access"):
+            access.sync(
+                self.name.removeprefix("campo-"),
+                config["access"],
+                config["instance_id"],
+                config["ports"],
+            )
+
+    def urls(self) -> None:
+        config = self.read()
+        links = access.urls(self.name.removeprefix("campo-"), config.get("access"))
+        if links:
+            print(f"Open sandbox  {links['home']}")
+        else:
+            ports = config["ports"]
+            links = {
+                "paperclip": f"http://127.0.0.1:{ports['paperclip']}",
+                "zulip": f"https://chat.campo.localhost:{ports['zulip']}",
+                "forgejo": f"http://127.0.0.1:{ports['forgejo']}",
+            }
+        for service, label in access.SERVICES.items():
+            print(f"{label:<14}{links[service]}")
+
+    def status(self) -> None:
+        status = self.instance_status()
+        print(f"{self.name}: {status or 'VM not created'}")
+        if self.pending.exists():
+            print(f"Unfinished apply: {json.loads(self.pending.read_text())['mode']}")
+        if self.state.exists():
+            print(f"Last applied revision: {self.read()['revision']}")
+            access = "on" if self.read().get("internet_access") else "off"
+            print(f"Internet access: {access}")
+        if status == "Running" and self.state.exists():
+            self.urls()
+            self.guest(*entrypoint(self.source(self.read()), "install", "--status"))
+
+    @property
+    def repository_state(self) -> Path:
+        # Each instance gets its own admission records even when a name is reused.
+        return self.state.with_suffix(f".{self.read()['instance_id']}.repos")
+
+    def destroy(self) -> None:
+        if self.state.is_file() and self.read().get("instance_id"):
+            environments = testenv.parent_directory(self)
+            if environments.is_dir() and any(environments.iterdir()):
+                raise RuntimeError("Destroy this sandbox's test environments first.")
+            if runner_vm.directory(self).is_dir():
+                raise RuntimeError("Destroy this sandbox's Runner VM first.")
+        self.unpublish_access()
+        if self.instance_status() is not None:
+            self.run("delete", "--force", self.name)
+        self.template.unlink(missing_ok=True)
+        if (
+            self.state.exists()
+            and self.read().get("instance_id")
+            and self.repository_state.is_dir()
+        ):
+            shutil.rmtree(self.repository_state)
+        self.state.unlink(missing_ok=True)
+        self.pending.unlink(missing_ok=True)

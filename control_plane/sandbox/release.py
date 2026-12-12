@@ -51,7 +51,7 @@ def entrypoint(source: str, *arguments: str) -> list[str]:
 
 
 def revision_directory(revision: str, module: str) -> str:
-    from control_plane.sandbox.cli import command
+    from control_plane.sandbox.vm import command
 
     paths = [
         f"{directory}/{module}.py"

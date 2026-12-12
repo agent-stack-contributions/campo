@@ -215,10 +215,8 @@ def snapshot_before_update(
         archive = upgrade.inputs(lab, target)
         if archive:
             journal["bundle"] = str(archive)
-        lab.manage(target, "idle")
     else:
         lab.boot(old)
-        lab.manage(old, "idle")
         # Ubuntu's unattended upgrades can delay shutdown past the snapshot timeout.
         # A timeout here leaves the old mount in place. Rehearse detach with the
         # update service enabled, after any active package updates finish.

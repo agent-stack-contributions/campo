@@ -263,7 +263,6 @@ def test_verification_failure_restores_snapshot_and_can_retry(
     assert lab.read()["revision"] == OLD
     assert calls == [
         "inputs",
-        "idle",
         "shutdown",
         ("snapshot", "create"),
         "upgrade",
@@ -350,7 +349,7 @@ def test_removing_vault_uses_recoverable_update_and_clears_state(
     )
     monkeypatch.setattr(lab, "run", lambda *args: calls.append(args[:2]))
     lifecycle.apply(lab, yaml_file(tmp_path / "local.yaml", OLD))
-    assert calls == ["idle", ("snapshot", "create"), "vault"]
+    assert calls == [("snapshot", "create"), "vault"]
     assert "vault" not in lab.read()
     assert lab.read()["instance_id"] == original["instance_id"]
     assert lab.read()["ports"] == original["ports"]
