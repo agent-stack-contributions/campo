@@ -1,5 +1,6 @@
 """Exercise the access timer without reading any real credentials."""
 
+import getpass
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -201,7 +202,8 @@ def test_kill_switch_removes_only_access_timer_and_preserves_report(
     monkeypatch.setattr(install, "run", run)
     health.apply(private, 3300, units)
     service = (units / health.SERVICE).read_text()
-    assert "User=campo.guest" in service
+    assert f"User={getpass.getuser()}" in service
+    assert f"Environment=CAMPO_GUEST_HOME={private.parent}" in service
     assert "EnvironmentFile" not in service
     assert "OnUnitActiveSec=15min" in (units / health.TIMER).read_text()
     health.tick(private, 3300, NOW)
