@@ -4,8 +4,8 @@
 # verified build (components/build/build.sh check TAG). Until an operator
 # records them, both stay "unbuilt" and the campo-check tree check exits 3.
 check_image:
-  image_id: sha256:9c2e5be4dc59c715de7df2646c5f1052d1af3a03f9b13c1c9b044542b2442c94
-  tree: sha256:03cdd2a0b3cbdd991a85915e29b17bc50737620ae1fff95c381dfb390447e1be
+  image_id: sha256:e505cc2628bb700977a554a232258b2a9e072d28da8cbbcfc73aa80a9fa4abdb
+  tree: sha256:5d941c558bba54495203543962d25f863bbd1b7b0d088e23832bf9beb3019575
   inputs:
     mise.toml: sha256:176cf636e11228e78a5d2ec042f5d762549b2a89c20cad6bf3072b37014d48f0
     mise.lock: sha256:8626dc5406b714f9cdcc1e24a1207eb86992bb282a52fa3e93aceb9f905dd888
@@ -15,8 +15,13 @@ check_image:
     package.json: sha256:71eb6470a3fb6fcf4b6b5512037401fc30783f21fbbb99653f134144ee2547ff
     package-lock.json: sha256:a71185c0a8ed37dc602a8abc1be9f095f1872af82efef88759330fc2b901fdd1
     requirements.yml: sha256:c8b3444440b4ec123b736e6ddf9552dbce80517fb21d65f66dd4f1ff24b33284
-    components/build/check.Dockerfile: sha256:bdfc7cf90b057bc10f27267f80f3e64dc10a8c32a521af1059ab8ac5ab6a87fe
-    qualification/check/campo-check: sha256:d8d39210f36a5e03558897d6bfb28591357ba6f15dedc5e59e97674010a75c93
+    components/build/check.Dockerfile: sha256:fe3a8c2f6bb68245edd2a92557f466b9179f781a15deec20bd4d98bd4d456289
+    qualification/check/campo-check: sha256:51d6d61c043611d1e24792535032d36c35a80c97c0f25bac54a7cea2a0a36b48
+    examples/repository/.vale.ini: sha256:07fb4438a1481131f458d47d149141b8bb48ffe4b27fc6365f953e253793fca6
+    examples/repository/.vale/styles/config/vocabularies/project/accept.txt: sha256:b5f0b730c72b9cd98995e645ebd17a569ee27efb2f9892c0457dcbd4955b762d
+    examples/repository/.vale/styles/config/vocabularies/project/reject.txt: sha256:2ab724f1e40f8e8da80e73688301c7d295e6d9ee27e2457a007c349c280f0fb1
+    examples/repository/.vale/styles/plain-english/Acronyms.yml: sha256:209c1c4675c4b35d7727bdcfba5cbcadc19798255058c5d0e93b76c219e3a7ca
+    examples/repository/.vale/styles/plain-english/Glossary.yml: sha256:ed0236b061d93b6cc2ecf5b23c666a95cfee08155363fd8353ace9836fd43d6d
     HERMES_BASE_IMAGE: nousresearch/hermes-agent@sha256:3e9fe4c6ef36490f43aa0d0d80f9df64e9c92a576eee3042f1a97c8813c05355
     CHECK_MISE_VERSION: 2026.11.10
     CHECK_MISE_SHA256: b603a4f48563fc379a794d9ea2cf9f709ed276c9141068604cb0c59fa3e674a9

@@ -19,6 +19,7 @@ from control_plane.sandbox import (
     organization,
     packages,
     paperclip_cli,
+    staffing,
     team,
     testenv_network,
     vault,
@@ -595,7 +596,9 @@ def hermes_config(
                 "instructions": (
                     organization.coordinator_instructions(
                         PRIVATE / "team",
-                        (ROOT / PACKAGE_DIR / "team-lead.md").read_text(),
+                        (ROOT / PACKAGE_DIR / "team-lead.md").read_text()
+                        + "\n"
+                        + staffing.WRITING_BRIEF,
                     )
                     if configured.lead_key
                     else "Work on assigned tasks and record the result in Paperclip."

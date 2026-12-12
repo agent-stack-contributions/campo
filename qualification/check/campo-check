@@ -3,6 +3,8 @@
 
 Standard library only. Exit codes: 0 failures equal the known-failure list,
 1 red (unlisted failure or stale list entry), 3 the environment is unusable.
+`docs` checks the Markdown of any repository with Vale (CAM-217): 0 no
+error-level alert, 1 some, 3 the environment is unusable.
 """
 
 import argparse
@@ -32,6 +34,10 @@ SUBTESTS_NODE = "pytest#subtests"
 PYTEST_OK = (0, 1)  # 0 all passed, 1 some tests failed; anything else is not a verdict
 MISSING_TOOL = 127
 EXIT_RED, EXIT_ENV = 1, 3
+# The default plain-English Vale settings, a copy of examples/repository, for a
+# repository without its own `.vale.ini`. Only reject-list words are errors.
+DOCS_DEFAULT = "docs/.vale.ini"
+VALE_OK = (0, 1)  # 0 no error-level alert, 1 some; 2 is a Vale runtime error
 
 
 class EnvironmentUnusable(Exception):
@@ -76,13 +82,20 @@ INPUTS = (
     "requirements.yml",
     "components/build/check.Dockerfile",
     "qualification/check/campo-check",
+    "examples/repository/.vale.ini",
 )
+# Folders copied into the image whole: every file in them is an input.
+INPUT_DIRS = ("examples/repository/.vale",)
 
 
 def input_digests(root):
     """Digest every file and the base image that determine the image."""
     root = Path(root)
     digests = {name: "sha256:" + sha256(root / name) for name in INPUTS}
+    for folder in INPUT_DIRS:
+        for path in sorted((root / folder).rglob("*")):
+            if path.is_file():
+                digests[path.relative_to(root).as_posix()] = "sha256:" + sha256(path)
     pins = (root / "components/build/pins.env").read_text()
     base = re.search(r"^HERMES_BASE_IMAGE=(\S+)$", pins, re.M)
     if not base:
@@ -191,6 +204,37 @@ def os_fingerprint():
     return f"{name}; {platform.machine()}; glibc {platform.libc_ver()[1] or 'unknown'}"
 
 
+def resolve(source, rev):
+    """Resolve REV where the user's refs are, not in the scratch clone."""
+    resolved = git("rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}", cwd=source)
+    if resolved.returncode or not resolved.stdout.strip():
+        raise EnvironmentUnusable(f"cannot resolve {rev!r} in {source}")
+    return resolved
+
+
+def make_scratch():
+    try:
+        return Path(tempfile.mkdtemp(prefix="campo-check-"))
+    except OSError as error:
+        raise EnvironmentUnusable(f"cannot create scratch: {error!r}") from error
+
+
+def export_commit(source, rev, wanted, scratch):
+    """Clone SOURCE into SCRATCH/repo and check out exactly WANTED."""
+    clone = scratch / "repo"
+    cloned = git("clone", "-q", "--no-local", str(source), str(clone), cwd=scratch)
+    if cloned.returncode:
+        raise EnvironmentUnusable(f"clone failed: {cloned.stderr.strip()}")
+    git("-c", "uploadpack.allowAnySHA1InWant=true", "fetch", "-q", "--no-tags", str(source), wanted, cwd=clone)
+    checkout = git("checkout", "-q", "--detach", wanted, cwd=clone)
+    if checkout.returncode:
+        raise EnvironmentUnusable(f"cannot check out {rev!r}: {checkout.stderr.strip()}")
+    commit = git("rev-parse", "HEAD", cwd=clone).stdout.strip()
+    if commit != wanted:
+        raise EnvironmentUnusable(f"checked out {commit}, expected {wanted}")
+    return clone, commit
+
+
 def run_command(args):
     source = Path(args.source).resolve()
     prefix = Path(args.prefix)
@@ -202,29 +246,11 @@ def run_command(args):
             "from your workflow (see examples/project)"
         )
     preflight(source, prefix)
-    # Resolve REV where the user's refs are, not in the scratch clone.
-    resolved = git("rev-parse", "--verify", "--quiet", f"{args.rev}^{{commit}}", cwd=source)
-    if resolved.returncode or not resolved.stdout.strip():
-        raise EnvironmentUnusable(f"cannot resolve {args.rev!r} in {source}")
+    resolved = resolve(source, args.rev)
     wanted = resolved.stdout.strip()
+    scratch = make_scratch()
     try:
-        scratch = Path(tempfile.mkdtemp(prefix="campo-check-"))
-    except OSError as error:
-        raise EnvironmentUnusable(f"cannot create scratch: {error!r}") from error
-    try:
-        clone = scratch / "repo"
-        cloned = git("clone", "-q", "--no-local", str(source), str(clone), cwd=scratch)
-        if cloned.returncode:
-            raise EnvironmentUnusable(f"clone failed: {cloned.stderr.strip()}")
-        git("-c", "uploadpack.allowAnySHA1InWant=true", "fetch", "-q", "--no-tags", str(source), wanted, cwd=clone)
-        checkout = git("checkout", "-q", "--detach", wanted, cwd=clone)
-        if checkout.returncode:
-            raise EnvironmentUnusable(
-                f"cannot check out {args.rev!r}: {checkout.stderr.strip()}"
-            )
-        commit = git("rev-parse", "HEAD", cwd=clone).stdout.strip()
-        if commit != wanted:
-            raise EnvironmentUnusable(f"checked out {commit}, expected {wanted}")
+        clone, commit = export_commit(source, args.rev, wanted, scratch)
         tree = pinned_tree(clone)
         if installed_tree(prefix) != tree:
             raise EnvironmentUnusable(
@@ -472,6 +498,91 @@ def project_command(args):
     return EXIT_RED if red else 0
 
 
+def vale(config, files, env, cwd):
+    """Run Vale on FILES and return its JSON alerts; a runtime error is unusable."""
+    command = ["vale", "--config", str(config), "--no-global", "--output=JSON", *files]
+    try:
+        done = subprocess.run(command, cwd=cwd, env=env, capture_output=True, text=True, check=False)
+    except OSError as error:
+        raise EnvironmentUnusable(f"cannot run vale: {error}") from error
+    if done.returncode not in VALE_OK:
+        raise EnvironmentUnusable(
+            f"vale did not produce a verdict (exit {done.returncode}): "
+            f"{(done.stdout + done.stderr).strip()[-300:]}"
+        )
+    try:
+        found = json.loads(done.stdout or "{}")
+    except json.JSONDecodeError as error:
+        raise EnvironmentUnusable(f"vale output is not JSON: {error}") from error
+    if not isinstance(found, dict):
+        raise EnvironmentUnusable("vale output is not a mapping of files to alerts")
+    alerts = [
+        {
+            "path": path,
+            "line": alert.get("Line"),
+            "check": alert.get("Check"),
+            "severity": alert.get("Severity"),
+            "message": alert.get("Message"),
+        }
+        for path, items in sorted(found.items())
+        for alert in items
+    ]
+    errors = any(alert["severity"] == "error" for alert in alerts)
+    # Vale exits 1 exactly when it shows an error-level alert.
+    if (done.returncode == 1) != errors:
+        raise EnvironmentUnusable(f"vale exit {done.returncode} disagrees with its alerts")
+    return alerts
+
+
+def docs_command(args):
+    """Check the Markdown of one exact commit of any repository with Vale.
+
+    The repository's own `.vale.ini` decides the rules and their levels. Without
+    one, the image's default plain-English settings apply, and they only warn.
+    """
+    source = Path(args.source).resolve()
+    prefix = Path(args.prefix)
+    wanted = resolve(source, args.rev).stdout.strip()
+    scratch = make_scratch()
+    try:
+        clone, commit = export_commit(source, args.rev, wanted, scratch)
+        own = (clone / ".vale.ini").is_file()
+        config = clone / ".vale.ini" if own else prefix / DOCS_DEFAULT
+        if not config.is_file():
+            raise EnvironmentUnusable(f"{config} is missing")
+        listed = git("ls-files", "-z", "--", "*.md", cwd=clone)
+        if listed.returncode:
+            raise EnvironmentUnusable(f"cannot list files: {listed.stderr.strip()}")
+        files = sorted(name for name in listed.stdout.split("\0") if name)
+        (scratch / "home").mkdir()
+        env = clean_env(prefix, scratch, clone)
+        alerts = vale(config, files, env, clone) if files else []
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+    counts = {level: 0 for level in ("error", "warning", "suggestion")}
+    for alert in alerts:
+        counts[alert["severity"]] = counts.get(alert["severity"], 0) + 1
+    document = {
+        "commit": commit,
+        "config": "repository" if own else "default",
+        "files": len(files),
+        "counts": counts,
+        "alerts": alerts,
+    }
+    out = Path(args.output or f"artifacts/check/{commit}.docs.json")
+    try:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n")
+    except OSError as error:
+        raise EnvironmentUnusable(f"cannot write {out}: {error!r}") from error
+    red = counts["error"] > 0
+    print(
+        f"{commit} docs {'red' if red else 'green'} ({document['config']} settings, "
+        f"{counts['error']} errors, {counts['warning']} warnings): {out}"
+    )
+    return EXIT_RED if red else 0
+
+
 def attribute_subtest(line, results):
     """Return the parent node a SUBFAILED line belongs to (longest id the line ends with)."""
     best = None
@@ -526,6 +637,10 @@ def main(argv=None):
     cmp_.add_argument("second")
     inp = sub.add_parser("inputs")
     inp.add_argument("--source", default=".")
+    docs = sub.add_parser("docs")
+    docs.add_argument("rev", nargs="?", default="HEAD")
+    docs.add_argument("--source", default=".")
+    docs.add_argument("--output")
     aud = sub.add_parser("audit")
     aud.add_argument("--source", default=".")
     project = sub.add_parser("project")
@@ -539,6 +654,7 @@ def main(argv=None):
     try:
         return {
             "run": run_command,
+            "docs": docs_command,
             "compare": compare_command,
             "audit": audit_command,
             "inputs": inputs_command,

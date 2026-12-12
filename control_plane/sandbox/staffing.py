@@ -45,6 +45,16 @@ PEER_ROLE = "peer"
 SECRETARY_ROLE = "secretary"
 LEAD = "lead"
 KEY_NAME = "Campo organization seed"
+# The default writing rule for every managed agent (CAM-217). It names no project
+# terms: each repository keeps its own glossary and Vale check, and an agent reads
+# that repository's AGENTS.md once it has a checkout. Peers get it in the manager
+# brief; `install` appends it to the lead's instructions, and the lead passes it on
+# to agents it hires through the native endpoint, since those skip `settle`.
+WRITING_BRIEF = """Write task comments, pull requests and documents in plain English.
+Use short sentences and common words. Explain each term or acronym the first
+time you use it. Once you have a checkout, read its AGENTS.md and follow its
+writing rules and glossary.
+"""
 MANAGER_BRIEF = """Use your own PAPERCLIP_API_KEY and PAPERCLIP_API_URL for Paperclip
 work. Send X-Paperclip-Run-Id from the current run on writes. Report your
 own task with the reporting tool. If you have hiring permission, use the
@@ -57,6 +67,7 @@ Use CAMPO_VAULT, when set, to share decisions and handoffs with your teammates.
 Use CAMPO_INPUTS, when set, to read large inputs, and CAMPO_OUTPUTS, when
 set, to write large results that outlive the sandbox.
 """
+MANAGER_BRIEF += "\n" + WRITING_BRIEF
 
 
 def role_pools(conf: dict[str, Any]) -> set[str]:

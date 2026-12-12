@@ -11,6 +11,8 @@ ignore:
   - .forgejo
   - "**/.forgejo"
   - .vale
+  - examples/repository/.forgejo
+  - examples/repository/.vale
   - .venv
   - .pytest_cache
   - .ruff_cache

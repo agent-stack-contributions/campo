@@ -37,6 +37,10 @@ the pinned Hermes base so the OS matches the workers, and it adds one layer,
 - `./campo` builds and stages the image. It doesn't run checks.
 - `campo-check compare A.json B.json` exits 0 when two runs of one commit match, and
   exits non-zero otherwise.
+- `campo-check docs REV --source REPO --output FILE` runs Vale on any repository's
+  tracked Markdown. It uses the repository's `.vale.ini`, or the plain-English starter's
+  settings when it has none. It exits 0 with no error-level finding, 1 with some, and 3
+  when the environment is unusable.
 
 Exit 0 means failures equal the known-failure list, 1 means red (an unlisted failure or
 a stale entry) and 3 means the environment is unusable. Exit 3 never produces results.

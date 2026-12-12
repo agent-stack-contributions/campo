@@ -22,10 +22,11 @@ if [ "${1:-}" = check ]; then
             exit 1
         }
     done
-    for file in mise.toml mise.lock requirements.lock requirements-sandbox.txt requirements-dev.txt requirements.yml package.json package-lock.json qualification/check/campo-check; do
+    for file in mise.toml mise.lock requirements.lock requirements-sandbox.txt requirements-dev.txt requirements.yml package.json package-lock.json qualification/check/campo-check examples/repository/.vale.ini; do
         mkdir -p "$work/context/$(dirname "$file")"
         cp "$root/$file" "$work/context/$file"
     done
+    cp -R "$root/examples/repository/.vale" "$work/context/examples/repository/.vale"
     docker buildx build \
         --platform linux/amd64 \
         --target check \

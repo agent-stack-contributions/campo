@@ -93,6 +93,24 @@ def test_each_lane_runs_one_label_and_offline_has_no_network():
     assert "ubuntu" not in json.dumps(configs)
 
 
+def test_every_job_sees_the_docs_check_switch():
+    for runner in RUNNERS:
+        on = runner_vm.runner_config(3000, runner, TAGS)
+        off = runner_vm.runner_config(3000, runner, TAGS, docs=False)
+        assert on["runner"]["envs"] == {actions.DOCS_SWITCH: "on"}
+        assert off["runner"]["envs"] == {actions.DOCS_SWITCH: "off"}
+    seed = runner_vm.seed_config(
+        3000, RUNNERS, {"tags": TAGS, "ids": IDS, "docs": False}, "f" * 64, None
+    )
+    configs = [
+        json.loads(item["content"])
+        for item in seed["write_files"]
+        if item["path"].endswith(".yml")
+    ]
+    assert configs
+    assert all(c["runner"]["envs"][actions.DOCS_SWITCH] == "off" for c in configs)
+
+
 def test_the_seed_has_no_login_and_verifies_before_starting():
     seed = runner_vm.seed_config(
         3000, RUNNERS, {"tags": TAGS, "ids": IDS}, "f" * 64, None

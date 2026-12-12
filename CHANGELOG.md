@@ -4,6 +4,21 @@
 
 The owner must approve the first public release.
 
+- Give every managed agent a default plain-English writing rule. Peers get it in the
+  manager brief, the lead in its instructions, and the lead copies it to the teammates
+  it hires. Agents also read their checkout's `AGENTS.md` for project writing rules. The
+  lead gets the rule at the next apply. Teammates hired before the upgrade keep their
+  current instructions; add the rule to them by hand if they should follow it.
+- Add a repository starter (`examples/repository/`): `AGENTS.md` writing rules, a
+  glossary and an offline Vale check that finds unknown words, rejected terms, listed
+  jargon and acronyms used before their full words.
+- Run that check for any repository admitted to Forgejo Actions. The check image's new
+  `campo-check docs` command runs Vale on the exact commit with the repository's own
+  `.vale.ini`, or the starter's settings when it has none. The Campo check workflow and
+  the starter's `.forgejo/workflows/docs.yml` post the result as an advisory
+  `campo/docs` status, which never changes `campo/check`. The sandbox YAML's
+  `actions.docs_check` (default `true`) turns it off. Upgrade: rebuild the check image,
+  record its new pin, and recreate the Runner VM.
 - Let a sandbox opt in to internet access with a top-level `internet_access: true`
   (default `false`). The guest firewall then lets the lead and worker containers reach
   public addresses while keeping private, link-local and cloud-metadata addresses

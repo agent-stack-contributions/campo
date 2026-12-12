@@ -6,3 +6,5 @@ Keep credentials and secret files outside the repository.
 - [`sandbox/`](sandbox/) — YAML configurations for local and reference Campo sandboxes
   (`campo sandbox apply`).
 - [`host/`](host/) — Organization and role inventories for host Ansible deployments.
+- [`repository/`](repository/) — Writing rules, a glossary and a Vale check to copy into
+  a project repository.

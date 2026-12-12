@@ -21,6 +21,11 @@ FILE = "actions-policy.json"
 CHECK = "campo/check"
 # Advisory, runs on the admitted network lane, may report "not run".
 ONLINE = "campo/security-online"
+# Advisory plain-English check of the repository's Markdown (CAM-217). It never
+# changes CHECK; the delivery policy may list it as a required context.
+DOCS = "campo/docs"
+# The Runner passes `actions.docs_check` to every job as this variable.
+DOCS_SWITCH = "CAMPO_DOCS_CHECK"
 WORKFLOWS = ".forgejo/workflows"
 # Changing these changes what the check proves, so Forgejo must treat them as protected.
 PROTECTED_PATTERN = ".forgejo/**"
@@ -36,7 +41,7 @@ ALIAS = re.compile(r"[a-z][a-z0-9-]{0,39}")
 
 def parse(value: object) -> dict[str, Any]:
     """Validate the YAML `actions` key. Absent or empty repositories means off."""
-    conf = settings.mapping(value, {"repositories", "runner"}, "actions")
+    conf = settings.mapping(value, {"repositories", "runner", "docs_check"}, "actions")
     repositories = conf.get("repositories", [])
     if not isinstance(repositories, list):
         raise ValueError("actions.repositories must be a list of repository aliases")
@@ -53,7 +58,19 @@ def parse(value: object) -> dict[str, Any]:
     # Bounds match the companion VM capacity budget documented on DEFAULT_RUNNER.
     settings.integer(runner["cpus"], 1, 3, "actions.runner.cpus")
     settings.integer(runner["memory_gib"], 2, 8, "actions.runner.memory_gib")
-    return {"repositories": list(repositories), "runner": runner}
+    parsed: dict[str, Any] = {"repositories": list(repositories), "runner": runner}
+    # Saved only when set, so an unchanged YAML keeps the saved policy that an
+    # older release can still read.
+    if "docs_check" in conf:
+        if not isinstance(conf["docs_check"], bool):
+            raise ValueError("actions.docs_check must be true or false")
+        parsed["docs_check"] = conf["docs_check"]
+    return parsed
+
+
+def docs_check(conf: dict[str, Any] | None) -> bool:
+    """The plain-English docs check runs unless the YAML sets docs_check: false."""
+    return bool((conf or {}).get("docs_check", True))
 
 
 def require_runner_host(

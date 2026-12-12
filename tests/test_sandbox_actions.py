@@ -125,3 +125,23 @@ def test_the_qualified_fixture_has_no_remote_actions():
         "remote actions" in p
         for p in actions.audit_workflow(".forgejo/workflows/f.yml", text)
     )
+
+
+def test_the_docs_check_is_on_unless_the_yaml_turns_it_off(tmp_path, monkeypatch):
+    monkeypatch.setattr(actions, "require_runner_host", lambda conf: conf)
+    default = load(tmp_path, "actions:\n  repositories: [campo]\n")["actions"]
+    # Unset stays unsaved, so an older release can still read the saved policy.
+    assert "docs_check" not in default
+    assert actions.docs_check(default) is True
+    assert actions.docs_check(None) is True
+    off = load(tmp_path, "actions:\n  repositories: [campo]\n  docs_check: false\n")
+    assert off["actions"]["docs_check"] is False
+    assert actions.docs_check(off["actions"]) is False
+    actions.save(tmp_path, off["actions"])
+    assert actions.opted_in(tmp_path, "campo")
+
+
+@pytest.mark.parametrize("value", ["yes", "1", "'off'", "null"])
+def test_a_docs_check_that_is_not_a_boolean_is_refused(tmp_path, value):
+    with pytest.raises(ValueError, match="docs_check"):
+        load(tmp_path, f"actions:\n  docs_check: {value}\n")

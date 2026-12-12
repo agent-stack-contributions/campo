@@ -1,0 +1,23 @@
+# An acronym needs its full words earlier in the same file, written as
+# "Full Words (ACRONYM)". Vale's `conditional` rule matches every `first`
+# against the definitions that `second` finds.
+extends: conditional
+message: "Spell out '%s' the first time you use it, for example 'Full Words (FW)'."
+level: warning
+ignorecase: false
+first: '\b([A-Z]{3,5})\b'
+second: '(?:\b[A-Za-z][a-z]+ )+\(([A-Z]{3,5})\)'
+# Acronyms most readers already know. Add or remove to suit the audience.
+exceptions:
+  - API
+  - CPU
+  - CSV
+  - HTML
+  - HTTP
+  - HTTPS
+  - JSON
+  - PDF
+  - SQL
+  - URL
+  - USB
+  - YAML

@@ -1003,6 +1003,7 @@ actions:
   runner: # optional bounds for the Runner VM
     cpus: 2 # 1 to 3
     memory_gib: 4 # 2 to 8
+  docs_check: true # optional; false turns off the campo/docs check
 ```
 
 For a named repository, `sync` and `export` require Actions on and restrict Runners to
@@ -1013,7 +1014,9 @@ one. Admitting a repository doesn't start a Runner or change live branch protect
 operator does both outside the workers, after the maintenance window in
 `docs/forgejo-production.md`. Removing the name turns Actions off and deletes the
 repository's Runner registrations the next time Campo prepares it. Remove the key before
-downgrading to a release that doesn't know it.
+downgrading to a release that doesn't know it. The same goes for `docs_check`, which
+[Add plain-English rules to a repository](#add-plain-english-rules-to-a-repository)
+describes.
 
 ### Run the delivery reconciler
 
@@ -1061,7 +1064,8 @@ lane, with no network, no token and no Docker socket, and writes a machine-reada
 report to the same volume. The third job reads the offline job's exit code and posts the
 `campo/check` commit status with `VERIFIER_TOKEN`. Exit 0 posts `success`, exit 1 posts
 `failure`, and an unusable environment posts `error`. A missing status keeps the merge
-held.
+held. The offline job also runs the plain-English docs check and the third job posts its
+result as a separate `campo/docs` status, which never changes `campo/check`.
 
 The Runner operator admits the volume pattern in the Runner's `valid_volumes` and
 registers both lanes with the pinned check image (`docs/quality.md`).
@@ -1124,6 +1128,45 @@ Cut over in this order: release with this code, opt the repository in, start the
 complete two native deliveries, then require `campo/check` in branch protection. To back
 out, remove `campo/check` from branch protection first, then run
 `runner destroy --withdraw` and remove the opt-in.
+
+### Add plain-English rules to a repository
+
+Every managed agent gets a default writing rule: plain English, short sentences, and
+each term or acronym explained the first time it appears. The rule also tells agents to
+read the `AGENTS.md` of their checkout, so each repository can set its own words.
+
+Copy the [repository starter](../examples/repository/README.md) into an imported
+repository to give it those rules, a glossary and a [Vale](https://vale.sh) check for
+unexplained jargon. Edit the glossary, the accepted terms and each rule's level in the
+repository itself.
+
+The pinned check image runs that check for any repository admitted to Forgejo Actions.
+Its `campo-check docs` command checks every tracked Markdown file of the exact commit on
+the offline lane. A repository's own `.vale.ini` decides the rules. A repository without
+one gets the starter's settings from the image: unknown words, listed jargon and
+unexplained acronyms warn, and words from the starter's reject list fail.
+
+To run it, copy the starter's `.forgejo/workflows/docs.yml` into the repository. It
+posts the `campo/docs` commit status: `success` with no error-level finding, `failure`
+with one or more, and `error` when the check can't give a verdict. The check workflow of
+the Campo repository posts it too. Campo doesn't commit the file for you, because the
+sandbox's `main` must stay a copy of your source history (see
+[Refresh an imported repository](#refresh-an-imported-repository)).
+
+`campo/docs` is advisory: it never changes `campo/check`, so it can't loosen or block
+the merge gate. To make it block a merge, list it as a required status in the
+repository's delivery policy (`docs/forgejo-delivery.md`).
+
+The check is on by default. Turn it off for every repository in the sandbox with
+`actions.docs_check: false` (see
+[Opt a repository in to Forgejo Actions](#opt-a-repository-in-to-forgejo-actions)), then
+recreate the Runner VM. The Runner passes the setting to each job as `CAMPO_DOCS_CHECK`,
+and with `off` the workflow posts no `campo/docs`. If branch protection requires
+`campo/docs`, remove it there first, or merges wait for a status that never comes. To
+turn it off for one repository, delete its `docs.yml`.
+
+The `docs` command arrives with a new check image. Rebuild the image and record its pin
+(`docs/quality.md`) before a Runner can run it, then recreate the Runner VM.
 
 ### Refresh an imported repository
 
