@@ -3,8 +3,8 @@
 Doctor reads the saved team policy and probes the same expectations apply sets up: each
 role's Forgejo access, the Paperclip review gate and the check environment. When the
 sandbox's `delivery:` block enables the delivery reconciler, it also checks the
-reconciler timer and its environment file. Doctor calls the shared Forgejo access rules
-in `control_plane.forgejo_access.check`.
+reconciler timer and its environment file. It reads the standing lead credential
+status written by the guest access timer without reading the lead token.
 
 Doctor signs in as the Paperclip owner (creating a server-side session) to read project
 and agent state. The file-folder checks try to write and remove a probe file. Other
@@ -22,13 +22,14 @@ import os
 import re
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
-from uuid import UUID
 
 from control_plane.forgejo_access import check
 from control_plane.sandbox import delivery, file_checks, organization, sync_review, team
+from control_plane.sandbox.access_check import doctor_result
 from control_plane.sandbox.doctor_checks import disk_results, network_results
 from control_plane.sandbox.doctor_models import model_results
 from control_plane.sandbox.doctor_result import Result as Result
@@ -378,8 +379,6 @@ def worker_docker_host() -> str | None:
 
 def collect(directory: Path) -> list[Result]:
     """Read the sandbox's saved team and probe it. Nothing is written."""
-    from control_plane.sandbox import lead_access  # needs the guest's Docker tooling
-
     results: list[Result] = []
     session = sync_review.owner(directory)
     if session is None:
@@ -397,17 +396,12 @@ def collect(directory: Path) -> list[Result]:
         )
     else:
         full = f"{team.ORGANIZATION}/{repository}"
-        lead = project.get("leadAgentId")
-        login = "pc-" + UUID(lead).hex if lead else None
-        try:
-            token = lead_access.profile_token()
-        except (OSError, ValueError, RuntimeError):
-            # No token: the shared check reports the credential failure for the role,
-            # and the review gate and the environment are still checked.
-            token = None
+        results.append(
+            doctor_result(
+                directory.parent, project.get("leadAgentId"), int(time.time())
+            )
+        )
         origin = forge_origin()
-        roles = {"developer": (token, login)}
-        results += access_results(origin, full, roles)
         try:
             rules = organization.merge_rules(
                 forgejo_operator(directory, origin),

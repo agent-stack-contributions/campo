@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from control_plane.sandbox import (
+    access_check,
     actions,
     approvals,
     board,
@@ -239,8 +240,7 @@ def model_only(request: dict[str, Any]) -> None:
     install.play(
         scoped, tools=tools, inventory=install.PRIVATE / "model-inventory.json"
     )
-    # Ansible's hermes role rewrites the standing lead's .env from template,
-    # dropping CAMPO_FORGEJO_TOKEN unless re-enrolled.
+    # Ansible rewrites the lead .env, dropping the Forgejo token.
     lead_access.re_enroll(
         install.PRIVATE, vars_["stack_components"].get("forgejo", {}).get("endpoint")
     )
@@ -466,11 +466,11 @@ def apply_sandbox(
             server = forge.local_forge(request["ports"]["forgejo"])
             repository_access.configure(directory, server, access)
             repository_access.refresh(directory, server)
+        access_check.apply(install.PRIVATE, request["ports"]["forgejo"])
+    current = inventory()
     if request.get("board") or (install.PRIVATE / board.ENABLED).is_file():
-        board.configure(
-            request.get("board", False), inventory(), tools_for(install.ROOT)
-        )
-    delivery.apply_guest(request, install.PRIVATE, inventory())
+        board.configure(request.get("board", False), current, tools_for(install.ROOT))
+    delivery.apply_guest(request, install.PRIVATE, current)
 
 
 if __name__ == "__main__":

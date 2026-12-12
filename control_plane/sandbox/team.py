@@ -26,9 +26,9 @@ Slot = tuple[int, int, int]
 
 
 @contextmanager
-def deployment_lock(private: Path) -> Iterator[None]:
+def deployment_lock(private: Path, *, blocking: bool = True) -> Iterator[None]:
     with (private / "team-deployment.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        fcntl.flock(lock, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
         yield
 
 

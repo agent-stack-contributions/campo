@@ -148,24 +148,44 @@ def retire(reconciler: "Reconciler") -> None:
         memberships(reconciler, remove_all=True)
 
 
+def check_repair_grant(reconciler: "Reconciler") -> None:
+    e = reconciler.e
+    if e.version != 2 or not e.grants or not reconciler.account(create=False):
+        raise Refusal("Repair requires an existing shared grant and account")
+    for repository, roles in team_map(reconciler).items():
+        for role, team_id in roles.items():
+            path = f"/api/v1/teams/{team_id}/members/{e.login}"
+            status, _ = reconciler.forge.call("GET", path, ok=(200, 404))
+            if (status == 200) != (e.grants.get(repository) == role):
+                raise Refusal(
+                    "Forgejo membership changed; apply the approved grant first"
+                )
+
+
 def enroll(
     reconciler: "Reconciler",
     load: Callable[[], str | None],
     store: Callable[[str], None],
+    *,
+    repair_only: bool = False,
 ) -> None:
     e = reconciler.e
     check_teams(reconciler)
-    if not expected(reconciler):
+    if repair_only:
+        check_repair_grant(reconciler)
+    elif not expected(reconciler):
         retire(reconciler)
         return
-    reconciler.account(create=True)
+    else:
+        reconciler.account(create=True)
     rows = managed_tokens(reconciler)
     name = e.token_name
     if e.version == 1 and any(t["name"] != name for t in rows):
         raise Refusal(
             "Existing enrollment differs; retire the original grant before changing it"
         )
-    memberships(reconciler)
+    if not repair_only:
+        memberships(reconciler)
     value = load()
     matching = [
         t

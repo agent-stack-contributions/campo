@@ -39,12 +39,13 @@ def aliases(directory: Path) -> set[str]:
 def validate_aliases(access: dict[str, Any] | None, admitted: set[str]) -> None:
     if len(admitted) > config.policy.MAX_REPOSITORIES:
         raise ValueError("At most 20 repositories can be admitted to the team.")
-    if access is None:
+    rules = (access or {}).get("repositories")
+    if rules is None:
         if len(admitted) > 1:
             raise ValueError(
                 "Multiple repositories require explicit forge.access rules."
             )
-    elif set(access["repositories"]) != admitted:
+    elif set(rules) != admitted:
         raise ValueError(
             "forge.access needs exactly one rule per admitted repository alias."
         )
@@ -53,7 +54,8 @@ def validate_aliases(access: dict[str, Any] | None, admitted: set[str]) -> None:
 def validate_subjects(
     directory: Path, access: dict[str, Any] | None, agents: list[dict[str, Any]]
 ) -> None:
-    if access is None:
+    rules = (access or {}).get("repositories")
+    if rules is None:
         return
     seed_file = directory / organization.SEED
     seed = json.loads(seed_file.read_text()) if seed_file.is_file() else {}
@@ -65,7 +67,7 @@ def validate_subjects(
         if isinstance(identity, str) and isinstance(role, str):
             identities[identity] = role
     roles = set(identities.values())
-    for rule in access["repositories"].values():
+    for rule in rules.values():
         for role in config.ROLES:
             unknown = set(rule[role]) - roles | (
                 set(rule["identities"].get(role, [])) - identities.keys()
@@ -213,16 +215,6 @@ def configure(
         "stateDirectory": "/var/lib/campo/forgejo-access",
         "companies": {company: projects},
     }
-    if access is None and existing.get("version") != 2:
-        row = projects[project]
-        if "teams" not in row:
-            row.update(
-                teams={"developer": team.repository_team(forge, row["repo"])},
-                roles={},
-                defaultRole="developer",
-            )
-        atomic_json(directory / FILE, common)
-        return
     probe = setup(directory, forge)
     for row in projects.values():
         row["teams"] = {
@@ -230,13 +222,13 @@ def configure(
             for role in sorted(config.ROLES)
         }
     targets = {f"{team.ORGANIZATION}/{alias}" for alias in repositories}
+    configured = (access or {}).get("repositories")
     rules = (
-        {
-            f"{team.ORGANIZATION}/{alias}": rule
-            for alias, rule in access["repositories"].items()
+        None
+        if configured is None
+        else {
+            f"{team.ORGANIZATION}/{alias}": rule for alias, rule in configured.items()
         }
-        if access is not None
-        else None
     )
     atomic_json(
         directory / FILE,
