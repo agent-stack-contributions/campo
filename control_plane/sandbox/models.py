@@ -91,6 +91,27 @@ def connection(value: object, directory: Path) -> dict[str, Any]:
     return result
 
 
+def host_connection(value: object, directory: Path) -> dict[str, Any]:
+    from control_plane.sandbox.tool_probe import POLICY, ProbeError, release
+
+    raw = settings.mapping(value, CONNECTION | POLICY, "host connection")
+    policy = {field: raw[field] for field in POLICY.intersection(raw)}
+    if "min_litellm_version" in policy:
+        try:
+            release(policy["min_litellm_version"])
+        except ProbeError as error:
+            raise ValueError(str(error)) from None
+    if (
+        "fail_closed_budget_enforcement" in policy
+        and type(policy["fail_closed_budget_enforcement"]) is not bool
+    ):
+        raise ValueError("fail_closed_budget_enforcement must be true or false.")
+    return (
+        connection({k: v for k, v in raw.items() if k not in policy}, directory)
+        | policy
+    )
+
+
 def behavior(raw: dict[str, Any]) -> dict[str, Any]:
     name = raw.get("name")
     if not isinstance(name, str) or not re.fullmatch(
@@ -121,7 +142,11 @@ def resolve_model(
     if "connection" in raw:
         if not isinstance(alias, str) or alias not in connections:
             raise ValueError("The model names an unknown host connection.")
-        base = connections[alias].copy()
+        base = {
+            key: connections[alias][key]
+            for key in CONNECTION
+            if key in connections[alias]
+        }
     override = connection({key: raw[key] for key in raw.keys() & CONNECTION}, directory)
     if "port" in override and "endpoint" in base:
         scheme, host, _ = origin(base["endpoint"])

@@ -106,7 +106,11 @@ def test_host_request_sends_only_tool_keys_and_validated_addresses(
         }
     }
     plan = project_tools.delivery_request(config, "model")["hosted_tools"]
-    assert plan["llm"] == hosted(4000, {"lead": "fixture-grant"}, identities=("lead",))
+    assert plan["llm"] == hosted(
+        4000, {"lead": "fixture-grant"}, identities=("lead",)
+    ) | {
+        "probe": {"api": "openai", "policy": {}},
+    }
     assert plan["score"]["url"] == "https://10.2.3.4:4443/score"
     assert str(key) not in json.dumps(plan)
     key.chmod(0o644)

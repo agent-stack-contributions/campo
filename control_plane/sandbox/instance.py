@@ -119,9 +119,9 @@ class Sandbox(SandboxVM):
     def _supports(self, source: str, feature: str) -> bool:
         try:
             self.guest(*entrypoint(source, "check", feature), data=b"")
+            return True
         except subprocess.CalledProcessError:
             return False
-        return True
 
     def doctor(self) -> None:
         """Run the read-only checks in the guest. Its report streams to the terminal."""
@@ -133,9 +133,11 @@ class Sandbox(SandboxVM):
             raise RuntimeError(
                 "This sandbox's Campo revision has no doctor. Upgrade it."
             )
-        # Send the saved `delivery:` block so doctor can check the reconciler the
-        # operator asked for.
         request: dict[str, Any] = {}
+        if config.get("project_tools"):
+            if not self._supports(source, "doctor_tools"):
+                raise RuntimeError("Upgrade Campo to run hosted tool checks in doctor.")
+            request["tool_names"] = sorted(config["project_tools"])
         if config.get("delivery"):
             request["delivery"] = config["delivery"]
         if config.get("files"):
@@ -260,7 +262,7 @@ class Sandbox(SandboxVM):
                 source=source,
             )
 
-    def manage(
+    def manage(  # noqa: PLR0913 -- separate checked tool payload from model keys
         self,
         config: dict[str, Any],
         mode: str,
@@ -268,13 +270,15 @@ class Sandbox(SandboxVM):
         key: str | None = None,
         model_keys: dict[str, str | None] | None = None,
         capture: bool = False,
+        hosted: dict[str, Any] | None = None,
     ) -> bytes:
         source = self.source(config)
-        hosted_tools = project_tools.delivery_request(config, mode)
+        if hosted is None:
+            hosted = project_tools.delivery_request(config, mode)
         existing = self.state.exists() and self.read().get("project_tools")
         if (
             mode in project_tools.APPLY_MODES
-            and (hosted_tools or existing)
+            and (hosted or existing)
             and not self._supports(source, "tool_delivery")
         ):
             raise RuntimeError(
@@ -296,7 +300,7 @@ class Sandbox(SandboxVM):
                         self.name.removeprefix("campo-"), config.get("access")
                     ),
                     **models.delivery_request(config, model_keys),
-                    **hosted_tools,
+                    **hosted,
                     "organization": config.get("organization"),
                     "board": config.get("board", False),
                     "internet_access": config.get("internet_access", False),

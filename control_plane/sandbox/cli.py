@@ -127,6 +127,7 @@ def main() -> None:
             sub.add_argument("file", nargs="?", type=Path)
         if action in ("apply", "preflight"):
             sub.add_argument("file", type=Path)
+        if action == "apply":
             sub.add_argument(
                 "--build-local",
                 action="store_true",

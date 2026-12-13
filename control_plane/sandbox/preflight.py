@@ -294,6 +294,27 @@ def model_results(config: dict[str, Any]) -> list[Result]:
     return [Result("model routes", "configured", True, "every route answered")]
 
 
+def hosted_tool_results(config: dict[str, Any]) -> list[Result]:
+    """Check hosted tool grants and gateway readiness from the host."""
+    from control_plane.sandbox import tool_preflight
+
+    if not config.get("project_tools"):
+        return []
+    try:
+        tool_preflight.check(config)
+    except (RuntimeError, ValueError, OSError, KeyError) as error:
+        return [
+            Result(
+                "hosted tools",
+                "configured",
+                False,
+                str(error),
+                "Fix the hosted tool gateway or grant keys, then run preflight again.",
+            )
+        ]
+    return [Result("hosted tools", "configured", True, "every grant check passed")]
+
+
 def host_results(lab: "Sandbox", config: dict[str, Any]) -> list[Result]:
     """Every check that blocks an apply, without the model routes."""
     results = [kvm_result(), *tool_results(lab.lima)]
@@ -313,7 +334,9 @@ def run(lab: "Sandbox", file: Path) -> None:
     from control_plane.sandbox.lifecycle import sandbox_settings
 
     config = sandbox_settings(lab, file)
-    results = host_results(lab, config) + model_results(config)
+    results = (
+        host_results(lab, config) + model_results(config) + hosted_tool_results(config)
+    )
     for result in results:
         print(result, flush=True)
     failed = [result for result in results if not result.ok]

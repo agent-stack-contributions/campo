@@ -109,12 +109,16 @@ async function gatewayStart() {
 """
 
 
-def slot_container(slot: dict[str, Any]) -> str:
-    """Name the worker container of a slot from its Dashboard token file."""
+def slot_uid(slot: dict[str, Any]) -> str:
+    """Read the worker UID from the slot's Dashboard token file name."""
     match = TOKEN_FILE.fullmatch(str(slot["adminTokenFile"]).rsplit("/", 1)[-1])
-    if match is None:
+    if match is None or int(match["uid"]) == 0:
         raise RuntimeError("The slot's Dashboard token file has an unexpected name.")
-    return container("paperclip", "slot-" + match["uid"])
+    return match["uid"]
+
+
+def slot_container(slot: dict[str, Any]) -> str:
+    return container("paperclip", "slot-" + slot_uid(slot))
 
 
 def query(profile: str) -> str:

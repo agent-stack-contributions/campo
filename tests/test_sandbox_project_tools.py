@@ -7,7 +7,14 @@ from typing import Any
 import pytest
 from jsonschema import Draft202012Validator
 
-from control_plane.sandbox import lifecycle, project_tools, settings, state
+from control_plane.sandbox import (
+    lifecycle,
+    project_tools,
+    settings,
+    state,
+    tool_preflight,
+    tool_probe,
+)
 from tests.test_sandbox_lifecycle import OLD, lab  # noqa: F401 (fixture)
 from tests.test_sandbox_state import M2
 
@@ -185,6 +192,7 @@ def test_applied_grants_survive_state_round_trip_and_are_removed_on_reapply(
     lab,  # noqa: F811
     tmp_path,
     capsys,
+    monkeypatch,
 ):
     v2 = state.v1_to_v2(M2.copy()) | {"state_version": 2}
     migrated = state.migrate(v2)
@@ -200,6 +208,9 @@ def test_applied_grants_survive_state_round_trip_and_are_removed_on_reapply(
     file = tmp_path / "sandbox.yml"
     settings.atomic_json(file, {"revision": OLD, "project_tools": {"llm": OPENAI}})
 
+    monkeypatch.setattr(tool_probe, "readiness", lambda *_: None)
+    monkeypatch.setattr(tool_preflight, "grant_limits", lambda *_: "project")
+    monkeypatch.setattr(tool_probe, "endpoint", lambda *_: None)
     lifecycle.apply(lab, file)
     expected = {"llm": OPENAI | {"grants": {"lead": str(key)}}}
     saved = lab.state.read_text()
