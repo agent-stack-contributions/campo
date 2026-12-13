@@ -10,6 +10,7 @@ from control_plane.sandbox.services import Api
 # The merge account `delivery.autonomous_merge` adds; see `sandbox.merger`.
 MERGER = "campo-merge"
 SEED = "organization.json"
+PEER_OPTIONS = ("access", "seniority", "model")
 
 
 def save(directory: Path, seed: dict[str, Any]) -> None:
@@ -94,14 +95,13 @@ def merge_rules(forge: Api, path: str) -> dict[str, Any]:
 def peer_spec(peer: dict[str, Any]) -> dict[str, Any]:
     """A seeded peer as a hire request in the shared staffing shape.
 
-    Give the peer a `reports_to` (a Paperclip agent id) to choose its manager,
-    the way `staff add --reports-to` does; leave it out and Paperclip places it.
+    The hiring caller resolves the portable `reports_to` identity to an agent ID.
     """
     spec: dict[str, Any] = {
         "identity": peer["id"],
         "role": peer.get("role", staffing.PEER_ROLE),
         "name": peer["name"],
-        "reports_to": peer.get("reports_to"),
+        "reports_to": None,
     }
     if peer.get("instructions") is not None:
         spec["instructions"] = peer["instructions"]
@@ -110,9 +110,16 @@ def peer_spec(peer: dict[str, Any]) -> dict[str, Any]:
             "canCreateAgents": bool(peer["can_hire"]),
             "canAssignTasks": True,
         }
-    for key in ("seniority", "model", "access"):
+    for key in PEER_OPTIONS:
         if peer.get(key) is not None:
             spec[key] = peer[key]
+    return spec
+
+
+def hire_spec(peer: dict[str, Any], agents: list[dict[str, Any]]) -> dict[str, Any]:
+    spec = peer_spec(peer)
+    if peer.get("reports_to") is not None:
+        spec["reports_to"] = staffing.live_agent(agents, peer["reports_to"])["id"]
     return spec
 
 
@@ -120,7 +127,10 @@ def native_peer(
     api: Api, company: str, peer: dict[str, Any], directory: Path | None = None
 ) -> dict[str, Any]:
     """Seed one peer through the shared staffing path."""
-    return staffing.hire(api, company, peer_spec(peer), directory=directory)
+    agents = (
+        api.call(f"/api/companies/{company}/agents") if peer.get("reports_to") else []
+    )
+    return staffing.hire(api, company, hire_spec(peer, agents), directory=directory)
 
 
 def enroll(directory: Path, forge: Api, repository: str) -> None:
