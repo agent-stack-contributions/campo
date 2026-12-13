@@ -1,0 +1,161 @@
+"""Check install timing and recovery without starting a VM."""
+
+import json
+import os
+import subprocess
+import sys
+import time
+from unittest.mock import Mock, call
+
+import pytest
+
+from control_plane.sandbox import (
+    capacity,
+    cli,
+    install,
+    install_time,
+    instance,
+    packages,
+    services,
+    team,
+    vault,
+    vm,
+)
+
+
+def test_install_waits_scale(monkeypatch):
+    monkeypatch.delenv(install_time.ENV, raising=False)
+    default = install_time.current()
+    assert (default.total, default.service, default.plugin) == (1800, 900, 120)
+    assert (default.hermes, default.dashboard) == (180, 120)
+    monkeypatch.setenv(install_time.ENV, "3600")
+    slow = install_time.current()
+    assert (slow.total, slow.service, slow.plugin) == (3600, 1800, 240)
+    assert (slow.hermes, slow.dashboard) == (360, 240)
+
+
+@pytest.mark.parametrize("value", ["299", "7201", "30m", "-1", "1.5"])
+def test_apply_rejects_bad_install_timeout(value, monkeypatch, capsys):
+    argv = ["campo", "sandbox", "apply", "work", "work.yml", "--install-timeout", value]
+    monkeypatch.setattr(sys, "argv", argv)
+    with pytest.raises(SystemExit) as error:
+        cli.main()
+    assert error.value.code == 2
+    assert "300 to 7200 seconds" in capsys.readouterr().err
+
+
+def test_apply_accepts_install_timeout(monkeypatch):
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["campo", "sandbox", "apply", "work", "work.yml", "--install-timeout", "3600"],
+    )
+    operate = Mock()
+    monkeypatch.setattr(cli, "operate", operate)
+    cli.main()
+    assert operate.call_args.args[1].install_timeout == 3600
+
+
+def test_forgejo_wait_polls_for_the_bundled_plugin(monkeypatch):
+    monkeypatch.setenv(install_time.ENV, "3600")
+    api = Mock()
+    api.call.side_effect = [
+        [{"pluginKey": "other"}],
+        [{"pluginKey": "campo.forgejo-agent-access"}],
+    ]
+    wait = Mock(wraps=services.wait)
+    monkeypatch.setattr(services, "wait", wait)
+    monkeypatch.setattr(time, "sleep", Mock())
+    services.wait_for_forgejo_plugin(api)
+    assert wait.call_args.kwargs["timeout"] == 240
+    assert api.call.call_args_list == [call("/api/plugins?status=ready")] * 2
+
+
+def test_first_apply_uses_fresh_docker_login(tmp_path, monkeypatch):
+    lab = vm.SandboxVM("limactl", tmp_path, "campo-work")
+    lab.install_waits = install_time.Waits(3600)
+    run = Mock(side_effect=[b"", b"ubuntu sudo", b"", b"", b""])
+    monkeypatch.setattr(lab, "run", run)
+    monkeypatch.setattr(lab, "shutdown_for_snapshot", lambda: lab.guest("docker", "ps"))
+    lab.finish_guest_boot()
+    lab.guest("docker", "info")
+    assert run.call_args_list[0].args[-3:] == ("cloud-init", "status", "--wait")
+    assert run.call_args_list[0].kwargs["timeout"] == 3600
+    assert run.call_args_list[2].args[-4:] == ("sg", "docker", "-c", "exec docker ps")
+    assert run.call_args_list[3] == call(
+        "start", "--tty=false", "--timeout=3600s", "campo-work", timeout=3630
+    )
+    assert run.call_args_list[4].args[-2:] == ("docker", "info")
+    assert "sg" not in run.call_args_list[4].args
+
+
+def test_retry_keeps_login_with_docker_group(tmp_path, monkeypatch):
+    lab = vm.SandboxVM("limactl", tmp_path, "campo-work")
+    guest = Mock(side_effect=[b"", b"ubuntu docker"])
+    shutdown = Mock()
+    monkeypatch.setattr(lab, "guest", guest)
+    monkeypatch.setattr(lab, "shutdown_for_snapshot", shutdown)
+    lab.finish_guest_boot()
+    shutdown.assert_not_called()
+
+
+def test_partial_install_restores_saved_egress_before_model_check(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(install, "PRIVATE", tmp_path)
+    monkeypatch.setattr(os, "umask", Mock())
+    (tmp_path / "installed").touch()
+    (tmp_path / install.INTERNET_MARKER).touch()
+    operations = Mock()
+    monkeypatch.setattr(install, "rewrite_firewall", operations.firewall)
+    monkeypatch.setattr(install, "verify_installed_model", operations.model)
+    install.main({}, image=None)
+    assert operations.mock_calls == [call.firewall(tmp_path), call.model(None, None)]
+
+
+def test_guest_call_passes_install_timeout_env_and_limit(tmp_path, monkeypatch):
+    box = instance.Sandbox("limactl", tmp_path, "work")
+    box.install_waits = install_time.Waits(3600)
+    guest = Mock(return_value=b"")
+    monkeypatch.setattr(box, "guest", guest)
+    box.manage(
+        {"revision": "a" * 40, "ports": {"paperclip": 3100}, "vm": {"base": ""}},
+        "install",
+    )
+    argv = guest.call_args.args
+    assert argv[:2] == ("env", "CAMPO_INSTALL_TIMEOUT=3600")
+    assert guest.call_args.kwargs["timeout"] == 3630
+
+
+def test_capacity_unit_and_deploy_use_install_timeout_env(tmp_path, monkeypatch):
+    monkeypatch.setenv(install_time.ENV, "3600")
+    run = Mock()
+    monkeypatch.setattr(install, "run", run)
+    capacity.enable(tmp_path / "root", tmp_path / "private", tmp_path / "state")
+    service_call = next(
+        entry
+        for entry in run.call_args_list
+        if entry.args[-1].endswith("campo-hermes-capacity@.service")
+    )
+    assert "Environment=CAMPO_INSTALL_TIMEOUT=3600\n" in service_call.kwargs["data"]
+
+    private = tmp_path / "private"
+    state = tmp_path / "state"
+    (private / "team").mkdir(parents=True)
+    (state / "paperclip").mkdir(parents=True)
+    (state / "paperclip" / "site.compose.yaml").write_text("{}")
+    (private / "paperclip.compose.json").write_text(json.dumps({"services": {}}))
+    monkeypatch.setattr(install, "read_inventory", lambda _path: {})
+    monkeypatch.setattr(vault, "worker_paths", lambda _state, _inv: [])
+    monkeypatch.setattr(
+        team,
+        "register_services",
+        lambda *_args, **_kwargs: ("worker-1010", "dashboard-1010"),
+    )
+    monkeypatch.setattr(packages, "update_overlay", Mock())
+    sub = Mock()
+    monkeypatch.setattr(subprocess, "run", sub)
+    capacity.deploy(private, state, tmp_path / "source", (1010, 18810, 19110))
+    args = sub.call_args.args[0]
+    assert args[args.index("--wait-timeout") + 1] == "240"
+    assert sub.call_args.kwargs["timeout"] == 270

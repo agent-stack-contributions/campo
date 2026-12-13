@@ -13,6 +13,7 @@ from control_plane.sandbox import (
     access,
     approvals,
     file_checks,
+    install_time,
     lifecycle,
     models,
     packages,
@@ -22,6 +23,7 @@ from control_plane.sandbox import (
     vault,
 )
 from control_plane.sandbox.health import check_forwarded
+from control_plane.sandbox.host_command import COMMAND_TIMEOUT
 from control_plane.sandbox.release import GUEST, entrypoint
 from control_plane.sandbox.vm import SandboxVM, command, lima_mounts
 
@@ -276,8 +278,14 @@ class Sandbox(SandboxVM):
             model_request["catalog"] = {
                 alias: models.public(route) for alias, route in catalog.items()
             }
+        argv = entrypoint(self.source(config), "guest", mode)
+        waits = self.install_waits
+        if waits.total != install_time.DEFAULT:
+            argv.insert(1, f"{install_time.ENV}={waits.total}")
+        limit = waits.total + install_time.OVERHEAD
         return self.guest(
-            *entrypoint(self.source(config), "guest", mode),
+            *argv,
+            **({"timeout": limit} if limit > COMMAND_TIMEOUT else {}),
             capture=capture,
             data=json.dumps(
                 {
@@ -394,16 +402,34 @@ class Sandbox(SandboxVM):
 
     def status(self) -> None:
         status = self.instance_status()
-        print(f"{self.name}: {status or 'VM not created'}")
-        if self.pending.exists():
-            print(f"Unfinished apply: {json.loads(self.pending.read_text())['mode']}")
-        if self.state.exists():
-            print(f"Last applied revision: {self.read()['revision']}")
-            access = "on" if self.read().get("internet_access") else "off"
-            print(f"Internet access: {access}")
-        if status == "Running" and self.state.exists():
+        print(f"{self.name}: {status or 'VM not created'}", flush=True)
+        try:
+            pending = json.loads(self.pending.read_text())
+        except FileNotFoundError:
+            pending = None
+        if pending:
+            print(f"Unfinished apply: {pending['mode']}", flush=True)
+        applied = self.state.is_file()
+        if applied:
+            config = self.read()
+            print(f"Last applied revision: {config['revision']}", flush=True)
+            internet = "on" if config.get("internet_access") else "off"
+            print(f"Internet access: {internet}", flush=True)
+        if status != "Running":
+            return
+        if applied:
             self.urls()
             self.guest(*entrypoint(self.source(self.read()), "install", "--status"))
+        elif pending and pending["mode"] == "install":
+            source = self.source(pending["target"])
+            try:
+                self.guest(*entrypoint(source, "check", "install"), data=b"")
+            except subprocess.CalledProcessError:
+                print(
+                    "Guest installer status is unavailable; its source may not be staged yet."
+                )
+            else:
+                self.guest(*entrypoint(source, "install", "--status"), data=b"")
 
     @property
     def repository_state(self) -> Path:

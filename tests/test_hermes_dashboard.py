@@ -191,13 +191,15 @@ def live(tmp_path, monkeypatch):
         "adminTokenFile": str(token),
     }
 
-    def docker(*args: str, data: str | None = None, reason: bool = False) -> str:
+    def docker(
+        *args: str, data: str | None = None, reason: bool = False, timeout: int = 60
+    ) -> str:
         result = subprocess.run(  # noqa: S603
             ["node", "-e", args[-1]],  # noqa: S607
             input=data,
             text=True,
             capture_output=True,
-            timeout=60,
+            timeout=timeout,
             check=False,
         )
         if result.returncode:

@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 from urllib.parse import urlsplit
 
-from control_plane.sandbox import vault
+from control_plane.sandbox import install_time, vault
 from control_plane.sandbox.release import PACKAGE_DIR, ROOT
 from control_plane.sandbox.services import CHAT, FORGEJO_HEALTH_PATH, STACK
 from control_plane.sandbox.settings import atomic_json, atomic_text, read_private
@@ -44,13 +44,14 @@ def config(
     chat_host = chat_authority.partition(":")[0]
     chat = f"https://{chat_host}:{ports['zulip']}"
     git = f"http://127.0.0.1:{ports['forgejo']}"
+    service_wait = install_time.current().service
     components = {
         "paperclip": {
             "endpoint": origin,
             "health_url": origin + "/api/health",
             "port": ports["paperclip"],
             "gateway_network": install.NETWORK,
-            "start_timeout": 900,
+            "start_timeout": service_wait,
             "ca_bundle_file": str(install.PRIVATE / "hermes.crt"),
         },
         "zulip": {
@@ -60,7 +61,7 @@ def config(
             "port": ports["zulip"],
             "email_host": "disabled.invalid",
             "gateway_network": install.NETWORK,
-            "start_timeout": 900,
+            "start_timeout": service_wait,
         },
         "forgejo": {
             "endpoint": git,
@@ -253,5 +254,5 @@ def play(
         cwd=root,
         env=environment,
         check=True,
-        timeout=1800,
+        timeout=install_time.current().total,
     )

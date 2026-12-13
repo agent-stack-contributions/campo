@@ -11,7 +11,7 @@ import tarfile
 from pathlib import Path
 from typing import Any
 
-from control_plane.sandbox import handoff, lifecycle, runner_vm, testenv
+from control_plane.sandbox import handoff, install_time, lifecycle, runner_vm, testenv
 from control_plane.sandbox.instance import Sandbox as Sandbox
 from control_plane.sandbox.release import GUEST as GUEST
 from control_plane.sandbox.vm import (
@@ -119,6 +119,13 @@ def main() -> None:
         if action == "apply":
             sub.add_argument("file", type=Path)
             sub.add_argument(
+                "--install-timeout",
+                type=install_timeout,
+                default=install_time.DEFAULT,
+                metavar="SECONDS",
+                help="installation command limit (default: %(default)s seconds)",
+            )
+            sub.add_argument(
                 "--keep-failed",
                 action="store_true",
                 help="leave a failed upgrade in place for inspection instead of "
@@ -183,6 +190,13 @@ def main() -> None:
     operate(parser, args)
 
 
+def install_timeout(value: str) -> int:
+    try:
+        return install_time.seconds(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from None
+
+
 def drain_timeout(value: str) -> int:
     seconds = int(value)
     if not 0 <= seconds <= MAX_DRAIN_TIMEOUT:
@@ -204,6 +218,10 @@ def operate(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     try:
         if args.action == "list":
             list_sandboxes(home, lima)
+            return
+        if args.action == "status":
+            # Apply holds the exclusive host lock. Status is read-only.
+            dispatch(Sandbox(lima or "limactl", home, "campo-" + args.name), args)
             return
         os.umask(0o077)
         home.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -229,6 +247,7 @@ def dispatch(lab: Sandbox, args: argparse.Namespace) -> None:
             lifecycle.review(lab, args.file)
             return
         case "apply":
+            lab.install_waits = install_time.Waits(args.install_timeout)
             lifecycle.apply(lab, args.file, keep_failed=args.keep_failed)
             return
         case "recover":
