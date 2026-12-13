@@ -328,6 +328,22 @@ OpenAI-compatible tool in file order. Keep `OPENAI_BASE_URL` and `OPENAI_API_KEY
 the worker profile. Those variables can change which gateway the agent itself uses. Set
 them in the environment of the child process that needs them.
 
+Run `campo-tool budget pipeline-llm` to see spend, budget limits, and remaining dollars
+for your key and its project team. The command also shows reset times and rate limits
+when the gateway reports them. It makes no paid requests and keeps your key private.
+When the gateway can't price a request up front, it can let spending go over budget.
+This includes pass-through requests. The extra spend can include the cost of requests
+already in progress and spend the gateway hasn't recorded yet. Cap both the cost of one
+request and the number of requests that can run at once. Subscription tools have no
+dollar budget. Check the tool's responses for rate limits; the helper doesn't track past
+requests.
+
+Run `campo-tool run pipeline-llm -- python pipeline.py` to give that command the address
+and key without changing the worker profile. The helper returns the command's exit code.
+Leave out the tool name to use the default workload grant: `campo-tool budget` or
+`campo-tool run -- python pipeline.py`. Naming a tool without a grant gives an error;
+the helper doesn't fall back to another tool. Run commands you trust with the key.
+
 Run `./campo sandbox preflight work work.yml` before applying, or let `apply` run these
 checks. Each HTTP grant needs its own active key. Its dollar budget and request limit
 must not exceed the tool's limits. Keys on the same gateway must share a project team
