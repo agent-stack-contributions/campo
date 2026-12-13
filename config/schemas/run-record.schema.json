@@ -1,0 +1,373 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Campo task run record",
+  "description": "One step of a task run, stored as a Paperclip issue document. Store output bytes separately.",
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "output_path": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/outputPath"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "provenance": {
+      "$ref": "#/$defs/provenance"
+    },
+    "gateway": {
+      "$ref": "#/$defs/gateway"
+    },
+    "replay": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode"],
+          "properties": {
+            "mode": {
+              "const": "exact"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode", "metrics"],
+          "properties": {
+            "mode": {
+              "const": "metrics"
+            },
+            "metrics": {
+              "type": "object",
+              "minProperties": 1,
+              "propertyNames": {
+                "$ref": "#/$defs/slug"
+              },
+              "additionalProperties": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["value", "abs_tolerance"],
+                "properties": {
+                  "value": {
+                    "type": ["number", "null"]
+                  },
+                  "abs_tolerance": {
+                    "type": "number",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "output_path", "replay"],
+  "oneOf": [
+    {
+      "required": ["provenance"]
+    },
+    {
+      "required": ["gateway"]
+    }
+  ],
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$(?![\\s\\S])"
+    },
+    "slug": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,62}$(?![\\s\\S])",
+      "not": {
+        "pattern": "(?:^|[^A-Za-z0-9])(?:[sS][kK]-[A-Za-z0-9_-]+|[gG][hH][pP]_[A-Za-z0-9]+|[gG][iI][tT][hH][uU][bB]_[pP][aA][tT]_[A-Za-z0-9_]+|[aA][pP][iI][-_][kK][eE][yY][-_][A-Za-z0-9_-]+|[bB][eE][aA][rR][eE][rR][-_][A-Za-z0-9_-]+|AKIA[A-Z0-9]{16})"
+      }
+    },
+    "identifier": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._:/@+~-]{1,200}$(?![\\s\\S])",
+      "not": {
+        "pattern": "(?:^|[^A-Za-z0-9])(?:[sS][kK]-[A-Za-z0-9_-]+|[gG][hH][pP]_[A-Za-z0-9]+|[gG][iI][tT][hH][uU][bB]_[pP][aA][tT]_[A-Za-z0-9_]+|[aA][pP][iI][-_][kK][eE][yY][-_][A-Za-z0-9_-]+|[bB][eE][aA][rR][eE][rR][-_][A-Za-z0-9_-]+|AKIA[A-Z0-9]{16})"
+      }
+    },
+    "cliVersion": {
+      "type": "string",
+      "pattern": "^(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$(?![\\s\\S])"
+    },
+    "outputPath": {
+      "type": "string",
+      "pattern": "^/opt/files/outputs/(?:(?!\\.{1,2}(?:/|$))[A-Za-z0-9._-]+/)*(?!\\.{1,2}$)[A-Za-z0-9._-]+$(?![\\s\\S])",
+      "not": {
+        "pattern": "(?:^|[^A-Za-z0-9])(?:[sS][kK]-[A-Za-z0-9_-]+|[gG][hH][pP]_[A-Za-z0-9]+|[gG][iI][tT][hH][uU][bB]_[pP][aA][tT]_[A-Za-z0-9_]+|[aA][pP][iI][-_][kK][eE][yY][-_][A-Za-z0-9_-]+|[bB][eE][aA][rR][eE][rR][-_][A-Za-z0-9_-]+|AKIA[A-Z0-9]{16})"
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "uses_llm",
+        "definition_sha256",
+        "definition_version",
+        "input_sha256",
+        "output_sha256"
+      ],
+      "properties": {
+        "definition_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "definition_version": {
+          "$ref": "#/$defs/identifier"
+        },
+        "input_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "output_sha256": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/sha256"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "uses_llm": {
+          "type": "boolean"
+        }
+      }
+    },
+    "gateway": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tool_name",
+        "kind",
+        "key_alias",
+        "uses_llm",
+        "definition_sha256",
+        "definition_version",
+        "input_sha256",
+        "output_sha256",
+        "litellm_call_ids",
+        "request_count",
+        "response_cost_usd",
+        "refusals"
+      ],
+      "properties": {
+        "tool_name": {
+          "$ref": "#/$defs/slug"
+        },
+        "kind": {
+          "enum": ["http", "cli"]
+        },
+        "model": {
+          "$ref": "#/$defs/identifier"
+        },
+        "cli_version": {
+          "$ref": "#/$defs/cliVersion"
+        },
+        "key_alias": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/slug"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "definition_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "definition_version": {
+          "$ref": "#/$defs/identifier"
+        },
+        "input_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "output_sha256": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/sha256"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "litellm_call_ids": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/identifier"
+          }
+        },
+        "request_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "response_cost_usd": {
+          "type": "string",
+          "pattern": "^(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$(?![\\s\\S])"
+        },
+        "refusals": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["rate_limit_429", "budget"],
+          "properties": {
+            "rate_limit_429": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "budget": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "endpoint_version": {
+          "$ref": "#/$defs/identifier"
+        },
+        "uses_llm": {
+          "type": "boolean"
+        }
+      },
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "cli"
+          }
+        }
+      },
+      "then": {
+        "required": ["cli_version"],
+        "properties": {
+          "endpoint_version": false
+        }
+      },
+      "else": {
+        "oneOf": [
+          {
+            "required": ["model"]
+          },
+          {
+            "required": ["endpoint_version"]
+          }
+        ],
+        "properties": {
+          "cli_version": false,
+          "key_alias": {
+            "$ref": "#/$defs/slug"
+          }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "anyOf": [
+          {
+            "required": ["gateway"],
+            "properties": {
+              "gateway": {
+                "properties": {
+                  "uses_llm": {
+                    "const": true
+                  }
+                }
+              }
+            }
+          },
+          {
+            "required": ["provenance"],
+            "properties": {
+              "provenance": {
+                "properties": {
+                  "uses_llm": {
+                    "const": true
+                  }
+                }
+              }
+            }
+          }
+        ]
+      },
+      "then": {
+        "properties": {
+          "replay": {
+            "properties": {
+              "mode": {
+                "const": "metrics"
+              }
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "replay": {
+            "properties": {
+              "mode": {
+                "const": "exact"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "output_path": {
+            "type": "null"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "gateway": {
+            "properties": {
+              "output_sha256": {
+                "type": "null"
+              }
+            }
+          },
+          "provenance": {
+            "properties": {
+              "output_sha256": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "gateway": {
+            "properties": {
+              "output_sha256": {
+                "$ref": "#/$defs/sha256"
+              }
+            }
+          },
+          "provenance": {
+            "properties": {
+              "output_sha256": {
+                "$ref": "#/$defs/sha256"
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}
