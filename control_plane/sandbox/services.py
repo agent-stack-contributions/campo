@@ -274,7 +274,6 @@ def stage_zulip_trust(directory: Path) -> None:
 
 
 def forgejo_owner(api: Api, email: str, password: str) -> None:
-    wait_for_http(api, FORGEJO_HEALTH_PATH)
     api.authenticate("owner", password)
     try:
         api.call("/api/v1/user")
@@ -318,8 +317,8 @@ def owner_setup(
     *,
     with_agent: bool,
 ) -> Agent | None:
+    # Only called from install.apply_stack() after Compose --wait, never on recovery.
     paperclip = Api(origins["paperclip"])
-    wait_for_http(paperclip, "/api/health")
     paperclip_owner(paperclip, email, token("paperclip-password"))
     company = find_or_create(paperclip, "/api/companies", "Campo Sandbox", {})["id"]
     cert = directory / "zulip.crt"
