@@ -4,6 +4,8 @@ import os
 import stat
 import tarfile
 
+import pytest
+
 from control_plane.sandbox import bundle, paperclip_cli
 
 
@@ -51,7 +53,7 @@ def test_build_copies_manifests_from_paperclip_cli_component(tmp_path, monkeypat
     commands = []
     destination = tmp_path / "cli"
 
-    def fake_run(*args):
+    def fake_run(*args: str) -> None:
         commands.append(args)
         for item in ("node_modules/.bin/paperclipai", "skills/paperclip/SKILL.md"):
             target = destination / item
@@ -64,3 +66,60 @@ def test_build_copies_manifests_from_paperclip_cli_component(tmp_path, monkeypat
         assert (destination / name).is_file()
     assert commands
     assert commands[0][0] == "docker"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [None, ".built-from", *paperclip_cli.MANIFESTS, *paperclip_cli.TOOL_FILES, "image"],
+)
+def test_cli_reuses_only_a_complete_build_with_matching_inputs(
+    change, tmp_path, monkeypatch
+):
+    from control_plane.sandbox import install
+
+    destination = tmp_path / "tool"
+    commands = []
+
+    def fake_run(*args: str) -> None:
+        commands.append(args)
+        if "--network=none" not in args:
+            for item in paperclip_cli.TOOL_FILES:
+                target = destination / item
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.touch()
+
+    monkeypatch.setattr(install, "run", fake_run)
+    paperclip_cli.build("first-image", destination)
+    if change in paperclip_cli.MANIFESTS:
+        (destination / change).write_bytes(b"not the pinned manifest")
+    elif change not in (None, "image"):
+        (destination / change).unlink()
+    paperclip_cli.build(
+        "new-image" if change == "image" else "first-image", destination
+    )
+    assert len(commands) == (2 if change is None else 4)
+
+
+def test_interrupted_cli_check_leaves_no_completion_stamp(tmp_path, monkeypatch):
+    from control_plane.sandbox import install
+
+    destination = tmp_path / "tool"
+    installs: list[tuple[str, ...]] = []
+
+    def fake_run(*args: str) -> None:
+        if "--network=none" in args:
+            if len(installs) == 1:
+                raise RuntimeError("interrupted")
+        else:
+            installs.append(args)
+            for item in paperclip_cli.TOOL_FILES:
+                target = destination / item
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.touch()
+
+    monkeypatch.setattr(install, "run", fake_run)
+    with pytest.raises(RuntimeError, match="interrupted"):
+        paperclip_cli.build("image", destination)
+    assert not (destination / ".built-from").exists()
+    paperclip_cli.build("image", destination)
+    assert len(installs) == 2

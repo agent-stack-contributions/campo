@@ -1,0 +1,6 @@
+# Patch followed by the image variants that use it, in apply order.
+hermes-readiness.patch baseline managed
+hermes-served-runtime.patch baseline managed
+hermes-cache-tokens.patch baseline managed
+hermes-run-cost.patch baseline managed
+hermes-managed-profile.patch managed

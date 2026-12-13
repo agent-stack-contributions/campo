@@ -46,21 +46,29 @@ def test_guest_entrypoint_uses_the_staged_source(tmp_path, layout):
     assert run("check", "missing", check=False).returncode == 1
 
 
-def test_package_move_preserves_prepared_input_digest():
-    files = {path: path.encode() for path in cache.INPUTS}
-    old_cli = "sandbox/paperclip_cli.py"
-    moved_cli = cache.PAPERCLIP_CLI_INPUT
-    files[old_cli] = b"def helper():\n    from sandbox.install import ROOT, run\n"
-    files[moved_cli] = files[old_cli].replace(
-        b"from sandbox.", b"from control_plane.sandbox."
-    )
+@pytest.mark.parametrize("legacy_patch_inputs", [False, True])
+def test_package_move_preserves_prepared_input_digest(legacy_patch_inputs):
+    original = b"def helper():\n    from sandbox.install import ROOT, run\n"
+    moved = original.replace(b"from sandbox.", b"from control_plane.sandbox.")
+    files = {"sandbox/paperclip_cli.py": original, cache.PAPERCLIP_CLI_INPUT: moved}
+
+    def read(path):
+        if legacy_patch_inputs and path in cache.PATCH_SERIES:
+            raise FileNotFoundError(path)
+        return files[path] if path in files else (release.ROOT / path).read_bytes()
 
     previous = cache.digest_inputs(
-        files.__getitem__, sandbox_directory=release.LEGACY_DIR
+        read,
+        sandbox_directory=release.LEGACY_DIR,
+        legacy_patch_inputs=legacy_patch_inputs,
     )
-    assert cache.digest_inputs(files.__getitem__) == previous
-    files[moved_cli] += b"    run(str(ROOT))\n"
-    assert cache.digest_inputs(files.__getitem__) != previous
+    assert (
+        cache.digest_inputs(read, legacy_patch_inputs=legacy_patch_inputs) == previous
+    )
+    files[cache.PAPERCLIP_CLI_INPUT] += b"    run(str(ROOT))\n"
+    assert (
+        cache.digest_inputs(read, legacy_patch_inputs=legacy_patch_inputs) != previous
+    )
 
 
 @pytest.mark.parametrize(

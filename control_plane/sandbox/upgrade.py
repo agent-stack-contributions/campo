@@ -56,9 +56,14 @@ def inputs(lab: "Sandbox", target: dict[str, Any]) -> Path | None:
     lab.boot(lab.read())
     lab.stage_source(target)
     if lab.manage(target, "reuse-inputs", capture=True).strip() != b"ready":
+        series = command(
+            ["git", "ls-tree", "--name-only", revision, "--", *cache.PATCH_SERIES],
+            capture=True,
+        )
         fingerprint = cache.digest_inputs(
             lambda path: command(["git", "show", f"{revision}:{path}"], capture=True),
             sandbox_directory=package_directory,
+            legacy_patch_inputs=not series,
         )
         directory = lab.state.parent / "bundles"
         directory.mkdir(mode=0o700, exist_ok=True)

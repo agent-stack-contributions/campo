@@ -1,8 +1,8 @@
 # Build the Paperclip and Hermes runtime images
 
 Use this recipe on an x86-64 Linux host with Git, Docker Engine with the build plugin.
-It uses public pinned upstream images and source, plus the patches in this directory. It
-needs network access to fetch those inputs and space for the images and temporary build
+It uses public pinned upstream images and source, plus the patches in each component's image folder.
+It needs network access to fetch those inputs and space for the images and temporary build
 archives. Set `TMPDIR` to a private disk-backed directory if the system temporary
 partition is small.
 
@@ -27,7 +27,14 @@ tips, and the observed image digests. The patches are backports: the contributio
 branches target newer upstream source than the pinned release. The baseline produces the
 same readiness changes as the live images. The unblock notification backport comes from
 [Paperclip commit 738c1011](https://github.com/henss/paperclip/commit/738c1011ffd9da9dddd68e788f5fe05b3028a90a).
-The build applies the checked-in patch to the pinned base.
+The build applies the checked-in patches to the pinned base.
+
+Each image folder has a `series` file. List each patch once, in the order it must
+apply. After each file name, list the image variants that use it, separated by
+single spaces. Blank lines and lines that start with `#` are allowed. The sandbox
+includes both lists and every listed patch in its prepared image cache key.
+Bundles made before this change cannot be reused for a revision that has the
+new lists.
 
 For the reporting-line image, `PAPERCLIP_REPORTING_LINE_MANIFEST` records the result
 from Buildx 0.39.1 and BuildKit 0.35.0. `PAPERCLIP_PRODUCTION_MANIFEST` records the
@@ -44,6 +51,11 @@ components/build/build.sh paperclip reporting-line registry.example.test/agent/p
 components/build/build.sh hermes baseline agent/hermes:baseline
 components/build/build.sh hermes managed agent/hermes:managed
 ```
+
+Hermes builds use Python 3 to record the build inputs and image variant as Docker
+labels. On a first-install retry, the sandbox reuses Hermes images only when both
+labels match. It reuses Paperclip only when the local image ID matches the pin.
+Images that do not match need a fresh build.
 
 On the Paperclip host, use the loaded image ID in
 `stack_components.paperclip.runtime_image`. If you build on a separate host, push it to
