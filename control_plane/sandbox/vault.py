@@ -50,6 +50,10 @@ FOLDERS: dict[str, dict[str, Any]] = {
 }
 # The vault first, then the file folders: a stable order for messages and mounts.
 KINDS = ("vault", "inputs", "outputs")
+# Names the worker's own folder inside the outputs folder.
+OUTPUT_HOME_ENV = "CAMPO_OUTPUT_HOME"
+# The lead's folder name; hired workers use their Compose service name.
+LEAD_OUTPUTS = "lead"
 # Operator-facing names, matching the YAML the operator wrote.
 LABELS = {
     "vault": "vault.path",
@@ -347,7 +351,19 @@ def set_requested_inventory(vars_: dict[str, Any], request: dict[str, Any]) -> N
     set_inventory(vars_, request.get("external_vault", False), file_kinds(request))
 
 
-def bind_worker(service: dict[str, Any], folders: object) -> None:
+def output_home(worker: str) -> str:
+    """The outputs folder one worker writes to; see docs/sandbox.md.
+
+    Workers run as different user IDs with umask 022, so a folder one worker
+    creates is read-only to the rest. Each worker gets its own folder instead
+    of a shared one that only some could write.
+    """
+    return f"{FOLDERS['outputs']['worker']}/{worker}"
+
+
+def bind_worker(
+    service: dict[str, Any], folders: object, worker: str | None = None
+) -> None:
     """Attach every shared folder to one worker, keeping its other binds."""
     paths = mounts(folders)
     targets = {FOLDERS[kind]["worker"] for kind in KINDS}
@@ -369,6 +385,10 @@ def bind_worker(service: dict[str, Any], folders: object) -> None:
         if any(kind == present for present, _ in paths):
             continue
         environment.pop(FOLDERS[kind]["env"], None)
+    if worker and any(kind == "outputs" for kind, _ in paths):
+        environment[OUTPUT_HOME_ENV] = output_home(worker)
+    else:
+        environment.pop(OUTPUT_HOME_ENV, None)
     if any(FOLDERS[kind]["writable"] for kind, _ in paths):
         environment["HERMES_WRITE_SAFE_ROOT"] = write_root(paths)
     else:
@@ -379,7 +399,7 @@ def update_workers(file: Path, workers: list[str], folders: object) -> None:
     if workers:
         overlay = json.loads(file.read_text())
         for worker in workers:
-            bind_worker(overlay["services"][worker], folders)
+            bind_worker(overlay["services"][worker], folders, worker)
         atomic_json(file, overlay)
 
 

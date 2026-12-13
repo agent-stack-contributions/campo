@@ -64,8 +64,8 @@ Use your project workspace URL and branch to start your own checkout.
 Set PAPERCLIP_RUN_ID to the current run ID when using the Paperclip CLI from a
 Paperclip assignment.
 Use CAMPO_VAULT, when set, to share decisions and handoffs with your teammates.
-Use CAMPO_INPUTS, when set, to read large inputs, and CAMPO_OUTPUTS, when
-set, to write large results that outlive the sandbox.
+Use CAMPO_INPUTS, when set, to read large inputs. Write lasting results in
+CAMPO_OUTPUT_HOME, your folder in CAMPO_OUTPUTS; copy teammates' files there.
 """
 # The default reuse rule (CAM-363), delivered like the writing rule. It rides on every
 # agent turn, so keep it short. Agents open pull requests through the API, which skips

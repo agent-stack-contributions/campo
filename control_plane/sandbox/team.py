@@ -221,7 +221,7 @@ def register_services(
             *paperclip_cli.mounts(team.parent),
         ],
     }
-    vault.bind_worker(services[prefix], mounts)
+    vault.bind_worker(services[prefix], mounts, prefix)
     trust = team.parent / "zulip-trust.pem"
     if trust.is_file():
         # urllib and requests read process-level trust settings. Share the public

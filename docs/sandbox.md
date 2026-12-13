@@ -45,9 +45,27 @@ create the sandbox and get the sign-in details.
 
 ```sh
 ./campo sandbox review work "$HOME/.config/campo/sandboxes/work.yml"
+./campo sandbox preflight work "$HOME/.config/campo/sandboxes/work.yml"
 ./campo sandbox apply work "$HOME/.config/campo/sandboxes/work.yml"
 ./campo sandbox credentials work
 ```
+
+`preflight` checks the host and the sandbox file in seconds and changes nothing. Each
+line reads `PASS` or `FAIL`, and a `FAIL` names its fix:
+
+- This login can open `/dev/kvm`. If you joined the `kvm` group after this login began,
+  it says to log out and back in, because a group change reaches new logins alone.
+- Lima and QEMU are on your `PATH`.
+- The host has the CPUs and memory that `vm` asks for, and before the first boot, 28 GiB
+  free for the guest and images. Low free memory is a note, not a failure, because QEMU
+  takes memory as the guest uses it.
+- Every shared folder exists, doesn't overlap another sandbox, and opens for the users
+  agents run as.
+- Every configured model route answers with its model.
+
+`apply` runs the same checks before it changes anything, so a problem stops it in
+seconds rather than late in a cold start. Checks that need running agents, such as
+writing the outputs folder as each worker, run in `campo sandbox doctor`.
 
 The model server receives the prompts, file excerpts and task data you send to the
 agent. Use a local endpoint you trust. Campo connects to its `/v1` API without a
@@ -348,6 +366,26 @@ command reports and prune old results. Campo opens an attached outputs folder to
 user and sets the sticky bit, so agents that run as different users can all write there
 and can't remove each other's files. Keep credentials and private material out of shared
 folders; anyone who can read the folder on the host can read them.
+
+### Share files between workers
+
+Each worker runs as its own user, and files it creates are readable by teammates but not
+writable by them. So each worker writes in its own folder, which `$CAMPO_OUTPUT_HOME`
+names:
+
+| Worker              | `$CAMPO_OUTPUT_HOME`            |
+| ------------------- | ------------------------------- |
+| the lead            | `/opt/files/outputs/lead`       |
+| a hired worker slot | `/opt/files/outputs/slot-<uid>` |
+
+A worker creates its folder on first use, so the folder belongs to that worker. Every
+worker can read every folder. To build on a teammate's file, copy it into your own
+folder and change the copy; the agent briefs say so. On the host, the operator finds
+each worker's results in the folder of the same name.
+
+`campo sandbox doctor` checks this as each running worker: it creates the worker's
+folder, writes a probe file there and lists every teammate's folder. A `FAIL` names the
+worker and the folder it couldn't use.
 
 Host deployments declare the same two folders in the Ansible inventory:
 
