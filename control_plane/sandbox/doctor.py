@@ -35,6 +35,7 @@ from control_plane.sandbox import (
     organization,
     sync_review,
     team,
+    worker_files,
 )
 from control_plane.sandbox.access_check import doctor_result
 from control_plane.sandbox.doctor_checks import disk_results, network_results
@@ -457,6 +458,7 @@ def main() -> None:
         results += disk_results()
         results += delivery_results(PRIVATE, request.get("delivery"))
         results += file_checks.file_results(request.get("files") or {})
+        results += worker_files.results(request.get("files") or {}, PRIVATE)
     except (OSError, ValueError, KeyError, RuntimeError, ApiError) as error:
         sys.exit(f"Campo: doctor could not read the sandbox: {error}")
     print(render(results), flush=True)

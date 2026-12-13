@@ -13,6 +13,7 @@ from control_plane.sandbox import (
     access,
     diagnostics,
     models,
+    preflight,
     runner_vm,
     settings,
     state,
@@ -387,6 +388,9 @@ def apply(lab: "Sandbox", file: Path, *, keep_failed: bool = False) -> None:
     vault.require_mounts(
         vault.folders(desired, lab.state.parent), lab.state.parent, lab.name
     )
+    # KVM, host tools, VM size and folders fail here in seconds instead of late
+    # in a cold apply. Model routes are checked below by `preflight_models`.
+    preflight.require(lab, desired)
     if desired.get("access"):
         access.directory(desired["access"])
     clear_completed(lab)

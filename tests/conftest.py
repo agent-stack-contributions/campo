@@ -14,7 +14,24 @@ from typing import Any, NamedTuple
 
 import pytest
 
-from control_plane.sandbox import cache, install
+from control_plane.sandbox import cache, install, preflight
+
+#: The real apply preflight, for tests that request the `real_preflight` fixture.
+REAL_PREFLIGHT = preflight.require
+
+
+@pytest.fixture
+def real_preflight():
+    """Keep the host preflight in `lifecycle.apply` for this test."""
+    return REAL_PREFLIGHT
+
+
+@pytest.fixture(autouse=True)
+def _skip_host_preflight(request, monkeypatch):
+    # Apply tests run on CI hosts without KVM, Lima or QEMU and drive a fake
+    # VM, so the host checks are replaced unless a test asks for them.
+    if "real_preflight" not in request.fixturenames:
+        monkeypatch.setattr(preflight, "require", lambda *_args, **_kwargs: None)
 
 
 @pytest.fixture

@@ -17,6 +17,7 @@ from uuid import uuid4
 from control_plane.sandbox import install_time, settings, state, vault
 from control_plane.sandbox.host_command import COMMAND_TIMEOUT, execute
 from control_plane.sandbox.host_command import command as command
+from control_plane.sandbox.preflight import FIRST_BOOT_FREE
 from control_plane.sandbox.release import GUEST, ROOT, revision_directory
 
 REPO = ROOT
@@ -318,9 +319,10 @@ class SandboxVM:
         if status != "Running":
             require_free_ports(bindings)
         if status is None:
-            if shutil.disk_usage(self.state.parent).free < 28 * 1024**3:
+            if shutil.disk_usage(self.state.parent).free < FIRST_BOOT_FREE:
                 raise RuntimeError(
-                    "The first boot needs at least 28 GiB free for the guest and images."
+                    f"The first boot needs at least {FIRST_BOOT_FREE // 1024**3} GiB "
+                    "free for the guest and images."
                 )
             image = Path(vm["base"]) if vm["base"] else None
             self.template.write_text(lima_config(bindings, image, vm, folders=folders))

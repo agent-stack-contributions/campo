@@ -11,7 +11,14 @@ import tarfile
 from pathlib import Path
 from typing import Any
 
-from control_plane.sandbox import handoff, install_time, lifecycle, runner_vm, testenv
+from control_plane.sandbox import (
+    handoff,
+    install_time,
+    lifecycle,
+    preflight,
+    runner_vm,
+    testenv,
+)
 from control_plane.sandbox.instance import Sandbox as Sandbox
 from control_plane.sandbox.release import GUEST as GUEST
 from control_plane.sandbox.vm import (
@@ -103,6 +110,7 @@ def main() -> None:
     descriptions = {
         "up": "Start or resume the last applied settings",
         "review": "Show applied settings or compare a YAML file",
+        "preflight": "Check this host and a YAML file before apply, changing nothing",
         "apply": "Create or update a sandbox from YAML",
         "recover": "Restore an interrupted upgrade",
         "status": "Show VM and apply status",
@@ -116,7 +124,7 @@ def main() -> None:
         sub.add_argument("name")
         if action == "review":
             sub.add_argument("file", nargs="?", type=Path)
-        if action == "apply":
+        if action in ("apply", "preflight"):
             sub.add_argument("file", type=Path)
             sub.add_argument(
                 "--install-timeout",
@@ -210,7 +218,8 @@ def operate(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     if args.action != "list" and not re.fullmatch(SANDBOX_NAME, args.name):
         parser.error("Use a name with 1 to 16 lowercase letters, digits or hyphens.")
     lima = shutil.which("limactl")
-    if not lima and args.action not in ("list", "review"):
+    # Preflight reports missing host tools itself, with the fix.
+    if not lima and args.action not in ("list", "review", "preflight"):
         parser.error("Install Lima 2.3 or later and QEMU before running this command.")
     state_home = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
     home = (state_home / "campo").resolve()
@@ -219,8 +228,8 @@ def operate(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
         if args.action == "list":
             list_sandboxes(home, lima)
             return
-        if args.action == "status":
-            # Apply holds the exclusive host lock. Status is read-only.
+        if args.action in ("status", "preflight"):
+            # Apply holds the exclusive host lock. Status and preflight are read-only.
             dispatch(Sandbox(lima or "limactl", home, "campo-" + args.name), args)
             return
         os.umask(0o077)
@@ -245,6 +254,9 @@ def dispatch(lab: Sandbox, args: argparse.Namespace) -> None:
     match args.action:
         case "review":
             lifecycle.review(lab, args.file)
+            return
+        case "preflight":
+            preflight.run(lab, args.file)
             return
         case "apply":
             lab.install_waits = install_time.Waits(args.install_timeout)

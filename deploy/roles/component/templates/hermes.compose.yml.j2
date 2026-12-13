@@ -55,6 +55,8 @@ services:
 {% endif %}
 {% if stack_files_outputs is defined %}
       CAMPO_OUTPUTS: /opt/files/outputs
+      # Each worker writes in its own folder (vault.LEAD_OUTPUTS); see docs/sandbox.md.
+      CAMPO_OUTPUT_HOME: /opt/files/outputs/lead
 {% endif %}
 {% if (stack_shared_vault | default(false)) or (stack_files_outputs is defined) %}
       # The pinned Hermes image sets HERMES_WRITE_SAFE_ROOT=/opt/data; add the

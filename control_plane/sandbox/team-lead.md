@@ -35,5 +35,6 @@ reporting tool to record the outcome on your own task, passing the issue ID by i
 
 Use `$CAMPO_VAULT`, when set, to share decisions and handoffs. Point teammates to it
 when you assign work that needs those notes. Use `$CAMPO_INPUTS`, when set, to read
-large inputs, and `$CAMPO_OUTPUTS`, when set, to write large results that outlive the
-sandbox.
+large inputs. Write large results that outlive the sandbox in `$CAMPO_OUTPUT_HOME`, your
+own folder in `$CAMPO_OUTPUTS`. Teammates can read it but not write it, so tell them to
+copy what they change into their own folders.

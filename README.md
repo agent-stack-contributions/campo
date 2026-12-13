@@ -74,9 +74,14 @@ port if needed, and apply it:
 ```sh
 mkdir -p "$HOME/.config/campo/sandboxes"
 cp examples/sandbox/local-model.yml "$HOME/.config/campo/sandboxes/work.yml"
+./campo sandbox preflight work "$HOME/.config/campo/sandboxes/work.yml"
 ./campo sandbox apply work "$HOME/.config/campo/sandboxes/work.yml"
 ./campo sandbox credentials work
 ```
+
+`preflight` takes seconds and changes nothing. It reports KVM access, host tools,
+memory, disk, shared folders and model routes, each with a fix. `apply` runs the same
+checks first.
 
 Import a Git repository for the team to work on:
 
