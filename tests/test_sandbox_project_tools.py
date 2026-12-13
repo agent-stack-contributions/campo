@@ -190,12 +190,13 @@ def test_applied_grants_survive_state_round_trip_and_are_removed_on_reapply(
     migrated = state.migrate(v2)
     assert migrated == v2 | {"state_version": 3, "project_tools": {}}
     assert "project_tools" not in v2
-    settings.atomic_json(lab.state, v2)
+    settings.atomic_json(lab.state, v2 | {"source": lab.release_source(OLD)})
     old_record = lab.state.read_text()
     host = write_host(tmp_path, {"workload": {"endpoint": "https://10.2.3.4:4000/v1"}})
     key = tmp_path / "private/llm.key"
     key.parent.mkdir()
     key.write_text("content-must-not-leave-file")
+    key.chmod(0o600)
     file = tmp_path / "sandbox.yml"
     settings.atomic_json(file, {"revision": OLD, "project_tools": {"llm": OPENAI}})
 

@@ -261,8 +261,9 @@ shorthand uses the same native Hermes model settings.
 
 Use `project_tools` to declare what a project's code can call, apart from the models
 that run the agents themselves. Leave out this section if the project needs no tools.
-This release checks and saves the declarations. Key delivery, changes to network access,
-tool setup, and gateway checks will come later.
+Campo gives each granted profile its own tool settings and allows traffic to the
+declared gateway addresses and ports. This doesn't install command-line tools or check
+gateway budgets.
 
 First, name the connection under `connections` in `~/.config/campo/host.yml`. For
 example, `workload: { port: 4000 }` uses a gateway on the host. A connection can also
@@ -286,9 +287,10 @@ project_tools:
 Each grant names a declared identity or a role pool from the sandbox's staffing
 settings. The identity wins over the role when both have a grant for the same tool. An
 agent without a staffing identity gets no grant. No default grant exists. For each
-grant, the operator supplies a separate key file outside Git. Give an absolute path or
-start it with `./` or `../`. Campo saves the tool name, grant name, and absolute key
-path in the host sandbox record, not the key itself.
+grant, the operator creates a scoped gateway key and saves it in a private file
+(`chmod 600`) outside Git. Give an absolute path or start it with `./` or `../`. Campo
+saves the tool name, grant name, and absolute key path in the host sandbox record, not
+the key itself.
 
 For an HTTP tool, set a positive dollar budget and a positive limit on requests at the
 same time. List the exact models for `api: openai`. For `api: passthrough`, give its
@@ -299,9 +301,17 @@ list the models, and set `expect.max_parallel_requests` without a dollar budget.
 separate account for the tool or name the same `quota_group` as the agent model if they
 share an account.
 
-When Campo adds key delivery, it will use `CAMPO_TOOL_<NAME>_URL` and
-`CAMPO_TOOL_<NAME>_KEY` for each granted tool. The name becomes uppercase, with dashes
-replaced by underscores. `CAMPO_WORKLOAD_BASE_URL` and `CAMPO_WORKLOAD_API_KEY` will
-refer to the first granted OpenAI-compatible tool in file order. Keep `OPENAI_BASE_URL`
-and `OPENAI_API_KEY` out of the worker profile. Those variables can change which gateway
-the agent itself uses. Set them in the environment of the child process that needs them.
+Campo sets `CAMPO_TOOL_<NAME>_URL` and `CAMPO_TOOL_<NAME>_KEY` for each granted tool.
+The name becomes uppercase, with dashes replaced by underscores.
+`CAMPO_WORKLOAD_BASE_URL` and `CAMPO_WORKLOAD_API_KEY` refer to the first granted
+OpenAI-compatible tool in file order. Keep `OPENAI_BASE_URL` and `OPENAI_API_KEY` out of
+the worker profile. Those variables can change which gateway the agent itself uses. Set
+them in the environment of the child process that needs them.
+
+To remove access, block the key at the gateway first. Then remove the grant or tool from
+the file and apply again while the workers are idle. Campo clears the variables and
+closes any gateway port that no other setting still uses. All workers share the firewall
+rule. The gateway key, not the firewall, limits who can use the tool. A restored
+snapshot or an older Campo release can leave a copy of the key behind. Blocking the key
+at the gateway stops those copies from working too. To rotate a key, replace the
+contents of its file and apply again.

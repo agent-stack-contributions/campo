@@ -142,7 +142,10 @@ def guarded_network(
             output
             + f"        oifname @uplinks ip daddr {MODEL_HOST} tcp dport {int(package_port)} return\n",
         )
+    from control_plane.sandbox import tool_delivery
+
     routes = model_ports(install.PRIVATE, package_port)
+    routes.update(tool_delivery.addresses(install.PRIVATE))
     if routes or policy == INTERNET:
         rules = add_model_routes(rules, routes, internet=policy == INTERNET)
     if test_ports is None:

@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from control_plane.sandbox import organization, staffing, sync_review
+from control_plane.sandbox import organization, staffing, sync_review, team
 from control_plane.sandbox.install import PRIVATE
 from control_plane.sandbox.services import Api, wait
 
@@ -133,9 +133,10 @@ def run(directory: Path, request: dict[str, Any]) -> str:
     company = str(managed["companyId"])
     if action == "list":
         return listing(api, directory, company, request)
-    if action == "add":
-        return hiring(api, directory, company, request)
-    return removing(api, directory, company, request)
+    with team.deployment_lock(directory.parent):
+        if action == "add":
+            return hiring(api, directory, company, request)
+        return removing(api, directory, company, request)
 
 
 def main() -> None:
