@@ -14,13 +14,22 @@ from control_plane.sandbox.services import Api, container, docker
 PROFILE_ENV = """
 import json
 import sys
-from hermes_cli.config import load_env, save_env_value
+from hermes_cli.config import load_env, remove_env_value, save_env_value
 
 key = "CAMPO_FORGEJO_TOKEN"
 value = json.load(sys.stdin)
 if isinstance(value, dict):
+    current = load_env()
     for name, item in value.items():
-        save_env_value(name, item)
+        if current.get(name) == item:
+            continue
+        if item is None:
+            remove_env_value(name)
+        else:
+            save_env_value(name, item)
+    if any(load_env().get(name) != item for name, item in value.items()):
+        raise RuntimeError("The lead profile environment did not update.")
+    print(json.dumps(any(current.get(name) != item for name, item in value.items())))
 elif value is not None:
     save_env_value(key, value)
 else:
@@ -136,7 +145,7 @@ def enroll(directory: Path, forge: Api, repository: str) -> None:
     )
 
 
-def profile_env(value: str | dict[str, str] | None = None) -> str:
+def profile_env(value: str | dict[str, str | None] | None = None) -> str:
     """Read or write the standing lead's Hermes profile environment."""
     return docker(
         "exec",
@@ -153,6 +162,10 @@ def profile_env(value: str | dict[str, str] | None = None) -> str:
         PROFILE_ENV,
         data=json.dumps(value),
     )
+
+
+def restart_profile() -> None:
+    docker("restart", container("hermes", PROFILE))
 
 
 def re_enroll(private: Path, forge_endpoint: str | None) -> None:

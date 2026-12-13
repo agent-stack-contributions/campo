@@ -17,6 +17,7 @@ from control_plane.sandbox import (
     lifecycle,
     models,
     packages,
+    project_tools,
     runner_vm,
     settings,
     testenv,
@@ -113,8 +114,11 @@ class Sandbox(SandboxVM):
         print(result.decode().strip())
 
     def supports_doctor(self, source: str) -> bool:
+        return self._supports(source, "doctor")
+
+    def _supports(self, source: str, feature: str) -> bool:
         try:
-            self.guest(*entrypoint(source, "check", "doctor"), data=b"")
+            self.guest(*entrypoint(source, "check", feature), data=b"")
         except subprocess.CalledProcessError:
             return False
         return True
@@ -130,7 +134,7 @@ class Sandbox(SandboxVM):
                 "This sandbox's Campo revision has no doctor. Upgrade it."
             )
         # Send the saved `delivery:` block so doctor can check the reconciler the
-        # operator asked for; a sandbox without one keeps the empty request.
+        # operator asked for.
         request: dict[str, Any] = {}
         if config.get("delivery"):
             request["delivery"] = config["delivery"]
@@ -265,25 +269,18 @@ class Sandbox(SandboxVM):
         model_keys: dict[str, str | None] | None = None,
         capture: bool = False,
     ) -> bytes:
-        model = config.get("model")
-        public_model = models.public(model) if model else None
-        selections = config.get("agent_models")
-        catalog = models.catalog(config)
-        model_request = (
-            {
-                "agent_models": {
-                    role: models.public(route) for role, route in selections.items()
-                },
-                "model_keys": model_keys or {},
-            }
-            if selections is not None
-            else {}
-        )
-        if catalog:
-            model_request["catalog"] = {
-                alias: models.public(route) for alias, route in catalog.items()
-            }
-        argv = entrypoint(self.source(config), "guest", mode)
+        source = self.source(config)
+        hosted_tools = project_tools.delivery_request(config, mode)
+        existing = self.state.exists() and self.read().get("project_tools")
+        if (
+            mode in project_tools.APPLY_MODES
+            and (hosted_tools or existing)
+            and not self._supports(source, "tool_delivery")
+        ):
+            raise RuntimeError(
+                "Select a Campo revision with hosted tool delivery before applying."
+            )
+        argv = entrypoint(source, "guest", mode)
         waits = self.install_waits
         if waits.total != install_time.DEFAULT:
             argv.insert(1, f"{install_time.ENV}={waits.total}")
@@ -298,8 +295,8 @@ class Sandbox(SandboxVM):
                     "browser_urls": access.urls(
                         self.name.removeprefix("campo-"), config.get("access")
                     ),
-                    "model": public_model,
-                    **model_request,
+                    **models.delivery_request(config, model_keys),
+                    **hosted_tools,
                     "organization": config.get("organization"),
                     "board": config.get("board", False),
                     "internet_access": config.get("internet_access", False),

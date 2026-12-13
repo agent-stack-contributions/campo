@@ -183,7 +183,8 @@ def config_calls(request: dict[str, Any]) -> list[dict[str, Any]]:
         calls.append(hermes_dashboard.env_call(profile, name, None))
     for name, value in request.get("environment", {}).items():
         calls.append(hermes_dashboard.env_call(profile, name, value))
-    calls.append(hermes_dashboard.config_call(profile, request["config"]))
+    if "config" in request:
+        calls.append(hermes_dashboard.config_call(profile, request["config"]))
     return calls
 
 

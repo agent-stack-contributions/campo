@@ -5,9 +5,11 @@ import re
 from pathlib import Path
 from typing import Any
 
-from control_plane.sandbox import settings, staffing
+from control_plane.sandbox import models, settings, staffing
+from control_plane.sandbox.health import endpoint_key
 
 WORKLOAD_ENV = ("CAMPO_WORKLOAD_BASE_URL", "CAMPO_WORKLOAD_API_KEY")
+APPLY_MODES = {"install", "upgrade", "model", "vault", "packages"}
 COMMON = {"kind", "connection", "expect", "grants"}
 MODEL_ID = r"[A-Za-z0-9._:/@+~-]{1,200}"
 ROUTE = r"(?:/[A-Za-z0-9._~-]+)*/?"
@@ -173,12 +175,49 @@ def check_connections(tools: dict[str, Any], connections: dict[str, Any]) -> Non
             )
 
 
-def grant_alias(grants: dict[str, str], agent: dict[str, Any]) -> str | None:
+def grant_alias(
+    grants: dict[str, str], agent: dict[str, Any], identities: set[str] | None = None
+) -> str | None:
     """Find the saved grant name, not a key value, for a classified agent."""
     identity = staffing.identity_of(agent)
     if identity is None or not staffing.SLUG.fullmatch(identity):
         return None
-    if identity in grants:
+    if identity in grants and (identities is None or identity in identities):
         return identity
     role = staffing.role_of(agent)
-    return role if role in grants else None
+    return (
+        role
+        if role in grants and (identities is None or role not in identities)
+        else None
+    )
+
+
+def delivery_request(config: dict[str, Any], mode: str) -> dict[str, Any]:
+    """Resolve host-only references before sending credentials over guest stdin."""
+    tools = config.get("project_tools", {})
+    if not tools or mode not in APPLY_MODES:
+        return {}
+    connections = settings.host_settings().get("connections", {})
+    check_connections(tools, connections)
+    identities = settings.identities(config)
+    ready = {}
+    for name, tool in tools.items():
+        scheme, host, port = models.address(connections[tool["connection"]], guest=True)
+        keys = {}
+        # Operators mint keys so Campo holds no gateway admin credential; the
+        # trade-off is manual rotation and no Campo-side budget enforcement.
+        for alias, path in tool["grants"].items():
+            try:
+                keys[alias] = endpoint_key({"api_key_file": path})
+            except (RuntimeError, ValueError):
+                raise RuntimeError(
+                    f"Use a private key file with one bearer token for {name}/{alias}."
+                ) from None
+        ready[name] = {
+            "address": [host, port],
+            "url": f"{scheme}://{host}:{port}{tool.get('path', '/v1')}",
+            "openai": tool.get("api") == "openai",
+            "grants": keys,
+            "identities": sorted(identities & keys.keys()),
+        }
+    return {"hosted_tools": ready}

@@ -29,6 +29,7 @@ from control_plane.sandbox import (
     repository_access,
     settings,
     team,
+    tool_delivery,
     vault,
 )
 from control_plane.sandbox.health import check_hermes_model, check_hermes_route
@@ -441,6 +442,7 @@ def main(mode: str, request: dict[str, Any]) -> None:
         case "packages":
             with team.deployment_lock(install.PRIVATE):
                 configure_packages(request)
+            tool_delivery.reconcile(install.PRIVATE, request)
         case "reuse-inputs":
             previous = Path(request["previous_source"]).parent / "inputs"
             if bundle.reuse(install.ROOT.parent, previous):
@@ -477,6 +479,7 @@ def apply_sandbox(
     current = inventory()
     if request.get("board") or (install.PRIVATE / board.ENABLED).is_file():
         board.configure(request.get("board", False), current, tools_for(install.ROOT))
+    tool_delivery.reconcile(install.PRIVATE, request)
     delivery.apply_guest(request, install.PRIVATE, current)
 
 

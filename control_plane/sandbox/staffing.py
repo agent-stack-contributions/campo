@@ -320,26 +320,23 @@ def _check_model(directory: Path, model: str | None) -> None:
         raise RuntimeError(f"Add {model} to the sandbox model catalog.")
 
 
-def _push_model(directory: Path, row: dict[str, Any], settled: dict[str, Any]) -> None:
-    from control_plane.sandbox import managed_models
+def _push_profile_settings(
+    directory: Path, row: dict[str, Any], settled: dict[str, Any]
+) -> None:
+    from control_plane.sandbox import managed_models, tool_delivery
 
     model = settled.get("model")
     if model is not None:
         managed_models.apply_peer(directory, row, model, catalog=True)
     else:
         managed_models.apply_peer(directory, row, settled["identity"])
+    tool_delivery.apply_worker(directory, row)
 
 
 def settle(
     api: Api, directory: Path, agent: dict[str, Any], spec: dict[str, Any]
 ) -> dict[str, Any]:
-    """Finish a hire: wait for readiness, then give the agent its key, SOUL, and model.
-
-    Validates the selected model route against `policy.staffing.models`, writes
-    the profile key and SOUL, and pushes the route into the live managed Hermes
-    slot via `_push_model` (`managed_models.apply_peer`), matching
-    `docs/staffing.md` step 4.
-    """
+    """Wait for the profile, then apply its key, SOUL, model and hosted tool grants."""
     settled = spec_of(spec)
     name = settled["name"]
     path = f"/api/agents/{agent['id']}"
@@ -383,7 +380,7 @@ def settle(
     except (OSError, RuntimeError, subprocess.SubprocessError):
         api.call(f"{path}/keys/{issued['id']}", method="DELETE")
         raise
-    _push_model(directory, row, settled)
+    _push_profile_settings(directory, row, settled)
     permissions = settled.get("permissions")
     if permissions is not None:
         api.call(path + "/permissions", permissions, method="PATCH")

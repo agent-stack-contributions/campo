@@ -155,6 +155,8 @@ def update_operation(
             "packages"
             if previous.get("packages")
             or desired.get("packages")
+            or previous.get("project_tools")
+            or desired.get("project_tools")
             or previous.get("internet_access")
             or desired.get("internet_access")
             else "resume"
@@ -163,10 +165,12 @@ def update_operation(
         previous["model"] != desired["model"]
         or previous.get("packages") != desired.get("packages")
         or previous.get("internet_access") != desired.get("internet_access")
+        or previous.get("project_tools")
+        or desired.get("project_tools")
     ):
         raise RuntimeError(
-            "Upgrade this legacy VM before changing its model, package or internet "
-            "access settings."
+            "Upgrade this legacy VM before changing its model, package, hosted tool "
+            "or internet access settings."
         )
     return "resume"
 

@@ -445,3 +445,26 @@ def render(
     else:
         result.pop("providers", None)
     return result
+
+
+def delivery_request(
+    config: dict[str, Any], model_keys: dict[str, str | None] | None
+) -> dict[str, Any]:
+    """Send model routes without host file paths; their values travel over stdin."""
+    model = config.get("model")
+    public_model = public(model) if model else None
+    selections = config.get("agent_models")
+    staged = catalog(config)
+    model_request = (
+        {
+            "agent_models": {role: public(route) for role, route in selections.items()},
+            "model_keys": model_keys or {},
+        }
+        if selections is not None
+        else {}
+    )
+    if staged:
+        model_request["catalog"] = {
+            alias: public(route) for alias, route in staged.items()
+        }
+    return {"model": public_model, **model_request}
