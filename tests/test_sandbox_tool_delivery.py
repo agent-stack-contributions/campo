@@ -273,3 +273,15 @@ def test_key_rotation_updates_worker_without_changing_brain_config(sandbox):
             for write in writes
             if write["body"]["key"].endswith("_KEY")
         } == {"fixture-after"}
+
+
+def test_subscription_marker_is_grant_scoped():
+    tool = hosted(4000, {"engineer": "fixture"}, openai=False)
+    tool["probe"] = {"api": "subscription"}
+    tools = {"my-codex": tool}
+    assert tool_delivery.environment(tools, agent("a", "nadia", "engineer")) == {
+        "CAMPO_TOOL_MY_CODEX_URL": tool["url"],
+        "CAMPO_TOOL_MY_CODEX_KEY": "fixture",
+        "CAMPO_TOOL_MY_CODEX_API": "subscription",
+    }
+    assert not tool_delivery.environment(tools, agent("b", "ben", "reviewer"))

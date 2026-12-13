@@ -148,6 +148,7 @@ def test_only_granted_uid_gets_install_and_failed_cleanup_retries(
     tool_delivery.apply_worker(tmp_path, worker, {})
     assert apply.call_args.args[-1] == {}
     assert restart.call_args.args[-1]["clearEnv"] == [
+        "CAMPO_TOOL_CODEX_API",
         "CAMPO_TOOL_CODEX_KEY",
         "CAMPO_TOOL_CODEX_URL",
     ]
@@ -159,7 +160,11 @@ def test_doctor_checks_pin_config_and_revoked_slot(tmp_path, npm, monkeypatch, c
     tools = plan({"engineer": KEY})
     tools["codex"]["url"] = url
     payload = doctor_tools.payload(tools, agent("a", "eng-a", "engineer"))
-    env = {"CAMPO_TOOL_CODEX_KEY": KEY, "CAMPO_TOOL_CODEX_URL": url}
+    env = {
+        "CAMPO_TOOL_CODEX_API": "subscription",
+        "CAMPO_TOOL_CODEX_KEY": KEY,
+        "CAMPO_TOOL_CODEX_URL": url,
+    }
     codex_profile.apply(tmp_path, {"codex": SPEC | {"url": url}})
     # Use a fixed read-only gateway response, while running the worker's real CLI check.
     source = doctor_tools.worker_source().replace(

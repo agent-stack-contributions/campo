@@ -41,6 +41,9 @@ def environment(tools: dict[str, Any], agent: dict[str, Any]) -> dict[str, str]:
         url, token = tool["url"], tool["grants"][alias]
         url_var, key_var = project_tools.tool_env(name)
         env.update({url_var: url, key_var: token})
+        api = tool.get("probe", {}).get("api")
+        if api == "subscription":
+            env[url_var.removesuffix("_URL") + "_API"] = api
         if tool["openai"] and base not in env:
             env.update({base: url, key: token})
     return env

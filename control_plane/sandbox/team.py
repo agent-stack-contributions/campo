@@ -218,6 +218,7 @@ def register_services(
             data,
             f"{supervisor}:/run/hermes-service",
             f"{base.with_name('report.py')}:/opt/native-hire/report.py:ro",
+            f"{base.with_name('campo_tool.py')}:/usr/local/bin/campo-tool:ro",
             *paperclip_cli.mounts(team.parent),
         ],
     }

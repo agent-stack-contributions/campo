@@ -36,6 +36,7 @@ def hermes_config(
                         "volumes": [
                             f"{install.ROOT}/components/agent-runtime/hermes/hire/report.py:/opt/native-hire/report.py:ro",
                             f"{install.STATE}/paperclip/task-helper:/opt/native-hire/task-helper:ro",
+                            f"{install.ROOT}/components/agent-runtime/hermes/hire/campo_tool.py:/usr/local/bin/campo-tool:ro",
                             *paperclip_cli.mounts(install.PRIVATE),
                         ],
                     }
