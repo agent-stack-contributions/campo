@@ -99,6 +99,26 @@ def test_review_gate_passes_with_a_lead_a_reviewer_and_an_owner_only_allowlist()
     }
 
 
+@pytest.mark.parametrize(
+    ("users", "teams"),
+    [
+        (["owner"], []),
+        (["owner", "campo-merge", "extra"], []),
+        (["owner", "campo-merge"], ["extra"]),
+    ],
+)
+def test_autonomous_merge_requires_exact_allowlist(users, teams):
+    rules = OWNER_ONLY | {
+        "merge_whitelist_usernames": users,
+        "merge_whitelist_teams": teams,
+    }
+    *_, merge = doctor.review_gate_results(
+        {"leadAgentId": LEAD}, agents(LEAD, "reviewer"), rules, autonomous_merge=True
+    )
+    assert not merge.ok
+    assert "expected only owner and campo-merge to merge" in merge.detail
+
+
 def test_review_gate_fails_without_an_independent_reviewer():
     results = doctor.review_gate_results({"leadAgentId": LEAD}, agents(LEAD), None)
     failed = [item for item in results if not item.ok]
@@ -198,7 +218,8 @@ def test_render_summarizes_and_counts_failures():
     assert text.endswith("doctor: 1 of 2 checks failed")
 
 
-def test_collect_changes_nothing(tmp_path, monkeypatch):
+@pytest.mark.parametrize("autonomous", [False, True])
+def test_collect_changes_nothing(tmp_path, monkeypatch, autonomous):
     """Every call doctor makes is a read, or a request the server refuses. The one
     exception is Paperclip's owner sign-in, which creates a session and is mocked here."""
     sent = []
@@ -215,7 +236,8 @@ def test_collect_changes_nothing(tmp_path, monkeypatch):
     class Operator:
         def object(self, path):
             sent.append(("GET", path))
-            return OWNER_ONLY
+            users = ["campo-merge", "owner"] if autonomous else ["owner"]
+            return OWNER_ONLY | {"merge_whitelist_usernames": users}
 
     managed = {"companyId": "c", "projectId": "p"}
     monkeypatch.setattr(sync_review, "owner", lambda directory: (Paperclip(), managed))
@@ -236,7 +258,7 @@ def test_collect_changes_nothing(tmp_path, monkeypatch):
     monkeypatch.setattr(team, "ORGANIZATION", REPO.split("/")[0])
     monkeypatch.setattr(doctor, "ROOT", tmp_path)
     monkeypatch.delenv("CAMPO_RUNNER_DOCKER_HOST", raising=False)
-    results = doctor.collect(tmp_path / "team")
+    results = doctor.collect(tmp_path / "team", autonomous_merge=autonomous)
     assert all(method == "GET" for method, _ in sent)
     assert not [item for item in results if not item.ok], results
 
@@ -245,6 +267,7 @@ def test_cli_exposes_doctor_and_exits_with_the_guest_status(tmp_path, monkeypatc
     lab = cli.Sandbox("limactl", tmp_path, "campo-fixture")
     monkeypatch.setattr(lab, "instance_status", lambda: "Running")
     monkeypatch.setattr(lab, "read", lambda: {})
+    monkeypatch.setattr(lab, "_show_recovery", lambda source, config: None)
     monkeypatch.setattr(lab, "source", lambda config: "/src")
     calls = []
 
@@ -440,6 +463,7 @@ def test_cli_sends_the_delivery_block_to_the_guest_doctor(tmp_path, monkeypatch)
     monkeypatch.setattr(lab, "instance_status", lambda: "Running")
     monkeypatch.setattr(lab, "read", lambda: {"delivery": {"enabled": True}})
     monkeypatch.setattr(lab, "supports_doctor", lambda source: True)
+    monkeypatch.setattr(lab, "_show_recovery", lambda source, config: None)
     monkeypatch.setattr(lab, "source", lambda config: "/src")
     sent = []
 

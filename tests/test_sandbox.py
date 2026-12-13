@@ -372,7 +372,8 @@ def test_up_checks_forwarded_services_even_when_vm_is_running(tmp_path, monkeypa
     urls_printed = []
     monkeypatch.setattr(lab, "urls", lambda: urls_printed.append(True))
 
-    def unavailable(ports, cert):
+    def unavailable(ports, cert, host):
+        assert host is None
         assert ports == {"zulip": 34567}
         assert cert == "synthetic cert"
         raise RuntimeError("Host endpoint unavailable")

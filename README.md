@@ -86,7 +86,8 @@ Import a Git repository for the team to work on:
 
 Manage the sandbox lifecycle with `./campo sandbox list`, `status`, `stop`, `up`, and
 `destroy`. See [the sandbox guide](docs/sandbox.md) for remote browser access, model
-connections, role-pool routing, and exporting commits.
+connections, role-pool routing, and exporting commits. After a reboot, see how to
+[review interrupted work](docs/sandbox-recovery.md).
 
 ### Deploy on your own hosts
 

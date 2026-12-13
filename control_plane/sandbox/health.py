@@ -25,6 +25,7 @@ from control_plane.sandbox.services import (
 )
 
 MODEL_HOST = "192.168.5.2"
+HOST_PORT_SECONDS = 90
 ENDPOINTS = {
     "paperclip": ("/api/health", "status", "ok"),
     "zulip": ("/api/v1/server_settings", "zulip_version", None),
@@ -123,7 +124,12 @@ def read_endpoint(
 
 
 def wait_endpoint(
-    service: str, port: int, context: ssl.SSLContext | None, zulip_host: str = CHAT
+    service: str,
+    port: int,
+    context: ssl.SSLContext | None,
+    zulip_host: str = CHAT,
+    *,
+    timeout: int = HOST_PORT_SECONDS,
 ) -> None:
     path, key, expected = ENDPOINTS[service]
     host = zulip_host if context else "127.0.0.1"
@@ -133,16 +139,22 @@ def wait_endpoint(
         lambda result: result.get(key) == expected
         if expected
         else bool(result.get(key)),
-        timeout=90,
+        timeout=timeout,
     )
 
 
 def check_forwarded(
-    bindings: dict[str, int], certificate: str, zulip_host: str | None = None
+    bindings: dict[str, int],
+    certificate: str,
+    zulip_host: str | None = None,
+    *,
+    paperclip_timeout: int = HOST_PORT_SECONDS,
 ) -> None:
     context = ssl.create_default_context(cadata=certificate)
     for service in ENDPOINTS:
-        if service == "zulip" and zulip_host:
+        if service == "paperclip":
+            wait_endpoint(service, bindings[service], None, timeout=paperclip_timeout)
+        elif service == "zulip" and zulip_host:
             wait_endpoint(service, bindings[service], context, zulip_host)
         else:
             wait_endpoint(

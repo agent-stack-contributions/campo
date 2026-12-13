@@ -224,6 +224,7 @@ class SandboxVM:
         self,
         *args: str,
         capture: bool = False,
+        capture_stderr: bool = False,
         data: bytes | None = None,
         timeout: int = COMMAND_TIMEOUT,
     ) -> bytes:
@@ -234,6 +235,7 @@ class SandboxVM:
                 timeout,
                 data=data,
                 output=subprocess.PIPE if capture else None,
+                stderr=subprocess.PIPE if capture_stderr else None,
             )
             or b""
         )

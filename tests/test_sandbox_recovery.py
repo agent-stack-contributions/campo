@@ -1,0 +1,215 @@
+"""Exercise the shared report and its two sandbox commands."""
+
+import json
+import os
+import subprocess
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
+from unittest.mock import Mock
+
+import pytest
+
+from control_plane.sandbox import cli, recovery
+
+
+@pytest.fixture
+def paperclip():
+    seen: list[tuple[str, str]] = []
+    replies: dict[str, object] = {"/api/companies": []}
+
+    class Handler(BaseHTTPRequestHandler):
+        def respond(self, payload):
+            self.end_headers()
+            self.wfile.write(json.dumps(payload).encode())
+
+        def do_POST(self):
+            seen.append(("POST", self.path))
+            assert self.path == "/api/auth/sign-in/email"
+            assert json.loads(self.rfile.read(int(self.headers["Content-Length"]))) == {
+                "email": "owner@example.test",
+                "password": "fake-password",
+            }
+            self.send_response(200)
+            self.send_header("Set-Cookie", "session=fixture; Path=/; HttpOnly")
+            self.respond({})
+
+        def do_GET(self):
+            seen.append(("GET", self.path))
+            assert self.headers["Cookie"] == "session=fixture"
+            self.send_response(200 if self.path in replies else 503)
+            self.respond(replies.get(self.path))
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            yield server.server_port, seen, replies
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def test_reports_only_current_holds_across_companies(paperclip, tmp_path, capsys):
+    port, seen, replies = paperclip
+    password = tmp_path / "password"
+    password.write_text("fake-password")
+    action = {
+        "cause": recovery.CAUSE,
+        "status": "active",
+        "evidence": {"runId": "run-lost", "runError": "private error text"},
+    }
+    replies.update(
+        {
+            "/api/companies": [{"id": "first", "issuePrefix": "ONE"}, {"id": "second"}],
+            "/api/companies/first/issues": [
+                {"id": "a", "identifier": "ONE-1"},
+                {"id": "b", "identifier": "ONE-2", "activeRecoveryAction": None},
+                {
+                    "id": "c",
+                    "identifier": "ONE-3",
+                    "activeRecoveryAction": {**action, "cause": "other"},
+                },
+                {"id": "d", "identifier": "ONE-4"},
+            ],
+            "/api/companies/second/issues": [
+                {
+                    "id": "e",
+                    "identifier": "TWO-1",
+                    "activeRecoveryAction": {
+                        **action,
+                        "status": "escalated",
+                        "evidence": {},
+                    },
+                },
+                {"id": "f", "activeRecoveryAction": {**action, "evidence": {}}},
+            ],
+            "/api/issues/a/recovery-actions": {"active": action, "actions": [action]},
+            "/api/issues/d/recovery-actions": {
+                "active": None,
+                "actions": [{**action, "status": "resolved"}],
+            },
+            "/api/issues/e": {
+                "executionBlocker": {"cause": recovery.CAUSE, "runId": "run-stopped"}
+            },
+            "/api/issues/f": {"executionBlocker": None},
+        }
+    )
+    recovery.report(port, "https://board.example.test", "owner@example.test", password)
+    assert capsys.readouterr().out.splitlines() == [
+        "Work waiting for your decision:",
+        "  ONE-1 | run run-lost | https://board.example.test/ONE/issues/ONE-1",
+        "  TWO-1 | run run-stopped | https://board.example.test/TWO/issues/TWO-1",
+        "  f | run not recorded | https://board.example.test/issues/f",
+    ]
+    assert seen == [
+        ("POST", "/api/auth/sign-in/email"),
+        ("GET", "/api/companies"),
+        ("GET", "/api/companies/first/issues"),
+        ("GET", "/api/issues/a/recovery-actions"),
+        ("GET", "/api/issues/d/recovery-actions"),
+        ("GET", "/api/companies/second/issues"),
+        ("GET", "/api/issues/e"),
+        ("GET", "/api/issues/f"),
+    ]
+
+
+def test_empty_and_unavailable_reports_differ(paperclip, tmp_path, capsys):
+    port, _, replies = paperclip
+    password = tmp_path / "password"
+    password.write_text("fake-password")
+    recovery.report(port, "https://board.example.test", "owner@example.test", password)
+    assert "No interrupted work needs a decision." in capsys.readouterr().out
+    del replies["/api/companies"]
+    with pytest.raises(RuntimeError, match="HTTP 503"):
+        recovery.report(
+            port, "https://board.example.test", "owner@example.test", password
+        )
+    assert "No interrupted work" not in capsys.readouterr().out
+
+
+def test_guest_entrypoint_reports_failure_without_claiming_no_holds(
+    paperclip, tmp_path
+):
+    port, _, replies = paperclip
+    del replies["/api/companies"]
+    private = tmp_path / "private"
+    private.mkdir()
+    (private / "paperclip-password").write_text("fake-password")
+    run = subprocess.run(  # noqa: S603 -- run only the Campo helper under test
+        [
+            sys.executable,
+            "-m",
+            "control_plane.sandbox.recovery",
+            str(port),
+            "http://127.0.0.1",
+        ],
+        env={**os.environ, "CAMPO_GUEST_HOME": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert run.returncode == 1
+    assert run.stdout == "Work waiting for your decision:\n"
+    assert run.stderr == "Could not read the interrupted work from Paperclip.\n"
+
+
+@pytest.fixture
+def sandbox(tmp_path, monkeypatch):
+    lab = cli.Sandbox("limactl", tmp_path, "campo-work")
+    lab.state.touch()
+    config = {
+        "revision": "abc",
+        "ports": {"paperclip": 3100, "zulip": 3101, "forgejo": 3102},
+    }
+    monkeypatch.setattr(lab, "instance_status", lambda: "Running")
+    monkeypatch.setattr(lab, "source", lambda config: "/staged")
+    monkeypatch.setattr(lab, "read", lambda: config)
+    return lab, config
+
+
+@pytest.mark.parametrize("command", ["status", "doctor"])
+@pytest.mark.parametrize("published", [False, True])
+def test_both_commands_call_guest_report(sandbox, monkeypatch, command, published):
+    lab, config = sandbox
+    guest = Mock(return_value=b"")
+    monkeypatch.setattr(lab, "guest", guest)
+    board = "http://127.0.0.1:3100"
+    if published:
+        config["access"] = {"domain": "example.test", "port": 8443}
+        board = "https://paperclip-work.example.test:8443"
+    getattr(lab, command)()
+    operations = [call.args[7:] for call in guest.call_args_list]
+    assert ("check", "recovery") in operations
+    assert ("recovery", "3100", board) in operations
+    normal = ("install", "--status") if command == "status" else ("doctor",)
+    assert normal in operations
+
+
+@pytest.mark.parametrize("old_guest", [False, True])
+def test_status_keeps_working_when_report_is_unavailable(
+    sandbox, monkeypatch, capsys, old_guest
+):
+    lab, _ = sandbox
+
+    def guest(*args, **_kwargs):
+        if old_guest and args[7:] == ("check", "recovery"):
+            raise subprocess.CalledProcessError(1, args)
+        if args[7] == "recovery":
+            raise subprocess.TimeoutExpired(args, 20)
+        return b""
+
+    monkeypatch.setattr(lab, "guest", guest)
+    lab.status()
+    out = capsys.readouterr().out
+    assert "Last applied revision: abc" in out
+    assert ("upgrade the sandbox" if old_guest else "unavailable or incomplete") in out
+
+
+def test_stopped_status_does_not_call_guest(sandbox, monkeypatch):
+    lab, _ = sandbox
+    monkeypatch.setattr(lab, "instance_status", lambda: "Stopped")
+    guest = Mock()
+    monkeypatch.setattr(lab, "guest", guest)
+    lab.status()
+    guest.assert_not_called()

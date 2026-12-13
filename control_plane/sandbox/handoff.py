@@ -311,10 +311,22 @@ def sync(lab: "Sandbox", alias: str, source: Path, revision: str) -> None:
 
 def waiting(alias: str, result: dict[str, Any]) -> str:
     pull = f"{result['owner']}/{alias} PR #{result['number']}"
-    if result.get("review") == "changes_requested":
+    review = result.get("review", "")
+    if review == "changes_requested":
         return (
             f"A reviewer requested changes on {pull} in sandbox Forgejo. Sync a "
             "corrected revision, or close the pull request to keep the current main."
+        )
+    # The guest sends check verdicts only after approval on this commit.
+    check = {
+        "check_pending": "campo/check is pending. Wait for it to pass",
+        "check_failure": "campo/check failed. Open the check in Forgejo for details",
+        "check_error": "campo/check reported an error. Check the Forgejo run logs",
+    }.get(review)
+    if check:
+        return (
+            f"{pull} in sandbox Forgejo is approved, but {check}. "
+            "Run this command again when campo/check passes."
         )
     asked = (
         f"Paperclip task {result['task']} asks the lead to arrange it"

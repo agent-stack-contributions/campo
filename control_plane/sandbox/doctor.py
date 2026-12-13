@@ -28,7 +28,14 @@ from pathlib import Path
 from typing import Any
 
 from control_plane.forgejo_access import check
-from control_plane.sandbox import delivery, file_checks, organization, sync_review, team
+from control_plane.sandbox import (
+    delivery,
+    file_checks,
+    merger,
+    organization,
+    sync_review,
+    team,
+)
 from control_plane.sandbox.access_check import doctor_result
 from control_plane.sandbox.doctor_checks import disk_results, network_results
 from control_plane.sandbox.doctor_models import model_results
@@ -87,9 +94,10 @@ def review_gate_results(
     agents: Sequence[dict[str, Any]],
     merge_rules: dict[str, Any] | None,
     owner: str = "owner",
+    *,
+    autonomous_merge: bool = False,
 ) -> list[Result]:
-    """Check what Paperclip needs for `in_review` (a lead and an independent
-    reviewer) and that only the owner can merge on Forgejo."""
+    """Check Paperclip's review gate and who may merge on Forgejo."""
     live = [row for row in agents if row.get("status") != "terminated"]
     lead = project.get("leadAgentId")
     results = []
@@ -122,20 +130,28 @@ def review_gate_results(
         )
     if merge_rules is None:
         return results
+    users = [owner, organization.MERGER] if autonomous_merge else [owner]
+    # Forgejo may list the accounts in either order; only membership matters.
+    actual = merge_rules | {
+        "merge_whitelist_usernames": sorted(merge_rules["merge_whitelist_usernames"])
+    }
     expected = {
         "enable_merge_whitelist": True,
-        "merge_whitelist_usernames": [owner],
+        "merge_whitelist_usernames": sorted(users),
         "merge_whitelist_teams": [],
     }
-    if merge_rules == expected:
-        results.append(Result("forgejo", "main merge allowlist", True, owner + " only"))
+    allowed = " and ".join(users)
+    if actual == expected:
+        results.append(
+            Result("forgejo", "main merge allowlist", True, allowed + " only")
+        )
     else:
         results.append(
             Result(
                 "forgejo",
                 "main merge allowlist",
                 False,
-                f"expected only {owner} to merge, found {merge_rules}",
+                f"expected only {allowed} to merge, found {merge_rules}",
                 "Run `./campo sandbox apply NAME FILE` to restore the allowlist.",
             )
         )
@@ -377,7 +393,7 @@ def worker_docker_host() -> str | None:
     return os.environ.get("CAMPO_WORKER_DOCKER_HOST") or os.environ.get("DOCKER_HOST")
 
 
-def collect(directory: Path) -> list[Result]:
+def collect(directory: Path, *, autonomous_merge: bool = False) -> list[Result]:
     """Read the sandbox's saved team and probe it. Nothing is written."""
     results: list[Result] = []
     session = sync_review.owner(directory)
@@ -418,7 +434,9 @@ def collect(directory: Path) -> list[Result]:
                 )
             )
     results += model_results(directory, agents)
-    results += review_gate_results(project, agents, rules)
+    results += review_gate_results(
+        project, agents, rules, autonomous_merge=autonomous_merge
+    )
     results += check_image_results(ROOT)
     results += docker_host_results(
         os.environ.get("CAMPO_RUNNER_DOCKER_HOST"),
@@ -432,7 +450,9 @@ def main() -> None:
 
     request = json.loads(sys.stdin.read() or "{}")
     try:
-        results = collect(PRIVATE / "team")
+        results = collect(
+            PRIVATE / "team", autonomous_merge=merger.enabled(request.get("delivery"))
+        )
         results += network_results(PRIVATE)
         results += disk_results()
         results += delivery_results(PRIVATE, request.get("delivery"))
