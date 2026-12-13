@@ -8,6 +8,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from threading import Event, Thread
+from typing import Protocol
 
 from control_plane.sandbox.settings import atomic_json
 
@@ -100,3 +101,19 @@ def print_status(private: Path) -> None:
     if state not in ("running", "interrupted", "completed", "failed"):
         state = "unknown"
     print(f"Last install step: {record['step']} ({state})", flush=True)
+
+
+class StatusCommand(Protocol):
+    def __call__(self, *argv: str, capture: bool) -> str: ...
+
+
+def guest_status(private: Path, run: StatusCommand) -> None:
+    from control_plane.sandbox.cache import show_image_receipt
+
+    show_image_receipt(private)
+    if not (private / "installed").is_file():
+        print_status(private)
+        return
+    print(
+        run("docker", "ps", "--format", "{{.Names}}: {{.Status}}", capture=True).strip()
+    )

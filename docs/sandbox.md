@@ -749,6 +749,15 @@ directory and receives the tracked files from the selected revision.
 )
 ```
 
+On a fresh install or when preparing a disk or upgrade bundle, Campo checks for the
+pinned Paperclip image locally before trying GitHub Container Registry. If the pull
+fails, Campo builds the image in the guest. The work VM stays offline during upgrades.
+Pass `--build-local` to `./campo sandbox apply`, or set `CAMPO_BUILD_LOCAL=1`, to skip
+the registry when Campo needs an image. Campo can still reuse an existing image or
+bundle. This choice isn't saved in the sandbox settings. `sandbox status` and
+`sandbox doctor` show where the image came from. They warn when build inputs changed and
+Campo couldn't check the resulting image against a digest.
+
 The cache command uses an empty guest. The seal step checks for service state and resets
 the machine identity and SSH host keys. Stop the builder before exporting its disk and
 boot a new sandbox from the exported copy. Move the disk and checksum together to the

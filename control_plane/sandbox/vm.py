@@ -209,6 +209,7 @@ def lima_config(
 class SandboxVM:
     drain_options = DrainOptions()
     install_waits = install_time.Waits(install_time.DEFAULT)
+    image_source = "auto"  # Per invocation, not part of desired settings.
     stale_docker_group = False
 
     def __init__(

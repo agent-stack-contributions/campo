@@ -109,7 +109,10 @@ def build_bundle(lab: "Sandbox", revision: str, archive: Path) -> None:
         builder.guest("mkdir", "-p", source, data=b"")
         code = command(["git", "archive", revision], capture=True)
         builder.guest("tar", "-xf", "-", "-C", source, data=code)
-        builder.guest(*entrypoint(source, "cache"), data=b"")
+        argv = entrypoint(source, "cache")
+        # Older target releases ignore this setting and build as before.
+        argv.insert(1, f"CAMPO_IMAGE_SOURCE={lab.image_source}")
+        builder.guest(*argv, data=b"")
         builder.guest(*entrypoint(source, "bundle", remote_archive), data=b"")
         with temporary.open("wb") as output:
             command(

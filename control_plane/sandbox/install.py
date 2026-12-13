@@ -316,7 +316,11 @@ def first_install(
         prepare_guest(cached=image is not None)
     with step("runtime-images", "Preparing runtime images and worker tools"):
         inventory["stack_components"]["paperclip"]["runtime_image"] = (
-            cache.paperclip_runtime(cached=image is not None)
+            cache.prepare_paperclip(
+                PRIVATE,
+                prepared=image is not None,
+                source=deployment.get("image_source", "auto"),
+            )
         )
         inventory["stack_components"]["paperclip"]["stage_task_helper"] = (
             model is not None
@@ -475,14 +479,7 @@ def start_hermes(
 
 def cli() -> None:
     if sys.argv[1] == "--status":
-        if not (PRIVATE / "installed").is_file():
-            install_progress.print_status(PRIVATE)
-            return
-        print(
-            run(
-                "docker", "ps", "--format", "{{.Names}}: {{.Status}}", capture=True
-            ).strip()
-        )
+        install_progress.guest_status(PRIVATE, run)
     else:
         # The endpoint credential travels over stdin only, never guest argv.
         model_credentials = json.loads(sys.stdin.read() or "{}")

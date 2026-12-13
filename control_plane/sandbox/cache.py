@@ -3,13 +3,14 @@
 import argparse
 import hashlib
 import json
+import os
 import re
 from collections.abc import Callable
 from pathlib import Path
-from subprocess import CalledProcessError
-from typing import Any
+from subprocess import CalledProcessError, TimeoutExpired
+from typing import Any, TypedDict
 
-from control_plane.sandbox import paperclip_cli
+from control_plane.sandbox import paperclip_cli, settings
 from control_plane.sandbox.install import (
     HOME,
     ROOT,
@@ -21,6 +22,9 @@ from control_plane.sandbox.install import (
 from control_plane.sandbox.release import PACKAGE_DIR
 
 PREPARED = HOME / "prepared"
+PAPERCLIP_NAME = "paperclip-reporting-line"
+IMAGE_RECEIPT = "images.json"
+UNPINNED_WARNING = "Warning: Paperclip was built without a matching image pin."
 PAPERCLIP_RUNTIME_TAG = "campo-prepared/paperclip:local"
 MANAGED_HERMES_TAG = "campo-prepared/hermes:managed"
 STANDING_HERMES_TAG = "campo-prepared/hermes:local"
@@ -97,6 +101,13 @@ LEGACY_PATCH_INPUTS = (
     "components/orchestration/paperclip/image/paperclip-reporting-line.patch",
     "components/orchestration/paperclip/image/paperclip-workspace-handoff.patch",
 )
+
+
+class ImageReceipt(TypedDict):
+    id: str
+    source: str
+    inputs: str
+    pinned: bool
 
 
 def patch_entries(series: bytes) -> list[list[str]]:
@@ -245,26 +256,146 @@ def local_image_id(ref: str, *, labels: dict[str, str] | None = None) -> str | N
     return None
 
 
-def paperclip_runtime(*, cached: bool = False) -> str:
-    expected = checked_image_id(
-        build_pins(ROOT)["CAMPO_PAPERCLIP_REPORTING_LINE_IMAGE"]
-    )
-    if not cached:
-        if local_image_id(PAPERCLIP_RUNTIME_TAG) == expected:
-            print("Paperclip image matches pin; reusing", flush=True)
-            return expected
-        run(
-            "components/build/build.sh",
-            "paperclip",
-            "reporting-line",
-            PAPERCLIP_RUNTIME_TAG,
-        )
-    actual = image_id(PAPERCLIP_RUNTIME_TAG)
+def image_source(*, build_local: bool = False) -> str:
+    if build_local or os.environ.get("CAMPO_BUILD_LOCAL") == "1":
+        return "local"
+    source = os.environ.get("CAMPO_IMAGE_SOURCE") or "auto"
+    if source not in {"auto", "local", "registry"}:
+        raise ValueError("CAMPO_IMAGE_SOURCE must be auto, local, or registry.")
+    return source
+
+
+def require_pin(actual: str, expected: str) -> None:
     if actual != expected:
         raise RuntimeError(
             f"Campo Paperclip image is {actual}; the sandbox pin is {expected}."
         )
+
+
+def pull_paperclip(registry: str, expected: str) -> str:
+    ref = f"{registry}/{PAPERCLIP_NAME}@{expected}"
+    run("docker", "pull", "--platform", "linux/amd64", ref)
+    # The Lima containerd store reports the single-platform manifest as .Id.
+    require_pin(image_id(ref), expected)
+    run("docker", "tag", ref, PAPERCLIP_RUNTIME_TAG)
+    require_pin(image_id(PAPERCLIP_RUNTIME_TAG), expected)
+    return expected
+
+
+def paperclip_pin(pins: dict[str, str], inputs: str) -> str | None:
+    pin = pins[image_pin_key(PAPERCLIP_NAME, "IMAGE")]
+    if pin and inputs == pins[image_pin_key(PAPERCLIP_NAME, "INPUTS")]:
+        return checked_image_id(pin)
+    return None
+
+
+def obtain(name: str, *, source: str = "auto") -> ImageReceipt:
+    """Acquire the published runtime, or build it when the pin cannot be used."""
+    if name != PAPERCLIP_NAME:
+        raise ValueError(f"Unsupported published runtime: {name}")
+    if source not in {"auto", "local", "registry"}:
+        raise ValueError("CAMPO_IMAGE_SOURCE must be auto, local, or registry.")
+    pins = build_pins(ROOT)
+    inputs = image_input_digest(name, ROOT)
+    expected = paperclip_pin(pins, inputs)
+    if (
+        expected
+        and source != "registry"
+        and local_image_id(PAPERCLIP_RUNTIME_TAG) == expected
+    ):
+        actual, origin = expected, "reused"
+    else:
+        actual, origin = acquire_paperclip(pins, expected, source)
+    print(f"Paperclip image: {origin}", flush=True)
+    return {"id": actual, "source": origin, "inputs": inputs, "pinned": bool(expected)}
+
+
+def acquire_paperclip(
+    pins: dict[str, str], expected: str | None, source: str
+) -> tuple[str, str]:
+    # Pull only when pins.env sets _PUBLISHED=1 (maintained alongside images.yml;
+    # missing/0 builds locally). Falling back on pull errors trades build time for
+    # availability during registry outages (use CAMPO_IMAGE_SOURCE=registry to fail).
+    published = pins.get(image_pin_key(PAPERCLIP_NAME, "PUBLISHED")) == "1"
+    if expected and published and source != "local":
+        try:
+            return pull_paperclip(pins["CAMPO_IMAGE_REGISTRY"], expected), "registry"
+        except (CalledProcessError, TimeoutExpired, RuntimeError) as error:
+            if source == "registry":
+                raise
+            print(
+                f"Paperclip registry pull failed ({error}); building locally.",
+                flush=True,
+            )
+    elif source == "registry":
+        raise RuntimeError("No published Paperclip digest matches these build inputs.")
+    run(
+        "components/build/build.sh",
+        "paperclip",
+        "reporting-line",
+        PAPERCLIP_RUNTIME_TAG,
+    )
+    actual = image_id(PAPERCLIP_RUNTIME_TAG)
+    if expected is not None:
+        require_pin(actual, expected)
+    else:
+        print(UNPINNED_WARNING, flush=True)
+    return actual, "built"
+
+
+def paperclip_runtime(*, cached: bool = False, receipt_id: str | None = None) -> str:
+    if not cached:
+        return obtain(PAPERCLIP_NAME)["id"]
+    expected = paperclip_pin(build_pins(ROOT), image_input_digest(PAPERCLIP_NAME, ROOT))
+    if expected is None:
+        # Offline admission binds an unpinned build to the builder's exact ID.
+        if receipt_id is None:
+            raise RuntimeError("An unpinned Paperclip image needs a builder receipt.")
+        expected = checked_image_id(receipt_id)
+    actual = image_id(PAPERCLIP_RUNTIME_TAG)
+    require_pin(actual, expected)
     return actual
+
+
+def prepare_paperclip(private: Path, *, prepared: bool, source: str) -> str:
+    if not prepared:
+        receipt = obtain(PAPERCLIP_NAME, source=source)
+        runtime = receipt["id"]
+        receipts = {PAPERCLIP_NAME: receipt}
+    else:
+        metadata = json.loads((PREPARED / "manifest.json").read_text())
+        expected = metadata.get("paperclip_image")
+        runtime = paperclip_runtime(cached=True, receipt_id=expected)
+        if expected is not None and runtime != expected:
+            raise RuntimeError(
+                "Prepared Paperclip does not match the builder manifest."
+            )
+        receipts = metadata.get("image_receipts", {})
+    if receipts:
+        save_image_receipt(private, receipts)
+    return runtime
+
+
+def save_image_receipt(directory: Path, images: dict[str, Any]) -> None:
+    settings.atomic_json(directory / IMAGE_RECEIPT, images)
+
+
+def show_image_receipt(directory: Path) -> None:
+    try:
+        record = json.loads((directory / IMAGE_RECEIPT).read_text())[PAPERCLIP_NAME]
+        source, pinned = record["source"], record["pinned"]
+        if source not in ("reused", "registry", "built") or not isinstance(
+            pinned, bool
+        ):
+            raise ValueError("Invalid image source or pin state")
+    except FileNotFoundError:
+        return  # Older installs have no record.
+    except (OSError, ValueError, KeyError, TypeError):
+        print("Warning: could not read the Paperclip image receipt.", flush=True)
+        return
+    print(f"Paperclip image: {source}", flush=True)
+    if not pinned:
+        print(UNPINNED_WARNING, flush=True)
 
 
 def managed_hermes(*, cached: bool = False) -> str:
@@ -301,7 +432,7 @@ def verify_prepared_hermes(expected: str | None) -> None:
         raise RuntimeError("Prepared Hermes does not match the builder manifest.")
 
 
-def main() -> None:
+def main(*, source: str = "auto") -> None:
     require_guest()
     require_empty_disk(prepared=True)
     prepare_guest()
@@ -317,14 +448,18 @@ def main() -> None:
         run("docker", "pull", image)
     for name in ("paperclip", "zulip"):
         fetch_source(specs[name], PREPARED / name)
-    metadata = {
+    paperclip = obtain(PAPERCLIP_NAME, source=source)
+    receipts = {PAPERCLIP_NAME: paperclip}
+    metadata: dict[str, Any] = {
         "inputs": input_digest(ROOT),
         "hermes_image": standing_hermes(),
         "managed_hermes_image": managed_hermes(),
-        "paperclip_image": paperclip_runtime(),
+        "paperclip_image": paperclip["id"],
+        "image_receipts": receipts,
     }
-    paperclip_cli.build(metadata["paperclip_image"], PREPARED / paperclip_cli.NAME)
-    (PREPARED / "manifest.json").write_text(json.dumps(metadata) + "\n")
+    paperclip_cli.build(paperclip["id"], PREPARED / paperclip_cli.NAME)
+    save_image_receipt(PREPARED, receipts)
+    settings.atomic_json(PREPARED / "manifest.json", metadata)
     print(json.dumps(metadata))
 
 
@@ -353,7 +488,11 @@ if __name__ == "__main__":
     parser.add_argument(
         "--seal", action="store_true", help="reset the builder's machine identity"
     )
-    if parser.parse_args().seal:
+    parser.add_argument(
+        "--build-local", action="store_true", help="skip the Paperclip registry pull"
+    )
+    args = parser.parse_args()
+    if args.seal:
         seal()
     else:
-        main()
+        main(source=image_source(build_local=args.build_local))

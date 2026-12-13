@@ -447,6 +447,7 @@ def collect(directory: Path, *, autonomous_merge: bool = False) -> list[Result]:
 
 
 def main() -> None:
+    from control_plane.sandbox.cache import show_image_receipt
     from control_plane.sandbox.install import PRIVATE
 
     request = json.loads(sys.stdin.read() or "{}")
@@ -461,6 +462,7 @@ def main() -> None:
         results += worker_files.results(request.get("files") or {}, PRIVATE)
     except (OSError, ValueError, KeyError, RuntimeError, ApiError) as error:
         sys.exit(f"Campo: doctor could not read the sandbox: {error}")
+    show_image_receipt(PRIVATE)
     print(render(results), flush=True)
     sys.exit(1 if any(not item.ok for item in results) else 0)
 

@@ -313,6 +313,7 @@ class Sandbox(SandboxVM):
                     else None,
                     "api_key": key,
                     "prepared": bool(settings.applied(config)["vm"]["base"]),
+                    "image_source": self.image_source,
                     "instance_id": config.get("instance_id", ""),
                     "previous_source": self.source(self.read())
                     if self.state.exists()

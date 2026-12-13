@@ -349,6 +349,10 @@ def stage_upgrade(request: dict[str, Any]) -> None:
         lead_access.re_enroll(install.PRIVATE, forge_endpoint)
     verify(vars_, request)
     install.save_inventory(vars_, install.PRIVATE / "inventory.json")
+    if receipts := metadata.get("image_receipts"):
+        cache.save_image_receipt(install.PRIVATE, receipts)
+    else:
+        (install.PRIVATE / cache.IMAGE_RECEIPT).unlink(missing_ok=True)
     if model:
         settings.atomic_json(install.PRIVATE / "verified-model.json", model)
 
