@@ -229,7 +229,7 @@ def run_worker(monkeypatch, tmp_path, capsys, payload, env):
     (tmp_path / ".env").write_text(
         "".join(f"{name}={value}\n" for name, value in env.items())
     )
-    source = Path(tool_probe.__file__).read_text() + doctor_tools.WORKER
+    source = doctor_tools.worker_source()
     exec(source, {})  # noqa: S102 -- exercise checked-in worker code
     return json.loads(capsys.readouterr().out)
 

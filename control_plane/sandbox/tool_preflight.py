@@ -129,7 +129,7 @@ def check(config: dict[str, Any]) -> dict[str, Any]:
         for alias, key in grants.items():
             try:
                 if tool["kind"] == "cli":
-                    tool_probe.request(at + "/", read=False)
+                    tool_probe.subscription(at)
                     continue
                 tool_probe.readiness(at, key, connection)
                 team = grant_limits(at, key, tool)

@@ -306,8 +306,20 @@ local `path` and a `check` with a `method` (`GET` or `HEAD`) and `path` that cos
 nothing to call. The gateway owns the budget; these settings describe what to expect.
 For `kind: cli`, set `command: codex`, pin an exact `npm:@openai/codex` package version,
 list the models, and set `expect.max_parallel_requests` without a dollar budget. Use a
-separate account for the tool or name the same `quota_group` as the agent model if they
-share an account.
+separate ChatGPT login for the tool and leave out `quota_group`. If the tool and a brain
+model share a login, set the same `quota_group` on both and use the same Responses API
+gateway. Configure that gateway to apply a rate limit to both keys when the shared login
+hits its limit. The agent router learns of a rate limit from a brain run, not from a
+standalone Codex command.
+
+Campo installs the pin in each granted profile using the sandbox's package settings. Use
+a package proxy or allow internet access for the install. The pin must be old enough for
+the package policy. Campo skips npm install scripts and uses a lockfile to check package
+integrity. For a tool named `codex`, run the `codex` launcher at
+`$HERMES_HOME/campo-codex/codex/codex`. For another tool name, replace the middle
+`codex` with that name. The launcher uses its own Codex settings, defaults to the first
+model in `models`, and uses the tool's key without changing the agent model. Set the
+model allowlist and request limit at the gateway.
 
 Campo sets `CAMPO_TOOL_<NAME>_URL` and `CAMPO_TOOL_<NAME>_KEY` for each granted tool.
 The name becomes uppercase, with dashes replaced by underscores.
@@ -326,13 +338,14 @@ After apply, run `./campo sandbox doctor work`. Doctor checks each ready worker'
 profile and calls the health or model list route as that worker. It also checks that
 workers without a grant lack its variables and that the route refuses a request without
 a key. Doctor never lends another worker's key to run this check. For subscription
-tools, Campo checks key delivery and reachability, not the CLI version. Run doctor again
-after restarting or resetting the sandbox.
+tools, Campo also checks the installed version, lockfile, and gateway settings. The
+worker can change its own installation. Reapply to repair drift. Run doctor again after
+restarting or resetting the sandbox.
 
 To remove access, block the key at the gateway first. Then remove the grant or tool from
-the file and apply again while the workers are idle. Campo clears the variables and
-closes any gateway port that no other setting still uses. All workers share the firewall
-rule. The gateway key, not the firewall, limits who can use the tool. A restored
-snapshot or an older Campo release can leave a copy of the key behind. Blocking the key
-at the gateway stops those copies from working too. To rotate a key, replace the
-contents of its file and apply again.
+the file and apply again while the workers are idle. Campo removes its Codex
+installation for that grant, clears the variables, and closes any gateway port that no
+other setting still uses. All workers share the firewall rule. The gateway key, not the
+firewall, limits who can use the tool. A restored snapshot or an older Campo release can
+leave a copy of the key behind. Blocking the key at the gateway stops those copies from
+working too. To rotate a key, replace the contents of its file and apply again.

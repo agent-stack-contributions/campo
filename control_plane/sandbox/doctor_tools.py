@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from control_plane.sandbox import (
+    codex_profile,
     hermes_dashboard,
     managed_models,
     staffing,
@@ -31,6 +32,13 @@ from dotenv import dotenv_values
 def tool_env(name):
     return name.startswith(("CAMPO_TOOL_", "CAMPO_WORKLOAD_"))
 
+def check_cli(profile, name, spec):
+    path = profile / ROOT / name
+    if path.is_symlink() or not checked_version(path, spec):
+        raise ProbeError("Codex CLI is missing or differs from the npm pin.")
+    if not configured(path, spec):
+        raise ProbeError("Codex gateway settings differ from the applied configuration.")
+
 def check_worker(plan):
     if os.getuid() == 0:
         return ["The probe must run as an unprivileged worker."]
@@ -50,6 +58,13 @@ def check_worker(plan):
     if actual != plan["expected"]:
         return ["Tool or workload variables are missing, stale or not granted."]
     failures = []
+    codex_root = profile / ROOT
+    expected_cli = {name for name, spec in plan["tools"].items()
+                    if "package" in spec and spec["key_var"] in values}
+    if codex_root.is_symlink() or (
+        codex_root.exists() and {path.name for path in codex_root.iterdir()} != expected_cli
+    ):
+        failures.append("Unexpected or missing Campo Codex installations.")
     for name, spec in plan["tools"].items():
         granted = spec["key_var"] in values
         if not granted and spec["api"] == "subscription":
@@ -59,7 +74,10 @@ def check_worker(plan):
         key = values[spec["key_var"]] if granted else None
         try:
             if spec["api"] == "subscription":
-                request(origin + "/", read=False)
+                if "package" not in spec:
+                    raise ProbeError("Reapply to install the pinned Codex CLI.")
+                check_cli(profile, name, spec)
+                subscription(origin)
                 continue
             if granted:
                 readiness(origin, key, spec["policy"])
@@ -97,10 +115,18 @@ def payload(tools: dict[str, Any], identity: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def worker_source() -> str:
+    return (
+        Path(__file__).with_name("tool_probe.py").read_text()
+        + "\n"
+        + Path(codex_profile.__file__).read_text()
+        + WORKER
+    )
+
+
 def probe_worker(
     cid: str, uid: str, profile: str, request: dict[str, Any]
 ) -> list[str]:
-    code = Path(__file__).with_name("tool_probe.py").read_text() + WORKER
     output = docker(
         "exec",
         "-i",
@@ -110,7 +136,7 @@ def probe_worker(
         "/opt/hermes/.venv/bin/python",
         "-I",
         "-c",
-        code,
+        worker_source(),
         "/opt/data/profiles/" + profile,
         data=json.dumps(request),
     )
