@@ -25,10 +25,45 @@ PAPERCLIP_RUNTIME_TAG = "campo-prepared/paperclip:local"
 MANAGED_HERMES_TAG = "campo-prepared/hermes:managed"
 STANDING_HERMES_TAG = "campo-prepared/hermes:local"
 PAPERCLIP_CLI_INPUT = f"{PACKAGE_DIR}/paperclip_cli.py"
+BUILD_DIR = Path("components/build")
 PATCH_SERIES = (
     "components/agent-runtime/hermes/image/series",
     "components/orchestration/paperclip/image/series",
 )
+IMAGE_RECIPES = {
+    "paperclip-reporting-line": (
+        PATCH_SERIES[1],
+        "paperclip-managed.Dockerfile",
+        "reporting-line",
+    ),
+    "hermes-standing": (PATCH_SERIES[0], "hermes.Dockerfile", "baseline"),
+    "hermes-managed": (PATCH_SERIES[0], "hermes.Dockerfile", "managed"),
+}
+# Every pins.env key consumed by build.sh and the image's Dockerfile for each family
+# (plus SOURCE_DATE_EPOCH). Output digests and other families' pins stay out so
+# unrelated changes never invalidate an image input digest.
+IMAGE_BUILD_PINS = {
+    "paperclip": (
+        "PAPERCLIP_BASE_IMAGE",
+        "PAPERCLIP_SOURCE",
+        "PAPERCLIP_BASE_REVISION",
+    ),
+    "hermes": (
+        "HERMES_BASE_IMAGE",
+        "HERMES_SOURCE",
+        "HERMES_BASE_REVISION",
+        "HERMES_ADAPTER_SOURCE",
+        "HERMES_ADAPTER_REVISION",
+        "HERMES_OTEL_SOURCE",
+        "HERMES_OTEL_REVISION",
+        "HERMES_OTEL_TAG",
+        "CLAUDE_CODE_URL",
+        "CLAUDE_CODE_SHA256",
+        "CLAUDE_PLUGIN_ARCHIVE",
+        "CLAUDE_PLUGIN_SHA256",
+        "CLAUDE_PLUGIN_REVISION",
+    ),
+}
 INPUTS = (
     "config/catalog/components.yml",
     "qualification/ci/ubuntu-24.04.yaml",
@@ -70,6 +105,48 @@ def patch_entries(series: bytes) -> list[list[str]]:
         for line in series.decode().splitlines()
         if line.strip() and not line.lstrip().startswith("#")
     ]
+
+
+def build_pins(root: Path) -> dict[str, str]:
+    """Read the literal assignments shared with the shell build, without running it."""
+    pins: dict[str, str] = {}
+    for line in (root / BUILD_DIR / "pins.env").read_text().splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        key, value = line.split("=", 1)
+        if key in pins or not re.fullmatch(r"[A-Z][A-Z0-9_]*", key):
+            raise ValueError(f"Invalid or repeated build pin: {key}")
+        pins[key] = value
+    return pins
+
+
+def image_pin_key(name: str, suffix: str) -> str:
+    return f"CAMPO_{name.upper().replace('-', '_')}_{suffix}"
+
+
+def image_input_digest(name: str, root: Path) -> str:
+    series_name, dockerfile, variant = IMAGE_RECIPES[name]
+    series = Path(series_name)
+    entries = (root / series).read_bytes()
+    paths = [BUILD_DIR / "build.sh", series.with_name(dockerfile), series]
+    paths.extend(
+        series.with_name(patch)
+        for patch, *variants in patch_entries(entries)
+        if variant in variants
+    )
+    pins = build_pins(root)
+    keys = (*IMAGE_BUILD_PINS[name.split("-", 1)[0]], "SOURCE_DATE_EPOCH")
+    # Separate the variants and frame each file hash. Output pins cannot feed back
+    # into the input digest, and unrelated images do not share their build pins.
+    manifest = {
+        "image": name,
+        "pins": {key: pins[key] for key in keys},
+        "files": [
+            (path.as_posix(), hashlib.sha256((root / path).read_bytes()).hexdigest())
+            for path in paths
+        ],
+    }
+    return hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
 
 
 def input_digest(source: Path) -> str:
@@ -168,8 +245,10 @@ def local_image_id(ref: str, *, labels: dict[str, str] | None = None) -> str | N
     return None
 
 
-def paperclip_runtime(spec: dict[str, Any], *, cached: bool = False) -> str:
-    expected = checked_image_id(spec["sandbox_image_id"])
+def paperclip_runtime(*, cached: bool = False) -> str:
+    expected = checked_image_id(
+        build_pins(ROOT)["CAMPO_PAPERCLIP_REPORTING_LINE_IMAGE"]
+    )
     if not cached:
         if local_image_id(PAPERCLIP_RUNTIME_TAG) == expected:
             print("Paperclip image matches pin; reusing", flush=True)
@@ -193,7 +272,11 @@ def managed_hermes(*, cached: bool = False) -> str:
 
 
 def hermes_image(variant: str, tag: str, *, cached: bool = False) -> str:
-    labels = {"org.campo.inputs": input_digest(ROOT), "org.campo.variant": variant}
+    name = "hermes-standing" if variant == "baseline" else "hermes-managed"
+    expected = build_pins(ROOT)[image_pin_key(name, "INPUTS")]
+    if image_input_digest(name, ROOT) != expected:
+        raise RuntimeError(f"Hermes {variant} build inputs do not match pins.env.")
+    labels = {"org.campo.inputs": expected, "org.campo.variant": variant}
     if actual := local_image_id(tag, labels=labels):
         print(f"Hermes {variant} image matches build inputs; reusing", flush=True)
         return actual
@@ -207,9 +290,15 @@ def hermes_image(variant: str, tag: str, *, cached: bool = False) -> str:
     )
 
 
-def standing_hermes() -> str:
+def standing_hermes(*, cached: bool = False) -> str:
     # The lead runs the same patched gateway as the team, so its runs report usage alike.
-    return hermes_image("baseline", STANDING_HERMES_TAG)
+    return hermes_image("baseline", STANDING_HERMES_TAG, cached=cached)
+
+
+def verify_prepared_hermes(expected: str | None) -> None:
+    # The receipt binds the checked tag to the image that the lead will start.
+    if expected is not None and standing_hermes(cached=True) != expected:
+        raise RuntimeError("Prepared Hermes does not match the builder manifest.")
 
 
 def main() -> None:
@@ -232,7 +321,7 @@ def main() -> None:
         "inputs": input_digest(ROOT),
         "hermes_image": standing_hermes(),
         "managed_hermes_image": managed_hermes(),
-        "paperclip_image": paperclip_runtime(specs["paperclip"]),
+        "paperclip_image": paperclip_runtime(),
     }
     paperclip_cli.build(metadata["paperclip_image"], PREPARED / paperclip_cli.NAME)
     (PREPARED / "manifest.json").write_text(json.dumps(metadata) + "\n")

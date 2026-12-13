@@ -315,9 +315,8 @@ def first_install(
             stage_prepared_sources(inventory)
         prepare_guest(cached=image is not None)
     with step("runtime-images", "Preparing runtime images and worker tools"):
-        specs, _ = cache.manifests()
         inventory["stack_components"]["paperclip"]["runtime_image"] = (
-            cache.paperclip_runtime(specs["paperclip"], cached=image is not None)
+            cache.paperclip_runtime(cached=image is not None)
         )
         inventory["stack_components"]["paperclip"]["stage_task_helper"] = (
             model is not None
@@ -352,6 +351,7 @@ def first_install(
         with step("hermes", "Starting Hermes"):
             # Owner setup exports the sandbox's Zulip certificate.
             packages.configure(PRIVATE, package_config)
+            cache.verify_prepared_hermes(image)
             start_hermes(inventory, ports["paperclip"], configured, model, image)
     with step("finish", "Finalizing guest setup"):
         if packages.saved(PRIVATE) or (PRIVATE / INTERNET_MARKER).exists():

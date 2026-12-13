@@ -426,9 +426,7 @@ def test_default_setup_provisions_no_agent_or_work(guest, monkeypatch):
     monkeypatch.setattr(install, "run", lambda *args, **kwargs: "")
     monkeypatch.setattr(install, "stage_prepared_sources", lambda _inventory: None)
     monkeypatch.setattr(cache, "manifests", lambda: ({"paperclip": {}}, "fixture"))
-    monkeypatch.setattr(
-        cache, "paperclip_runtime", lambda _spec, **_kw: "sha256:" + "a" * 64
-    )
+    monkeypatch.setattr(cache, "paperclip_runtime", lambda **_kw: "sha256:" + "a" * 64)
     monkeypatch.setattr(install, "prepare_guest", lambda **kwargs: None)
     deployed: list[dict[str, dict[str, object]]] = []
     monkeypatch.setattr(install, "play", deployed.append)

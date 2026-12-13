@@ -57,7 +57,7 @@ def test_admit_drops_archives_before_pip_and_image_validation(tmp_path, monkeypa
         assert images.is_file()
         calls.append(args[0])
 
-    def validate_runtimes(metadata, specs):
+    def validate_runtimes(metadata):
         assert not images.exists()
         assert not (stage / ".admitted").exists()
 

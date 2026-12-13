@@ -36,12 +36,10 @@ includes both lists and every listed patch in its prepared image cache key.
 Bundles made before this change cannot be reused for a revision that has the
 new lists.
 
-For the reporting-line image, `PAPERCLIP_REPORTING_LINE_MANIFEST` records the result
-from Buildx 0.39.1 and BuildKit 0.35.0. `PAPERCLIP_PRODUCTION_MANIFEST` records the
-prior deployed registry image. The
-[component catalog](../../config/catalog/components.yml) pins the local image ID that
-the sandbox builds and selects by default. The sandbox uses Docker 29.10.0 and its
-BuildKit 0.35.0. The managed and reporting-line builds load the Forgejo access plugin
+The sandbox reads the reporting-line digest from `pins.env`. That file also records
+which runtime images are published and the expected build input digest for each
+variant. Hermes images are not published yet. The Paperclip pin comes from Docker
+29.10.0, Buildx 0.39.1, and BuildKit 0.35.0. The managed and reporting-line builds load the Forgejo access plugin
 when you enable it in the [managed profile recipe](../forge/forgejo/agent-access/README.md).
 
 ## Build and select the images
@@ -53,9 +51,16 @@ components/build/build.sh hermes managed agent/hermes:managed
 ```
 
 Hermes builds use Python 3 to record the build inputs and image variant as Docker
-labels. On a first-install retry, the sandbox reuses Hermes images only when both
-labels match. It reuses Paperclip only when the local image ID matches the pin.
-Images that do not match need a fresh build.
+labels. The sandbox checks the expected input digest against the current files.
+It reuses Hermes images only when both labels match. It reuses Paperclip only when the local image ID matches the pin.
+Images that do not match need a fresh build. After changing a recipe or a build pin,
+use the following command and update the matching `_INPUTS` entry in `pins.env`.
+Repeat for each affected image. An input digest describes the recipe; it does not
+publish an image or replace a registry manifest digest.
+
+```sh
+python3 -c 'from pathlib import Path; from control_plane.sandbox.cache import image_input_digest; print(image_input_digest("hermes-standing", Path.cwd()))'
+```
 
 On the Paperclip host, use the loaded image ID in
 `stack_components.paperclip.runtime_image`. If you build on a separate host, push it to

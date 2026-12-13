@@ -234,9 +234,7 @@ def test_endpoint_key_never_reaches_state_or_logs(guest, monkeypatch):
         install, "play", lambda inventory: written.setdefault("inventory", inventory)
     )
     monkeypatch.setattr(cache, "manifests", lambda: ({"paperclip": {}}, "fixture"))
-    monkeypatch.setattr(
-        cache, "paperclip_runtime", lambda _spec, **_kw: "sha256:" + "a" * 64
-    )
+    monkeypatch.setattr(cache, "paperclip_runtime", lambda **_kw: "sha256:" + "a" * 64)
     monkeypatch.setattr(install, "prepare_guest", lambda **_kwargs: None)
     overlay = install.PRIVATE / "paperclip.compose.json"
 
@@ -256,6 +254,7 @@ def test_endpoint_key_never_reaches_state_or_logs(guest, monkeypatch):
     monkeypatch.setattr(install, "prepare_files", prepare_files)
     monkeypatch.setattr(install, "prepare_dispatch", lambda **_kwargs: None)
     monkeypatch.setattr(cache, "managed_hermes", lambda **_kwargs: "sha256:" + "b" * 64)
+    monkeypatch.setattr(cache, "standing_hermes", lambda *, cached: "unused")
     paperclip = services.Api("http://127.0.0.1")
     monkeypatch.setattr(
         paperclip, "call", lambda _route: [{"id": "project", "name": "Sandbox"}]
