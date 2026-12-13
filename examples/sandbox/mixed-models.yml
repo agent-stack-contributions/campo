@@ -17,5 +17,8 @@ organization:
   peers:
     - id: review
       name: Review
-      instructions: Review the implementation and report what you checked.
+      instructions: >-
+        Review the implementation and report what you checked. Request changes when a
+        pull request reimplements behavior that the platform, runtime or a proven
+        open-source library already provides without a recorded reason.
       can_hire: false

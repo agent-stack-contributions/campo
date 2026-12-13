@@ -94,7 +94,7 @@ def hermes_config(
                         install.PRIVATE / "team",
                         (install.ROOT / PACKAGE_DIR / "team-lead.md").read_text()
                         + "\n"
-                        + staffing.WRITING_BRIEF,
+                        + staffing.DEFAULT_RULES,
                     )
                     if configured.lead_key
                     else "Work on assigned tasks and record the result in Paperclip."

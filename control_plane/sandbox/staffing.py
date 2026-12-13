@@ -67,7 +67,20 @@ Use CAMPO_VAULT, when set, to share decisions and handoffs with your teammates.
 Use CAMPO_INPUTS, when set, to read large inputs, and CAMPO_OUTPUTS, when
 set, to write large results that outlive the sandbox.
 """
-MANAGER_BRIEF += "\n" + WRITING_BRIEF
+# The default reuse rule (CAM-363), delivered like the writing rule. It rides on every
+# agent turn, so keep it short. Agents open pull requests through the API, which skips
+# pull request templates, so the rule carries the pull request question too.
+REUSE_BRIEF = """Use existing tools before writing custom code. First check what the
+platform, the framework and proven open-source libraries already do. Don't
+reimplement capabilities they already cover unless you record why the existing
+option doesn't fit. In each pull request, name the platform feature or library
+you checked. Check a package with `pip index versions NAME` or
+`npm view NAME version license`. Ask your lead for a missing package with a
+permissive license instead of rewriting it.
+"""
+# Every managed agent gets both rules; the lead copies them to the teammates it hires.
+DEFAULT_RULES = REUSE_BRIEF + "\n" + WRITING_BRIEF
+MANAGER_BRIEF += "\n" + DEFAULT_RULES
 
 
 def role_pools(conf: dict[str, Any]) -> set[str]:

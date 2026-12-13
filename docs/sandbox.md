@@ -723,6 +723,12 @@ on the trusted host. Use [the sandbox example](../examples/sandbox/shared-packag
 to add package access to the settings file. Apply it in the usual way. Campo configures
 the agent's package clients and keeps general guest internet access closed.
 
+Campo tells every managed agent to use existing tools and proven libraries before it
+writes its own code. Agents check a package with `pip index versions NAME` or
+`npm view NAME version license`, and ask their lead for a missing one.
+[Find a package or ask for a missing one](../components/packages/repository/README.md#find-a-package-or-ask-for-a-missing-one)
+explains what the operator then does.
+
 ## Let agents use the internet
 
 A sandbox keeps agents off the internet by default. Some work needs it: trying out

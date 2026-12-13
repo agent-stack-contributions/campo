@@ -25,8 +25,10 @@ Campo is a self-hosted platform for running autonomous AI agent organizations. R
   settings, plugins, and permissively licensed open-source packages (via the vetted
   package proxy in offline sandboxes) before writing custom wrappers, parsers, scorers,
   or linters. If a needed package isn't in the offline cache, request it instead of
-  reimplementing it. When enabling a feature needs companion components, install them in
-  the same apply path.
+  reimplementing it. Don't reimplement capabilities that the platform or a proven
+  open-source library already provides without recording why the existing option doesn't
+  fit. When enabling a feature needs companion components, install them in the same
+  apply path.
 - **Keep secrets and trust boundaries intact.** Put site choices in YAML and credentials
   in private files or secret stores. Never weaken access boundaries when changing
   defaults.
@@ -43,6 +45,10 @@ Campo is a self-hosted platform for running autonomous AI agent organizations. R
   [the glossary](docs/glossary.md) and explain it on first use in docs, module
   docstrings, and PR titles. See
   [Write in plain English](CONTRIBUTING.md#write-in-plain-english).
+- **Simplify instead of patching twice.** When the same custom workaround needs a second
+  fix, stop and open a task to simplify it or move the behavior to the platform. In a
+  design, list the platform features and libraries you checked and why any custom code
+  remains.
 - **Verify the real path.** Qualify setup, upgrade, and integration changes in
   disposable environments and update the docs people follow. State any step an operator
   still has to do by hand. See [the quality guide](docs/quality.md).

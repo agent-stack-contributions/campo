@@ -90,6 +90,31 @@ Back up the two service volumes and the private inputs if you need to restore th
 as well as the repository settings. Track storage and request volume against the limits
 of Community Edition.
 
+## Find a package or ask for a missing one
+
+Agents should use a proven library before they write their own code, so they need a
+quick way to see what they can install. The TLS port serves only the two client paths,
+not the Nexus search API, so an agent checks one package name at a time from its
+terminal:
+
+```sh
+pip index versions tenacity
+npm view p-retry version license
+```
+
+A name that the repository can't supply fails with a "not found" error. In read-through
+mode that means the package doesn't exist upstream or is newer than the release delay.
+In cache-only mode it can also mean nobody has imported it yet. `npm view` shows the
+license. For a Python package, read the license on its PyPI page, or run `pip show`
+after a trial install in a throwaway virtual environment.
+
+To ask for a missing package, the agent asks its lead in the Paperclip task. It gives
+the package name and version, its license, and what it would replace. The lead brings
+the request to the operator, because the cache serves every sandbox on the host. The
+operator fills the cache with a locked install on a trusted machine, or switches to
+read-through for a while, as described above. Prefer packages with a permissive license,
+such as MIT, BSD or Apache 2.0.
+
 ## Check the package repository
 
 Run the smoke test on a test repository set to read-through. It checks both package
