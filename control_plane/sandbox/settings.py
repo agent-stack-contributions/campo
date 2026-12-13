@@ -222,7 +222,7 @@ def load(
     default_access: Callable[[], dict[str, Any] | None] | None = None,
 ) -> dict[str, Any]:
     from control_plane.routing import config as routing_config
-    from control_plane.sandbox import actions, approvals, delivery
+    from control_plane.sandbox import actions, approvals, delivery, project_tools
     from control_plane.sandbox.models import model_plan
     from control_plane.sandbox.vault import files_settings
     from control_plane.sandbox.vault import settings as vault_settings
@@ -236,6 +236,7 @@ def load(
             "models",
             "agent_models",
             "agent_approvals",
+            "project_tools",
             "default_model",
             "packages",
             "access",
@@ -272,6 +273,9 @@ def load(
     )
     plan = model_plan(conf, path.parent)
     check_seed_models(seed, plan)
+    tools = project_tools.parse(conf.get("project_tools", {}), path.parent, conf)
+    if tools:
+        project_tools.check_connections(tools, host_settings().get("connections", {}))
     vm = DEFAULT_VM | mapping(conf.get("vm", {}), set(DEFAULT_VM), "vm")
     for field, minimum, maximum in (
         ("cpus", 1, 128),
@@ -295,6 +299,7 @@ def load(
         ),
         "vm": vm,
         **plan,
+        **({"project_tools": tools} if tools else {}),
         **(
             {"forge": forge_access_config.parse(conf["forge"])}
             if "forge" in conf
@@ -331,7 +336,7 @@ def load(
 
 
 def identities(conf: dict[str, Any]) -> set[str]:
-    """The model-assignment names a routing pool may not take."""
+    """Stable staffing identities declared by this sandbox."""
     names = {"lead"}
     if conf.get("board"):
         from control_plane.sandbox.models import SECRETARY
@@ -365,6 +370,7 @@ def strict_flag(state: dict[str, Any], name: str) -> dict[str, Any]:
 
 
 def applied(state: dict[str, Any]) -> dict[str, Any]:
+    from control_plane.sandbox import project_tools
     from control_plane.sandbox.models import saved_route
     from control_plane.sandbox.vault import files_settings
     from control_plane.sandbox.vault import settings as vault_settings
@@ -392,18 +398,16 @@ def applied(state: dict[str, Any]) -> dict[str, Any]:
         config["organization"] = organization_seed(state["organization"])
     config.update(strict_flag(state, "board"))
     config.update(strict_flag(state, "internet_access"))
-    if "agent_approvals" in state:
-        config["agent_approvals"] = state["agent_approvals"]
-    if "actions" in state:
-        config["actions"] = state["actions"]
-    if "delivery" in state:
-        config["delivery"] = state["delivery"]
+    for field in ("agent_approvals", "actions", "delivery", "routing"):
+        if field in state:
+            config[field] = state[field]
     if "forge" in state:
         from control_plane.sandbox import forge_access_config
 
         config["forge"] = forge_access_config.parse(state["forge"])
-    if "routing" in state:
-        config["routing"] = state["routing"]
+    tools = project_tools.parse(state.get("project_tools", {}), Path.cwd(), config)
+    if tools:
+        config["project_tools"] = tools
     return config
 
 
