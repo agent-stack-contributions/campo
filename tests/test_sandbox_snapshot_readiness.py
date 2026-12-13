@@ -22,25 +22,6 @@ from control_plane.sandbox import (
 TAG = "campo-" + "a" * 32
 
 
-@pytest.mark.parametrize(("count", "seconds"), [(3, 135), (21, 225), (60, 300)])
-def test_restore_sizes_paperclip_wait(tmp_path, monkeypatch, count, seconds):
-    lab = cli.Sandbox("limactl", tmp_path, "campo-test")
-    guest = Mock(return_value=b"container-id\n" * count)
-    monkeypatch.setattr(lab, "guest", guest)
-
-    assert lab._restore_port_timeout() == seconds
-    guest.assert_called_once_with(
-        "docker",
-        "ps",
-        "--all",
-        "--quiet",
-        "--filter",
-        drain_guest.PROJECT,
-        capture=True,
-        timeout=drain_guest.DOCKER_SECONDS,
-    )
-
-
 def test_failed_container_start_leaves_marker_for_retry(tmp_path, monkeypatch):
     marker = tmp_path / "quiesced-containers.json"
     marker.write_text(json.dumps({"start": [["db"], ["server"], ["slot-1", "slot-2"]]}))
@@ -77,11 +58,9 @@ def restoring_sandbox(tmp_path, monkeypatch):
             assert args[3] == "resume"
             assert kwargs["data"] == Path(drain_guest.__file__).read_bytes()
             drain_guest.main(args[3], tmp_path / "paperclip-password")
-        elif args[:2] == ("docker", "ps"):
-            assert not marker.exists()
-            return b"".join(f"{name}\n".encode() for group in groups for name in group)
         else:
             assert args[0] == "cat"
+            assert not marker.exists()
             return b"fixture certificate"
         return b""
 
@@ -124,7 +103,7 @@ def test_restore_waits_for_paperclip_health(restoring_sandbox, monkeypatch, avai
             RuntimeError, match="Timed out waiting for paperclip on host port 3100"
         ):
             lifecycle.recover(lab)
-        assert now[0] == 226
+        assert now[0] == 300
         assert lab.pending.is_file()
         assert "recovery_snapshot" not in lab.read()
         lab.urls.assert_not_called()

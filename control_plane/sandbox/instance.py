@@ -12,7 +12,6 @@ from urllib.parse import urlsplit
 from control_plane.sandbox import (
     access,
     approvals,
-    drain_guest,
     file_checks,
     install_time,
     lifecycle,
@@ -27,6 +26,10 @@ from control_plane.sandbox.health import check_forwarded
 from control_plane.sandbox.host_command import COMMAND_TIMEOUT
 from control_plane.sandbox.release import GUEST, entrypoint
 from control_plane.sandbox.vm import SandboxVM, command, lima_mounts
+
+# Snapshot boot starts saved containers directly, including older containers
+# with no healthcheck. The host probe still needs time for cold disks and Lima.
+SNAPSHOT_PORT_SECONDS = 300
 
 
 class Sandbox(SandboxVM):
@@ -343,26 +346,8 @@ class Sandbox(SandboxVM):
         ).decode()
         links = access.urls(self.name.removeprefix("campo-"), config.get("access"))
         host = urlsplit(links["zulip"]).hostname if links else None
-        timeout = (
-            {"paperclip_timeout": self._restore_port_timeout()} if restoring else {}
-        )
+        timeout = {"paperclip_timeout": SNAPSHOT_PORT_SECONDS} if restoring else {}
         check_forwarded(config["ports"], certificate, host, **timeout)
-
-    def _restore_port_timeout(self) -> int:
-        containers = self.guest(
-            "docker",
-            "ps",
-            "--all",
-            "--quiet",
-            "--filter",
-            drain_guest.PROJECT,
-            capture=True,
-            timeout=drain_guest.DOCKER_SECONDS,
-        ).splitlines()
-        # Even a small restore gets extra time for cold disks. Add five seconds
-        # per Paperclip container, including stopped workers, to leave room for
-        # disk contention. Cap the wait at five minutes if health never returns.
-        return min(300, 120 + 5 * len(containers))
 
     def publish_access(self, config: dict[str, Any]) -> None:
         if config.get("access"):

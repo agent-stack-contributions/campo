@@ -19,10 +19,14 @@
         label: "{{ item.key }}"
       when: item.value.mode != 'disabled' and item.value.health_url is defined
       changed_when: false
+      # These managed recipes wait for container health during Compose up.
+      # Check the configured URL once; external and other recipes still retry.
       register: stack_service_health
-      retries: 12
+      retries: "{{ 0 if compose_health else 12 }}"
       delay: 5
       until: stack_service_health is succeeded
+      vars:
+        compose_health: "{{ item.value.mode == 'managed' and item.key in ['paperclip', 'forgejo', 'zulip', 'hermes'] }}"
     - name: Surface missing health coverage
       ansible.builtin.debug:
         msg: >-

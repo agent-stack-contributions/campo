@@ -32,7 +32,7 @@ from control_plane.sandbox import (
     vault,
 )
 from control_plane.sandbox.health import check_hermes_model, check_hermes_route
-from control_plane.sandbox.services import FORGEJO_HEALTH_PATH, Api, wait_for_http
+from control_plane.sandbox.services import FORGEJO_HEALTH_PATH, Api
 
 
 def inventory() -> dict[str, Any]:
@@ -385,8 +385,8 @@ configure_packages = guest_network.configure_packages
 
 
 def require_idle(ports: dict[str, int]) -> None:
+    # Only called from "idle" on a running sandbox, never on snapshot recovery.
     api = Api(f"http://127.0.0.1:{ports['paperclip']}")
-    wait_for_http(api, "/api/health")
     api.call(
         "/api/auth/sign-in/email",
         {
