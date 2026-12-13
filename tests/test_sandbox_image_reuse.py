@@ -22,6 +22,20 @@ ID = "{{.Id}}"
 LABELED = "{{.Id}} {{json .Config.Labels}}"
 
 
+@pytest.fixture(autouse=True)
+def pinned_build_inputs(monkeypatch):
+    monkeypatch.setattr(
+        cache,
+        "build_pins",
+        lambda _root: {
+            "CAMPO_PAPERCLIP_REPORTING_LINE_IMAGE": PIN,
+            "CAMPO_HERMES_STANDING_INPUTS": INPUTS,
+            "CAMPO_HERMES_MANAGED_INPUTS": INPUTS,
+        },
+    )
+    monkeypatch.setattr(cache, "image_input_digest", Mock(return_value=INPUTS))
+
+
 def inspect(tag: str, template: str = ID) -> tuple[str, ...]:
     return ("docker", "image", "inspect", "--format", template, tag)
 
@@ -42,7 +56,7 @@ def labeled(labels: dict[str, str] | None) -> str:
 def test_paperclip_reuses_only_the_pinned_id(cached, monkeypatch):
     run = Mock(return_value=PIN + "\n")
     monkeypatch.setattr(cache, "run", run)
-    assert cache.paperclip_runtime({"sandbox_image_id": PIN}, cached=cached) == PIN
+    assert cache.paperclip_runtime(cached=cached) == PIN
     run.assert_called_once_with(*inspect(PAPERCLIP), capture=True)
 
 
@@ -52,10 +66,10 @@ def test_paperclip_builds_on_a_miss_and_checks_the_result(before, after, monkeyp
     run = Mock(side_effect=[before, "", after])
     monkeypatch.setattr(cache, "run", run)
     if after == PIN:
-        assert cache.paperclip_runtime({"sandbox_image_id": PIN}) == PIN
+        assert cache.paperclip_runtime() == PIN
     else:
         with pytest.raises(RuntimeError, match="the sandbox pin"):
-            cache.paperclip_runtime({"sandbox_image_id": PIN})
+            cache.paperclip_runtime()
     assert [entry.args for entry in run.call_args_list] == [
         inspect(PAPERCLIP),
         PAPERCLIP_BUILD,
@@ -67,7 +81,7 @@ def test_prepared_paperclip_mismatch_fails_without_building(monkeypatch):
     run = Mock(return_value=OTHER)
     monkeypatch.setattr(cache, "run", run)
     with pytest.raises(RuntimeError, match="the sandbox pin"):
-        cache.paperclip_runtime({"sandbox_image_id": PIN}, cached=True)
+        cache.paperclip_runtime(cached=True)
     run.assert_called_once_with(*inspect(PAPERCLIP), capture=True)
 
 
@@ -84,7 +98,6 @@ def test_hermes_builds_on_first_apply_and_reuses_on_retry(
     correct = labeled(hermes_labels(variant))
     run = Mock(side_effect=[absent(tag), "", correct, correct])
     monkeypatch.setattr(cache, "run", run)
-    monkeypatch.setattr(cache, "input_digest", Mock(return_value=INPUTS))
     assert builder() == OTHER
     assert builder() == OTHER
     assert [entry.args for entry in run.call_args_list] == [
@@ -102,7 +115,6 @@ def test_hermes_rebuilds_unlabeled_stale_or_wrong_variant_images(labels, monkeyp
     tag = cache.MANAGED_HERMES_TAG
     run = Mock(side_effect=[labeled(labels), "", labeled(hermes_labels("managed"))])
     monkeypatch.setattr(cache, "run", run)
-    monkeypatch.setattr(cache, "input_digest", Mock(return_value=INPUTS))
     assert cache.managed_hermes() == OTHER
     assert run.call_args_list[1].args == (
         "components/build/build.sh",
@@ -116,7 +128,6 @@ def test_hermes_rebuilds_unlabeled_stale_or_wrong_variant_images(labels, monkeyp
 def test_hermes_rejects_an_image_that_never_matches(cached, monkeypatch):
     run = Mock(return_value=labeled(None))
     monkeypatch.setattr(cache, "run", run)
-    monkeypatch.setattr(cache, "input_digest", Mock(return_value=INPUTS))
     with pytest.raises(RuntimeError, match="does not match the pinned build inputs"):
         cache.managed_hermes(cached=cached)
     assert run.call_count == (1 if cached else 3)
@@ -133,5 +144,26 @@ def test_unexpected_inspection_results_do_not_trigger_a_build(result, monkeypatc
     run = Mock(side_effect=[result])
     monkeypatch.setattr(cache, "run", run)
     with pytest.raises((RuntimeError, CalledProcessError)):
-        cache.paperclip_runtime({"sandbox_image_id": PIN})
+        cache.paperclip_runtime()
     run.assert_called_once_with(*inspect(PAPERCLIP), capture=True)
+
+
+@pytest.mark.parametrize("builder", [cache.standing_hermes, cache.managed_hermes])
+def test_hermes_rejects_stale_recorded_inputs_before_using_docker(builder, monkeypatch):
+    run = Mock()
+    monkeypatch.setattr(cache, "run", run)
+    monkeypatch.setattr(cache, "image_input_digest", Mock(return_value="old"))
+    with pytest.raises(RuntimeError, match=r"build inputs do not match pins\.env"):
+        builder(cached=True)
+    run.assert_not_called()
+
+
+def test_prepared_hermes_checks_the_image_from_the_receipt(monkeypatch):
+    standing = Mock(return_value=OTHER)
+    monkeypatch.setattr(cache, "standing_hermes", standing)
+    cache.verify_prepared_hermes(None)
+    standing.assert_not_called()
+    cache.verify_prepared_hermes(OTHER)
+    with pytest.raises(RuntimeError, match="does not match the builder manifest"):
+        cache.verify_prepared_hermes(PIN)
+    assert [call.kwargs for call in standing.call_args_list] == [{"cached": True}] * 2

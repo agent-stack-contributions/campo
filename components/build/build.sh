@@ -111,9 +111,6 @@ case "$component" in
         ;;
     hermes)
         [ "$variant" != reporting-line ] || usage
-        # Both Hermes targets share the input digest, so record the target too.
-        inputs=$(cd "$root" && python3 -c 'from control_plane.sandbox.cache import ROOT, input_digest; print(input_digest(ROOT))')
-        set -- --label "org.campo.inputs=$inputs" --label "org.campo.variant=$variant"
         component_dir=$root/components/agent-runtime/hermes/image
         base=$HERMES_BASE_IMAGE
         dockerfile=$component_dir/hermes.Dockerfile
@@ -124,6 +121,14 @@ case "$component" in
         if [ "$variant" = managed ]; then
             target=managed
         fi
+        # Record the files actually built, not the expected digest in pins.env.
+        inputs=$(cd "$root" && python3 -c '
+import sys
+from pathlib import Path
+from control_plane.sandbox.cache import image_input_digest
+print(image_input_digest(sys.argv[1], Path.cwd()))
+' "hermes-$target")
+        set -- --label "org.campo.inputs=$inputs" --label "org.campo.variant=$variant"
         ;;
     *) usage ;;
 esac

@@ -75,14 +75,11 @@ def export(destination: Path) -> None:
         raise RuntimeError(
             "Prepared managed Hermes does not match the builder manifest."
         )
-    if image_id(runtime) != metadata["hermes_image"]:
+    if cache.standing_hermes(cached=True) != metadata["hermes_image"]:
         raise RuntimeError(
             "Prepared Hermes runtime does not match the builder manifest."
         )
-    if (
-        cache.paperclip_runtime(specs["paperclip"], cached=True)
-        != metadata["paperclip_image"]
-    ):
+    if cache.paperclip_runtime(cached=True) != metadata["paperclip_image"]:
         raise RuntimeError(
             "Prepared Paperclip runtime does not match the builder manifest."
         )
@@ -195,7 +192,7 @@ def admit(directory: Path) -> tuple[dict[str, Any], Path, dict[str, Any], str]:
             raise RuntimeError(
                 "Loaded image does not match the offline builder receipt."
             )
-    validate_runtimes(metadata, specs)
+    validate_runtimes(metadata)
     if not admitted:
         (stage / ".admitted").touch()
     else:
@@ -203,14 +200,14 @@ def admit(directory: Path) -> tuple[dict[str, Any], Path, dict[str, Any], str]:
     return metadata, stage, specs, proxy
 
 
-def validate_runtimes(metadata: dict[str, Any], specs: dict[str, Any]) -> None:
-    image_id(metadata["hermes_image"])
+def validate_runtimes(metadata: dict[str, Any]) -> None:
+    if cache.standing_hermes(cached=True) != metadata["hermes_image"]:
+        raise RuntimeError(
+            "Loaded standing Hermes does not match the builder manifest."
+        )
     if cache.managed_hermes(cached=True) != metadata["managed_hermes_image"]:
         raise RuntimeError("Loaded managed Hermes does not match the builder manifest.")
-    if (
-        cache.paperclip_runtime(specs["paperclip"], cached=True)
-        != metadata["paperclip_image"]
-    ):
+    if cache.paperclip_runtime(cached=True) != metadata["paperclip_image"]:
         raise RuntimeError(
             "Loaded Paperclip runtime does not match the builder manifest."
         )
