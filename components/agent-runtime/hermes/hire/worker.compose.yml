@@ -2,6 +2,24 @@ services:
   hermes:
     image: ${HERMES_PROFILE_IMAGE:?Set the reviewed Hermes image digest}
     command: [sleep, infinity]
+    healthcheck:
+      # Empty slots have no gateway yet. Check for a live supervisor without
+      # sending a command or changing its state.
+      test:
+        - CMD
+        - /opt/hermes/.venv/bin/python
+        - -c
+        - >-
+          import os, stat; path = '/run/hermes-service/.s6-svscan/control'; assert
+          stat.S_ISFIFO(os.lstat(path).st_mode); os.close(os.open(path, os.O_WRONLY |
+          os.O_NONBLOCK))
+      # Managed worker containers initialize their profile volume and s6-svscan tree
+      # on first start; a shorter window marks a slow-starting worker unhealthy and
+      # fails `docker compose up --wait`.
+      interval: 5s
+      timeout: 4s
+      retries: 12
+      start_period: 120s
     network_mode: none
     environment:
       HERMES_DISABLE_LAZY_INSTALLS: "1"

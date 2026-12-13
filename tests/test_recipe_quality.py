@@ -1,11 +1,14 @@
 """Run established linters against rendered native recipes, without deploying them."""
 
+import json
 import subprocess
 from pathlib import Path
 
 import jinja2
 import pytest
 import yaml
+
+from control_plane.sandbox import install, team
 
 from .test_configuration import render
 
@@ -94,3 +97,58 @@ def test_authored_guest_scripts_pass_shellcheck(guest, group):
             timeout=30,
         )
         assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_rendered_sandbox_services_have_healthchecks(guest, monkeypatch):
+    monkeypatch.setattr(install, "ROOT", ROOT)
+    install.PRIVATE.mkdir()
+    (install.PRIVATE / "paperclip.env").touch()
+    install.prepare_dispatch(proxy="fixture/proxy:local")
+    overlay = json.loads((install.PRIVATE / "paperclip.compose.json").read_text())
+    team_dir = install.PRIVATE / "team"
+    team_dir.mkdir()
+    slot = (11001, 18642, 18643)
+    (team_dir / team.REGISTRY).write_text(json.dumps([team.slot_entry(slot)]))
+    workers = team.compose(ROOT, install.PRIVATE, "fixture/hermes:local", guest)
+
+    paperclip = native_services(render("paperclip"))
+    paperclip["hermes-dispatch"] = overlay["services"]["hermes-dispatch"]
+    paperclip.update(
+        (name, spec) for name, spec in workers["services"].items() if name != "server"
+    )
+    # The worker inherits its probe from the same recipe used by Compose.
+    worker = paperclip["slot-11001"]
+    recipe = worker["extends"]
+    worker["healthcheck"] = native_services(Path(recipe["file"]).read_text())[
+        recipe["service"]
+    ]["healthcheck"]
+    store = "slot-11001-store"
+    assert worker["depends_on"][store]["condition"] == "service_completed_successfully"
+    for services in (
+        paperclip,
+        native_services(render("zulip", gateway_network="gateways")),
+        native_services(render("forgejo")),
+        native_services(render("forgejo", postgres=True)),
+        native_services(
+            render("hermes", gateway_network="gateways", ca_bundle_file="/ca")
+        ),
+    ):
+        for name, service in services.items():
+            if name == store:  # The volume initializer must exit, not stay healthy.
+                continue
+            probe = service.get("healthcheck", {})
+            assert not probe.get("disable"), name
+            assert probe.get("test", [None])[0] in {"CMD", "CMD-SHELL"}, name
+            for dependency, spec in service.get("depends_on", {}).items():
+                if dependency != store:
+                    assert spec["condition"] == "service_healthy", (name, dependency)
+
+
+def native_services(rendered):
+    class OverlayLoader(yaml.SafeLoader):
+        """Read service fields without applying Compose's merge tags."""
+
+    # These tags affect volumes, build and published ports, not readiness fields.
+    for tag in ("!override", "!reset"):
+        OverlayLoader.add_constructor(tag, lambda _loader, _node: None)
+    return yaml.load(rendered, Loader=OverlayLoader)["services"]  # noqa: S506 -- SafeLoader subclass
