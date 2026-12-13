@@ -179,6 +179,10 @@ LIMA_HOME="${XDG_STATE_HOME:-$HOME/.local/state}/campo/vm" \
 ./campo sandbox destroy work
 ```
 
+During first install, `status` can run alongside `apply`. It shows the last guest
+install step and whether setup is still running, once the guest installer is available.
+If setup stops before it finishes, rerun `apply`.
+
 Before you reboot the host, run `./campo sandbox stop work`. Campo waits up to 10
 minutes for current Paperclip runs to finish. If they're still active or Campo can't
 check them, the sandbox stays up. Use `--drain-timeout 900` to wait longer for work to
@@ -371,6 +375,11 @@ VM. Wait for active runs to finish before applying a model change. Campo updates
 existing Hermes profiles and keeps their data. Reapply the YAML to pick up a key change.
 The review diff never reads keys. Omitting `revision` keeps the applied commit. If the
 first apply stops partway through, retrying uses the commit it saved for that install.
+On a slow host, add `--install-timeout 3600` when you apply or retry. The option takes
+300 to 7200 seconds and defaults to 1800. It sets the time limit for each long setup
+command, not for the whole apply. A larger value also gives the VM, Paperclip, Hermes,
+and worker Dashboards more time to start. You can change the flag on retry without
+editing the YAML.
 
 ```sh
 ./campo sandbox review work "$HOME/.config/campo/sandboxes/work.yml"

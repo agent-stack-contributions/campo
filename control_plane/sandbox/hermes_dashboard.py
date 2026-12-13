@@ -7,9 +7,8 @@ can carry secrets (PUT /api/env), so it never appears in argv. The script reads
 the token itself, refuses redirects and any path outside /api/, and prints only
 `METHOD path-without-query returned HTTP status` on failure, never a body.
 
-Every invocation is bounded by the 90 s Docker command timeout. Gateway stop,
-the s6 exit wait, configuration writes and gateway start therefore each run in
-their own invocation. See managed_models.restart_with.
+Each Docker invocation has a time limit. Gateway start uses the sandbox start wait
+so a worker can load its credentials before we check its state.
 """
 
 import json
@@ -17,6 +16,7 @@ import re
 from typing import Any
 from urllib.parse import quote
 
+from control_plane.sandbox import install_time
 from control_plane.sandbox.services import container, docker
 
 METHODS = ("GET", "PUT", "POST", "DELETE")
@@ -28,7 +28,7 @@ TOKEN_FILE = re.compile(r"^dashboard-(?P<uid>\d+)$")
 
 SCRIPT = r"""
 const fs = require("node:fs");
-const {slot, profile, op, calls = []} = JSON.parse(fs.readFileSync(0, "utf8"));
+const {slot, profile, op, calls = [], startSeconds} = JSON.parse(fs.readFileSync(0, "utf8"));
 const METHODS = ["GET", "PUT", "POST", "DELETE"];
 const origin = new URL(slot.adminUrl).origin;
 const auth = fs.readFileSync(slot.adminTokenFile, "utf8").trim();
@@ -58,9 +58,9 @@ async function request(path, method = "GET", data, allowMissing = false) {
 const suffix = "?profile=" + encodeURIComponent(profile);
 const status = () => request("/api/status" + suffix);
 const sleep = () => new Promise(resolve => setTimeout(resolve, 600));
-async function gatewayAction(verb) {
+async function gatewayAction(verb, deadline) {
     const action = await request("/api/gateway/" + verb + suffix, "POST");
-    for (let i = 0; i < 25; i++) {
+    for (let i = 0; deadline === undefined ? i < 25 : performance.now() < deadline; i++) {
         const result = await request("/api/actions/gateway-" + verb + "/status?lines=1");
         if (result.pid !== action.pid) throw Error(`Profile ${verb} action changed`);
         if (!result.running) {
@@ -81,8 +81,9 @@ async function gatewayStop() {
 }
 async function gatewayStart() {
     // A native start also recovers a supervisor left down by an interrupted apply.
-    await gatewayAction("start");
-    for (let i = 0; i < 35; i++) {
+    const deadline = performance.now() + startSeconds * 1000;
+    await gatewayAction("start", deadline);
+    while (performance.now() < deadline) {
         const result = await request("/api/gateway/lifecycle" + suffix + "&desired=running", "PUT");
         if (result.settled && (await status()).gateway_state === "running") return;
         await sleep();
@@ -128,7 +129,8 @@ def check(method: str, path: str) -> None:
 
 
 def invoke(slot: dict[str, Any], profile: str, op: str, calls: list[Any]) -> str:
-    request = {
+    operation = {}
+    request: dict[str, Any] = {
         "slot": {
             "adminUrl": slot["adminUrl"],
             "adminTokenFile": slot["adminTokenFile"],
@@ -137,6 +139,10 @@ def invoke(slot: dict[str, Any], profile: str, op: str, calls: list[Any]) -> str
         "op": op,
         "calls": calls,
     }
+    if op == "gateway_start":
+        wait = install_time.current().dashboard
+        request["startSeconds"] = wait
+        operation["timeout"] = wait + install_time.OVERHEAD
     return docker(
         "exec",
         "-i",
@@ -146,6 +152,7 @@ def invoke(slot: dict[str, Any], profile: str, op: str, calls: list[Any]) -> str
         SCRIPT,
         data=json.dumps(request),
         reason=True,
+        **operation,
     )
 
 
@@ -207,5 +214,5 @@ def gateway_stop(slot: dict[str, Any], profile: str) -> None:
 
 
 def gateway_start(slot: dict[str, Any], profile: str) -> None:
-    """Start the gateway and wait until it settles in running (at most about 40 s)."""
+    """Start the gateway and wait until it settles in running."""
     invoke(slot, profile, "gateway_start", [])

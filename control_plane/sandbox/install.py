@@ -6,6 +6,8 @@ import secrets
 import shutil
 import subprocess
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +15,11 @@ from control_plane.sandbox import (
     actions,
     approvals,
     capacity,
+    guest_network,
+    install_hermes,
+    install_inventory,
+    install_progress,
+    install_time,
     models,
     organization,
     packages,
@@ -20,85 +27,7 @@ from control_plane.sandbox import (
     team,
     vault,
 )
-from control_plane.sandbox.guest_network import (
-    INTERNET as INTERNET,
-)
-from control_plane.sandbox.guest_network import (
-    INTERNET_MARKER as INTERNET_MARKER,
-)
-from control_plane.sandbox.guest_network import (
-    OFFLINE as OFFLINE,
-)
-from control_plane.sandbox.guest_network import (
-    OFFLINE_MARKER as OFFLINE_MARKER,
-)
-from control_plane.sandbox.guest_network import (
-    POLICY_FILES as POLICY_FILES,
-)
-from control_plane.sandbox.guest_network import (
-    SETUP as SETUP,
-)
-from control_plane.sandbox.guest_network import (
-    add_model_routes as add_model_routes,
-)
-from control_plane.sandbox.guest_network import (
-    closed_guest as closed_guest,
-)
-from control_plane.sandbox.guest_network import (
-    ensure_loopback_name as ensure_loopback_name,
-)
-from control_plane.sandbox.guest_network import (
-    guarded_network as guarded_network,
-)
-from control_plane.sandbox.guest_network import (
-    model_ports as model_ports,
-)
-from control_plane.sandbox.guest_network import (
-    network_policy as network_policy,
-)
-from control_plane.sandbox.guest_network import (
-    package_safety_age as package_safety_age,
-)
-from control_plane.sandbox.guest_network import (
-    rewrite_firewall as rewrite_firewall,
-)
-from control_plane.sandbox.guest_network import (
-    save_network_access as save_network_access,
-)
 from control_plane.sandbox.health import check_hermes_model, check_hermes_route
-from control_plane.sandbox.install_hermes import (
-    hermes_config as hermes_config,
-)
-from control_plane.sandbox.install_hermes import (
-    model_configuration as model_configuration,
-)
-from control_plane.sandbox.install_hermes import (
-    read_model_key as read_model_key,
-)
-from control_plane.sandbox.install_hermes import (
-    resume_model_key as resume_model_key,
-)
-from control_plane.sandbox.install_hermes import (
-    team_profile_config as team_profile_config,
-)
-from control_plane.sandbox.install_inventory import (
-    config as config,
-)
-from control_plane.sandbox.install_inventory import (
-    play as play,
-)
-from control_plane.sandbox.install_inventory import (
-    prepare_dispatch as prepare_dispatch,
-)
-from control_plane.sandbox.install_inventory import (
-    prepare_files as prepare_files,
-)
-from control_plane.sandbox.install_inventory import (
-    read_inventory as read_inventory,
-)
-from control_plane.sandbox.install_inventory import (
-    save_inventory as save_inventory,
-)
 from control_plane.sandbox.release import ROOT as ROOT
 from control_plane.sandbox.services import (
     STACK,
@@ -109,6 +38,35 @@ from control_plane.sandbox.services import (
     wait,
 )
 from control_plane.sandbox.settings import atomic_json, atomic_text, read_private
+
+INTERNET = guest_network.INTERNET
+INTERNET_MARKER = guest_network.INTERNET_MARKER
+OFFLINE = guest_network.OFFLINE
+OFFLINE_MARKER = guest_network.OFFLINE_MARKER
+POLICY_FILES = guest_network.POLICY_FILES
+SETUP = guest_network.SETUP
+add_model_routes = guest_network.add_model_routes
+closed_guest = guest_network.closed_guest
+ensure_loopback_name = guest_network.ensure_loopback_name
+guarded_network = guest_network.guarded_network
+model_ports = guest_network.model_ports
+network_policy = guest_network.network_policy
+package_safety_age = guest_network.package_safety_age
+rewrite_firewall = guest_network.rewrite_firewall
+save_network_access = guest_network.save_network_access
+
+hermes_config = install_hermes.hermes_config
+model_configuration = install_hermes.model_configuration
+read_model_key = install_hermes.read_model_key
+resume_model_key = install_hermes.resume_model_key
+team_profile_config = install_hermes.team_profile_config
+
+config = install_inventory.config
+play = install_inventory.play
+prepare_dispatch = install_inventory.prepare_dispatch
+prepare_files = install_inventory.prepare_files
+read_inventory = install_inventory.read_inventory
+save_inventory = install_inventory.save_inventory
 
 HOME = Path(os.environ.get("CAMPO_GUEST_HOME", str(ROOT.parent)))
 PRIVATE = HOME / "private"
@@ -138,7 +96,7 @@ def run(*argv: str, capture: bool = False, data: str | None = None) -> str:
             text=True,
             capture_output=capture,
             check=True,
-            timeout=1800,
+            timeout=install_time.current().total,
         ).stdout
         or ""
     )
@@ -301,69 +259,103 @@ def main(
     image: str | None,
 ) -> None:
     os.umask(0o077)
-    if (PRIVATE / "installed").is_file():
-        verify_installed_model(model, api_key)
-        return
-    if model is not None:
-        if api_key is not None:
-            atomic_text(PRIVATE / "model-key", api_key + "\n")
-        atomic_json(PRIVATE / "model.json", model)
-    deployment = deployment or {}
-    package_config = deployment.get("packages")
-    if model is not None and "agent_models" in deployment:
-        save_model_routes(model, deployment)
-    prepare_files()
-    packages.configure(PRIVATE, package_config)
-    inventory = config(
-        ports,
-        deployment.get("browser_urls"),
-        external_vault=deployment.get("external_vault", False),
-        files=vault.file_kinds(deployment),
-    )
-    native = {
-        name: values["endpoint"]
-        for name, values in inventory["stack_components"].items()
-    }
-    ensure_loopback_name(
-        inventory["stack_components"]["zulip"]["hostname"].partition(":")[0]
-    )
-    if image is not None:
-        stage_prepared_sources(inventory)
-    prepare_guest(cached=image is not None)
+    if not (PRIVATE / "installed").is_file():
+        with install_progress.installing(PRIVATE):
+            if not (PRIVATE / "installed").is_file():
+                first_install(ports, model, api_key, deployment or {}, image)
+                return
+    if (PRIVATE / INTERNET_MARKER).exists():
+        rewrite_firewall(PRIVATE)
+    verify_installed_model(model, api_key)
+
+
+STEPS = install_progress.STEPS
+
+
+@contextmanager
+def step(name: str, detail: str) -> Iterator[None]:
+    with install_progress.record_step(PRIVATE, name, detail):
+        yield
+
+
+def first_install(
+    ports: dict[str, int],
+    model: dict[str, Any] | None,
+    api_key: str | None,
+    deployment: dict[str, Any],
+    image: str | None,
+) -> None:
     from control_plane.sandbox import cache
 
-    specs, _ = cache.manifests()
-    inventory["stack_components"]["paperclip"]["runtime_image"] = (
-        cache.paperclip_runtime(specs["paperclip"], cached=image is not None)
-    )
-    inventory["stack_components"]["paperclip"]["stage_task_helper"] = model is not None
-    prepare_dispatch(with_agent=model is not None)
-    if model is not None:
-        inventory["stack_components"]["forgejo"]["gateway_network"] = NETWORK
-        managed = cache.managed_hermes(cached=image is not None)
-        stage_paperclip_cli(
-            inventory["stack_components"]["paperclip"]["runtime_image"],
-            cached=image is not None,
-        )
-        prepare_team(
-            managed,
-            model,
-            api_key,
-            deployment.get("organization"),
-            mounts=vault.worker_paths(STATE, inventory),
-        )
-    if model is None:
-        inventory["stack_components"]["paperclip"].pop("ca_bundle_file")
-    play(inventory)
-    configured = owner_setup(
-        native, PRIVATE, EMAIL, token, with_agent=model is not None
-    )
-    if model is not None and configured is not None:
-        # Owner setup exports the sandbox's Zulip certificate.
+    package_config = deployment.get("packages")
+    with step("prepare", "Preparing sandbox configuration"):
+        if model is not None:
+            if api_key is not None:
+                atomic_text(PRIVATE / "model-key", api_key + "\n")
+            atomic_json(PRIVATE / "model.json", model)
+        if model is not None and "agent_models" in deployment:
+            save_model_routes(model, deployment)
+        prepare_files()
         packages.configure(PRIVATE, package_config)
-        start_hermes(inventory, ports["paperclip"], configured, model, image)
-    if packages.saved(PRIVATE) or (PRIVATE / INTERNET_MARKER).exists():
-        rewrite_firewall(PRIVATE)
+        inventory = config(
+            ports,
+            deployment.get("browser_urls"),
+            external_vault=deployment.get("external_vault", False),
+            files=vault.file_kinds(deployment),
+        )
+        native = {
+            name: values["endpoint"]
+            for name, values in inventory["stack_components"].items()
+        }
+        ensure_loopback_name(
+            inventory["stack_components"]["zulip"]["hostname"].partition(":")[0]
+        )
+    with step("guest-tools", "Preparing guest tools and networking"):
+        if image is not None:
+            stage_prepared_sources(inventory)
+        prepare_guest(cached=image is not None)
+    with step("runtime-images", "Preparing runtime images and worker tools"):
+        specs, _ = cache.manifests()
+        inventory["stack_components"]["paperclip"]["runtime_image"] = (
+            cache.paperclip_runtime(specs["paperclip"], cached=image is not None)
+        )
+        inventory["stack_components"]["paperclip"]["stage_task_helper"] = (
+            model is not None
+        )
+        prepare_dispatch(with_agent=model is not None)
+        if model is not None:
+            inventory["stack_components"]["forgejo"]["gateway_network"] = NETWORK
+            managed = cache.managed_hermes(cached=image is not None)
+            stage_paperclip_cli(
+                inventory["stack_components"]["paperclip"]["runtime_image"],
+                cached=image is not None,
+            )
+            prepare_team(
+                managed,
+                model,
+                api_key,
+                deployment.get("organization"),
+                mounts=vault.worker_paths(STATE, inventory),
+            )
+    with step("services", "Starting Paperclip, Forgejo and Zulip"):
+        if model is None:
+            inventory["stack_components"]["paperclip"].pop("ca_bundle_file")
+        play(inventory)
+    with step("owner", "Setting up the sandbox owner"):
+        # Reapply saved egress after preparation, before checking service and agent health.
+        if (PRIVATE / INTERNET_MARKER).exists():
+            rewrite_firewall(PRIVATE)
+        configured = owner_setup(
+            native, PRIVATE, EMAIL, token, with_agent=model is not None
+        )
+    if model is not None and configured is not None:
+        with step("hermes", "Starting Hermes"):
+            # Owner setup exports the sandbox's Zulip certificate.
+            packages.configure(PRIVATE, package_config)
+            start_hermes(inventory, ports["paperclip"], configured, model, image)
+    with step("finish", "Finalizing guest setup"):
+        if packages.saved(PRIVATE) or (PRIVATE / INTERNET_MARKER).exists():
+            rewrite_firewall(PRIVATE)
     (PRIVATE / "installed").touch()
 
 
@@ -476,14 +468,16 @@ def start_hermes(
         lambda state: (
             state.get("platforms", {}).get("zulip", {}).get("state") == "connected"
         ),
+        timeout=install_time.current().hermes,
     )
     activate_agent(configured)
 
 
-if __name__ == "__main__":
+def cli() -> None:
     if sys.argv[1] == "--status":
-        if not (PRIVATE / "installed").exists():
-            print("Setup is incomplete. Retry sandbox apply to finish.")
+        if not (PRIVATE / "installed").is_file():
+            install_progress.print_status(PRIVATE)
+            return
         print(
             run(
                 "docker", "ps", "--format", "{{.Names}}: {{.Status}}", capture=True
@@ -498,3 +492,7 @@ if __name__ == "__main__":
         verify_installed_model(
             json.loads(sys.argv[2]), model_credentials.get("api_key")
         )
+
+
+if __name__ == "__main__":
+    cli()

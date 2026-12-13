@@ -20,6 +20,7 @@ from urllib.request import (
     build_opener,
 )
 
+from control_plane.sandbox import install_time
 from control_plane.sandbox.release import ROOT
 from control_plane.sandbox.settings import atomic_text, read_private
 
@@ -111,14 +112,16 @@ def wait_for_http(api: Api, path: str) -> None:
     wait(path, lambda: api.call(path), bool)
 
 
-def docker(*args: str, data: str | None = None, reason: bool = False) -> str:
+def docker(
+    *args: str, data: str | None = None, reason: bool = False, timeout: int = 90
+) -> str:
     result = subprocess.run(  # noqa: S603 -- native CLI in the disposable guest
         ["docker", *args],  # noqa: S607 -- prepared tool on the guest PATH
         input=data,
         text=True,
         capture_output=True,
         check=False,
-        timeout=90,
+        timeout=timeout,
     )
     if result.returncode:
         # Only callers whose script prints a credential-free reason ask for it.
@@ -346,7 +349,21 @@ def owner_setup(
     )
     if not with_agent:
         return None
+    if (directory / "team" / "forgejo-agent-access.json").is_file():
+        wait_for_forgejo_plugin(paperclip)
     return setup_agent(paperclip, zulip, company, directory, token("gateway-key"))
+
+
+def wait_for_forgejo_plugin(paperclip: Api) -> None:
+    # HTTP health can pass while Paperclip is still installing its bundled plugins.
+    wait(
+        "the Paperclip Forgejo access plugin",
+        lambda: paperclip.call("/api/plugins?status=ready"),
+        lambda rows: any(
+            row.get("pluginKey") == "campo.forgejo-agent-access" for row in rows
+        ),
+        timeout=install_time.current().plugin,
+    )
 
 
 def setup_agent(

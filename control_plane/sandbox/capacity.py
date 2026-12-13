@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from control_plane.sandbox import packages, settings, team, vault
+from control_plane.sandbox import install_time, packages, settings, team, vault
 
 UNIT = "campo-hermes-capacity"
 
@@ -34,6 +34,9 @@ StandardOutput=socket
 StandardError=journal
 UMask=0077
 NoNewPrivileges=true
+# Pass the configured timeout to socket-activated capacity.deploy() runs;
+# removing this silently falls back to the default wait on slow hosts.
+Environment={install_time.ENV}={install_time.current().total}
 """
     changed = False
     for name, content in ((f"{UNIT}.socket", socket), (f"{UNIT}@.service", service)):
@@ -98,6 +101,7 @@ def deploy(private: Path, state: Path, source: Path, slot: team.Slot) -> None:
         "-f",
         "site.compose.yaml",
     ]
+    waits = install_time.current()
     try:
         settings.atomic_json(compose, values)
         packages.update_overlay(compose, [worker], private)
@@ -122,7 +126,7 @@ def deploy(private: Path, state: Path, source: Path, slot: team.Slot) -> None:
                 "up",
                 "--wait",
                 "--wait-timeout",
-                "30",
+                str(waits.dashboard),
                 "--no-deps",
                 "--no-build",
                 "--pull",
@@ -133,7 +137,7 @@ def deploy(private: Path, state: Path, source: Path, slot: team.Slot) -> None:
             cwd=paperclip,
             check=True,
             stdout=sys.stderr,
-            timeout=45,
+            timeout=waits.dashboard + install_time.OVERHEAD,
         )
         settings.atomic_json(overlay, json.loads(compose.read_text()))
     except (OSError, ValueError, subprocess.SubprocessError):

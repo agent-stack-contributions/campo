@@ -10,7 +10,9 @@ from control_plane.sandbox import hermes_dashboard
 def fake_docker() -> Mock:
     """Answer each Dashboard batch with one empty result per call."""
 
-    def run(*_args: str, data: str | None = None, reason: bool = False) -> str:
+    def run(
+        *_args: str, data: str | None = None, reason: bool = False, **_options: int
+    ) -> str:
         if data is None:
             return ""
         return json.dumps([None] * len(json.loads(data)["calls"]))

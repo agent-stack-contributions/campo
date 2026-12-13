@@ -4,16 +4,19 @@ import errno
 import json
 import os
 import re
+import shlex
 import shutil
 import socket
 import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any
 from uuid import uuid4
 
-from control_plane.sandbox import settings, state, vault
+from control_plane.sandbox import install_time, settings, state, vault
+from control_plane.sandbox.host_command import COMMAND_TIMEOUT, execute
+from control_plane.sandbox.host_command import command as command
 from control_plane.sandbox.release import GUEST, ROOT, revision_directory
 
 REPO = ROOT
@@ -28,28 +31,6 @@ MAX_DRAIN_TIMEOUT = 2200
 class DrainOptions:
     timeout: int = DEFAULT_DRAIN_TIMEOUT
     force: bool = False
-
-
-def command(
-    args: list[str],
-    *,
-    capture: bool = False,
-    data: bytes | None = None,
-    source: BinaryIO | None = None,
-    output: BinaryIO | None = None,
-) -> bytes:
-    return (
-        subprocess.run(  # noqa: S603 -- fixed executables and argument lists, no shell
-            args,
-            cwd=REPO,
-            check=True,
-            stdin=source,
-            stdout=subprocess.PIPE if capture else output,
-            input=data,
-            timeout=2700,
-        ).stdout
-        or b""
-    )
 
 
 def instance_statuses(lima: str) -> dict[str, str]:
@@ -226,6 +207,8 @@ def lima_config(
 
 class SandboxVM:
     drain_options = DrainOptions()
+    install_waits = install_time.Waits(install_time.DEFAULT)
+    stale_docker_group = False
 
     def __init__(
         self, lima: str, home: Path, name: str, *, lima_home: Path | None = None
@@ -238,14 +221,32 @@ class SandboxVM:
         self.pending = self.state.with_suffix(".pending.json")
 
     def run(
-        self, *args: str, capture: bool = False, data: bytes | None = None
+        self,
+        *args: str,
+        capture: bool = False,
+        data: bytes | None = None,
+        timeout: int = COMMAND_TIMEOUT,
     ) -> bytes:
         prefix = ["env", f"LIMA_HOME={self.lima_home}"] if self.lima_home else []
-        return command([*prefix, self.lima, *args], capture=capture, data=data)
+        return (
+            execute(
+                [*prefix, self.lima, *args],
+                timeout,
+                data=data,
+                output=subprocess.PIPE if capture else None,
+            )
+            or b""
+        )
 
     def guest(
-        self, *args: str, capture: bool = False, data: bytes | None = None
+        self,
+        *args: str,
+        capture: bool = False,
+        data: bytes | None = None,
+        timeout: int = COMMAND_TIMEOUT,
     ) -> bytes:
+        if self.stale_docker_group:
+            args = ("sg", "docker", "-c", "exec " + shlex.join(args))
         return self.run(
             "shell",
             "--workdir=/home/campo.guest",
@@ -253,6 +254,7 @@ class SandboxVM:
             *args,
             capture=capture,
             data=data,
+            timeout=timeout,
         )
 
     def instance_status(self) -> str | None:
@@ -320,24 +322,48 @@ class SandboxVM:
                 )
             image = Path(vm["base"]) if vm["base"] else None
             self.template.write_text(lima_config(bindings, image, vm, folders=folders))
-            self.run(
-                "start",
-                "--tty=false",
+            self.start_lima(
                 "--arch=x86_64",
                 "--name",
                 self.name,
                 str(self.template),
             )
             if image is None:
-                self.shutdown_for_snapshot()
-                self.run("start", "--tty=false", self.name)
+                self.finish_guest_boot(restart=True)
         elif status != "Running":
             from control_plane.sandbox.upgrade import refresh_bootstrap
 
             refresh_bootstrap(self, REPO / "qualification/ci/ubuntu-24.04.yaml")
-            self.run("start", "--tty=false", self.name)
+            self.start_lima(self.name)
+        elif self.pending.exists() and not self.state.exists():
+            self.finish_guest_boot()
         if status is not None:
             self._drain_command("resume")
+
+    def start_lima(self, *args: str) -> None:
+        waits = self.install_waits
+        self.run(
+            "start",
+            "--tty=false",
+            f"--timeout={waits.total}s",
+            *args,
+            timeout=waits.total + install_time.OVERHEAD,
+        )
+
+    def finish_guest_boot(self, *, restart: bool = False) -> None:
+        # A retry may find a running VM even though cloud-init was still installing Docker.
+        self.guest("cloud-init", "status", "--wait", timeout=self.install_waits.total)
+        has_group = b"docker" in self.guest("id", "-Gn", capture=True).split()
+        if has_group and not restart:
+            return
+        # The account now has the group, but the original multiplexed login does not.
+        # Use the group for the drain, then restart so future CLI calls use a fresh login.
+        self.stale_docker_group = not has_group
+        try:
+            self.shutdown_for_snapshot()
+            self.start_lima(self.name)
+        finally:
+            self.stale_docker_group = False
 
     def _drain_command(self, action: str, *args: str) -> None:
         script = Path(__file__).with_name("drain_guest.py")
