@@ -1,12 +1,12 @@
 """Check which local images the installer trusts when a build is interrupted."""
 
 import json
-from subprocess import CalledProcessError
+from subprocess import CalledProcessError, TimeoutExpired
 from unittest.mock import Mock
 
 import pytest
 
-from control_plane.sandbox import cache
+from control_plane.sandbox import cache, install, settings, upgrade
 
 PIN = "sha256:" + "a" * 64
 OTHER = "sha256:" + "b" * 64
@@ -18,22 +18,27 @@ PAPERCLIP_BUILD = (
     "reporting-line",
     PAPERCLIP,
 )
+REGISTRY = "ghcr.io/henss/campo"
+REF = f"{REGISTRY}/{cache.PAPERCLIP_NAME}@{PIN}"
+PULL = ("docker", "pull", "--platform", "linux/amd64", REF)
+TAG = ("docker", "tag", REF, PAPERCLIP)
 ID = "{{.Id}}"
 LABELED = "{{.Id}} {{json .Config.Labels}}"
 
 
 @pytest.fixture(autouse=True)
 def pinned_build_inputs(monkeypatch):
-    monkeypatch.setattr(
-        cache,
-        "build_pins",
-        lambda _root: {
-            "CAMPO_PAPERCLIP_REPORTING_LINE_IMAGE": PIN,
-            "CAMPO_HERMES_STANDING_INPUTS": INPUTS,
-            "CAMPO_HERMES_MANAGED_INPUTS": INPUTS,
-        },
-    )
+    pins = {
+        "CAMPO_IMAGE_REGISTRY": REGISTRY,
+        "CAMPO_PAPERCLIP_REPORTING_LINE_IMAGE": PIN,
+        "CAMPO_PAPERCLIP_REPORTING_LINE_INPUTS": INPUTS,
+        "CAMPO_PAPERCLIP_REPORTING_LINE_PUBLISHED": "1",
+        "CAMPO_HERMES_STANDING_INPUTS": INPUTS,
+        "CAMPO_HERMES_MANAGED_INPUTS": INPUTS,
+    }
+    monkeypatch.setattr(cache, "build_pins", lambda _root: pins)
     monkeypatch.setattr(cache, "image_input_digest", Mock(return_value=INPUTS))
+    return pins
 
 
 def inspect(tag: str, template: str = ID) -> tuple[str, ...]:
@@ -62,14 +67,14 @@ def test_paperclip_reuses_only_the_pinned_id(cached, monkeypatch):
 
 @pytest.mark.parametrize("before", [OTHER, absent(PAPERCLIP)])
 @pytest.mark.parametrize("after", [PIN, OTHER])
-def test_paperclip_builds_on_a_miss_and_checks_the_result(before, after, monkeypatch):
+def test_paperclip_local_build_checks_the_result(before, after, monkeypatch):
     run = Mock(side_effect=[before, "", after])
     monkeypatch.setattr(cache, "run", run)
     if after == PIN:
-        assert cache.paperclip_runtime() == PIN
+        assert cache.obtain(cache.PAPERCLIP_NAME, source="local")["id"] == PIN
     else:
         with pytest.raises(RuntimeError, match="the sandbox pin"):
-            cache.paperclip_runtime()
+            cache.obtain(cache.PAPERCLIP_NAME, source="local")
     assert [entry.args for entry in run.call_args_list] == [
         inspect(PAPERCLIP),
         PAPERCLIP_BUILD,
@@ -167,3 +172,146 @@ def test_prepared_hermes_checks_the_image_from_the_receipt(monkeypatch):
     with pytest.raises(RuntimeError, match="does not match the builder manifest"):
         cache.verify_prepared_hermes(PIN)
     assert [call.kwargs for call in standing.call_args_list] == [{"cached": True}] * 2
+
+
+def test_paperclip_pulls_only_the_digest_and_tags_the_verified_image(monkeypatch):
+    run = Mock(side_effect=[absent(PAPERCLIP), "", PIN, "", PIN])
+    monkeypatch.setattr(cache, "run", run)
+    assert cache.obtain(cache.PAPERCLIP_NAME) == {
+        "id": PIN,
+        "source": "registry",
+        "pinned": True,
+        "inputs": INPUTS,
+    }
+    assert [call.args for call in run.call_args_list] == [
+        inspect(PAPERCLIP),
+        PULL,
+        inspect(REF),
+        TAG,
+        inspect(PAPERCLIP),
+    ]
+
+
+@pytest.mark.parametrize(
+    "failure", [[CalledProcessError(1, PULL)], [TimeoutExpired(PULL, 2)], ["", OTHER]]
+)
+def test_paperclip_falls_back_to_pinned_build(failure, monkeypatch):
+    run = Mock(side_effect=[absent(PAPERCLIP), *failure, "", PIN])
+    monkeypatch.setattr(cache, "run", run)
+    assert cache.obtain(cache.PAPERCLIP_NAME)["source"] == "built"
+    calls = [call.args for call in run.call_args_list]
+    assert calls[:2] == [inspect(PAPERCLIP), PULL]
+    assert calls[-2:] == [PAPERCLIP_BUILD, inspect(PAPERCLIP)]
+    assert TAG not in calls
+
+
+def test_registry_qualification_does_not_fall_back(monkeypatch):
+    run = Mock(side_effect=CalledProcessError(1, PULL))
+    monkeypatch.setattr(cache, "run", run)
+    with pytest.raises(CalledProcessError):
+        cache.obtain(cache.PAPERCLIP_NAME, source="registry")
+    run.assert_called_once_with(*PULL)
+
+
+def test_changed_inputs_build_unpinned_without_reusing_or_pulling(
+    monkeypatch, tmp_path, capsys
+):
+    monkeypatch.setattr(cache, "image_input_digest", Mock(return_value="changed"))
+    monkeypatch.setattr(install, "PRIVATE", tmp_path)
+    run = Mock(side_effect=["", OTHER])
+    monkeypatch.setattr(cache, "run", run)
+    assert cache.prepare_paperclip(tmp_path, prepared=False, source="auto") == OTHER
+    assert [call.args for call in run.call_args_list] == [
+        PAPERCLIP_BUILD,
+        inspect(PAPERCLIP),
+    ]
+    receipt = json.loads((tmp_path / cache.IMAGE_RECEIPT).read_text())
+    assert receipt[cache.PAPERCLIP_NAME] == {
+        "id": OTHER,
+        "source": "built",
+        "inputs": "changed",
+        "pinned": False,
+    }
+    capsys.readouterr()
+    cache.show_image_receipt(tmp_path)
+    assert cache.UNPINNED_WARNING in capsys.readouterr().out
+
+
+def test_unpublished_matching_pin_still_verifies_build(
+    monkeypatch, pinned_build_inputs
+):
+    pinned_build_inputs["CAMPO_PAPERCLIP_REPORTING_LINE_PUBLISHED"] = "0"
+    run = Mock(side_effect=[absent(PAPERCLIP), "", OTHER])
+    monkeypatch.setattr(cache, "run", run)
+    with pytest.raises(RuntimeError, match="the sandbox pin"):
+        cache.obtain(cache.PAPERCLIP_NAME)
+    assert [call.args for call in run.call_args_list] == [
+        inspect(PAPERCLIP),
+        PAPERCLIP_BUILD,
+        inspect(PAPERCLIP),
+    ]
+
+
+def test_offline_unpinned_image_must_match_builder_receipt(monkeypatch):
+    monkeypatch.setattr(cache, "image_input_digest", Mock(return_value="changed"))
+    run = Mock(return_value=OTHER)
+    monkeypatch.setattr(cache, "run", run)
+    assert cache.paperclip_runtime(cached=True, receipt_id=OTHER) == OTHER
+    with pytest.raises(RuntimeError, match="the sandbox pin"):
+        cache.paperclip_runtime(cached=True, receipt_id=PIN)
+    assert [call.args for call in run.call_args_list] == [inspect(PAPERCLIP)] * 2
+
+
+def test_image_source_does_not_affect_applied_settings(monkeypatch):
+    monkeypatch.setenv("CAMPO_BUILD_LOCAL", "1")
+    assert cache.image_source() == "local"
+    monkeypatch.delenv("CAMPO_BUILD_LOCAL")
+    assert cache.image_source(build_local=True) == "local"
+    monkeypatch.setenv("CAMPO_IMAGE_SOURCE", "regsitry")
+    with pytest.raises(ValueError, match="auto, local, or registry"):
+        cache.image_source()
+    monkeypatch.delenv("CAMPO_IMAGE_SOURCE")
+    state = {"revision": "a" * 40, "ports": {}}
+    assert settings.applied(state | {"image_source": "local"}) == settings.applied(
+        state
+    )
+    assert "image_source" not in settings.applied(state)
+
+
+@pytest.mark.parametrize("source", ["auto", "local"])
+def test_upgrade_builder_receives_resolved_image_source(tmp_path, monkeypatch, source):
+    lab = Mock(
+        lima="limactl",
+        state=tmp_path / "state.json",
+        drain_options=(),
+        image_source=source,
+    )
+    builder = Mock(name="builder", lima="limactl", lima_home=tmp_path / "lima")
+    builder.name = "campo-builder"
+    monkeypatch.setattr(upgrade, "SandboxVM", lambda *_a, **_k: builder)
+    monkeypatch.setattr(upgrade, "lima_config", Mock(return_value="vmType: qemu\n"))
+    monkeypatch.setattr(upgrade, "command", Mock(return_value=b"tar-bytes"))
+    archive = tmp_path / "bundle.tar"
+    upgrade.build_bundle(lab, "a" * 40, archive)
+    cache_calls = [c.args for c in builder.guest.call_args_list if "cache" in c.args]
+    assert cache_calls
+    assert cache_calls[0][:2] == ("env", f"CAMPO_IMAGE_SOURCE={source}")
+
+
+@pytest.mark.usefixtures("guest")
+def test_prepared_disk_reports_builder_source_without_network(monkeypatch):
+    receipt = {"id": PIN, "source": "registry", "inputs": INPUTS, "pinned": True}
+    settings.atomic_json(
+        cache.PREPARED / "manifest.json",
+        {"paperclip_image": PIN, "image_receipts": {cache.PAPERCLIP_NAME: receipt}},
+    )
+    install.PRIVATE.mkdir()
+    run = Mock(return_value=PIN)
+    monkeypatch.setattr(cache, "run", run)
+    assert (
+        cache.prepare_paperclip(install.PRIVATE, prepared=True, source="local") == PIN
+    )
+    run.assert_called_once_with(*inspect(PAPERCLIP), capture=True)
+    assert json.loads((install.PRIVATE / cache.IMAGE_RECEIPT).read_text()) == {
+        cache.PAPERCLIP_NAME: receipt
+    }

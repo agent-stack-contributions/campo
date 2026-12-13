@@ -79,7 +79,10 @@ def export(destination: Path) -> None:
         raise RuntimeError(
             "Prepared Hermes runtime does not match the builder manifest."
         )
-    if cache.paperclip_runtime(cached=True) != metadata["paperclip_image"]:
+    if (
+        cache.paperclip_runtime(cached=True, receipt_id=metadata["paperclip_image"])
+        != metadata["paperclip_image"]
+    ):
         raise RuntimeError(
             "Prepared Paperclip runtime does not match the builder manifest."
         )
@@ -207,7 +210,10 @@ def validate_runtimes(metadata: dict[str, Any]) -> None:
         )
     if cache.managed_hermes(cached=True) != metadata["managed_hermes_image"]:
         raise RuntimeError("Loaded managed Hermes does not match the builder manifest.")
-    if cache.paperclip_runtime(cached=True) != metadata["paperclip_image"]:
+    if (
+        cache.paperclip_runtime(cached=True, receipt_id=metadata["paperclip_image"])
+        != metadata["paperclip_image"]
+    ):
         raise RuntimeError(
             "Loaded Paperclip runtime does not match the builder manifest."
         )

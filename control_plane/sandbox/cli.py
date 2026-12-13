@@ -19,6 +19,7 @@ from control_plane.sandbox import (
     runner_vm,
     testenv,
 )
+from control_plane.sandbox.cache import image_source
 from control_plane.sandbox.instance import Sandbox as Sandbox
 from control_plane.sandbox.release import GUEST as GUEST
 from control_plane.sandbox.vm import (
@@ -126,6 +127,11 @@ def main() -> None:
             sub.add_argument("file", nargs="?", type=Path)
         if action in ("apply", "preflight"):
             sub.add_argument("file", type=Path)
+            sub.add_argument(
+                "--build-local",
+                action="store_true",
+                help="skip the Paperclip registry pull",
+            )
             sub.add_argument(
                 "--install-timeout",
                 type=install_timeout,
@@ -260,6 +266,7 @@ def dispatch(lab: Sandbox, args: argparse.Namespace) -> None:
             return
         case "apply":
             lab.install_waits = install_time.Waits(args.install_timeout)
+            lab.image_source = image_source(build_local=args.build_local)
             lifecycle.apply(lab, args.file, keep_failed=args.keep_failed)
             return
         case "recover":
