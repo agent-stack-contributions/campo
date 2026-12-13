@@ -1,18 +1,19 @@
 # Plain-English starter for a project repository
 
 Copy these files to the root of a repository the team works on. They give agents and
-people the same writing rules and a check that finds unexplained jargon.
+people the same writing rules, a rule to use existing tools before writing custom code,
+and a check that finds unexplained jargon.
 
-| File                          | Purpose                                                   |
-| ----------------------------- | --------------------------------------------------------- |
-| `AGENTS.md`                   | Writing rules that agents read once they have a checkout. |
-| `GLOSSARY.md`                 | The project's terms in plain words.                       |
-| `.vale.ini`                   | The [Vale](https://vale.sh) settings.                     |
-| `.vale/styles/plain-english`  | Jargon to replace and acronyms to spell out.              |
-| `.vale/styles/config/...`     | The words the spelling check accepts or rejects.          |
-| `.forgejo/workflows/docs.yml` | Runs the check on each pull request in a Campo sandbox.   |
+| File                          | Purpose                                                 |
+| ----------------------------- | ------------------------------------------------------- |
+| `AGENTS.md`                   | Writing, reuse and pull request rules for agents.       |
+| `GLOSSARY.md`                 | The project's terms in plain words.                     |
+| `.vale.ini`                   | The [Vale](https://vale.sh) settings.                   |
+| `.vale/styles/plain-english`  | Jargon to replace and acronyms to spell out.            |
+| `.vale/styles/config/...`     | The words the spelling check accepts or rejects.        |
+| `.forgejo/workflows/docs.yml` | Runs the check on each pull request in a Campo sandbox. |
 
-Merge the writing section into an existing `AGENTS.md` instead of replacing the file.
+Merge these sections into an existing `AGENTS.md` instead of replacing the file.
 
 ## What the check finds
 

@@ -37,7 +37,11 @@ organization:
         own the behavior and how it fits the reference stack. Look for hidden
         limits, duplicate paths and hard-to-reverse changes. Record the concern,
         its impact and what would resolve it. Review changes to protection,
-        defaults, upgrades and recovery.
+        defaults, upgrades and recovery. Give each design a "Platform and
+        existing tools check": the platform features and open-source libraries
+        you checked, and why any custom code remains. When a part of the system
+        has had two fixes already, add a "Simplification check" that asks
+        whether to remove the custom layer instead of fixing it again.
     - id: quality
       name: Quality and Reliability
       can_hire: true
@@ -45,7 +49,10 @@ organization:
         Turn acceptance criteria into tests. Review from your own Forgejo
         checkout and decide what to run. Check failure, retry and recovery paths
         where they matter. Record the commit, executed checks and coverage gaps.
-        If you change the candidate, ask another teammate to review it.
+        If you change the candidate, ask another teammate to review it. Request
+        changes when a pull request reimplements behavior that the platform,
+        runtime or a proven open-source library already provides without a
+        recorded reason.
     - id: product
       name: Product and Adoption
       can_hire: true

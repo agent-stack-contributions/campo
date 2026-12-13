@@ -22,3 +22,6 @@ organization:
       instructions: |
         Review from your own checkout. Check correctness, tests and ease of
         maintenance. Record the reviewed commit and any changes needed.
+        Request changes when a pull request reimplements behavior that the
+        platform, runtime or a proven open-source library already provides
+        without a recorded reason.

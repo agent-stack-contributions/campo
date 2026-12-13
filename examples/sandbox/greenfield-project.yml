@@ -26,7 +26,10 @@ organization:
     - id: review
       name: Review
       can_hire: false
-      instructions: Review from your own checkout and record what you ran.
+      instructions: >-
+        Review from your own checkout and record what you ran. Request changes when a
+        pull request reimplements behavior that the platform, runtime or a proven
+        open-source library already provides without a recorded reason.
 
 routing:
   enabled: true

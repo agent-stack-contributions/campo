@@ -13,6 +13,15 @@ The owner must approve the first public release.
   the timer lands changes that don't need the owner and reports the result on the
   tracker. The first delivery pass closes old landing tasks.
 
+- Give every managed agent a default rule to use existing tools before writing custom
+  code. Agents check the platform and proven libraries first, record why when they still
+  write their own polling, retry or ordering code, and ask their lead for a missing
+  package. The lead's default instructions add a rule: a second fix to the same
+  workaround within a week starts a task to simplify it. The starter `AGENTS.md`, the
+  example review and design roles and the pull request template for Campo ask the same
+  questions. The lead gets the rule at the next apply. Teammates hired before the
+  upgrade keep their current instructions; add the rule to them by hand if they should
+  follow it.
 - Give every managed agent a default plain-English writing rule. Peers get it in the
   manager brief, the lead in its instructions, and the lead copies it to the teammates
   it hires. Agents also read their checkout's `AGENTS.md` for project writing rules. The

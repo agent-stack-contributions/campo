@@ -183,7 +183,9 @@ def test_lead_instructions_end_with_the_writing_rule(guest, monkeypatch):
     )
     role = inventory["stack_components"]["hermes"]["roles"][0]
     assert role["instructions"].startswith("You lead the Sandbox project.")
-    assert role["instructions"].endswith(staffing.WRITING_BRIEF)
+    assert role["instructions"].endswith(staffing.DEFAULT_RULES)
+    # The lead stops patching a workaround after its second fix (CAM-363).
+    assert "second fix within a week" in " ".join(role["instructions"].split())
 
 
 def test_responses_transport_uses_named_codex_provider(guest, monkeypatch):

@@ -16,7 +16,11 @@ bug fixes, and use synthetic data in tests and examples.
   package proxy (`campo-pypi` / `campo-npm` in offline sandboxes) before writing custom
   parsers, linters, readability calculators, or evaluation harnesses. Prefer well-known
   open-source packages with compatible licenses; if a package is missing from an offline
-  sandbox cache, open a short library request instead of reimplementing it.
+  sandbox cache, open a short library request instead of reimplementing it. Don't
+  reimplement capabilities that the platform or a proven open-source library already
+  provides without recording why the existing option doesn't fit. When the same
+  workaround needs a second fix, open a task to simplify it instead of patching it
+  again.
 - **Describe what ships today.** Keep guides and examples honest about current behavior.
   Label future behavior as a goal until it works.
 
@@ -77,7 +81,10 @@ unavoidable, define it in [the glossary](docs/glossary.md) and explain it on fir
 ## Run the checks
 
 Run `mise run setup`, `mise run check`, and `mise exec -- pytest -q` before opening a
-PR. Git hooks apply safe fixes locally, and CI enforces the full suite. See
+PR. In the PR description, answer one more question: _What existing platform feature or
+open-source library did you check before writing new code?_ The
+[pull request template](.github/pull_request_template.md) asks both questions. Git hooks
+apply safe fixes locally, and CI enforces the full suite. See
 [the quality guide](docs/quality.md) for rule sets and limits.
 
 Keep independent review and delivery checks intact. Changes to permissions, CI, or
