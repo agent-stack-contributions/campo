@@ -158,9 +158,13 @@ PROBES = {
 
 
 @functools.cache
+def _capability(marker: str) -> Capability:
+    return PROBES[marker]()
+
+
 def capabilities() -> dict[str, Capability]:
     """Probe every capability once per session."""
-    return {marker: PROBES[marker]() for marker in CAPABILITY_MARKERS}
+    return {marker: _capability(marker) for marker in CAPABILITY_MARKERS}
 
 
 def required_capabilities() -> frozenset[str]:
@@ -188,12 +192,12 @@ def capability_block(
 
 def pytest_runtest_setup(item: pytest.Item) -> None:
     """Skip a capability test on a host that lacks it, or fail when required."""
-    probed = capabilities()
     required = required_capabilities()
     for marker in CAPABILITY_MARKERS:
         if item.get_closest_marker(marker) is None:
             continue
-        block = capability_block(marker, probed, required)
+        # Unmarked tests must not probe the network or other host services.
+        block = capability_block(marker, {marker: _capability(marker)}, required)
         if block is None:
             continue
         if block.fail:

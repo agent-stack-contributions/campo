@@ -82,7 +82,17 @@ overlay() {
         done
 }
 
+apply_series() {
+    while read -r patch variants; do
+        case "$patch" in ''|\#*) continue ;; esac
+        case " $variants " in
+            *" $variant "*) overlay "$work/source" "$patch" ;;
+        esac
+    done < "$component_dir/series"
+}
+
 root=$(cd "$recipe/../.." && pwd)
+set --
 case "$component" in
     paperclip)
         component_dir=$root/components/orchestration/paperclip/image
@@ -90,27 +100,20 @@ case "$component" in
         dockerfile=$component_dir/paperclip.Dockerfile
         target=paperclip
         checkout "$work/source" "$PAPERCLIP_SOURCE" "$PAPERCLIP_BASE_REVISION"
-        overlay "$work/source" paperclip-readiness.patch
-        overlay "$work/source" paperclip-hermes-cache-reads.patch
-        overlay "$work/source" paperclip-hermes-served-model.patch
-        overlay "$work/source" paperclip-hermes-cache-writes.patch
-        overlay "$work/source" paperclip-self-blocked-no-rewake.patch
         case "$variant" in
             managed|reporting-line)
                 dockerfile=$component_dir/paperclip-managed.Dockerfile
-                overlay "$work/source" paperclip-managed-profile.patch
-                overlay "$work/source" paperclip-forgejo-access.patch
-                overlay "$work/source" paperclip-unblock-notification.patch
                 if [ "$variant" = reporting-line ]; then
                     target=reporting-line
-                    overlay "$work/source" paperclip-reporting-line.patch
-                    overlay "$work/source" paperclip-workspace-handoff.patch
                 fi
                 ;;
         esac
         ;;
     hermes)
         [ "$variant" != reporting-line ] || usage
+        # Both Hermes targets share the input digest, so record the target too.
+        inputs=$(cd "$root" && python3 -c 'from control_plane.sandbox.cache import ROOT, input_digest; print(input_digest(ROOT))')
+        set -- --label "org.campo.inputs=$inputs" --label "org.campo.variant=$variant"
         component_dir=$root/components/agent-runtime/hermes/image
         base=$HERMES_BASE_IMAGE
         dockerfile=$component_dir/hermes.Dockerfile
@@ -118,17 +121,13 @@ case "$component" in
         checkout "$work/source" "$HERMES_SOURCE" "$HERMES_BASE_REVISION"
         checkout "$work/adapter" "$HERMES_ADAPTER_SOURCE" "$HERMES_ADAPTER_REVISION"
         cp -R "$work/adapter/zulip" "$work/adapter/LICENSE" "$context/"
-        overlay "$work/source" hermes-readiness.patch
-        overlay "$work/source" hermes-served-runtime.patch
-        overlay "$work/source" hermes-cache-tokens.patch
-        overlay "$work/source" hermes-run-cost.patch
         if [ "$variant" = managed ]; then
             target=managed
-            overlay "$work/source" hermes-managed-profile.patch
         fi
         ;;
     *) usage ;;
 esac
+apply_series
 
 # COPY preserves the staged modes. Normalize only the public inputs in the
 # private context to match the modes used to record the image digests.
@@ -150,6 +149,7 @@ if [ "$component" = hermes ]; then
 fi
 
 docker buildx build \
+    "$@" \
     --platform linux/amd64 \
     --target "$target" \
     --build-arg "BASE_IMAGE=$base" \

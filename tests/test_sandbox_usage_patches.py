@@ -1,55 +1,80 @@
 """Check that sandbox images carry the upstream usage-reporting changes."""
 
-from unittest.mock import Mock
+from pathlib import Path
 
 import pytest
 
 from control_plane.sandbox import cache, install
 
-RECIPE = install.ROOT / "components/build"
-USAGE_PATCHES = (
-    ("components/agent-runtime/hermes/image", "hermes-served-runtime.patch"),
-    ("components/agent-runtime/hermes/image", "hermes-cache-tokens.patch"),
-    ("components/agent-runtime/hermes/image", "hermes-run-cost.patch"),
-    ("components/orchestration/paperclip/image", "paperclip-hermes-cache-reads.patch"),
-    ("components/orchestration/paperclip/image", "paperclip-hermes-served-model.patch"),
-    ("components/orchestration/paperclip/image", "paperclip-hermes-cache-writes.patch"),
+VARIANTS = (("baseline", "managed"), ("baseline", "managed", "reporting-line"))
+
+
+@pytest.mark.parametrize(
+    ("series", "variants"), zip(cache.PATCH_SERIES, VARIANTS, strict=True)
 )
-
-
-def test_lead_hermes_uses_the_patched_baseline_image(monkeypatch):
-    expected = "sha256:" + "c" * 64
-    calls = []
-    monkeypatch.setattr(cache, "run", lambda *args: calls.append(args))
-    inspect_image = Mock(return_value=expected)
-    monkeypatch.setattr(cache, "image_id", inspect_image)
-    assert cache.standing_hermes() == expected
-    inspect_image.assert_called_once_with(cache.STANDING_HERMES_TAG)
-    assert calls == [
-        (
-            "components/build/build.sh",
-            "hermes",
-            "baseline",
-            cache.STANDING_HERMES_TAG,
-        )
+def test_series_lists_every_patch_once_with_valid_variants(series, variants):
+    path = install.ROOT / series
+    content = path.read_bytes()
+    assert content.endswith(b"\n")
+    entries = cache.patch_entries(content)
+    rows = [
+        line
+        for line in content.decode().splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
     ]
-
-
-@pytest.mark.parametrize(("directory", "patch"), USAGE_PATCHES)
-def test_runtime_images_carry_the_usage_patches(directory, patch):
-    assert f'overlay "$work/source" {patch}' in (RECIPE / "build.sh").read_text()
-    assert f"{directory}/{patch}" in cache.INPUTS
+    assert rows == [" ".join(entry) for entry in entries]
+    names = [name for name, *_ in entries]
+    assert sorted(names) == sorted(patch.name for patch in path.parent.glob("*.patch"))
+    for name, *selected in entries:
+        assert selected, name
+        assert selected == [variant for variant in variants if variant in selected], (
+            name
+        )
 
 
 def test_run_cost_patch_is_applied_after_the_cache_token_patch():
-    """`hermes-run-cost.patch` edits the usage block `hermes-cache-tokens.patch` adds."""
-    recipe = (RECIPE / "build.sh").read_text()
-    assert recipe.index(
-        'overlay "$work/source" hermes-cache-tokens.patch'
-    ) < recipe.index('overlay "$work/source" hermes-run-cost.patch')
+    """The run cost patch edits the usage block the cache token patch adds."""
+    series = install.ROOT / cache.PATCH_SERIES[0]
+    names = [name for name, *_ in cache.patch_entries(series.read_bytes())]
+    assert names.index("hermes-cache-tokens.patch") < names.index(
+        "hermes-run-cost.patch"
+    )
 
 
-@pytest.mark.parametrize(("directory", "patch"), USAGE_PATCHES)
-def test_usage_patches_name_their_upstream_source(directory, patch):
-    first_line = (install.ROOT / directory / patch).read_text().splitlines()[0]
-    assert first_line.startswith("Upstream: ")
+def test_usage_patches_name_their_upstream_source():
+    for series in cache.PATCH_SERIES:
+        path = install.ROOT / series
+        for name, *_ in cache.patch_entries(path.read_bytes()):
+            if any(part in name for part in ("cache-", "served-", "run-cost")):
+                assert path.with_name(name).read_text().startswith("Upstream: "), name
+
+
+@pytest.mark.parametrize("series", cache.PATCH_SERIES)
+def test_prepared_cache_key_tracks_series_and_each_patch(series):
+    baseline = cache.input_digest(install.ROOT)
+    entries = cache.patch_entries((install.ROOT / series).read_bytes())
+    inputs = [series, *(str(Path(series).with_name(name)) for name, *_ in entries)]
+    for changed in inputs:
+
+        def read(path, changed=changed):
+            content = (install.ROOT / path).read_bytes()
+            return content + b"\n" if path == changed else content
+
+        assert cache.digest_inputs(read) != baseline, changed
+
+
+def test_adding_a_patch_to_the_series_adds_it_to_the_cache_key():
+    series = cache.PATCH_SERIES[0]
+    path = str(Path(series).with_name("hermes-example.patch"))
+    files = {
+        series: (install.ROOT / series).read_bytes()
+        + b"hermes-example.patch baseline\n",
+        path: b"patch content",
+    }
+
+    def read(name):
+        return files[name] if name in files else (install.ROOT / name).read_bytes()
+
+    before = cache.digest_inputs(read)
+    files[path] = b"updated patch content"
+    assert cache.digest_inputs(read) != before

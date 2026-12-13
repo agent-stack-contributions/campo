@@ -6,6 +6,7 @@ import json
 import re
 from collections.abc import Callable
 from pathlib import Path
+from subprocess import CalledProcessError
 from typing import Any
 
 from control_plane.sandbox import paperclip_cli
@@ -24,6 +25,10 @@ PAPERCLIP_RUNTIME_TAG = "campo-prepared/paperclip:local"
 MANAGED_HERMES_TAG = "campo-prepared/hermes:managed"
 STANDING_HERMES_TAG = "campo-prepared/hermes:local"
 PAPERCLIP_CLI_INPUT = f"{PACKAGE_DIR}/paperclip_cli.py"
+PATCH_SERIES = (
+    "components/agent-runtime/hermes/image/series",
+    "components/orchestration/paperclip/image/series",
+)
 INPUTS = (
     "config/catalog/components.yml",
     "qualification/ci/ubuntu-24.04.yaml",
@@ -38,6 +43,10 @@ INPUTS = (
     "components/build/pins.env",
     "components/orchestration/paperclip/image/paperclip-managed.Dockerfile",
     "components/agent-runtime/hermes/image/hermes.Dockerfile",
+)
+
+# Keep the old bundle keys when the host reads a revision from before the series files.
+LEGACY_PATCH_INPUTS = (
     "components/agent-runtime/hermes/image/hermes-readiness.patch",
     "components/agent-runtime/hermes/image/hermes-served-runtime.patch",
     "components/agent-runtime/hermes/image/hermes-cache-tokens.patch",
@@ -55,15 +64,26 @@ INPUTS = (
 )
 
 
+def patch_entries(series: bytes) -> list[list[str]]:
+    return [
+        line.split()
+        for line in series.decode().splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+
+
 def input_digest(source: Path) -> str:
     return digest_inputs(lambda path: (source / path).read_bytes())
 
 
 def digest_inputs(
-    read: Callable[[str], bytes], *, sandbox_directory: str = PACKAGE_DIR
+    read: Callable[[str], bytes],
+    *,
+    sandbox_directory: str = PACKAGE_DIR,
+    legacy_patch_inputs: bool = False,
 ) -> str:
     digest = hashlib.sha256()
-    for path in INPUTS:
+    for path in INPUTS + (LEGACY_PATCH_INPUTS if legacy_patch_inputs else PATCH_SERIES):
         if path == PAPERCLIP_CLI_INPUT:
             # The package move did not change the prepared Paperclip CLI build.
             content = read(f"{sandbox_directory}/paperclip_cli.py").replace(
@@ -73,6 +93,10 @@ def digest_inputs(
         else:
             content = read(path)
         digest.update(hashlib.sha256(content).digest())
+        if path in PATCH_SERIES:
+            for patch, *_ in patch_entries(content):
+                patch_path = str(Path(path).with_name(patch))
+                digest.update(hashlib.sha256(read(patch_path)).digest())
     return digest.hexdigest()
 
 
@@ -106,24 +130,56 @@ def manifests(python: Path = HOME / "venv/bin/python") -> tuple[dict[str, Any], 
     return specs, proxy
 
 
-def image_id(ref: str) -> str:
-    result = run(
-        "docker", "image", "inspect", "--format", "{{.Id}}", ref, capture=True
-    ).strip()
-    if not re.fullmatch(r"sha256:[a-f0-9]{64}", result):
+def checked_image_id(result: object) -> str:
+    if not isinstance(result, str) or not re.fullmatch(r"sha256:[a-f0-9]{64}", result):
         raise RuntimeError("Unexpected Docker image ID.")
     return result
 
 
+def inspect_image(ref: str, template: str) -> str:
+    return run(
+        "docker", "image", "inspect", "--format", template, ref, capture=True
+    ).strip()
+
+
+def image_id(ref: str) -> str:
+    return checked_image_id(inspect_image(ref, "{{.Id}}"))
+
+
+def local_image_id(ref: str, *, labels: dict[str, str] | None = None) -> str | None:
+    # Read the ID and labels together so a changed tag cannot mix two images.
+    template = "{{.Id}}" if labels is None else "{{.Id}} {{json .Config.Labels}}"
+    try:
+        result = inspect_image(ref, template)
+    except CalledProcessError as error:
+        # A missing tag is normal on first install. Other Docker errors must surface.
+        if (error.stderr or "").strip().endswith(f"No such image: {ref}"):
+            return None
+        raise
+    if labels is None:
+        return checked_image_id(result)
+    identity, _, raw_labels = result.partition(" ")
+    image = checked_image_id(identity)
+    actual = json.loads(raw_labels)
+    if isinstance(actual, dict) and all(
+        actual.get(key) == value for key, value in labels.items()
+    ):
+        return image
+    return None
+
+
 def paperclip_runtime(spec: dict[str, Any], *, cached: bool = False) -> str:
+    expected = checked_image_id(spec["sandbox_image_id"])
     if not cached:
+        if local_image_id(PAPERCLIP_RUNTIME_TAG) == expected:
+            print("Paperclip image matches pin; reusing", flush=True)
+            return expected
         run(
             "components/build/build.sh",
             "paperclip",
             "reporting-line",
             PAPERCLIP_RUNTIME_TAG,
         )
-    expected = str(spec["sandbox_image_id"])
     actual = image_id(PAPERCLIP_RUNTIME_TAG)
     if actual != expected:
         raise RuntimeError(
@@ -133,15 +189,27 @@ def paperclip_runtime(spec: dict[str, Any], *, cached: bool = False) -> str:
 
 
 def managed_hermes(*, cached: bool = False) -> str:
+    return hermes_image("managed", MANAGED_HERMES_TAG, cached=cached)
+
+
+def hermes_image(variant: str, tag: str, *, cached: bool = False) -> str:
+    labels = {"org.campo.inputs": input_digest(ROOT), "org.campo.variant": variant}
+    if actual := local_image_id(tag, labels=labels):
+        print(f"Hermes {variant} image matches build inputs; reusing", flush=True)
+        return actual
+    # A prepared install may have no network for a build. Refuse a bad image instead.
     if not cached:
-        run("components/build/build.sh", "hermes", "managed", MANAGED_HERMES_TAG)
-    return image_id(MANAGED_HERMES_TAG)
+        run("components/build/build.sh", "hermes", variant, tag)
+        if actual := local_image_id(tag, labels=labels):
+            return actual
+    raise RuntimeError(
+        f"Hermes {variant} image does not match the pinned build inputs."
+    )
 
 
 def standing_hermes() -> str:
     # The lead runs the same patched gateway as the team, so its runs report usage alike.
-    run("components/build/build.sh", "hermes", "baseline", STANDING_HERMES_TAG)
-    return image_id(STANDING_HERMES_TAG)
+    return hermes_image("baseline", STANDING_HERMES_TAG)
 
 
 def main() -> None:

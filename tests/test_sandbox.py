@@ -145,38 +145,6 @@ def test_starter_agent_has_four_hours_for_a_run(tmp_path, monkeypatch):
     assert config["timeoutSec"] == 14400
 
 
-@pytest.mark.parametrize("cached", [False, True])
-def test_paperclip_runtime_uses_the_cumulative_image(cached, monkeypatch):
-    expected = "sha256:" + "a" * 64
-    calls = []
-    monkeypatch.setattr(cache, "run", lambda *args: calls.append(args))
-    inspect_image = Mock(return_value=expected)
-    monkeypatch.setattr(cache, "image_id", inspect_image)
-    assert (
-        cache.paperclip_runtime({"sandbox_image_id": expected}, cached=cached)
-        == expected
-    )
-    inspect_image.assert_called_once_with(cache.PAPERCLIP_RUNTIME_TAG)
-    assert calls == (
-        []
-        if cached
-        else [
-            (
-                "components/build/build.sh",
-                "paperclip",
-                "reporting-line",
-                cache.PAPERCLIP_RUNTIME_TAG,
-            )
-        ]
-    )
-
-
-def test_paperclip_runtime_rejects_an_unexpected_cached_image(monkeypatch):
-    monkeypatch.setattr(cache, "image_id", lambda _tag: "sha256:" + "b" * 64)
-    with pytest.raises(RuntimeError, match="the sandbox pin"):
-        cache.paperclip_runtime({"sandbox_image_id": "sha256:" + "a" * 64}, cached=True)
-
-
 def test_existing_proof_cannot_skip_incompatible_base(guest):
     (cache.PREPARED / "manifest.json").write_text(
         json.dumps({"inputs": "outdated", "hermes_image": "unused"})

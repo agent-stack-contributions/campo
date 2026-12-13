@@ -5,18 +5,43 @@ import shutil
 from pathlib import Path
 from typing import Any
 
+from control_plane.sandbox.settings import atomic_text
+
 NAME = "paperclip-cli"
 TARGET = "/opt/campo-paperclip"
 COMMAND = TARGET + "/node_modules/.bin/paperclipai"
+
+MANIFESTS = ("package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml")
+TOOL_FILES = ("node_modules/.bin/paperclipai", "skills/paperclip/SKILL.md")
+
+
+def ready(source: Path, destination: Path, image: str) -> bool:
+    stamp = destination / ".built-from"
+    return (
+        stamp.is_file()
+        and stamp.read_bytes() == (image + "\n").encode()
+        and all((destination / item).is_file() for item in TOOL_FILES)
+        and all(
+            (destination / name).is_file()
+            and (destination / name).read_bytes() == (source / name).read_bytes()
+            for name in MANIFESTS
+        )
+    )
 
 
 def build(image: str, destination: Path) -> None:
     from control_plane.sandbox.install import ROOT, run
 
+    source = ROOT / "components/orchestration/paperclip/cli"
+    if ready(source, destination, image):
+        print("Paperclip CLI matches build inputs; reusing", flush=True)
+        return
+    # Start clean so a retry never certifies dependencies or skills left by another build.
+    if destination.exists():
+        shutil.rmtree(destination)
     destination.mkdir(parents=True, exist_ok=True)
     destination.chmod(0o755)
-    source = ROOT / "components/orchestration/paperclip/cli"
-    for name in ("package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"):
+    for name in MANIFESTS:
         shutil.copyfile(source / name, destination / name)
     args = (
         "docker",
@@ -61,10 +86,12 @@ def build(image: str, destination: Path) -> None:
         "create",
         "--help",
     )
+    # Write this only after the offline check; pnpm can create files before it finishes.
+    atomic_text(destination / ".built-from", image + "\n")
 
 
 def validate(source: Path) -> None:
-    for item in ("node_modules/.bin/paperclipai", "skills/paperclip/SKILL.md"):
+    for item in TOOL_FILES:
         if not (source / item).is_file():
             raise RuntimeError(
                 "The offline inputs are missing the pinned Paperclip CLI or skill."
