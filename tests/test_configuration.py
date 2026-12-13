@@ -434,7 +434,17 @@ def test_publication_policy_defaults_private_and_grants_no_visibility_admin():
     assert p["upstream"]["routine_bugfix"]["submission"] == "delegated"
     for workflow in (ROOT / ".github/workflows").glob("*.yml"):
         raw = workflow.read_text()
-        assert "packages: write" not in raw
+        if workflow.name == "images.yml":
+            # CAM-375 permits package publishing, not repository visibility changes.
+            image_workflow = yaml.safe_load(raw)
+            assert image_workflow["permissions"] == {}
+            assert [
+                name
+                for name, job in image_workflow["jobs"].items()
+                if job.get("permissions", {}).get("packages") == "write"
+            ] == ["publish"]
+        else:
+            assert "packages: write" not in raw
         if workflow.name == "owner-review-handoff.yml":
             schema = ROOT / "qualification/quality/metadata_workflow.schema.json"
             jsonschema.validate(yaml.safe_load(raw), json.loads(schema.read_text()))
