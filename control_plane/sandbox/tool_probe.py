@@ -45,6 +45,13 @@ def success(status: int) -> bool:
     return 200 <= status < 300
 
 
+def subscription(origin: str) -> None:
+    status, _ = request(origin + "/", read=False)
+    # The gateway need not implement a root route; do not make a paid call.
+    if status >= 500:
+        raise ProbeError(f"Subscription gateway returned HTTP {status}.")
+
+
 def object_at(url: str, key: str | None = None) -> dict[str, Any]:
     status, data = request(url, key)
     if not success(status):

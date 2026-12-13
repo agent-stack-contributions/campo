@@ -175,6 +175,32 @@ def check_connections(tools: dict[str, Any], connections: dict[str, Any]) -> Non
             )
 
 
+def check_quota(config: dict[str, Any], connections: dict[str, Any]) -> None:
+    routes = list(models.assignments(config).values()) + list(
+        models.catalog(config).values()
+    )
+    routes += [route["fallback"] for route in routes if "fallback" in route]
+    for name, tool in config.get("project_tools", {}).items():
+        if tool.get("kind") != "cli":
+            continue
+        connection = connections[tool["connection"]]
+        if connection.get("transport", "responses") != "responses":
+            raise ValueError(f"Codex tool {name} needs a Responses API connection.")
+        if "quota_group" not in tool:
+            continue
+        address = models.address(connection, guest=True)
+        if not any(
+            route.get("transport") == "responses"
+            and route.get("quota_group") == tool["quota_group"]
+            and models.address(route, guest=True) == address
+            for route in routes
+        ):
+            raise ValueError(
+                f"Codex tool {name} must share its Responses gateway and quota_group "
+                "with a declared brain route, or use a separate login without quota_group."
+            )
+
+
 def grant_alias(
     grants: dict[str, str], agent: dict[str, Any], identities: set[str] | None = None
 ) -> str | None:
@@ -202,6 +228,7 @@ def delivery_request(
     if connections is None:
         connections = settings.host_settings().get("connections", {})
     check_connections(tools, connections)
+    check_quota(config, connections)
     identities = settings.identities(config)
     ready = {}
     for name, tool in tools.items():
@@ -226,7 +253,9 @@ def delivery_request(
             "probe": {
                 "api": tool.get("api", "subscription"),
                 **{
-                    field: tool[field] for field in ("models", "check") if field in tool
+                    field: tool[field]
+                    for field in ("models", "check", "package", "quota_group")
+                    if field in tool
                 },
                 "policy": {
                     field: connection[field]

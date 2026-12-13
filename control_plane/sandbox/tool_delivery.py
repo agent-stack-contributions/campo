@@ -6,12 +6,15 @@ from pathlib import Path
 from typing import Any
 
 from control_plane.sandbox import (
+    codex_profile,
+    hermes_dashboard,
     managed_models,
     project_tools,
     settings,
     staffing,
     team,
 )
+from control_plane.sandbox.services import container, docker
 
 PLAN = "hosted-tools.json"
 WORKERS = "managed-tool-env.json"
@@ -63,6 +66,35 @@ def classification(directory: Path, agent: dict[str, Any]) -> dict[str, Any]:
     return {"metadata": {staffing.IDENTITY: identity, staffing.ROLE: role}}
 
 
+def cli_specs(tools: dict[str, Any], env: dict[str, str]) -> dict[str, Any]:
+    specs = {}
+    for name, tool in tools.items():
+        _, key = project_tools.tool_env(name)
+        probe = tool.get("probe", {})
+        if key in env and "package" in probe:
+            specs[name] = probe | {"key_var": key, "url": tool["url"]}
+    return specs
+
+
+def apply_cli(cid: str, uid: str, profile: str, specs: dict[str, Any]) -> None:
+    docker(
+        "exec",
+        "-i",
+        "--user",
+        uid,
+        cid,
+        "/opt/hermes/.venv/bin/python",
+        "-I",
+        "-c",
+        Path(codex_profile.__file__).read_text(),
+        "/opt/data/profiles/" + profile,
+        "apply",
+        data=json.dumps(specs),
+        reason=True,
+        timeout=max(90, 240 * len(specs) + 10),
+    )
+
+
 def apply_worker(
     directory: Path, agent: dict[str, Any], tools: dict[str, Any] | None = None
 ) -> None:
@@ -78,7 +110,9 @@ def apply_worker(
     if not env and not previous:
         return
     digest = hashlib.sha256(json.dumps(env, sort_keys=True).encode()).hexdigest()
-    if previous.get("digest") == digest:
+    specs = cli_specs(tools, env)
+    env_changed = previous.get("digest") != digest
+    if not env_changed and not specs and not previous.get("cli"):
         return
     if agent["lifecycleState"] != "ready":
         raise RuntimeError(
@@ -88,18 +122,28 @@ def apply_worker(
     old_names = set(previous.get("names", []))
     # Keep both name sets until the Dashboard batch and gateway restart succeed.
     # An interrupted PUT must still be found if the next apply drops that grant.
-    applied[agent_id] = {"names": sorted(old_names | env.keys())}
+    cli_managed = bool(specs or previous.get("cli"))
+    profile = "paperclip-" + agent_id
+    applied[agent_id] = {"names": sorted(old_names | env.keys()), "cli": cli_managed}
     settings.atomic_json(marker, applied)
-    managed_models.restart_with(
-        slot,
-        {
-            "profile": "paperclip-" + agent_id,
-            "environment": env,
-            "clearEnv": sorted(old_names - env.keys()),
-        },
-    )
+    if cli_managed:
+        apply_cli(
+            hermes_dashboard.slot_container(slot),
+            hermes_dashboard.slot_uid(slot),
+            profile,
+            specs,
+        )
+    if env_changed:
+        managed_models.restart_with(
+            slot,
+            {
+                "profile": profile,
+                "environment": env,
+                "clearEnv": sorted(old_names - env.keys()),
+            },
+        )
     if env:
-        applied[agent_id] = {"names": sorted(env), "digest": digest}
+        applied[agent_id] = {"names": sorted(env), "digest": digest, "cli": bool(specs)}
     else:
         applied.pop(agent_id)
     settings.atomic_json(marker, applied)
@@ -108,23 +152,29 @@ def apply_worker(
 def apply_lead(private: Path, tools: dict[str, Any]) -> None:
     # The standing lead predates managed slots and has no slot Dashboard.
     from control_plane.sandbox import lead_access
+    from control_plane.sandbox.install import PROFILE
 
     marker = private / LEAD
     previous = managed_models.read(marker)
     old_names = set(previous.get("names", []))
     env = environment(tools, {"metadata": {staffing.IDENTITY: "lead"}})
-    if not old_names and not env:
+    specs = cli_specs(tools, env)
+    cli_managed = bool(specs or previous.get("cli"))
+    if not old_names and not env and not cli_managed:
         return
     settings.atomic_json(
-        marker, {"names": sorted(old_names | env.keys()), "pending": True}
+        marker,
+        {"names": sorted(old_names | env.keys()), "pending": True, "cli": cli_managed},
     )
+    if cli_managed:
+        apply_cli(container("hermes", PROFILE), "hermes", PROFILE, specs)
     # A model or Board apply can rewrite the lead profile. Reapply these values
     # via the same native env helpers used for the lead's Forgejo credential.
     changed = lead_access.profile_env(dict.fromkeys(old_names - env.keys()) | env)
     if changed.strip() == "true" or previous.get("pending"):
         lead_access.restart_profile()
 
-    settings.atomic_json(marker, {"names": sorted(env)})
+    settings.atomic_json(marker, {"names": sorted(env), "cli": bool(specs)})
 
 
 def reconcile(private: Path, request: dict[str, Any]) -> None:
