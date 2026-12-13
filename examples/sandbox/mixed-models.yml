@@ -17,6 +17,11 @@ organization:
   peers:
     - id: review
       name: Review
+      role: reviewers
+      access: qa
+      seniority: senior
+      model: review-model
+      reports_to: lead
       instructions: >-
         Review the implementation and report what you checked. Request changes when a
         pull request reimplements behavior that the platform, runtime or a proven

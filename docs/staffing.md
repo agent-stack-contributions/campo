@@ -52,7 +52,8 @@ The three commands change no host state and hold no staffing rules of their own.
 
 ## Sandbox YAML
 
-The YAML lists models and pools. It never lists teammates.
+The YAML lists models and pools. The optional organization seed names the teammates to
+hire on a clean start; Paperclip owns the live roster.
 
 ```yaml
 models:
@@ -75,6 +76,19 @@ routing:
 - `access` names the Paperclip role that picks the teammate's Forgejo team. It defaults
   to `general`.
 - Staffing reads the pools even when routing stays off.
+
+In `organization.peers`, use `id` for `--identity` and `name` for `--name`. The optional
+`role`, `access`, `seniority`, `model`, and `reports_to` fields match `staff add`. Put
+the instructions text in YAML instead of giving a file path. Set `can_hire: true` for
+`--can-hire`. Omit it to use Paperclip's defaults; an explicit `false` keeps the seed's
+task assignment grant without the hiring grant.
+
+Use a model key from `models` and a staffing identity for `reports_to`, not a Paperclip
+agent ID from another sandbox. To report to another seeded peer, list that peer first.
+Use `lead` to report to the sandbox lead. For shared files, keep `files.inputs` and
+`files.outputs` at the sandbox level. Workers can read inputs but can't write to them.
+Workers can read and write outputs. `staff add` has no per-peer mount flags. See
+[the mixed models example](../examples/sandbox/mixed-models.yml).
 
 `apply` renders the catalog into the managed Hermes policy that Paperclip reads. Each
 entry carries its Hermes configuration and the path of its credential file. Without this

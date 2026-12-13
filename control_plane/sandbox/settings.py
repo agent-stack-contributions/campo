@@ -102,6 +102,8 @@ def browser_access(value: object, directory: Path) -> dict[str, Any]:
 
 
 def organization_seed(value: object) -> dict[str, Any]:
+    from control_plane.sandbox import organization, staffing
+
     seed = mapping(value, {"lead_instructions", "peers"}, "organization")
     lead = seed.get("lead_instructions")
     peers = seed.get("peers")
@@ -111,35 +113,39 @@ def organization_seed(value: object) -> dict[str, Any]:
     for item in peers:
         peer = mapping(
             item,
-            {"id", "name", "instructions", "can_hire", "role"},
+            {
+                "id",
+                "name",
+                "instructions",
+                "can_hire",
+                "role",
+                "reports_to",
+                *organization.PEER_OPTIONS,
+            },
             "organization peer",
         )
         role_id, name, instructions = (
             peer.get(key) for key in ("id", "name", "instructions")
         )
-        if not isinstance(role_id, str) or not re.fullmatch(
-            r"[a-z][a-z0-9-]{0,39}", role_id
-        ):
-            raise ValueError("organization peer IDs must be lowercase slugs")
+        role_id = staffing.slug(role_id, "An organization peer ID")
         if not isinstance(name, str) or not name.strip() or name != name.strip():
             raise ValueError(
                 "organization peers need a name without surrounding spaces"
             )
-        if not isinstance(instructions, str) or not instructions.strip():
-            raise ValueError("organization peers need instructions")
+        if "instructions" in peer and not isinstance(instructions, str):
+            raise ValueError("organization peer instructions must be text")
         if (
             role_id in ids
             or name.casefold() in names
-            or type(peer.get("can_hire")) is not bool
+            or type(peer.get("can_hire", False)) is not bool
         ):
             raise ValueError(
                 "organization peers need unique IDs and names and a boolean can_hire"
             )
-        if "role" in peer and (
-            not isinstance(peer["role"], str)
-            or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", peer["role"])
-        ):
-            raise ValueError("organization peer roles must be lowercase slugs")
+        if "role" in peer:
+            staffing.slug(peer["role"], "An organization peer role")
+        if "reports_to" in peer:
+            staffing.slug(peer["reports_to"], "An organization peer manager identity")
         ids.add(role_id)
         names.add(name.casefold())
     pools = {peer.get("role", "peer") for peer in peers} | {"peer", "secretary"}
@@ -147,7 +153,20 @@ def organization_seed(value: object) -> dict[str, Any]:
         raise ValueError(
             "organization peer IDs cannot equal a role pool name; rename the peer or its role"
         )
+    for peer in peers:
+        staffing.spec_of(organization.peer_spec(peer))
     return seed
+
+
+def check_seed_models(seed: dict[str, Any] | None, plan: dict[str, Any]) -> None:
+    if seed is None:
+        return
+    if plan["model"] is None:
+        raise ValueError("organization requires a model")
+    for peer in seed["peers"]:
+        model = peer.get("model")
+        if model is not None and model not in plan.get("catalog", {}):
+            raise ValueError("An organization peer's model must name a key in models.")
 
 
 def read_yaml(path: Path) -> object:
@@ -234,8 +253,7 @@ def load(
     )
     from control_plane.sandbox import forge_access_config
 
-    if "organization" in conf:
-        organization_seed(conf["organization"])
+    seed = organization_seed(conf["organization"]) if "organization" in conf else None
     if "board" in conf and type(conf["board"]) is not bool:
         raise ValueError("board must be true or false")
     if conf.get("board") and not conf.get("organization", {}).get("peers"):
@@ -253,8 +271,7 @@ def load(
         else None
     )
     plan = model_plan(conf, path.parent)
-    if "organization" in conf and plan["model"] is None:
-        raise ValueError("organization requires a model")
+    check_seed_models(seed, plan)
     vm = DEFAULT_VM | mapping(conf.get("vm", {}), set(DEFAULT_VM), "vm")
     for field, minimum, maximum in (
         ("cpus", 1, 128),
@@ -286,11 +303,7 @@ def load(
         **({"routing": routing} if routing else {}),
         **vault_settings(conf.get("vault"), path.parent),
         **files_settings(conf.get("files"), path.parent),
-        **(
-            {"organization": organization_seed(conf["organization"])}
-            if "organization" in conf
-            else {}
-        ),
+        **({"organization": seed} if seed is not None else {}),
         **({"access": access} if access else {}),
         **strict_flag(conf, "board"),
         **strict_flag(conf, "internet_access"),

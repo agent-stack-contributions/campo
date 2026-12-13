@@ -65,7 +65,7 @@ def hiring(api: Api, directory: Path, company: str, request: dict[str, Any]) -> 
     """`staff add`: one hire through `staffing.hire`, then wait for `ready`."""
     identity = staffing.slug(request["identity"], "A staffing identity")
     peer: dict[str, Any] = {"id": identity, "name": request["name"]}
-    for key in ("role", "access", "seniority", "model", "instructions"):
+    for key in ("role", "instructions", "reports_to", *organization.PEER_OPTIONS):
         if request.get(key) is not None:
             peer[key] = request[key]
     if request.get("can_hire"):
@@ -80,10 +80,7 @@ def hiring(api: Api, directory: Path, company: str, request: dict[str, Any]) -> 
         ),
         None,
     )
-    if request.get("reports_to"):
-        # --reports-to is an identity; the hire takes the Paperclip agent id.
-        peer["reports_to"] = staffing.live_agent(agents, request["reports_to"])["id"]
-    spec = organization.peer_spec(peer)
+    spec = organization.hire_spec(peer, agents)
     agent = staffing.hire(api, company, spec, directory=directory)
     # Skip settle when re-running add on an already-ready agent so we do not rotate
     # its Paperclip key or overwrite its SOUL with only the manager brief.
