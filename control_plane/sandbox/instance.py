@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 from control_plane.sandbox import (
     access,
     approvals,
+    drain_guest,
     file_checks,
     install_time,
     lifecycle,
@@ -132,6 +133,7 @@ class Sandbox(SandboxVM):
             request["delivery"] = config["delivery"]
         if config.get("files"):
             request["files"] = vault.applied_files(config)
+        self._show_recovery(source, config)
         try:
             self.guest(*entrypoint(source, "doctor"), data=json.dumps(request).encode())
         except subprocess.CalledProcessError as error:
@@ -334,17 +336,32 @@ class Sandbox(SandboxVM):
                 data=b"{}",
             )
 
-    def check_ready(self, config: dict[str, Any]) -> None:
+    def check_ready(self, config: dict[str, Any], *, restoring: bool = False) -> None:
         certificate = self.guest(
             "cat", GUEST + "/private/zulip.crt", capture=True
         ).decode()
         links = access.urls(self.name.removeprefix("campo-"), config.get("access"))
-        if links:
-            check_forwarded(
-                config["ports"], certificate, urlsplit(links["zulip"]).hostname
-            )
-        else:
-            check_forwarded(config["ports"], certificate)
+        host = urlsplit(links["zulip"]).hostname if links else None
+        timeout = (
+            {"paperclip_timeout": self._restore_port_timeout()} if restoring else {}
+        )
+        check_forwarded(config["ports"], certificate, host, **timeout)
+
+    def _restore_port_timeout(self) -> int:
+        containers = self.guest(
+            "docker",
+            "ps",
+            "--all",
+            "--quiet",
+            "--filter",
+            drain_guest.PROJECT,
+            capture=True,
+            timeout=drain_guest.DOCKER_SECONDS,
+        ).splitlines()
+        # Even a small restore gets extra time for cold disks. Add five seconds
+        # per Paperclip container, including stopped workers, to leave room for
+        # disk contention. Cap the wait at five minutes if health never returns.
+        return min(300, 120 + 5 * len(containers))
 
     def publish_access(self, config: dict[str, Any]) -> None:
         if config.get("access"):
@@ -385,6 +402,29 @@ class Sandbox(SandboxVM):
                 config["ports"],
             )
 
+    def _show_recovery(self, source: str, config: dict[str, Any]) -> None:
+        port = config["ports"]["paperclip"]
+        links = access.urls(self.name.removeprefix("campo-"), config.get("access"))
+        board = links.get("paperclip", f"http://127.0.0.1:{port}")
+        try:
+            # Older guests may not have this helper. Keep both commands useful
+            # before an upgrade and when Paperclip has not started yet.
+            self.guest(*entrypoint(source, "check", "recovery"), data=b"", timeout=5)
+        except subprocess.CalledProcessError:
+            print("Work waiting for your decision: unavailable (upgrade the sandbox).")
+            return
+        except (OSError, subprocess.TimeoutExpired):
+            print("Work waiting for your decision: could not reach the guest.")
+            return
+        try:
+            # Bound the entire read, not just individual Paperclip requests,
+            # so the report cannot hold up the other sandbox checks.
+            self.guest(
+                *entrypoint(source, "recovery", str(port), board), data=b"", timeout=20
+            )
+        except (OSError, subprocess.SubprocessError):
+            print("Paperclip recovery report unavailable or incomplete.", flush=True)
+
     def urls(self) -> None:
         config = self.read()
         links = access.urls(self.name.removeprefix("campo-"), config.get("access"))
@@ -419,7 +459,9 @@ class Sandbox(SandboxVM):
             return
         if applied:
             self.urls()
-            self.guest(*entrypoint(self.source(self.read()), "install", "--status"))
+            source = self.source(config)
+            self.guest(*entrypoint(source, "install", "--status"))
+            self._show_recovery(source, config)
         elif pending and pending["mode"] == "install":
             source = self.source(pending["target"])
             try:

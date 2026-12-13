@@ -29,13 +29,14 @@ def command(
     )
 
 
-def execute(
+def execute(  # noqa: PLR0913 -- keep subprocess streams independently configurable
     args: list[str],
     timeout: int,
     *,
     data: bytes | None,
     source: BinaryIO | None = None,
     output: Any = None,
+    stderr: int | None = None,
 ) -> bytes | None:
     return subprocess.run(  # noqa: S603 -- fixed executables and argument lists, no shell
         args,
@@ -43,6 +44,7 @@ def execute(
         check=True,
         stdin=source,
         stdout=output,
+        stderr=stderr,
         input=data,
         timeout=timeout,
     ).stdout

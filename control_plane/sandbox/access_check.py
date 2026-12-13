@@ -135,7 +135,7 @@ def alert_owner(directory: Path, enrollment: Any) -> None:
         f"/api/companies/{enrollment.company}/issues",
         {
             "title": title,
-            "description": f"{marker}\nThe guest could not replace the lead's revoked Forgejo credential after three repair attempts. Check Forgejo and the saved grant, then run `./campo sandbox apply`.",
+            "description": f"{marker}\nThe guest could not restore the lead's Forgejo credential after three repair attempts. Check Forgejo and the saved grant, then run `./campo sandbox apply`.",
             "projectId": enrollment.project,
             "assigneeUserId": owner,
             "status": "todo",
@@ -174,11 +174,12 @@ def tick(private: Path, port: int, now: int) -> None:
         save_status(private, row)
         return
 
-    # Rate-limit token replacement to at most once per hour so a persistent 401
-    # cannot churn Forgejo tokens on every 15-minute tick. Trade-off: after a
-    # failed repair, automatic retry waits up to an hour unless the operator
-    # runs `./campo sandbox apply`.
-    if row["state"] == "stale" and now - old.get("last_attempt", -3600) >= 3600:
+    # A rewritten profile can lose the token entirely. Use the same cooldown
+    # as for a revoked token so neither failure can trigger writes on every tick.
+    if (
+        row["state"] in ("stale", "missing")
+        and now - old.get("last_attempt", -3600) >= 3600
+    ):
         token = repair(private, reconciler, row, now)
     store_health(private, reconciler, token, row)
     # Require three consecutive failed repairs before opening an owner issue so
@@ -188,7 +189,7 @@ def tick(private: Path, port: int, now: int) -> None:
         try:
             alert_owner(directory, enrollment)
         except ERRORS:
-            # Keep the counter and retry notification on the next stale check.
+            # Keep the counter and retry notification on the next check.
             return
         row["alerted"] = True
         save_status(private, row)
@@ -226,7 +227,8 @@ def store_health(
             row.update(metadata)
         except ERRORS:
             row["state"] = "check-failed"
-    if row["state"] in ("ok", "no-grant", "wrong-grant", "missing"):
+    # A missing token during cooldown does not clear a failed repair.
+    if row["state"] in ("ok", "no-grant", "wrong-grant"):
         row.update(failures=0, alerted=False)
     save_status(private, row)
 

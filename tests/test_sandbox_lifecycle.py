@@ -235,11 +235,12 @@ def test_verification_failure_restores_snapshot_and_can_retry(
     monkeypatch.setattr(
         lab, "manage", lambda _target, mode, **kwargs: calls.append(mode)
     )
-    monkeypatch.setattr(lab, "run", lambda *args: calls.append(args[:2]))
+    monkeypatch.setattr(lab, "run", lambda *args, **kwargs: calls.append(args[:2]))
     monkeypatch.setattr(lab, "shutdown_for_snapshot", lambda: calls.append("shutdown"))
     monkeypatch.setattr(lab, "resume", lambda config: calls.append(config["revision"]))
 
-    def fail_target(config):
+    def fail_target(config, *, restoring=False):
+        assert restoring == (config["revision"] == OLD)
         if config["revision"] == NEW:
             raise RuntimeError("fixture health failure")
 

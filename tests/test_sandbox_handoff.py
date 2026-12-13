@@ -276,3 +276,25 @@ def test_git_timeout_describes_operation_without_dumping_command(tmp_path, monke
     monkeypatch.setattr(subprocess, "run", slow)
     with pytest.raises(RuntimeError, match="Git fetch timed out after 15 minutes"):
         handoff.git(tmp_path, "fetch", "example")
+
+
+@pytest.mark.parametrize(
+    ("verdict", "expected"),
+    [
+        ("pending", "needs an approval"),
+        ("changes_requested", "requested changes"),
+        ("check_pending", "campo/check is pending"),
+        ("check_failure", "campo/check failed"),
+        ("check_error", "campo/check reported an error"),
+    ],
+)
+def test_waiting_message_names_the_current_gate(verdict, expected):
+    message = handoff.waiting(
+        "app", {"owner": "team", "number": 25, "review": verdict, "task": "APP-1"}
+    )
+    assert "team/app PR #25" in message
+    assert expected in message
+    if verdict.startswith("check_"):
+        assert "is approved" in message
+        assert "needs an approval" not in message
+        assert "when campo/check passes" in message

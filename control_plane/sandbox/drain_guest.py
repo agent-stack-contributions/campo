@@ -173,7 +173,9 @@ def resume(marker: Path) -> None:
         )
         for group in groups:
             if group:
-                docker("start", *group)
+                # Docker starts the containers in a group one at a time.
+                # Give each a share of the budget on cold disks after a restore.
+                docker("start", *group, timeout=DOCKER_SECONDS * len(group))
         marker.unlink()
 
 
@@ -259,6 +261,10 @@ def main(action: str, password_file: Path, timeout: int = 0) -> None:
         HTTPException,
         subprocess.SubprocessError,
     ):
+        if action == "resume":
+            raise SystemExit(
+                "Could not restart the saved Paperclip containers."
+            ) from None
         raise SystemExit("Could not verify that Paperclip has no live runs.") from None
 
 

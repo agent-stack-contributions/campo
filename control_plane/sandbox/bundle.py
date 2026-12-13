@@ -12,6 +12,11 @@ from typing import Any
 from control_plane.sandbox import cache, install, paperclip_cli
 from control_plane.sandbox.cache import image_id
 
+# The uploaded tar is already on disk. Allow three more copies' worth for
+# extraction, installed wheels, and expanded Docker layers. This can reject
+# bundles that would fit with layer reuse, and is not a bound on expansion.
+UNPACK_SPACE_MULTIPLIER = 3
+
 
 def image_refs(specs: dict[str, Any], proxy: str) -> set[str]:
     return {
@@ -106,6 +111,7 @@ def export(destination: Path) -> None:
             "zulip": cache.PREPARED / "zulip",
         }.items():
             output.add(path, arcname=name)
+    archive.unlink()
 
 
 def reuse(directory: Path, previous: Path) -> bool:
@@ -133,10 +139,20 @@ def prepare_inputs(directory: Path, stage: Path) -> None:
     temporary = directory / "inputs.tmp"
     if temporary.exists():
         shutil.rmtree(temporary)
+    uploaded = directory / "inputs.tar"
+    required = uploaded.stat().st_size * UNPACK_SPACE_MULTIPLIER
+    free = shutil.disk_usage(directory).free
+    if free < required:
+        raise RuntimeError(
+            "Not enough free disk space in the sandbox to unpack the upgrade bundle. "
+            f"At least {required:,} bytes are needed, but {free:,} bytes are free. "
+            "Free up space or enlarge the sandbox disk, then retry the upgrade."
+        )
     temporary.mkdir(mode=0o700)
-    with tarfile.open(directory / "inputs.tar") as archive:
+    with tarfile.open(uploaded) as archive:
         archive.extractall(temporary, filter="data")
     temporary.replace(stage)
+    uploaded.unlink()
 
 
 def admit(directory: Path) -> tuple[dict[str, Any], Path, dict[str, Any], str]:
@@ -171,7 +187,9 @@ def admit(directory: Path) -> tuple[dict[str, Any], Path, dict[str, Any], str]:
     if set(metadata["images"]) != refs:
         raise RuntimeError("Offline archive does not cover the pinned service images.")
     if not admitted:
-        install.run("docker", "image", "load", "-i", str(stage / "images.tar"))
+        images = stage / "images.tar"
+        install.run("docker", "image", "load", "-i", str(images))
+        images.unlink()
     for ref in refs:
         if image_id(alias(ref)) != metadata["images"][ref]:
             raise RuntimeError(
@@ -180,8 +198,8 @@ def admit(directory: Path) -> tuple[dict[str, Any], Path, dict[str, Any], str]:
     validate_runtimes(metadata, specs)
     if not admitted:
         (stage / ".admitted").touch()
-        (stage / "images.tar").unlink()
-    (directory / "inputs.tar").unlink(missing_ok=True)
+    else:
+        (directory / "inputs.tar").unlink(missing_ok=True)
     return metadata, stage, specs, proxy
 
 

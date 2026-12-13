@@ -98,8 +98,10 @@ def sandbox(tmp_path, monkeypatch):
     return tmp_path, reconciler, env, send
 
 
-def test_revoked_token_repaired_in_one_tick_with_no_membership_writes(sandbox):
+@pytest.mark.parametrize("initial_token", [REVOKED, None], ids=["revoked", "missing"])
+def test_token_repaired_in_one_tick_with_no_membership_writes(sandbox, initial_token):
     private, reconciler, env, _ = sandbox
+    env[0] = initial_token
     health.tick(private, 3300, NOW)
     row = health.read_status(private)
     assert row["state"] == "ok"
@@ -137,8 +139,12 @@ def test_membership_drift_cannot_be_repaired(sandbox):
     assert all(a.args[0] == "GET" for a in reconciler.forge.call.call_args_list)
 
 
-def test_hourly_limit_and_one_alert_after_three_consecutive_failures(sandbox):
-    private, reconciler, _, send = sandbox
+@pytest.mark.parametrize("initial_token", [REVOKED, None], ids=["revoked", "missing"])
+def test_hourly_limit_and_one_alert_after_three_consecutive_failures(
+    sandbox, initial_token
+):
+    private, reconciler, env, send = sandbox
+    env[0] = initial_token
 
     def fail(*args, **kw):
         if args[0] == "POST":

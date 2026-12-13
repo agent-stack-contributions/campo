@@ -207,6 +207,24 @@ def snapshot_tag(value: str) -> str:
     return value
 
 
+def delete_old_snapshot(lab: "Sandbox", value: str) -> None:
+    tag = snapshot_tag(value)
+    try:
+        lab.run("snapshot", "delete", lab.name, "--tag", tag, capture_stderr=True)
+    except subprocess.CalledProcessError as error:
+        detail = (error.stderr or b"").decode(errors="replace")
+        # Matches Lima 2.x (verified on limactl 2.3.0) logrus stderr:
+        # `msg="snapshot tag \"<tag>\" not found"` (as well as unescaped quotes).
+        # Only the absence of this exact tag means cleanup has already happened;
+        # re-verify tests/test_sandbox_upgrade_repairs.py against real
+        # `limactl snapshot delete` stderr when upgrading Lima.
+        if not re.search(
+            rf'\bsnapshot tag (?:{tag}|\\?"{tag}\\?"|\'{tag}\') not found\b',
+            detail,
+        ):
+            raise RuntimeError(detail.strip() or str(error)) from error
+
+
 def snapshot_before_update(
     lab: "Sandbox", target: dict[str, Any], journal: dict[str, Any]
 ) -> None:
@@ -399,9 +417,7 @@ def apply(lab: "Sandbox", file: Path, *, keep_failed: bool = False) -> None:
         settings.atomic_json(lab.pending, journal)
     try:
         if previous_snapshot:
-            lab.run(
-                "snapshot", "delete", lab.name, "--tag", snapshot_tag(previous_snapshot)
-            )
+            delete_old_snapshot(lab, previous_snapshot)
         activate(lab, target, mode, keys)
     except UPGRADE_ERRORS as error:
         if mode not in SNAPSHOT_MODES:
@@ -429,9 +445,10 @@ def recover_snapshot(lab: "Sandbox", tag: str) -> None:
     if lab.instance_status() == "Running":
         lab.shutdown_for_snapshot()
     lab.run("snapshot", "apply", lab.name, "--tag", snapshot_tag(tag))
+    # Boot replays the guest's saved container start order before checking ports.
     lab.boot(old, resize=True)
     lab.resume(old)
-    lab.check_ready(old)
+    lab.check_ready(old, restoring=True)
     if old.get("access"):
         lab.publish_access(old)
     # A recovery is not an apply: keep the saved layout until one succeeds.

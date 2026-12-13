@@ -343,7 +343,10 @@ def stage_upgrade(request: dict[str, Any]) -> None:
         inventory=install.PRIVATE / "upgrade.json",
     )
     if model:
-        finish_team_upgrade(vars_["stack_components"]["forgejo"]["endpoint"], changed)
+        forge_endpoint = vars_["stack_components"]["forgejo"]["endpoint"]
+        finish_team_upgrade(forge_endpoint, changed)
+        # Deploy rewrites the lead's private environment even if the model is unchanged.
+        lead_access.re_enroll(install.PRIVATE, forge_endpoint)
     verify(vars_, request)
     install.save_inventory(vars_, install.PRIVATE / "inventory.json")
     if model:
