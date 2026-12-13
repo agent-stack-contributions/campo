@@ -125,6 +125,24 @@ def prepare_dispatch(*, with_agent: bool = True, proxy: str | None = None) -> No
         )
         services["hermes-dispatch"] = {
             "image": image,
+            # The dispatch proxy shares Paperclip's Compose project and routes
+            # Paperclip's Hermes callbacks, so wait until Paperclip server is healthy.
+            "depends_on": {"server": {"condition": "service_healthy"}},
+            "healthcheck": {
+                # The pinned Alpine HAProxy image omits bash; wget checks the
+                # 127.0.0.1:8444 -> 8443 TLS loopback health frontend for HTTP 200.
+                "test": [
+                    "CMD",
+                    "wget",
+                    "-q",
+                    "-O",
+                    "/dev/null",
+                    "http://127.0.0.1:8444/",
+                ],
+                "interval": "5s",
+                "timeout": "4s",
+                "retries": 12,
+            },
             "read_only": True,
             "user": "1000:1000",
             "cap_drop": ["ALL"],
@@ -133,6 +151,7 @@ def prepare_dispatch(*, with_agent: bool = True, proxy: str | None = None) -> No
             "volumes": [
                 f"{install.ROOT}/{PACKAGE_DIR}/dispatch.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro",
                 f"{pem}:/run/hermes.pem:ro",
+                f"{cert}:/run/hermes.crt:ro",
             ],
             "restart": "unless-stopped",
         }

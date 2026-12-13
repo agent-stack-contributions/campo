@@ -10,6 +10,25 @@ services:
       SETTING_USING_PGROONGA: "False"
       CERTIFICATES: self-signed
     build: !reset null
+    depends_on:
+{% for name in ['database', 'memcached', 'rabbitmq', 'redis'] %}
+      {{ name }}:
+        condition: service_healthy
+{% endfor %}
+    healthcheck:
+      # Only the loopback probe skips verification of the generated certificate.
+      test:
+        - CMD-SHELL
+        - >-
+          test "$$(curl --silent --insecure --output /dev/null --write-out '%{http_code}'
+          -H "Host: $$SETTING_EXTERNAL_HOST" https://127.0.0.1/api/v1/server_settings)" = 200
+      # Zulip runs database migrations and builds static assets on first boot (up to
+      # ~3-4 minutes on smaller VMs); a shorter start_period or retry budget marks a
+      # booting Zulip server unhealthy and fails `docker compose up --wait`.
+      interval: 5s
+      timeout: 4s
+      retries: 12
+      start_period: 300s
 {% if component.value.gateway_network is defined %}
     networks:
       default: {}
@@ -19,6 +38,25 @@ services:
 {% for name in ['database', 'memcached', 'rabbitmq', 'redis'] %}
   {{ name }}:
     image: {{ (stack_local_images | default({})).get(component_spec.images[name], component_spec.images[name]) }}
+    healthcheck:
+{% if name == 'database' %}
+      test: [CMD-SHELL, 'pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER"']
+{% elif name == 'memcached' %}
+      # The pinned Alpine memcached image omits bash and Zulip enables SASL, so probe TCP readiness with nc.
+      test: [CMD, nc, -z, 127.0.0.1, '11211']
+{% elif name == 'rabbitmq' %}
+      test: [CMD, rabbitmq-diagnostics, -q, check_port_connectivity]
+{% else %}
+      # Password-protected Redis can answer PING with NOAUTH until authenticated.
+      test: [CMD-SHELL, "redis-cli ping | grep -Ex 'PONG|NOAUTH Authentication required[.]'"]
+{% endif %}
+      # Backing stores (Postgres, RabbitMQ, Redis, Memcached) can take up to ~45 s on
+      # cold start or WAL replay; a shorter window fails `depends_on: service_healthy`
+      # before Zulip even starts.
+      interval: 5s
+      timeout: 4s
+      retries: 12
+      start_period: 60s
 {% if name == 'database' %}
     environment:
       PGDATA: /var/lib/postgresql

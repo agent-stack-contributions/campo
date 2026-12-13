@@ -18,6 +18,24 @@ services:
       org.campo.config-generation: {{ role.config_generation | to_json }}
 {% endif %}
     command: ["--profile", {{ role.profile | to_json }}, "gateway", "run"]
+{# Only sandbox deployments (which set both ca_bundle_file and gateway_network)
+   guarantee the internal :8642/health gateway listener; probing it on standalone
+   host profiles without that listener would make `docker compose up --wait` fail. #}
+{% if component.value.ca_bundle_file is defined and component.value.gateway_network is defined %}
+    healthcheck:
+      test:
+        - CMD
+        - /opt/hermes/.venv/bin/python
+        - -c
+        - "from urllib.request import urlopen; urlopen('http://127.0.0.1:8642/health', timeout=2).close()"
+      # Hermes loads Python, plugins, and Zulip/gateway state on cold start (up to
+      # ~60-90 s on small VMs); a shorter window marks a booting gateway unhealthy
+      # and fails `docker compose up --wait`.
+      interval: 5s
+      timeout: 4s
+      retries: 12
+      start_period: 120s
+{% endif %}
     read_only: true
     cap_drop: [ALL]
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, KILL, SETGID, SETUID]

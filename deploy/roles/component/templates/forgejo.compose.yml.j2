@@ -1,6 +1,17 @@
+{% macro forgejo_healthcheck() -%}
+healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, 'http://127.0.0.1:3000/api/healthz']
+      # Forgejo runs database migrations and starts its HTTP listener on first boot;
+      # a shorter window marks a slow first start unhealthy and fails `compose up --wait`.
+      interval: 5s
+      timeout: 4s
+      retries: 12
+      start_period: 60s
+{% endmacro %}
 {%- if component.value.postgres | default(false) %}
 services:
   forgejo:
+    {{ forgejo_healthcheck() | trim }}
     image: ${FORGEJO_IMAGE:?Set a pinned Forgejo rootless image}
     restart: unless-stopped
     depends_on:
@@ -44,7 +55,7 @@ services:
       POSTGRES_USER: forgejo
       POSTGRES_PASSWORD_FILE: /run/secrets/database_password
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U forgejo -d forgejo"]
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, forgejo, -d, forgejo]
       interval: 5s
       timeout: 3s
       retries: 12
@@ -71,6 +82,7 @@ secrets:
 {% else %}
 services:
   forgejo:
+    {{ forgejo_healthcheck() | trim }}
     image: {{ (stack_local_images | default({})).get(component_spec.image, component_spec.image) }}
     env_file: [.env]
     environment:

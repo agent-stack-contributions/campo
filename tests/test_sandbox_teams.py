@@ -40,7 +40,9 @@ def test_team_starts_empty_and_keeps_registered_workers_isolated(tmp_path):
     )
     assert env.read_text().count("HERMES_PROFILE_IMAGE=") == 1
     assert f"PAPERCLIP_TASK_BRIDGE_DIR={bridge}" in env.read_text().splitlines()
-    overlay["services"]["server"]["image"] = "fixture/paperclip:local"
+    overlay["services"]["server"].update(
+        image="fixture/paperclip:local", healthcheck={"test": ["CMD", "true"]}
+    )
     overlay["networks"]["gateways"] = {"external": True}
     composition = tmp_path / "compose.json"
     composition.write_text(json.dumps(overlay))
@@ -77,7 +79,13 @@ def test_team_starts_empty_and_keeps_registered_workers_isolated(tmp_path):
         }
         assert worker["restart"] == dashboard["restart"] == "unless-stopped"
         assert worker["environment"]["HERMES_UID"] == str(uid)
-        assert worker["depends_on"].keys() == {slot + "-store", "server"}
+        assert worker["depends_on"]["server"]["condition"] == "service_healthy"
+        assert (
+            worker["depends_on"][slot + "-store"]["condition"]
+            == "service_completed_successfully"
+        )
+        assert dashboard["depends_on"][slot]["condition"] == "service_healthy"
+        assert worker["healthcheck"]["test"][0] == "CMD"
         assert "/run/secrets/hermes-admin" not in worker_mounts
         assert "/etc/paperclip" not in worker_mounts
         assert worker["environment"]["CAMPO_VAULT"] == "/opt/knowledge"

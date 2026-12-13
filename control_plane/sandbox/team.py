@@ -210,7 +210,10 @@ def register_services(
         "restart": "unless-stopped",
         "environment": {"HERMES_UID": str(uid), "HERMES_GID": str(uid)},
         "env_file": [str(team / "model.env")],
-        "depends_on": {store: {"condition": "service_completed_successfully"}},
+        "depends_on": {
+            store: {"condition": "service_completed_successfully"},
+            "server": {"condition": "service_healthy"},
+        },
         "volumes": [
             data,
             f"{supervisor}:/run/hermes-service",
@@ -232,6 +235,7 @@ def register_services(
         "extends": {"file": str(base), "service": "dashboard"},
         "network_mode": f"service:{prefix}",
         "restart": "unless-stopped",
+        "depends_on": {prefix: {"condition": "service_healthy"}},
         "user": f"{uid}:{uid}",
         "command": [
             "dashboard",

@@ -11,11 +11,34 @@ services:
     environment:
       PGDATA: /var/lib/postgresql
       POSTGRES_PASSWORD: ${PAPERCLIP_DB_PASSWORD:?Set a private database password}
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, paperclip, -d, paperclip]
+      interval: 5s
+      timeout: 3s
+      retries: 12
   server:
     # Let Paperclip handle SIGTERM and finish shutdown writes before Docker kills it.
     stop_grace_period: 120s
     image: {{ (stack_local_images | default({})).get(component_spec.image, component_spec.image) }}
     build: !reset null
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          fetch('http://127.0.0.1:' + (process.env.PORT || 3100) + '/api/health')
+          .then(async r => { if (!r.ok || (await r.json()).status !== 'ok') process.exit(1); })
+          .catch(() => process.exit(1))
+      # Paperclip runs database migrations and loads bundled plugins on first start
+      # (up to ~60-90 s on small VMs); a shorter window fails `docker compose up --wait`.
+      interval: 5s
+      timeout: 4s
+      retries: 12
+      start_period: 120s
     ports: !override ["127.0.0.1:{{ component.value.port | default(3100) }}:{{ component.value.port | default(3100) }}"]
     environment:
       PORT: "{{ component.value.port | default(3100) }}"
