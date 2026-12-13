@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from control_plane.sandbox import models, settings, staffing
+from control_plane.sandbox import models, settings, staffing, tool_probe
 from control_plane.sandbox.health import endpoint_key
 
 WORKLOAD_ENV = ("CAMPO_WORKLOAD_BASE_URL", "CAMPO_WORKLOAD_API_KEY")
@@ -192,17 +192,21 @@ def grant_alias(
     )
 
 
-def delivery_request(config: dict[str, Any], mode: str) -> dict[str, Any]:
+def delivery_request(
+    config: dict[str, Any], mode: str, *, connections: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """Resolve host-only references before sending credentials over guest stdin."""
     tools = config.get("project_tools", {})
     if not tools or mode not in APPLY_MODES:
         return {}
-    connections = settings.host_settings().get("connections", {})
+    if connections is None:
+        connections = settings.host_settings().get("connections", {})
     check_connections(tools, connections)
     identities = settings.identities(config)
     ready = {}
     for name, tool in tools.items():
-        scheme, host, port = models.address(connections[tool["connection"]], guest=True)
+        connection = connections[tool["connection"]]
+        scheme, host, port = models.address(connection, guest=True)
         keys = {}
         # Operators mint keys so Campo holds no gateway admin credential; the
         # trade-off is manual rotation and no Campo-side budget enforcement.
@@ -219,5 +223,16 @@ def delivery_request(config: dict[str, Any], mode: str) -> dict[str, Any]:
             "openai": tool.get("api") == "openai",
             "grants": keys,
             "identities": sorted(identities & keys.keys()),
+            "probe": {
+                "api": tool.get("api", "subscription"),
+                **{
+                    field: tool[field] for field in ("models", "check") if field in tool
+                },
+                "policy": {
+                    field: connection[field]
+                    for field in tool_probe.POLICY
+                    if field in connection
+                },
+            },
         }
     return {"hosted_tools": ready}

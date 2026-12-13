@@ -188,7 +188,7 @@ def read_yaml(path: Path) -> object:
 
 
 def host_settings() -> dict[str, Any]:
-    from control_plane.sandbox.models import connection
+    from control_plane.sandbox.models import host_connection
 
     config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
     file = config / "campo/host.yml"
@@ -202,7 +202,8 @@ def host_settings() -> dict[str, Any]:
         raise ValueError("Campo host connections must be a mapping.")
     result = {
         "connections": {
-            name: connection(value, file.parent) for name, value in connections.items()
+            name: host_connection(value, file.parent)
+            for name, value in connections.items()
         }
     }
     if "access" in host:

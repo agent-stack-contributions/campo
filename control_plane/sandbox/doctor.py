@@ -41,6 +41,7 @@ from control_plane.sandbox.access_check import doctor_result
 from control_plane.sandbox.doctor_checks import disk_results, network_results
 from control_plane.sandbox.doctor_models import model_results
 from control_plane.sandbox.doctor_result import Result as Result
+from control_plane.sandbox.doctor_tools import tool_results
 from control_plane.sandbox.release import ROOT
 from control_plane.sandbox.services import Api, ApiError, container, docker
 
@@ -394,7 +395,9 @@ def worker_docker_host() -> str | None:
     return os.environ.get("CAMPO_WORKER_DOCKER_HOST") or os.environ.get("DOCKER_HOST")
 
 
-def collect(directory: Path, *, autonomous_merge: bool = False) -> list[Result]:
+def collect(
+    directory: Path, *, autonomous_merge: bool = False, tool_names: Sequence[str] = ()
+) -> list[Result]:
     """Read the sandbox's saved team and probe it. Nothing is written."""
     results: list[Result] = []
     session = sync_review.owner(directory)
@@ -435,6 +438,7 @@ def collect(directory: Path, *, autonomous_merge: bool = False) -> list[Result]:
                 )
             )
     results += model_results(directory, agents)
+    results += tool_results(directory, agents, tool_names)
     results += review_gate_results(
         project, agents, rules, autonomous_merge=autonomous_merge
     )
@@ -453,7 +457,11 @@ def main() -> None:
     request = json.loads(sys.stdin.read() or "{}")
     try:
         results = collect(
-            PRIVATE / "team", autonomous_merge=merger.enabled(request.get("delivery"))
+            PRIVATE / "team",
+            autonomous_merge=merger.enabled(request.get("delivery")),
+            **(
+                {"tool_names": request["tool_names"]} if "tool_names" in request else {}
+            ),
         )
         results += network_results(PRIVATE)
         results += disk_results()

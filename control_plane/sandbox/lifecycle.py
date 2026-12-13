@@ -18,6 +18,7 @@ from control_plane.sandbox import (
     settings,
     state,
     tidy,
+    tool_preflight,
     upgrade,
     vault,
 )
@@ -308,7 +309,11 @@ def check_route_model(model: dict[str, Any], seen: set[tuple[Any, ...]]) -> None
 
 
 def activate(
-    lab: "Sandbox", target: dict[str, Any], mode: str, keys: dict[str, str | None]
+    lab: "Sandbox",
+    target: dict[str, Any],
+    mode: str,
+    keys: dict[str, str | None],
+    hosted: dict[str, Any] | None = None,
 ) -> None:
     lab.boot(target, resize=mode != "install")
     if mode == "install":
@@ -317,10 +322,12 @@ def activate(
         lab.resume(target)
     else:
         model_keys = {role: key for role, key in keys.items() if role != "default"}
+        extra: dict[str, Any] = {}
         if model_keys:
-            lab.manage(target, mode, key=keys.get("default"), model_keys=model_keys)
-        else:
-            lab.manage(target, mode, key=keys.get("default"))
+            extra["model_keys"] = model_keys
+        if hosted:
+            extra["hosted"] = hosted
+        lab.manage(target, mode, key=keys.get("default"), **extra)
     lab.check_ready(target)
     if target.get("access"):
         lab.publish_access(target)
@@ -398,6 +405,7 @@ def apply(lab: "Sandbox", file: Path, *, keep_failed: bool = False) -> None:
     preflight.require(lab, desired)
     if desired.get("access"):
         access.directory(desired["access"])
+    hosted = tool_preflight.check(desired)
     clear_completed(lab)
     mode, proposed = operation(lab, desired)
     target = pending_target(lab, mode, proposed, desired) | {
@@ -428,7 +436,7 @@ def apply(lab: "Sandbox", file: Path, *, keep_failed: bool = False) -> None:
     try:
         if previous_snapshot:
             delete_old_snapshot(lab, previous_snapshot)
-        activate(lab, target, mode, keys)
+        activate(lab, target, mode, keys, hosted)
     except UPGRADE_ERRORS as error:
         if mode not in SNAPSHOT_MODES:
             raise

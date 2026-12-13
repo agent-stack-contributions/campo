@@ -262,13 +262,21 @@ shorthand uses the same native Hermes model settings.
 Use `project_tools` to declare what a project's code can call, apart from the models
 that run the agents themselves. Leave out this section if the project needs no tools.
 Campo gives each granted profile its own tool settings and allows traffic to the
-declared gateway addresses and ports. This doesn't install command-line tools or check
-gateway budgets.
+declared gateway addresses and ports. Campo checks HTTP tool budgets but doesn't install
+command-line tools.
 
 First, name the connection under `connections` in `~/.config/campo/host.yml`. For
 example, `workload: { port: 4000 }` uses a gateway on the host. A connection can also
 name a private endpoint, with the same address rules as a model connection. Keep
 provider addresses and keys out of `project_tools`.
+
+For HTTP tools, use LiteLLM 1.113.1 or later. Set `min_litellm_version` on the host
+connection if your deployment needs a different floor. Enable budget reservation and set
+`fail_closed_budget_enforcement: true` in LiteLLM. If readiness doesn't report this
+setting, also set it to `true` on the host connection to confirm the gateway uses it.
+Campo checks the running version, but can't read settings that readiness doesn't report.
+Allow the grant key to read its own key and team details. If the public readiness
+response omits the version, allow the grant key to read the detailed readiness route.
 
 ```yaml
 project_tools:
@@ -307,6 +315,19 @@ The name becomes uppercase, with dashes replaced by underscores.
 OpenAI-compatible tool in file order. Keep `OPENAI_BASE_URL` and `OPENAI_API_KEY` out of
 the worker profile. Those variables can change which gateway the agent itself uses. Set
 them in the environment of the child process that needs them.
+
+Run `./campo sandbox preflight work work.yml` before applying, or let `apply` run these
+checks. Each HTTP grant needs its own active key. Its dollar budget and request limit
+must not exceed the tool's limits. Keys on the same gateway must share a project team
+with a positive budget. The team budget caps shared spend; it need not match any one
+tool's budget. A model key with no verified budget produces a warning.
+
+After apply, run `./campo sandbox doctor work`. Doctor checks each ready worker's
+profile and calls the health or model list route as that worker. It also checks that
+workers without a grant lack its variables and that the route refuses a request without
+a key. Doctor never lends another worker's key to run this check. For subscription
+tools, Campo checks key delivery and reachability, not the CLI version. Run doctor again
+after restarting or resetting the sandbox.
 
 To remove access, block the key at the gateway first. Then remove the grant or tool from
 the file and apply again while the workers are idle. Campo clears the variables and
