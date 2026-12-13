@@ -102,6 +102,7 @@ def operation(lab: "Sandbox", desired: dict[str, Any]) -> tuple[str, dict[str, A
     for field in (
         "packages",
         "agent_models",
+        "project_tools",
         "catalog",
         "agent_approvals",
         "board",
@@ -396,7 +397,8 @@ def apply(lab: "Sandbox", file: Path, *, keep_failed: bool = False) -> None:
     clear_completed(lab)
     mode, proposed = operation(lab, desired)
     target = pending_target(lab, mode, proposed, desired) | {
-        "state_version": state.CURRENT
+        "state_version": state.CURRENT,
+        "project_tools": desired.get("project_tools", {}),
     }
     if target.get("internet_access"):
         print(

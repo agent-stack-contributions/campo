@@ -256,3 +256,52 @@ Set `CAMPO_MODEL_API_KEY` in the review role's private file if its server requir
 key. For managed hires, set the default in the approved Hermes `profileConfig` from the
 [managed hire guide](../components/agent-runtime/hermes/hire/README.md). The sandbox
 shorthand uses the same native Hermes model settings.
+
+## Hosted tools for sandbox projects
+
+Use `project_tools` to declare what a project's code can call, apart from the models
+that run the agents themselves. Leave out this section if the project needs no tools.
+This release checks and saves the declarations. Key delivery, changes to network access,
+tool setup, and gateway checks will come later.
+
+First, name the connection under `connections` in `~/.config/campo/host.yml`. For
+example, `workload: { port: 4000 }` uses a gateway on the host. A connection can also
+name a private endpoint, with the same address rules as a model connection. Keep
+provider addresses and keys out of `project_tools`.
+
+```yaml
+project_tools:
+  pipeline-llm:
+    kind: http
+    api: openai
+    connection: workload
+    models: [example-model]
+    expect:
+      max_budget_usd: 25
+      max_parallel_requests: 4
+    grants:
+      lead: ./private/tools/llm-lead.key
+```
+
+Each grant names a declared identity or a role pool from the sandbox's staffing
+settings. The identity wins over the role when both have a grant for the same tool. An
+agent without a staffing identity gets no grant. No default grant exists. For each
+grant, the operator supplies a separate key file outside Git. Give an absolute path or
+start it with `./` or `../`. Campo saves the tool name, grant name, and absolute key
+path in the host sandbox record, not the key itself.
+
+For an HTTP tool, set a positive dollar budget and a positive limit on requests at the
+same time. List the exact models for `api: openai`. For `api: passthrough`, give its
+local `path` and a `check` with a `method` (`GET` or `HEAD`) and `path` that cost
+nothing to call. The gateway owns the budget; these settings describe what to expect.
+For `kind: cli`, set `command: codex`, pin an exact `npm:@openai/codex` package version,
+list the models, and set `expect.max_parallel_requests` without a dollar budget. Use a
+separate account for the tool or name the same `quota_group` as the agent model if they
+share an account.
+
+When Campo adds key delivery, it will use `CAMPO_TOOL_<NAME>_URL` and
+`CAMPO_TOOL_<NAME>_KEY` for each granted tool. The name becomes uppercase, with dashes
+replaced by underscores. `CAMPO_WORKLOAD_BASE_URL` and `CAMPO_WORKLOAD_API_KEY` will
+refer to the first granted OpenAI-compatible tool in file order. Keep `OPENAI_BASE_URL`
+and `OPENAI_API_KEY` out of the worker profile. Those variables can change which gateway
+the agent itself uses. Set them in the environment of the child process that needs them.

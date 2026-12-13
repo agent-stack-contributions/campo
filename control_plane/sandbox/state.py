@@ -16,7 +16,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-CURRENT = 2
+CURRENT = 3
 NEWER = "this sandbox was written by a newer Campo; upgrade Campo"
 
 
@@ -37,7 +37,15 @@ def v1_to_v2(raw: dict[str, Any]) -> dict[str, Any]:
     return raw
 
 
-MIGRATIONS: dict[int, Callable[[dict[str, Any]], dict[str, Any]]] = {1: v1_to_v2}
+def v2_to_v3(raw: dict[str, Any]) -> dict[str, Any]:
+    # No tools or grants were applied by older Campo versions.
+    return raw | {"project_tools": {}}
+
+
+MIGRATIONS: dict[int, Callable[[dict[str, Any]], dict[str, Any]]] = {
+    1: v1_to_v2,
+    2: v2_to_v3,
+}
 
 
 def migrate(raw: dict[str, Any]) -> dict[str, Any]:
