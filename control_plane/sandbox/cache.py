@@ -44,9 +44,7 @@ IMAGE_RECIPES = {
     "hermes-standing": (PATCH_SERIES[0], "hermes.Dockerfile", "baseline"),
     "hermes-managed": (PATCH_SERIES[0], "hermes.Dockerfile", "managed"),
 }
-# Every pins.env key consumed by build.sh and the image's Dockerfile for each family
-# (plus SOURCE_DATE_EPOCH). Output digests and other families' pins stay out so
-# unrelated changes never invalidate an image input digest.
+# pins.env keys consumed by build.sh and Dockerfiles per family (+ SOURCE_DATE_EPOCH).
 IMAGE_BUILD_PINS = {
     "paperclip": (
         "PAPERCLIP_BASE_IMAGE",
@@ -67,6 +65,14 @@ IMAGE_BUILD_PINS = {
         "CLAUDE_PLUGIN_ARCHIVE",
         "CLAUDE_PLUGIN_SHA256",
         "CLAUDE_PLUGIN_REVISION",
+        "PUEUE_VERSION",
+        "PUEUE_URL",
+        "PUEUE_SHA256",
+        "PUEUED_URL",
+        "PUEUED_SHA256",
+        "UV_VERSION",
+        "UV_URL",
+        "UV_SHA256",
     ),
 }
 INPUTS = (

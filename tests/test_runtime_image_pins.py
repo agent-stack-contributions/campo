@@ -14,6 +14,7 @@ from control_plane.sandbox import cache
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = Path("components/build")
 PINS_FILE = BUILD / "pins.env"
+DOCKERFILE = ROOT / "components/agent-runtime/hermes/image/hermes.Dockerfile"
 CATALOG = ROOT / "config/catalog/components.yml"
 
 
@@ -119,6 +120,44 @@ def test_build_pins_affect_only_the_images_that_use_them(image_root):
     assert digests(image_root) == baseline
 
 
+@pytest.mark.parametrize("tool", ["pueue", "pueued", "uv"])
+def test_data_science_downloads_are_checksum_pinned_and_managed_only(tool):
+    pins = cache.build_pins(ROOT)
+    defaults, managed = DOCKERFILE.read_text().split("FROM base AS managed\n", 1)
+    build = (ROOT / BUILD / "build.sh").read_text()
+    managed_args = build.split('if [ "$variant" = managed ]; then\n', 1)[1].split(
+        "\n        fi", 1
+    )[0]
+    url_key, sha_key = f"{tool.upper()}_URL", f"{tool.upper()}_SHA256"
+    url, digest = pins[url_key], pins[sha_key]
+    if tool == "uv":
+        upstream = (
+            f"https://github.com/astral-sh/uv/releases/download/{pins['UV_VERSION']}"
+        )
+        asset = "uv-x86_64-unknown-linux-musl.tar.gz"
+        destination = "/opt/campo-uv.tar.gz"
+        mode = ""
+        assert (
+            "install -m 0755 /opt/uv-x86_64-unknown-linux-musl/uv /usr/local/bin/uv"
+            in managed
+        )
+    else:
+        upstream = f"https://github.com/Nukesor/pueue/releases/download/v{pins['PUEUE_VERSION']}"
+        asset = f"{tool}-x86_64-unknown-linux-musl"
+        destination = f"/usr/local/bin/{tool}"
+        mode = " --chmod=755"
+    assert url == f"{upstream}/{asset}"
+    assert re.fullmatch(r"[a-f0-9]{64}", digest)
+    for key in (sha_key, url_key):
+        assert key not in defaults
+        assert f"ARG {key}" in managed.splitlines()
+        assert f'--build-arg "{key}=${key}"' in managed_args
+    assert not re.search(rf"/usr/local/bin/{tool}\b", defaults)
+    assert f"ADD --checksum=sha256:{digest}{mode} {url} {destination}" in (
+        Template(managed).substitute(pins).splitlines()
+    )
+
+
 def test_hermes_standing_installs_the_same_pins_as_ansible():
     pins = cache.build_pins(ROOT)
     spec = yaml.safe_load(CATALOG.read_text())["stack_catalog"]["hermes"]
@@ -142,8 +181,7 @@ def test_hermes_standing_installs_the_same_pins_as_ansible():
             component_hermes_runtime_uid=1000,
         )
     )
-    dockerfile = ROOT / "components/agent-runtime/hermes/image/hermes.Dockerfile"
-    base, standing = dockerfile.read_text().split("FROM base AS standing\n", 1)
+    base, standing = DOCKERFILE.read_text().split("FROM base AS standing\n", 1)
     assert "groupmod" in standing.split("FROM base AS managed", 1)[0]
     recipe = Template(base).safe_substitute(
         pins | {"BASE_IMAGE": pins["HERMES_BASE_IMAGE"]}
