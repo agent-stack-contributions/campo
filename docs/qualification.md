@@ -90,6 +90,9 @@ checksums for the private readbacks.
 
 ## Run the checks
 
+Use the [hosted project tools guide](hosted-tools-qualification.md) to check grants,
+spend limits, key blocking, sandbox reset, and replay with a separate reviewer grant.
+
 Routine CI runs the fast checks. It skips the jobs that exercise native installs,
 recovery, and distributed setups. Breaks in those native test paths can go undetected
 between manual runs. Start **Release qualification** on demand because it boots Linux
