@@ -1,0 +1,41 @@
+---
+models:
+  local:
+    name: local-model
+    port: 18768
+default_model: local
+internet_access: true
+organization:
+  lead_instructions: Replay the synthetic hosted tool run as the independent reviewer.
+  peers:
+    - id: engineer
+      name: Qualification Engineer
+      role: engineering
+      instructions: Run only the hosted tools qualification.
+    - id: observer
+      name: Qualification Observer
+      role: qa
+      instructions: Check that the profile has no hosted tool grant.
+project_tools:
+  pipeline-llm:
+    kind: http
+    api: openai
+    connection: s7-workload
+    models: [s7-classifier]
+    expect:
+      max_budget_usd: 1
+      max_parallel_requests: 6
+    grants:
+      engineer: ./private/engineer.key
+      lead: ./private/lead.key
+  codex:
+    kind: cli
+    command: codex
+    package: npm:@openai/codex@0.170.0
+    connection: s7-codex
+    models: [gpt-5.2-codex]
+    expect:
+      max_parallel_requests: 1
+    grants:
+      engineer: ./private/codex-engineer.key
+      lead: ./private/codex-lead.key
