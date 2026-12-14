@@ -365,3 +365,37 @@ other setting still uses. All workers share the firewall rule. The gateway key, 
 firewall, limits who can use the tool. A restored snapshot or an older Campo release can
 leave a copy of the key behind. Blocking the key at the gateway stops those copies from
 working too. To rotate a key, replace the contents of its file and apply again.
+
+### Record a hosted tool run
+
+Use `config/schemas/run-record.schema.json` for each step you record. Save the JSON as
+an issue document on the Paperclip task. Keep output files under `/opt/files/outputs`.
+Link to the document from task comments. Don't paste the record, prompts, inputs, or
+outputs into comments.
+
+Use `control_plane.run_record` to build and check the record. Hash the exact bytes you
+used and delivered. For a definition or snapshot already in JSON, `hash_json` sorts
+object keys so their order doesn't change the hash. Use `hash_bytes` for the output
+file. If a step produced no output, leave both its output path and hash null.
+
+For a hosted step, use `build_gateway` with the tool's pin, the definition version and
+hash, the input and output hashes, and the requests you saw. For an HTTP tool, record
+the pinned model or, if the tool has no model, the endpoint version. For a command-line
+tool, record the installed version and the pinned model if known. Set `key_alias` to the
+gateway's public label, such as `pipeline-lead`, not the key, a key file, or an
+authorization header. The label uses lowercase letters, digits, and dashes. Use null for
+a command-line tool that has no LiteLLM grant.
+
+Count each observed request, including retries and refusals. Add LiteLLM call IDs and
+`x-litellm-response-cost` values when the gateway provides them. The record stores the
+sum as a decimal string in dollars. Missing cost headers don't prove a request was free.
+A budget refusal can also be a 429, so one request can count in both groups. Use the
+call IDs to look up spend in LiteLLM, which keeps the official spend logs.
+
+A reviewer needs their own grant to rerun a hosted step and uses the same project
+budget. Mark any step that calls an LLM with `uses_llm: true`. Before running it, name
+the metrics to compare and set the largest allowed absolute difference for each.
+`compare_replay` checks the same definition, input, and tool pin. It uses the original
+record's limits, ignores output hash differences for LLM steps, and fails if a metric is
+missing or its value is null. For steps that don't call an LLM, compare the hashes of
+the exact output bytes instead.
