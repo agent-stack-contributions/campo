@@ -288,6 +288,36 @@ firewall rules. It doesn't create the research bridge, move workers, or change t
 mounts or Forgejo access. Keep workers with private data off any bridge with internet
 access.
 
+### Private job queue
+
+To share a queue across private workers, use a managed Hermes image that includes
+`pueue` and set `compute.queue` to `true`. Leave `internet_access` unset or set it to
+`false`. Sandboxes have no queue by default.
+
+```yaml
+compute:
+  queue: true
+```
+
+Submit jobs from a private worker with a path that also exists in the runner, such as a
+file in the shared vault:
+
+```sh
+pueue -c /etc/campo-pueue.yml add -g cpu --working-directory / -- command
+pueue -c /etc/campo-pueue.yml status --json
+```
+
+Jobs run as the queue user, not as the worker who submits them. Jobs can use the shared
+folders, but can't use individual worker credentials or profile files. Keep private data
+out of job commands and logs: all private workers can inspect and control the whole
+queue. Research workers don't have queue access.
+
+The `cpu` group runs one job at a time. Each worker can use one CPU, and the runner can
+use one fewer CPU than the VM has. Use at least two VM CPUs with those limits, or set
+`compute.cpu_limits: false` to turn off the Docker limits. The queue still runs one
+`cpu` job at a time without those limits. Sandbox doctor shows the number of jobs
+waiting and the total time Docker has throttled the runner, in microseconds.
+
 ## Hosted tools for sandbox projects
 
 Use `project_tools` to declare what a project's code can call, apart from the models

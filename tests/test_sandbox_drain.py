@@ -132,7 +132,9 @@ def test_force_bypasses_drain(sandbox, paperclip, capsys, monkeypatch):
 @pytest.mark.parametrize("fail", [False, True])
 def test_stops_services_in_order_and_restores_them(tmp_path, monkeypatch, fail):
     marker = tmp_path / "quiesced-containers.json"
-    monkeypatch.setattr(drain_guest, "containers", lambda _: ["db"])
+    monkeypatch.setattr(
+        drain_guest, "containers", lambda service: ["db"] if service == "db" else []
+    )
     monkeypatch.setattr(drain_guest, "gateways", lambda: ["gateway"])
     monkeypatch.setattr(drain_guest, "dashboards", lambda: ["dashboard"])
     calls = []

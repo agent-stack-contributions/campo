@@ -206,13 +206,14 @@ def stop_services(marker: Path, server: str) -> None:
     gw = gateways()
     dash = dashboards()
     db = containers("db")
+    jobs = containers("jobs")
     # Stop server first so Paperclip flushes and stops accepting runs, then
     # dashboards/gateways, then db. Resume cannot simply reverse stop order:
     # gateways share server's network namespace and dashboards share their
     # slot's network namespace, so start must run db -> server -> gateways ->
     # dashboards.
-    stop_groups = [group for group in ([server], dash, gw, db) if group]
-    start_groups = [group for group in (db, [server], gw, dash) if group]
+    stop_groups = [group for group in ([server], dash, gw, jobs, db) if group]
+    start_groups = [group for group in (db, [server], jobs, gw, dash) if group]
     pending = marker.with_suffix(".tmp")
     pending.write_text(json.dumps({"start": start_groups}))
     pending.replace(marker)

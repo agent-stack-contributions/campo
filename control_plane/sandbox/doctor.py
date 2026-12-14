@@ -30,6 +30,7 @@ from typing import Any
 from control_plane.forgejo_access import check
 from control_plane.sandbox import (
     delivery,
+    doctor_compute,
     file_checks,
     merger,
     organization,
@@ -447,6 +448,7 @@ def collect(
     results += review_gate_results(
         project, agents, rules, autonomous_merge=autonomous_merge
     )
+    results += doctor_compute.results(directory)
     results += check_image_results(ROOT)
     results += docker_host_results(
         os.environ.get("CAMPO_RUNNER_DOCKER_HOST"),
@@ -470,6 +472,7 @@ def main() -> None:
         )
         results += network_results(PRIVATE)
         results += disk_results()
+        results += doctor_compute.results(PRIVATE)
         results += delivery_results(PRIVATE, request.get("delivery"))
         results += file_checks.file_results(request.get("files") or {})
         results += worker_files.results(request.get("files") or {}, PRIVATE)
