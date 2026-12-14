@@ -245,7 +245,6 @@ class Sandbox(SandboxVM):
 
     def upload_bundle(self, config: dict[str, Any], bundle: Path) -> None:
         hub = f"{GUEST}/releases/{config['revision']}"
-        # Pipe over Lima SSH; don't mount the host or put multi-GiB artifacts in RAM.
         with bundle.open("rb") as source:
             command(
                 [
@@ -275,15 +274,18 @@ class Sandbox(SandboxVM):
         source = self.source(config)
         if hosted is None:
             hosted = project_tools.delivery_request(config, mode)
-        existing = self.state.exists() and self.read().get("project_tools")
-        if (
-            mode in project_tools.APPLY_MODES
-            and (hosted or existing)
-            and not self._supports(source, "tool_delivery")
-        ):
-            raise RuntimeError(
-                "Select a Campo revision with hosted tool delivery before applying."
-            )
+        if mode in project_tools.APPLY_MODES:
+            existing = self.read() if self.state.exists() else {}
+            tools = hosted or existing.get("project_tools")
+            zones = "network_zones" in config or "network_zones" in existing
+            if tools and not self._supports(source, "tool_delivery"):
+                raise RuntimeError(
+                    "Select a Campo revision with hosted tool delivery before applying."
+                )
+            if zones and not self._supports(source, "network_zones"):
+                raise RuntimeError(
+                    "Select a Campo revision with network zones before applying."
+                )
         argv = entrypoint(source, "guest", mode)
         waits = self.install_waits
         if waits.total != install_time.DEFAULT:
@@ -304,6 +306,7 @@ class Sandbox(SandboxVM):
                     "organization": config.get("organization"),
                     "board": config.get("board", False),
                     "internet_access": config.get("internet_access", False),
+                    **{key: config[key] for key in ("network_zones",) if key in config},
                     "agent_approvals": config.get("agent_approvals", approvals.DEFAULT),
                     "actions": config.get("actions"),
                     "delivery": config.get("delivery"),
@@ -404,8 +407,7 @@ class Sandbox(SandboxVM):
             print("Work waiting for your decision: could not reach the guest.")
             return
         try:
-            # Bound the entire read, not just individual Paperclip requests,
-            # so the report cannot hold up the other sandbox checks.
+            # Bound the entire read so the report cannot hold up other checks.
             self.guest(
                 *entrypoint(source, "recovery", str(port), board), data=b"", timeout=20
             )

@@ -1,0 +1,25 @@
+#!/usr/sbin/nft -f
+
+# Only the research bridge may initiate public egress, including Lima DNS.
+table inet campo_sandbox {
+    chain private_destinations {
+        ip daddr { 10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16 } counter reject
+        ip6 daddr { fc00::/7, fe80::/10 } counter reject
+    }
+
+    chain output {
+        type filter hook output priority -5; policy accept;
+        ct direction reply ct state established,related return
+        oifname @uplinks counter reject
+    }
+
+    chain forward {
+        type filter hook forward priority -5; policy accept;
+        ct direction reply ct state established,related return
+        # Match the original endpoint because Lima can translate the DNS port.
+        iifname "campo-research" oifname @uplinks meta l4proto { tcp, udp } ct original ip daddr 192.168.5.3 ct original proto-dst 53 return
+        iifname "campo-research" oifname @uplinks jump private_destinations
+        iifname "campo-research" oifname @uplinks counter accept
+        oifname @uplinks counter reject
+    }
+}

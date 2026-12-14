@@ -14,7 +14,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from control_plane.sandbox import install
+from control_plane.sandbox import guest_network, install
 from control_plane.sandbox.release import PACKAGE_DIR
 from control_plane.sandbox.services import run_timeout_of
 
@@ -55,6 +55,8 @@ def network_results(private: Path) -> list["Result"]:
 
     policy = install.network_policy(private)
     label = "internet access " + ("on" if policy == install.INTERNET else "off")
+    if policy == guest_network.SPLIT:
+        label = "internet access limited to the research bridge"
     fix = "Run `./campo sandbox apply NAME` on the host to rewrite the firewall."
     try:
         live = install.run(

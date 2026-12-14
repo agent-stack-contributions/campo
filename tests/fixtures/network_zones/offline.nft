@@ -1,0 +1,22 @@
+destroy table inet campo_sandbox
+#!/usr/sbin/nft -f
+
+# Keep replies to inbound connections while closing guest-initiated uplink traffic.
+table inet campo_sandbox {
+    set uplinks { type ifname; elements = {"ens3"}; }
+    chain output {
+        type filter hook output priority -5; policy accept;
+        oifname @uplinks ip daddr 192.168.5.2 tcp dport 18443 return
+        ct direction reply ct state established,related return
+        oifname @uplinks counter reject
+    }
+
+    chain forward {
+        type filter hook forward priority -5; policy accept;
+        iifname { "campo-model", "campo-team" } oifname @uplinks ip daddr 192.168.5.2 tcp dport 11434 return
+        iifname { "campo-model", "campo-team" } oifname @uplinks ip daddr 192.168.5.2 tcp dport 18443 return
+        iifname { "campo-model", "campo-team" } oifname @uplinks counter reject
+        ct direction reply ct state established,related return
+        oifname @uplinks counter reject
+    }
+}
