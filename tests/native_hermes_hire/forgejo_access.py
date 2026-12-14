@@ -9,8 +9,9 @@ from urllib.parse import urlparse
 
 import yaml
 
-from .check import PYTHON, RECIPE, Http, docker, eventually
+from .check import PYTHON, RECIPE, eventually
 from .managed_isolation import TwoSlots
+from .transport import Http, docker
 
 ROOT = RECIPE.parents[1]
 ENV_KEY = "CAMPO_FORGEJO_TOKEN"

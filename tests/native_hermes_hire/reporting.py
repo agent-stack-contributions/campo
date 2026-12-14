@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from tests.native_hermes_hire.check import Http
+    from tests.native_hermes_hire.transport import Http
 
 
 def create_issue(paperclip: Http, company: str, project: str, title: str) -> Any:

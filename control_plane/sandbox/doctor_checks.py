@@ -1,6 +1,6 @@
-"""The firewall and disk checks `campo sandbox doctor` reports on.
+"""The firewall, disk and run timeout checks `campo sandbox doctor` reports on.
 
-Doctor keeps the reporting, the exit code and the rest of its probes. These two live
+Doctor keeps the reporting, the exit code and the rest of its probes. These checks live
 here so neither module grows past the project's module-size limit. The firewall check
 compares the live `campo_sandbox` table with the policy the sandbox saved, so an
 operator can see when the rules on a guest no longer match its setting; the disk check
@@ -10,11 +10,13 @@ warns before a fixed-size guest fills up.
 import re
 import shutil
 import subprocess
+from collections.abc import Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from control_plane.sandbox import install
 from control_plane.sandbox.release import PACKAGE_DIR
+from control_plane.sandbox.services import run_timeout_of
 
 if TYPE_CHECKING:
     from control_plane.sandbox.doctor import Result
@@ -98,3 +100,29 @@ def disk_results() -> list["Result"]:
             "Free space, or rebuild the sandbox with a larger vm.disk_gib.",
         )
     ]
+
+
+def run_timeout_results(agents: Sequence[dict[str, Any]]) -> list["Result"]:
+    from control_plane.sandbox.doctor_result import Result
+
+    results = []
+    for agent in agents:
+        if agent.get("lifecycleState") != "ready" or not (
+            agent.get("adapterConfig") or {}
+        ).get("managedProfile"):
+            continue
+        subject = f"run timeout for {agent['name']} ({agent['id']})"
+        timeout = run_timeout_of(agent)
+        if timeout is None:
+            results.append(
+                Result(
+                    "paperclip",
+                    subject,
+                    False,
+                    "no valid saved limit; adapter fallback",
+                    "Set Timeout (seconds) in the agent's Paperclip adapter settings.",
+                )
+            )
+        else:
+            results.append(Result("paperclip", subject, True, f"{timeout} s"))
+    return results

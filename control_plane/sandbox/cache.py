@@ -28,6 +28,7 @@ UNPINNED_WARNING = "Warning: Paperclip was built without a matching image pin."
 PAPERCLIP_RUNTIME_TAG = "campo-prepared/paperclip:local"
 MANAGED_HERMES_TAG = "campo-prepared/hermes:managed"
 STANDING_HERMES_TAG = "campo-prepared/hermes:local"
+GATEWAY_DEFAULTS_INPUT = "components/agent-runtime/hermes/deploy/hermes-gateway.json"
 PAPERCLIP_CLI_INPUT = f"{PACKAGE_DIR}/paperclip_cli.py"
 BUILD_DIR = Path("components/build")
 PATCH_SERIES = (
@@ -181,6 +182,8 @@ def digest_inputs(
         else:
             content = read(path)
         digest.update(hashlib.sha256(content).digest())
+        if b"COPY hermes-gateway.json " in content:
+            digest.update(hashlib.sha256(read(GATEWAY_DEFAULTS_INPUT)).digest())
         if path in PATCH_SERIES:
             for patch, *_ in patch_entries(content):
                 patch_path = str(Path(path).with_name(patch))
@@ -190,18 +193,10 @@ def digest_inputs(
 
 def fetch_source(spec: dict[str, Any], target: Path) -> None:
     target.mkdir(parents=True, exist_ok=True)
-    run("git", "-C", str(target), "init", "-q")
-    run(
-        "git",
-        "-C",
-        str(target),
-        "fetch",
-        "--depth",
-        "1",
-        spec["source"],
-        spec["revision"],
-    )
-    run("git", "-C", str(target), "checkout", "--detach", "FETCH_HEAD")
+    git = ("git", "-C", str(target))
+    run(*git, "init", "-q")
+    run(*git, "fetch", "--depth", "1", spec["source"], spec["revision"])
+    run(*git, "checkout", "--detach", "FETCH_HEAD")
 
 
 def manifests(python: Path = HOME / "venv/bin/python") -> tuple[dict[str, Any], str]:

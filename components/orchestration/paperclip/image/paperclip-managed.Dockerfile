@@ -1,6 +1,7 @@
 ARG BASE_IMAGE=ghcr.io/paperclipai/paperclip
 FROM ${BASE_IMAGE} AS paperclip
 COPY packages/ /app/packages/
+COPY hermes-gateway.json /app/campo/hermes-gateway.json
 COPY server/ /tmp/managed-profile/
 RUN node --input-type=module -e '\
   import {mkdirSync, readFileSync, readdirSync, writeFileSync} from "node:fs"; \

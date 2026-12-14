@@ -278,10 +278,10 @@ index 533cf186..20aa11ed 100644
    rootAgentId: string,
 diff --git a/server/src/services/hermes-gateway-lifecycle.ts b/server/src/services/hermes-gateway-lifecycle.ts
 new file mode 100644
-index 00000000..7565465e
+index 00000000..d91e1b51
 --- /dev/null
 +++ b/server/src/services/hermes-gateway-lifecycle.ts
-@@ -0,0 +1,307 @@
+@@ -0,0 +1,315 @@
 +import { randomBytes } from "node:crypto";
 +import { createConnection } from "node:net";
 +import { readFile } from "node:fs/promises";
@@ -297,6 +297,12 @@ index 00000000..7565465e
 +import { assertManagedHermesReportingLine, loadManagedHermesPolicy, origin, type Policy } from "./hermes-gateway-policy.js";
 +
 +type AgentRow = typeof agents.$inferSelect;
++
++async function managedRunTimeout(config: Record<string, unknown>) {
++  if (config.timeoutSec != null) return config.timeoutSec;
++  const defaults = JSON.parse(await readFile("/app/campo/hermes-gateway.json", "utf8"));
++  return z.number().int().positive().parse(defaults.stack_hermes_gateway_timeout_seconds);
++}
 +
 +class HermesAdmin {
 +  constructor(private readonly base: URL, private readonly token: string) {}
@@ -444,6 +450,7 @@ index 00000000..7565465e
 +      slot = refreshed.policy.slots.find(candidate => !occupied.has(candidate.port));
 +    }
 +    if (!slot) throw new Error("No managed Hermes gateway port is available");
++    const timeoutSec = await managedRunTimeout(agent.adapterConfig);
 +
 +    const profile = profileFor(agent);
 +    const endpoint = origin(policy.gatewayHost);
@@ -463,6 +470,7 @@ index 00000000..7565465e
 +      ...adapterConfig, apiBaseUrl: endpoint.toString(), apiKey: reference(gateway.id),
 +      expectedProfile: profile, paperclipApiUrl: policy.paperclipApiUrl,
 +      managedProfileAdminOrigin: origin(slot.adminUrl).origin,
++      timeoutSec,
 +    }, { adapterType: "hermes_gateway" });
 +    // This write is part of the operation that holds the lease. Normal agent
 +    // edits reset verification and would invalidate the worker's own lease.

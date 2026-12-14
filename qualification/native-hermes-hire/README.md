@@ -18,7 +18,9 @@ python3 -m tests.native_hermes_hire.check \
 The delegated run exercises both native hire routes with a manager key. Both
 routes must refuse an unapproved policy, an unrelated manager and adapter
 overrides. With the approved configuration, each hire reaches readiness,
-reports a task and retires.
+saves a 14,400-second run timeout, reports a task and retires. Run again without
+`--delegated` to check the operator path with the `staff add` adapter settings and
+with an explicit shorter limit.
 
 The fixture launches the managed-profile Compose example with fresh volumes,
 synthetic credentials and no external route. A deterministic local model uses

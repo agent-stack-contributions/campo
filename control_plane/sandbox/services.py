@@ -176,6 +176,20 @@ def find_or_create(
     return result
 
 
+def run_timeout_of(agent: dict[str, Any]) -> int | None:
+    """The saved adapter limit; missing legacy limits are not the hire default."""
+    value = (agent.get("adapterConfig") or {}).get("timeoutSec")
+    return value if type(value) is int and value > 0 else None
+
+
+def managed_adapter_defaults() -> dict[str, Any]:
+    defaults = json.loads(GATEWAY_DEFAULTS.read_text())
+    return {
+        "sessionKeyStrategy": "run",
+        "timeoutSec": defaults["stack_hermes_gateway_timeout_seconds"],
+    }
+
+
 def enroll_agent(
     api: Api, company: str, project: str, directory: Path, gateway_key: str
 ) -> tuple[str, str]:

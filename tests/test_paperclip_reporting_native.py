@@ -13,7 +13,8 @@ from uuid import uuid4
 import pytest
 import yaml
 
-from tests.native_hermes_hire.check import docker, eventually
+from tests.native_hermes_hire.check import eventually
+from tests.native_hermes_hire.transport import docker
 
 ROOT = (
     Path(__file__).resolve().parents[1] / "components/orchestration/paperclip/reporting"

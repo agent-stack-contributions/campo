@@ -6,6 +6,7 @@ name: Paperclip image
       - components/build/pins.env
       - components/build/build.sh
       - components/orchestration/paperclip/image/**
+      - components/agent-runtime/hermes/deploy/hermes-gateway.json
       - .github/workflows/images.yml
   push:
     branches: [main]

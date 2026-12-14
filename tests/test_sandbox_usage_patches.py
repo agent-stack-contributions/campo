@@ -78,3 +78,13 @@ def test_adding_a_patch_to_the_series_adds_it_to_the_cache_key():
     before = cache.digest_inputs(read)
     files[path] = b"updated patch content"
     assert cache.digest_inputs(read) != before
+
+
+def test_prepared_cache_tracks_the_shared_gateway_defaults():
+    baseline = cache.input_digest(install.ROOT)
+
+    def read(path):
+        content = (install.ROOT / path).read_bytes()
+        return content + b"\n" if path == cache.GATEWAY_DEFAULTS_INPUT else content
+
+    assert cache.digest_inputs(read) != baseline

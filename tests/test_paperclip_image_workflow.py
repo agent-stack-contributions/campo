@@ -24,6 +24,7 @@ def test_only_paperclip_inputs_trigger_prs_and_main_pushes() -> None:
             "components/build/pins.env",
             "components/build/build.sh",
             "components/orchestration/paperclip/image/**",
+            "components/agent-runtime/hermes/deploy/hermes-gateway.json",
             ".github/workflows/images.yml",
         ],
     }

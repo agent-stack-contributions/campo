@@ -24,6 +24,7 @@ COLUMNS = (
     "role",
     "seniority",
     "model",
+    "run_timeout_seconds",
     "access",
     "state",
     "forgejo",

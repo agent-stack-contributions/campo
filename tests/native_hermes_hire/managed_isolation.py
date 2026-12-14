@@ -6,7 +6,8 @@ import secrets
 import tempfile
 from pathlib import Path
 
-from .check import PYTHON, RECIPE, Fixture, Http, auth, docker, eventually
+from .check import PYTHON, RECIPE, Fixture, auth, eventually
+from .transport import Http, docker
 
 READ = """
 import json, sys

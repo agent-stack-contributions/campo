@@ -8,7 +8,7 @@ import pytest
 import yaml
 
 from tests import hermes_fallback_rules as rules
-from tests.native_hermes_hire.check import docker
+from tests.native_hermes_hire.transport import docker
 from tests.test_sandbox_claude_subscription import CLAUDE
 
 ROOT = Path(__file__).resolve().parents[1]
