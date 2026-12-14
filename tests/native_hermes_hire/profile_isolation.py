@@ -7,7 +7,8 @@ import secrets
 import tempfile
 from pathlib import Path
 
-from .check import PYTHON, RECIPE, docker
+from .check import PYTHON, RECIPE
+from .transport import docker
 
 CREATE = """
 import json, time, urllib.request

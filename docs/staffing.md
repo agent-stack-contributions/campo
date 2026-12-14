@@ -32,8 +32,8 @@ managed-profile lifecycle sets up the whole teammate in one pass. Nobody has to 
 ## The commands
 
 `./campo sandbox staff <sandbox> list [--all] [--json]` prints the roster: identity,
-name, role pool, seniority, model key, access, lifecycle state and Forgejo login.
-`--all` adds retired agents; `--json` prints the rows as JSON.
+name, role pool, seniority, model key, run timeout in seconds, access, lifecycle state
+and Forgejo login. `--all` adds retired agents; `--json` prints the rows as JSON.
 
 `./campo sandbox staff <sandbox> add --name N --identity S [--role R] [--access A] [--seniority L] [--model M] [--instructions FILE] [--can-hire] [--reports-to IDENTITY]`
 sends one hire request to `staffing.hire`, waits for the managed profile to reach
@@ -149,6 +149,44 @@ and prove it. Once the profile reaches `ready`, `staffing.settle`:
 Each step is idempotent and can run again. If a step fails, the agent stays in
 `preparing` or fails `settle` with an error so a teammate never finishes
 half-configured.
+
+## Run limits and timeout recovery
+
+New managed Hermes hires get 14,400 seconds (four hours) per run. Paperclip saves that
+limit when it binds the managed profile, using the same Hermes deployment defaults as
+`staff add`. An explicit operator-set timeout takes precedence. An agent hiring a report
+sends `managedProfile: true` without adapter overrides. This change leaves unmanaged
+adapters and existing workers alone.
+
+The `run_timeout_seconds` column is the saved limit. An unset limit shows as `-` (`null`
+in JSON), not as four hours. `./campo sandbox doctor NAME` shows the limit for each
+ready managed worker and flags missing limits on older hires. To give an existing worker
+the same budget, save 14400 in its Paperclip adapter's Timeout (seconds) field before
+the next run. This limit is separate from the sandbox install timeout.
+
+To retry a timed-out task:
+
+1. Open the original issue in Paperclip and check the run history. Confirm the old run
+   is terminal and that the Hermes run and any external job it started have stopped or
+   finished. If a replacement is already queued or running, wait for that run.
+2. Record the last durable checkpoint on the issue: the branch and commit, output path,
+   or external job ID, and the next step. Check that the artifacts still exist. If there
+   is no checkpoint, identify which steps are safe to repeat. A retry doesn't restore
+   the old process or recover unsaved work.
+3. Keep the issue assigned to the same worker and ready to run. If that didn't queue a
+   wake, request one issue-scoped wake using the Paperclip CLI. Use the issue UUID and a
+   unique key based on the timed-out run ID; reuse that key if the request times out
+   before you get a response.
+
+   ```sh
+   paperclipai agent wake "$AGENT_ID" --payload "{\"issueId\":\"$ISSUE_ID\"}" \
+     --reason "Continue from the checkpoint on the issue" \
+     --idempotency-key "timeout-$OLD_RUN_ID"
+   ```
+
+4. In the original issue, look for a new run in the run history. Check its output or the
+   worker's next update for evidence that it used the checkpoint rather than repeating
+   completed work. Use the original issue throughout.
 
 ## Retire
 

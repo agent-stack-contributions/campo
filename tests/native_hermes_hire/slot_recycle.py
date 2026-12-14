@@ -6,7 +6,8 @@ import tempfile
 from pathlib import Path
 from urllib.parse import urlparse
 
-from .check import PYTHON, Fixture, auth, docker
+from .check import PYTHON, Fixture, auth
+from .transport import docker
 
 CHECK_STORE = """
 import json

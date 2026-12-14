@@ -87,7 +87,11 @@ def test_hire_uses_the_native_hire_endpoint_with_both_markers_and_a_managed_prof
     ((path, body, _),) = api.writes
     assert path == "/api/companies/c/agent-hires"
     assert body["adapterType"] == "hermes_gateway"
-    assert body["adapterConfig"]["managedProfile"] is True
+    assert body["adapterConfig"] == {
+        "managedProfile": True,
+        "sessionKeyStrategy": "run",
+        "timeoutSec": 14400,
+    }
     assert body["metadata"] == {
         "campoIdentity": "review",
         "campoRole": "reviewers",

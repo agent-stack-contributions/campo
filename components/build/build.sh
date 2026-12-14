@@ -103,6 +103,7 @@ case "$component" in
         case "$variant" in
             managed|reporting-line)
                 dockerfile=$component_dir/paperclip-managed.Dockerfile
+                cp "$root/components/agent-runtime/hermes/deploy/hermes-gateway.json" "$context/"
                 if [ "$variant" = reporting-line ]; then
                     target=reporting-line
                 fi

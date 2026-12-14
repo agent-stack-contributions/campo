@@ -28,7 +28,12 @@ from pathlib import Path
 from typing import Any
 
 from control_plane.sandbox import hermes_dashboard, team
-from control_plane.sandbox.services import GATEWAY_DEFAULTS, Api, wait
+from control_plane.sandbox.services import (
+    Api,
+    managed_adapter_defaults,
+    run_timeout_of,
+    wait,
+)
 from control_plane.sandbox.settings import atomic_json
 
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
@@ -252,7 +257,6 @@ def hire(
         return classify(api, owned[0], identity, role)
     if any(row["name"].casefold() == name.casefold() for row in agents):
         raise RuntimeError("An existing agent uses the sandbox peer's name.")
-    defaults = json.loads(GATEWAY_DEFAULTS.read_text())
     metadata: dict[str, Any] = {IDENTITY: identity, ROLE: role, LEGACY: identity}
     for marker, key in ((SENIORITY, "seniority"), (MODEL, "model")):
         if key in settled:
@@ -264,11 +268,7 @@ def hire(
         "reportsTo": settled.get("reports_to"),
         "metadata": metadata,
         "adapterType": "hermes_gateway",
-        "adapterConfig": {
-            "managedProfile": True,
-            "sessionKeyStrategy": "run",
-            "timeoutSec": defaults["stack_hermes_gateway_timeout_seconds"],
-        },
+        "adapterConfig": {"managedProfile": True, **managed_adapter_defaults()},
         "runtimeConfig": {
             "heartbeat": {
                 "enabled": True,
@@ -418,6 +418,7 @@ def roster(
                 "role": role_of(row),
                 "seniority": metadata.get(SENIORITY),
                 "model": model_of(row),
+                "run_timeout_seconds": run_timeout_of(row),
                 "access": row.get("role"),
                 "state": row.get("lifecycleState"),
                 "forgejo": forgejo_login(row),

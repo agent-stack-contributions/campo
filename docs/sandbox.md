@@ -1365,14 +1365,16 @@ to the guest, waits, and prints what Paperclip returned. The sandbox must be run
 
 ```console
 $ ./campo sandbox staff reference list
-identity  name         role     seniority  model  access  state  forgejo
-lead      Campo Agent  product  senior     -      member  ready  pc-8c3e0b3c1b1f4a2b9d5e1f2a3b4c5d6e
+identity  name         role     seniority  model  run_timeout_seconds  access  state  forgejo
+lead      Campo Agent  product  senior     -      14400                member  ready  pc-8c3e0b3c1b1f4a2b9d5e1f2a3b4c5d6e
 ```
 
 `list` prints the identity, name, role pool, seniority, model catalog key, Paperclip
-access role, lifecycle state and Forgejo login of every managed agent the sandbox can
-see. It skips humans the sandbox didn't staff. `--all` adds retired agents, whose state
-is `terminated`; `--json` prints the same rows as JSON.
+access role, run timeout in seconds, lifecycle state and Forgejo login of every managed
+agent the sandbox can see. Doctor also reports the limit for ready workers. See the
+[staffing contract](staffing.md#run-limits-and-timeout-recovery) for timeout recovery.
+It skips humans the sandbox didn't staff. `--all` adds retired agents, whose state is
+`terminated`; `--json` prints the same rows as JSON.
 
 ```console
 $ ./campo sandbox staff reference add --identity reviewer --name Reviewer \
