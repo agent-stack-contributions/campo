@@ -393,9 +393,32 @@ A budget refusal can also be a 429, so one request can count in both groups. Use
 call IDs to look up spend in LiteLLM, which keeps the official spend logs.
 
 A reviewer needs their own grant to rerun a hosted step and uses the same project
-budget. Mark any step that calls an LLM with `uses_llm: true`. Before running it, name
-the metrics to compare and set the largest allowed absolute difference for each.
-`compare_replay` checks the same definition, input, and tool pin. It uses the original
-record's limits, ignores output hash differences for LLM steps, and fails if a metric is
-missing or its value is null. For steps that don't call an LLM, compare the hashes of
-the exact output bytes instead.
+budget. Mark any step that calls an LLM with `uses_llm: true`. These steps always use
+metric replay. Before running the step, name the metrics to compare and set the largest
+allowed absolute difference for each.
+
+Pass `environment` to `build_run_record` to write a version 2 record. Without it, the
+helper still writes version 1. Add the fields you have:
+
+| Field              | What to record                                                                        |
+| ------------------ | ------------------------------------------------------------------------------------- |
+| `commit`           | The 40-character Git commit hash.                                                     |
+| `lock_sha256`      | The SHA-256 hash of the exact `uv.lock` file bytes.                                   |
+| `command`          | An array with the program name first, then one entry per argument. Leave out secrets. |
+| `nondeterministic` | Set to `true` if repeated runs may produce different bytes with the same inputs.      |
+| `queue`            | Set `system` to `pueue` and record the `group` and numeric `task_id`.                 |
+| `tracking`         | Set `system` to `mlflow` and record the `experiment_id` and `run_id`.                 |
+| `wall_seconds`     | The time the step took, in seconds.                                                   |
+
+Before rerunning a `uv` project, check `lock_sha256`, then run `uv sync --frozen`.
+
+For steps that don't call an LLM, use `replay.mode: exact` to compare output hashes. To
+compare metrics instead, set `replay.mode: metrics` and
+`environment.nondeterministic: true` in both records. Setting the flag still lets you
+choose exact replay.
+
+`compare_replay` checks the step definition, input, and tool pin. The commit, lockfile
+hash, and command must match too, including which of those fields each record has. Job
+IDs, run IDs, and timings can differ. For metric replay, output hashes can differ. The
+comparison uses the original record's limits and fails if a metric is missing or null.
+It reads metrics from the records, not from MLflow.

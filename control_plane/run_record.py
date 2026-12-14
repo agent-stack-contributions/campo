@@ -153,9 +153,12 @@ def build_run_record(
     *,
     output_path: str | None,
     replay: dict[str, Any],
+    environment: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Wrap local provenance or a hosted gateway block in the same schema."""
+    """Build a v1 record unless the caller supplies v2 environment metadata."""
     record = {"schema_version": 1, "output_path": output_path, "replay": replay}
+    if environment is not None:
+        record.update(schema_version=2, environment=environment)
     if isinstance(step, Provenance):
         record["provenance"] = asdict(step)
     else:
@@ -174,6 +177,7 @@ def _step(record: dict[str, Any]) -> dict[str, Any]:
 def _replay_identity(record: dict[str, Any]) -> tuple[Any, ...]:
     step = _step(record)
     fields = (
+        "uses_llm",
         "definition_sha256",
         "definition_version",
         "input_sha256",
@@ -183,7 +187,12 @@ def _replay_identity(record: dict[str, Any]) -> tuple[Any, ...]:
         "cli_version",
         "endpoint_version",
     )
-    return tuple(step.get(key) for key in fields)
+    environment = record.get("environment", {})
+    # Job and run IDs and elapsed times describe one execution, not its inputs.
+    return (
+        *(step.get(key) for key in fields),
+        *(environment.get(key) for key in ("commit", "lock_sha256", "command")),
+    )
 
 
 def _within_tolerance(expected: dict[str, Any], actual: dict[str, Any]) -> bool:
