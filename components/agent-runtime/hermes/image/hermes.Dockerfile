@@ -34,3 +34,19 @@ RUN groupmod -o -g 1000 hermes && usermod -o -u 1000 -g hermes hermes
 
 FROM base AS managed
 COPY hermes_cli/ /opt/hermes/hermes_cli/
+ARG PUEUE_URL
+ARG PUEUE_SHA256
+ARG PUEUED_URL
+ARG PUEUED_SHA256
+ARG UV_URL
+ARG UV_SHA256
+# Debian trixie does not supply these tools. Use the approved upstream archives and binaries.
+# hadolint ignore=DL3020
+ADD --checksum=sha256:${PUEUE_SHA256} --chmod=755 ${PUEUE_URL} /usr/local/bin/pueue
+# hadolint ignore=DL3020
+ADD --checksum=sha256:${PUEUED_SHA256} --chmod=755 ${PUEUED_URL} /usr/local/bin/pueued
+# hadolint ignore=DL3020
+ADD --checksum=sha256:${UV_SHA256} ${UV_URL} /opt/campo-uv.tar.gz
+RUN tar -xzf /opt/campo-uv.tar.gz -C /opt uv-x86_64-unknown-linux-musl/uv \
+    && install -m 0755 /opt/uv-x86_64-unknown-linux-musl/uv /usr/local/bin/uv \
+    && rm -r /opt/campo-uv.tar.gz /opt/uv-x86_64-unknown-linux-musl
