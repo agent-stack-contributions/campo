@@ -303,6 +303,7 @@ def first_install(
             external_vault=deployment.get("external_vault", False),
             files=vault.file_kinds(deployment),
         )
+        vault.set_staging_inventory(inventory, deployment)
         native = install_inventory.endpoints(inventory)
         ensure_loopback_name(
             inventory["stack_components"]["zulip"]["hostname"].partition(":")[0]

@@ -105,12 +105,12 @@ def test_only_an_explicit_matching_campo_role_selects_research(tmp_path):
         assert network_zones.zone_for(config, agent) == "private"
 
 
-def test_model_free_sandbox_reconciles_when_zones_change(tmp_path):
+def test_changing_zones_reconciles_shared_folders_even_without_workers(tmp_path):
     previous = load(tmp_path, {})
     split = load(tmp_path, ZONES)
     record = {"source": "/fixture/source"}
-    assert lifecycle.update_operation(record, previous, split) == "packages"
-    assert lifecycle.update_operation(record, split, previous) == "packages"
+    assert lifecycle.update_operation(record, previous, split) == "vault"
+    assert lifecycle.update_operation(record, split, previous) == "vault"
     with pytest.raises(RuntimeError, match="legacy VM"):
         lifecycle.update_operation({}, previous, split)
 

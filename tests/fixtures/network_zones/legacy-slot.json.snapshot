@@ -1,0 +1,124 @@
+{
+  "services": {
+    "slot-11002-store": {
+      "extends": {
+        "file": "/campo/components/agent-runtime/hermes/hire/profile.compose.yml",
+        "service": "store"
+      },
+      "entrypoint": [
+        "install",
+        "-d",
+        "-m",
+        "0700",
+        "-o",
+        "11002",
+        "-g",
+        "11002",
+        "/var/lib/hermes-slot/active",
+        "/var/lib/hermes-slot/retired"
+      ],
+      "volumes": [
+        "slot-11002-store:/var/lib/hermes-slot"
+      ]
+    },
+    "slot-11002": {
+      "extends": {
+        "file": "/campo/components/agent-runtime/hermes/hire/worker.compose.yml",
+        "service": "hermes"
+      },
+      "network_mode": "service:server",
+      "restart": "unless-stopped",
+      "environment": {
+        "HERMES_UID": "11002",
+        "HERMES_GID": "11002",
+        "CAMPO_VAULT": "/opt/knowledge",
+        "CAMPO_INPUTS": "/opt/files/inputs",
+        "CAMPO_OUTPUTS": "/opt/files/outputs",
+        "CAMPO_OUTPUT_HOME": "/opt/files/outputs/slot-11002",
+        "HERMES_WRITE_SAFE_ROOT": "/opt/data:/opt/knowledge:/opt/files/outputs"
+      },
+      "env_file": [
+        "/private/team/model.env"
+      ],
+      "depends_on": {
+        "slot-11002-store": {
+          "condition": "service_completed_successfully"
+        },
+        "server": {
+          "condition": "service_healthy"
+        }
+      },
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "slot-11002-store",
+          "target": "/opt/data",
+          "volume": {
+            "subpath": "active"
+          }
+        },
+        "slot-11002-supervisor:/run/hermes-service",
+        "/campo/components/agent-runtime/hermes/hire/report.py:/opt/native-hire/report.py:ro",
+        "/campo/components/agent-runtime/hermes/hire/campo_tool.py:/usr/local/bin/campo-tool:ro",
+        "/vault:/opt/knowledge",
+        "/inputs:/opt/files/inputs:ro",
+        "/outputs:/opt/files/outputs"
+      ]
+    },
+    "slot-11002-dashboard": {
+      "extends": {
+        "file": "/campo/components/agent-runtime/hermes/hire/profile.compose.yml",
+        "service": "dashboard"
+      },
+      "network_mode": "service:slot-11002",
+      "restart": "unless-stopped",
+      "depends_on": {
+        "slot-11002": {
+          "condition": "service_healthy"
+        }
+      },
+      "user": "11002:11002",
+      "command": [
+        "dashboard",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "8646",
+        "--no-open"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "/opt/hermes/.venv/bin/python",
+          "-c",
+          "import socket; socket.create_connection(('127.0.0.1', 8646), timeout=1).close()"
+        ],
+        "interval": "1s",
+        "timeout": "2s",
+        "retries": 30,
+        "start_period": "300s"
+      },
+      "environment": {
+        "GATEWAY_HEALTH_URL": "http://127.0.0.1:8645/health",
+        "HERMES_DASHBOARD_PUBLIC_URL": "https://dashboard.invalid"
+      },
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "slot-11002-store",
+          "target": "/opt/data",
+          "volume": {
+            "subpath": "active"
+          }
+        },
+        "slot-11002-store:/var/lib/hermes-slot",
+        "slot-11002-supervisor:/run/hermes-service",
+        "/private/team/secrets/dashboard-11002.dashboard:/run/secrets/hermes-admin:ro"
+      ]
+    }
+  },
+  "volumes": {
+    "slot-11002-store": {},
+    "slot-11002-supervisor": {}
+  }
+}

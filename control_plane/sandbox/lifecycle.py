@@ -143,27 +143,26 @@ def update_operation(
 ) -> str:
     if previous["revision"] != desired["revision"]:
         return "upgrade"
-    # File folders take the same reconciliation path as the vault: edit the
-    # sandbox mounts and restart. The mode keeps its old name for the journal.
-    if previous.get("vault") != desired.get("vault") or previous.get(
-        "files"
-    ) != desired.get("files"):
+    # Reuse the shared-folder apply and rollback path when staging or the
+    # research vault policy changes. Old guests cannot change network zones.
+    if (
+        previous.get("vault") != desired.get("vault")
+        or previous.get("files") != desired.get("files")
+        or (
+            old.get("source")
+            and previous.get("network_zones") != desired.get("network_zones")
+        )
+    ):
         return "vault"
     if old.get("source"):
         # A sandbox with workers reconciles their Compose settings through this path,
         # even when the model stays the same and only package settings change.
         if desired["model"]:
             return "model"
+        keys = ("packages", "project_tools", "internet_access", "network_zones")
         return (
             "packages"
-            if previous.get("packages")
-            or desired.get("packages")
-            or previous.get("project_tools")
-            or desired.get("project_tools")
-            or previous.get("internet_access")
-            or desired.get("internet_access")
-            or "network_zones" in previous
-            or "network_zones" in desired
+            if any(previous.get(k) or desired.get(k) for k in keys)
             else "resume"
         )
     if (

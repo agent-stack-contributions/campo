@@ -31,6 +31,7 @@ from control_plane.forgejo_access import check
 from control_plane.sandbox import (
     delivery,
     doctor_compute,
+    doctor_mounts,
     file_checks,
     merger,
     organization,
@@ -47,6 +48,7 @@ from control_plane.sandbox.doctor_checks import (
 from control_plane.sandbox.doctor_models import model_results
 from control_plane.sandbox.doctor_result import Result as Result
 from control_plane.sandbox.doctor_tools import tool_results
+from control_plane.sandbox.guest_network import SPLIT_MARKER
 from control_plane.sandbox.release import ROOT
 from control_plane.sandbox.services import Api, ApiError, container, docker
 
@@ -476,6 +478,8 @@ def main() -> None:
         results += delivery_results(PRIVATE, request.get("delivery"))
         results += file_checks.file_results(request.get("files") or {})
         results += worker_files.results(request.get("files") or {}, PRIVATE)
+        if (PRIVATE / SPLIT_MARKER).is_file():
+            results += doctor_mounts.results(PRIVATE)
     except (OSError, ValueError, KeyError, RuntimeError, ApiError) as error:
         sys.exit(f"Campo: doctor could not read the sandbox: {error}")
     show_image_receipt(PRIVATE)

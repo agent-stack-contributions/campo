@@ -1,10 +1,7 @@
 """Share operator folders with a sandbox and export notes from it.
 
-The vault, the file inputs and the file outputs are the folders Campo owns
-outside the sandbox and mounts inside it. One table (`FOLDERS`) describes each
-folder once, and the same list feeds both deployment paths: the Lima VM mounts
-on a sandbox host and the compose binds Ansible writes on a component host, so
-the two paths cannot drift apart.
+Campo mounts the vault, inputs, and outputs from outside the sandbox. Staging
+lives inside the sandbox. One table (`FOLDERS`) describes the worker mounts.
 
 `files.inputs` is read-only for agents, enforced at both the VM mount and the
 worker bind. `files.outputs` is writable and exclusive across sandboxes.
@@ -47,13 +44,20 @@ FOLDERS: dict[str, dict[str, Any]] = {
         "env": "CAMPO_OUTPUTS",
         "writable": True,
     },
+    "staging": {
+        "mount": Path("staging"),  # Relative to the guest stack root.
+        "worker": "/opt/files/staging",
+        "env": "CAMPO_STAGING",
+        "writable": True,
+    },
 }
-# The vault first, then the file folders: a stable order for messages and mounts.
+# Only these folders can come from the host through Lima.
 KINDS = ("vault", "inputs", "outputs")
 # Names the worker's own folder inside the outputs folder.
 OUTPUT_HOME_ENV = "CAMPO_OUTPUT_HOME"
 # The lead's folder name; hired workers use their Compose service name.
 LEAD_OUTPUTS = "lead"
+ZONE_LABEL = "org.campo.worker-zone"
 # Operator-facing names, matching the YAML the operator wrote.
 LABELS = {
     "vault": "vault.path",
@@ -78,13 +82,6 @@ def mounts(value: object) -> list[tuple[str, Path]]:
         return [("vault", Path(value))]
     folders = cast(Iterable[tuple[str, Path]], value)
     return [(kind, Path(path)) for kind, path in folders]
-
-
-def write_root(folders: list[tuple[str, Path]]) -> str:
-    roots = [WRITE_ROOT_BASE] + [
-        FOLDERS[kind]["worker"] for kind, _ in folders if FOLDERS[kind]["writable"]
-    ]
-    return ":".join(roots)
 
 
 def declared(config: dict[str, Any]) -> list[tuple[str, Path]]:
@@ -307,7 +304,7 @@ def worker_paths(state: Path, inventory: dict[str, Any]) -> list[tuple[str, Path
     path = worker_path(state, inventory)
     if path is not None:
         found.append(("vault", path))
-    for kind in ("inputs", "outputs"):
+    for kind in ("inputs", "outputs", "staging"):
         source = inventory.get(f"stack_files_{kind}")
         if source:
             found.append((kind, Path(source)))
@@ -349,6 +346,7 @@ def open_outputs(mount: Path | None = None) -> None:
 def set_requested_inventory(vars_: dict[str, Any], request: dict[str, Any]) -> None:
     """Set shared-folder inventory from a guest operation's request."""
     set_inventory(vars_, request.get("external_vault", False), file_kinds(request))
+    set_staging_inventory(vars_, request)
 
 
 def output_home(worker: str) -> str:
@@ -361,12 +359,31 @@ def output_home(worker: str) -> str:
     return f"{FOLDERS['outputs']['worker']}/{worker}"
 
 
+def research_vault(config: dict[str, Any]) -> str:
+    return str(config.get("network_zones", {}).get("research", {}).get("vault", "none"))
+
+
+def set_staging_inventory(vars_: dict[str, Any], config: dict[str, Any]) -> None:
+    if "network_zones" in config:
+        vars_["stack_files_staging"] = str(
+            Path(vars_["stack_root"]) / FOLDERS["staging"]["mount"]
+        )
+    else:
+        vars_.pop("stack_files_staging", None)
+
+
 def bind_worker(
-    service: dict[str, Any], folders: object, worker: str | None = None
+    service: dict[str, Any],
+    folders: object,
+    worker: str | None = None,
+    *,
+    zone: str = "private",
+    research_vault: str = "none",
 ) -> None:
-    """Attach every shared folder to one worker, keeping its other binds."""
-    paths = mounts(folders)
-    targets = {FOLDERS[kind]["worker"] for kind in KINDS}
+    """Replace Campo's shared mounts for one worker, keeping its profile store."""
+    if zone not in ("private", "research"):
+        raise ValueError(f"Unknown worker zone: {zone}")
+    targets = {spec["worker"] for spec in FOLDERS.values()}
     service["volumes"] = [
         bind
         for bind in service["volumes"]
@@ -374,32 +391,56 @@ def bind_worker(
         not in targets
     ]
     environment = service["environment"]
-    for kind, path in paths:
-        spec = FOLDERS[kind]
-        environment[spec["env"]] = spec["worker"]
-        # Read-only belongs on the bind as well as the VM mount, so a worker
-        # cannot write inputs even if the share arrives writable.
-        mode = "" if spec["writable"] else ":ro"
-        service["volumes"].append(f"{path}:{spec['worker']}{mode}")
-    for kind in KINDS:
-        if any(kind == present for present, _ in paths):
+    attached = set()
+    roots = [WRITE_ROOT_BASE]
+    for kind, path in mounts(folders):
+        if zone == "research" and not (
+            kind == "staging" or (kind == "vault" and research_vault == "read-only")
+        ):
             continue
+        spec = FOLDERS[kind]
+        attached.add(kind)
+        environment[spec["env"]] = spec["worker"]
+        writable = spec["writable"] and (zone == "research") == (kind == "staging")
+        if writable:
+            roots.append(spec["worker"])
+        if kind == "staging":
+            # Do not let Docker silently create a missing source as root.
+            service["volumes"].append(
+                {
+                    "type": "bind",
+                    "source": str(path),
+                    "target": spec["worker"],
+                    "read_only": not writable,
+                    "bind": {"create_host_path": False},
+                }
+            )
+        else:
+            mode = "" if writable else ":ro"
+            service["volumes"].append(f"{path}:{spec['worker']}{mode}")
+    for kind in FOLDERS.keys() - attached:
         environment.pop(FOLDERS[kind]["env"], None)
-    if worker and any(kind == "outputs" for kind, _ in paths):
+    if worker and "outputs" in attached:
         environment[OUTPUT_HOME_ENV] = output_home(worker)
     else:
         environment.pop(OUTPUT_HOME_ENV, None)
-    if any(FOLDERS[kind]["writable"] for kind, _ in paths):
-        environment["HERMES_WRITE_SAFE_ROOT"] = write_root(paths)
+    if len(roots) > 1:
+        environment["HERMES_WRITE_SAFE_ROOT"] = ":".join(roots)
     else:
         environment.pop("HERMES_WRITE_SAFE_ROOT", None)
 
 
-def update_workers(file: Path, workers: list[str], folders: object) -> None:
+def update_workers(
+    file: Path, workers: list[str], folders: object, *, research_vault: str = "none"
+) -> None:
     if workers:
         overlay = json.loads(file.read_text())
         for worker in workers:
-            bind_worker(overlay["services"][worker], folders, worker)
+            service = overlay["services"][worker]
+            zone = service.get("labels", {}).get(ZONE_LABEL, "private")
+            bind_worker(
+                service, folders, worker, zone=zone, research_vault=research_vault
+            )
         atomic_json(file, overlay)
 
 

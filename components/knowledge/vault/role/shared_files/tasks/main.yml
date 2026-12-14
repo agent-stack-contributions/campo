@@ -34,3 +34,16 @@
     mode: "1777"
   become: true
   when: stack_files_outputs is defined
+
+- name: Keep the staging folder inside the sandbox
+  ansible.builtin.assert:
+    that: stack_files_staging == stack_root + '/staging'
+  when: stack_files_staging is defined
+
+- name: Prepare the research staging folder
+  ansible.builtin.file:
+    path: "{{ stack_files_staging }}"
+    state: directory
+    mode: "01777"
+    follow: false
+  when: stack_files_staging is defined

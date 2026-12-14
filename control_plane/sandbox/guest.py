@@ -269,6 +269,7 @@ def vault_only(request: dict[str, Any]) -> None:
             install.PRIVATE / "paperclip.compose.json",
             team.workers(install.PRIVATE),
             vault.worker_paths(install.STATE, vars_),
+            research_vault=vault.research_vault(request),
         )
     compute.reconcile(install.ROOT, install.PRIVATE, install.STATE, vars_, request)
     tools = tools_for(install.ROOT)

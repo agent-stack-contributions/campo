@@ -155,13 +155,15 @@ def compose(
     }
 
 
-def register_services(
+def register_services(  # noqa: PLR0913 -- deployment inputs plus shared-folder policy
     overlay: dict[str, Any],
     base: Path,
     team: Path,
     slot: Slot,
     *,
     mounts: object = None,
+    zone: str = "private",
+    research_vault: str = "none",
 ) -> None:
     uid, port, admin_port = slot
     prefix = f"slot-{uid}"
@@ -222,8 +224,12 @@ def register_services(
             *paperclip_cli.mounts(team.parent),
         ],
     }
-    vault.bind_worker(services[prefix], mounts, prefix)
-    if compute.SERVICE in services:
+    vault.bind_worker(
+        services[prefix], mounts, prefix, zone=zone, research_vault=research_vault
+    )
+    if zone == "research":
+        services[prefix]["labels"] = {vault.ZONE_LABEL: zone}
+    elif compute.SERVICE in services:
         compute.worker(services[prefix], services[compute.SERVICE], base.parents[4])
     trust = team.parent / "zulip-trust.pem"
     if trust.is_file():
