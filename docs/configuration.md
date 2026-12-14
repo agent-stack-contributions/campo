@@ -257,6 +257,37 @@ key. For managed hires, set the default in the approved Hermes `profileConfig` f
 [managed hire guide](../components/agent-runtime/hermes/hire/README.md). The sandbox
 shorthand uses the same native Hermes model settings.
 
+## Split sandbox networks
+
+Omit `network_zones` to keep the current network rules. To use split rules, set
+`network_zones` and leave `internet_access` unset or set it to `false`. Campo rejects
+`internet_access: true` when `network_zones` is present.
+
+```yaml
+network_zones:
+  research:
+    roles: [researcher]
+    vault: none
+    forgejo: false
+```
+
+List the Campo role pools that belong in the research zone. Campo matches the agent's
+`campoRole`, not its name or job title. An agent with no matching role belongs in the
+private zone. An empty list selects no roles.
+
+Private bridges can reach model routes and the package proxy. They can't reach public
+sites or the DNS resolver. The `campo-research` bridge can reach public sites and use
+the DNS resolver. The guest blocks DNS requests that it sends on behalf of its
+containers. Private network and metadata addresses stay blocked for research traffic,
+apart from the named service routes and the DNS resolver. Split rules leave out the
+worker routes for hosted tools and test machines.
+
+The research vault setting defaults to `none`. It also accepts `read-only`. The research
+Forgejo setting must stay `false`. This release checks these settings and writes
+firewall rules. It doesn't create the research bridge, move workers, or change their
+mounts or Forgejo access. Keep workers with private data off any bridge with internet
+access.
+
 ## Hosted tools for sandbox projects
 
 Use `project_tools` to declare what a project's code can call, apart from the models

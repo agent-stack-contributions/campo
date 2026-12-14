@@ -27,11 +27,16 @@ def test_routes(private: Path) -> list[int]:
     )
 
 
-def allow_tests(rules: str, ports: list[int], bridge: str) -> str:
+def allow_tests(
+    rules: str, ports: list[int], bridge: str, *, forward: bool = True
+) -> str:
     if not ports:
         return rules
     allowed = "{ " + ", ".join(map(str, ports)) + " }"
-    for hook, ingress in (("output", ""), ("forward", f'iifname "{bridge}" ')):
+    hooks = [("output", "")]
+    if forward:
+        hooks.append(("forward", f'iifname "{bridge}" '))
+    for hook, ingress in hooks:
         marker = f"hook {hook} priority -5; policy accept;\n"
         if rules.count(marker) != 1:
             raise RuntimeError(f"Missing sandbox firewall {hook} hook.")

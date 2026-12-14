@@ -4,24 +4,26 @@ import json
 from pathlib import Path
 from typing import Any
 
-from control_plane.sandbox import models, packages, team, testenv_network
+from control_plane.sandbox import models, network_zones, packages, team, testenv_network
 from control_plane.sandbox.health import MODEL_HOST
 from control_plane.sandbox.release import PACKAGE_DIR
 from control_plane.sandbox.services import CHAT
 
-# The three guest firewall policies. `setup` keeps the install-time rule set,
-# `offline` closes the guest, and `internet` opens public addresses to the agent
-# containers only.
+# Setup is for installation; split opens public egress only on the research bridge.
 SETUP = "setup"
 OFFLINE = "offline"
 INTERNET = "internet"
+SPLIT = "split"
+RESEARCH_BRIDGE = "campo-research"
 POLICY_FILES = {
     SETUP: "isolation.nft",
     OFFLINE: "offline.nft",
     INTERNET: "internet.nft",
+    SPLIT: "split.nft",
 }
 INTERNET_MARKER = "internet-access"
 OFFLINE_MARKER = "offline"
+SPLIT_MARKER = "split-network"
 
 
 def closed_guest() -> bool:
@@ -37,13 +39,15 @@ def closed_guest() -> bool:
 
 
 def network_policy(private: Path) -> str:
-    """The saved guest firewall policy. A recorded opt-in outranks the offline marker.
+    """The saved guest firewall policy. Split takes priority over legacy markers.
 
     The offline marker is one-way, so an older Campo release that doesn't know the
     opt-in marker still closes the guest. The opt-in marker is the positive record.
     """
     from control_plane.sandbox import install
 
+    if (private / SPLIT_MARKER).exists():
+        return SPLIT
     if (private / INTERNET_MARKER).exists():
         return INTERNET
     if (private / OFFLINE_MARKER).exists() or install.closed_guest():
@@ -59,6 +63,15 @@ def save_network_access(request: dict[str, Any]) -> bool:
     """
     from control_plane.sandbox import install
 
+    split = install.PRIVATE / SPLIT_MARKER
+    if network_zones.parse(request):
+        (install.PRIVATE / OFFLINE_MARKER).touch(mode=0o600)
+        split.touch(mode=0o600)
+        (install.PRIVATE / INTERNET_MARKER).unlink(missing_ok=True)
+        return True
+    if split.exists():
+        # Clear the marker only after the replacement firewall has been written.
+        return True
     marker = install.PRIVATE / INTERNET_MARKER
     if request.get("internet_access"):
         if marker.exists():
@@ -132,25 +145,12 @@ def guarded_network(
             + "; }",
         )
     )
-    package_port = packages.saved(install.PRIVATE).get("port")
-    if package_port is not None:
-        output = "hook output priority -5; policy accept;\n"
-        if rules.count(output) != 1:
-            raise RuntimeError("Could not locate the sandbox output firewall hook.")
-        rules = rules.replace(
-            output,
-            output
-            + f"        oifname @uplinks ip daddr {MODEL_HOST} tcp dport {int(package_port)} return\n",
-        )
-    from control_plane.sandbox import tool_delivery
-
-    routes = model_ports(install.PRIVATE, package_port)
-    routes.update(tool_delivery.addresses(install.PRIVATE))
-    if routes or policy == INTERNET:
-        rules = add_model_routes(rules, routes, internet=policy == INTERNET)
+    rules = add_service_routes(rules, install.PRIVATE, policy)
     if test_ports is None:
         test_ports = testenv_network.test_routes(install.PRIVATE)
-    rules = testenv_network.allow_tests(rules, test_ports, team.MODEL_BRIDGE)
+    rules = testenv_network.allow_tests(
+        rules, test_ports, team.MODEL_BRIDGE, forward=policy != SPLIT
+    )
     # Persist only our table. Do not flush Docker's rules on load.
     rules = "destroy table inet campo_sandbox\n" + rules
     install.run("sudo", "nft", "--check", "-f", "-", data=rules)
@@ -163,7 +163,34 @@ def guarded_network(
         # Keep the offline marker: an older release reads it and stays closed.
         (install.PRIVATE / OFFLINE_MARKER).touch(mode=0o600)
         (install.PRIVATE / INTERNET_MARKER).unlink(missing_ok=True)
+    if policy in (INTERNET, OFFLINE):
+        (install.PRIVATE / SPLIT_MARKER).unlink(missing_ok=True)
     ensure_loopback_name(CHAT)
+
+
+def add_service_routes(rules: str, private: Path, policy: str) -> str:
+    from control_plane.sandbox import tool_delivery
+
+    package_port = packages.saved(private).get("port")
+    if package_port is not None:
+        output = "hook output priority -5; policy accept;\n"
+        if rules.count(output) != 1:
+            raise RuntimeError("Could not locate the sandbox output firewall hook.")
+        rules = rules.replace(
+            output,
+            output
+            + f"        oifname @uplinks ip daddr {MODEL_HOST} tcp dport {int(package_port)} return\n",
+        )
+    routes = model_ports(private, package_port)
+    if policy != SPLIT:
+        routes.update(tool_delivery.addresses(private))
+    elif package_port is not None:
+        routes.add((MODEL_HOST, package_port))
+    if routes or policy in (INTERNET, SPLIT):
+        return add_model_routes(
+            rules, routes, internet=policy == INTERNET, split=policy == SPLIT
+        )
+    return rules
 
 
 def model_ports(private: Path, package_port: int | None) -> set[tuple[str, int]]:
@@ -181,7 +208,11 @@ def model_ports(private: Path, package_port: int | None) -> set[tuple[str, int]]
 
 
 def add_model_routes(
-    rules: str, routes: set[tuple[str, int]], *, internet: bool = False
+    rules: str,
+    routes: set[tuple[str, int]],
+    *,
+    internet: bool = False,
+    split: bool = False,
 ) -> str:
     from control_plane.sandbox import install
 
@@ -189,10 +220,19 @@ def add_model_routes(
     if rules.count(marker) != 1:
         raise RuntimeError("Could not locate the sandbox forward firewall hook.")
     bridge = f'iifname {{ "{install.MODEL_BRIDGE}", "{team.MODEL_BRIDGE}" }} oifname @uplinks'
+    bridges = (
+        (bridge, f'iifname "{RESEARCH_BRIDGE}" oifname @uplinks')
+        if split
+        else (bridge,)
+    )
     allow = "".join(
-        f"        {bridge} ip daddr {host} tcp dport {port} return\n"
+        f"        {ingress} ip daddr {host} tcp dport {port} return\n"
+        for ingress in bridges
         for host, port in sorted(routes)
     )
+    if split:
+        # The split template handles research DNS/public egress and rejects the rest.
+        return rules.replace(marker, marker + allow)
     # With internet access on, the agent bridges may reach public addresses. Private,
     # LAN and metadata addresses still hit the private_destinations reject, and every
     # other bridge still stops at the offline reject below.
@@ -220,7 +260,10 @@ def configure_packages(request: dict[str, Any]) -> bool:
     configured = request.get("packages") or packages.saved(install.PRIVATE)
     changed = packages.configure(install.PRIVATE, request.get("packages"))
     # Reconcile a previously interrupted apply, a changed file or a changed setting.
-    if configured or changed or access_changed:
+    if (install.PRIVATE / SPLIT_MARKER).exists() and "network_zones" not in request:
+        policy = INTERNET if request.get("internet_access") else OFFLINE
+        install.guarded_network(policy=policy, install_tools=False)
+    elif configured or changed or access_changed:
         install.rewrite_firewall(install.PRIVATE)
     safety_age = install.package_safety_age(install.PRIVATE)
     for filename, services in (

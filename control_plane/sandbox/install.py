@@ -264,7 +264,7 @@ def main(
             if not (PRIVATE / "installed").is_file():
                 first_install(ports, model, api_key, deployment or {}, image)
                 return
-    if (PRIVATE / INTERNET_MARKER).exists():
+    if network_policy(PRIVATE) in (guest_network.SPLIT, INTERNET):
         rewrite_firewall(PRIVATE)
     verify_installed_model(model, api_key)
 
@@ -345,8 +345,7 @@ def first_install(
             inventory["stack_components"]["paperclip"].pop("ca_bundle_file")
         play(inventory)
     with step("owner", "Setting up the sandbox owner"):
-        # Reapply saved egress after preparation, before checking service and agent health.
-        if (PRIVATE / INTERNET_MARKER).exists():
+        if network_policy(PRIVATE) in (guest_network.SPLIT, INTERNET):
             rewrite_firewall(PRIVATE)
         configured = owner_setup(
             native, PRIVATE, EMAIL, token, with_agent=model is not None
@@ -358,7 +357,10 @@ def first_install(
             cache.verify_prepared_hermes(image)
             start_hermes(inventory, ports["paperclip"], configured, model, image)
     with step("finish", "Finalizing guest setup"):
-        if packages.saved(PRIVATE) or (PRIVATE / INTERNET_MARKER).exists():
+        if packages.saved(PRIVATE) or network_policy(PRIVATE) in (
+            guest_network.SPLIT,
+            INTERNET,
+        ):
             rewrite_firewall(PRIVATE)
     (PRIVATE / "installed").touch()
 
