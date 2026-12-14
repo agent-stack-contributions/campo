@@ -282,11 +282,19 @@ containers. Private network and metadata addresses stay blocked for research tra
 apart from the named service routes and the DNS resolver. Split rules leave out the
 worker routes for hosted tools and test machines.
 
-The research vault setting defaults to `none`. It also accepts `read-only`. The research
-Forgejo setting must stay `false`. This release checks these settings and writes
-firewall rules. It doesn't create the research bridge, move workers, or change their
-mounts or Forgejo access. Keep workers with private data off any bridge with internet
-access.
+With `network_zones` set, Campo creates `/opt/files/staging` inside the sandbox. Private
+workers, including the standing lead, can read staging but can't write to it. Research
+workers can write to staging, with no access to `/opt/files/inputs` or
+`/opt/files/outputs`. The research vault setting defaults to `none`. If you choose
+`read-only`, research workers can read the entire shared vault. The research Forgejo
+setting must stay `false`.
+
+Treat files in staging as untrusted. A private worker should check a file before using
+it. Removing `network_zones` unmounts staging without deleting its contents. Staging
+shares the sandbox disk, so filling it can stop the sandbox.
+
+Worker placement and Forgejo access stay the same. Keep workers with private data off
+any bridge with internet access.
 
 ### Private job queue
 

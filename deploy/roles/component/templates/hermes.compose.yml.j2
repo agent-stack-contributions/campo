@@ -58,6 +58,9 @@ services:
       # Each worker writes in its own folder (vault.LEAD_OUTPUTS); see docs/sandbox.md.
       CAMPO_OUTPUT_HOME: /opt/files/outputs/lead
 {% endif %}
+{% if stack_files_staging is defined %}
+      CAMPO_STAGING: /opt/files/staging
+{% endif %}
 {% if (stack_shared_vault | default(false)) or (stack_files_outputs is defined) %}
       # The pinned Hermes image sets HERMES_WRITE_SAFE_ROOT=/opt/data; add the
       # mounted folders agents may write so Hermes file tools allow writes
@@ -80,6 +83,14 @@ services:
 {% endif %}
 {% if stack_files_outputs is defined %}
       - {{ (stack_files_outputs + ':/opt/files/outputs') | to_json }}
+{% endif %}
+{% if stack_files_staging is defined %}
+      - type: bind
+        source: {{ stack_files_staging | to_json }}
+        target: /opt/files/staging
+        read_only: true
+        bind:
+          create_host_path: false
 {% endif %}
 {% if component.value.ca_bundle_file is defined %}
       - {{ (component_root + '/gateway-ca.pem:/run/gateway-ca.pem:ro') | to_json }}

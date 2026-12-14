@@ -339,6 +339,12 @@ variable and no restart.
 | `files.inputs`  | at the host path             | `/opt/files/inputs` (`$CAMPO_INPUTS`)   | read       |
 | `files.outputs` | at the host path             | `/opt/files/outputs` (`$CAMPO_OUTPUTS`) | read/write |
 
+With [split sandbox networks](configuration.md#split-sandbox-networks), Campo adds
+`/opt/files/staging` (`$CAMPO_STAGING`). Research workers can write there; private
+workers can read staging but can't write to it. Doctor uses each worker's user ID to
+check its mounts. It checks that research workers lack inputs and outputs, and that
+private workers can read staging but can't write to it.
+
 Nothing outside those two folders is reachable, and the agent can't write to inputs:
 Campo marks the VM share `ro` (no writes) and binds the container path `:ro` as well. An
 outputs folder belongs to one sandbox at a time, so two sandboxes can't write the same
