@@ -1,6 +1,8 @@
 """Find sandbox helpers in the selected Campo source tree."""
 
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from control_plane.sandbox.settings import revision as commit_sha
 
@@ -77,3 +79,23 @@ def revision_directory(revision: str, module: str) -> str:
         if path in found:
             return path.rsplit("/", 1)[0]
     raise FileNotFoundError(f"{module}.py is missing from Campo revision {revision}.")
+
+
+def check_optional_features(
+    supports: Callable[[str, str], bool],
+    source: str,
+    desired: dict[str, Any],
+    previous: dict[str, Any],
+    hosted: dict[str, Any],
+) -> None:
+    """An older guest must not silently ignore new settings or leave them in place."""
+    features = {"network_zones": "network zones", "compute": "compute"}
+    requested = [name for name in features if name in (desired | previous)]
+    if hosted or previous.get("project_tools"):
+        features["tool_delivery"] = "hosted tool delivery"
+        requested.insert(0, "tool_delivery")
+    for feature in requested:
+        if not supports(source, feature):
+            raise RuntimeError(
+                f"Select a Campo revision with {features[feature]} before applying."
+            )

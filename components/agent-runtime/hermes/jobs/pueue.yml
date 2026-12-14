@@ -1,0 +1,6 @@
+shared:
+  pueue_directory: /var/lib/campo-jobs
+  runtime_directory: /run/campo-jobs
+  use_unix_socket: true
+  unix_socket_path: /run/campo-jobs/pueue.sock
+  shared_secret_path: /run/campo-jobs/secret

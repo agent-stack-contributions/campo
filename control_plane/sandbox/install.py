@@ -15,6 +15,7 @@ from control_plane.sandbox import (
     actions,
     approvals,
     capacity,
+    compute,
     guest_network,
     install_hermes,
     install_inventory,
@@ -287,7 +288,6 @@ def first_install(
 ) -> None:
     from control_plane.sandbox import cache
 
-    package_config = deployment.get("packages")
     with step("prepare", "Preparing sandbox configuration"):
         if model is not None:
             if api_key is not None:
@@ -296,17 +296,14 @@ def first_install(
         if model is not None and "agent_models" in deployment:
             save_model_routes(model, deployment)
         prepare_files()
-        packages.configure(PRIVATE, package_config)
+        packages.configure(PRIVATE, deployment.get("packages"))
         inventory = config(
             ports,
             deployment.get("browser_urls"),
             external_vault=deployment.get("external_vault", False),
             files=vault.file_kinds(deployment),
         )
-        native = {
-            name: values["endpoint"]
-            for name, values in inventory["stack_components"].items()
-        }
+        native = install_inventory.endpoints(inventory)
         ensure_loopback_name(
             inventory["stack_components"]["zulip"]["hostname"].partition(":")[0]
         )
@@ -340,6 +337,7 @@ def first_install(
                 deployment.get("organization"),
                 mounts=vault.worker_paths(STATE, inventory),
             )
+            compute.render_for_install(ROOT, PRIVATE, STATE, inventory, deployment)
     with step("services", "Starting Paperclip, Forgejo and Zulip"):
         if model is None:
             inventory["stack_components"]["paperclip"].pop("ca_bundle_file")
@@ -353,7 +351,7 @@ def first_install(
     if model is not None and configured is not None:
         with step("hermes", "Starting Hermes"):
             # Owner setup exports the sandbox's Zulip certificate.
-            packages.configure(PRIVATE, package_config)
+            packages.configure(PRIVATE, deployment.get("packages"))
             cache.verify_prepared_hermes(image)
             start_hermes(inventory, ports["paperclip"], configured, model, image)
     with step("finish", "Finalizing guest setup"):

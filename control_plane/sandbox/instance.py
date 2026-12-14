@@ -12,12 +12,14 @@ from urllib.parse import urlsplit
 from control_plane.sandbox import (
     access,
     approvals,
+    compute,
     file_checks,
     install_time,
     lifecycle,
     models,
     packages,
     project_tools,
+    release,
     runner_vm,
     settings,
     testenv,
@@ -275,17 +277,13 @@ class Sandbox(SandboxVM):
         if hosted is None:
             hosted = project_tools.delivery_request(config, mode)
         if mode in project_tools.APPLY_MODES:
-            existing = self.read() if self.state.exists() else {}
-            tools = hosted or existing.get("project_tools")
-            zones = "network_zones" in config or "network_zones" in existing
-            if tools and not self._supports(source, "tool_delivery"):
-                raise RuntimeError(
-                    "Select a Campo revision with hosted tool delivery before applying."
-                )
-            if zones and not self._supports(source, "network_zones"):
-                raise RuntimeError(
-                    "Select a Campo revision with network zones before applying."
-                )
+            release.check_optional_features(
+                self._supports,
+                source,
+                config,
+                self.read() if self.state.exists() else {},
+                hosted,
+            )
         argv = entrypoint(source, "guest", mode)
         waits = self.install_waits
         if waits.total != install_time.DEFAULT:
@@ -302,7 +300,7 @@ class Sandbox(SandboxVM):
                         self.name.removeprefix("campo-"), config.get("access")
                     ),
                     **models.delivery_request(config, model_keys),
-                    **hosted,
+                    **(hosted | compute.request(config)),
                     "organization": config.get("organization"),
                     "board": config.get("board", False),
                     "internet_access": config.get("internet_access", False),

@@ -275,3 +275,10 @@ def play(
         check=True,
         timeout=install_time.current().total,
     )
+
+
+def endpoints(inventory: dict[str, Any]) -> dict[str, str]:
+    return {
+        name: values["endpoint"]
+        for name, values in inventory["stack_components"].items()
+    }

@@ -16,6 +16,7 @@ from control_plane.sandbox import (
     board,
     bundle,
     cache,
+    compute,
     delivery,
     file_checks,
     forge,
@@ -193,6 +194,7 @@ def apply_slot_settings(vars_: dict[str, Any], tools: Path) -> None:
         for uid, _, _ in team.slots(install.PRIVATE)
         for suffix in ("", "-dashboard")
     ]
+    services.extend(compute.active_services(install.PRIVATE))
     if services:
         scoped = vars_ | {
             "stack_components": {"paperclip": vars_["stack_components"]["paperclip"]},
@@ -206,7 +208,10 @@ def apply_slot_settings(vars_: dict[str, Any], tools: Path) -> None:
 
 def model_only(request: dict[str, Any]) -> None:
     vars_ = inventory()
+    compute.stop_disabled(install.PRIVATE, install.STATE, request)
     packages_changed = configure_packages(request)
+    compute.reconcile(install.ROOT, install.PRIVATE, install.STATE, vars_, request)
+    packages_changed |= compute.pending(install.PRIVATE).exists()
     hermes = vars_["stack_components"]["hermes"]
     approvals_changed = hermes.get("approvals") != approvals.mode(install.PRIVATE)
     hermes["approvals"] = approvals.mode(install.PRIVATE)
@@ -238,6 +243,7 @@ def model_only(request: dict[str, Any]) -> None:
     }
     tools = tools_for(install.ROOT)
     configure_models(scoped, tools, request, packages_changed=packages_changed)
+    compute.pending(install.PRIVATE).unlink(missing_ok=True)
     install.play(
         scoped, tools=tools, inventory=install.PRIVATE / "model-inventory.json"
     )
@@ -253,6 +259,7 @@ def model_only(request: dict[str, Any]) -> None:
 
 def vault_only(request: dict[str, Any]) -> None:
     vars_ = inventory()
+    compute.stop_disabled(install.PRIVATE, install.STATE, request)
     vault.set_requested_inventory(vars_, request)
     components, sensitive = {}, {}
     if request["model"]:
@@ -263,6 +270,7 @@ def vault_only(request: dict[str, Any]) -> None:
             team.workers(install.PRIVATE),
             vault.worker_paths(install.STATE, vars_),
         )
+    compute.reconcile(install.ROOT, install.PRIVATE, install.STATE, vars_, request)
     tools = tools_for(install.ROOT)
     install.play(
         vars_ | {"stack_components": components, "stack_sensitive": sensitive},
@@ -271,6 +279,7 @@ def vault_only(request: dict[str, Any]) -> None:
     )
     if request["model"]:
         apply_slot_settings(vars_, tools)
+        compute.pending(install.PRIVATE).unlink(missing_ok=True)
         # Re-enroll here: model_only returns early when models are unchanged.
         lead_access.re_enroll(
             install.PRIVATE,
@@ -290,6 +299,7 @@ def stage_upgrade(request: dict[str, Any]) -> None:
     _, proxy = cache.manifests(tools / "venv/bin/python")
     model = request.get("model")
     vars_ = inventory()
+    compute.stop_disabled(install.PRIVATE, install.STATE, request)
     vault.set_requested_inventory(vars_, request)
     vars_["stack_local_images"] = {ref: bundle.alias(ref) for ref in metadata["images"]}
     vars_["ansible_python_interpreter"] = str(tools / "venv/bin/python")
@@ -321,8 +331,7 @@ def stage_upgrade(request: dict[str, Any]) -> None:
         )
         overlay = install.PRIVATE / "hermes.compose.json"
         data = json.loads(overlay.read_text())
-        profile = data["services"][install.PROFILE]
-        profile["volumes"] = [
+        data["services"][install.PROFILE]["volumes"] = [
             f"{install.ROOT}/components/agent-runtime/hermes/hire/report.py:/opt/native-hire/report.py:ro",
             f"{install.STATE}/paperclip/task-helper:/opt/native-hire/task-helper:ro",
             f"{install.ROOT}/components/agent-runtime/hermes/hire/campo_tool.py:/usr/local/bin/campo-tool:ro",
@@ -338,12 +347,14 @@ def stage_upgrade(request: dict[str, Any]) -> None:
             mounts=vault.worker_paths(install.STATE, vars_),
         )
     configure_packages(request)
+    compute.reconcile(install.ROOT, install.PRIVATE, install.STATE, vars_, request)
     install.play(
         vars_,
         "deploy",
         tools=tools,
         inventory=install.PRIVATE / "upgrade.json",
     )
+    compute.pending(install.PRIVATE).unlink(missing_ok=True)
     if model:
         forge_endpoint = vars_["stack_components"]["forgejo"]["endpoint"]
         finish_team_upgrade(forge_endpoint, changed)

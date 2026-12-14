@@ -109,6 +109,7 @@ def operation(lab: "Sandbox", desired: dict[str, Any]) -> tuple[str, dict[str, A
         "board",
         "internet_access",
         "network_zones",
+        "compute",
         "vault",
         "files",
         "actions",
@@ -170,6 +171,7 @@ def update_operation(
         or previous.get("packages") != desired.get("packages")
         or previous.get("internet_access") != desired.get("internet_access")
         or previous.get("network_zones") != desired.get("network_zones")
+        or previous.get("compute") != desired.get("compute")
         or previous.get("project_tools")
         or desired.get("project_tools")
     ):

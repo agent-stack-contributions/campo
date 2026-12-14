@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from control_plane.sandbox import paperclip_cli, vault
+from control_plane.sandbox import compute, paperclip_cli, vault
 from control_plane.sandbox.services import Api, ApiError, find_or_create
 from control_plane.sandbox.settings import atomic_json
 
@@ -223,6 +223,8 @@ def register_services(
         ],
     }
     vault.bind_worker(services[prefix], mounts, prefix)
+    if compute.SERVICE in services:
+        compute.worker(services[prefix], services[compute.SERVICE], base.parents[4])
     trust = team.parent / "zulip-trust.pem"
     if trust.is_file():
         # urllib and requests read process-level trust settings. Share the public
