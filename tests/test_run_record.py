@@ -279,3 +279,161 @@ def test_exact_mode_compares_output_bytes_and_rejects_missing_output():
     assert not compare_replay(missing, missing)
     with pytest.raises(ValueError, match="does not match the schema"):
         build_run_record(local, output_path=PATH, replay=_metrics())
+
+
+LOCAL = replace(PROVENANCE, uses_llm=False)
+EXACT = {"mode": "exact"}
+ENVIRONMENT = {
+    "commit": "a" * 40,
+    "lock_sha256": "b" * 64,
+    "command": ["uv", "run", "--frozen", "python", "train.py", "--seed", "42"],
+    "queue": {"system": "pueue", "group": "cpu", "task_id": 12},
+    "tracking": {"system": "mlflow", "experiment_id": "3", "run_id": "c" * 32},
+    "wall_seconds": 1.25,
+    "nondeterministic": True,
+}
+
+
+def test_builder_preserves_legacy_shape_and_serializes_v2():
+    legacy = build_run_record(LOCAL, output_path=PATH, replay=EXACT)
+    assert legacy == {
+        "schema_version": 1,
+        "output_path": PATH,
+        "provenance": {
+            "uses_llm": False,
+            "definition_version": LOCAL.definition_version,
+            "definition_sha256": LOCAL.definition_sha256,
+            "input_sha256": LOCAL.input_sha256,
+            "output_sha256": LOCAL.output_sha256,
+        },
+        "replay": EXACT,
+    }
+    record = build_run_record(
+        LOCAL, output_path=PATH, replay=EXACT, environment=ENVIRONMENT
+    )
+    assert json.loads(json.dumps(record)) == {
+        **legacy,
+        "schema_version": 2,
+        "environment": ENVIRONMENT,
+    }
+    validate_run_record({**legacy, "schema_version": 2})
+    assert compare_replay(legacy, {**legacy, "schema_version": 2})
+    with pytest.raises(ValueError, match="does not match the schema"):
+        validate_run_record({**record, "schema_version": 1})
+    with pytest.raises(ValueError, match="does not match the schema"):
+        validate_run_record({**record, "schema_version": 3})
+
+
+@pytest.mark.parametrize(
+    "environment",
+    [None, {}, {"nondeterministic": False}, {"wall_seconds": 0.1}],
+)
+def test_non_llm_metrics_require_explicit_nondeterminism(environment):
+    with pytest.raises(ValueError, match="does not match the schema"):
+        build_run_record(
+            LOCAL, output_path=PATH, replay=_metrics(), environment=environment
+        )
+    record = build_run_record(
+        LOCAL, output_path=PATH, replay=EXACT, environment=environment
+    )
+    assert compare_replay(record, record)
+    record["schema_version"] = 2
+    record["replay"] = _metrics()
+    with pytest.raises(ValueError, match="does not match the schema"):
+        validate_run_record(record)
+
+
+@pytest.mark.parametrize("hosted", [False, True])
+@pytest.mark.parametrize(
+    ("actual", "matches"), [(0.4, True), (0.41, False), (None, False)]
+)
+def test_nondeterministic_non_llm_replay_checks_metrics(hosted, actual, matches):
+    def build(provenance, replay):
+        step = build_gateway(TOOL, provenance, []) if hosted else provenance
+        return build_run_record(
+            step, output_path=PATH, replay=replay, environment=ENVIRONMENT
+        )
+
+    original = build(LOCAL, _metrics())
+    candidate = build(
+        replace(LOCAL, output_sha256=hash_bytes(b"new output")),
+        _metrics(actual, tolerance=100),
+    )
+    assert compare_replay(original, candidate) is matches
+    candidate["environment"] = {**ENVIRONMENT, "nondeterministic": False}
+    with pytest.raises(ValueError, match="does not match the schema"):
+        compare_replay(original, candidate)
+
+
+@pytest.mark.parametrize("metrics", [False, True])
+def test_v2_replay_checks_pins_but_ignores_execution_metadata(metrics):
+    original = build_run_record(
+        LOCAL,
+        output_path=PATH,
+        replay=_metrics() if metrics else EXACT,
+        environment=ENVIRONMENT,
+    )
+    candidate = deepcopy(original)
+    candidate["environment"].update(
+        queue={**candidate["environment"]["queue"], "task_id": 18},
+        tracking={**candidate["environment"]["tracking"], "run_id": "e" * 32},
+        wall_seconds=2,
+    )
+    assert compare_replay(original, candidate)
+    for key, value in {
+        "commit": "c" * 40,
+        "lock_sha256": "d" * 64,
+        "command": [*candidate["environment"]["command"][:-1], "43"],
+    }.items():
+        changed = deepcopy(candidate)
+        changed["environment"][key] = value
+        assert not compare_replay(original, changed)
+        del changed["environment"][key]
+        assert not compare_replay(original, changed)
+    if not metrics:
+        candidate["provenance"]["output_sha256"] = hash_bytes(b"different")
+        assert not compare_replay(original, candidate)
+
+
+def test_llm_still_requires_metrics_and_cannot_match_non_llm_metrics():
+    original = build_run_record(
+        PROVENANCE, output_path=PATH, replay=_metrics(), environment=ENVIRONMENT
+    )
+    candidate = build_run_record(
+        LOCAL, output_path=PATH, replay=_metrics(), environment=ENVIRONMENT
+    )
+    assert compare_replay(original, original)
+    assert not compare_replay(original, candidate)
+    assert not compare_replay(candidate, original)
+    original["replay"] = EXACT
+    with pytest.raises(ValueError, match="does not match the schema"):
+        validate_run_record(original)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"unexpected": True},
+        {"commit": "main"},
+        {"lock_sha256": "b" * 63},
+        {"command": "uv run train.py"},
+        {"command": []},
+        {"command": [""]},
+        {"command": ["uv", "train.py\n"]},
+        {"command": ["uv", "--token", "sk-test-token"]},
+        {"command": ["sk-test-token"]},
+        {"wall_seconds": -1},
+        {"wall_seconds": True},
+        {"wall_seconds": float("inf")},
+        {"queue": {"system": "pueue", "task_id": 12}},
+        {"queue": {"system": "pueue", "group": "cpu", "task_id": -1}},
+        {"tracking": {"system": "mlflow", "experiment_id": "3", "run_id": ""}},
+        {"nondeterministic": "true"},
+    ],
+)
+def test_rejects_malformed_environment_without_echoing_it(change):
+    with pytest.raises(ValueError, match="Run record") as error:
+        build_run_record(
+            LOCAL, output_path=PATH, replay=EXACT, environment={**ENVIRONMENT, **change}
+        )
+    assert "sk-test-token" not in str(error.value)

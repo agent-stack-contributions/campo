@@ -4,7 +4,7 @@
   "description": "One step of a task run, stored as a Paperclip issue document. Store output bytes separately.",
   "properties": {
     "schema_version": {
-      "const": 1
+      "enum": [1, 2]
     },
     "output_path": {
       "oneOf": [
@@ -66,6 +66,9 @@
           }
         }
       ]
+    },
+    "environment": {
+      "$ref": "#/$defs/environment"
     }
   },
   "type": "object",
@@ -88,14 +91,14 @@
       "type": "string",
       "pattern": "^[a-z0-9][a-z0-9-]{0,62}$(?![\\s\\S])",
       "not": {
-        "pattern": "(?:^|[^A-Za-z0-9])(?:[sS][kK]-[A-Za-z0-9_-]+|[gG][hH][pP]_[A-Za-z0-9]+|[gG][iI][tT][hH][uU][bB]_[pP][aA][tT]_[A-Za-z0-9_]+|[aA][pP][iI][-_][kK][eE][yY][-_][A-Za-z0-9_-]+|[bB][eE][aA][rR][eE][rR][-_][A-Za-z0-9_-]+|AKIA[A-Z0-9]{16})"
+        "$ref": "#/$defs/credentialLike"
       }
     },
     "identifier": {
       "type": "string",
       "pattern": "^[A-Za-z0-9._:/@+~-]{1,200}$(?![\\s\\S])",
       "not": {
-        "pattern": "(?:^|[^A-Za-z0-9])(?:[sS][kK]-[A-Za-z0-9_-]+|[gG][hH][pP]_[A-Za-z0-9]+|[gG][iI][tT][hH][uU][bB]_[pP][aA][tT]_[A-Za-z0-9_]+|[aA][pP][iI][-_][kK][eE][yY][-_][A-Za-z0-9_-]+|[bB][eE][aA][rR][eE][rR][-_][A-Za-z0-9_-]+|AKIA[A-Z0-9]{16})"
+        "$ref": "#/$defs/credentialLike"
       }
     },
     "cliVersion": {
@@ -106,7 +109,7 @@
       "type": "string",
       "pattern": "^/opt/files/outputs/(?:(?!\\.{1,2}(?:/|$))[A-Za-z0-9._-]+/)*(?!\\.{1,2}$)[A-Za-z0-9._-]+$(?![\\s\\S])",
       "not": {
-        "pattern": "(?:^|[^A-Za-z0-9])(?:[sS][kK]-[A-Za-z0-9_-]+|[gG][hH][pP]_[A-Za-z0-9]+|[gG][iI][tT][hH][uU][bB]_[pP][aA][tT]_[A-Za-z0-9_]+|[aA][pP][iI][-_][kK][eE][yY][-_][A-Za-z0-9_-]+|[bB][eE][aA][rR][eE][rR][-_][A-Za-z0-9_-]+|AKIA[A-Z0-9]{16})"
+        "$ref": "#/$defs/credentialLike"
       }
     },
     "provenance": {
@@ -269,9 +272,100 @@
           }
         }
       }
+    },
+    "credentialLike": {
+      "pattern": "(?:^|[^A-Za-z0-9])(?:[sS][kK]-[A-Za-z0-9_-]+|[gG][hH][pP]_[A-Za-z0-9]+|[gG][iI][tT][hH][uU][bB]_[pP][aA][tT]_[A-Za-z0-9_]+|[aA][pP][iI][-_][kK][eE][yY][-_][A-Za-z0-9_-]+|[bB][eE][aA][rR][eE][rR][-_][A-Za-z0-9_-]+|AKIA[A-Z0-9]{16})"
+    },
+    "environment": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "commit": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{40}$(?![\\s\\S])"
+        },
+        "command": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/commandArgument"
+          },
+          "prefixItems": [
+            {
+              "minLength": 1,
+              "$ref": "#/$defs/commandArgument"
+            }
+          ]
+        },
+        "nondeterministic": {
+          "type": "boolean"
+        },
+        "lock_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "queue": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["system", "group", "task_id"],
+          "properties": {
+            "system": {
+              "const": "pueue"
+            },
+            "group": {
+              "$ref": "#/$defs/identifier"
+            },
+            "task_id": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "tracking": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["system", "experiment_id", "run_id"],
+          "properties": {
+            "system": {
+              "const": "mlflow"
+            },
+            "experiment_id": {
+              "$ref": "#/$defs/identifier"
+            },
+            "run_id": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$(?![\\s\\S])"
+            }
+          }
+        },
+        "wall_seconds": {
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    },
+    "commandArgument": {
+      "type": "string",
+      "pattern": "^[^\\u0000-\\u001f\\u007f]*$(?![\\s\\S])",
+      "not": {
+        "$ref": "#/$defs/credentialLike"
+      }
     }
   },
   "allOf": [
+    {
+      "if": {
+        "properties": {
+          "schema_version": {
+            "const": 1
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "environment": false
+        }
+      }
+    },
     {
       "if": {
         "anyOf": [
@@ -313,11 +407,26 @@
         }
       },
       "else": {
-        "properties": {
-          "replay": {
-            "properties": {
-              "mode": {
-                "const": "exact"
+        "if": {
+          "required": ["environment"],
+          "properties": {
+            "environment": {
+              "required": ["nondeterministic"],
+              "properties": {
+                "nondeterministic": {
+                  "const": true
+                }
+              }
+            }
+          }
+        },
+        "else": {
+          "properties": {
+            "replay": {
+              "properties": {
+                "mode": {
+                  "const": "exact"
+                }
               }
             }
           }
