@@ -18,6 +18,7 @@ from control_plane.sandbox import (
     cache,
     compute,
     delivery,
+    experiments,
     file_checks,
     forge,
     guest_network,
@@ -33,8 +34,12 @@ from control_plane.sandbox import (
     tool_delivery,
     vault,
 )
-from control_plane.sandbox.health import check_hermes_model, check_hermes_route
-from control_plane.sandbox.services import FORGEJO_HEALTH_PATH, Api
+from control_plane.sandbox.health import (
+    check_hermes_model,
+    check_hermes_route,
+    require_idle,
+)
+from control_plane.sandbox.services import FORGEJO_HEALTH_PATH
 
 
 def inventory() -> dict[str, Any]:
@@ -194,16 +199,11 @@ def apply_slot_settings(vars_: dict[str, Any], tools: Path) -> None:
         for uid, _, _ in team.slots(install.PRIVATE)
         for suffix in ("", "-dashboard")
     ]
-    services.extend(compute.active_services(install.PRIVATE))
-    if services:
-        scoped = vars_ | {
-            "stack_components": {"paperclip": vars_["stack_components"]["paperclip"]},
-            "stack_sensitive": {"paperclip": vars_["stack_sensitive"]["paperclip"]},
-            "stack_apply_services": services,
-        }
-        install.play(
-            scoped, tools=tools, inventory=install.PRIVATE / "team-inventory.json"
-        )
+    services.extend(
+        compute.active_services(install.PRIVATE)
+        + experiments.active_services(install.PRIVATE)
+    )
+    team.apply_slot_settings(install.PRIVATE, vars_, tools, services)
 
 
 def model_only(request: dict[str, Any]) -> None:
@@ -211,7 +211,10 @@ def model_only(request: dict[str, Any]) -> None:
     compute.stop_disabled(install.PRIVATE, install.STATE, request)
     packages_changed = configure_packages(request)
     compute.reconcile(install.ROOT, install.PRIVATE, install.STATE, vars_, request)
-    packages_changed |= compute.pending(install.PRIVATE).exists()
+    exp_pending = experiments.apply_and_provision(
+        install.PRIVATE, install.STATE, request
+    )
+    packages_changed |= compute.pending(install.PRIVATE).exists() or exp_pending
     hermes = vars_["stack_components"]["hermes"]
     approvals_changed = hermes.get("approvals") != approvals.mode(install.PRIVATE)
     hermes["approvals"] = approvals.mode(install.PRIVATE)
@@ -244,6 +247,7 @@ def model_only(request: dict[str, Any]) -> None:
     tools = tools_for(install.ROOT)
     configure_models(scoped, tools, request, packages_changed=packages_changed)
     compute.pending(install.PRIVATE).unlink(missing_ok=True)
+    experiments.finish_apply(install.PRIVATE)
     install.play(
         scoped, tools=tools, inventory=install.PRIVATE / "model-inventory.json"
     )
@@ -272,6 +276,7 @@ def vault_only(request: dict[str, Any]) -> None:
             research_vault=vault.research_vault(request),
         )
     compute.reconcile(install.ROOT, install.PRIVATE, install.STATE, vars_, request)
+    experiments.apply_and_provision(install.PRIVATE, install.STATE, request)
     tools = tools_for(install.ROOT)
     install.play(
         vars_ | {"stack_components": components, "stack_sensitive": sensitive},
@@ -281,6 +286,7 @@ def vault_only(request: dict[str, Any]) -> None:
     if request["model"]:
         apply_slot_settings(vars_, tools)
         compute.pending(install.PRIVATE).unlink(missing_ok=True)
+        experiments.finish_apply(install.PRIVATE)
         # Re-enroll here: model_only returns early when models are unchanged.
         lead_access.re_enroll(
             install.PRIVATE,
@@ -294,7 +300,7 @@ def vault_only(request: dict[str, Any]) -> None:
         verify(vars_, request)
 
 
-def stage_upgrade(request: dict[str, Any]) -> None:
+def stage_upgrade(request: dict[str, Any]) -> None:  # noqa: PLR0915 -- ordered upgrade steps
     tools = install.ROOT.parent / "inputs"
     metadata = json.loads((tools / "manifest.json").read_text())
     _, proxy = cache.manifests(tools / "venv/bin/python")
@@ -349,6 +355,7 @@ def stage_upgrade(request: dict[str, Any]) -> None:
         )
     configure_packages(request)
     compute.reconcile(install.ROOT, install.PRIVATE, install.STATE, vars_, request)
+    experiments.apply_and_provision(install.PRIVATE, install.STATE, request)
     install.play(
         vars_,
         "deploy",
@@ -356,6 +363,7 @@ def stage_upgrade(request: dict[str, Any]) -> None:
         inventory=install.PRIVATE / "upgrade.json",
     )
     compute.pending(install.PRIVATE).unlink(missing_ok=True)
+    experiments.finish_apply(install.PRIVATE)
     if model:
         forge_endpoint = vars_["stack_components"]["forgejo"]["endpoint"]
         finish_team_upgrade(forge_endpoint, changed)
@@ -398,23 +406,6 @@ def finish_team_upgrade(forge_endpoint: str, default_changed: bool) -> None:
 configure_packages = guest_network.configure_packages
 
 
-def require_idle(ports: dict[str, int]) -> None:
-    # Only called from "idle" on a running sandbox, never on snapshot recovery.
-    api = Api(f"http://127.0.0.1:{ports['paperclip']}")
-    api.call(
-        "/api/auth/sign-in/email",
-        {
-            "email": install.EMAIL,
-            "password": (install.PRIVATE / "paperclip-password").read_text().strip(),
-        },
-    )
-    for company in api.call("/api/companies"):
-        if api.call(f"/api/companies/{company['id']}/live-runs"):
-            raise RuntimeError(
-                "Wait for active Paperclip runs to finish before upgrading."
-            )
-
-
 def install_sandbox(request: dict[str, Any], image: str | None) -> None:
     install.main(
         request["ports"],
@@ -423,6 +414,7 @@ def install_sandbox(request: dict[str, Any], image: str | None) -> None:
         request,
         image=image,
     )
+    experiments.ensure_worker_users(install.PRIVATE)
     verify(inventory(), request)
     if request.get("model"):
         settings.atomic_json(install.PRIVATE / "verified-model.json", request["model"])
@@ -461,7 +453,11 @@ def main(mode: str, request: dict[str, Any]) -> None:
             if bundle.reuse(install.ROOT.parent, previous):
                 print("ready")
         case "idle":
-            require_idle(request["ports"])
+            require_idle(
+                request["ports"]["paperclip"],
+                install.EMAIL,
+                install.PRIVATE / "paperclip-password",
+            )
         case "preflight":
             bundle.admit(install.ROOT.parent)
         case _:

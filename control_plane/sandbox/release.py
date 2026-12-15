@@ -89,7 +89,11 @@ def check_optional_features(
     hosted: dict[str, Any],
 ) -> None:
     """An older guest must not silently ignore new settings or leave them in place."""
-    features = {"network_zones": "network zones", "compute": "compute"}
+    features = {
+        "network_zones": "network zones",
+        "compute": "compute",
+        "experiments": "experiments",
+    }
     requested = [name for name in features if name in (desired | previous)]
     if hosted or previous.get("project_tools"):
         features["tool_delivery"] = "hosted tool delivery"

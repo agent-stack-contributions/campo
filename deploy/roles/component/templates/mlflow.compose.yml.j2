@@ -3,7 +3,7 @@ services:
     build:
       context: {{ component_root | to_json }}
       dockerfile: Dockerfile
-    command: [mlflow, server, --app-name, basic-auth, --host, 0.0.0.0, --port, '5000', --backend-store-uri, sqlite:////data/mlflow.db, --default-artifact-root, /data/artifacts]
+    command: [mlflow, server, --app-name, basic-auth, --host, 0.0.0.0, --port, '5000', --backend-store-uri, sqlite:////data/mlflow.db, --artifacts-destination, /data/artifacts]
     env_file: [.env]
     environment:
       MLFLOW_AUTH_CONFIG_PATH: /run/private/auth.ini

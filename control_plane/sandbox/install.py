@@ -16,6 +16,7 @@ from control_plane.sandbox import (
     approvals,
     capacity,
     compute,
+    experiments,
     guest_network,
     install_hermes,
     install_inventory,
@@ -339,6 +340,7 @@ def first_install(
                 mounts=vault.worker_paths(STATE, inventory),
             )
             compute.render_for_install(ROOT, PRIVATE, STATE, inventory, deployment)
+            experiments.render_for_install(PRIVATE, deployment)
     with step("services", "Starting Paperclip, Forgejo and Zulip"):
         if model is None:
             inventory["stack_components"]["paperclip"].pop("ca_bundle_file")

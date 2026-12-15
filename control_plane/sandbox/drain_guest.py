@@ -216,14 +216,20 @@ def stop_services(marker: Path, server: str) -> None:
     dash = dashboards()
     db = containers("db")
     jobs = containers("jobs")
+    mlflow = containers("mlflow")
     # Stop server first so Paperclip flushes and stops accepting runs, then the
-    # relay halves and dashboards, then the gateways, then the queue and db.
-    # Resume cannot simply reverse stop order: gateways share server's network
-    # namespace, a relay's server half also shares Paperclip's, its slot half
-    # shares the slot gateway's, and dashboards share their slot's namespace, so
-    # start must run db -> server -> gateways -> relays -> dashboards.
-    stop_groups = [group for group in ([server], dash, relay, gw, jobs, db) if group]
-    start_groups = [group for group in (db, [server], jobs, gw, relay, dash) if group]
+    # relay halves and dashboards, then the gateways, then the queue, mlflow,
+    # and db. Resume cannot simply reverse stop order: gateways share server's
+    # network namespace, a relay's server half also shares Paperclip's, its slot
+    # half shares the slot gateway's, and dashboards share their slot's
+    # namespace, so start must run db -> server -> mlflow/jobs -> gateways ->
+    # relays -> dashboards.
+    stop_groups = [
+        group for group in ([server], dash, relay, gw, jobs, mlflow, db) if group
+    ]
+    start_groups = [
+        group for group in (db, [server], mlflow, jobs, gw, relay, dash) if group
+    ]
     pending = marker.with_suffix(".tmp")
     pending.write_text(json.dumps({"start": start_groups}))
     pending.replace(marker)

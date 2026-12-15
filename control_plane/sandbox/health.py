@@ -18,6 +18,7 @@ from control_plane.sandbox import models as model_routes
 from control_plane.sandbox.services import (
     CHAT,
     FORGEJO_HEALTH_PATH,
+    Api,
     ApiError,
     container,
     docker,
@@ -136,9 +137,9 @@ def wait_endpoint(
     wait(
         f"{service} on host port {port}",
         lambda: read_endpoint(host, port, path, context),
-        lambda result: result.get(key) == expected
-        if expected
-        else bool(result.get(key)),
+        lambda result: (
+            result.get(key) == expected if expected else bool(result.get(key))
+        ),
         timeout=timeout,
     )
 
@@ -384,3 +385,17 @@ def require_model(models: object, name: str, address: str) -> None:
         raise RuntimeError(
             f"{address}/v1/models does not list {name}. Check the model name and port."
         )
+
+
+def require_idle(port: int, email: str, password_file: Path) -> None:
+    """Refuse upgrade while any Paperclip company has live runs."""
+    api = Api(f"http://127.0.0.1:{port}")
+    api.call(
+        "/api/auth/sign-in/email",
+        {"email": email, "password": password_file.read_text().strip()},
+    )
+    for company in api.call("/api/companies"):
+        if api.call(f"/api/companies/{company['id']}/live-runs"):
+            raise RuntimeError(
+                "Wait for active Paperclip runs to finish before upgrading."
+            )

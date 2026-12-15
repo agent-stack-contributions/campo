@@ -345,6 +345,22 @@ use one fewer CPU than the VM has. Use at least two VM CPUs with those limits, o
 `cpu` job at a time without those limits. Sandbox doctor shows the number of jobs
 waiting and the total time Docker has throttled the runner, in microseconds.
 
+### Private MLflow experiment tracking
+
+To run an opt-in MLflow tracking server inside the private sandbox network, set
+`experiments.mlflow` to `true`. Sandboxes leave experiment tracking off by default.
+
+```yaml
+experiments:
+  mlflow: true
+```
+
+MLflow runs on the private `campo-team` bridge (`http://mlflow:5000`) with basic
+authentication and `--artifacts-destination /data/artifacts`. Private-zone workers
+receive `MLFLOW_TRACKING_URI`, `MLFLOW_TRACKING_USERNAME`, and
+`MLFLOW_TRACKING_PASSWORD` automatically. Workers in `network_zones.research` receive no
+tracking credentials and can't reach MLflow.
+
 ## Hosted tools for sandbox projects
 
 Use `project_tools` to declare what a project's code can call, apart from the models
