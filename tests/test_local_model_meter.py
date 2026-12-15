@@ -5,7 +5,7 @@ from __future__ import annotations
 import http.client
 import json
 import threading
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -294,6 +294,7 @@ def test_non_200_metered_response_releases_concurrency_slot() -> None:
         [
             EnergyReading(1_000_000, 1, "nvml_energy_mj"),
             EnergyReading(2_000_000, 1, "nvml_energy_mj"),
+            EnergyReading(2_000_000, 1, "nvml_energy_mj"),
             EnergyReading(5_600_000, 1, "nvml_energy_mj"),
         ]
     )
@@ -334,6 +335,115 @@ def test_non_200_metered_response_releases_concurrency_slot() -> None:
         conn.close()
         assert resp.status == 200
         assert body["usage"]["cost_details"]["concurrency_share"] == pytest.approx(1.0)
+    finally:
+        meter.shutdown()
+        meter.server_close()
+        upstream.shutdown()
+        upstream.server_close()
+
+
+def test_overlapping_requests_sum_to_exact_measured_energy_and_cost() -> None:
+    """When request A outlives request B, A + B must equal the exact total delta."""
+    a_entered = threading.Event()
+    b_finished = threading.Event()
+
+    class _CoordinatedUpstream(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            req = json.loads(self.rfile.read(length).decode())
+            if req.get("tag") == "A":
+                a_entered.set()
+                assert b_finished.wait(timeout=5)
+            body = json.dumps(
+                {
+                    "id": f"chatcmpl-{req.get('tag')}",
+                    "choices": [{"message": {"role": "assistant", "content": "ok"}}],
+                    "usage": {
+                        "prompt_tokens": 10,
+                        "completion_tokens": 2,
+                        "total_tokens": 12,
+                    },
+                }
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    upstream = ThreadingHTTPServer(("127.0.0.1", 0), _CoordinatedUpstream)
+    threading.Thread(target=upstream.serve_forever, daemon=True).start()
+
+    # Exact deterministic timeline:
+    # t=0 (E=0): A starts; t=10 (E=100M): B starts; t=20 (E=200M): B ends; t=30 (E=300M): A ends.
+    times = iter([0.0, 10.0, 20.0, 30.0])
+    energies = iter(
+        [
+            EnergyReading(0, 1, "nvml_energy_mj"),
+            EnergyReading(100_000_000, 1, "nvml_energy_mj"),
+            EnergyReading(200_000_000, 1, "nvml_energy_mj"),
+            EnergyReading(300_000_000, 1, "nvml_energy_mj"),
+        ]
+    )
+    config = MeterConfig(
+        upstream_url=f"http://127.0.0.1:{upstream.server_port}",
+        electricity_per_kwh=0.36,
+        listen=("127.0.0.1", 0),
+        hardware_allocation_per_hour=3.60,
+        currency_to_usd=1.0,
+    )
+    meter = LocalMeterServer(
+        config,
+        energy_reader=lambda: next(energies),
+        clock=lambda: next(times),
+    )
+    threading.Thread(target=meter.serve_forever, daemon=True).start()
+
+    results: dict[str, dict[str, Any]] = {}
+
+    def call(tag: str) -> None:
+        conn = http.client.HTTPConnection("127.0.0.1", meter.server_port, timeout=5)
+        conn.request(
+            "POST",
+            "/v1/chat/completions",
+            body=json.dumps({"model": "local-test", "tag": tag}).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        results[tag] = json.loads(conn.getresponse().read().decode())
+        conn.close()
+
+    try:
+        thread_a = threading.Thread(target=call, args=("A",))
+        thread_a.start()
+        assert a_entered.wait(timeout=5)
+        call("B")
+        b_finished.set()
+        thread_a.join(timeout=5)
+        assert not thread_a.is_alive()
+
+        usage_a = results["A"]["usage"]
+        usage_b = results["B"]["usage"]
+        expected_total = calculate_request_cost(
+            config,
+            duration_seconds=30.0,
+            start_energy_mj=0,
+            end_energy_mj=300_000_000,
+            concurrency_share=1.0,
+        )
+        assert expected_total is not None
+        assert usage_a["cost_details"]["concurrency_share"] == pytest.approx(
+            25.0 / 30.0
+        )
+        assert usage_b["cost_details"]["concurrency_share"] == pytest.approx(0.5)
+        assert usage_a["cost_details"]["energy_kwh"] + usage_b["cost_details"][
+            "energy_kwh"
+        ] == pytest.approx(expected_total.energy_kwh)
+        assert usage_a["cost"] + usage_b["cost"] == pytest.approx(
+            expected_total.total_usd
+        )
     finally:
         meter.shutdown()
         meter.server_close()

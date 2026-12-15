@@ -7,12 +7,13 @@ import json
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import urlsplit
 
 from control_plane.local_meter.nvml import EnergyReading, NvmlReader
-from control_plane.local_meter.pricing import MeterConfig, calculate_request_cost
+from control_plane.local_meter.pricing import MeterConfig, calculate_attributed_cost
 
 METERED_PATHS = ("/v1/chat/completions", "/v1/completions", "/v1/responses")
 HOP_BY_HOP = frozenset(
@@ -29,23 +30,95 @@ HOP_BY_HOP = frozenset(
 )
 
 
-class _ConcurrencyTracker:
-    """Track overlapping metered requests so shared GPU energy is not double-counted."""
+@dataclass
+class _ActiveSpan:
+    """Mutable energy and time accumulator for one in-flight metered request."""
 
-    def __init__(self) -> None:
+    start_time: float
+    attributed_seconds: float = 0.0
+    attributed_energy_mj: float = 0.0
+    energy_valid: bool = True
+
+
+@dataclass(frozen=True)
+class MeteredSpan:
+    """Settled energy and wall-time slice attributed to one finished request."""
+
+    wall_seconds: float
+    attributed_seconds: float
+    attributed_energy_mj: float | None
+
+
+class _EnergyLedger:
+    """Split each GPU energy and wall-time sub-interval across active requests.
+
+    Whenever any metered request starts or ends, the ledger reads the monotonic
+    clock and cumulative NVML energy counter and divides the elapsed sub-interval
+    equally among all requests active during that slice. Summed attributed energy
+    and time across overlapping requests therefore equal the exact measured delta.
+    """
+
+    def __init__(
+        self,
+        read_energy: Callable[[], EnergyReading | None],
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
         self._lock = threading.Lock()
-        self._active = 0
+        self._read_energy = read_energy
+        self._clock = clock
+        self._active: list[_ActiveSpan] = []
+        self._last_time: float = 0.0
+        self._last_energy_mj: int | None = None
 
-    def enter(self) -> int:
-        with self._lock:
-            self._active += 1
-            return self._active
+    def _advance_locked(self) -> tuple[float, int | None]:
+        now_time = self._clock()
+        reading = self._read_energy()
+        now_mj = reading.total_millijoules if reading is not None else None
+        count = len(self._active)
+        if count > 0:
+            delta_seconds = max(now_time - self._last_time, 0.0)
+            share_seconds = delta_seconds / count
+            valid_delta = (
+                self._last_energy_mj is not None
+                and now_mj is not None
+                and now_mj >= self._last_energy_mj
+            )
+            share_mj = (
+                (now_mj - self._last_energy_mj) / count
+                if valid_delta
+                and now_mj is not None
+                and self._last_energy_mj is not None
+                else None
+            )
+            for span in self._active:
+                span.attributed_seconds += share_seconds
+                if share_mj is None:
+                    span.energy_valid = False
+                else:
+                    span.attributed_energy_mj += share_mj
+        self._last_time = now_time
+        self._last_energy_mj = now_mj
+        return now_time, now_mj
 
-    def leave(self) -> int:
+    def enter(self) -> _ActiveSpan:
         with self._lock:
-            observed = max(self._active, 1)
-            self._active = max(self._active - 1, 0)
-            return observed
+            now_time, now_mj = self._advance_locked()
+            span = _ActiveSpan(start_time=now_time, energy_valid=now_mj is not None)
+            self._active.append(span)
+            return span
+
+    def leave(self, span: _ActiveSpan) -> MeteredSpan:
+        with self._lock:
+            now_time, _ = self._advance_locked()
+            if span in self._active:
+                self._active.remove(span)
+            return MeteredSpan(
+                wall_seconds=max(now_time - span.start_time, 0.0),
+                attributed_seconds=span.attributed_seconds,
+                attributed_energy_mj=(
+                    span.attributed_energy_mj if span.energy_valid else None
+                ),
+            )
 
 
 def inject_cost_into_json(body: bytes, cost_fields: dict[str, Any] | None) -> bytes:
@@ -96,16 +169,17 @@ class LocalMeterServer(ThreadingHTTPServer):
         self,
         config: MeterConfig,
         energy_reader: Callable[[], EnergyReading | None] | None = None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.config = config
         if energy_reader is not None:
             self._nvml: NvmlReader | None = None
-            self.read_energy: Callable[[], EnergyReading | None] = energy_reader
+            read_energy: Callable[[], EnergyReading | None] = energy_reader
         else:
             nvml = NvmlReader(config.power.gpu_indices)
             self._nvml = nvml
-            self.read_energy = nvml.read_energy_mj
-        self.concurrency = _ConcurrencyTracker()
+            read_energy = nvml.read_energy_mj
+        self.ledger = _EnergyLedger(read_energy, clock=clock)
         self.upstream = urlsplit(config.upstream_url)
         super().__init__(config.listen, _MeterHandler)
 
@@ -144,17 +218,16 @@ class _MeterHandler(BaseHTTPRequestHandler):
         }
         headers["Accept-Encoding"] = "identity"
 
-        start_time = time.monotonic()
-        start_energy = self.server.read_energy() if metered else None
-        entered = self.server.concurrency.enter() if metered else 1
-        released = not metered
+        span = self.server.ledger.enter() if metered else None
+        settled_span: MeteredSpan | None = None
 
-        def release_slot() -> int:
-            nonlocal released
-            if released:
-                return max(entered, 1)
-            released = True
-            return max(entered, self.server.concurrency.leave())
+        def finish_span() -> MeteredSpan | None:
+            nonlocal settled_span
+            if span is None:
+                return None
+            if settled_span is None:
+                settled_span = self.server.ledger.leave(span)
+            return settled_span
 
         conn = self._open_upstream()
         try:
@@ -165,18 +238,14 @@ class _MeterHandler(BaseHTTPRequestHandler):
             is_sse = metered and "text/event-stream" in content_type.lower()
 
             def settle_cost() -> dict[str, Any] | None:
-                observed = release_slot()
-                if not metered or resp.status != 200:
+                result = finish_span()
+                if not metered or resp.status != 200 or result is None:
                     return None
-                end_energy = self.server.read_energy()
-                cost = calculate_request_cost(
+                cost = calculate_attributed_cost(
                     self.server.config,
-                    duration_seconds=time.monotonic() - start_time,
-                    start_energy_mj=(
-                        start_energy.total_millijoules if start_energy else None
-                    ),
-                    end_energy_mj=end_energy.total_millijoules if end_energy else None,
-                    concurrency_share=1.0 / observed,
+                    attributed_seconds=result.attributed_seconds,
+                    attributed_energy_mj=result.attributed_energy_mj,
+                    wall_seconds=result.wall_seconds,
                 )
                 return cost.to_usage_fields() if cost else None
 
@@ -196,7 +265,7 @@ class _MeterHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(msg)
         finally:
-            release_slot()
+            finish_span()
             conn.close()
 
     def _write_response(self, resp: http.client.HTTPResponse, body: bytes) -> None:

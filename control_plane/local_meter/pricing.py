@@ -107,34 +107,30 @@ class RequestCost:
         }
 
 
-def calculate_request_cost(
+def calculate_attributed_cost(
     config: MeterConfig,
     *,
-    duration_seconds: float,
-    start_energy_mj: int | None,
-    end_energy_mj: int | None,
-    concurrency_share: float = 1.0,
+    attributed_seconds: float,
+    attributed_energy_mj: float | None,
+    wall_seconds: float,
 ) -> RequestCost | None:
-    """Compute electricity + hardware wear USD for a request.
+    """Compute electricity + hardware wear USD from already-split time and energy.
 
-    Returns None when neither a valid monotonic hardware energy delta nor
-    fallback_watts is available, so unmetered intervals stay honestly unknown.
+    Used by the live proxy ledger, which splits each measured sub-interval equally
+    across all overlapping requests so summed attributed energy never exceeds the
+    measured GPU energy delta.
     """
-    if duration_seconds < 0 or concurrency_share <= 0:
+    if attributed_seconds < 0 or wall_seconds < 0:
         return None
     gpu_kwh: float | None = None
     power_source: str | None = None
-    if (
-        start_energy_mj is not None
-        and end_energy_mj is not None
-        and end_energy_mj >= start_energy_mj
-    ):
-        gpu_kwh = (end_energy_mj - start_energy_mj) / MILLIJOULES_PER_KWH
+    if attributed_energy_mj is not None and attributed_energy_mj >= 0:
+        gpu_kwh = attributed_energy_mj / MILLIJOULES_PER_KWH
         power_source = "nvml_energy_mj"
     elif config.power.fallback_watts is not None:
         gpu_kwh = (
             config.power.fallback_watts
-            * duration_seconds
+            * attributed_seconds
             / (WATTS_PER_KW * SECONDS_PER_HOUR)
         )
         power_source = "configured_fallback_watts"
@@ -143,27 +139,55 @@ def calculate_request_cost(
 
     overhead_kwh = (
         config.power.system_overhead_watts
-        * duration_seconds
+        * attributed_seconds
         / (WATTS_PER_KW * SECONDS_PER_HOUR)
     )
-    wall_kwh = (
-        (gpu_kwh + overhead_kwh) / config.power.psu_efficiency
-    ) * concurrency_share
+    wall_kwh = (gpu_kwh + overhead_kwh) / config.power.psu_efficiency
     electricity_usd = wall_kwh * config.electricity_per_kwh * config.currency_to_usd
     hardware_wear_usd = (
-        (duration_seconds / SECONDS_PER_HOUR)
+        (attributed_seconds / SECONDS_PER_HOUR)
         * config.hardware_allocation_per_hour
         * config.currency_to_usd
-        * concurrency_share
     )
+    share = (attributed_seconds / wall_seconds) if wall_seconds > 0 else 1.0
     return RequestCost(
         total_usd=electricity_usd + hardware_wear_usd,
         electricity_usd=electricity_usd,
         hardware_wear_usd=hardware_wear_usd,
         energy_kwh=wall_kwh,
-        duration_seconds=duration_seconds,
-        concurrency_share=concurrency_share,
+        duration_seconds=wall_seconds,
+        concurrency_share=share,
         power_source=power_source,
+    )
+
+
+def calculate_request_cost(
+    config: MeterConfig,
+    *,
+    duration_seconds: float,
+    start_energy_mj: int | None,
+    end_energy_mj: int | None,
+    concurrency_share: float = 1.0,
+) -> RequestCost | None:
+    """Compute electricity + hardware wear USD for a single-interval request.
+
+    Returns None when neither a valid monotonic hardware energy delta nor
+    fallback_watts is available, so unmetered intervals stay honestly unknown.
+    """
+    if duration_seconds < 0 or concurrency_share <= 0:
+        return None
+    attributed_energy_mj: float | None = None
+    if (
+        start_energy_mj is not None
+        and end_energy_mj is not None
+        and end_energy_mj >= start_energy_mj
+    ):
+        attributed_energy_mj = (end_energy_mj - start_energy_mj) * concurrency_share
+    return calculate_attributed_cost(
+        config,
+        attributed_seconds=duration_seconds * concurrency_share,
+        attributed_energy_mj=attributed_energy_mj,
+        wall_seconds=duration_seconds,
     )
 
 
