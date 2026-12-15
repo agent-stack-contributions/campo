@@ -1,0 +1,60 @@
+Upstream: none yet; provider-reported usage.cost settlement for custom gateways
+Carried: Campo addition on top of Hermes base revision caafe5389ae585ef77387a962aee05b1bcf17029
+
+OpenRouter (including through LiteLLM) and metered local or custom OpenAI
+gateways attach the exact per-request USD cost on ``response.usage.cost`` (or
+``cost_details.upstream_inference_cost``). When Hermes talks to a sandbox gateway
+under ``provider="custom"``, catalog lookup returns ``unknown`` even though the
+response already carried the billed or metered price. Honor finite non-negative
+``usage.cost`` as ``status="actual"`` after ``subscription_included`` routes so
+subscription traffic is never misbooked as pay-per-use spend; unmetered routes
+remain ``unknown`` so electricity and hardware costs are never faked as $0.00.
+
+diff --git a/agent/usage_pricing.py b/agent/usage_pricing.py
+index 7a8b9c1..9e3f1b2 100644
+--- a/agent/usage_pricing.py
++++ b/agent/usage_pricing.py
+@@ -795,21 +795,43 @@ def _unknown_cost(source: CostSource, *notes: str) -> CostResult:
+     return CostResult(amount_usd=None, status="unknown", source=source, label="n/a", notes=notes)
+ 
+ 
++def _reported_usage_cost(usage: CanonicalUsage) -> Optional[CostResult]:
++    """Read exact provider- or gateway-reported USD from ``response.usage.cost``."""
++    raw = usage.raw_usage
++    if not isinstance(raw, dict):
++        return None
++    value = raw.get("cost")
++    if value is None and isinstance(raw.get("cost_details"), dict):
++        value = raw["cost_details"].get("upstream_inference_cost")
++    amount = _to_decimal(value)
++    if amount is None or not amount.is_finite() or amount < 0:
++        return None
++    return CostResult(
++        amount_usd=amount, status="actual", source="provider_cost_api",
++        label=format_cost_label(amount), pricing_version="usage-reported",
++    )
++
++
+ def estimate_usage_cost(
+     model_name: str, usage: CanonicalUsage, *, provider: Optional[str] = None,
+     base_url: Optional[str] = None, api_key: Optional[str] = None,
+ ) -> CostResult:
+     from providers import get_provider_profile
+     profile = get_provider_profile(provider or '')
+     reported = profile.get_usage_cost(model_name, usage) if profile else None
+     if reported is not None:
+         return reported
+     route = resolve_billing_route(model_name, provider=provider, base_url=base_url)
+     if route.billing_mode == "subscription_included":
+         return CostResult(
+             amount_usd=_ZERO, status="included", source="none", label="included",
+             pricing_version="included-route", notes=(_INCLUDED_NOTE,),
+         )
++    # Checked after subscription_included so subscription traffic cannot be
++    # misbooked as extra pay-per-use spend if a proxy attaches shadow cost.
++    usage_reported = _reported_usage_cost(usage)
++    if usage_reported is not None:
++        return usage_reported
+ 
+     entry = get_pricing_entry(model_name, provider=provider, base_url=base_url, api_key=api_key)
+     if route.provider == "anthropic" and _served_fast(usage):

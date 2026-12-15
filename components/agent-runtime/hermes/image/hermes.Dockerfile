@@ -8,6 +8,7 @@ RUN mkdir -p /opt/agent-plugins && ln -s /opt/board/zulip /opt/agent-plugins/zul
 COPY LICENSE /usr/share/licenses/hermes-zulip-adapter/LICENSE
 COPY --chown=1000:1000 hermes-otel.git/ /opt/vendor/hermes-otel.git/
 COPY gateway/ /opt/hermes/gateway/
+COPY agent/ /opt/hermes/agent/
 ARG CLAUDE_CODE_URL
 ARG CLAUDE_CODE_SHA256
 ARG CLAUDE_PLUGIN_ARCHIVE
