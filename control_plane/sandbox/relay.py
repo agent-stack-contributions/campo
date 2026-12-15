@@ -37,6 +37,16 @@ LOOPBACK = "127.0.0.1"
 # What a worker container reports to when it shares Paperclip's network.
 DEFAULT_REPORTS = 3100
 
+# Relay limits for one research slot's Paperclip traffic (dispatch, Dashboard,
+# and status reports are short REST/health calls, not bulk transfers):
+# - maxconn 256 caps one slot's concurrent sockets so a runaway worker cannot
+#   exhaust file descriptors on the shared Paperclip side.
+# - timeout connect 3s fails fast on a dead loopback/Unix-socket peer.
+# - timeout client/server 120s covers slow Paperclip dispatch handshakes and
+#   Dashboard queries; any report, dispatch, or stream idle past 120s is
+#   silently closed by HAProxy and fails the in-flight request.
+# Before changing these values, verify live dispatch, Dashboard, and report
+# round-trips across both relay halves (including any slow dispatch call).
 GLOBAL = """global
     maxconn 256
 
