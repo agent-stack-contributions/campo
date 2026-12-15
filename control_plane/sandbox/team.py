@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from control_plane.sandbox import compute, paperclip_cli, vault
+from control_plane.sandbox import compute, paperclip_cli, relay, vault
 from control_plane.sandbox.services import Api, ApiError, find_or_create
 from control_plane.sandbox.settings import atomic_json
 
@@ -22,6 +22,8 @@ REGISTRY = "hermes-runtimes.json"
 CAPACITY_SOCKET = "hermes-capacity.sock"
 FIRST_UID = 11001
 GATEWAY_PORT = 18642
+ZONE_PRIVATE = "private"
+ZONE_RESEARCH = "research"
 Slot = tuple[int, int, int]
 
 
@@ -50,6 +52,42 @@ def slot_entry(slot: Slot) -> dict[str, Any]:
     }
 
 
+def paperclip_port(directory: Path) -> int:
+    """The loopback port Paperclip listens on, as its own policy records it."""
+    policy = directory / POLICY
+    if not policy.is_file():
+        return relay.DEFAULT_REPORTS
+    url = json.loads(policy.read_text()).get("paperclipApiUrl")
+    port = urlsplit(str(url)).port if url else None
+    return int(port) if port else relay.DEFAULT_REPORTS
+
+
+def research_network() -> dict[str, Any]:
+    """The bridge a research slot joins, named for the rule that opens it."""
+    return {
+        "driver": "bridge",
+        "driver_opts": {"com.docker.network.bridge.name": relay.RESEARCH_BRIDGE},
+    }
+
+
+def place_research(
+    overlay: dict[str, Any], worker: dict[str, Any], boundary: relay.Relay
+) -> None:
+    """Move one worker onto the research bridge, behind its own relay.
+
+    Paperclip keeps the slot's gateway and Dashboard ports in its own
+    namespace, the worker keeps its own loopback, and the relay is the only
+    way between them. The worker never joins `campo-team`, so it cannot reach
+    Paperclip, Forgejo, MLflow or the queue directly.
+    """
+    worker.pop("network_mode", None)
+    worker["networks"] = [relay.RESEARCH_BRIDGE]
+    # The guest resolver, because split.nft closes the loopback stub.
+    worker["dns"] = [relay.RESEARCH_DNS]
+    worker["labels"] = {vault.ZONE_LABEL: ZONE_RESEARCH}
+    relay.attach(overlay["services"], overlay["volumes"], boundary)
+
+
 def slots(private: Path) -> list[Slot]:
     directory = private / "team"
     output = []
@@ -66,13 +104,15 @@ def workers(private: Path) -> list[str]:
     return [f"slot-{uid}" for uid, _, _ in slots(private)]
 
 
-def compose(
+def compose(  # noqa: PLR0913 -- the slot, its mounts and its zone all shape it.
     root: Path,
     private: Path,
     image: str,
     bridge: Path,
     *,
     mounts: object = None,
+    zones: dict[int, str] | None = None,
+    research_vault: str | None = None,
 ) -> dict[str, Any]:
     """Use the same store, worker and Dashboard definitions as managed installs."""
     base = root / "components/agent-runtime/hermes/hire/profile.compose.yml"
@@ -142,17 +182,34 @@ def compose(
     services: dict[str, Any] = {"server": server}
     volumes: dict[str, dict[str, Any]] = {}
     overlay = {"services": services, "volumes": volumes}
+    if research_vault is None:
+        # The saved policy is what the next apply deploys, so a first render
+        # reads the same vault without the caller having to hand it over.
+        from control_plane.sandbox import zone_placement
+
+        research_vault = vault.research_vault(zone_placement.saved_policy(team))
+    placed = zones or {}
     for slot in slots(private):
-        register_services(overlay, base, team, slot, mounts=mounts)
-    return {
-        **overlay,
-        "networks": {
-            "team-model": {
-                "driver": "bridge",
-                "driver_opts": {"com.docker.network.bridge.name": MODEL_BRIDGE},
-            }
-        },
+        register_services(
+            overlay,
+            base,
+            team,
+            slot,
+            mounts=mounts,
+            zone=placed.get(slot[0], ZONE_PRIVATE),
+            research_vault=research_vault,
+        )
+    networks: dict[str, Any] = {
+        "team-model": {
+            "driver": "bridge",
+            "driver_opts": {"com.docker.network.bridge.name": MODEL_BRIDGE},
+        }
     }
+    # The research bridge exists as soon as one slot needs it, and never for a
+    # sandbox that leaves `network_zones` out.
+    if ZONE_RESEARCH in placed.values():
+        networks[relay.RESEARCH_BRIDGE] = research_network()
+    return {**overlay, "networks": networks}
 
 
 def register_services(  # noqa: PLR0913 -- deployment inputs plus shared-folder policy
@@ -171,6 +228,13 @@ def register_services(  # noqa: PLR0913 -- deployment inputs plus shared-folder 
     supervisor = prefix + "-supervisor"
     overlay["volumes"].update({store: {}, supervisor: {}})
     services = overlay["services"]
+    if zone != ZONE_RESEARCH:
+        # A slot that leaves the research bridge keeps the relay of its old
+        # placement in the file unless both halves are dropped here. Each half
+        # borrows another container's network namespace, so leaving one behind
+        # would outlive the slot it was built for.
+        for half in (relay.slot_service(uid), relay.server_service(uid)):
+            services.pop(half, None)
     data = {
         "type": "volume",
         "source": store,
@@ -227,8 +291,12 @@ def register_services(  # noqa: PLR0913 -- deployment inputs plus shared-folder 
     vault.bind_worker(
         services[prefix], mounts, prefix, zone=zone, research_vault=research_vault
     )
-    if zone == "research":
-        services[prefix]["labels"] = {vault.ZONE_LABEL: zone}
+    if zone == ZONE_RESEARCH:
+        place_research(
+            overlay,
+            services[prefix],
+            relay.Relay(uid, port, admin_port, paperclip_port(team), team),
+        )
     elif compute.SERVICE in services:
         compute.worker(services[prefix], services[compute.SERVICE], base.parents[4])
     trust = team.parent / "zulip-trust.pem"

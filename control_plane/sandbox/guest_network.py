@@ -61,8 +61,10 @@ def save_network_access(request: dict[str, Any]) -> bool:
     Turning the setting off also records the offline marker, so the guest fails closed.
     An absent setting on a guest that never opted in changes nothing.
     """
-    from control_plane.sandbox import install
+    from control_plane.sandbox import install, zone_placement
 
+    if "network_zones" in request:
+        zone_placement.save_policy(install.PRIVATE / "team", request)
     split = install.PRIVATE / SPLIT_MARKER
     if network_zones.parse(request):
         (install.PRIVATE / OFFLINE_MARKER).touch(mode=0o600)
@@ -254,7 +256,7 @@ def ensure_loopback_name(host: str) -> None:
 
 
 def configure_packages(request: dict[str, Any]) -> bool:
-    from control_plane.sandbox import install
+    from control_plane.sandbox import install, zone_placement
 
     access_changed = install.save_network_access(request)
     configured = request.get("packages") or packages.saved(install.PRIVATE)
@@ -278,4 +280,5 @@ def configure_packages(request: dict[str, Any]) -> bool:
                 )
                 or changed
             )
+    zone_placement.reconcile(install.ROOT, install.PRIVATE, install.STATE)
     return changed

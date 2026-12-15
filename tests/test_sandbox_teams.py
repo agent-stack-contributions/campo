@@ -8,7 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from control_plane.sandbox import capacity, forge, install, team, vault
+from control_plane.sandbox import capacity, forge, install, relay, team, vault
 from control_plane.sandbox import guest as sandbox_guest
 from control_plane.sandbox.services import Api, ApiError
 
@@ -177,6 +177,57 @@ def test_capacity_deploy_mounts_the_vault_from_saved_inventory(
         for entry in services["slot-11001-dashboard"]["volumes"]
     )
     assert mount_check.call_count == int(external)
+
+
+def test_capacity_removes_the_relays_of_a_slot_leaving_research(tmp_path, monkeypatch):
+    source = Path(__file__).resolve().parents[1]
+    private = tmp_path / "private"
+    (private / "team" / "secrets").mkdir(parents=True)
+    state = tmp_path / "stack"
+    paperclip = state / "paperclip"
+    paperclip.mkdir(parents=True)
+    site = paperclip / "site.compose.yaml"
+    halves = [relay.slot_service(11001), relay.server_service(11001)]
+    site.write_text(json.dumps({"services": dict.fromkeys(halves)}))
+    overlay = private / "paperclip.compose.json"
+    overlay.write_text('{"services": {}, "volumes": {}}\n')
+    install.save_inventory({}, private / "inventory.json")
+    runs: list[list[str]] = []
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: runs.append(args[0]))
+
+    capacity.deploy(private, state, source, (11001, 18642, 18643))
+
+    # A relay the saved stack still defines would keep borrowing namespaces of
+    # a slot that is back on the private bridge, so it goes before the write.
+    saved = json.loads(site.read_text())["services"]
+    assert not [half for half in halves if half in saved]
+    removed = [run for run in runs if "rm" in run]
+    assert removed
+    assert removed[0][-2:] == halves
+
+
+def test_capacity_removes_a_lone_relay_half_an_apply_left_behind(tmp_path, monkeypatch):
+    source = Path(__file__).resolve().parents[1]
+    private = tmp_path / "private"
+    (private / "team" / "secrets").mkdir(parents=True)
+    state = tmp_path / "stack"
+    paperclip = state / "paperclip"
+    paperclip.mkdir(parents=True)
+    site = paperclip / "site.compose.yaml"
+    half = relay.slot_service(11001)
+    site.write_text(json.dumps({"services": {half: {}}}))
+    (private / "paperclip.compose.json").write_text('{"services": {}, "volumes": {}}\n')
+    install.save_inventory({}, private / "inventory.json")
+    runs: list[list[str]] = []
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: runs.append(args[0]))
+
+    capacity.deploy(private, state, source, (11001, 18642, 18643))
+
+    # One half is enough to orphan; it is still removed before the write.
+    assert half not in json.loads(site.read_text())["services"]
+    removed = [run for run in runs if "rm" in run]
+    assert removed
+    assert removed[0][-1:] == [half]
 
 
 def test_slot_dashboard_health_allows_a_slow_start(tmp_path, monkeypatch):

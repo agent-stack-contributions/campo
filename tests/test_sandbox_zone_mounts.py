@@ -11,7 +11,14 @@ import pytest
 import yaml
 from jinja2 import Environment
 
-from control_plane.sandbox import doctor_mounts, settings, team, vault
+from control_plane.sandbox import (
+    doctor_mounts,
+    relay,
+    settings,
+    team,
+    vault,
+    zone_placement,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE = Path("/campo/components/agent-runtime/hermes/hire/profile.compose.yml")
@@ -124,6 +131,50 @@ def test_slot_mounts_match_its_zone(tmp_path, zone, policy, shared, roots):
     assert STAGING_TARGET not in json.dumps(services["slot-11002-dashboard"])
 
 
+def test_research_slot_joins_only_the_research_bridge_with_the_guest_dns(tmp_path):
+    # split.nft closes the guest's loopback stub, so the only resolver a
+    # research container may ask is the one on the uplink.
+    rendered = json.loads(slot_compose(tmp_path, mounts=FOLDERS, zone="research"))
+    worker = rendered["services"]["slot-11002"]
+    assert worker["networks"] == ["campo-research"]
+    assert worker["dns"] == ["192.168.5.3"]
+    assert "campo-team" not in json.dumps(worker)
+    # The relay shares the worker's namespace, but the worker never mounts it.
+    assert relay.slot_service(11002) in rendered["services"]
+    assert relay.server_service(11002) in rendered["services"]
+    assert relay.RELAY_DIR not in json.dumps(worker)
+
+
+def test_a_slot_that_leaves_research_drops_both_relay_halves(tmp_path):
+    directory = tmp_path / "team"
+    (directory / "secrets").mkdir(parents=True)
+    overlay: dict[str, Any] = {"services": {}, "volumes": {}}
+    slot = (11002, 8645, 8646)
+    halves = (relay.slot_service(11002), relay.server_service(11002))
+    team.register_services(
+        overlay, BASE, directory, slot, mounts=FOLDERS, zone="research"
+    )
+    assert all(half in overlay["services"] for half in halves)
+    # The halves borrow the slot's and Paperclip's namespaces, so a slot that
+    # moves back to the private bridge must not leave one running behind.
+    team.register_services(
+        overlay, BASE, directory, slot, mounts=FOLDERS, zone="private"
+    )
+    assert not [half for half in halves if half in overlay["services"]]
+    worker = overlay["services"]["slot-11002"]
+    assert worker["network_mode"] == "service:server"
+    assert "dns" not in worker
+
+
+def test_private_slot_keeps_paperclips_bridge_without_a_dns_override(tmp_path):
+    worker = json.loads(slot_compose(tmp_path, mounts=FOLDERS, zone="private"))[
+        "services"
+    ]["slot-11002"]
+    assert worker["network_mode"] == "service:server"
+    assert "dns" not in worker
+    assert "networks" not in worker
+
+
 def test_rebinding_research_removes_old_private_mounts_and_settings(tmp_path):
     folders = [*FOLDERS, ("staging", Path(STAGING))]
     overlay = tmp_path / "compose.json"
@@ -170,8 +221,12 @@ def test_doctor_checks_each_slot_as_its_own_uid(tmp_path, monkeypatch):
         tmp_path / "paperclip.compose.json",
         {
             "services": {
-                "slot-11002": {"labels": {vault.ZONE_LABEL: "research"}},
-                "slot-11003": {},
+                "slot-11002": {
+                    "labels": {vault.ZONE_LABEL: "research"},
+                    "networks": ["campo-research"],
+                    "dns": ["192.168.5.3"],
+                },
+                "slot-11003": {"network_mode": "service:server"},
             }
         },
     )
@@ -192,21 +247,39 @@ def test_doctor_checks_each_slot_as_its_own_uid(tmp_path, monkeypatch):
 
     def run(*args):
         commands.append(args)
+        if args[0] == "inspect":
+            # `docker inspect` prints the mode as a JSON string, so it arrives
+            # quoted exactly like this.
+            if "slot-11002" in args[-1]:
+                return '"default" {"campo-research":{}} ["192.168.5.3"]'
+            return '"container:abc" {} null'
         return "/opt/files/inputs is present" if args[2] == "11002" else ""
 
     monkeypatch.setattr(doctor_mounts, "docker", run)
-    assert [result.ok for result in doctor_mounts.results(tmp_path)] == [
+    # Each slot answers for its mounts and for the bridge it is placed on.
+    results_ = doctor_mounts.results(tmp_path)
+    assert [result.ok for result in results_] == [
         True,
         False,
         True,
+        True,
+        True,
     ]
-    assert [args[:4] for args in commands] == [
+    assert [result.service for result in results_] == [
+        "worker mounts",
+        "worker mounts",
+        "worker zone",
+        "worker mounts",
+        "worker zone",
+    ]
+    probes = [args for args in commands if args[0] == "exec"]
+    assert [args[:4] for args in probes] == [
         ("exec", "--user", "hermes", "hermes/campo-agent"),
         ("exec", "--user", "11002", "paperclip/slot-11002"),
         ("exec", "--user", "11003", "paperclip/slot-11003"),
     ]
-    assert commands[1][-3:] == ("research", "/opt/files/inputs", "/opt/files/outputs")
-    assert commands[2][-2:] == ("private", STAGING_TARGET)
+    assert probes[1][-3:] == ("research", "/opt/files/inputs", "/opt/files/outputs")
+    assert probes[2][-2:] == ("private", STAGING_TARGET)
 
 
 def test_doctor_probe_checks_linux_paths_and_mount_flags(tmp_path):
@@ -226,3 +299,65 @@ def test_doctor_probe_checks_linux_paths_and_mount_flags(tmp_path):
     assert "is not mounted read-only" in probe("private", str(tmp_path))
     if os.statvfs("/sys").f_flag & os.ST_RDONLY and Path("/sys").is_mount():
         assert not probe("private", "/sys")
+
+
+@pytest.mark.parametrize(
+    ("zone", "inspect", "ok"),
+    [
+        # The quoted container mode of a private slot is a pass, not a failure.
+        ("private", '"container:abc" {} null', True),
+        ("private", '"default" {} null', False),
+        ("private", '"container:abc" {"campo-research":{}} null', False),
+        ("research", '"default" {"campo-research":{}} ["192.168.5.3"]', True),
+        ("research", '"default" {"campo-research":{},"campo-team":{}} null', False),
+        ("research", '"default" {"campo-research":{}} null', False),
+        ("research", '"default" {"campo-team":{}} ["192.168.5.3"]', False),
+        # Anything the host cannot parse is reported, never read as attached.
+        ("private", "not json at all", False),
+        ("research", "not json at all", False),
+    ],
+)
+def test_live_failures_read_the_quoted_network_mode(monkeypatch, zone, inspect, ok):
+    monkeypatch.setattr(doctor_mounts, "docker", lambda *args: inspect)
+    monkeypatch.setattr(
+        doctor_mounts, "container", lambda project, service: f"{project}/{service}"
+    )
+    failures = doctor_mounts.live_failures("paperclip", "slot-11002", zone)
+    assert (not failures) is ok, failures
+
+
+@pytest.mark.parametrize(
+    ("saved", "expected"),
+    [
+        (
+            {"network_zones": {"research": {"roles": ["r"], "vault": "read-only"}}},
+            "read-only",
+        ),
+        ({}, "none"),
+    ],
+)
+def test_compose_reads_the_saved_vault_without_the_caller_passing_it(
+    tmp_path, monkeypatch, saved, expected
+):
+    # A research slot is rendered again on every apply, and the saved policy is
+    # what that apply deploys, so the render must not depend on a caller
+    # remembering to hand the vault over.
+    private = tmp_path / "private"
+    private.mkdir()
+    (private / "paperclip.env").write_text("")
+    if saved:
+        zone_placement.save_policy(private / "team", saved)
+    seen: dict[str, Any] = {}
+    monkeypatch.setattr(team, "slots", lambda _: [(11002, 8645, 8646)])
+    monkeypatch.setattr(team, "register_services", lambda *_, **kw: seen.update(kw))
+
+    team.compose(
+        ROOT,
+        private,
+        "image",
+        tmp_path / "bridge",
+        zones={11002: team.ZONE_RESEARCH},
+    )
+
+    assert seen["zone"] == team.ZONE_RESEARCH
+    assert seen["research_vault"] == expected

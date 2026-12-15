@@ -343,7 +343,10 @@ With [split sandbox networks](configuration.md#split-sandbox-networks), Campo ad
 `/opt/files/staging` (`$CAMPO_STAGING`). Research workers can write there; private
 workers can read staging but can't write to it. Doctor uses each worker's user ID to
 check its mounts. It checks that research workers lack inputs and outputs, and that
-private workers can read staging but can't write to it.
+private workers can read staging but can't write to it. With
+[split sandbox networks](configuration.md#split-sandbox-networks), Doctor also checks
+where each slot runs: a research slot must sit on the `campo-research` bridge with the
+guest resolver, and a private slot must share Paperclip's network.
 
 Nothing outside those two folders is reachable, and the agent can't write to inputs:
 Campo marks the VM share `ro` (no writes) and binds the container path `:ro` as well. An

@@ -27,6 +27,8 @@ STOP_GRACE_SECONDS = 120
 # A zero wait permits one API sweep so we can refuse rather than guess.
 PROBE_SECONDS = 15
 PROJECT = "label=com.docker.compose.project=campo-sandbox-paperclip"
+# Both halves of a research slot's HAProxy relay carry the slot uid.
+RELAY_PATTERN = r"slot-[0-9]+-relay(-server)?"
 DOCKER_BIN = Path("/usr/bin/docker")
 
 
@@ -165,9 +167,10 @@ def resume(marker: Path) -> None:
     if marker.is_file():
         saved = json.loads(marker.read_text())
         # New markers record the explicit start order (db -> server -> gateways
-        # -> dashboards) because gateways join `server`'s network namespace and
-        # dashboards join their slot's network namespace. Keep list fallback
-        # for markers written before this change.
+        # -> relays -> dashboards) because gateways join `server`'s network
+        # namespace, a relay's slot half joins its slot's, and dashboards join
+        # their slot's network namespace. Keep list fallback for markers
+        # written before this change.
         groups: list[list[str]] = (
             saved["start"] if isinstance(saved, dict) else list(reversed(saved))
         )
@@ -202,18 +205,25 @@ def dashboards() -> list[str]:
     return service_containers(r"slot-[0-9]+-dashboard")
 
 
+def relays() -> list[str]:
+    """Both halves of each research slot's HAProxy relay."""
+    return service_containers(RELAY_PATTERN)
+
+
 def stop_services(marker: Path, server: str) -> None:
     gw = gateways()
+    relay = relays()
     dash = dashboards()
     db = containers("db")
     jobs = containers("jobs")
-    # Stop server first so Paperclip flushes and stops accepting runs, then
-    # dashboards/gateways, then db. Resume cannot simply reverse stop order:
-    # gateways share server's network namespace and dashboards share their
-    # slot's network namespace, so start must run db -> server -> gateways ->
-    # dashboards.
-    stop_groups = [group for group in ([server], dash, gw, jobs, db) if group]
-    start_groups = [group for group in (db, [server], jobs, gw, dash) if group]
+    # Stop server first so Paperclip flushes and stops accepting runs, then the
+    # relay halves and dashboards, then the gateways, then the queue and db.
+    # Resume cannot simply reverse stop order: gateways share server's network
+    # namespace, a relay's server half also shares Paperclip's, its slot half
+    # shares the slot gateway's, and dashboards share their slot's namespace, so
+    # start must run db -> server -> gateways -> relays -> dashboards.
+    stop_groups = [group for group in ([server], dash, relay, gw, jobs, db) if group]
+    start_groups = [group for group in (db, [server], jobs, gw, relay, dash) if group]
     pending = marker.with_suffix(".tmp")
     pending.write_text(json.dumps({"start": start_groups}))
     pending.replace(marker)
