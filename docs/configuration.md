@@ -296,6 +296,25 @@ shares the sandbox disk, so filling it can stop the sandbox.
 Worker placement and Forgejo access stay the same. Keep workers with private data off
 any bridge with internet access.
 
+A research slot runs on the `campo-research` bridge alone, with the guest resolver
+`192.168.5.3` as its DNS server. The guest removes the host resolver from its output
+chain, so a container that keeps Docker's default `127.0.0.53` can't resolve anything.
+Campo sets the resolver on every research slot, and `campo sandbox doctor` checks where
+each slot runs and which resolver it carries.
+
+A research slot can't reach Paperclip, and Paperclip can't reach that slot. Campo runs a
+scoped HAProxy relay beside the slot to carry the reports the agent sends to Paperclip.
+One half shares the slot's network and forwards those reports over a Unix socket; the
+other half shares Paperclip's network and forwards the slot's gateway and Dashboard
+traffic back. The halves can reach the routes their generated configuration names, and
+they share one socket folder that no worker mounts. Private slots keep sharing
+Paperclip's network and need no relay.
+
+Research slots use the same Dashboard and gateway ports as private slots, so a slot that
+changes zone changes bridge. Apply stops the relay halves that belong to the old bridge
+before it writes the new stack, and start order runs the database, the slot, the
+gateways, the relays, then the dashboards.
+
 ### Private job queue
 
 To share a queue across private workers, use a managed Hermes image that includes

@@ -1,10 +1,11 @@
-"""Check shared mounts inside the running containers as their workers."""
+"""Check each worker's mounts and network placement from its container."""
 
 import json
 import subprocess
 from pathlib import Path
+from typing import Any
 
-from control_plane.sandbox import team, vault
+from control_plane.sandbox import relay, team, vault
 from control_plane.sandbox.doctor_result import Result
 from control_plane.sandbox.install import PROFILE, read_inventory
 from control_plane.sandbox.services import container, docker
@@ -38,6 +39,14 @@ else:
             failed.append(f"{path} is present")
 print("; ".join(failed))
 """
+
+# Reads the running container's network mode, its networks and its resolver.
+INSPECT = (
+    "{{json .HostConfig.NetworkMode}}"
+    " {{json .NetworkSettings.Networks}}"
+    " {{json .HostConfig.Dns}}"
+)
+TEAM_BRIDGE = "campo-team"
 
 
 def worker_result(project: str, service: str, uid: str, zone: str) -> Result:
@@ -75,6 +84,64 @@ def worker_result(project: str, service: str, uid: str, zone: str) -> Result:
     )
 
 
+def live_failures(project: str, service: str, zone: str) -> list[str]:
+    """What the running container says about where it is attached."""
+    try:
+        mode, networks, resolvers = docker(
+            "inspect", "--format", INSPECT, container(project, service)
+        ).split(" ", 2)
+        # `{{json .HostConfig.NetworkMode}}` prints a JSON string, so the mode
+        # arrives quoted; unquote it before matching `container:`.
+        running = json.loads(mode) or ""
+        attached = list(json.loads(networks) or {})
+        dns = json.loads(resolvers) or []
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        return [f"could not inspect where {service} runs"]
+    research = [name for name in attached if name.endswith(relay.RESEARCH_BRIDGE)]
+    if zone == "research":
+        failed = []
+        if len(research) != len(attached) or not research:
+            # Anything else here is a private bridge Paperclip also answers on.
+            failed.append(f"{service} is not on {relay.RESEARCH_BRIDGE} alone")
+        if dns != [relay.RESEARCH_DNS]:
+            failed.append(f"{service} does not resolve through {relay.RESEARCH_DNS}")
+        return failed
+    if research or not running.startswith("container:"):
+        return [f"{service} does not share Paperclip's network"]
+    return []
+
+
+def zone_result(
+    project: str, service: str, uid: str, zone: str, worker: dict[str, Any]
+) -> Result:
+    """Compare one slot's placement with the bridge its zone asks for."""
+    if zone == "research":
+        failed = []
+        if worker.get("network_mode") or worker.get("networks") != [
+            relay.RESEARCH_BRIDGE
+        ]:
+            failed.append(f"{service} is not attached to {relay.RESEARCH_BRIDGE} only")
+        if worker.get("dns") != [relay.RESEARCH_DNS]:
+            failed.append(f"{service} does not carry the guest resolver")
+        passed = (
+            f"runs on {relay.RESEARCH_BRIDGE} with the guest resolver "
+            f"{relay.RESEARCH_DNS}"
+        )
+    else:
+        failed = []
+        if worker.get("network_mode") != "service:server" or worker.get("dns"):
+            failed.append(f"{service} does not share Paperclip's network")
+        passed = "shares Paperclip's network"
+    failed.extend(live_failures(project, service, zone))
+    return Result(
+        "worker zone",
+        f"{service} ({zone}, UID {uid})",
+        not failed,
+        "; ".join(failed) or passed,
+        "Check the sandbox's network zones and apply it again." if failed else "",
+    )
+
+
 def results(private: Path) -> list[Result]:
     workers = team.slots(private)
     results_ = []
@@ -91,4 +158,9 @@ def results(private: Path) -> list[Result]:
             labels = overlay["services"][service].get("labels", {})
             zone = labels.get(vault.ZONE_LABEL, "private")
             results_.append(worker_result("paperclip", service, str(uid), zone))
+            results_.append(
+                zone_result(
+                    "paperclip", service, str(uid), zone, overlay["services"][service]
+                )
+            )
     return results_

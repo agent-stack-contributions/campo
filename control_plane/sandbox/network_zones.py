@@ -33,6 +33,11 @@ def parse(conf: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def declared(config: dict[str, Any], zone: str) -> bool:
+    """Whether the policy still asks for this zone at all."""
+    return bool(config.get("network_zones", {}).get(zone))
+
+
 def zone_for(config: dict[str, Any], agent: dict[str, Any]) -> str:
     """Use explicit campoRole, never agent identity or the Paperclip job title."""
     research = config.get("network_zones", {}).get("research", {})

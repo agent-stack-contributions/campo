@@ -27,7 +27,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from control_plane.sandbox import hermes_dashboard, team
+from control_plane.sandbox import hermes_dashboard, team, zone_placement
 from control_plane.sandbox.services import (
     Api,
     managed_adapter_defaults,
@@ -365,6 +365,7 @@ def settle(
     )
     if slot is None:
         raise RuntimeError("The sandbox peer has no matching managed Hermes profile.")
+    zone_placement.place_slot(directory, row)
     _check_model(directory, settled.get("model"))
     for key in api.call(path + "/keys"):
         if key["name"] == KEY_NAME and key["revokedAt"] is None:

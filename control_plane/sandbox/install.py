@@ -384,12 +384,15 @@ def prepare_team(
     file = PRIVATE / "paperclip.compose.json"
     overlay = json.loads(file.read_text())
     stage_zulip_trust(PRIVATE)
+    from control_plane.sandbox import zone_placement
+
     addition = team.compose(
         ROOT,
         PRIVATE,
         image,
         STATE / "paperclip/task-helper",
         mounts=mounts,
+        zones=zone_placement.zones(PRIVATE / "team"),
     )
     server = overlay["services"]["server"]
     server["environment"].update(addition["services"]["server"].pop("environment"))

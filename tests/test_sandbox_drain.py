@@ -1,6 +1,7 @@
 """Exercise the drain policy against a fake Paperclip live-runs API."""
 
 import json
+import re
 import subprocess
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -137,6 +138,7 @@ def test_stops_services_in_order_and_restores_them(tmp_path, monkeypatch, fail):
     )
     monkeypatch.setattr(drain_guest, "gateways", lambda: ["gateway"])
     monkeypatch.setattr(drain_guest, "dashboards", lambda: ["dashboard"])
+    monkeypatch.setattr(drain_guest, "relays", lambda: ["relay", "relay-server"])
     calls = []
 
     def docker(action, *args, **kwargs):
@@ -156,14 +158,34 @@ def test_stops_services_in_order_and_restores_them(tmp_path, monkeypatch, fail):
     assert calls == [
         ("stop", "server"),
         ("stop", "dashboard"),
+        ("stop", "relay-server"),
         ("stop", "gateway"),
         ("stop", "db"),
         ("start", "db"),
         ("start", "server"),
         ("start", "gateway"),
+        ("start", "relay-server"),
         ("start", "dashboard"),
     ]
     assert not marker.exists()
+
+
+def test_relay_containers_are_found_by_their_own_service_names(monkeypatch):
+    # Both halves carry the slot's uid, so one pattern finds them without the
+    # drain having to read the split-zone inventory.
+    seen: list[str] = []
+
+    def fake_service_containers(pattern: str) -> list[str]:
+        seen.append(pattern)
+        return ["relay", "relay-server"]
+
+    monkeypatch.setattr(drain_guest, "service_containers", fake_service_containers)
+    assert drain_guest.relays() == ["relay", "relay-server"]
+    (pattern,) = seen
+    assert re.fullmatch(pattern, "slot-11002-relay")
+    assert re.fullmatch(pattern, "slot-11002-relay-server")
+    assert not re.fullmatch(pattern, "slot-11002")
+    assert not re.fullmatch(pattern, "slot-11002-dashboard")
 
 
 def test_fresh_guest_without_docker_or_password_skips_drain(tmp_path, monkeypatch):

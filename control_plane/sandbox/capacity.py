@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from control_plane.sandbox import install_time, packages, settings, team, vault
+from control_plane.sandbox import install_time, packages, relay, settings, team, vault
 
 UNIT = "campo-hermes-capacity"
 
@@ -65,7 +65,27 @@ def next_slot(registered: list[team.Slot], server_port: int | None) -> team.Slot
     return uid, gateway, dashboard
 
 
-def deploy(private: Path, state: Path, source: Path, slot: team.Slot) -> None:
+def forget_relay(command: list[str], paperclip: Path, names: list[str]) -> None:
+    """Remove relay halves the saved stack still defines for a private slot."""
+    subprocess.run(  # noqa: S603 -- only the sandbox operator's fixed Compose files
+        [*command, "rm", "--stop", "--force", *names],
+        cwd=paperclip,
+        check=False,
+        stdout=sys.stderr,
+        stderr=sys.stderr,
+        timeout=install_time.OVERHEAD,
+    )
+
+
+def deploy(  # noqa: PLR0913 -- the slot plus the placement it deploys
+    private: Path,
+    state: Path,
+    source: Path,
+    slot: team.Slot,
+    *,
+    zone: str = team.ZONE_PRIVATE,
+    research_vault: str = "none",
+) -> None:
     from control_plane.sandbox.install import read_inventory
 
     overlay = private / "paperclip.compose.json"
@@ -80,12 +100,25 @@ def deploy(private: Path, state: Path, source: Path, slot: team.Slot) -> None:
         private / "team",
         slot,
         mounts=vault.worker_paths(state, inventory),
+        zone=zone,
+        research_vault=research_vault,
     )
+    if zone == team.ZONE_RESEARCH:
+        # A placement can follow an apply that never rendered a research slot,
+        # so make sure the bridge the worker joins exists in this stack.
+        values.setdefault("networks", {})[relay.RESEARCH_BRIDGE] = (
+            team.research_network()
+        )
     paperclip = state / "paperclip"
     compose = paperclip / "site.compose.yaml"
     previous = compose.read_text()
     uid = slot[0]
     worker = f"slot-{uid}"
+    # A research slot starts its two relay halves with the worker, so the slot
+    # never runs with half of its only route to Paperclip.
+    names = [worker, f"{worker}-dashboard"]
+    if zone == team.ZONE_RESEARCH:
+        names += [relay.slot_service(uid), relay.server_service(uid)]
     # Compose reads JSON overlays as YAML. Use the same files and project as Ansible.
     command = [
         "docker",
@@ -102,6 +135,18 @@ def deploy(private: Path, state: Path, source: Path, slot: team.Slot) -> None:
         "site.compose.yaml",
     ]
     waits = install_time.current()
+    # The saved stack is only replaced below, so a relay the new private
+    # placement drops is still defined here and can be removed with its own
+    # containers instead of being orphaned by the write. Each half is dropped on
+    # its own: an interrupted apply can leave just one defined, and a lone half
+    # outlives the slot whose namespace it borrows.
+    stale = [
+        name
+        for name in (relay.slot_service(uid), relay.server_service(uid))
+        if f'"{name}"' in previous
+    ]
+    if zone != team.ZONE_RESEARCH and stale:
+        forget_relay(command, paperclip, stale)
     try:
         settings.atomic_json(compose, values)
         packages.update_overlay(compose, [worker], private)
@@ -131,8 +176,7 @@ def deploy(private: Path, state: Path, source: Path, slot: team.Slot) -> None:
                 "--no-build",
                 "--pull",
                 "never",
-                worker,
-                f"{worker}-dashboard",
+                *names,
             ],
             cwd=paperclip,
             check=True,
