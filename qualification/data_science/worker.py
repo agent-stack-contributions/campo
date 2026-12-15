@@ -229,10 +229,10 @@ def job(command: list[str]) -> list[str]:
     return ["sh", "-c", body, str(QUEUED), *command, str(QUEUED)]
 
 
-def add(command: list[str], root: Path) -> dict[str, Any]:
+def add(command: list[str], root: Path, env: Mapping[str, str]) -> dict[str, Any]:
     """Put one job on the shared CPU queue and report its task id."""
     claim(QUEUED)
-    hand_over(os.environ)
+    hand_over(env)
     fixed = [
         "pueue",
         "-c",
@@ -331,14 +331,14 @@ def training(env: dict[str, str], name: str = PROJECT) -> dict[str, Any]:
     }
 
 
-def replay(remote: str) -> dict[str, Any]:
+def replay(remote: str, env: Mapping[str, str]) -> dict[str, Any]:
     """Acceptance step 7, first half: sync the pushed lock and queue a replay."""
     root = workspace(REPLAY)
     clone(remote, root)
     return {
         "uid": os.getuid(),
         "synced": True,
-        "job_id": add(list(TRAIN), root)["job_id"],
+        "job_id": add(list(TRAIN), root, env)["job_id"],
         "commit": shell(["git", "rev-parse", "HEAD"], cwd=root).strip(),
         "lock_sha256": digest(root / LOCK),
         "flipped_sha256": flipped(root / LOCK),
@@ -364,12 +364,12 @@ def _prepare(_env: dict[str, str], task: dict[str, Any]) -> Any:
     return prepare(task["files"], str(task["remote"]))
 
 
-def _submit(_env: dict[str, str], task: dict[str, Any]) -> Any:
-    return add(list(task.get("command") or TRAIN), workspace(PROJECT))
+def _submit(env: dict[str, str], task: dict[str, Any]) -> Any:
+    return add(list(task.get("command") or TRAIN), workspace(PROJECT), env)
 
 
-def _hold(_env: dict[str, str], _task: dict[str, Any]) -> Any:
-    return add(list(HOLD), workspace(PROJECT))
+def _hold(env: dict[str, str], _task: dict[str, Any]) -> Any:
+    return add(list(HOLD), workspace(PROJECT), env)
 
 
 def _queue(_env: dict[str, str], _task: dict[str, Any]) -> Any:
@@ -380,8 +380,8 @@ def _training(env: dict[str, str], task: dict[str, Any]) -> Any:
     return training(env, str(task.get("project") or PROJECT))
 
 
-def _replay(_env: dict[str, str], task: dict[str, Any]) -> Any:
-    return replay(str(task["remote"]))
+def _replay(env: dict[str, str], task: dict[str, Any]) -> Any:
+    return replay(str(task["remote"]), env)
 
 
 HANDLERS: dict[str, Callable[[dict[str, str], dict[str, Any]], Any]] = {
