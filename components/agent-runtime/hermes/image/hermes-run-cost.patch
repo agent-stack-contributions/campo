@@ -16,7 +16,7 @@ diff --git a/gateway/run_turn_runner.py b/gateway/run_turn_runner.py
 index f5b1b87..500d561 100644
 --- a/gateway/run_turn_runner.py
 +++ b/gateway/run_turn_runner.py
-@@ -89,6 +89,40 @@ def _session_counter(agent, attr: str) -> int:
+@@ -89,6 +89,42 @@ def _session_counter(agent, attr: str) -> int:
      return int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0
  
  
@@ -40,13 +40,15 @@ index f5b1b87..500d561 100644
 +
 +    The session accumulator is a running total, so carrying it raw would re-book a continued
 +    session's earlier spend on every later run. A turn that added no priced cost carries only its
-+    labels, so an unpriced turn is not reported downstream as a priced ``0``.
++    labels, so an unpriced turn is not reported downstream as a priced ``0``. Known zero-cost
++    turns (``actual`` or ``included``, such as local models) report ``0.0`` explicitly.
 +    """
 +    reported: dict = {}
 +    delta = _session_cost(agent) - before_cost
-+    if delta > 0:
-+        reported["cost_usd"] = delta
-+        reported["estimated_cost_usd"] = delta
++    status = getattr(agent, "session_cost_status", None)
++    if delta > 0 or (delta == 0 and status in ("actual", "included")):
++        reported["cost_usd"] = max(0.0, delta)
++        reported["estimated_cost_usd"] = max(0.0, delta)
 +    for key, attr in _COST_LABELS:
 +        value = getattr(agent, attr, None)
 +        if isinstance(value, str) and value:

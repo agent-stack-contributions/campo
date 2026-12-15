@@ -45,7 +45,10 @@ def test_usage_patches_name_their_upstream_source():
     for series in cache.PATCH_SERIES:
         path = install.ROOT / series
         for name, *_ in cache.patch_entries(path.read_bytes()):
-            if any(part in name for part in ("cache-", "served-", "run-cost")):
+            if any(
+                part in name
+                for part in ("cache-", "served-", "run-cost", "reported-cost")
+            ):
                 assert path.with_name(name).read_text().startswith("Upstream: "), name
 
 
