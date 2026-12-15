@@ -1,0 +1,34 @@
+models:
+  local:
+    name: local-model
+    port: 18768
+default_model: local
+vm:
+  cpus: 4
+network_zones:
+  research:
+    roles: [researcher]
+    vault: none
+    forgejo: false
+compute:
+  queue: true
+  cpu_limits: true
+experiments:
+  mlflow: true
+files:
+  inputs: inputs
+organization:
+  lead_instructions: Replay the queued training job as the independent reviewer.
+  peers:
+    - id: research-scout
+      name: Qualification Researcher
+      role: researcher
+      instructions: Collect sources in the staging folder and never read private inputs.
+    - id: training-engineer
+      name: Qualification Data Scientist
+      role: data-science
+      instructions: Train from the shared lock file and log one artifact to MLflow.
+    - id: replay-reviewer
+      name: Qualification Reviewer
+      role: review
+      instructions: Replay the run record from the shared lock file and compare it.

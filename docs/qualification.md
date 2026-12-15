@@ -92,6 +92,8 @@ checksums for the private readbacks.
 
 Use the [hosted project tools guide](hosted-tools-qualification.md) to check grants,
 spend limits, key blocking, sandbox reset, and replay with a separate reviewer grant.
+Use the [data science guide](data-science-qualification.md) to check the research zone,
+the shared job queue, private experiment tracking, and an independent replay.
 
 Routine CI runs the fast checks. It skips the jobs that exercise native installs,
 recovery, and distributed setups. Breaks in those native test paths can go undetected
