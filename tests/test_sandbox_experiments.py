@@ -95,6 +95,7 @@ def test_render_enable_zone_isolation_hire_and_disable(tmp_path):
         "mlflow:5000"
         in mlflow["command"][mlflow["command"].index("--allowed-hosts") + 1]
     )
+    assert "default_permission = EDIT" in (tmp_path / "mlflow-auth.ini").read_text()
 
     # Private worker gets MLFLOW_TRACKING_*; research worker gets none.
     private_env = services["slot-11001"]["environment"]

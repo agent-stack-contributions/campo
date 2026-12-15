@@ -113,8 +113,13 @@ def ensure_files(private: Path) -> tuple[Path, Path]:
         f"MLFLOW_FLASK_SERVER_SECRET_KEY={flask_secret}\n",
     )
     parser = configparser.ConfigParser()
+    # Private-zone workers on campo-team collaborate on shared sandbox experiments
+    # and must be able to create experiments and log runs/metrics without admin
+    # user-management rights; EDIT grants read+write on experiments while READ
+    # would block workers from logging to shared experiments. Research-zone
+    # workers receive neither credentials nor network access to MLflow.
     parser["mlflow"] = {
-        "default_permission": "READ",
+        "default_permission": "EDIT",
         "database_uri": f"sqlite:////{DATA_DIR.lstrip('/')}/auth.db",
         "admin_username": "admin",
         "admin_password": admin_pw,
