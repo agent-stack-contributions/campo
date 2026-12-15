@@ -373,11 +373,15 @@ def test_no_queue_argv_carries_the_tracking_password(
 
     monkeypatch.setattr(worker, "QUEUED", queued)
     monkeypatch.setattr(worker, "attempt", record)
-    monkeypatch.setenv("MLFLOW_TRACKING_URI", "http://mlflow:5000")
-    monkeypatch.setenv("MLFLOW_TRACKING_USERNAME", scenario.SCIENTIST)
-    monkeypatch.setenv("MLFLOW_TRACKING_PASSWORD", PASSWORD)
+    for key in worker.TRACKING:
+        monkeypatch.delenv(key, raising=False)
+    profile_env = {
+        "MLFLOW_TRACKING_URI": "http://mlflow:5000",
+        "MLFLOW_TRACKING_USERNAME": scenario.SCIENTIST,
+        "MLFLOW_TRACKING_PASSWORD": PASSWORD,
+    }
 
-    assert worker.add(scenario.TRAIN, tmp_path)["job_id"] == 7
+    assert worker.add(scenario.TRAIN, tmp_path, profile_env)["job_id"] == 7
     assert len(calls) == 1, "The handover must not need a second attempt."
     argv = calls[0]
     assert all(PASSWORD not in part for part in argv), "The password reached the queue."
