@@ -348,6 +348,14 @@ private workers can read staging but can't write to it. With
 where each slot runs: a research slot must sit on the `campo-research` bridge with the
 guest resolver, and a private slot must share Paperclip's network.
 
+With
+[private MLflow experiment tracking](configuration.md#private-mlflow-experiment-tracking),
+Campo runs MLflow on `campo-team` with `--artifacts-destination /data/artifacts` and
+provisions `MLFLOW_TRACKING_URI`, `MLFLOW_TRACKING_USERNAME`, and
+`MLFLOW_TRACKING_PASSWORD` on private-zone workers. Research workers get no tracking
+credentials, and `campo sandbox doctor` checks MLflow health and research-worker
+isolation.
+
 Nothing outside those two folders is reachable, and the agent can't write to inputs:
 Campo marks the VM share `ro` (no writes) and binds the container path `:ro` as well. An
 outputs folder belongs to one sandbox at a time, so two sandboxes can't write the same

@@ -31,6 +31,7 @@ from control_plane.forgejo_access import check
 from control_plane.sandbox import (
     delivery,
     doctor_compute,
+    doctor_experiments,
     doctor_mounts,
     file_checks,
     merger,
@@ -475,6 +476,7 @@ def main() -> None:
         results += network_results(PRIVATE)
         results += disk_results()
         results += doctor_compute.results(PRIVATE)
+        results += doctor_experiments.results(PRIVATE)
         results += delivery_results(PRIVATE, request.get("delivery"))
         results += file_checks.file_results(request.get("files") or {})
         results += worker_files.results(request.get("files") or {}, PRIVATE)

@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from control_plane.sandbox import compute, paperclip_cli, relay, vault
+from control_plane.sandbox import compute, experiments, paperclip_cli, relay, vault
 from control_plane.sandbox.services import Api, ApiError, find_or_create
 from control_plane.sandbox.settings import atomic_json
 
@@ -299,6 +299,8 @@ def register_services(  # noqa: PLR0913 -- deployment inputs plus shared-folder 
         )
     elif compute.SERVICE in services:
         compute.worker(services[prefix], services[compute.SERVICE], base.parents[4])
+    if zone != "research" and experiments.SERVICE in services:
+        experiments.apply_worker(services[prefix], team.parent, prefix)
     trust = team.parent / "zulip-trust.pem"
     if trust.is_file():
         # urllib and requests read process-level trust settings. Share the public
@@ -470,3 +472,18 @@ def admit_repository(directory: Path, forge: Api, repository: str) -> None:
     repository_access.configure(
         directory, forge, repository_access.saved(directory), repository
     )
+
+
+def apply_slot_settings(
+    private: Path, vars_: dict[str, Any], tools: Path, services: list[str]
+) -> None:
+    from control_plane.sandbox import install
+
+    if not services:
+        return
+    scoped = vars_ | {
+        "stack_components": {"paperclip": vars_["stack_components"]["paperclip"]},
+        "stack_sensitive": {"paperclip": vars_["stack_sensitive"]["paperclip"]},
+        "stack_apply_services": services,
+    }
+    install.play(scoped, tools=tools, inventory=private / "team-inventory.json")

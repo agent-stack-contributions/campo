@@ -36,6 +36,16 @@
           }
         }
       }
+    },
+    "experiments": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mlflow": {
+          "type": "boolean",
+          "default": false
+        }
+      }
     }
   },
   "allOf": [

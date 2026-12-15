@@ -8,7 +8,15 @@ import sys
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from control_plane.sandbox import install_time, packages, relay, settings, team, vault
+from control_plane.sandbox import (
+    experiments,
+    install_time,
+    packages,
+    relay,
+    settings,
+    team,
+    vault,
+)
 
 UNIT = "campo-hermes-capacity"
 
@@ -184,6 +192,7 @@ def deploy(  # noqa: PLR0913 -- the slot plus the placement it deploys
             timeout=waits.dashboard + install_time.OVERHEAD,
         )
         settings.atomic_json(overlay, json.loads(compose.read_text()))
+        experiments.ensure_worker_users(private)
     except (OSError, ValueError, subprocess.SubprocessError):
         temporary = compose.with_suffix(".restore")
         temporary.write_text(previous)

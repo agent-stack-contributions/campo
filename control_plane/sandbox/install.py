@@ -16,6 +16,7 @@ from control_plane.sandbox import (
     approvals,
     capacity,
     compute,
+    experiments,
     guest_network,
     install_hermes,
     install_inventory,
@@ -339,6 +340,7 @@ def first_install(
                 mounts=vault.worker_paths(STATE, inventory),
             )
             compute.render_for_install(ROOT, PRIVATE, STATE, inventory, deployment)
+            experiments.render_for_install(PRIVATE, deployment)
     with step("services", "Starting Paperclip, Forgejo and Zulip"):
         if model is None:
             inventory["stack_components"]["paperclip"].pop("ca_bundle_file")
@@ -486,13 +488,11 @@ def cli() -> None:
         install_progress.guest_status(PRIVATE, run)
     else:
         # The endpoint credential travels over stdin only, never guest argv.
-        model_credentials = json.loads(sys.stdin.read() or "{}")
+        creds = json.loads(sys.stdin.read() or "{}")
         os.umask(0o077)
         require_guest()
         require_installed()
-        verify_installed_model(
-            json.loads(sys.argv[2]), model_credentials.get("api_key")
-        )
+        verify_installed_model(json.loads(sys.argv[2]), creds.get("api_key"))
 
 
 if __name__ == "__main__":

@@ -228,6 +228,7 @@ def load(
         approvals,
         compute,
         delivery,
+        experiments,
         network_zones,
         project_tools,
     )
@@ -253,6 +254,7 @@ def load(
             "internet_access",
             "network_zones",
             "compute",
+            "experiments",
             "vault",
             "files",
             "actions",
@@ -325,6 +327,7 @@ def load(
         **strict_flag(conf, "internet_access"),
         **zones,
         **compute.parse(conf, vm["cpus"], managed=bool(plan["model"])),
+        **experiments.parse(conf, managed=bool(plan["model"])),
         **(
             {"actions": actions.require_runner_host(actions.parse(conf["actions"]))}
             if "actions" in conf
@@ -383,7 +386,7 @@ def strict_flag(state: dict[str, Any], name: str) -> dict[str, Any]:
 
 
 def applied(state: dict[str, Any]) -> dict[str, Any]:
-    from control_plane.sandbox import compute, network_zones, project_tools
+    from control_plane.sandbox import compute, experiments, network_zones, project_tools
     from control_plane.sandbox.models import saved_route
     from control_plane.sandbox.vault import files_settings
     from control_plane.sandbox.vault import settings as vault_settings
@@ -419,6 +422,7 @@ def applied(state: dict[str, Any]) -> dict[str, Any]:
             managed=bool(config["model"]),
         )
     )
+    config.update(experiments.parse(state, managed=bool(config["model"])))
     for field in ("agent_approvals", "actions", "delivery", "routing"):
         if field in state:
             config[field] = state[field]

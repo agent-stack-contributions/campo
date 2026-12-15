@@ -13,6 +13,7 @@ from control_plane.sandbox import (
     access,
     approvals,
     compute,
+    experiments,
     file_checks,
     install_time,
     lifecycle,
@@ -300,7 +301,7 @@ class Sandbox(SandboxVM):
                         self.name.removeprefix("campo-"), config.get("access")
                     ),
                     **models.delivery_request(config, model_keys),
-                    **(hosted | compute.request(config)),
+                    **(hosted | compute.request(config) | experiments.request(config)),
                     "organization": config.get("organization"),
                     "board": config.get("board", False),
                     "internet_access": config.get("internet_access", False),
