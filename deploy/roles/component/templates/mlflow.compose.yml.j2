@@ -3,6 +3,11 @@ services:
     build:
       context: {{ component_root | to_json }}
       dockerfile: Dockerfile
+    # Use --artifacts-destination instead of --default-artifact-root so MLflow
+    # 3.x proxies artifact uploads through the server into /data/artifacts
+    # rather than returning container-local filesystem paths to remote clients.
+    # Before changing this flag, verify an authenticated client can upload and
+    # read back an artifact without direct filesystem access to /data/artifacts.
     command: [mlflow, server, --app-name, basic-auth, --host, 0.0.0.0, --port, '5000', --backend-store-uri, sqlite:////data/mlflow.db, --artifacts-destination, /data/artifacts]
     env_file: [.env]
     environment:

@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 
 import pytest
+import yaml
+from jinja2 import Environment, FileSystemLoader, select_autoescape
 from jsonschema import Draft202012Validator, ValidationError
 
 from control_plane.sandbox import (
@@ -197,3 +199,21 @@ def test_doctor_checks_mlflow_health_and_research_isolation(tmp_path, monkeypatc
     results_bad = doctor_experiments.results(tmp_path)
     assert results_bad[1].ok is False
     assert "reachable" in results_bad[1].detail
+
+
+def test_component_mlflow_template_uses_artifacts_destination():
+    template_path = ROOT / "deploy/roles/component/templates/mlflow.compose.yml.j2"
+    env = Environment(
+        loader=FileSystemLoader(template_path.parent),
+        autoescape=select_autoescape(),
+    )
+    env.filters["to_json"] = json.dumps
+    rendered = env.get_template(template_path.name).render(
+        component_root="/srv/campo/mlflow",
+        component={"value": {"port": 5000}},
+    )
+    parsed = yaml.safe_load(rendered)
+    cmd = parsed["services"]["tracking"]["command"]
+    assert "--artifacts-destination" in cmd
+    assert cmd[cmd.index("--artifacts-destination") + 1] == "/data/artifacts"
+    assert "--default-artifact-root" not in cmd
