@@ -1,0 +1,27 @@
+# Example configuration for Campo's local model power and hardware-wear cost meter.
+# Copy this file outside the repository and adjust the rates for your own hardware
+# and electricity contract.
+
+upstream_url: http://127.0.0.1:18768
+listen_host: 127.0.0.1
+listen_port: 18820
+
+# Electricity tariff per kWh in your local currency (converted to USD by currency_to_usd).
+electricity_per_kwh: 0.34
+currency_to_usd: 1.08
+
+# Hardware wear and amortization: set either hardware_allocation_per_hour directly
+# OR hardware_cost together with hardware_lifetime_hours.
+hardware_cost: 16000
+hardware_lifetime_hours: 26280
+
+# Optional non-GPU host/cooling power draw and power supply efficiency.
+system_overhead_watts: 80
+psu_efficiency: 0.90
+
+# Optional list of NVIDIA GPU indices serving the model (omit to sum all GPUs).
+gpu_indices: [0, 1]
+
+# Optional fallback power draw in watts when NVML energy counters are unavailable.
+# Omit this key if you prefer unmetered requests to remain unpriced instead of estimated.
+# fallback_watts: 300

@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://campo.invalid/schemas/local-meter.schema.json",
+  "title": "Campo local model power and hardware-wear meter configuration",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["upstream_url", "electricity_per_kwh"],
+  "properties": {
+    "upstream_url": {
+      "type": "string",
+      "pattern": "^https?://",
+      "description": "Base URL of the local OpenAI-compatible model server (for example http://127.0.0.1:18768)."
+    },
+    "listen_host": {
+      "type": "string",
+      "default": "127.0.0.1"
+    },
+    "listen_port": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535,
+      "default": 18820
+    },
+    "electricity_per_kwh": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Electricity tariff per kilowatt-hour in the configured currency."
+    },
+    "currency_to_usd": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "default": 1.0,
+      "description": "Multiplier converting configured currency amounts to USD (use 1.0 when rates are already in USD)."
+    },
+    "hardware_allocation_per_hour": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Direct hourly hardware wear and amortization cost in the configured currency."
+    },
+    "hardware_cost": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Purchase or replacement cost of the local GPU hardware in the configured currency."
+    },
+    "hardware_lifetime_hours": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "description": "Expected useful operating hours over which hardware_cost is amortized."
+    },
+    "system_overhead_watts": {
+      "type": "number",
+      "minimum": 0,
+      "default": 0.0,
+      "description": "Additional non-GPU host and cooling power draw in watts attributed during active inference."
+    },
+    "psu_efficiency": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "maximum": 1.0,
+      "default": 1.0,
+      "description": "Power supply efficiency factor (wall power equals measured DC power divided by psu_efficiency)."
+    },
+    "gpu_indices": {
+      "type": "array",
+      "items": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "uniqueItems": true,
+      "description": "Optional list of NVIDIA GPU indices serving the upstream model. Omit to sum all detected GPUs."
+    },
+    "fallback_watts": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Optional fallback GPU power draw in watts when hardware energy counters are unavailable. Omit to leave unmetered requests unpriced."
+    }
+  }
+}
