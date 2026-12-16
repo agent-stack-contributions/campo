@@ -135,6 +135,13 @@ Re-applying updates Compose files, `config.yaml`, `SOUL.md`, and systemd units. 
 existing `0600` secret files (`paperclip/.env` and each profile's `gateway.env`) and
 Docker volumes intact.
 
+When `state_dir` isn't set in your YAML file, Campo places runtime state under
+`$XDG_STATE_HOME/campo/hosts/<name>` (typically `~/.local/state/campo/hosts/<name>`). If
+an earlier install stored its files under `~/.local/share/campo/hosts/<name>`, move that
+folder to `~/.local/state/campo/hosts/<name>` or set `state_dir` explicitly before
+running `./campo host apply` so the upgrade keeps existing secrets and services instead
+of initializing an empty directory.
+
 ## Keeping private overlays outside core Campo
 
 Open-source Campo ships host deployment, runtime modes, and standard Git host adapters
