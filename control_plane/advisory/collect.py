@@ -1,11 +1,10 @@
-"""Live sandbox collector: assemble scorecard bundles from Paperclip and Forgejo.
+"""Live sandbox and host collector: assemble scorecard bundles from Paperclip and Git.
 
-Reads a running Campo sandbox's Paperclip issues, heartbeat runs and agents and
-the matching Forgejo pull requests, reviews and commit statuses, then emits the
-exact bundle list that `control_plane.advisory.scorecard.aggregate` consumes.
-Every network read goes through an injected callable, so unit tests supply fakes
-and never open a socket. Tokens come from the environment or a file and are never
-logged.
+Reads a running Campo deployment's Paperclip issues, heartbeat runs, and agents plus the
+matching Git host pull requests, reviews, and commit statuses, then emits the exact
+bundle list that `control_plane.advisory.scorecard.aggregate` consumes. Every network
+read goes through an injected callable, so unit tests supply fakes and never open a
+socket. Tokens come from the environment or a file and are never logged.
 """
 
 import argparse
@@ -317,8 +316,8 @@ def live_readers(settings: "LiveSettings") -> Readers:
     )
     provider = create_provider(
         settings.git_provider,
-        settings.forgejo_url,
-        settings.forgejo_token,
+        settings.git_url,
+        settings.git_token,
         timeout=60,
     )
     base = f"/api/companies/{settings.company_id}"
@@ -388,8 +387,8 @@ class LiveSettings:
     paperclip_token: str
     company_id: str
     repo: str
-    forgejo_url: str
-    forgejo_token: str
+    git_url: str
+    git_token: str
     git_provider: str = "forgejo"
 
 
@@ -404,12 +403,14 @@ def _live_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--git-provider", choices=supported_providers(), default="forgejo"
     )
-    parser.add_argument("--git-url", "--forgejo-url", dest="forgejo_url")
+    parser.add_argument("--git-url", help="Git host API origin")
     parser.add_argument("--company-id", required=True)
     parser.add_argument("--repo", default=DEFAULT_REPO)
     parser.add_argument("--paperclip-token-file", type=Path)
     parser.add_argument(
-        "--git-token-file", "--forgejo-token-file", dest="forgejo_token_file", type=Path
+        "--git-token-file",
+        type=Path,
+        help="0600 file containing the Git host token",
     )
     parser.add_argument("--format", choices=("human", "json"), default="human")
     parser.add_argument("--out", type=Path, help="Save the collected JSON bundles")
@@ -420,24 +421,22 @@ def _live_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> None:
     """CLI: read a live sandbox or host and print or save the scorecard.
 
-    Tokens come from PAPERCLIP_API_KEY and CAMPO_FORGEJO_TOKEN (or GITHUB_TOKEN
-    when `--git-provider github`) or the token-file flags and are never printed.
+    Tokens come from `PAPERCLIP_API_KEY` and `CAMPO_GIT_TOKEN` (falling back to
+    `CAMPO_FORGEJO_TOKEN` or `GITHUB_TOKEN`) or the token-file flags and are never
+    printed.
     """
-    from control_plane.git_provider import GITHUB_DEFAULT_ORIGIN
+    from control_plane.git_provider import GITHUB_DEFAULT_ORIGIN, resolve_token
 
     parser = _live_parser()
     args = parser.parse_args(argv)
-    git_url = args.forgejo_url or (
+    git_url = args.git_url or (
         GITHUB_DEFAULT_ORIGIN if args.git_provider == "github" else ""
     )
     if not git_url:
         parser.exit(2, "campo advisory scorecard-live: --git-url is required\n")
-    token_env = (
-        "GITHUB_TOKEN" if args.git_provider == "github" else "CAMPO_FORGEJO_TOKEN"
-    )
     try:
         paperclip_token = read_token("PAPERCLIP_API_KEY", args.paperclip_token_file)
-        git_token = read_token(token_env, args.forgejo_token_file)
+        git_token = resolve_token(args.git_provider, token_file=args.git_token_file)
     except ValueError as error:
         parser.exit(2, f"campo advisory scorecard-live: {error}\n")
     except OSError:

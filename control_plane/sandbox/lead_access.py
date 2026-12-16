@@ -48,7 +48,7 @@ path.chmod(0o600)
 """
 
 
-ACCESS_MODULE = "components.forge.forgejo.agent-access.reconcile"
+ACCESS_MODULE = "components.git-host.forgejo.agent-access.reconcile"
 
 
 def grant(directory: Path, repository: str, *, saved_only: bool = False) -> Any:

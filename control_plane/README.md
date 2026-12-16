@@ -15,11 +15,11 @@ reporting.
 - `delivery/`: pull-request delivery sync, reviewer pools, PR checklist validation, and
   opt-in autonomous merge.
 - `git_provider/`: pluggable Git host adapters (Forgejo and GitHub).
-- `forgejo_access/`: role-scoped Forgejo access verification.
+- `git_access/`: role-scoped Git host access verification.
 - `advisory/`: trace export, telemetry, and identity scorecards.
 - `local_meter/`: local GPU metering gateway for inference cost attribution.
 - `clients/`: leaf HTTP, Paperclip, and Forgejo API clients.
 
-Shared capabilities (`advisory`, `catalog`, `common`, `delivery`, `forgejo_access`,
+Shared capabilities (`advisory`, `catalog`, `common`, `delivery`, `git_access`,
 `git_provider`, `host`, `local_meter`, `routing`, and `clients`) stay independent of
 `sandbox/`, enforced by `.importlinter`.

@@ -13,9 +13,9 @@ from uuid import UUID
 import pytest
 
 RECIPE = (
-    Path(__file__).parents[1] / "components/forge/forgejo/agent-access/reconcile.py"
+    Path(__file__).parents[1] / "components/git-host/forgejo/agent-access/reconcile.py"
 )
-MODULE = vars(import_module("components.forge.forgejo.agent-access.reconcile"))
+MODULE = vars(import_module("components.git-host.forgejo.agent-access.reconcile"))
 Api, Enrollment, Reconciler, Refusal, KEY = (
     MODULE[key] for key in ("Api", "Enrollment", "Reconciler", "Refusal", "KEY")
 )

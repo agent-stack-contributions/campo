@@ -27,7 +27,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
-from control_plane.forgejo_access import check
+from control_plane.git_access import check
 from control_plane.sandbox import (
     delivery,
     doctor_compute,

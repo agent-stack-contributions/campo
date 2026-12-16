@@ -87,7 +87,7 @@ The provided preset gives the worker memory and reporting tools. Production admi
 also requires proof that the worker cannot read the Dashboard management credential.
 
 To give managed agents Forgejo access, approve the repository and teams once using the
-[Forgejo access recipe](../../../forge/forgejo/agent-access/README.md). Its Compose
+[Forgejo access recipe](../../../git-host/forgejo/agent-access/README.md). Its Compose
 overlay tells Paperclip to load the plugin and require it for managed hires.
 
 The [disposable qualification](../../../../qualification/native-hermes-hire/README.md)

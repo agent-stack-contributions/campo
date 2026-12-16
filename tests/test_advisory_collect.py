@@ -239,13 +239,13 @@ def test_cli_main_collects_saves_and_prints(tmp_path, monkeypatch, capsys):
         collect, "live_readers", lambda settings: readers(pc, FakeForgejo({}, {}, {}))
     )
     monkeypatch.setenv("PAPERCLIP_API_KEY", "secret-paperclip")
-    monkeypatch.setenv("CAMPO_FORGEJO_TOKEN", "secret-forgejo")
+    monkeypatch.setenv("CAMPO_GIT_TOKEN", "secret-git")
     out = tmp_path / "bundles.json"
     collect.main(
         [
             "--paperclip-url",
             "http://paperclip.invalid",
-            "--forgejo-url",
+            "--git-url",
             "http://forgejo.invalid",
             "--company-id",
             "co",
@@ -259,7 +259,7 @@ def test_cli_main_collects_saves_and_prints(tmp_path, monkeypatch, capsys):
     )
     printed = capsys.readouterr().out
     assert "secret-paperclip" not in printed
-    assert "secret-forgejo" not in printed
+    assert "secret-git" not in printed
     saved = json.loads(out.read_text(encoding="utf-8"))
     assert saved[0]["issue"]["identifier"] == "SYN-1"
     assert "by_identity" in json.loads(printed)
@@ -269,13 +269,14 @@ def test_cli_main_reports_missing_credentials(monkeypatch):
     import control_plane.advisory.collect as collect
 
     monkeypatch.delenv("PAPERCLIP_API_KEY", raising=False)
+    monkeypatch.delenv("CAMPO_GIT_TOKEN", raising=False)
     monkeypatch.delenv("CAMPO_FORGEJO_TOKEN", raising=False)
     with pytest.raises(SystemExit) as exit_info:
         collect.main(
             [
                 "--paperclip-url",
                 "http://x",
-                "--forgejo-url",
+                "--git-url",
                 "http://y",
                 "--company-id",
                 "co",
@@ -393,7 +394,7 @@ def test_cli_main_distinguishes_collection_oserror_from_missing_credentials(
     import control_plane.advisory.collect as collect
 
     monkeypatch.setenv("PAPERCLIP_API_KEY", "secret-p")
-    monkeypatch.setenv("CAMPO_FORGEJO_TOKEN", "secret-f")
+    monkeypatch.setenv("CAMPO_GIT_TOKEN", "secret-f")
 
     def boom(_readers):
         raise OSError("connection refused")
@@ -404,7 +405,7 @@ def test_cli_main_distinguishes_collection_oserror_from_missing_credentials(
             [
                 "--paperclip-url",
                 "http://x",
-                "--forgejo-url",
+                "--git-url",
                 "http://y",
                 "--company-id",
                 "co",

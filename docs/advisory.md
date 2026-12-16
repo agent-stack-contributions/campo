@@ -213,11 +213,12 @@ the Paperclip API and the matching pull requests, reviews, and commit statuses f
 Forgejo API, then assembles the bundles for you.
 
 ```bash
-export PAPERCLIP_API_KEY=...   # or pass --paperclip-token-file
-export CAMPO_FORGEJO_TOKEN=... # or pass --forgejo-token-file
+export PAPERCLIP_API_KEY=... # or pass --paperclip-token-file
+export CAMPO_GIT_TOKEN=...   # or pass --git-token-file (CAMPO_FORGEJO_TOKEN / GITHUB_TOKEN also accepted)
 ./campo advisory-scorecard-live \
   --paperclip-url http://127.0.0.1:39349 \
-  --forgejo-url http://forgejo:3000 \
+  --git-provider forgejo \
+  --git-url http://forgejo:3000 \
   --company-id COMPANY_ID \
   --repo campo-team/campo \
   --as-of 2026-12-16T00:00:00Z \
