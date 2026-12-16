@@ -60,6 +60,7 @@ from control_plane.sandbox.delivery_merge import (
 from control_plane.sandbox.delivery_merge import (
     merge_units as merge_units,
 )
+from control_plane.systemd import ServiceSpec, TimerSpec, render_service, render_timer
 
 # The unit pair the timer drives, and the file the service reads its secrets from.
 UNIT = "campo-delivery-reconcile"
@@ -145,39 +146,35 @@ def units(options: Options) -> dict[str, str]:
     activation while the previous one is still going. `OnBootSec` gives the cycle
     its first tick, which `OnUnitActiveSec` alone cannot.
     """
-    service = f"""[Unit]
-Description=Reconcile Campo pull requests through Paperclip
-After=network-online.target
-
-[Service]
-Type=oneshot
-WorkingDirectory={install.ROOT}
-EnvironmentFile={options.environment}
-ExecStart={options.command()}
-StateDirectory={UNIT}
-StateDirectoryMode=0700
-UMask=0077
-NoNewPrivileges=true
-"""
+    service = render_service(
+        ServiceSpec(
+            description="Reconcile Campo pull requests through Paperclip",
+            after=("network-online.target",),
+            working_directory=install.ROOT,
+            environment_files=(str(options.environment),),
+            exec_start=options.command(),
+            state_directory=UNIT,
+            state_directory_mode="0700",
+            umask="0077",
+            no_new_privileges="true",
+        )
+    )
     # Cadence rationale: 2 min balances fast review handoff (keeping idle time small
     # between push and reviewer wake) against Forgejo/Paperclip API load on a single
     # sandbox VM (30 polls/hour); lowering below ~30 s risks overlapping runs or
     # Paperclip rate limits, while raising past ~10 min stalls multi-PR sprints.
     # Re-check `tests/test_sandbox_delivery.py` and live Paperclip rate limits before
     # changing `OnUnitActiveSec` or `RandomizedDelaySec`.
-    timer = f"""[Unit]
-Description=Wake the Campo delivery reconciler
-
-[Timer]
-OnBootSec=2min
-OnUnitActiveSec=2min
-RandomizedDelaySec=20s
-Persistent=true
-Unit={SERVICE}
-
-[Install]
-WantedBy=timers.target
-"""
+    timer = render_timer(
+        TimerSpec(
+            description="Wake the Campo delivery reconciler",
+            on_boot_sec="2min",
+            on_unit_active_sec="2min",
+            randomized_delay_sec="20s",
+            persistent=True,
+            unit=SERVICE,
+        )
+    )
     return {SERVICE: service, TIMER: timer}
 
 
