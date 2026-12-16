@@ -197,3 +197,20 @@ def test_glossary_and_plain_vocabulary_vale_rule_exist():
     assert vale_rule.is_file(), "Vale Quality/PlainVocabulary.yml rule is missing"
     vale_ini = (REPO_ROOT / ".vale.ini").read_text(encoding="utf-8")
     assert "Quality.PlainVocabulary" in vale_ini
+
+
+# Matches [tool.pylint.format] max-module-lines = 500 in pyproject.toml so test
+# files cannot silently grow past the pylint C0302 cap enforced by CI.
+MAX_TEST_MODULE_LINES = 500
+
+
+def test_test_modules_stay_within_line_limit():
+    """Keep every top-level test module within the 500-line pylint cap."""
+    oversized = []
+    for path in sorted((REPO_ROOT / "tests").glob("*.py")):
+        count = len(path.read_text(encoding="utf-8").splitlines())
+        if count > MAX_TEST_MODULE_LINES:
+            oversized.append(f"{path.name} ({count}/{MAX_TEST_MODULE_LINES})")
+    assert not oversized, (
+        f"Test modules exceed {MAX_TEST_MODULE_LINES} lines: {oversized}"
+    )

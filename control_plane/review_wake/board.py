@@ -92,6 +92,22 @@ class Head:
         return f"campo:review-wake:{key(self.number, self.head)}:{marker}"
 
 
+REVIEW_CHECKLIST = (
+    "\n\nBefore approving, verify:\n"
+    "1. Failure modes and boundaries: check partial failures (what happens if a "
+    "second write/call fails after the first succeeds?), malformed or boundary "
+    "inputs (units, concurrency, quoting), and confirm tests exercise the real "
+    "production path instead of masking it via mocks or env overrides.\n"
+    "2. Rationale for non-obvious limits and defaults: require a short inline "
+    "comment beside any new timeout, cap, default permission, regex threshold, "
+    "or CLI flag stating the constraint, what breaks if exceeded, and what to "
+    "test before changing it.\n"
+    "3. Real-path evidence and gates: confirm `campo/check` and `campo/docs` "
+    "are green and that changes to external services, containers, or endpoints "
+    "include executed evidence rather than only in-process doubles."
+)
+
+
 def provide(
     api: Call,
     target: Any,
@@ -110,6 +126,7 @@ def provide(
             f"Pull request #{number} of `{target.owner}/{target.repo}` is at commit "
             f"`{head}` and needs an independent review. Approve it, or request "
             "changes with the exact reason -- the author is woken with your review ID."
+            f"{REVIEW_CHECKLIST}"
         ),
         "projectId": target.project_id,
         "parentId": where["id"],

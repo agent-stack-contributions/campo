@@ -176,3 +176,55 @@ def test_board_listing_paginates_past_limit_and_enforces_page_bound(monkeypatch)
     monkeypatch.setattr(board, "PAGE_BOUND", 2)
     with pytest.raises(RuntimeError, match="exceeded 2 pages"):
         board.children(paged_api, target, {"id": "p1"})
+
+
+def test_failing_docs_check_downgrades_green_primary_check():
+    head = "a" * 40
+    green_only = [
+        {"id": 1, "context": states.CHECK, "status": "success", "commit_id": head}
+    ]
+    assert states.check(green_only, head) == "success"
+
+    docs_pending = [
+        *green_only,
+        {"id": 2, "context": states.DOCS, "status": "pending", "commit_id": head},
+    ]
+    assert states.check(docs_pending, head) == "pending"
+
+    docs_failed = [
+        *docs_pending,
+        {"id": 3, "context": states.DOCS, "status": "failure", "commit_id": head},
+    ]
+    assert states.check(docs_failed, head) == "failure"
+    pr_row = {"head": {"sha": head}, "user": {"login": "dev"}}
+    reviews = [{"commit_id": head, "state": "APPROVED", "user": {"login": "rev"}}]
+    verdict = states.classify(pr_row, reviews, docs_failed, states.Policy(AGENT), NOW)
+    assert verdict.state == states.CHECK_FAILED
+    assert states.DOCS in verdict.reason
+
+    docs_recovered = [
+        *docs_failed,
+        {"id": 4, "context": states.DOCS, "status": "success", "commit_id": head},
+    ]
+    assert states.check(docs_recovered, head) == "success"
+
+
+def test_review_task_description_includes_adversarial_checklist():
+    captured: list[dict[str, object]] = []
+
+    def fake_api(path, body=None, method=None):
+        del method
+        if body is not None and path.endswith("/issues"):
+            captured.append(body)
+            return {"id": "rev-1", "status": "todo", **body}
+        return []
+
+    target = reconcile.Target("campo-team/campo", "co", "proj", AGENT, lead=LEAD)
+    pull = {"number": 115, "user": {"login": "dev"}}
+    task = board.Head(pull, "b" * 40, {"id": "parent-1"})
+    action, _ = board.provide(fake_api, target, task, AGENT)
+    assert action == "open"
+    desc = str(captured[0]["description"])
+    assert "Failure modes and boundaries" in desc
+    assert "Rationale for non-obvious limits and defaults" in desc
+    assert "Real-path evidence and gates" in desc

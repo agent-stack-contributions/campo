@@ -18,6 +18,8 @@ VERDICTS = ("APPROVED", "REQUEST_CHANGES")
 DONE = ("done", "cancelled")
 # The status the trusted job posts on the exact head commit.
 CHECK = "campo/check"
+# Optional Markdown/Vale status posted alongside `campo/check` when enabled.
+DOCS = "campo/docs"
 # Forgejo names a managed agent's account "pc-" plus its UUID without hyphens.
 ACCOUNT = re.compile(
     r"^pc-([0-9a-f]{8})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{12})$"
@@ -148,18 +150,34 @@ def state(reviews: list[dict[str, Any]], head: str, author: str = "") -> str:
     return NEEDS_REVIEW
 
 
-def check(statuses: list[dict[str, Any]], head: str = "") -> str:
-    """The `campo/check` state on this commit, or "" when it never reported."""
+def _latest_status(statuses: list[dict[str, Any]], context: str, head: str) -> str:
     rows = [
         row
         for row in statuses
-        if row.get("context") == CHECK
+        if row.get("context") == context
         and (not head or not row.get("commit_id") or row.get("commit_id") == head)
     ]
     if not rows:
         return ""
     latest = max(rows, key=lambda row: int(row.get("id") or 0))
     return str(latest.get("status") or "")
+
+
+def check(statuses: list[dict[str, Any]], head: str = "") -> str:
+    """The combined `campo/check` (and optional `campo/docs`) state on this commit.
+
+    When `actions.docs_check` is enabled and `campo/docs` reports a non-success
+    state (`pending`, `failure`, or `error`), an otherwise green `campo/check`
+    yields to it so Markdown/Vale checks finish and pass before landing. When
+    `campo/docs` is absent, `campo/check` governs on its own.
+    """
+    primary = _latest_status(statuses, CHECK, head)
+    if primary != "success":
+        return primary
+    docs = _latest_status(statuses, DOCS, head)
+    if docs and docs != "success":
+        return docs
+    return primary
 
 
 def quiet_hours(pull: dict[str, Any], now: datetime) -> float:
@@ -209,10 +227,16 @@ def classify(
         # Landing itself stays campo-merge's job; the wake only tells the lead it
         # may, so it names the lead as the merger the task went to.
         if check(statuses, head) in CHECK_BAD:
+            failed = (
+                DOCS
+                if _latest_status(statuses, CHECK, head) == "success"
+                and _latest_status(statuses, DOCS, head) in CHECK_BAD
+                else CHECK
+            )
             return Verdict(
                 CHECK_FAILED,
                 author_agent(pull),
-                f"`{CHECK}` failed on {head}, so the approval cannot land.",
+                f"`{failed}` failed on {head}, so the approval cannot land.",
             )
         return Verdict(APPROVED, reason=f"An independent approval stands on {head}.")
     if where == STALE_APPROVAL:
