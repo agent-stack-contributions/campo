@@ -69,6 +69,23 @@ pause doesn't stall the team.
   window, work goes to the standby member instead of waiting. A member's model never
   changes during a handoff.
 
+## Quality and cost scorecard
+
+Campo keeps a per-agent and per-model scorecard so you can weigh quality against
+marginal cost. The scorecard reads the same delivery bundles as the advisory and
+telemetry views.
+
+- **Quality.** Each row reports delivered and accepted counts, a 95% Wilson interval,
+  and the mean and median review rounds to approval. A delivery counts as accepted when
+  it clears independent review and checks.
+- **Marginal cost.** Each row sums exact reported spend from cloud API runs and local
+  metered runs. Local metered spend is the electricity and hardware wear from the local
+  meter. Subscription and unknown spend stay in a separate breakdown and never enter the
+  marginal total. Cost per accepted delivery stays blank when the row has no accepted
+  delivery or no run reports a cost.
+- **Output.** The advisory CLI renders the scorecard as a plain table or as JSON. Money
+  uses exact decimal arithmetic, so long cost values keep every digit.
+
 ## Access and credentials
 
 - **Least privilege per identity:** each managed agent gets its own Hermes store,

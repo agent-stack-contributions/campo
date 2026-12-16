@@ -6,7 +6,7 @@ from typing import Any
 
 from control_plane.advisory.trace import TOKEN_KEYS, Row, _cost, run_tokens
 
-BILLING_MODES = ("api", "subscription", "unknown")
+BILLING_MODES = ("api", "local_metered", "subscription", "unknown")
 # Upstream Paperclip/Hermes heartbeat-run status and errorCode strings that
 # denote a timeout (covering both snake/kebab/compact variants emitted by
 # Paperclip runs and Hermes dispatch). If an upstream runner adds a new timeout
@@ -45,12 +45,39 @@ def _amount(value: Any) -> Decimal | None:
     return amount
 
 
+def _local_metered(raw: Row) -> bool:
+    """True when a run reports local metered power cost from the local meter.
+
+    Local marginal USD (electricity + incremental hardware wear) is kept
+    separate from cloud API spend so the scorecard never conflates the two.
+    A run is local metered when it is explicitly tagged, or when its
+    costDetails/cost_details (top-level or under usageJson) carries the local
+    meter `power_source` marker.
+    """
+    usage = raw.get("usageJson")
+    sources = (raw, usage) if isinstance(usage, dict) else (raw,)
+    for src in sources:
+        if (
+            src.get("billingMode") == "local_metered"
+            or src.get("billingType") == "local_metered"
+        ):
+            return True
+        details = src.get("costDetails")
+        if not isinstance(details, dict):
+            details = src.get("cost_details")
+        if isinstance(details, dict) and "power_source" in details:
+            return True
+    return False
+
+
 def parse_run(raw: Row) -> Run:
     """Use explicit billing evidence; unpriced runs never become API spend."""
     amount = _amount(raw.get("costUsd"))
     mode, status = raw.get("billingMode"), raw.get("costStatus")
     if mode == "subscription" or status == "unpriced":
         billing = "subscription"
+    elif _local_metered(raw):
+        billing = "local_metered"
     elif mode == "api" or status == "priced" or amount is not None:
         billing = "api"
     else:
