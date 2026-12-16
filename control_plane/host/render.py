@@ -172,6 +172,10 @@ def hermes_profile_config(
         model["reasoning_effort"] = profile.model.reasoning_effort
     cfg: dict[str, Any] = {"model": model, "gateway": {"standalone": True}}
     if skills_dir:
+        # Depends on Hermes `skills.external_dirs` support (verified on the pinned
+        # CAMPO_HERMES_MANAGED_IMAGE in components/build/pins.env). If absent in a
+        # different Hermes version, skills silently stop loading; verify with
+        # `hermes skills list` and `tools.skills_tool.skill_view` before bumping Hermes.
         cfg["skills"] = {"external_dirs": [skills_dir]}
     return cfg
 

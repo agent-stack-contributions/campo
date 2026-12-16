@@ -121,12 +121,25 @@ def compose_soul(profile: HermesProfile, *, include_campo_rules: bool) -> str:
 
 
 def write_host_skills(skills_root: Path) -> Path:
-    """Materialize Campo's native Hermes skills directory (`skills.external_dirs`)."""
+    """Materialize Campo's native Hermes skills directory (`skills.external_dirs`).
+
+    Relies on Hermes supporting `skills.external_dirs` (verified against the pinned
+    `CAMPO_HERMES_MANAGED_IMAGE` in `components/build/pins.env` and `hermes skills list`).
+    If an older or upgraded Hermes release drops or renames `skills.external_dirs`, these
+    skills silently fail to load; run `hermes skills list` and `tools.skills_tool.skill_view`
+    against the pinned image before changing the directory layout or bumping Hermes.
+    """
+    skills_root.mkdir(parents=True, exist_ok=True)
+    # Skills hold no secrets; keep them traversable and readable across UID boundaries
+    # when bind-mounted read-only into `runtime: container` Hermes profiles.
+    skills_root.chmod(0o755)
     files = {
         skills_root / "campo-paperclip" / "SKILL.md": PAPERCLIP_SKILL_MD,
         skills_root / "campo-quality" / "SKILL.md": QUALITY_SKILL_MD,
     }
     for path, content in files.items():
         path.parent.mkdir(parents=True, exist_ok=True)
+        path.parent.chmod(0o755)
         path.write_text(content, encoding="utf-8")
+        path.chmod(0o644)
     return skills_root
