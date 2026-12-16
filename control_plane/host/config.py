@@ -30,6 +30,11 @@ DEFAULT_HERMES_LISTEN_HOST = "127.0.0.1"
 MIN_DELIVERY_INTERVAL_MINUTES = 1
 MAX_DELIVERY_INTERVAL_MINUTES = 60
 DEFAULT_DELIVERY_INTERVAL_MINUTES = 2
+# Matches control_plane.review_wake.reconcile.SLA_HOURS (24h = one business day
+# before nudging an idle PR head, and 48h / 2x SLA before escalating to the lead).
+# Shorter windows cause noisy nudges on async reviews; longer windows delay stall
+# alerts (set 0 to disable chasing). Retest tests/test_review_wake.py and
+# tests/test_host_practices.py before changing this default.
 DEFAULT_DELIVERY_SLA_HOURS = 24.0
 
 

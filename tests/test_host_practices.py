@@ -1,7 +1,9 @@
 """Tests for connected-host Campo operating rules, Hermes skills, and delivery timers."""
 
+import shlex
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -9,6 +11,7 @@ import pytest
 import yaml
 
 from control_plane.host import cli, config, render
+from control_plane.review_wake import git_host, reconcile
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -184,3 +187,55 @@ def test_delivery_validation_and_apply_enables_timer(
         "--now",
         "campo-delivery-team-vm.timer",
     ] in calls
+
+
+def test_delivery_service_execstart_flags_accepted_by_reconcile_cli(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = config.load(_write_yaml(tmp_path / "host.yml", _host_with_delivery(tmp_path)))
+    unit_dir = tmp_path / "units"
+    render.render_all(cfg, systemd_dir=unit_dir, repo_root=REPO_ROOT)
+    svc_text = (unit_dir / "campo-delivery-team-vm.service").read_text(encoding="utf-8")
+    exec_line = next(
+        line for line in svc_text.splitlines() if line.startswith("ExecStart=")
+    )
+    argv = shlex.split(exec_line.removeprefix("ExecStart="))
+    assert argv[1:3] == ["-m", "control_plane.review_wake.reconcile"]
+    cli_flags = argv[3:]
+
+    captured: dict[str, Any] = {}
+    monkeypatch.setattr(sys, "argv", ["reconcile", *cli_flags])
+    monkeypatch.setattr(
+        git_host,
+        "from_cli_args",
+        lambda kind, git_url, forgejo_url: captured.update(
+            kind=kind, git_url=git_url, forgejo_url=forgejo_url
+        )
+        or (lambda _path, _body=None, _method=None: []),
+    )
+    monkeypatch.setattr(
+        reconcile,
+        "paperclip_from_env",
+        lambda: (lambda _path, _body=None, _method=None: []),
+    )
+    monkeypatch.setattr(reconcile, "route_phase", lambda _pc, _t, _p: {})
+    monkeypatch.setattr(reconcile, "roster_for", lambda _pc, _t, _p: None)
+
+    def _capture_reconcile(
+        _forge: Any, _pc: Any, target: reconcile.Target
+    ) -> dict[str, str]:
+        captured["target"] = target
+        return {}
+
+    monkeypatch.setattr(reconcile, "reconcile", _capture_reconcile)
+    reconcile.main()
+
+    assert captured["kind"] == "github"
+    assert captured["git_url"] == "https://api.github.com"
+    target: reconcile.Target = captured["target"]
+    assert target.slug == "acme/service"
+    assert target.company_id == "co-1"
+    assert target.project_id == "proj-1"
+    assert target.reviewer_pool == "reviewer"
+    assert target.lead == "lead-1"
+    assert target.sla_hours == 12.0
