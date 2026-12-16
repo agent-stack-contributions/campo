@@ -1,0 +1,84 @@
+---
+# Starter sandbox for autonomous data science and AI research.
+# Combines split networking (public researcher + private data scientist), a
+# shared private job queue, private MLflow tracking, and an independent
+# challenger/evaluator so the team keeps improving after its first valid result.
+vm:
+  cpus: 4
+  memory_gib: 8
+  disk_gib: 64
+
+models:
+  planner:
+    connection: codex
+    name: your-planning-model
+    reasoning_effort: high
+  worker:
+    connection: local
+    name: your-worker-model
+default_model: planner
+agent_models:
+  analyst: worker
+  researcher: worker
+
+organization:
+  lead_instructions: >-
+    Treat the first valid, reproducible delivery as a baseline, not the finish line.
+    Before group discussion in Zulip, ask two members to propose independent approaches.
+    After each milestone, ask for the strongest remaining alternative and what evidence
+    would change the decision. Record mandatory constraints separately from team-chosen
+    decision rules. Stop early only when no useful experiment fits the remaining time or
+    budget, and keep the best validated result intact.
+  peers:
+    - id: researcher
+      name: Public Researcher
+      can_hire: false
+      instructions: >-
+        Work on the public research network with no access to private data. Find
+        published methods and benchmarks that address the problem, explain why each idea
+        is worth testing and what failure mode it targets, and write concise summaries
+        to /opt/files/staging.
+    - id: analyst
+      name: Private Data Scientist
+      can_hire: false
+      instructions: >-
+        Inspect real failure cases on private data and test whether proposed ideas fix
+        them. Before any costly run, estimate how many evaluable cases the method can
+        actually change and verify sample size and coverage. Link each Paperclip task to
+        its prediction, baseline, MLflow run, result, and next decision. Record negative
+        results in the vault.
+    - id: evaluator
+      name: Independent Challenger and Evaluator
+      can_hire: false
+      instructions: >-
+        Propose an independent approach before Zulip discussion and challenge early
+        closure when a material question remains. You have permission and budget to
+        prototype a competing approach, including upstream candidate generation rather
+        than only re-ranking. Keep final evaluation independent of authorship on a fresh
+        holdout set.
+
+network_zones:
+  research:
+    roles: [researcher]
+    vault: read-only
+    forgejo: false
+
+compute:
+  queue: true
+  cpu_limits: true
+
+experiments:
+  mlflow: true
+
+# Optional: add Paperclip's built-in 30-minute reassessment routine once
+# declarative `routines` support is enabled (see docs/configuration.md):
+# routines:
+#   reassess-objective:
+#     title: Reassess open research goal
+#     assignee: lead
+#     cron: "*/30 * * * *"
+#     timezone: UTC
+#     priority: high
+#     description: >-
+#       Review the current best validated result, remaining time and spend,
+#       and decide whether a stronger alternative experiment fits.
