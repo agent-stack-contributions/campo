@@ -418,3 +418,55 @@ def test_a_standby_cannot_duplicate_a_primary_model(tmp_path):
     }
     with pytest.raises(ValueError, match="already a primary model"):
         parsed(tmp_path, block)
+
+
+def test_parse_resets_at_normalizes_milliseconds_and_rejects_bad_lengths():
+    from datetime import UTC, datetime
+
+    from control_plane.routing import availability as av
+
+    # 13-digit Unix milliseconds normalize cleanly to the exact second.
+    ms_text = '{"type":"usage_limit_reached","resets_at":1797653303000}'
+    assert av.parse_resets_at(ms_text) == datetime.fromtimestamp(1797653303, tz=UTC)
+    # 11-, 12-, and 14-digit values are rejected rather than pausing forever.
+    for bad in ("17976533030", "179765330300", "17976533030000"):
+        assert (
+            av.parse_resets_at(f'{{"type":"usage_limit_reached","resets_at":{bad}}}')
+            is None
+        )
+
+
+def test_failed_pause_or_resume_does_not_mutate_metadata():
+    from datetime import UTC, datetime
+
+    from control_plane.routing import availability as av
+
+    calls: list[tuple[str, str]] = []
+
+    def failing_api(path: str, _body: object = None, method: str = "GET") -> None:
+        calls.append((method, path))
+        if path.endswith(("/pause", "/resume")):
+            raise RuntimeError("transient 503")
+
+    now = datetime(2026, 12, 16, 0, 0, tzinfo=UTC)
+    agents = [
+        {
+            "id": "a-err",
+            "status": "error",
+            "errorReason": '{"type":"usage_limit_reached","resets_at":1797653303}',
+            "metadata": {},
+        },
+        {
+            "id": "a-paused",
+            "status": "paused",
+            "metadata": {
+                av.PAUSE_REASON: av.QUOTA,
+                av.RESUMES_AT: "2026-12-15T00:00:00Z",
+            },
+        },
+    ]
+    result = av.reconcile_pauses(failing_api, agents, now)
+    assert result["a-err"].startswith("failed:")
+    assert result["a-paused"].startswith("failed:")
+    # Neither agent received a PATCH before its pause/resume POST succeeded.
+    assert all(method != "PATCH" for method, _ in calls)

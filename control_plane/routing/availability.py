@@ -340,8 +340,11 @@ RESUMES_AT = "campoResumesAt"  # ISO timestamp the quota window resets
 QUOTA = "quota"
 MANUAL = "manual"
 # The structured usage-limit payload a provider writes into the error text.
+# Providers emit `resets_at` as 10-digit Unix seconds (2001..2286) or 13-digit
+# Unix milliseconds; reject other lengths so malformed/millisecond values never
+# pause an agent into the far future.
 USAGE_LIMIT = re.compile(r'"type"\s*:\s*"usage_limit_reached"', re.IGNORECASE)
-RESETS_AT = re.compile(r'"resets_at"\s*:\s*(\d{10,})')
+RESETS_AT = re.compile(r'"resets_at"\s*:\s*(\d{10,13})(?!\d)')
 
 
 @dataclass(frozen=True)
@@ -365,8 +368,12 @@ def parse_resets_at(text: str) -> datetime | None:
     found = RESETS_AT.search(text)
     if not found:
         return None
+    digits = found[1]
+    if len(digits) not in (10, 13):
+        return None
+    seconds = int(digits) / 1000.0 if len(digits) == 13 else float(int(digits))
     try:
-        return datetime.fromtimestamp(int(found[1]), tz=UTC)
+        return datetime.fromtimestamp(seconds, tz=UTC)
     except (OverflowError, OSError, ValueError):
         return None
 
@@ -458,16 +465,20 @@ def reconcile_pauses(
 def _write_pause(
     api: Callable[..., Any], agent: Mapping[str, Any], when: datetime
 ) -> None:
+    # Call pause first so a failed endpoint call leaves metadata untouched and
+    # the next reconciliation tick retries it instead of skipping the agent.
+    api(f"/api/agents/{agent['id']}/pause", method="POST")
     metadata = dict(agent.get("metadata") or {})
     metadata[PAUSE_REASON] = QUOTA
     metadata[RESUMES_AT] = when.isoformat().replace("+00:00", "Z")
     api(f"/api/agents/{agent['id']}", {"metadata": metadata}, "PATCH")
-    api(f"/api/agents/{agent['id']}/pause", method="POST")
 
 
 def _clear_pause(api: Callable[..., Any], agent: Mapping[str, Any]) -> None:
+    # Call resume first so a failed endpoint call leaves metadata intact and
+    # due_resumes retries on the next tick.
+    api(f"/api/agents/{agent['id']}/resume", method="POST")
     metadata = dict(agent.get("metadata") or {})
     metadata.pop(PAUSE_REASON, None)
     metadata.pop(RESUMES_AT, None)
     api(f"/api/agents/{agent['id']}", {"metadata": metadata}, "PATCH")
-    api(f"/api/agents/{agent['id']}/resume", method="POST")
