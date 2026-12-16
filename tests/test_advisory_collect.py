@@ -324,3 +324,93 @@ def test_runs_matched_from_context_snapshot_and_ledger_scope():
     bundles = collect.collect_bundles(readers)
     assert len(bundles) == 1
     assert len(bundles[0]["runs"]) == 2
+
+
+def test_live_readers_filters_statuses_dedups_repeats_and_caps_unpaged(monkeypatch):
+    import control_plane.advisory.collect as collect
+    import control_plane.clients.forgejo as forgejo_mod
+    import control_plane.clients.paperclip as paperclip_mod
+
+    seen_paths: list[str] = []
+
+    responses = {
+        "status=done": [{"id": "i-done", "identifier": "SYN-1", "status": "done"}],
+        "status=in_progress": [
+            {"id": "i-prog", "identifier": "SYN-2", "status": "in_progress"}
+        ],
+        "/agents": [{"id": "a-1", "metadata": {"campoIdentity": "nora"}}],
+        "/heartbeat-runs?": [{"id": "r-1", "agentId": "a-1", "issueId": "i-done"}],
+        "/comments?": [{"body": "Opened PR #7"}],
+    }
+
+    class FakePaperclip:
+        def __init__(self, url: str, token: str, timeout: int = 60) -> None:
+            del url, token, timeout
+
+        def call(self, path: str) -> object:
+            seen_paths.append(path)
+            for needle, payload in responses.items():
+                if needle in path:
+                    return payload
+            return []
+
+    class FakeForgejo:
+        def __init__(self, url: str, token: str, timeout: int = 60) -> None:
+            del url, token, timeout
+
+        def call(self, path: str) -> object:
+            seen_paths.append(path)
+            return {"number": 7} if "/pulls/7" in path else {"statuses": []}
+
+    monkeypatch.setattr(paperclip_mod, "PaperclipClient", FakePaperclip)
+    monkeypatch.setattr(forgejo_mod, "ForgejoClient", FakeForgejo)
+    monkeypatch.setattr(
+        forgejo_mod,
+        "paginate",
+        lambda _client, _path, limit=100: [{"id": 1, "state": "APPROVED"}],
+    )
+
+    readers = collect.live_readers(
+        collect.LiveSettings("http://pc", "tok-p", "co-1", "o/r", "http://fg", "tok-f")
+    )
+    assert [r["id"] for r in readers.list_issues(1, 100)] == ["i-done", "i-prog"]
+    assert readers.list_issues(2, 100) == []
+    assert any("status=done" in p for p in seen_paths)
+    assert any("status=in_progress" in p for p in seen_paths)
+    assert len(readers.list_agents(1, 100)) == 1
+    assert readers.list_agents(2, 100) == []
+    assert len(readers.list_runs(1, 100)) == 1
+    assert readers.list_runs(2, 100) == []
+    assert len(readers.list_comments("i-done", 1, 100)) == 1
+    assert readers.list_comments("i-done", 2, 100) == []
+    assert len(readers.list_reviews(7, 1, 100)) == 1
+    assert readers.list_reviews(7, 2, 100) == []
+
+
+def test_cli_main_distinguishes_collection_oserror_from_missing_credentials(
+    monkeypatch, capsys
+):
+    import control_plane.advisory.collect as collect
+
+    monkeypatch.setenv("PAPERCLIP_API_KEY", "secret-p")
+    monkeypatch.setenv("CAMPO_FORGEJO_TOKEN", "secret-f")
+
+    def boom(_readers):
+        raise OSError("connection refused")
+
+    monkeypatch.setattr(collect, "collect_bundles", boom)
+    with pytest.raises(SystemExit) as exit_info:
+        collect.main(
+            [
+                "--paperclip-url",
+                "http://x",
+                "--forgejo-url",
+                "http://y",
+                "--company-id",
+                "co",
+            ]
+        )
+    assert exit_info.value.code == 1
+    err = capsys.readouterr().err
+    assert "collection_failed" in err
+    assert "credential_unavailable" not in err

@@ -416,19 +416,26 @@ def main(argv: list[str] | None = None) -> None:
     parser = _live_parser()
     args = parser.parse_args(argv)
     try:
-        settings = LiveSettings(
-            args.paperclip_url,
-            read_token("PAPERCLIP_API_KEY", args.paperclip_token_file),
-            args.company_id,
-            args.repo,
-            args.forgejo_url,
-            read_token("CAMPO_FORGEJO_TOKEN", args.forgejo_token_file),
-        )
-        bundles = collect_bundles(live_readers(settings))
+        paperclip_token = read_token("PAPERCLIP_API_KEY", args.paperclip_token_file)
+        forgejo_token = read_token("CAMPO_FORGEJO_TOKEN", args.forgejo_token_file)
     except ValueError as error:
         parser.exit(2, f"campo advisory scorecard-live: {error}\n")
     except OSError:
         parser.exit(1, "campo advisory scorecard-live: credential_unavailable\n")
+    try:
+        settings = LiveSettings(
+            args.paperclip_url,
+            paperclip_token,
+            args.company_id,
+            args.repo,
+            args.forgejo_url,
+            forgejo_token,
+        )
+        bundles = collect_bundles(live_readers(settings))
+    except ValueError as error:
+        parser.exit(2, f"campo advisory scorecard-live: {error}\n")
+    except (OSError, RuntimeError) as error:
+        parser.exit(1, f"campo advisory scorecard-live: collection_failed: {error}\n")
     if args.out is not None:
         args.out.write_text(
             json.dumps(bundles, indent=2, sort_keys=True, allow_nan=False) + "\n",
