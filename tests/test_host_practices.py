@@ -1,0 +1,241 @@
+"""Tests for connected-host Campo operating rules, Hermes skills, and delivery timers."""
+
+import shlex
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from control_plane.host import cli, config, render
+from control_plane.review_wake import git_host, reconcile
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _write_yaml(path: Path, data: dict[str, Any]) -> Path:
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    return path
+
+
+def _host_with_delivery(
+    tmp_path: Path, *, runtime: str = "host", include_rules: bool = True
+) -> dict[str, Any]:
+    env_file = tmp_path / "delivery.env"
+    env_file.write_text("PAPERCLIP_API_KEY=tok\nGITHUB_TOKEN=gh\n", encoding="utf-8")
+    routing_file = tmp_path / "routing.json"
+    routing_file.write_text("{}", encoding="utf-8")
+    return {
+        "name": "team-vm",
+        "state_dir": str(tmp_path / "state"),
+        "paperclip": {"port": 3100, "public_url": "http://127.0.0.1:3100"},
+        "hermes": {
+            "runtime": runtime,
+            "executable": "/usr/bin/hermes",
+            "include_campo_rules": include_rules,
+            "profiles": [
+                {
+                    "id": "lead",
+                    "name": "Lead",
+                    "role": "lead",
+                    "port": 8642,
+                    "model": {"provider": "openai-codex", "name": "gpt-5.4"},
+                    "instructions": "Lead the repository team.",
+                },
+                {
+                    "id": "reviewer",
+                    "name": "Reviewer",
+                    "role": "reviewer",
+                    "port": 8643,
+                    "model": {
+                        "provider": "claude-subscription",
+                        "name": "claude-opus-4-6",
+                    },
+                },
+            ],
+        },
+        "git_provider": {
+            "kind": "github",
+            "repository": "acme/service",
+            "token_env": "GITHUB_TOKEN",
+        },
+        "delivery": {
+            "enabled": True,
+            "company_id": "co-1",
+            "project_id": "proj-1",
+            "reviewer_pool": "reviewer",
+            "lead": "lead-1",
+            "interval_minutes": 3,
+            "sla_hours": 12.0,
+            "routing_file": str(routing_file),
+            "env_file": str(env_file),
+        },
+    }
+
+
+def test_render_injects_campo_rules_skills_and_delivery_timer(tmp_path: Path) -> None:
+    cfg = config.load(_write_yaml(tmp_path / "host.yml", _host_with_delivery(tmp_path)))
+    unit_dir = tmp_path / "systemd-user"
+    rendered = render.render_all(cfg, systemd_dir=unit_dir, repo_root=REPO_ROOT)
+
+    assert rendered["skills_dir"] == str(cfg.state_dir / "skills")
+    assert (cfg.state_dir / "skills" / "campo-paperclip" / "SKILL.md").is_file()
+    assert (cfg.state_dir / "skills" / "campo-quality" / "SKILL.md").is_file()
+
+    lead_cfg = yaml.safe_load(
+        (cfg.state_dir / "hermes" / "lead" / "config.yaml").read_text(encoding="utf-8")
+    )
+    assert lead_cfg["skills"]["external_dirs"] == [str(cfg.state_dir / "skills")]
+
+    lead_soul = (cfg.state_dir / "hermes" / "lead" / "SOUL.md").read_text(
+        encoding="utf-8"
+    )
+    assert "Lead the repository team." in lead_soul
+    assert "Use existing tools before writing custom code" in lead_soul
+    assert "Write in plain English" in lead_soul
+    assert "Lead responsibilities" in lead_soul
+
+    rev_soul = (cfg.state_dir / "hermes" / "reviewer" / "SOUL.md").read_text(
+        encoding="utf-8"
+    )
+    assert "Independent review checklist" in rev_soul
+    assert "4. Reuse before custom code:" in rev_soul
+
+    assert rendered["delivery_units"] == [
+        "campo-delivery-team-vm.service",
+        "campo-delivery-team-vm.timer",
+    ]
+    svc_text = (unit_dir / "campo-delivery-team-vm.service").read_text(encoding="utf-8")
+    assert "control_plane.review_wake.reconcile" in svc_text
+    assert "--git-provider github" in svc_text
+    assert "--repository acme/service" in svc_text
+    assert "--company co-1" in svc_text
+    assert "--reviewer-pool reviewer" in svc_text
+
+    tmr_text = (unit_dir / "campo-delivery-team-vm.timer").read_text(encoding="utf-8")
+    assert "OnUnitActiveSec=3min" in tmr_text
+    assert "Unit=campo-delivery-team-vm.service" in tmr_text
+
+
+def test_render_container_mounts_skills_and_opt_out_skips_rules(tmp_path: Path) -> None:
+    cfg_on = config.load(
+        _write_yaml(
+            tmp_path / "container.yml",
+            _host_with_delivery(tmp_path, runtime="container", include_rules=True),
+        )
+    )
+    rendered = render.render_all(
+        cfg_on, systemd_dir=tmp_path / "units", repo_root=REPO_ROOT
+    )
+    h_compose = yaml.safe_load(
+        Path(rendered["hermes_compose"]).read_text(encoding="utf-8")
+    )
+    lead_vols = h_compose["services"]["hermes-lead"]["volumes"]
+    assert f"{cfg_on.state_dir / 'skills'}:/opt/campo-skills:ro" in lead_vols
+    lead_cfg = yaml.safe_load(
+        (cfg_on.state_dir / "hermes" / "lead" / "config.yaml").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert lead_cfg["skills"]["external_dirs"] == ["/opt/campo-skills"]
+
+    raw_off = _host_with_delivery(tmp_path, runtime="host", include_rules=False)
+    raw_off["state_dir"] = str(tmp_path / "state-off")
+    cfg_off = config.load(_write_yaml(tmp_path / "off.yml", raw_off))
+    rendered_off = render.render_all(
+        cfg_off, systemd_dir=tmp_path / "units-off", repo_root=REPO_ROOT
+    )
+    assert rendered_off["skills_dir"] is None
+    assert not (cfg_off.state_dir / "hermes" / "reviewer" / "SOUL.md").exists()
+
+
+def test_delivery_validation_and_apply_enables_timer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    raw = _host_with_delivery(tmp_path)
+    raw["git_provider"] = {"kind": "none"}
+    with pytest.raises(ValueError, match=r"requires git_provider\.kind"):
+        config.load(_write_yaml(tmp_path / "bad-gp.yml", raw))
+
+    raw2 = _host_with_delivery(tmp_path)
+    raw2["delivery"]["interval_minutes"] = 0
+    with pytest.raises(ValueError, match="interval_minutes"):
+        config.load(_write_yaml(tmp_path / "bad-int.yml", raw2))
+
+    cfg = config.load(
+        _write_yaml(
+            tmp_path / "ok.yml", _host_with_delivery(tmp_path, runtime="container")
+        )
+    )
+    rendered = render.render_all(
+        cfg, systemd_dir=tmp_path / "units", repo_root=REPO_ROOT
+    )
+    calls: list[list[str]] = []
+    monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(
+        subprocess, "run", lambda cmd, check=False: calls.append(list(cmd))
+    )
+    cli._apply_live(cfg, rendered)  # pylint: disable=protected-access
+    assert ["/usr/bin/systemctl", "--user", "daemon-reload"] in calls
+    assert [
+        "/usr/bin/systemctl",
+        "--user",
+        "enable",
+        "--now",
+        "campo-delivery-team-vm.timer",
+    ] in calls
+
+
+def test_delivery_service_execstart_flags_accepted_by_reconcile_cli(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = config.load(_write_yaml(tmp_path / "host.yml", _host_with_delivery(tmp_path)))
+    unit_dir = tmp_path / "units"
+    render.render_all(cfg, systemd_dir=unit_dir, repo_root=REPO_ROOT)
+    svc_text = (unit_dir / "campo-delivery-team-vm.service").read_text(encoding="utf-8")
+    exec_line = next(
+        line for line in svc_text.splitlines() if line.startswith("ExecStart=")
+    )
+    argv = shlex.split(exec_line.removeprefix("ExecStart="))
+    assert argv[1:3] == ["-m", "control_plane.review_wake.reconcile"]
+    cli_flags = argv[3:]
+
+    captured: dict[str, Any] = {}
+    monkeypatch.setattr(sys, "argv", ["reconcile", *cli_flags])
+    monkeypatch.setattr(
+        git_host,
+        "from_cli_args",
+        lambda kind, git_url, forgejo_url: captured.update(
+            kind=kind, git_url=git_url, forgejo_url=forgejo_url
+        )
+        or (lambda _path, _body=None, _method=None: []),
+    )
+    monkeypatch.setattr(
+        reconcile,
+        "paperclip_from_env",
+        lambda: (lambda _path, _body=None, _method=None: []),
+    )
+    monkeypatch.setattr(reconcile, "route_phase", lambda _pc, _t, _p: {})
+    monkeypatch.setattr(reconcile, "roster_for", lambda _pc, _t, _p: None)
+
+    def _capture_reconcile(
+        _forge: Any, _pc: Any, target: reconcile.Target
+    ) -> dict[str, str]:
+        captured["target"] = target
+        return {}
+
+    monkeypatch.setattr(reconcile, "reconcile", _capture_reconcile)
+    reconcile.main()
+
+    assert captured["kind"] == "github"
+    assert captured["git_url"] == "https://api.github.com"
+    target: reconcile.Target = captured["target"]
+    assert target.slug == "acme/service"
+    assert target.company_id == "co-1"
+    assert target.project_id == "proj-1"
+    assert target.reviewer_pool == "reviewer"
+    assert target.lead == "lead-1"
+    assert target.sla_hours == 12.0

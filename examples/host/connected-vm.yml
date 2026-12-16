@@ -29,6 +29,9 @@ hermes:
   # Paperclip reaches native host Hermes over the Linux Docker bridge, set this to
   # your Docker bridge gateway IP (for example, 172.17.0.1) rather than 0.0.0.0.
   listen_host: 127.0.0.1
+  # Automatically include Campo's reuse-first, plain-English, and four-lens review
+  # rules in every profile's SOUL.md and register native Paperclip/quality skills.
+  include_campo_rules: true
   profiles:
     - id: lead
       name: Lead Engineer
@@ -68,3 +71,14 @@ git_provider:
   # Provide a scoped token via GITHUB_TOKEN or a private 0600 file:
   token_env: GITHUB_TOKEN
   # token_file: ~/.config/campo/github.token
+
+# Optional: install a 2-minute systemd user timer that syncs pull requests on the
+# external Git host with Paperclip review tasks, role pools, and availability checks.
+delivery:
+  enabled: false
+  # company_id: "00000000-0000-4000-8000-000000000001"
+  # project_id: "00000000-0000-4000-8000-000000000002"
+  # reviewer_pool: reviewer
+  # interval_minutes: 2
+  # routing_file: ~/.config/campo/routing.json
+  # env_file: ~/.config/campo/delivery.env
