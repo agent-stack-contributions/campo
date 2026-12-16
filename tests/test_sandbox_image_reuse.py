@@ -315,3 +315,54 @@ def test_prepared_disk_reports_builder_source_without_network(monkeypatch):
     assert json.loads((install.PRIVATE / cache.IMAGE_RECEIPT).read_text()) == {
         cache.PAPERCLIP_NAME: receipt
     }
+
+
+@pytest.mark.parametrize(
+    ("variant", "tag", "builder"),
+    [
+        ("baseline", cache.STANDING_HERMES_TAG, cache.standing_hermes),
+        ("managed", cache.MANAGED_HERMES_TAG, cache.managed_hermes),
+    ],
+)
+def test_hermes_pulls_published_image_from_registry_when_pinned(
+    variant, tag, builder, pinned_build_inputs, monkeypatch
+):
+    name = "hermes-standing" if variant == "baseline" else "hermes-managed"
+    pinned_build_inputs[cache.image_pin_key(name, "IMAGE")] = PIN
+    pinned_build_inputs[cache.image_pin_key(name, "PUBLISHED")] = "1"
+    ref = f"{REGISTRY}/{name}@{PIN}"
+    correct = f"{PIN} {json.dumps(hermes_labels(variant))}\n"
+    run = Mock(side_effect=[absent(tag), "", PIN, "", PIN, correct])
+    monkeypatch.setattr(cache, "run", run)
+    assert builder() == PIN
+    assert [entry.args for entry in run.call_args_list] == [
+        inspect(tag, LABELED),
+        ("docker", "pull", "--platform", "linux/amd64", ref),
+        inspect(ref),
+        ("docker", "tag", ref, tag),
+        inspect(tag),
+        inspect(tag, LABELED),
+    ]
+
+
+def test_hermes_registry_pull_failure_falls_back_to_local_build(
+    pinned_build_inputs, monkeypatch
+):
+    tag = cache.MANAGED_HERMES_TAG
+    pinned_build_inputs["CAMPO_HERMES_MANAGED_IMAGE"] = PIN
+    pinned_build_inputs["CAMPO_HERMES_MANAGED_PUBLISHED"] = "1"
+    ref = f"{REGISTRY}/hermes-managed@{PIN}"
+    correct = labeled(hermes_labels("managed"))
+    run = Mock(
+        side_effect=[
+            absent(tag),
+            CalledProcessError(1, ("docker", "pull", ref), stderr="denied"),
+            "",
+            correct,
+        ]
+    )
+    monkeypatch.setattr(cache, "run", run)
+    assert cache.managed_hermes() == OTHER
+    assert ("components/build/build.sh", "hermes", "managed", tag) in [
+        entry.args for entry in run.call_args_list
+    ]
