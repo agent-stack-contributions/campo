@@ -221,8 +221,8 @@ def test_the_command_sends_the_request_to_the_guest(tmp_path, monkeypatch):
             "campo",
             "sandbox",
             "staff",
-            "reference",
             "add",
+            "reference",
             "--identity",
             "reviewer",
             "--name",
@@ -249,7 +249,7 @@ def test_the_command_sends_the_request_to_the_guest(tmp_path, monkeypatch):
         "instructions": None,
     }
     monkeypatch.setattr(
-        sys, "argv", ["campo", "sandbox", "staff", "reference", "list", "--all"]
+        sys, "argv", ["campo", "sandbox", "staff", "list", "reference", "--all"]
     )
     cli.main()
     assert cli.staff_request(argparse.Namespace(**sent[-1])) == {
@@ -260,7 +260,7 @@ def test_the_command_sends_the_request_to_the_guest(tmp_path, monkeypatch):
     monkeypatch.setattr(
         sys,
         "argv",
-        ["campo", "sandbox", "staff", "reference", "remove", "reviewer"],
+        ["campo", "sandbox", "staff", "remove", "reference", "reviewer"],
     )
     cli.main()
     assert cli.staff_request(argparse.Namespace(**sent[-1])) == {

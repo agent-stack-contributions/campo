@@ -175,7 +175,7 @@ def test_cli_human_and_json_output(tmp_path):
         sys.executable,
         str(REPO / "campo"),
         "advisory",
-        "--scorecard",
+        "scorecard",
         str(path),
         "--as-of",
         NOW.isoformat(),

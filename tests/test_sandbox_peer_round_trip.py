@@ -24,7 +24,7 @@ def test_staff_and_yaml_send_the_same_native_hire(
 ):
     parser = argparse.ArgumentParser()
     cli.staff_commands(parser)
-    argv = ["add", "--identity", "review-agent", "--name", "Reviewer"]
+    argv = ["add", "reference", "--identity", "review-agent", "--name", "Reviewer"]
     if explicit_options:
         instructions = tmp_path / "SOUL.md"
         instructions.write_text("Review the work.")

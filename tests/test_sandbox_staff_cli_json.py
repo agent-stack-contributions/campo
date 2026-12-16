@@ -39,21 +39,22 @@ def guest_request(argv, monkeypatch):
 
 def test_list_sends_json_when_asked(monkeypatch):
     request = guest_request(
-        ["campo", "sandbox", "staff", "reference", "list", "--json"], monkeypatch
+        ["campo", "sandbox", "staff", "list", "reference", "--format", "json"],
+        monkeypatch,
     )
     assert request == {"action": "list", "all": False, "json": True}
 
 
 def test_list_defaults_to_the_column_table(monkeypatch):
     request = guest_request(
-        ["campo", "sandbox", "staff", "reference", "list"], monkeypatch
+        ["campo", "sandbox", "staff", "list", "reference"], monkeypatch
     )
     assert request == {"action": "list", "all": False, "json": False}
 
 
 def test_json_and_all_are_independent_flags(monkeypatch):
     request = guest_request(
-        ["campo", "sandbox", "staff", "reference", "list", "--all", "--json"],
+        ["campo", "sandbox", "staff", "list", "reference", "--all", "--format", "json"],
         monkeypatch,
     )
     assert request == {"action": "list", "all": True, "json": True}
@@ -61,7 +62,7 @@ def test_json_and_all_are_independent_flags(monkeypatch):
 
 def test_the_json_flag_drives_a_json_roster(tmp_path, paperclip, monkeypatch):  # noqa: F811
     request = guest_request(
-        ["campo", "sandbox", "staff", "reference", "list", "--json", "--all"],
+        ["campo", "sandbox", "staff", "list", "reference", "--format", "json", "--all"],
         monkeypatch,
     )
     rows = json.loads(staff.run(tmp_path, request))
@@ -72,7 +73,7 @@ def test_the_json_flag_drives_a_json_roster(tmp_path, paperclip, monkeypatch):  
 
 def test_without_json_the_guest_prints_the_table(tmp_path, paperclip, monkeypatch):  # noqa: F811
     request = guest_request(
-        ["campo", "sandbox", "staff", "reference", "list"], monkeypatch
+        ["campo", "sandbox", "staff", "list", "reference"], monkeypatch
     )
     output = staff.run(tmp_path, request)
     assert output.splitlines()[0].split() == list(COLUMNS)

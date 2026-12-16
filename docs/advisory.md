@@ -5,10 +5,10 @@ help you choose a model setup for a new hire or an agent for a task. The include
 uses synthetic data. The command writes the report to standard output.
 
 ```bash
-./campo advisory
-./campo advisory --format json
-./campo advisory --fixture tests/fixtures/advisory/staffing-advisory-fixture.json
-./campo advisory --fixture tests/fixtures/advisory/staffing-advisory-fixture.json --format json
+./campo advisory staffing
+./campo advisory staffing --format json
+./campo advisory staffing --fixture tests/fixtures/advisory/staffing-advisory-fixture.json
+./campo advisory staffing --fixture tests/fixtures/advisory/staffing-advisory-fixture.json --format json
 ```
 
 The report covers one code change per issue. Each change needs a review and native
@@ -56,7 +56,7 @@ text.
 
 ## Trace of a real task run
 
-`./campo advisory-trace BUNDLE.json [--format json]` reads one local JSON file and
+`./campo advisory trace BUNDLE.json [--format json]` reads one local JSON file and
 prints a summary of a real task run. It makes no network calls and writes nothing. Build
 the file yourself from Paperclip and Forgejo exports: `issue`, `comments`, `runs`
 (Paperclip heartbeat runs), `reviews` (Forgejo PR reviews), optional `agents` metadata
@@ -82,7 +82,7 @@ exit code 2.
 
 ## Per-identity rollup
 
-`./campo advisory-aggregate BUNDLES.json [--format json]` reads one local JSON list of
+`./campo advisory identity BUNDLES.json [--format json]` reads one local JSON list of
 trace bundles and groups finished tasks by `campoIdentity`. It makes no network calls
 and writes nothing. Add two keys to each bundle beyond the ones above: `agents`, a map
 from agent ID to `{"campoIdentity", "campoRole"}` copied from Paperclip agent metadata,
@@ -109,8 +109,8 @@ regenerates the output and fails if the committed sample drifts.
 Read a local JSON list of advisory trace bundles and print a table or export JSON:
 
 ```bash
-./campo advisory-telemetry BUNDLES.json --as-of 2026-01-21T00:00:00Z
-./campo advisory-telemetry BUNDLES.json --as-of 2026-01-21T00:00:00Z --json
+./campo advisory telemetry BUNDLES.json --as-of 2026-01-21T00:00:00Z
+./campo advisory telemetry BUNDLES.json --as-of 2026-01-21T00:00:00Z --format json
 ```
 
 This command makes no network calls and writes to standard output. The operator selects
@@ -161,15 +161,15 @@ in JSON. The `campo-delivery-telemetry/1` export is descriptive; it doesn't writ
 
 ## Optional routing score cache
 
-The delivery form of `advisory-aggregate` takes a local JSON object with `as_of`,
+The delivery form of `advisory identity` takes a local JSON object with `as_of`,
 `complete`, and `bundles`. Each bundle describes one pull request and can include its
 linked issue, author metadata, reviews, and check statuses for the head and merge base.
 Use sanitized evidence: omit bodies and keep structured fields. The command doesn't
 collect live data.
 
 ```bash
-./campo advisory-aggregate COLLECTION.json --format json
-./campo advisory-aggregate COLLECTION.json --format json --snapshot-directory DELIVERY_DIR
+./campo advisory identity COLLECTION.json --format json
+./campo advisory identity COLLECTION.json --format json --snapshot-directory DELIVERY_DIR
 ```
 
 The second command publishes `score-snapshot.json` beside the router's `routing.json`.
@@ -188,7 +188,7 @@ and reported cost stay out of routing scores.
 
 ## Per-identity and per-model scorecard
 
-`./campo advisory --scorecard BUNDLES.json --as-of TIMESTAMP` reads a local JSON list of
+`./campo advisory scorecard BUNDLES.json --as-of TIMESTAMP` reads a local JSON list of
 trace bundles and prints a per-identity (`by_identity`) and per-model (`by_model`) table
 matching the telemetry axes, or JSON with `--format json`. It makes no network calls.
 Each bundle needs an `issue.identifier`, a full `runs` list (use an empty list when a
@@ -207,28 +207,28 @@ Money uses exact decimal arithmetic; missing costs are `null`, never zero.
 
 ## Live scorecard collection
 
-`./campo advisory-scorecard-live` reads a running sandbox and prints the same scorecard
-without a hand-built bundle file. It collects issues, heartbeat runs, and agents from
-the Paperclip API and the matching pull requests, reviews, and commit statuses from the
+`./campo advisory collect` reads a running sandbox and prints the same scorecard without
+a hand-built bundle file. It collects issues, heartbeat runs, and agents from the
+Paperclip API and the matching pull requests, reviews, and commit statuses from the
 Forgejo API, then assembles the bundles for you.
 
 ```bash
 export PAPERCLIP_API_KEY=... # or pass --paperclip-token-file
 export CAMPO_GIT_TOKEN=...   # or pass --git-token-file (CAMPO_FORGEJO_TOKEN / GITHUB_TOKEN also accepted)
-./campo advisory-scorecard-live \
+./campo advisory collect \
   --paperclip-url http://127.0.0.1:39349 \
   --git-provider forgejo \
   --git-url http://forgejo:3000 \
   --company-id COMPANY_ID \
-  --repo campo-team/campo \
+  --repository campo-team/campo \
   --as-of 2026-12-16T00:00:00Z \
-  --format human
+  --format text
 ```
 
 Read tokens from the environment or a token file, never from the command line, and the
 command never prints them. Add `--out PATH` to save the collected JSON bundles for
-offline inspection with `advisory --scorecard`. A task links to its pull request through
-a comment that names it, such as `PR #117`. A task with no such comment is still
+offline inspection with `advisory scorecard`. A task links to its pull request through a
+comment that names it, such as `PR #117`. A task with no such comment is still
 collected: its runs count toward cost and reliability, and it shows no quality row until
 a pull request exists.
 

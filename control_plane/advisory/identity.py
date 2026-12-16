@@ -220,11 +220,11 @@ class AggregateParser(argparse.ArgumentParser):
 
 
 def main(argv: list[str]) -> None:
-    parser = AggregateParser(prog="campo advisory-aggregate", description=__doc__)
+    parser = AggregateParser(prog="campo advisory identity", description=__doc__)
     parser.add_argument(
         "bundles", type=Path, help="JSON trace list or delivery collection"
     )
-    parser.add_argument("--format", choices=("markdown", "json"), default="markdown")
+    parser.add_argument("--format", choices=("text", "json"), default="text")
     parser.add_argument("--allow-incomplete", action="store_true")
     parser.add_argument(
         "--snapshot-directory", type=Path, help="Publish beside routing.json"

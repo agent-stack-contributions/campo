@@ -249,6 +249,8 @@ def test_cli_main_collects_saves_and_prints(tmp_path, monkeypatch, capsys):
             "http://forgejo.invalid",
             "--company-id",
             "co",
+            "--repository",
+            "campo-team/campo",
             "--as-of",
             NOW.isoformat(),
             "--out",

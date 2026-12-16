@@ -37,7 +37,14 @@ def sample(result, ref):
 
 def invoke(*args, checkout=ROOT):
     return subprocess.run(  # noqa: S603 -- fixed local Campo entrypoint
-        [sys.executable, "-S", str(checkout / "campo"), "advisory", *map(str, args)],
+        [
+            sys.executable,
+            "-S",
+            str(checkout / "campo"),
+            "advisory",
+            "staffing",
+            *map(str, args),
+        ],
         cwd=checkout,
         env={"PATH": os.defpath, "PYTHONDONTWRITEBYTECODE": "1"},
         capture_output=True,
@@ -373,3 +380,24 @@ def test_advisory_runs_with_only_python_and_the_report_package(tmp_path):
 
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["FIXTURE"]["manifest"]["class"] == "FIXTURE"
+
+
+def test_unified_campo_and_advisory_help():
+    root_help = subprocess.run(  # noqa: S603 -- fixed local Campo entrypoint
+        [sys.executable, "-S", str(ROOT / "campo"), "--help"],
+        cwd=ROOT,
+        env={"PATH": os.defpath, "PYTHONDONTWRITEBYTECODE": "1"},
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "{sandbox,host,advisory}" in root_help
+    advisory_help = subprocess.run(  # noqa: S603 -- fixed local Campo entrypoint
+        [sys.executable, "-S", str(ROOT / "campo"), "advisory", "--help"],
+        cwd=ROOT,
+        env={"PATH": os.defpath, "PYTHONDONTWRITEBYTECODE": "1"},
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "{staffing,trace,identity,telemetry,scorecard,collect}" in advisory_help

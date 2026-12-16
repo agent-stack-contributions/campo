@@ -1381,7 +1381,7 @@ to the guest, waits, and prints what Paperclip returned. The sandbox must be run
 (`./campo sandbox up`) and have a Paperclip team.
 
 ```console
-$ ./campo sandbox staff reference list
+$ ./campo sandbox staff list reference
 identity  name         role     seniority  model  run_timeout_seconds  access  state  forgejo
 lead      Campo Agent  product  senior     -      14400                member  ready  pc-8c3e0b3c1b1f4a2b9d5e1f2a3b4c5d6e
 ```
@@ -1391,10 +1391,10 @@ access role, run timeout in seconds, lifecycle state and Forgejo login of every 
 agent the sandbox can see. Doctor also reports the limit for ready workers. See the
 [staffing contract](staffing.md#run-limits-and-timeout-recovery) for timeout recovery.
 It skips humans the sandbox didn't staff. `--all` adds retired agents, whose state is
-`terminated`; `--json` prints the same rows as JSON.
+`terminated`; `--format json` prints the same rows as JSON.
 
 ```console
-$ ./campo sandbox staff reference add --identity reviewer --name Reviewer \
+$ ./campo sandbox staff add reference --identity reviewer --name Reviewer \
     --role qa --access qa --seniority standard --model claude-sonnet-medium
 Hired Reviewer as reviewer (1f0a3890-969d-34a2-0595-0d3cac28b2fd), role qa, model claude-sonnet-medium.
 ```
@@ -1410,7 +1410,7 @@ a name in use, or a pool or model the sandbox doesn't carry and returns the reas
 Paperclip is waiting for an approval, Campo names the approval to confirm and stops.
 
 ```console
-$ ./campo sandbox staff reference remove reviewer
+$ ./campo sandbox staff remove reference reviewer
 Retired reviewer (1f0a3890-969d-34a2-0595-0d3cac28b2fd): revoked 2 Paperclip key(s).
 ```
 

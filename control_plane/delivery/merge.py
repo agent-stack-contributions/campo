@@ -426,8 +426,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--git-url", required=True, help="Git host API origin")
     parser.add_argument("--repository", required=True, help="owner/repo")
-    parser.add_argument("--company", required=True)
-    parser.add_argument("--project", required=True)
+    parser.add_argument("--company-id", required=True)
+    parser.add_argument("--project-id", required=True)
     parser.add_argument("--lead", required=True, help="agent told when main is red")
     parser.add_argument("--main-check-timeout", type=float, default=MAIN_CHECK_TIMEOUT)
     parser.add_argument(
@@ -438,8 +438,8 @@ def main() -> None:
     args = parser.parse_args()
     conf = Conf(
         args.repository,
-        args.company,
-        args.project,
+        args.company_id,
+        args.project_id,
         args.lead,
         timeout=args.main_check_timeout,
         owner_gated=(
