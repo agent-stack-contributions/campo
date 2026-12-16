@@ -56,14 +56,25 @@ def _rows(bundle: Row, key: str) -> list[Row] | None:
 
 
 def _names(bundle: Row) -> dict[str, str]:
+    names: dict[str, str] = {}
+    agents = bundle.get("agents")
+    if agents is not None:
+        if not isinstance(agents, dict) or not all(
+            isinstance(meta, dict) for meta in agents.values()
+        ):
+            raise ValueError("agents must map ids to objects")
+        for agent_id, meta in agents.items():
+            identity = _text(meta.get("campoIdentity"))
+            if isinstance(agent_id, str) and identity is not None:
+                names[agent_id] = identity
     value = bundle.get("agent_names")
-    if value is None:
-        return {}
-    if not isinstance(value, dict) or not all(
-        isinstance(v, str) for v in value.values()
-    ):
-        raise ValueError("agent_names must map ids to strings")
-    return value
+    if value is not None:
+        if not isinstance(value, dict) or not all(
+            isinstance(v, str) for v in value.values()
+        ):
+            raise ValueError("agent_names must map ids to strings")
+        names.update(value)
+    return names
 
 
 def _line(value: str) -> str:

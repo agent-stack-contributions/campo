@@ -141,8 +141,8 @@ def readers(paperclip, forgejo):
     )
 
 
-def by_agent(report, name="synthetic"):
-    return next(row for row in report["by_agent"] if row["name"] == name)
+def by_identity(report, name="synthetic"):
+    return next(row for row in report["by_identity"] if row["name"] == name)
 
 
 def test_paginates_issues_beyond_one_page():
@@ -161,7 +161,7 @@ def test_runs_only_issue_without_pull_contributes_cost():
     bundles = collect_bundles(readers(pc, FakeForgejo({}, {}, {})))
     assert "pull" not in bundles[0]
     report = aggregate(bundles, as_of=NOW)
-    row = by_agent(report)
+    row = by_identity(report)
     assert row["delivered"] == 0  # no delivery quality without a pull
     assert row["runs_total"] == 1
     assert str(row["marginal_cost_usd"]) == "3.00"
@@ -182,7 +182,7 @@ def test_end_to_end_cost_separation_through_aggregate_and_table():
     )
     bundles = collect_bundles(readers(pc, FakeForgejo({1: pull(1)}, reviews, statuses)))
     report = aggregate(bundles, as_of=NOW)
-    row = by_agent(report)
+    row = by_identity(report)
     breakdown = row["billing_breakdown"]
     assert breakdown["api"] == "1.00"
     assert breakdown["local_metered"] == "0.50"
@@ -262,7 +262,7 @@ def test_cli_main_collects_saves_and_prints(tmp_path, monkeypatch, capsys):
     assert "secret-forgejo" not in printed
     saved = json.loads(out.read_text(encoding="utf-8"))
     assert saved[0]["issue"]["identifier"] == "SYN-1"
-    assert "by_agent" in json.loads(printed)
+    assert "by_identity" in json.loads(printed)
 
 
 def test_cli_main_reports_missing_credentials(monkeypatch):

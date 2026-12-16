@@ -22,7 +22,10 @@ def ago(days=0, **kwargs):
 
 def bundle(pr, *, model="model-x", merged=True, reviews=None, runs=None, **extra):
     body = {
-        "issue": {"identifier": f"SYN-{pr}", "status": "done"},
+        "issue": {
+            "identifier": f"SYN-{pr}",
+            "status": "done" if merged else "cancelled",
+        },
         "pull": {
             "number": pr,
             "user": {"login": LOGIN},
@@ -63,8 +66,8 @@ def run(**fields):
     return base | fields
 
 
-def by_agent(report, name="synthetic"):
-    return next(row for row in report["by_agent"] if row["name"] == name)
+def by_identity(report, name="synthetic"):
+    return next(row for row in report["by_identity"] if row["name"] == name)
 
 
 def test_local_metered_classification_and_separate_billing():
@@ -77,7 +80,7 @@ def test_local_metered_classification_and_separate_billing():
         run(costStatus="unpriced", costUsd="0"),
     ]
     report = aggregate([bundle(1, runs=runs)], as_of=NOW)
-    row = by_agent(report)
+    row = by_identity(report)
     breakdown = row["billing_breakdown"]
     assert breakdown["local_metered"] == "1.00"
     assert breakdown["api"] == "1.00"
@@ -92,7 +95,7 @@ def test_exact_decimal_marginal_cost_total():
         run(billingMode="local_metered", costUsd="0.000000000000000000000000000001"),
         run(billingMode="api", costUsd="1e-30"),
     ]
-    row = by_agent(aggregate([bundle(1, runs=runs)], as_of=NOW))
+    row = by_identity(aggregate([bundle(1, runs=runs)], as_of=NOW))
     assert str(row["marginal_cost_usd"]) == "0.123456789012345678901234567892"
 
 
@@ -109,7 +112,7 @@ def test_review_round_stats_mean_and_median():
         ],
     )
     fast = bundle(2)
-    row = by_agent(aggregate([slow, fast], as_of=NOW))
+    row = by_identity(aggregate([slow, fast], as_of=NOW))
     rounds = row["review_rounds"]
     assert rounds["tasks_measured"] == 2
     assert rounds["mean"] == 1.5
@@ -118,14 +121,14 @@ def test_review_round_stats_mean_and_median():
 
 def test_zero_accepted_pr_cost_per_accepted_is_none():
     runs = [run(billingMode="api", costUsd="5.00")]
-    row = by_agent(aggregate([bundle(1, merged=False, runs=runs)], as_of=NOW))
+    row = by_identity(aggregate([bundle(1, merged=False, runs=runs)], as_of=NOW))
     assert row["accepted"] == 0
     assert row["cost_per_accepted_usd"] is None
     assert str(row["marginal_cost_usd"]) == "5.00"
 
 
 def test_no_cost_reported_cost_per_accepted_is_none():
-    row = by_agent(aggregate([bundle(1)], as_of=NOW))
+    row = by_identity(aggregate([bundle(1)], as_of=NOW))
     assert row["accepted"] == 1
     assert row["marginal_cost_usd"] is None
     assert row["cost_per_accepted_usd"] is None
@@ -134,7 +137,7 @@ def test_no_cost_reported_cost_per_accepted_is_none():
 def test_per_model_rows_and_wilson_interval():
     runs = [run(billingMode="api", costUsd="2.00")]
     report = aggregate([bundle(1, runs=runs)], as_of=NOW)
-    assert [row["name"] for row in report["by_agent"]] == ["synthetic"]
+    assert [row["name"] for row in report["by_identity"]] == ["synthetic"]
     assert [row["name"] for row in report["by_model"]] == ["model-x"]
     model = report["by_model"][0]
     assert model["delivered"] == 1
@@ -156,7 +159,7 @@ def test_local_metered_detected_inside_usage_json():
         )
     ]
     report = aggregate([bundle(1, runs=runs)], as_of=NOW)
-    row = by_agent(report)
+    row = by_identity(report)
     assert row["billing_breakdown"]["local_metered"] == "0.15"
     assert row["billing_breakdown"]["api"] is None
     assert str(row["marginal_cost_usd"]) == "0.15"
@@ -189,11 +192,11 @@ def test_cli_human_and_json_output(tmp_path):
         capture_output=True,
         text=True,
     ).stdout
-    assert "synthetic" in [r["name"] for r in json.loads(machine)["by_agent"]]
+    assert "synthetic" in [r["name"] for r in json.loads(machine)["by_identity"]]
 
 
 def test_render_table_empty():
-    empty: dict[str, list[dict[str, object]]] = {"by_agent": [], "by_model": []}
+    empty: dict[str, list[dict[str, object]]] = {"by_identity": [], "by_model": []}
     assert render_table(empty) == "No scorecard rows."
 
 
@@ -204,7 +207,7 @@ def test_runs_only_bundle_without_pull_renders_without_crashing():
         "runs": [run(billingMode="local_metered", costUsd="0.42")],
     }
     report = aggregate([in_progress], as_of=NOW)
-    row = by_agent(report)
+    row = by_identity(report)
     assert row["delivered"] == 0
     assert row["accepted"] == 0
     assert row["wilson_95"] is None

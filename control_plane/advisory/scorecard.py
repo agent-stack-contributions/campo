@@ -1,7 +1,7 @@
-"""Per-agent and per-model quality and marginal-cost scorecard.
+"""Per-identity and per-model quality and marginal-cost scorecard.
 
 Aggregates finalized deliveries (quality) and summarized runs (cost, tokens,
-reliability) into per-agent and per-model rows. Marginal cost is the exact sum
+reliability) into per-identity and per-model rows. Marginal cost is the exact sum
 of cloud API spend and local metered (electricity + hardware wear) spend, kept
 separate from subscription and unknown buckets. All money uses exact Decimal
 arithmetic; floats never enter a cost total.
@@ -184,10 +184,10 @@ def _run_name(raw: Row, agents: Row) -> str | None:
 
 
 def aggregate(bundles: Any, *, as_of: datetime) -> Row:
-    """Build per-agent and per-model scorecard rows from delivery bundles."""
+    """Build per-identity and per-model scorecard rows from delivery bundles."""
     if not isinstance(bundles, list) or as_of.utcoffset() is None:
         raise ValueError("expected a list of bundles and an offset-aware as_of")
-    by_agent: dict[str | None, Row] = {}
+    by_identity: dict[str | None, Row] = {}
     by_model: dict[str | None, Row] = {}
     seen: set[str] = set()
     for bundle in bundles:
@@ -200,17 +200,17 @@ def aggregate(bundles: Any, *, as_of: datetime) -> Row:
         if isinstance(bundle.get("pull"), dict):
             record = delivery(bundle, as_of)
             if record is not None:
-                _add_delivery(by_agent, record.get("identity"), record)
+                _add_delivery(by_identity, record.get("identity"), record)
                 _add_delivery(by_model, record.get("model"), record)
         for raw in raw_runs:
             run = parse_run(raw)
-            _add_run(by_agent, _run_name(raw, agents), run)
+            _add_run(by_identity, _run_name(raw, agents), run)
             _add_run(by_model, _usage(raw, "model"), run)
     stamp = as_of.isoformat()
     return {
         "schema": SCHEMA,
         "as_of": stamp,
-        "by_agent": _finalize(by_agent),
+        "by_identity": _finalize(by_identity),
         "by_model": _finalize(by_model),
     }
 
@@ -262,7 +262,7 @@ def render_table(scorecard: Row) -> str:
             "USD/accepted",
         ]
     ]
-    for axis, label in (("by_agent", "agent"), ("by_model", "model")):
+    for axis, label in (("by_identity", "identity"), ("by_model", "model")):
         rows.extend(_table_row(label, row) for row in scorecard[axis])
     if len(rows) == 1:
         return "No scorecard rows."
