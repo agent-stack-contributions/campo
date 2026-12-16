@@ -9,11 +9,14 @@ import pytest
 import yaml
 
 WORKFLOW = Path(".github/workflows/images.yml")
-REPO = "ghcr.io/henss/campo/paperclip-reporting-line"
+REGISTRY = "ghcr.io/henss/campo"
+NAMES = ("paperclip-reporting-line", "hermes-standing", "hermes-managed")
+REPO = f"{REGISTRY}/{NAMES[0]}"
 PIN = "sha256:" + "a" * 64
 OTHER = "sha256:" + "b" * 64
 INPUTS = "c" * 64
 TAG = f"{REPO}:inputs-{INPUTS[:12]}"
+TAGS = [f"{REGISTRY}/{name}:inputs-{INPUTS[:12]}" for name in NAMES]
 
 
 def test_only_paperclip_inputs_trigger_prs_and_main_pushes() -> None:
@@ -24,6 +27,7 @@ def test_only_paperclip_inputs_trigger_prs_and_main_pushes() -> None:
             "components/build/pins.env",
             "components/build/build.sh",
             "components/orchestration/paperclip/image/**",
+            "components/agent-runtime/hermes/image/**",
             "components/agent-runtime/hermes/deploy/hermes-gateway.json",
             ".github/workflows/images.yml",
         ],
@@ -73,10 +77,16 @@ def guest(tmp_path: Path) -> Path:
     build = tmp_path / "components/build"
     build.mkdir(parents=True)
     (build / "pins.env").write_text(
-        "CAMPO_IMAGE_REGISTRY=ghcr.io/henss/campo\n"
+        f"CAMPO_IMAGE_REGISTRY={REGISTRY}\n"
         f"CAMPO_PAPERCLIP_REPORTING_LINE_IMAGE={PIN}\n"
         f"CAMPO_PAPERCLIP_REPORTING_LINE_INPUTS={INPUTS}\n"
         "CAMPO_PAPERCLIP_REPORTING_LINE_PUBLISHED=1\n"
+        f"CAMPO_HERMES_STANDING_IMAGE={PIN}\n"
+        f"CAMPO_HERMES_STANDING_INPUTS={INPUTS}\n"
+        "CAMPO_HERMES_STANDING_PUBLISHED=1\n"
+        f"CAMPO_HERMES_MANAGED_IMAGE={PIN}\n"
+        f"CAMPO_HERMES_MANAGED_INPUTS={INPUTS}\n"
+        "CAMPO_HERMES_MANAGED_PUBLISHED=1\n"
     )
     executable(build / "build.sh", 'echo "build $*" >> calls\n')
     executable(
@@ -125,7 +135,9 @@ def run_guest(
 def test_existing_registry_digest_skips_the_build_and_push(guest: Path) -> None:
     result, calls = run_guest(guest, "push", miss=False, built=OTHER, published=OTHER)
     assert result.returncode == 0, result.stderr
-    assert calls == [f"docker buildx imagetools inspect {REPO}@{PIN}"]
+    assert not any(call.startswith(("build ", "docker push ")) for call in calls)
+    for name in NAMES:
+        assert f"docker buildx imagetools inspect {REGISTRY}/{name}@{PIN}" in calls
     assert "skipping build and push" in result.stdout
 
 
@@ -133,19 +145,20 @@ def test_existing_registry_digest_skips_the_build_and_push(guest: Path) -> None:
 def test_only_main_pushes_a_matching_digest(guest: Path, mode: str) -> None:
     result, calls = run_guest(guest, mode, miss=True, built=PIN, published=PIN)
     assert result.returncode == 0, result.stderr
-    assert f"build paperclip reporting-line {TAG}" in calls
+    assert f"build paperclip reporting-line {TAGS[0]}" in calls
+    assert f"build hermes baseline {TAGS[1]}" in calls
+    assert f"build hermes managed {TAGS[2]}" in calls
     assert f"Pinned manifest: {PIN}" in result.stdout
     assert f"Built manifest: {PIN}" in result.stdout
-    assert f"Paperclip inputs: {INPUTS}" in result.stdout
+    assert f"paperclip-reporting-line inputs: {INPUTS}" in result.stdout
     pushes = [call for call in calls if call.startswith("docker push ")]
     if mode == "push":
-        assert calls[0] == f"docker buildx imagetools inspect {REPO}@{PIN}"
-        assert pushes == [f"docker push {TAG}"]
+        assert pushes == [f"docker push {tag}" for tag in TAGS]
         assert (
             calls[-1]
-            == f"docker buildx imagetools inspect --format {{{{.Manifest.Digest}}}} {TAG}"
+            == f"docker buildx imagetools inspect --format {{{{.Manifest.Digest}}}} {TAGS[-1]}"
         )
-        assert f"Published manifest: {PIN}" in result.stdout
+        assert f"Published paperclip-reporting-line manifest: {PIN}" in result.stdout
     else:
         assert not pushes
         assert not any("imagetools" in call for call in calls)
@@ -163,4 +176,4 @@ def test_registry_digest_mismatch_fails_after_push(guest: Path) -> None:
     result, calls = run_guest(guest, "push", miss=True, built=PIN, published=OTHER)
     assert result.returncode == 1
     assert f"docker push {TAG}" in calls
-    assert "GHCR tag does not resolve to the pinned manifest" in result.stderr
+    assert "does not resolve to the pinned manifest" in result.stderr
