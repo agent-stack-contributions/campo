@@ -65,7 +65,25 @@ def main(argv: list[str]) -> None:
     parser.add_argument(
         "--fixture", type=Path, help="Read a sanitized synthetic fixture file"
     )
+    # `--scorecard` renders the per-agent/per-model quality and marginal-cost
+    # view from complete trace bundles; it never touches the staffing fixture.
+    parser.add_argument(
+        "--scorecard",
+        type=Path,
+        help="Render the scorecard from a JSON list of trace bundles",
+    )
+    parser.add_argument(
+        "--as-of", help="snapshot timestamp with UTC offset (scorecard only)"
+    )
     args = parser.parse_args(argv)
+    if args.scorecard is not None:
+        from control_plane.advisory.scorecard import main as scorecard_main
+
+        argv = [str(args.scorecard), "--format", args.format]
+        if args.as_of is not None:
+            argv += ["--as-of", args.as_of]
+        scorecard_main(argv)
+        return
     try:
         data = load(args.fixture) if args.fixture else None
         result = report(data)
