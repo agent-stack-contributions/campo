@@ -184,6 +184,32 @@ reaches readiness, reports its task and retires, run the
 [managed profile test](../qualification/native-hermes-hire/README.md) against native
 Paperclip and Hermes.
 
+## Routing pools and standby members
+
+The `routing:` block in a sandbox's YAML lists the role pools that share work. Each pool
+names its `models`, a `default_tier`, and a per-tier `max_open` cap on open tickets. A
+pool may also name one `standby` model:
+
+```yaml
+routing:
+  enabled: true
+  pools:
+    engineer:
+      models: [local, gateway]
+      standby: backup-model
+      default_tier: standard
+  cooldown:
+    default_minutes: 30
+    max_hours: 168
+```
+
+The `standby` key is optional. It must name a model in the sandbox's `models` catalog
+that's not already a primary model of the pool. The standby is a separate agent with its
+own model binding. When every primary member of the pool sits in `paused` or `error`
+state, or cools on a quota window, work routes to the standby member instead of waiting.
+Without a `standby` key, a pool with no free member waits and, after
+`escalate_after_hours`, escalates to the lead.
+
 ## Filesystem identity
 
 Profile creation and containers use the same non-root Unix UID and GID. Defaults match

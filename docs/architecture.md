@@ -50,6 +50,21 @@ and pins as host installs.
   [Hermes hire component](../components/agent-runtime/hermes/hire/README.md) sets up
   each worker's profile and Forgejo key on demand.
 
+## Availability-aware routing
+
+Campo routes work around agents that can't take it, so one member's quota window or
+pause doesn't stall the team.
+
+- **Quota-aware pause and resume.** When an agent stops on a provider usage limit, Campo
+  reads the reset time from the error and pauses that agent with a `quota` reason and a
+  resume time. Paperclip then sends it no new work until the window resets, and Campo
+  resumes it after that time. Campo leaves an agent that a person paused in place.
+- **Pool and standby fallback.** A role pool lists its primary members and, if you want
+  one, a standby member. The standby is a separate agent with its own model. When every
+  primary member of the pool sits in `paused` or `error` state, or cools on a quota
+  window, work goes to the standby member instead of waiting. A member's model never
+  changes during a handoff.
+
 ## Access and credentials
 
 - **Least privilege per identity:** each managed agent gets its own Hermes store,

@@ -47,6 +47,7 @@ def test_pools_parse_with_their_defaults(tmp_path):
     assert result["enabled"] is True
     assert result["pools"]["engineer"] == {
         "models": ["local", "gateway"],
+        "standby": "",
         "default_tier": "senior",
         "max_open": {"junior": 2, "standard": 3, "senior": 3},
     }
@@ -388,3 +389,32 @@ def test_only_a_keyless_route_is_probed_as_a_local_endpoint(tmp_path):
     local = parsed(tmp_path)["local"]
     assert set(local) == {"local"}
     assert local["local"].endswith(":18818/v1")
+
+
+def test_a_pool_parses_an_optional_standby_model(tmp_path):
+    block = {
+        "enabled": True,
+        "pools": {
+            "engineer": {"models": ["local"], "standby": "gateway"},
+        },
+    }
+    result = parsed(tmp_path, block)
+    assert result["pools"]["engineer"]["standby"] == "gateway"
+
+
+def test_a_standby_must_be_a_catalog_model(tmp_path):
+    block = {
+        "enabled": True,
+        "pools": {"engineer": {"models": ["local"], "standby": "nope"}},
+    }
+    with pytest.raises(ValueError, match="standby must name a model"):
+        parsed(tmp_path, block)
+
+
+def test_a_standby_cannot_duplicate_a_primary_model(tmp_path):
+    block = {
+        "enabled": True,
+        "pools": {"engineer": {"models": ["local"], "standby": "local"}},
+    }
+    with pytest.raises(ValueError, match="already a primary model"):
+        parsed(tmp_path, block)

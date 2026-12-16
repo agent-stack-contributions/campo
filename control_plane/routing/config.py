@@ -157,7 +157,9 @@ def pool_name(name: object, identities: set[str]) -> str:
 
 def pool(name: str, value: object, catalog: dict[str, Any]) -> dict[str, Any]:
     raw = settings.mapping(
-        value, {"models", "default_tier", "max_open"}, f"routing pool {name}"
+        value,
+        {"models", "standby", "default_tier", "max_open"},
+        f"routing pool {name}",
     )
     names = raw.get("models")
     if (
@@ -179,9 +181,31 @@ def pool(name: str, value: object, catalog: dict[str, Any]) -> dict[str, Any]:
         )
     return {
         "models": list(names),
+        "standby": standby(raw.get("standby"), name, catalog, names),
         "default_tier": tier,
         "max_open": max_open(name, raw.get("max_open", {})),
     }
+
+
+def standby(
+    value: object, name: str, catalog: dict[str, Any], primary: list[str]
+) -> str:
+    """An optional standby model for a pool, or "" when none is declared.
+
+    The standby is a distinct catalog model (its own identity and model
+    binding) that work routes to when every primary member of the pool is
+    unavailable. It must be a catalog key that is not already a primary model,
+    so a standby never silently swaps a primary's model.
+    """
+    if value is None:
+        return ""
+    if not isinstance(value, str) or value not in catalog:
+        raise ValueError(f"routing pool {name} standby must name a model in models.")
+    if value in primary:
+        raise ValueError(
+            f"routing pool {name} standby {value} is already a primary model."
+        )
+    return value
 
 
 def max_open(name: str, value: object) -> dict[str, int]:
@@ -208,9 +232,19 @@ def cooldown_settings(value: object) -> dict[str, int]:
     return {"default_minutes": minutes, "max_hours": hours}
 
 
+def _aliases(pools: dict[str, Any]) -> set[str]:
+    """Every primary and standby model a pool draws on."""
+    out: set[str] = set()
+    for item in pools.values():
+        out.update(item["models"])
+        if item.get("standby"):
+            out.add(item["standby"])
+    return out
+
+
 def groups(pools: dict[str, Any], catalog: object, directory: Path) -> dict[str, str]:
     """Map every pooled model to the quota share its credential draws on."""
-    aliases = sorted({alias for item in pools.values() for alias in item["models"]})
+    aliases = sorted(_aliases(pools))
     if not isinstance(catalog, dict) or not aliases:
         return {}
     connections = (
@@ -236,7 +270,7 @@ def local(pools: dict[str, Any], catalog: object, directory: Path) -> dict[str, 
     availability ledger tracks from failed runs. Only a keyless route is a
     local endpoint, and its base URL is the one the guest reaches it on.
     """
-    aliases = sorted({alias for item in pools.values() for alias in item["models"]})
+    aliases = sorted(_aliases(pools))
     if not isinstance(catalog, dict) or not aliases:
         return {}
     connections = (

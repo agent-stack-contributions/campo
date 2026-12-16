@@ -32,7 +32,7 @@ from typing import Any
 from urllib.parse import urlencode
 
 from control_plane import identity_score
-from control_plane.routing import availability, selector
+from control_plane.routing import availability, selector, standby
 
 Call = Callable[..., Any]
 
@@ -104,18 +104,27 @@ def identity_of(agent: Mapping[str, Any]) -> str:
 def pool_members(
     agents: list[dict[str, Any]], pools: Mapping[str, Any]
 ) -> dict[str, list[dict[str, Any]]]:
-    """The live agents of each pool that a selector can rank."""
+    """The live primary agents of each pool that a selector can rank.
+
+    A pool's standby member is held out: it is not a primary candidate, so it
+    never enters `selector.select` and can only be reached through
+    `standby.standby_agent` when every primary is unavailable.
+    """
     out: dict[str, list[dict[str, Any]]] = {name: [] for name in pools}
     for agent in agents:
         meta = agent.get("metadata") or {}
+        role = meta.get(ROLE)
         if (
-            meta.get(ROLE) in out
+            role in out
             and identity_of(agent)
             and meta.get(SENIORITY) in selector.SENIORITY
             and agent.get("lifecycleState") != "terminated"
             and not meta.get(RETIRED)
         ):
-            out[meta[ROLE]].append(agent)
+            out[role].append(agent)
+    # The standby stays in `members` so `standby.standby_agent` can find it, but
+    # `pick` and `review_wake.pool.build` both drop it before ranking, so it is
+    # never a primary candidate.
     return out
 
 
@@ -124,6 +133,8 @@ def gather(api: Call, place: Place, routing: Mapping[str, Any], now: datetime) -
     company = place.company
     agents = api(f"/api/companies/{company}/agents") or []
     members = pool_members(agents, routing["pools"])
+    # Every live pool member counts towards availability, the standby included:
+    # a standby that is itself paused or cooling must not be handed work.
     pooled = [agent for rows in members.values() for agent in rows]
     config = routing["cooldown"]
 
@@ -222,7 +233,10 @@ def pick(  # noqa: PLR0913 -- one ticket's selector inputs
     now: datetime,
 ) -> tuple[dict[str, Any], dict[str, str]]:
     """Run the selector for one ticket. Returns (result, identity -> agent id)."""
-    rows = facts.members[pool]
+    held = standby.model(routing, pool)
+    rows = [
+        agent for agent in facts.members[pool] if not standby.is_standby(agent, held)
+    ]
     by_identity = {identity_of(agent): str(agent["id"]) for agent in rows}
     last: dict[str, str] = {}
     for identity, _, stamp in marks:
@@ -251,6 +265,34 @@ def pick(  # noqa: PLR0913 -- one ticket's selector inputs
         now=now,
     )
     return result, by_identity
+
+
+def stalled(  # noqa: PLR0913 -- the pass's shared inputs plus the verdict
+    api: Call,
+    place: Place,
+    routing: Mapping[str, Any],
+    facts: Facts,
+    issue: dict[str, Any],
+    result: Mapping[str, Any],
+    by_identity: dict[str, str],
+    pool: str,
+    assignee: str,
+    seq: int,
+    now: datetime,
+) -> str:
+    """No primary member is free: hand off to standby, else wait and escalate.
+
+    `result["selected"] is None` covers `no_available_member` and
+    `no_eligible_member` alike, so the standby is re-checked against the
+    ticket's tier and its own open count before it takes the work.
+    """
+    stand = standby.standby_agent(pool, routing, facts)
+    cap = routing["pools"][pool]["max_open"]
+    if stand is not None and standby.can_take(stand, result.get("tier"), facts, cap):
+        return standby.handoff(
+            api, issue, result, facts, stand, assignee, seq, now, comment
+        )
+    return wait(api, place, routing, facts, issue, result, by_identity, seq, now)
 
 
 def route_issue(  # noqa: PLR0913 -- the pass's shared inputs
@@ -283,7 +325,19 @@ def route_issue(  # noqa: PLR0913 -- the pass's shared inputs
     seq = len(marks) + 1
     ident = issue.get("identifier") or issue["id"]
     if result["selected"] is None:
-        return wait(api, place, routing, facts, issue, result, by_identity, seq, now)
+        return stalled(
+            api,
+            place,
+            routing,
+            facts,
+            issue,
+            result,
+            by_identity,
+            pool,
+            assignee,
+            seq,
+            now,
+        )
     chosen = by_identity[result["selected"]]
     fresh = api(f"/api/issues/{issue['id']}") or {}
     if (
@@ -409,10 +463,15 @@ def run(
     if not routing or not routing.get("enabled"):
         return {}
     moment = now or datetime.now(UTC)
+    done: dict[str, str] = {}
+    agents = api(f"/api/companies/{place.company}/agents") or []
+    for who, action in availability.reconcile_pauses(api, agents, moment).items():
+        done[f"availability:{who}"] = action
+    # `gather` reads the agents again so it sees the pauses this pass just
+    # wrote; the extra read is the cost of routing on the fresh ledger.
     facts = gather(api, place, routing, moment)
     if score_path is not None:
         facts.context.scores = identity_score.read(score_path, moment)
-    done: dict[str, str] = {}
     pooled = [
         issue
         for issue in listing(api, place.company, LISTED)
