@@ -201,13 +201,18 @@ def test_cli_preserves_json_number_precision_and_prints_table(tmp_path):
     argv = [
         sys.executable,
         str(REPO / "campo"),
-        "advisory-telemetry",
+        "advisory",
+        "telemetry",
         str(path),
         "--as-of",
         AS_OF.isoformat(),
     ]
     result = subprocess.run(  # noqa: S603 -- local Campo launcher
-        [*argv, "--json"], cwd=REPO, check=True, capture_output=True, text=True
+        [*argv, "--format", "json"],
+        cwd=REPO,
+        check=True,
+        capture_output=True,
+        text=True,
     )
     assert (
         json.loads(result.stdout)["total"]["billing"]["api"]["cost_usd"]

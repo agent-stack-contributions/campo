@@ -190,16 +190,16 @@ def render_table(report: Row) -> str:
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        prog="campo advisory telemetry", description=__doc__
+    )
     parser.add_argument(
         "bundles", type=Path, help="JSON list of complete trace bundles"
     )
     parser.add_argument(
         "--as-of", required=True, help="snapshot timestamp with UTC offset"
     )
-    parser.add_argument(
-        "--json", action="store_true", help="export JSON instead of a table"
-    )
+    parser.add_argument("--format", choices=("text", "json"), default="text")
     args = parser.parse_args(argv)
     try:
         as_of = _moment(args.as_of)
@@ -215,7 +215,7 @@ def main(argv: list[str] | None = None) -> None:
         parser.exit(1, "Campo delivery telemetry: bundle_unavailable\n")
     print(
         json.dumps(report, indent=2, allow_nan=False)
-        if args.json
+        if args.format == "json"
         else render_table(report)
     )
 

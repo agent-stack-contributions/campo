@@ -112,7 +112,8 @@ def test_render_injects_campo_rules_skills_and_delivery_timer(tmp_path: Path) ->
     assert "control_plane.delivery.reconcile" in svc_text
     assert "--git-provider github" in svc_text
     assert "--repository acme/service" in svc_text
-    assert "--company co-1" in svc_text
+    assert "--company-id co-1" in svc_text
+    assert "--project-id proj-1" in svc_text
     assert "--reviewer-pool reviewer" in svc_text
 
     tmr_text = (unit_dir / "campo-delivery-team-vm.timer").read_text(encoding="utf-8")

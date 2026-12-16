@@ -65,7 +65,7 @@ no write at all.
 CAMPO_GIT_TOKEN=... PAPERCLIP_API_KEY=... PAPERCLIP_API_URL=... \
   python -m control_plane.delivery.reconcile \
   --git-provider forgejo --git-url http://forgejo:3000 --repository campo-team/campo \
-  --company <company-id> --project <project-id> --reviewer-pool qa \
+  --company-id <company-id> --project-id <project-id> --reviewer-pool qa \
   --routing <routing.json> --lead <agent-id> --sla-hours 24
 ```
 

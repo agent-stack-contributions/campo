@@ -286,9 +286,9 @@ class TraceParser(argparse.ArgumentParser):
 
 
 def main(argv: list[str]) -> None:
-    parser = TraceParser(prog="campo advisory-trace", description=__doc__)
+    parser = TraceParser(prog="campo advisory trace", description=__doc__)
     parser.add_argument("bundle", type=Path, help="JSON bundle of read-only exports")
-    parser.add_argument("--format", choices=("markdown", "json"), default="markdown")
+    parser.add_argument("--format", choices=("text", "json"), default="text")
     args = parser.parse_args(argv)
     try:
         trace = build_trace(json.loads(args.bundle.read_text(encoding="utf-8")))

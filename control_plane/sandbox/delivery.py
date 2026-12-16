@@ -99,8 +99,8 @@ class Options:  # pylint: disable=too-many-instance-attributes
         forwarded = [
             ("--git-url", self.place.forgejo),
             ("--repository", self.place.repository),
-            ("--company", self.place.company),
-            ("--project", self.place.project),
+            ("--company-id", self.place.company),
+            ("--project-id", self.place.project),
             ("--lead", self.lead),
             ("--main-check-timeout", f"{self.main_check_timeout:g}"),
         ]
@@ -116,8 +116,8 @@ class Options:  # pylint: disable=too-many-instance-attributes
         forwarded = [
             ("--git-url", self.place.forgejo),
             ("--repository", self.place.repository),
-            ("--company", self.place.company),
-            ("--project", self.place.project),
+            ("--company-id", self.place.company),
+            ("--project-id", self.place.project),
             ("--reviewer-pool", self.reviewer_pool),
             ("--landing", "merge" if self.autonomous_merge else "export"),
         ]

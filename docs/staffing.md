@@ -31,18 +31,19 @@ managed-profile lifecycle sets up the whole teammate in one pass. Nobody has to 
 
 ## The commands
 
-`./campo sandbox staff <sandbox> list [--all] [--json]` prints the roster: identity,
-name, role pool, seniority, model key, run timeout in seconds, access, lifecycle state
-and Forgejo login. `--all` adds retired agents; `--json` prints the rows as JSON.
+`./campo sandbox staff list <sandbox> [--all] [--format text|json]` prints the roster:
+identity, name, role pool, seniority, model key, run timeout in seconds, access,
+lifecycle state and Forgejo login. `--all` adds retired agents; `--format json` prints
+the rows as JSON.
 
-`./campo sandbox staff <sandbox> add --name N --identity S [--role R] [--access A] [--seniority L] [--model M] [--instructions FILE] [--can-hire] [--reports-to IDENTITY]`
+`./campo sandbox staff add <sandbox> --name N --identity S [--role R] [--access A] [--seniority L] [--model M] [--instructions FILE] [--can-hire] [--reports-to IDENTITY]`
 sends one hire request to `staffing.hire`, waits for the managed profile to reach
 `ready` and prints the agent. It refuses nothing itself: Paperclip's checks refuse a
 duplicate identity, a name in use, and a pool or model the sandbox doesn't carry. Each
 refusal names what to change, and a hire waiting on an approval names the approval to
 confirm.
 
-`./campo sandbox staff <sandbox> remove <identity> [--reassign-to IDENTITY]` retires the
+`./campo sandbox staff remove <sandbox> <identity> [--reassign-to IDENTITY]` retires the
 identity through `staffing.retire`, waits for `terminated` and prints the count of
 Paperclip keys it revoked. Paperclip's `terminating` phase then removes the Forgejo team
 membership and retires the Hermes profile. `--reassign-to` hands the agent's direct

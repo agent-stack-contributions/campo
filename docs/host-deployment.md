@@ -97,11 +97,11 @@ Connected hosts don't install Forgejo. Set `git_provider` to `kind: github` (or
 Live scorecards and pull-request review sync use the same Git host adapter:
 
 ```bash
-./campo advisory-scorecard-live \
+./campo advisory collect \
   --paperclip-url http://127.0.0.1:3100 \
   --git-provider github \
   --company-id <company-uuid> \
-  --repo your-org/your-repo
+  --repository your-org/your-repo
 ```
 
 ## Built-in Campo rules, skills, and review sync

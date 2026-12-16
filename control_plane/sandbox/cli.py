@@ -197,7 +197,6 @@ def main() -> None:
         help="Markdown text, or - to read standard input",
     )
     people = actions.add_parser("staff", help="List, hire or retire team agents")
-    people.add_argument("name")
     staff_commands(people)
     args = parser.parse_args()
     if args.action == "task" and args.to and not args.title:
@@ -299,14 +298,21 @@ def dispatch(lab: Sandbox, args: argparse.Namespace) -> None:
 
 
 def staff_commands(people: argparse.ArgumentParser) -> None:
-    """The `staff list/add/remove` command line, one subparser each."""
+    """The `staff <list|add|remove> <name>` command line, matching sibling subcommands."""
     jobs = people.add_subparsers(dest="staff_action", required=True)
     listing = jobs.add_parser(
         "list", help="Show who is staffed, from the Paperclip record"
     )
+    listing.add_argument("name", help="sandbox name")
     listing.add_argument("--all", action="store_true", help="include retired agents")
-    listing.add_argument("--json", action="store_true", help="print JSON")
+    listing.add_argument(
+        "--format",
+        choices=("text", "json"),
+        default="text",
+        help="output format (default: text)",
+    )
     hiring = jobs.add_parser("add", help="Hire one agent through the staffing path")
+    hiring.add_argument("name", help="sandbox name")
     hiring.add_argument(
         "--name",
         dest="agent_name",
@@ -336,6 +342,7 @@ def staff_commands(people: argparse.ArgumentParser) -> None:
         "--reports-to", metavar="IDENTITY", help="another agent's identity"
     )
     removing = jobs.add_parser("remove", help="Retire an agent and revoke its access")
+    removing.add_argument("name", help="sandbox name")
     removing.add_argument("identity", metavar="IDENTITY", help="the identity to retire")
     removing.add_argument(
         "--reassign-to",
@@ -347,7 +354,11 @@ def staff_commands(people: argparse.ArgumentParser) -> None:
 def staff_request(args: argparse.Namespace) -> dict[str, Any]:
     """The request the guest acts on; the host only parses the command line."""
     if args.staff_action == "list":
-        return {"action": "list", "all": args.all, "json": args.json}
+        return {
+            "action": "list",
+            "all": args.all,
+            "json": args.format == "json",
+        }
     if args.staff_action == "remove":
         return {
             "action": "remove",

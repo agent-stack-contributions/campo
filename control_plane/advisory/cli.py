@@ -54,36 +54,24 @@ def render_human(result: Row) -> str:
     return "\n".join(lines)
 
 
+SUBCOMMANDS = ("staffing", "trace", "identity", "telemetry", "scorecard", "collect")
+
+
 class AdvisoryParser(argparse.ArgumentParser):
     def error(self, message: str) -> Never:
         self.exit(2, "Campo advisory: invalid_arguments\n")
 
 
-def main(argv: list[str]) -> None:
-    parser = AdvisoryParser(prog="campo advisory", description=__doc__)
-    parser.add_argument("--format", choices=("human", "json"), default="human")
+def _run_staffing(argv: list[str]) -> None:
+    parser = AdvisoryParser(
+        prog="campo advisory staffing",
+        description="Read-only staffing advisory from a local fixture file.",
+    )
+    parser.add_argument("--format", choices=("text", "json"), default="text")
     parser.add_argument(
         "--fixture", type=Path, help="Read a sanitized synthetic fixture file"
     )
-    # `--scorecard` renders the per-agent/per-model quality and marginal-cost
-    # view from complete trace bundles; it never touches the staffing fixture.
-    parser.add_argument(
-        "--scorecard",
-        type=Path,
-        help="Render the scorecard from a JSON list of trace bundles",
-    )
-    parser.add_argument(
-        "--as-of", help="snapshot timestamp with UTC offset (scorecard only)"
-    )
     args = parser.parse_args(argv)
-    if args.scorecard is not None:
-        from control_plane.advisory.scorecard import main as scorecard_main
-
-        argv = [str(args.scorecard), "--format", args.format]
-        if args.as_of is not None:
-            argv += ["--as-of", args.as_of]
-        scorecard_main(argv)
-        return
     try:
         data = load(args.fixture) if args.fixture else None
         result = report(data)
@@ -96,3 +84,40 @@ def main(argv: list[str]) -> None:
         if args.format == "json"
         else render_human(result)
     )
+
+
+def main(argv: list[str]) -> None:
+    """Dispatch `campo advisory <subcommand>` cleanly with lazy module imports."""
+    head = argv[0] if argv else ""
+    if head == "staffing":
+        _run_staffing(argv[1:])
+        return
+    if head == "trace":
+        from control_plane.advisory.trace import main as trace_main
+
+        trace_main(argv[1:])
+        return
+    if head == "identity":
+        from control_plane.advisory.identity import main as identity_main
+
+        identity_main(argv[1:])
+        return
+    if head == "telemetry":
+        from control_plane.advisory.telemetry import main as telemetry_main
+
+        telemetry_main(argv[1:])
+        return
+    if head == "scorecard":
+        from control_plane.advisory.scorecard import main as scorecard_main
+
+        scorecard_main(argv[1:])
+        return
+    if head == "collect":
+        from control_plane.advisory.collect import main as collect_main
+
+        collect_main(argv[1:])
+        return
+
+    parser = AdvisoryParser(prog="campo advisory", description=__doc__)
+    parser.add_argument("subcommand", choices=SUBCOMMANDS)
+    parser.parse_args(argv)

@@ -142,7 +142,8 @@ def test_the_timer_is_armed_with_a_oneshot_and_left_alone_when_unchanged(
     assert "ExecStart=/usr/bin/python3 -m control_plane.delivery.reconcile" in service
     assert "--git-url http://" in service
     assert "--repository campo-team/campo" in service
-    assert "--company 01fe2b7e-fca6-4c2d-849c-baae4110d27d" in service
+    assert "--company-id 01fe2b7e-fca6-4c2d-849c-baae4110d27d" in service
+    assert "--project-id 38d1a613-194b-4871-a231-c90858097457" in service
     assert "--reviewer-pool qa" in service
     assert f"--lead {LEAD}" in service
     assert "--pool " not in service

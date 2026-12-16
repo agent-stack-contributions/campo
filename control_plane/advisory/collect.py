@@ -396,7 +396,7 @@ def _live_parser() -> argparse.ArgumentParser:
     from control_plane.git_provider import supported_providers
 
     parser = argparse.ArgumentParser(
-        prog="campo advisory-scorecard-live",
+        prog="campo advisory collect",
         description="Collect scorecard bundles from a live sandbox or host.",
     )
     parser.add_argument("--paperclip-url", required=True)
@@ -405,14 +405,14 @@ def _live_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--git-url", help="Git host API origin")
     parser.add_argument("--company-id", required=True)
-    parser.add_argument("--repo", default=DEFAULT_REPO)
+    parser.add_argument("--repository", default=DEFAULT_REPO)
     parser.add_argument("--paperclip-token-file", type=Path)
     parser.add_argument(
         "--git-token-file",
         type=Path,
         help="0600 file containing the Git host token",
     )
-    parser.add_argument("--format", choices=("human", "json"), default="human")
+    parser.add_argument("--format", choices=("text", "json"), default="text")
     parser.add_argument("--out", type=Path, help="Save the collected JSON bundles")
     parser.add_argument("--as-of", help="Snapshot timestamp with UTC offset")
     return parser
@@ -433,29 +433,29 @@ def main(argv: list[str] | None = None) -> None:
         GITHUB_DEFAULT_ORIGIN if args.git_provider == "github" else ""
     )
     if not git_url:
-        parser.exit(2, "campo advisory scorecard-live: --git-url is required\n")
+        parser.exit(2, "campo advisory collect: --git-url is required\n")
     try:
         paperclip_token = read_token("PAPERCLIP_API_KEY", args.paperclip_token_file)
         git_token = resolve_token(args.git_provider, token_file=args.git_token_file)
     except ValueError as error:
-        parser.exit(2, f"campo advisory scorecard-live: {error}\n")
+        parser.exit(2, f"campo advisory collect: {error}\n")
     except OSError:
-        parser.exit(1, "campo advisory scorecard-live: credential_unavailable\n")
+        parser.exit(1, "campo advisory collect: credential_unavailable\n")
     try:
         settings = LiveSettings(
             args.paperclip_url,
             paperclip_token,
             args.company_id,
-            args.repo,
+            args.repository,
             git_url,
             git_token,
             git_provider=args.git_provider,
         )
         bundles = collect_bundles(live_readers(settings))
     except ValueError as error:
-        parser.exit(2, f"campo advisory scorecard-live: {error}\n")
+        parser.exit(2, f"campo advisory collect: {error}\n")
     except (OSError, RuntimeError) as error:
-        parser.exit(1, f"campo advisory scorecard-live: collection_failed: {error}\n")
+        parser.exit(1, f"campo advisory collect: collection_failed: {error}\n")
     if args.out is not None:
         args.out.write_text(
             json.dumps(bundles, indent=2, sort_keys=True, allow_nan=False) + "\n",
@@ -463,7 +463,7 @@ def main(argv: list[str] | None = None) -> None:
         )
     as_of = _moment(args.as_of) if args.as_of else datetime.now(UTC)
     if as_of is None:
-        parser.exit(2, "campo advisory scorecard-live: invalid --as-of\n")
+        parser.exit(2, "campo advisory collect: invalid --as-of\n")
     scorecard = aggregate(bundles, as_of=as_of)
     print(
         json.dumps(scorecard, indent=2, sort_keys=True, allow_nan=False)

@@ -395,8 +395,8 @@ def main() -> None:
         help="0600 file containing the Git host token",
     )
     parser.add_argument("--repository", required=True, help="owner/repo")
-    parser.add_argument("--company", required=True)
-    parser.add_argument("--project", required=True)
+    parser.add_argument("--company-id", required=True)
+    parser.add_argument("--project-id", required=True)
     parser.add_argument(
         "--reviewer-pool",
         required=True,
@@ -422,8 +422,8 @@ def main() -> None:
     args = parser.parse_args()
     target = Target(
         args.repository,
-        args.company,
-        args.project,
+        args.company_id,
+        args.project_id,
         args.reviewer_pool,
         lead=args.lead,
         sla_hours=args.sla_hours,
