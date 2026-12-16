@@ -1,4 +1,4 @@
-"""CAM-81: the pylint and import-linter gates that run over control_plane/."""
+"""Verify the pylint and import-linter gates that run over control_plane/."""
 
 import configparser
 import importlib.util

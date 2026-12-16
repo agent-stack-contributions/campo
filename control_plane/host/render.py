@@ -19,6 +19,7 @@ from control_plane.host.delivery import (
     delivery_timer_unit,
 )
 from control_plane.host.practices import compose_soul, write_host_skills
+from control_plane.systemd import ServiceSpec, render_service
 
 CONTAINER_SKILLS_DIR = "/opt/campo-skills"
 
@@ -145,24 +146,17 @@ def hermes_systemd_unit(
     gateway_env: Path,
 ) -> str:
     """Render a user systemd unit for one native host Hermes identity."""
-    lines = [
-        "[Unit]",
-        f"Description=Campo Hermes identity {profile.name} ({config.name}/{profile.id})",
-        "After=network-online.target",
-        "",
-        "[Service]",
-        "Type=simple",
-        f"WorkingDirectory={profile_dir}",
-        f"Environment=HERMES_HOME={profile_dir}",
-        f"Environment=API_SERVER_HOST={config.hermes.listen_host}",
-        f"Environment=API_SERVER_PORT={profile.port}",
-        f"Environment=PAPERCLIP_API_URL=http://127.0.0.1:{config.paperclip.port}",
+    environment = [
+        ("HERMES_HOME", str(profile_dir)),
+        ("API_SERVER_HOST", config.hermes.listen_host),
+        ("API_SERVER_PORT", str(profile.port)),
+        ("PAPERCLIP_API_URL", f"http://127.0.0.1:{config.paperclip.port}"),
     ]
     if config.zulip.enabled:
-        lines.append(f"Environment=ZULIP_SITE={config.zulip.url}")
-    lines.append(f"EnvironmentFile={gateway_env}")
+        environment.append(("ZULIP_SITE", config.zulip.url))
+    env_files = [str(gateway_env)]
     if profile.env_file is not None:
-        lines.append(f"EnvironmentFile=-{profile.env_file}")
+        env_files.append(f"-{profile.env_file}")
     # Systemd requires an absolute path in ExecStart; wrap bare command names with
     # /usr/bin/env so the unit passes `systemd-analyze verify` while resolving PATH.
     exe = config.hermes.executable
@@ -171,18 +165,22 @@ def hermes_systemd_unit(
         if Path(exe).is_absolute()
         else f"/usr/bin/env {exe} gateway run"
     )
-    lines.extend(
-        [
-            f"ExecStart={exec_start}",
-            "Restart=on-failure",
-            "RestartSec=5",
-            "",
-            "[Install]",
-            "WantedBy=default.target",
-            "",
-        ]
+    return render_service(
+        ServiceSpec(
+            description=(
+                f"Campo Hermes identity {profile.name} ({config.name}/{profile.id})"
+            ),
+            service_type="simple",
+            after=("network-online.target",),
+            working_directory=profile_dir,
+            environment=tuple(environment),
+            environment_files=tuple(env_files),
+            exec_start=exec_start,
+            restart="on-failure",
+            restart_sec=5,
+            wanted_by="default.target",
+        )
     )
-    return "\n".join(lines)
 
 
 def hermes_container_compose(

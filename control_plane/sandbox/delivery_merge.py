@@ -6,6 +6,7 @@ from typing import Any
 
 from control_plane.common import yaml_io
 from control_plane.sandbox import install, merger, team
+from control_plane.systemd import ServiceSpec, TimerSpec, render_service, render_timer
 
 DIRECTORY = "delivery"
 ENVIRONMENT = "delivery.env"
@@ -17,31 +18,27 @@ MERGE_ENVIRONMENT = "delivery-merge.env"
 
 def merge_units(options: Any, environment: Path) -> dict[str, str]:
     """The oneshot that lets `campo-merge` land a pull request, and its timer."""
-    service = f"""[Unit]
-Description=Land approved Campo pull requests as campo-merge
-After=network-online.target
-
-[Service]
-Type=oneshot
-WorkingDirectory={install.ROOT}
-EnvironmentFile={environment}
-ExecStart={options.merge_command()}
-UMask=0077
-NoNewPrivileges=true
-"""
-    timer = f"""[Unit]
-Description=Wake the Campo merge service
-
-[Timer]
-OnBootSec=3min
-OnUnitActiveSec=2min
-RandomizedDelaySec=20s
-Persistent=true
-Unit={MERGE_SERVICE}
-
-[Install]
-WantedBy=timers.target
-"""
+    service = render_service(
+        ServiceSpec(
+            description="Land approved Campo pull requests as campo-merge",
+            after=("network-online.target",),
+            working_directory=install.ROOT,
+            environment_files=(str(environment),),
+            exec_start=options.merge_command(),
+            umask="0077",
+            no_new_privileges="true",
+        )
+    )
+    timer = render_timer(
+        TimerSpec(
+            description="Wake the Campo merge service",
+            on_boot_sec="3min",
+            on_unit_active_sec="2min",
+            randomized_delay_sec="20s",
+            persistent=True,
+            unit=MERGE_SERVICE,
+        )
+    )
     return {MERGE_SERVICE: service, MERGE_TIMER: timer}
 
 

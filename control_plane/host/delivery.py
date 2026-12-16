@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 from control_plane.host.config import DeliveryConfig, HostConfig
+from control_plane.systemd import ServiceSpec, TimerSpec, render_service, render_timer
 
 
 def delivery_service_name(host_name: str) -> str:
@@ -51,46 +52,32 @@ def delivery_service_unit(config: HostConfig, repo_root: Path) -> str:
     if delivery.routing_file is not None:
         argv.extend(["--routing", str(delivery.routing_file)])
 
-    lines = [
-        "[Unit]",
-        f"Description=Campo pull-request review sync and routing ({config.name})",
-        "After=network-online.target",
-        "",
-        "[Service]",
-        "Type=oneshot",
-        f"WorkingDirectory={repo_root}",
-        f"Environment=PAPERCLIP_API_URL=http://127.0.0.1:{config.paperclip.port}",
-    ]
-    if delivery.env_file is not None:
-        lines.append(f"EnvironmentFile=-{delivery.env_file}")
-    lines.extend(
-        [
-            f"ExecStart={shlex.join(argv)}",
-            "",
-        ]
+    env_files = (f"-{delivery.env_file}",) if delivery.env_file is not None else ()
+    return render_service(
+        ServiceSpec(
+            description=f"Campo pull-request review sync and routing ({config.name})",
+            after=("network-online.target",),
+            working_directory=repo_root,
+            environment=(
+                ("PAPERCLIP_API_URL", f"http://127.0.0.1:{config.paperclip.port}"),
+            ),
+            environment_files=env_files,
+            exec_start=shlex.join(argv),
+        )
     )
-    return "\n".join(lines)
 
 
 def delivery_timer_unit(config: HostConfig) -> str:
     """Render a user systemd timer triggering the delivery reconciler service."""
     interval = config.delivery.interval_minutes
-    service_name = delivery_service_name(config.name)
-    return "\n".join(
-        [
-            "[Unit]",
-            f"Description=Run Campo pull-request sync every {interval} min ({config.name})",
-            "",
-            "[Timer]",
-            # Wait one minute after boot so Paperclip and Hermes finish starting before
-            # the first sync tick; OnUnitActiveSec prevents overlapping runs.
-            "OnBootSec=1min",
-            f"OnUnitActiveSec={interval}min",
-            f"Unit={service_name}",
-            "Persistent=true",
-            "",
-            "[Install]",
-            "WantedBy=timers.target",
-            "",
-        ]
+    # Wait one minute after boot so Paperclip and Hermes finish starting before
+    # the first sync tick; OnUnitActiveSec prevents overlapping runs.
+    return render_timer(
+        TimerSpec(
+            description=f"Run Campo pull-request sync every {interval} min ({config.name})",
+            unit=delivery_service_name(config.name),
+            on_boot_sec="1min",
+            on_unit_active_sec=f"{interval}min",
+            persistent=True,
+        )
     )

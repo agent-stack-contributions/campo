@@ -14,6 +14,7 @@ from control_plane.sandbox import install, lead_access, repository_access, team
 from control_plane.sandbox.delivery_config import _argument
 from control_plane.sandbox.doctor_result import Result
 from control_plane.sandbox.settings import atomic_json
+from control_plane.systemd import ServiceSpec, TimerSpec, render_service, render_timer
 
 tokens = import_module("components.git-host.forgejo.agent-access.tokens")
 STATUS = "access/status.json"
@@ -314,31 +315,29 @@ def units(private: Path, port: int) -> dict[str, str]:
     # the Linux account itself is the current user (`campo`), not `campo.guest`.
     user = _argument(getpass.getuser(), "Campo guest user")
     return {
-        SERVICE: f"""[Unit]
-Description=Check the standing lead's Forgejo credential
-After=network-online.target docker.service
-
-[Service]
-Type=oneshot
-User={user}
-Environment=CAMPO_GUEST_HOME={guest_home}
-WorkingDirectory={source}
-ExecStart=/usr/bin/python3 -m control_plane.sandbox.access_check {directory} {port}
-UMask=0077
-NoNewPrivileges=true
-""",
-        TIMER: f"""[Unit]
-Description=Check Forgejo access every 15 minutes
-
-[Timer]
-OnActiveSec=1s
-OnUnitActiveSec=15min
-AccuracySec=1s
-Unit={SERVICE}
-
-[Install]
-WantedBy=timers.target
-""",
+        SERVICE: render_service(
+            ServiceSpec(
+                description="Check the standing lead's Forgejo credential",
+                after=("network-online.target", "docker.service"),
+                user=user,
+                environment=(("CAMPO_GUEST_HOME", guest_home),),
+                working_directory=source,
+                exec_start=(
+                    f"/usr/bin/python3 -m control_plane.sandbox.access_check {directory} {port}"
+                ),
+                umask="0077",
+                no_new_privileges="true",
+            )
+        ),
+        TIMER: render_timer(
+            TimerSpec(
+                description="Check Forgejo access every 15 minutes",
+                on_active_sec="1s",
+                on_unit_active_sec="15min",
+                accuracy_sec="1s",
+                unit=SERVICE,
+            )
+        ),
     }
 
 

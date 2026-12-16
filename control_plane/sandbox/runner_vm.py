@@ -32,6 +32,7 @@ from control_plane.sandbox.runner_pins import (
 from control_plane.sandbox.runner_pins import (
     runner_pin as runner_pin,
 )
+from control_plane.systemd import ServiceSpec, render_service
 
 if TYPE_CHECKING:
     from control_plane.sandbox.cli import Sandbox
@@ -160,23 +161,22 @@ echo "campo-runner: started" >/dev/ttyS0
 """
 
 
-UNIT = f"""[Unit]
-Description=Campo Forgejo Actions runner (%i)
-After=docker.service network-online.target
-Requires=docker.service
-
-[Service]
-ExecStart={INSTALL}/forgejo-runner -c {INSTALL}/%i.yml daemon
-WorkingDirectory={INSTALL}
-Environment=HOME={INSTALL}
-Restart=on-failure
-RestartSec=10
-NoNewPrivileges=yes
-PrivateTmp=yes
-
-[Install]
-WantedBy=multi-user.target
-"""
+UNIT = render_service(
+    ServiceSpec(
+        description="Campo Forgejo Actions runner (%i)",
+        service_type=None,
+        after=("docker.service", "network-online.target"),
+        requires=("docker.service",),
+        exec_start=f"{INSTALL}/forgejo-runner -c {INSTALL}/%i.yml daemon",
+        working_directory=INSTALL,
+        environment=(("HOME", INSTALL),),
+        restart="on-failure",
+        restart_sec=10,
+        no_new_privileges="yes",
+        private_tmp="yes",
+        wanted_by="multi-user.target",
+    )
+)
 
 
 def seed_config(
