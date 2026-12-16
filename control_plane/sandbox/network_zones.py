@@ -9,7 +9,11 @@ def parse(conf: dict[str, Any]) -> dict[str, Any]:
     if "network_zones" not in conf:
         return {}
     if conf.get("internet_access") is True:
-        raise ValueError("internet_access: true cannot be combined with network_zones")
+        raise ValueError(
+            "internet_access: true cannot be combined with network_zones; "
+            "remove internet_access: true and list public-research roles under "
+            "network_zones.research.roles instead"
+        )
     zones = settings.mapping(conf["network_zones"], {"research"}, "network_zones")
     label = "network_zones.research"
     research = settings.mapping(

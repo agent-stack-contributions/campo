@@ -184,13 +184,20 @@ def add_service_routes(rules: str, private: Path, policy: str) -> str:
             + f"        oifname @uplinks ip daddr {MODEL_HOST} tcp dport {int(package_port)} return\n",
         )
     routes = model_ports(private, package_port)
-    if policy != SPLIT:
-        routes.update(tool_delivery.addresses(private))
-    elif package_port is not None:
+    # Hosted project tools are always allowed for private workers (never for
+    # the public research bridge under split networking) so private analysis
+    # scripts can call explicitly approved tool gateways while general internet
+    # stays closed and public researchers remain isolated.
+    tool_routes = tool_delivery.addresses(private)
+    if policy == SPLIT and package_port is not None:
         routes.add((MODEL_HOST, package_port))
-    if routes or policy in (INTERNET, SPLIT):
+    if routes or tool_routes or policy in (INTERNET, SPLIT):
         return add_model_routes(
-            rules, routes, internet=policy == INTERNET, split=policy == SPLIT
+            rules,
+            routes,
+            internet=policy == INTERNET,
+            split=policy == SPLIT,
+            private_routes=tool_routes,
         )
     return rules
 
@@ -215,6 +222,7 @@ def add_model_routes(
     *,
     internet: bool = False,
     split: bool = False,
+    private_routes: set[tuple[str, int]] | None = None,
 ) -> str:
     from control_plane.sandbox import install
 
@@ -227,11 +235,22 @@ def add_model_routes(
         if split
         else (bridge,)
     )
+    shared = routes if split else routes | (private_routes or set())
     allow = "".join(
         f"        {ingress} ip daddr {host} tcp dport {port} return\n"
         for ingress in bridges
-        for host, port in sorted(routes)
+        for host, port in sorted(shared)
     )
+    if split and private_routes:
+        # Private-only routes (approved hosted project tool gateways) stay
+        # reachable from private worker bridges without opening them to
+        # RESEARCH_BRIDGE. Retest tests/test_split_hosted_tools.py before
+        # changing bridge scoping.
+        private_only = private_routes - routes
+        allow += "".join(
+            f"        {bridge} ip daddr {host} tcp dport {port} return\n"
+            for host, port in sorted(private_only)
+        )
     if split:
         # The split template handles research DNS/public egress and rejects the rest.
         return rules.replace(marker, marker + allow)
