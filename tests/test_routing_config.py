@@ -470,3 +470,31 @@ def test_failed_pause_or_resume_does_not_mutate_metadata():
     assert result["a-paused"].startswith("failed:")
     # Neither agent received a PATCH before its pause/resume POST succeeded.
     assert all(method != "PATCH" for method, _ in calls)
+
+
+def test_pause_rolls_back_via_resume_when_metadata_patch_fails():
+    from datetime import UTC, datetime
+
+    from control_plane.routing import availability as av
+
+    calls: list[tuple[str, str]] = []
+
+    def patch_fails(path: str, _body: object = None, method: str = "GET") -> None:
+        calls.append((method, path))
+        if method == "PATCH":
+            raise RuntimeError("patch failed")
+
+    now = datetime(2026, 12, 16, 0, 0, tzinfo=UTC)
+    agent = {
+        "id": "a-err",
+        "status": "error",
+        "errorReason": '{"type":"usage_limit_reached","resets_at":1797653303}',
+        "metadata": {},
+    }
+    result = av.reconcile_pauses(patch_fails, [agent], now)
+    assert result["a-err"].startswith("failed:")
+    assert calls == [
+        ("POST", "/api/agents/a-err/pause"),
+        ("PATCH", "/api/agents/a-err"),
+        ("POST", "/api/agents/a-err/resume"),
+    ]

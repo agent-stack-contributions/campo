@@ -16,6 +16,7 @@ group for the default time, so a format change degrades to a short cooldown.
 import re
 import urllib.request
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -465,13 +466,19 @@ def reconcile_pauses(
 def _write_pause(
     api: Callable[..., Any], agent: Mapping[str, Any], when: datetime
 ) -> None:
-    # Call pause first so a failed endpoint call leaves metadata untouched and
-    # the next reconciliation tick retries it instead of skipping the agent.
+    # Call pause first so a failed pause leaves metadata untouched; if the
+    # subsequent metadata PATCH fails, undo the pause via resume so the agent
+    # is not stranded paused without a quota resume timestamp.
     api(f"/api/agents/{agent['id']}/pause", method="POST")
     metadata = dict(agent.get("metadata") or {})
     metadata[PAUSE_REASON] = QUOTA
     metadata[RESUMES_AT] = when.isoformat().replace("+00:00", "Z")
-    api(f"/api/agents/{agent['id']}", {"metadata": metadata}, "PATCH")
+    try:
+        api(f"/api/agents/{agent['id']}", {"metadata": metadata}, "PATCH")
+    except Exception:
+        with suppress(Exception):
+            api(f"/api/agents/{agent['id']}/resume", method="POST")
+        raise
 
 
 def _clear_pause(api: Callable[..., Any], agent: Mapping[str, Any]) -> None:
