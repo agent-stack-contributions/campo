@@ -47,7 +47,9 @@ class Response:
     headers: Mapping[str, str] = field(default_factory=dict)
 
 
-class _NoRedirect(HTTPRedirectHandler):
+class NoRedirect(HTTPRedirectHandler):
+    """Stop urllib from following 3xx redirects with stored credentials or cookies."""
+
     def redirect_request(  # noqa: PLR0913 -- urllib override
         self, req: Request, fp: Any, code: int, msg: str, headers: Any, newurl: str
     ) -> None:
@@ -75,7 +77,7 @@ class JsonClient:
         self.headers = {"Content-Type": "application/json", **(headers or {})}
         if auth_header:
             self.headers["Authorization"] = auth_header
-        handlers: list[Any] = [ProxyHandler({}), _NoRedirect()]
+        handlers: list[Any] = [ProxyHandler({}), NoRedirect()]
         if cookies:
             handlers.append(HTTPCookieProcessor(http.cookiejar.CookieJar()))
         if cafile:

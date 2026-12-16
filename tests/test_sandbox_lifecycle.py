@@ -1,7 +1,6 @@
 """Exercise the apply journal and guest configuration against disposable fixtures."""
 
 import json
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -472,29 +471,9 @@ def test_saved_forgejo_probe_migrates_only_the_old_default(guest, path, expected
 
 
 @pytest.mark.parametrize("network", ["isolation", "offline"])
-def test_model_apply_preserves_network_policy(guest, monkeypatch, network):
+def test_model_apply_preserves_network_policy(guest, network):
     install.PRIVATE.mkdir()
-    native_path = Path("/etc/nftables.conf")
-    policy = (
-        Path(__file__).resolve().parents[1] / f"control_plane/sandbox/{network}.nft"
-    ).read_text()
-    # Both policies have a narrower rejection rule for the model bridge.
-    policy = policy.replace(
-        "type filter hook forward priority -5; policy accept;",
-        "type filter hook forward priority -5; policy accept;\n"
-        '        iifname "campo-model" oifname @uplinks counter reject',
-    )
-    real_read_text = Path.read_text
-
-    def read_text(path, *args, **kwargs):
-        if path == native_path:
-            return policy
-        return real_read_text(path, *args, **kwargs)
-
-    real_is_file = Path.is_file
-    monkeypatch.setattr(Path, "read_text", read_text)
-    monkeypatch.setattr(
-        Path, "is_file", lambda path: path == native_path or real_is_file(path)
-    )
+    if network == "offline":
+        (install.PRIVATE / install.OFFLINE_MARKER).touch()
     expected = install.OFFLINE if network == "offline" else install.SETUP
     assert install.network_policy(install.PRIVATE) == expected

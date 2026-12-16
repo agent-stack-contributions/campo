@@ -5,7 +5,9 @@ import re
 from http.client import HTTPException
 from typing import Any
 from urllib.error import HTTPError
-from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+from urllib.request import ProxyHandler, Request, build_opener
+
+from control_plane.clients.http import NoRedirect
 
 MIN_VERSION = "1.113.1"
 DENIED = {401, 403}
@@ -14,11 +16,6 @@ POLICY = {"min_litellm_version", "fail_closed_budget_enforcement"}
 
 class ProbeError(RuntimeError):
     """Only fixed diagnostics and status codes may cross the probe boundary."""
-
-
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
-        return None
 
 
 def request(

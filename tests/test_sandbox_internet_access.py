@@ -30,7 +30,6 @@ def stage(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
         )
     monkeypatch.setattr(install, "ROOT", root)
     monkeypatch.setattr(install, "PRIVATE", tmp_path / "private")
-    monkeypatch.setattr(install, "closed_guest", lambda: False)
     install.PRIVATE.mkdir()
     return root
 

@@ -63,21 +63,3 @@ INPUTS = (
     "components/orchestration/paperclip/image/paperclip-managed.Dockerfile",
     "components/agent-runtime/hermes/image/hermes.Dockerfile",
 )
-
-# Keep the old bundle keys when the host reads a revision from before the series files.
-LEGACY_PATCH_INPUTS = (
-    "components/agent-runtime/hermes/image/hermes-readiness.patch",
-    "components/agent-runtime/hermes/image/hermes-served-runtime.patch",
-    "components/agent-runtime/hermes/image/hermes-cache-tokens.patch",
-    "components/agent-runtime/hermes/image/hermes-run-cost.patch",
-    "components/agent-runtime/hermes/image/hermes-managed-profile.patch",
-    "components/orchestration/paperclip/image/paperclip-readiness.patch",
-    "components/orchestration/paperclip/image/paperclip-hermes-cache-reads.patch",
-    "components/orchestration/paperclip/image/paperclip-hermes-served-model.patch",
-    "components/orchestration/paperclip/image/paperclip-hermes-cache-writes.patch",
-    "components/orchestration/paperclip/image/paperclip-managed-profile.patch",
-    "components/orchestration/paperclip/image/paperclip-forgejo-access.patch",
-    "components/orchestration/paperclip/image/paperclip-unblock-notification.patch",
-    "components/orchestration/paperclip/image/paperclip-reporting-line.patch",
-    "components/orchestration/paperclip/image/paperclip-workspace-handoff.patch",
-)

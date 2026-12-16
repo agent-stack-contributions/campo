@@ -15,7 +15,6 @@ from control_plane.sandbox import (
     health,
     lifecycle,
     settings,
-    upgrade,
     vm,
 )
 
@@ -70,7 +69,6 @@ def restoring_sandbox(tmp_path, monkeypatch):
     monkeypatch.setattr(lab, "reconfigure", Mock())
     monkeypatch.setattr(vm, "require_free_ports", Mock())
     monkeypatch.setattr(lab, "urls", Mock())
-    monkeypatch.setattr(upgrade, "refresh_bootstrap", Mock())
     monkeypatch.setattr(drain_guest, "docker", lambda *a, **_: calls.append(a))
     monkeypatch.setattr(ssl, "create_default_context", Mock())
     return lab, calls, groups

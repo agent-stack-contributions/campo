@@ -9,26 +9,11 @@ from control_plane.sandbox.settings import revision as commit_sha
 ROOT = Path(__file__).resolve().parents[2]
 GUEST = "/home/campo.guest/.local/share/campo"
 PACKAGE_DIR = "control_plane/sandbox"
-# Keep campo_app/sandbox so guests staged before the rename to control_plane can
-# upgrade in place; removing this fallback breaks pre-rename guests on startup.
-PREVIOUS_DIR = "campo_app/sandbox"
-LEGACY_DIR = "sandbox"
 
-# A guest can keep running a staged release after the host checkout moves on.
-# Try control_plane, then campo_app (pre-rename guests), then legacy sandbox;
-# removing the campo_app branch breaks upgrades from sandboxes staged on campo_app.
 RUN_HELPER = """\
 set -eu
 directory=control_plane/sandbox
 package=control_plane.sandbox
-if [ ! -f "$PYTHONPATH/$directory/__init__.py" ]; then
-    directory=campo_app/sandbox
-    package=campo_app.sandbox
-fi
-if [ ! -f "$PYTHONPATH/$directory/__init__.py" ]; then
-    directory=sandbox
-    package=sandbox
-fi
 operation=$1
 shift
 case "$operation" in
@@ -55,10 +40,7 @@ def entrypoint(source: str, *arguments: str) -> list[str]:
 def revision_directory(revision: str, module: str) -> str:
     from control_plane.sandbox.vm import command
 
-    paths = [
-        f"{directory}/{module}.py"
-        for directory in (PACKAGE_DIR, PREVIOUS_DIR, LEGACY_DIR)
-    ]
+    target = f"{PACKAGE_DIR}/{module}.py"
     found = (
         command(
             [
@@ -68,16 +50,15 @@ def revision_directory(revision: str, module: str) -> str:
                 "--name-only",
                 commit_sha(revision),
                 "--",
-                *paths,
+                target,
             ],
             capture=True,
         )
         .decode()
         .splitlines()
     )
-    for path in paths:
-        if path in found:
-            return path.rsplit("/", 1)[0]
+    if target in found:
+        return PACKAGE_DIR
     raise FileNotFoundError(f"{module}.py is missing from Campo revision {revision}.")
 
 

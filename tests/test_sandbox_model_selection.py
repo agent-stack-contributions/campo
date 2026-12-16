@@ -203,7 +203,7 @@ def test_apply_updates_only_the_seeded_identity_and_retains_its_binding(
     api = Mock()
     api.call.return_value = [
         profile,
-        profile | {"id": "other-id", "metadata": {"campoSeedRole": "review"}},
+        profile | {"id": "other-id", "metadata": {"campoIdentity": "review"}},
     ]
     serve(api)
     docker = dashboard.install(monkeypatch, managed_models)
@@ -318,7 +318,7 @@ def test_secretary_model_reaches_only_the_recorded_secretary(tmp_path, monkeypat
         "id": "secretary-id",
         "name": "Board Secretary",
         "lifecycleState": "ready",
-        "metadata": {"campoSeedRole": models.SECRETARY},
+        "metadata": {"campoIdentity": models.SECRETARY},
         "adapterConfig": {
             "managedProfile": True,
             "expectedProfile": "paperclip-secretary-id",

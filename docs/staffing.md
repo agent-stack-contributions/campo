@@ -110,8 +110,7 @@ block, Paperclip keeps its current behavior.
     "campoIdentity": "nadia",
     "campoRole": "engineer",
     "campoSeniority": "junior",
-    "campoModel": "ernie-direct-medium",
-    "campoSeedRole": "nadia"
+    "campoModel": "ernie-direct-medium"
   },
   "instructionsBundle": {
     "entryFile": "SOUL.md",
@@ -212,13 +211,10 @@ records never mix.
 
 ## Fields that never change
 
-Paperclip refuses any change to `campoIdentity`, `campoModel` or `campoSeedRole` after
-the hire. `campoSeniority` can change through a promotion. `campoRole` can move to
-another pool with the same `access`. Moving a teammate to other Forgejo access means a
-retire and a new identity, because the Forgejo grant can't change in place.
-
-Campo keeps writing `campoSeedRole` with the identity, so older Campo revisions still
-find seeded agents.
+Paperclip refuses any change to `campoIdentity` or `campoModel` after the hire.
+`campoSeniority` can change through a promotion. `campoRole` can move to another pool
+with the same `access`. Moving a teammate to other Forgejo access means a retire and a
+new identity, because the Forgejo grant can't change in place.
 
 ## Saved state and upgrades
 
