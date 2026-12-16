@@ -60,7 +60,10 @@ organization:
 network_zones:
   research:
     roles: [researcher]
-    vault: read-only
+    # Keep vault: none by default so private decision notes cannot leak via
+    # public research traffic; switch to read-only only when your vault holds
+    # no confidential data.
+    vault: none
     forgejo: false
 
 compute:
