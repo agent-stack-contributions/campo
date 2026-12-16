@@ -101,8 +101,9 @@ def paperclip_compose(config: HostConfig, images: dict[str, str]) -> dict[str, A
                     "retries": 12,
                     "start_period": "120s",
                 },
-                # Matches deploy/roles/component/templates/paperclip.compose.yml.j2: caps
-                # runaway child processes while leaving headroom for the Node server,
+                # Matches
+                # components/orchestration/paperclip/deploy/templates/paperclip.compose.yml.j2:
+                # caps runaway child processes while leaving headroom for the Node server,
                 # plugin workers, and concurrent requests. Exceeding this limit fails new
                 # process spawns with EAGAIN; retest under concurrent load before lowering.
                 "pids_limit": 2048,
@@ -198,8 +199,9 @@ def hermes_container_compose(
         env: dict[str, str] = {
             "HERMES_HOME": "/opt/data",
             "HOME": "/opt/data",
-            # Matches deploy/roles/component/templates/hermes.compose.yml.j2: stops the
-            # pinned Hermes image from running its interactive config-migration pass and
+            # Matches
+            # components/agent-runtime/hermes/deploy/templates/hermes.compose.yml.j2:
+            # stops the pinned Hermes image from running its interactive config-migration pass and
             # rewriting Campo's minimal config.yaml in place on container startup. Test a
             # fresh container boot against an upgraded Hermes image before removing this.
             "HERMES_SKIP_CONFIG_MIGRATION": "1",

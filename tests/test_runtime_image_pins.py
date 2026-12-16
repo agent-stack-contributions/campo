@@ -167,7 +167,7 @@ def test_hermes_standing_installs_the_same_pins_as_ansible():
         pins["HERMES_ADAPTER_REVISION"],
     )
     template = (
-        ROOT / "deploy/roles/component/templates/hermes.Dockerfile.j2"
+        ROOT / "components/agent-runtime/hermes/deploy/templates/hermes.Dockerfile.j2"
     ).read_text()
     rendered = (
         Environment(

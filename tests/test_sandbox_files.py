@@ -350,7 +350,7 @@ def test_the_compose_template_and_the_folder_table_describe_the_same_folders():
     """
     root = Path(__file__).resolve().parents[1]
     template = (
-        root / "deploy/roles/component/templates/hermes.compose.yml.j2"
+        root / "components/agent-runtime/hermes/deploy/templates/hermes.compose.yml.j2"
     ).read_text()
     for kind, spec in vault.FOLDERS.items():
         assert f"      {spec['env']}: {spec['worker']}" in template, kind

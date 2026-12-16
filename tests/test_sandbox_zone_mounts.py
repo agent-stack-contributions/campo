@@ -46,7 +46,9 @@ def slot_compose(tmp_path, *, mounts=None, **extra):
 
 
 def lead_compose(**extra):
-    path = ROOT / "deploy/roles/component/templates/hermes.compose.yml.j2"
+    path = (
+        ROOT / "components/agent-runtime/hermes/deploy/templates/hermes.compose.yml.j2"
+    )
     env = Environment(trim_blocks=True)  # noqa: S701 -- trusted YAML, not HTML
     env.filters.update(to_json=json.dumps, hash=lambda *_: "config-digest")
     return (

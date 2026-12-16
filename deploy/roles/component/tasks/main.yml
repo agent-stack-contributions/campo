@@ -6,10 +6,11 @@
       | combine({'image': component.value.image} if component.value.image is defined else {})
       | combine({'image': component.value.runtime_image} if component.key == 'paperclip' and component.value.runtime_image is defined else {}) }}
     component_root: "{{ stack_root }}/{{ component.key }}"
+    component_deploy_dir: "{{ (role_path ~ '/../../../' ~ component_provider_dirs[component.key]) | realpath }}"
     component_site_overlay: "{{ (stack_sensitive | default({})).get(component.key, {}).get('compose_overlay', '') }}"
 
 - name: Manage the native Hindsight service
-  ansible.builtin.include_tasks: hindsight.yml
+  ansible.builtin.include_tasks: "{{ component_deploy_dir }}/tasks/hindsight.yml"
   when: component.key == 'hindsight'
 
 - name: Manage the native Compose component

@@ -23,7 +23,7 @@
   when: component.key == 'hermes'
 
 - name: Render each Hermes role's profile configuration
-  ansible.builtin.include_tasks: hermes-profiles.yml
+  ansible.builtin.include_tasks: "{{ component_deploy_dir }}/tasks/hermes-profiles.yml"
   when: component.key == 'hermes'
 
 - name: Inspect existing component directory
@@ -122,7 +122,7 @@
 
 - name: Render native Compose recipe
   ansible.builtin.template:
-    src: "{{ component.key }}.compose.yml.j2"
+    src: "{{ component_deploy_dir }}/templates/{{ component.key }}.compose.yml.j2"
     dest: "{{ component_root }}/compose.yaml"
     mode: "0600"
   no_log: true
@@ -182,7 +182,7 @@
   diff: false
 
 - name: Provision isolated native Hermes profiles
-  ansible.builtin.include_tasks: hermes.yml
+  ansible.builtin.include_tasks: "{{ component_deploy_dir }}/tasks/hermes.yml"
   when: component.key == 'hermes' and not component.value.preserve_profile_state | default(false)
 
 - name: Install the private native Compose overlay
@@ -196,13 +196,13 @@
 
 - name: Install native MLflow authentication build
   ansible.builtin.copy:
-    src: mlflow.Dockerfile
+    src: "{{ component_deploy_dir }}/files/mlflow.Dockerfile"
     dest: "{{ component_root }}/Dockerfile"
     mode: "0600"
   when: component.key == 'mlflow'
 
 - name: Configure the published Hindsight memory provider for enrolled Hermes roles
-  ansible.builtin.include_tasks: hermes-memory.yml
+  ansible.builtin.include_tasks: "{{ component_deploy_dir }}/tasks/hermes-memory.yml"
   when: component.key == 'hermes' and component.value.roles | default([]) | selectattr('hindsight', 'defined') | list | length > 0
 
 - name: Apply native Compose project

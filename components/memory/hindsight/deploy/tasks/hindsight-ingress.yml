@@ -28,7 +28,7 @@
 
 - name: Install the dedicated Hindsight virtual host
   ansible.builtin.template:
-    src: hindsight.nginx.conf.j2
+    src: "{{ component_deploy_dir }}/templates/hindsight.nginx.conf.j2"
     dest: "/etc/nginx/conf.d/{{ stack_id }}-hindsight.conf"
     owner: root
     mode: "0644"

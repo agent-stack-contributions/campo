@@ -105,7 +105,7 @@
 
 - name: Render the offline Hermes memory image
   ansible.builtin.template:
-    src: hermes-memory.Dockerfile.j2
+    src: "{{ component_deploy_dir }}/templates/hermes-memory.Dockerfile.j2"
     dest: "{{ component_root }}/memory-image/Dockerfile"
     mode: "0600"
   register: component_memory_dockerfile
@@ -130,7 +130,7 @@
 
 - name: Render the memory image overlay after the private Compose overlay
   ansible.builtin.template:
-    src: hermes-memory.compose.yml.j2
+    src: "{{ component_deploy_dir }}/templates/hermes-memory.compose.yml.j2"
     dest: "{{ component_root }}/memory.compose.yaml"
     mode: "0600"
 
