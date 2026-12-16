@@ -22,8 +22,8 @@ CATALOG = ROOT / "config/catalog/components.yml"
     ("name", "published"),
     [
         ("paperclip-reporting-line", "1"),
-        ("hermes-standing", "0"),
-        ("hermes-managed", "0"),
+        ("hermes-standing", "1"),
+        ("hermes-managed", "1"),
     ],
 )
 def test_recorded_image_inputs(name, published):
