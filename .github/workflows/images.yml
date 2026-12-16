@@ -1,16 +1,17 @@
-name: Paperclip image
+name: Runtime images
 "on":
   pull_request:
     branches: [main]
-    paths: &paperclip_inputs
+    paths: &runtime_inputs
       - components/build/pins.env
       - components/build/build.sh
       - components/orchestration/paperclip/image/**
+      - components/agent-runtime/hermes/image/**
       - components/agent-runtime/hermes/deploy/hermes-gateway.json
       - .github/workflows/images.yml
   push:
     branches: [main]
-    paths: *paperclip_inputs
+    paths: *runtime_inputs
 
 permissions: {}
 
@@ -50,7 +51,7 @@ jobs:
           set -euo pipefail
           printf '%s\n' "$GHCR_TOKEN" | limactl shell --workdir=/tmp paperclip-image -- \
             docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-      - name: Verify the Paperclip OCI digest and publish on main
+      - name: Verify the runtime OCI digests and publish on main
         run: |
           set -euo pipefail
           limactl shell --workdir=/tmp/candidate paperclip-image -- bash -s -- "$GITHUB_EVENT_NAME" <<'BASH'
@@ -59,51 +60,70 @@ jobs:
           # shellcheck disable=SC1091
           source components/build/pins.env
           registry=ghcr.io/henss/campo
-          if [[ $CAMPO_IMAGE_REGISTRY != "$registry" ||
-            $CAMPO_PAPERCLIP_REPORTING_LINE_PUBLISHED != 1 ||
-            ! $CAMPO_PAPERCLIP_REPORTING_LINE_IMAGE =~ ^sha256:[0-9a-f]{64}$ ||
-            ! $CAMPO_PAPERCLIP_REPORTING_LINE_INPUTS =~ ^[0-9a-f]{64}$ ]]; then
-            echo 'Invalid Paperclip publishing pins' >&2
+          if [[ $CAMPO_IMAGE_REGISTRY != "$registry" ]]; then
+            echo 'Invalid image registry pin' >&2
             exit 1
-          fi
-          repo=$registry/paperclip-reporting-line
-          pin=$CAMPO_PAPERCLIP_REPORTING_LINE_IMAGE
-          inputs=$CAMPO_PAPERCLIP_REPORTING_LINE_INPUTS
-          tag=$repo:inputs-${inputs:0:12}
-          if [[ $mode == push ]] && docker buildx imagetools inspect "$repo@$pin" >/dev/null; then
-            echo "Paperclip already published at $repo@$pin; skipping build and push"
-            exit 0
           fi
 
           # Exact engine/store/Buildx/BuildKit versions are required so OCI v1 layer
           # tarballs and manifest digests stay byte-for-byte reproducible against
           # components/build/pins.env. When qualification/ci/ubuntu-24.04.yaml bumps
-          # these versions, rebuild Paperclip in the updated Lima guest and re-verify
-          # or refresh CAMPO_PAPERCLIP_REPORTING_LINE_IMAGE in pins.env.
+          # these versions, rebuild in the updated Lima guest and refresh pins.env.
           engine=$(docker info --format '{{.ServerVersion}}')
           store=$(docker info --format '{{.DriverStatus}}')
           if [[ $engine != 29.10.0 || $store != *io.containerd.snapshotter.v1* ]] ||
             ! docker buildx version | grep -E '[[:space:]]v0\.39\.1([[:space:]]|$)' ||
             ! docker buildx inspect --bootstrap | grep -E '^BuildKit version:[[:space:]]+v?0\.35\.0[[:space:]]*$'; then
-            echo 'Paperclip build requires Docker 29.10.0 with containerd, Buildx 0.39.1 and BuildKit 0.35.0' >&2
+            echo 'Runtime builds require Docker 29.10.0 with containerd, Buildx 0.39.1 and BuildKit 0.35.0' >&2
             exit 1
           fi
-          components/build/build.sh paperclip reporting-line "$tag"
-          built=$(docker image inspect --format '{{.Id}}' "$tag")
-          printf 'Paperclip inputs: %s\nPinned manifest: %s\nBuilt manifest: %s\n' "$inputs" "$pin" "$built"
-          if [[ $built != "$pin" ]]; then
-            echo 'Paperclip manifest differs from the pin; nothing pushed' >&2
-            exit 1
-          fi
-          if [[ $mode == push ]]; then
-            docker push "$tag"
-            published=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$tag")
-            printf 'Published manifest: %s\n' "$published"
-            if [[ $published != "$pin" ]]; then
-              echo 'GHCR tag does not resolve to the pinned manifest' >&2
+
+          verify_and_publish() {
+            local name=$1 component=$2 variant=$3 pin=$4 inputs=$5 published_flag=$6
+            if [[ $published_flag != 1 ||
+              ! $pin =~ ^sha256:[0-9a-f]{64}$ ||
+              ! $inputs =~ ^[0-9a-f]{64}$ ]]; then
+              echo "Invalid publishing pins for $name" >&2
               exit 1
             fi
-          fi
+            local repo=$registry/$name
+            local tag=$repo:inputs-${inputs:0:12}
+            if [[ $mode == push ]] && docker buildx imagetools inspect "$repo@$pin" >/dev/null 2>&1; then
+              echo "$name already published at $repo@$pin; skipping build and push"
+              return 0
+            fi
+            components/build/build.sh "$component" "$variant" "$tag"
+            local built
+            built=$(docker image inspect --format '{{.Id}}' "$tag")
+            printf '%s inputs: %s\nPinned manifest: %s\nBuilt manifest: %s\n' "$name" "$inputs" "$pin" "$built"
+            if [[ $built != "$pin" ]]; then
+              echo "$name manifest differs from the pin; nothing pushed" >&2
+              exit 1
+            fi
+            if [[ $mode == push ]]; then
+              docker push "$tag"
+              local published
+              published=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$tag")
+              printf 'Published %s manifest: %s\n' "$name" "$published"
+              if [[ $published != "$pin" ]]; then
+                echo "GHCR tag for $name does not resolve to the pinned manifest" >&2
+                exit 1
+              fi
+            fi
+          }
+
+          verify_and_publish paperclip-reporting-line paperclip reporting-line \
+            "$CAMPO_PAPERCLIP_REPORTING_LINE_IMAGE" \
+            "$CAMPO_PAPERCLIP_REPORTING_LINE_INPUTS" \
+            "$CAMPO_PAPERCLIP_REPORTING_LINE_PUBLISHED"
+          verify_and_publish hermes-standing hermes baseline \
+            "$CAMPO_HERMES_STANDING_IMAGE" \
+            "$CAMPO_HERMES_STANDING_INPUTS" \
+            "$CAMPO_HERMES_STANDING_PUBLISHED"
+          verify_and_publish hermes-managed hermes managed \
+            "$CAMPO_HERMES_MANAGED_IMAGE" \
+            "$CAMPO_HERMES_MANAGED_INPUTS" \
+            "$CAMPO_HERMES_MANAGED_PUBLISHED"
           BASH
       - name: Delete the disposable Lima guest
         if: always()
