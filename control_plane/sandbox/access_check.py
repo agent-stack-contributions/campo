@@ -15,7 +15,7 @@ from control_plane.sandbox.delivery_config import _argument
 from control_plane.sandbox.doctor_result import Result
 from control_plane.sandbox.settings import atomic_json
 
-tokens = import_module("components.forge.forgejo.agent-access.tokens")
+tokens = import_module("components.git-host.forgejo.agent-access.tokens")
 STATUS = "access/status.json"
 SERVICE = "campo-access-check.service"
 TIMER = "campo-access-check.timer"

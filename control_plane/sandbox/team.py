@@ -171,7 +171,7 @@ def compose(  # noqa: PLR0913 -- the slot, its mounts and its zone all shape it.
         "volumes": [
             f"{team}:/etc/paperclip:ro",
             f"{state}:/var/lib/campo/forgejo-access",
-            f"{root}/components/forge/forgejo/agent-access:/app/server/campo-plugins/forgejo-agent-access:ro",
+            f"{root}/components/git-host/forgejo/agent-access:/app/server/campo-plugins/forgejo-agent-access:ro",
         ],
         "networks": {
             "default": {},

@@ -8,9 +8,9 @@ from pathlib import Path
 
 import pytest
 
-from control_plane.forgejo_access import check
+from control_plane.git_access import check
 from control_plane.sandbox import cli, doctor, install, sync_review, team
-from tests.test_forgejo_access_check import REPO, Forge
+from tests.test_git_access_check import REPO, Forge
 
 LEAD = "11111111-1111-4111-8111-111111111111"
 OWNER_ONLY = {

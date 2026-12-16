@@ -9,7 +9,7 @@ source_modules =
     control_plane.catalog
     control_plane.common
     control_plane.delivery
-    control_plane.forgejo_access
+    control_plane.git_access
     control_plane.git_provider
     control_plane.host
     control_plane.local_meter
@@ -27,7 +27,7 @@ forbidden_modules =
     control_plane.catalog
     control_plane.common
     control_plane.delivery
-    control_plane.forgejo_access
+    control_plane.git_access
     control_plane.git_provider
     control_plane.host
     control_plane.local_meter
@@ -44,7 +44,7 @@ forbidden_modules =
     control_plane.catalog
     control_plane.clients
     control_plane.delivery
-    control_plane.forgejo_access
+    control_plane.git_access
     control_plane.git_provider
     control_plane.host
     control_plane.local_meter

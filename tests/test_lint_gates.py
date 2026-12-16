@@ -123,7 +123,7 @@ def test_the_import_contracts_cover_the_layering_rules():
         for contract in contracts
         for field in document[contract].get("source_modules", "").split()
     }
-    assert {"control_plane.delivery", "control_plane.forgejo_access"} <= declared
+    assert {"control_plane.delivery", "control_plane.git_access"} <= declared
     forbidden = {
         field
         for contract in contracts

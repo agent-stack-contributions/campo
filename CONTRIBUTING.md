@@ -35,12 +35,12 @@ Keep user-facing configuration separate from implementation:
   (`config/schemas/`).
 - `components/<domain>/<provider>/`: encapsulated stack integrations
   (`agent-runtime/hermes/`, `orchestration/paperclip/`, `memory/hindsight/`,
-  `forge/forgejo/`, `chat/zulip/`, `knowledge/vault/`, `governance/board/`,
+  `git-host/forgejo/`, `chat/zulip/`, `knowledge/vault/`, `governance/board/`,
   `packages/repository/`, plus shared image build tooling in `components/build/`).
 - `deploy/`: thin cross-stack Ansible playbooks and shared roles that wire enabled
   components together.
 - `control_plane/`: Python control plane grouped by capability (`routing/`, `delivery/`,
-  `forgejo_access/`, `advisory/`, `clients/`, and `sandbox/`).
+  `git_access/`, `advisory/`, `clients/`, and `sandbox/`).
 - `tests/` and `qualification/`: automated tests, fixtures, and qualification harnesses.
 
 Every top-level directory (except `LICENSES`) and every

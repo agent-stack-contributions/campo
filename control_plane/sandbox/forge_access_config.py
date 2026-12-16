@@ -6,7 +6,7 @@ from typing import Any
 
 from control_plane.sandbox import settings
 
-policy = import_module("components.forge.forgejo.agent-access.policy")
+policy = import_module("components.git-host.forgejo.agent-access.policy")
 ROLES = set(policy.ROLES)
 PROBE = "campo-access-probe"
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")

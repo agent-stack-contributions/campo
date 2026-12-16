@@ -16,7 +16,7 @@ Campo is a self-hosted platform for running autonomous AI agent organizations. R
   interfaces to other domains so you can swap or compare providers as siblings.
 - **Keep the control plane modular.** Group Python code by capability under
   `control_plane/`. Keep helpers beside the features that use them. Shared capabilities
-  (`routing`, `delivery`, `forgejo_access`, `clients`) must stay independent of
+  (`routing`, `delivery`, `git_access`, `clients`) must stay independent of
   `control_plane/sandbox/`.
 - **Separate user config from code.** Keep `examples/` for copyable end-user starter
   configs (`examples/sandbox/` and `examples/host/`). Put declarative pins and schemas

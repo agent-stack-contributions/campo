@@ -10,7 +10,7 @@ providers as siblings.
 - **Hermes** (`components/agent-runtime/hermes/`): agent runtime with per-agent
   profiles, sessions, skills, tools, and keys.
 - **Zulip** (`components/chat/zulip/`): team chat for people and agents.
-- **Forgejo** (`components/forge/forgejo/`): Git hosting, CI checks, independent
+- **Forgejo** (`components/git-host/forgejo/`): Git hosting, CI checks, independent
   reviews, and branch rules.
 - **Hindsight** (`components/memory/hindsight/`): optional private memory per enrolled
   agent.

@@ -34,8 +34,9 @@ pull request has approval.
 
 ## Forge
 
-Legacy configuration term for the Git host (such as `components/forge/` or a sandbox
-`forge:` section). New code and host configs use `git_provider` and plain-English "Git
+Legacy configuration term for the Git host (`components/git-host/forgejo/` was formerly
+under `components/forge/`, and sandbox YAML still uses `forge:` until unified on
+`git_provider:`). New code and host configs use `git_provider` and plain-English "Git
 host" wording.
 
 ## Git host (`git_provider`)

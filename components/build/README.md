@@ -40,7 +40,7 @@ The sandbox reads the reporting-line digest from `pins.env`. That file also reco
 which runtime images are published and the expected build input digest for each
 variant. Hermes images are not published yet. The Paperclip pin comes from Docker
 29.10.0, Buildx 0.39.1, and BuildKit 0.35.0. The managed and reporting-line builds load the Forgejo access plugin
-when you enable it in the [managed profile recipe](../forge/forgejo/agent-access/README.md).
+when you enable it in the [managed profile recipe](../git-host/forgejo/agent-access/README.md).
 
 ## Build and select the images
 

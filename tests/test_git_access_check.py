@@ -7,7 +7,7 @@ from threading import Thread
 
 import pytest
 
-from control_plane.forgejo_access import check
+from control_plane.git_access import check
 
 REPO = "fixture-org/project"
 LOGIN = "pc-dev"
