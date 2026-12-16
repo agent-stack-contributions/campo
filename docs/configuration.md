@@ -568,3 +568,29 @@ hash, and command must match too, including which of those fields each record ha
 IDs, run IDs, and timings can differ. For metric replay, output hashes can differ. The
 comparison uses the original record's limits and fails if a metric is missing or null.
 It reads metrics from the records, not from MLflow.
+
+## Scheduled routines
+
+Campo seeds agents with `wakeOnAssignment: true` and `intervalSec: 0`, so an empty task
+queue leaves an open-ended goal idle. You can declare recurring Paperclip routines in
+sandbox YAML under `routines` so Paperclip's built-in scheduler wakes the assigned
+identity on a fixed cadence:
+
+```yaml
+routines:
+  reassess-objective:
+    title: Reassess open research objective
+    assignee: lead
+    cron: "*/30 * * * *"
+    timezone: UTC
+    priority: high
+    description: |
+      Review the current best validated result, remaining time and budget,
+      and decide whether a stronger alternative experiment fits.
+```
+
+Each entry resolves `assignee` by `campoIdentity` (falling back to `campoRole: lead` for
+`lead`). Re-applying reconciles routines by their slug marker without creating
+duplicates, updates changed schedules in place, and pauses any Campo-managed routine
+removed from YAML or set to `enabled: false`. User-created routines without a Campo
+marker stay untouched.

@@ -231,6 +231,7 @@ def load(
         experiments,
         network_zones,
         project_tools,
+        routines,
     )
     from control_plane.sandbox.models import model_plan
     from control_plane.sandbox.vault import files_settings
@@ -260,6 +261,7 @@ def load(
             "actions",
             "delivery",
             "routing",
+            "routines",
             "forge",
         },
         "sandbox",
@@ -319,6 +321,7 @@ def load(
             else {}
         ),
         **({"routing": routing} if routing else {}),
+        **routines.parse(conf),
         **vault_settings(conf.get("vault"), path.parent),
         **files_settings(conf.get("files"), path.parent),
         **({"organization": seed} if seed is not None else {}),
@@ -423,7 +426,7 @@ def applied(state: dict[str, Any]) -> dict[str, Any]:
         )
     )
     config.update(experiments.parse(state, managed=bool(config["model"])))
-    for field in ("agent_approvals", "actions", "delivery", "routing"):
+    for field in ("agent_approvals", "actions", "delivery", "routing", "routines"):
         if field in state:
             config[field] = state[field]
     if "forge" in state:
