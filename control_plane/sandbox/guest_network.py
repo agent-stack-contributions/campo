@@ -26,31 +26,17 @@ OFFLINE_MARKER = "offline"
 SPLIT_MARKER = "split-network"
 
 
-def closed_guest() -> bool:
-    """True when a guest was closed before the markers existed.
-
-    An older Campo release recorded the policy only in the rules file it left behind.
-    """
-    path = Path("/etc/nftables.conf")
-    return path.is_file() and any(
-        line.strip() == "oifname @uplinks counter reject"
-        for line in path.read_text().splitlines()
-    )
-
-
 def network_policy(private: Path) -> str:
     """The saved guest firewall policy. Split takes priority over legacy markers.
 
     The offline marker is one-way, so an older Campo release that doesn't know the
     opt-in marker still closes the guest. The opt-in marker is the positive record.
     """
-    from control_plane.sandbox import install
-
     if (private / SPLIT_MARKER).exists():
         return SPLIT
     if (private / INTERNET_MARKER).exists():
         return INTERNET
-    if (private / OFFLINE_MARKER).exists() or install.closed_guest():
+    if (private / OFFLINE_MARKER).exists():
         return OFFLINE
     return SETUP
 

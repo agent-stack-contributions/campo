@@ -84,7 +84,6 @@ def nft_ruleset(root: Path, private: Path, *, policy: str) -> str:
     with (
         mock.patch.object(install, "ROOT", root),
         mock.patch.object(install, "PRIVATE", private),
-        mock.patch.object(install, "closed_guest", return_value=False),
         mock.patch.object(install, "run", run),
     ):
         install.guarded_network(policy=policy, install_tools=False)

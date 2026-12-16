@@ -18,7 +18,6 @@ from control_plane.sandbox.image_pins import (
 from control_plane.sandbox.image_pins import IMAGE_BUILD_PINS as IMAGE_BUILD_PINS
 from control_plane.sandbox.image_pins import IMAGE_RECIPES as IMAGE_RECIPES
 from control_plane.sandbox.image_pins import INPUTS as INPUTS
-from control_plane.sandbox.image_pins import LEGACY_PATCH_INPUTS as LEGACY_PATCH_INPUTS
 from control_plane.sandbox.image_pins import PAPERCLIP_CLI_INPUT as PAPERCLIP_CLI_INPUT
 from control_plane.sandbox.image_pins import PATCH_SERIES as PATCH_SERIES
 from control_plane.sandbox.install import (
@@ -98,18 +97,15 @@ def digest_inputs(
     read: Callable[[str], bytes],
     *,
     sandbox_directory: str = PACKAGE_DIR,
-    legacy_patch_inputs: bool = False,
 ) -> str:
     digest = hashlib.sha256()
-    for path in INPUTS + (LEGACY_PATCH_INPUTS if legacy_patch_inputs else PATCH_SERIES):
-        if path == PAPERCLIP_CLI_INPUT:
-            # The package move did not change the prepared Paperclip CLI build.
-            content = read(f"{sandbox_directory}/paperclip_cli.py").replace(
-                b"    from control_plane.sandbox.install import ROOT, run\n",
-                b"    from sandbox.install import ROOT, run\n",
-            )
-        else:
-            content = read(path)
+    for path in INPUTS + PATCH_SERIES:
+        actual = (
+            f"{sandbox_directory}/paperclip_cli.py"
+            if path == PAPERCLIP_CLI_INPUT
+            else path
+        )
+        content = read(actual)
         digest.update(hashlib.sha256(content).digest())
         if b"COPY hermes-gateway.json " in content:
             digest.update(hashlib.sha256(read(GATEWAY_DEFAULTS_INPUT)).digest())

@@ -11,9 +11,6 @@ An agent carries these metadata keys:
   campoSeniority  junior | standard | senior (set once, then server-owned)
   campoModel      the sandbox model catalog key the agent runs on (set once)
   campoRetired    the identity of a retired agent; the identity is tombstoned
-`campoSeedRole` is the older name for the identity. Revisions before this one
-find their agents by it, so `hire` keeps writing it. Dropping it is a later
-decision, once no supported revision reads it.
 
 The model, the SOUL and the agent's own Paperclip key are settled in the
 lifecycle `preparing` phase by `settle`; the model itself is delivered through
@@ -26,7 +23,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from control_plane.common.constants import SLUG as SLUG
+from control_plane.common import constants
 from control_plane.sandbox import hermes_dashboard, team, zone_placement
 from control_plane.sandbox.services import (
     Api,
@@ -36,9 +33,13 @@ from control_plane.sandbox.services import (
 )
 from control_plane.sandbox.settings import atomic_json
 
-IDENTITY, ROLE, LEGACY = "campoIdentity", "campoRole", "campoSeedRole"
-SENIORITY, MODEL, RETIRED = "campoSeniority", "campoModel", "campoRetired"
-SENIORITIES = ("junior", "standard", "senior")
+IDENTITY, ROLE, SENIORITIES = constants.IDENTITY, constants.ROLE, constants.SENIORITIES
+SENIORITY, MODEL, RETIRED, SLUG = (
+    constants.SENIORITY,
+    constants.MODEL,
+    constants.RETIRED,
+    constants.SLUG,
+)
 # Paperclip's `GET /api/companies/{id}/agents` omits terminated agents and refuses any
 # query parameter, so a `campoRetired` marker on a terminated agent is invisible to
 # `hire`. Campo therefore records each retirement in this guest-private ledger (identity
@@ -110,7 +111,7 @@ def slug(value: object, what: str) -> str:
 def identity_of(agent: dict[str, Any]) -> str | None:
     """The agent's identity, or None when it is unclassified."""
     metadata = agent.get("metadata") or {}
-    value = metadata.get(IDENTITY) or metadata.get(LEGACY)
+    value = metadata.get(IDENTITY)
     return value if isinstance(value, str) and value else None
 
 
@@ -174,10 +175,8 @@ def merge_metadata(
 def classify(
     api: Api, agent: dict[str, Any], identity: str, role: str
 ) -> dict[str, Any]:
-    """Backfill identity and role on an agent that only has the legacy marker."""
-    return merge_metadata(
-        api, agent, {IDENTITY: identity, ROLE: role, LEGACY: identity}
-    )
+    """Update the identity and role markers on an existing managed agent."""
+    return merge_metadata(api, agent, {IDENTITY: identity, ROLE: role})
 
 
 def _optional_spec(spec: dict[str, Any]) -> dict[str, Any]:
@@ -252,11 +251,11 @@ def hire(
     if len(owned) > 1:
         raise RuntimeError("The sandbox peer marker matches more than one agent.")
     if owned:
-        # Identity is immutable; the role and the legacy marker follow the request.
+        # Identity is immutable; only role follows the request.
         return classify(api, owned[0], identity, role)
     if any(row["name"].casefold() == name.casefold() for row in agents):
         raise RuntimeError("An existing agent uses the sandbox peer's name.")
-    metadata: dict[str, Any] = {IDENTITY: identity, ROLE: role, LEGACY: identity}
+    metadata: dict[str, Any] = {IDENTITY: identity, ROLE: role}
     for marker, key in ((SENIORITY, "seniority"), (MODEL, "model")):
         if key in settled:
             metadata[marker] = settled[key]
@@ -492,7 +491,5 @@ def retire(
         ledger = retired_identities(directory)
         ledger[identity] = agent["id"]
         atomic_json(directory / RETIRED_LEDGER, ledger)
-    merge_metadata(
-        api, agent, {IDENTITY: None, ROLE: None, LEGACY: None, RETIRED: identity}
-    )
+    merge_metadata(api, agent, {IDENTITY: None, ROLE: None, RETIRED: identity})
     return {"agent": agent, "revoked": live_before}

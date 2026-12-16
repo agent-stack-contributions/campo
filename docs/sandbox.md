@@ -1430,11 +1430,9 @@ one function, `control_plane/sandbox/staffing.py: hire`. It uses Paperclip's nat
 it does nothing if the identity already exists.
 
 Each agent carries `campoIdentity` (a stable lowercase slug, unique in the company and
-never changed once set) and `campoRole` (its role pool, which can change). Campo also
-keeps writing `campoSeedRole` with the identity's value, because earlier revisions find
-seeded agents by it and would otherwise seed duplicates after a downgrade. Metadata
-updates keep every other key. An agent with no identity stays unclassified and gets the
-default model. The next apply adds the new keys to agents that had `campoSeedRole`.
+never changed once set) and `campoRole` (its role pool, which can change). Metadata
+updates keep every other key, and an agent with no identity stays unclassified and gets
+the default model.
 
 A hire can name the native Paperclip role its Forgejo access maps to (`access`, with
 default `general`), the sandbox model catalog key it runs on and its seniority. Campo

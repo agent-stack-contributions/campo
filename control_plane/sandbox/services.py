@@ -20,6 +20,7 @@ from urllib.request import (
     build_opener,
 )
 
+from control_plane.clients.http import NoRedirect
 from control_plane.sandbox import install_time
 from control_plane.sandbox.release import ROOT
 from control_plane.sandbox.settings import atomic_text, read_private
@@ -46,6 +47,7 @@ class Api:
         self.headers: dict[str, str] = {"Origin": origin}
         self.opener = build_opener(
             ProxyHandler({}),
+            NoRedirect(),
             HTTPCookieProcessor(http.cookiejar.CookieJar()),
             HTTPSHandler(context=ssl.create_default_context(cafile=cert)),
         )

@@ -73,7 +73,6 @@ def test_retire_revokes_every_live_key_and_reports_how_many():
             "metadata": {
                 "campoIdentity": None,
                 "campoRole": None,
-                "campoSeedRole": None,
                 "campoRetired": "review",
             }
         },
@@ -81,7 +80,7 @@ def test_retire_revokes_every_live_key_and_reports_how_many():
     )
 
 
-def test_hire_uses_the_native_hire_endpoint_with_both_markers_and_a_managed_profile():
+def test_hire_uses_the_native_hire_endpoint_with_identity_markers():
     api = company([])
     agent = staffing.hire(api, "c", SPEC)
     ((path, body, _),) = api.writes
@@ -95,23 +94,18 @@ def test_hire_uses_the_native_hire_endpoint_with_both_markers_and_a_managed_prof
     assert body["metadata"] == {
         "campoIdentity": "review",
         "campoRole": "reviewers",
-        # Older revisions find seeded agents by this key; dropping it would
-        # make a downgrade seed duplicates.
-        "campoSeedRole": "review",
     }
     assert agent["id"] == "new-id"
 
 
-def test_hire_is_idempotent_by_identity_including_the_legacy_marker():
+def test_hire_is_idempotent_by_identity():
     api = company(
-        [{"id": "a", "name": "Review", "metadata": {"campoSeedRole": "review"}}]
+        [{"id": "a", "name": "Review", "metadata": {"campoIdentity": "review"}}]
     )
     agent = staffing.hire(api, "c", SPEC)
     assert agent["id"] == "a"
     assert not any(path.endswith("/agent-hires") for path, *_ in api.writes)
-    # Backfilled: identity (same value as the legacy key) and role.
     assert agent["metadata"] == {
-        "campoSeedRole": "review",
         "campoIdentity": "review",
         "campoRole": "reviewers",
     }
@@ -124,7 +118,7 @@ def test_metadata_writes_merge_and_keep_other_keys():
     row = {
         "id": "a",
         "name": "Review",
-        "metadata": {"campoBoardService": True, "campoSeedRole": "review"},
+        "metadata": {"campoBoardService": True, "campoIdentity": "review"},
     }
     api = company([row])
     staffing.hire(api, "c", SPEC)
@@ -188,7 +182,6 @@ def test_a_hire_records_the_role_pool_model_and_seniority_once():
     assert body["metadata"] == {
         "campoIdentity": "review",
         "campoRole": "engineers",
-        "campoSeedRole": "review",
         "campoSeniority": "senior",
         "campoModel": "codex-medium",
     }
@@ -342,7 +335,7 @@ def test_reconcile_backfills_agents_seeded_before_identity_metadata(
     legacy = managed(
         "docs-id",
         "Docs",
-        metadata={"campoSeedRole": "docs", "campoBoardService": True},
+        metadata={"campoIdentity": "docs", "campoBoardService": True},
     )
     api = Mock()
     api.call.return_value = [legacy]
@@ -354,7 +347,6 @@ def test_reconcile_backfills_agents_seeded_before_identity_metadata(
     )
     assert patch.args[0] == "/api/agents/docs-id"
     assert patch.args[1]["metadata"] == {
-        "campoSeedRole": "docs",
         "campoBoardService": True,
         "campoIdentity": "docs",
         "campoRole": "writers",

@@ -48,7 +48,6 @@ OFFLINE_MARKER = guest_network.OFFLINE_MARKER
 POLICY_FILES = guest_network.POLICY_FILES
 SETUP = guest_network.SETUP
 add_model_routes = guest_network.add_model_routes
-closed_guest = guest_network.closed_guest
 ensure_loopback_name = guest_network.ensure_loopback_name
 guarded_network = guest_network.guarded_network
 model_ports = guest_network.model_ports

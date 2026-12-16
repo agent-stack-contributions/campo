@@ -184,6 +184,19 @@ def test_redirects_are_refused_and_the_token_goes_nowhere_else(serve):
     assert other.requests == []
 
 
+def test_sandbox_api_refuses_redirects_and_forwards_no_credentials(serve):
+    from control_plane.sandbox.services import Api, ApiError
+
+    server = serve([])
+    other = serve([])
+    server.other = other.origin
+    api = Api(server.origin)
+    api.authenticate("owner", SECRET)
+    with pytest.raises(ApiError, match="returned HTTP 302"):
+        api.call("/api/v1/moved")
+    assert other.requests == []
+
+
 def test_only_http_and_https_origins_and_plain_paths_are_accepted():
     for origin in ("file:///etc", "ftp://x", "x"):
         with pytest.raises(ValueError, match="http or https"):

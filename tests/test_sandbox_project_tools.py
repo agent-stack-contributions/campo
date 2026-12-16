@@ -123,7 +123,6 @@ def test_grants_require_declared_staffing_and_ignore_unclassified_workers(tmp_pa
         alias(grants, {"metadata": {"campoIdentity": "alice", "campoRole": "engineer"}})
         == "alice"
     )
-    assert alias(grants, {"metadata": {"campoSeedRole": "alice"}}) == "alice"
     assert (
         alias(
             grants, {"metadata": {"campoIdentity": "new-hire", "campoRole": "engineer"}}

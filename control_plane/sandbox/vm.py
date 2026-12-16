@@ -336,9 +336,6 @@ class SandboxVM:
             if image is None:
                 self.finish_guest_boot(restart=True)
         elif status != "Running":
-            from control_plane.sandbox.upgrade import refresh_bootstrap
-
-            refresh_bootstrap(self, REPO / "qualification/ci/ubuntu-24.04.yaml")
             self.start_lima(self.name)
         elif self.pending.exists() and not self.state.exists():
             self.finish_guest_boot()
