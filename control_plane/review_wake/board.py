@@ -104,7 +104,11 @@ REVIEW_CHECKLIST = (
     "test before changing it.\n"
     "3. Real-path evidence and gates: confirm `campo/check` and `campo/docs` "
     "are green and that changes to external services, containers, or endpoints "
-    "include executed evidence rather than only in-process doubles."
+    "include executed evidence rather than only in-process doubles.\n"
+    "4. Reuse before custom code: confirm the pull request names which existing "
+    "platform features or open-source libraries were checked, and request "
+    "simplification if custom code reimplements an existing capability without "
+    "a documented reason."
 )
 
 

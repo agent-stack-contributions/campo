@@ -1,0 +1,30 @@
+# Campo starter: run Vale plain-English checks on GitHub pull requests.
+# Copy this file to `.github/workflows/docs.yml` alongside `.vale.ini` and `.vale/`.
+name: Campo docs
+"on":
+  pull_request: {}
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: campo-docs-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  docs:
+    name: campo/docs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Run Vale plain-English check
+        run: |
+          set -euo pipefail
+          # Pin Vale to match your repo's mise.toml and verify the release checksum
+          # before enabling on a production repository.
+          VALE_VERSION="3.28.1"
+          curl -fsSL "https://github.com/errata-ai/vale/releases/download/v${VALE_VERSION}/vale_${VALE_VERSION}_Linux_64-bit.tar.gz" \
+            | tar -xz -C /usr/local/bin vale
+          vale --config .vale.ini --no-global .

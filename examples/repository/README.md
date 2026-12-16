@@ -4,14 +4,18 @@ Copy these files to the root of a repository the team works on. They give agents
 people the same writing rules, a rule to use existing tools before writing custom code,
 and a check that finds unexplained jargon.
 
-| File                          | Purpose                                                 |
-| ----------------------------- | ------------------------------------------------------- |
-| `AGENTS.md`                   | Writing, reuse and pull request rules for agents.       |
-| `GLOSSARY.md`                 | The project's terms in plain words.                     |
-| `.vale.ini`                   | The [Vale](https://vale.sh) settings.                   |
-| `.vale/styles/plain-english`  | Jargon to replace and acronyms to spell out.            |
-| `.vale/styles/config/...`     | The words the spelling check accepts or rejects.        |
-| `.forgejo/workflows/docs.yml` | Runs the check on each pull request in a Campo sandbox. |
+| File                                 | Purpose                                                                   |
+| ------------------------------------ | ------------------------------------------------------------------------- |
+| `AGENTS.md`                          | Writing, reuse, and pull request rules for agents.                        |
+| `GLOSSARY.md`                        | The project's terms in plain words.                                       |
+| `.vale.ini`                          | The [Vale](https://vale.sh) settings.                                     |
+| `.vale/styles/plain-english`         | Jargon to replace and acronyms to spell out.                              |
+| `.vale/styles/config/...`            | The words the spelling check accepts or rejects.                          |
+| `.forgejo/pull_request_template.md`  | Pull request checklist for Forgejo repositories.                          |
+| `.forgejo/workflows/docs.yml`        | Runs Vale on each pull request in a Campo sandbox.                        |
+| `.github/pull_request_template.md`   | Pull request checklist for GitHub repositories.                           |
+| `.github/workflows/pr-checklist.yml` | Enforces the pull request checklist on GitHub (including API-opened PRs). |
+| `.github/workflows/docs.yml`         | Runs Vale on each GitHub pull request.                                    |
 
 Merge these sections into an existing `AGENTS.md` instead of replacing the file.
 
