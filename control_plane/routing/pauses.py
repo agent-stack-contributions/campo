@@ -46,6 +46,14 @@ RESETS_AT = re.compile(r'"resets_at"\s*:\s*(\d{10,13})(?!\d)')
 # run; retest live Paperclip pause/resume of a running agent and
 # `tests/test_model_health_availability.py` before changing this set.
 ACTIVE = ("idle", "running", "error")
+# Paperclip transitions `lifecycleState` asynchronously across `POST /pause` and
+# `POST /resume` (`pausing` -> `paused`, `resuming` -> `verifying` -> `ready`).
+# Calling `POST /resume` while an agent is still `pausing` (or already
+# `resuming`/`verifying`) can leave it stuck in `status="paused",
+# lifecycleState="pausing", pauseReason=None`. Defer resume to the next tick
+# once Paperclip settles; retest live Paperclip pause/resume and
+# `tests/test_model_health_availability.py` before changing this set.
+TRANSITIONAL_LIFECYCLE = ("pausing", "resuming", "verifying")
 
 
 @dataclass(frozen=True)
@@ -123,7 +131,11 @@ def due_resumes(agents: Iterable[Mapping[str, Any]], now: datetime) -> list[str]
     """
     out: list[str] = []
     for agent in agents:
-        if pause_reason(agent) != QUOTA or agent.get("status") not in {"paused"}:
+        if (
+            pause_reason(agent) != QUOTA
+            or agent.get("status") not in {"paused"}
+            or agent.get("lifecycleState") in TRANSITIONAL_LIFECYCLE
+        ):
             continue
         when = resumes_at(agent)
         if when is not None and now >= when:
@@ -172,7 +184,11 @@ def model_resumes(
     up: dict[str, bool] = {}
     out: list[str] = []
     for agent in agents:
-        if pause_reason(agent) != MODEL_UNAVAILABLE or agent.get("status") != "paused":
+        if (
+            pause_reason(agent) != MODEL_UNAVAILABLE
+            or agent.get("status") != "paused"
+            or agent.get("lifecycleState") in TRANSITIONAL_LIFECYCLE
+        ):
             continue
         model = (agent.get("metadata") or {}).get(MODEL)
         url = local.get(model) if isinstance(model, str) else None

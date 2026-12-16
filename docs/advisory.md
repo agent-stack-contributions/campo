@@ -227,10 +227,11 @@ export CAMPO_GIT_TOKEN=...   # or pass --git-token-file (CAMPO_FORGEJO_TOKEN / G
 
 Read tokens from the environment or a token file, never from the command line, and the
 command never prints them. Add `--out PATH` to save the collected JSON bundles for
-offline inspection with `advisory scorecard`. A task links to its pull request through a
-comment that names it, such as `PR #117`. A task with no such comment is still
-collected: its runs count toward cost and reliability, and it shows no quality row until
-a pull request exists.
+offline inspection with `advisory scorecard`, or `--publish-scores DIR` to refresh
+`score-snapshot.json` atomically for Wilson-ranked routing. A task links to its pull
+request through a comment that names it, such as `PR #117`. A task with no such comment
+is still collected: its runs count toward cost and reliability, and it shows no quality
+row until a pull request exists.
 
 The collector pages every Paperclip read with an explicit status filter and a hard page
 cap. A sandbox with 500 or more issues then never triggers the unfiltered read that

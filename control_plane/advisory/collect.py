@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from control_plane.advisory import scores
 from control_plane.advisory.scorecard import aggregate, render_table
 from control_plane.advisory.trace import _moment
 
@@ -414,8 +415,25 @@ def _live_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--format", choices=("text", "json"), default="text")
     parser.add_argument("--out", type=Path, help="Save the collected JSON bundles")
+    parser.add_argument(
+        "--publish-scores",
+        type=Path,
+        help="Refresh score-snapshot.json atomically in DIR",
+    )
     parser.add_argument("--as-of", help="Snapshot timestamp with UTC offset")
     return parser
+
+
+def _publish_scores(directory: Path, bundles: list[Row], as_of: datetime) -> None:
+    stamp = as_of.astimezone(UTC).isoformat().replace("+00:00", "Z")
+    # `_paginate` raises on `MAX_PAGES`, so reaching this helper guarantees every
+    # Paperclip/Git page finished. Drop runs-only tasks without a pull request
+    # because Wilson routing scores finalized pull-request deliveries only.
+    pull_bundles = [b for b in bundles if isinstance(b.get("pull"), dict)]
+    evaluated = scores.evaluate(
+        {"complete": True, "as_of": stamp, "bundles": pull_bundles}
+    )
+    scores.publish(directory, evaluated, as_of)
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -464,6 +482,8 @@ def main(argv: list[str] | None = None) -> None:
     as_of = _moment(args.as_of) if args.as_of else datetime.now(UTC)
     if as_of is None:
         parser.exit(2, "campo advisory collect: invalid --as-of\n")
+    if args.publish_scores is not None:
+        _publish_scores(args.publish_scores, bundles, as_of)
     scorecard = aggregate(bundles, as_of=as_of)
     print(
         json.dumps(scorecard, indent=2, sort_keys=True, allow_nan=False)
