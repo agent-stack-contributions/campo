@@ -351,6 +351,7 @@ def strict_flag(state: dict[str, Any], name: str) -> dict[str, Any]:
 
 
 def applied(state: dict[str, Any]) -> dict[str, Any]:
+    """Return the canonical resolved configuration used to diff and apply state."""
     from control_plane.sandbox import compute, experiments, network_zones, project_tools
     from control_plane.sandbox.models import saved_route
     from control_plane.sandbox.vault import files_settings
@@ -398,6 +399,36 @@ def applied(state: dict[str, Any]) -> dict[str, Any]:
     tools = project_tools.parse(state.get("project_tools", {}), Path.cwd(), config)
     if tools:
         config["project_tools"] = tools
+    return config
+
+
+def _export_routing(routing: dict[str, Any]) -> dict[str, Any]:
+    pools: dict[str, Any] = {}
+    for name, pool in (routing.get("pools") or {}).items():
+        item = {
+            "models": list(pool["models"]),
+            "default_tier": pool["default_tier"],
+            "max_open": dict(pool["max_open"]),
+        }
+        if pool.get("standby"):
+            item["standby"] = pool["standby"]
+        pools[name] = item
+    return {
+        "enabled": routing["enabled"],
+        "pools": pools,
+        "cooldown": dict(routing["cooldown"]),
+        "escalate_after_hours": routing["escalate_after_hours"],
+    }
+
+
+def export(state: dict[str, Any]) -> dict[str, Any]:
+    """Export applied state as sandbox YAML settings accepted by `load()`."""
+    from control_plane.sandbox.models import export_models
+
+    config = applied(state)
+    export_models(config)
+    if isinstance(config.get("routing"), dict):
+        config["routing"] = _export_routing(config["routing"])
     return config
 
 

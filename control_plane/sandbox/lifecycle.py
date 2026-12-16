@@ -63,16 +63,16 @@ def sandbox_settings(lab: "Sandbox", file: Path) -> dict[str, Any]:
 
 
 def review(lab: "Sandbox", file: Path | None) -> None:
-    before = (
-        settings.document(settings.applied(lab.read())) if lab.state.exists() else ""
-    )
     if file is None:
-        if not before:
+        if not lab.state.exists():
             raise RuntimeError(
                 "No applied configuration. Give review a YAML file to preview."
             )
-        print(before, end="")
+        print(settings.document(settings.export(lab.read())), end="")
         return
+    before = (
+        settings.document(settings.applied(lab.read())) if lab.state.exists() else ""
+    )
     after = settings.document(sandbox_settings(lab, file))
     delta = "".join(
         difflib.unified_diff(
