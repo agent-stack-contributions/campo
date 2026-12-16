@@ -301,12 +301,12 @@ List the Campo role pools that belong in the research zone. Campo matches the ag
 `campoRole`, not its name or job title. An agent with no matching role belongs in the
 private zone. An empty list selects no roles.
 
-Private bridges can reach model routes and the package proxy. They can't reach public
-sites or the DNS resolver. The `campo-research` bridge can reach public sites and use
-the DNS resolver. The guest blocks DNS requests that it sends on behalf of its
-containers. Private network and metadata addresses stay blocked for research traffic,
-apart from the named service routes and the DNS resolver. Split rules leave out the
-worker routes for hosted tools and test machines.
+Private bridges can reach model routes, the package proxy, and explicitly approved
+hosted project tool gateways. They can't reach public sites or the DNS resolver. The
+`campo-research` bridge can reach public sites and use the DNS resolver. The guest
+blocks DNS requests that it sends on behalf of its containers. Private network,
+metadata, and hosted project tool addresses stay blocked for research traffic, apart
+from the named model and package service routes and the DNS resolver.
 
 With `network_zones` set, Campo creates `/opt/files/staging` inside the sandbox. Private
 workers, including the standing lead, can read staging but can't write to it. Research
@@ -321,6 +321,22 @@ shares the sandbox disk, so filling it can stop the sandbox.
 
 Worker placement and Forgejo access stay the same. Keep workers with private data off
 any bridge with internet access.
+
+### Capability compatibility
+
+| Capability                         | Works with `internet_access: true` | Works with `network_zones`    | Who can reach it                                                              |
+| ---------------------------------- | ---------------------------------- | ----------------------------- | ----------------------------------------------------------------------------- |
+| `network_zones`                    | No (rejected)                      | Yes                           | Research roles use `campo-research`; all other roles stay private             |
+| `compute.queue`                    | No (rejected)                      | Yes (requires managed Hermes) | Private workers; jobs run as the shared queue user without worker credentials |
+| `experiments.mlflow`               | Yes                                | Yes                           | Private workers and queued jobs; blocked from `campo-research`                |
+| `hosted_tools` (approved gateways) | Yes                                | Yes                           | Granted private workers; blocked from `campo-research`                        |
+
+Queued jobs run as a separate shared user without the submitting worker's profile or
+credentials, and every private worker can inspect the shared queue. Never pass personal
+tokens or gateway credentials in queued command arguments, shared files, or logs. To
+combine hosted tools with queued compute, use a two-step pattern: an authorized private
+worker calls the hosted tool and writes approved intermediate results to disk, and the
+queued job processes those files locally.
 
 A research slot runs on the `campo-research` bridge alone, with the guest resolver
 `192.168.5.3` as its DNS server. The guest removes the host resolver from its output

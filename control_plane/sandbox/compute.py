@@ -28,7 +28,10 @@ def parse(conf: dict[str, Any], cpus: int, *, managed: bool) -> dict[str, Any]:
     if type(queue) is not bool or type(limits) is not bool:
         raise ValueError("compute.queue and compute.cpu_limits must be true or false")
     if queue and (not managed or conf.get("internet_access")):
-        raise ValueError("compute.queue requires managed Hermes and private networking")
+        raise ValueError(
+            "compute.queue requires managed Hermes and private networking "
+            "(remove internet_access: true, or use network_zones for public research)"
+        )
     if queue and limits and cpus < 2:
         raise ValueError("compute.queue with CPU limits requires at least two VM CPUs")
     return {"compute": {"queue": queue, "cpu_limits": limits}}
