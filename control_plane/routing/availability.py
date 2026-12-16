@@ -15,8 +15,7 @@ group for the default time, so a format change degrades to a short cooldown.
 
 import re
 import urllib.request
-from collections.abc import Callable, Iterable, Mapping, Sequence
-from contextlib import suppress
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -327,165 +326,33 @@ def unavailable(  # noqa: PLR0913
     return None
 
 
-# --- Quota-aware auto-pause and auto-resume -------------------------------
-#
-# A provider 429 can arrive as structured JSON inside the run or agent error
-# text, for example `{"type": "usage_limit_reached", "resets_at": <unix>}`.
-# When it does, the member is paused with `pause_reason = "quota"` and a
-# `resumes_at` timestamp so Paperclip stops dispatching to it until the window
-# resets. A member paused by a person (`pause_reason = "manual"`) is never
-# touched. The pause state lives in the agent's Paperclip metadata, so it
-# survives a restart and a rollback like the rest of the routing ledger.
-PAUSE_REASON = "campoPauseReason"  # "quota" or "manual"; absent means unpaused
-RESUMES_AT = "campoResumesAt"  # ISO timestamp the quota window resets
-QUOTA = "quota"
-MANUAL = "manual"
-# The structured usage-limit payload a provider writes into the error text.
-# Providers emit `resets_at` as 10-digit Unix seconds (2001..2286) or 13-digit
-# Unix milliseconds; reject other lengths so malformed/millisecond values never
-# pause an agent into the far future.
-USAGE_LIMIT = re.compile(r'"type"\s*:\s*"usage_limit_reached"', re.IGNORECASE)
-RESETS_AT = re.compile(r'"resets_at"\s*:\s*(\d{10,13})(?!\d)')
+# The quota and health pause/reconcile helpers moved to `pauses` to keep this
+# module under the line limit. They are re-exported here so existing callers
+# keep working; the import is lazy to avoid an import cycle (pauses imports
+# this module for `moment`, `MODEL` and the pause-reason constants).
+_MOVED = frozenset(
+    {
+        "MODEL_UNAVAILABLE",
+        "PAUSE_REASON",
+        "RESUMES_AT",
+        "QUOTA",
+        "MANUAL",
+        "QuotaPause",
+        "parse_resets_at",
+        "pause_reason",
+        "resumes_at",
+        "quota_pauses",
+        "due_resumes",
+        "model_pauses",
+        "model_resumes",
+        "reconcile_pauses",
+    }
+)
 
 
-@dataclass(frozen=True)
-class QuotaPause:
-    """A member that should be paused for a timed quota window."""
+def __getattr__(name: str) -> Any:
+    if name in _MOVED:
+        from control_plane.routing import pauses
 
-    agent: str
-    resumes_at: datetime
-    reason: str  # "quota"
-
-
-def parse_resets_at(text: str) -> datetime | None:
-    """The `resets_at` unix time in a usage-limit error payload, or None.
-
-    Only a structured `usage_limit_reached` payload with a numeric `resets_at`
-    counts. A bare number anywhere else is ignored so an unrelated error that
-    happens to contain digits is not taken for a quota reset.
-    """
-    if not USAGE_LIMIT.search(text):
-        return None
-    found = RESETS_AT.search(text)
-    if not found:
-        return None
-    digits = found[1]
-    if len(digits) not in (10, 13):
-        return None
-    seconds = int(digits) / 1000.0 if len(digits) == 13 else float(int(digits))
-    try:
-        return datetime.fromtimestamp(seconds, tz=UTC)
-    except (OverflowError, OSError, ValueError):
-        return None
-
-
-def pause_reason(agent: Mapping[str, Any]) -> str:
-    """The persisted pause reason: "quota", "manual", or "" when unpaused."""
-    reason = (agent.get("metadata") or {}).get(PAUSE_REASON)
-    return reason if reason in (QUOTA, MANUAL) else ""
-
-
-def resumes_at(agent: Mapping[str, Any]) -> datetime | None:
-    """When a quota-paused member may resume, or None if it carries no time."""
-    return moment((agent.get("metadata") or {}).get(RESUMES_AT))
-
-
-def quota_pauses(
-    agents: Iterable[Mapping[str, Any]], now: datetime
-) -> list[QuotaPause]:
-    """The error members that hit a timed usage-limit window this tick.
-
-    A member that is already paused (for any reason) is left alone: only a
-    running member with a fresh usage-limit error is a candidate. The reset
-    time comes from the structured payload; without one the member is not
-    auto-paused, because the router's quota-group cooldown already covers an
-    unknown reset.
-    """
-    out: list[QuotaPause] = []
-    for agent in agents:
-        if agent.get("status") != "error":
-            continue  # only a member Paperclip has stopped on an error
-        if agent.get("pausedAt") or pause_reason(agent):
-            continue  # already paused, by a person or a past quota window
-        error = agent.get("errorReason")
-        if not isinstance(error, str):
-            continue
-        when = parse_resets_at(error)
-        if when is not None and when > now:
-            out.append(QuotaPause(str(agent["id"]), when, QUOTA))
-    return out
-
-
-def due_resumes(agents: Iterable[Mapping[str, Any]], now: datetime) -> list[str]:
-    """The quota-paused members whose window has reset and may resume now.
-
-    A manually paused member is never resumed, whatever its metadata says.
-    """
-    out: list[str] = []
-    for agent in agents:
-        if pause_reason(agent) != QUOTA or agent.get("status") not in {"paused"}:
-            continue
-        when = resumes_at(agent)
-        if when is not None and now >= when:
-            out.append(str(agent["id"]))
-    return out
-
-
-def reconcile_pauses(
-    api: Callable[..., Any],
-    agents: Sequence[Mapping[str, Any]],
-    now: datetime,
-) -> dict[str, str]:
-    """Pause timed-quota members and resume those whose window reset.
-
-    Returns a map of agent id to the action taken ("paused" or "resumed").
-    Pausing writes `pause_reason = "quota"` and `resumes_at` to the agent's
-    metadata and calls the native pause endpoint; resuming clears both keys and
-    calls the native resume endpoint. A manual pause is never changed. One
-    member's failure is reported under its id and does not stop the others.
-    """
-    done: dict[str, str] = {}
-    by_id = {str(agent["id"]): agent for agent in agents}
-    for pause in quota_pauses(agents, now):
-        try:
-            _write_pause(api, by_id[pause.agent], pause.resumes_at)
-            done[pause.agent] = "paused"
-        except Exception as error:
-            done[pause.agent] = f"failed: {error}"
-    for who in due_resumes(agents, now):
-        if who in done:
-            continue
-        try:
-            _clear_pause(api, by_id[who])
-            done[who] = "resumed"
-        except Exception as error:
-            done[who] = f"failed: {error}"
-    return done
-
-
-def _write_pause(
-    api: Callable[..., Any], agent: Mapping[str, Any], when: datetime
-) -> None:
-    # Call pause first so a failed pause leaves metadata untouched; if the
-    # subsequent metadata PATCH fails, undo the pause via resume so the agent
-    # is not stranded paused without a quota resume timestamp.
-    api(f"/api/agents/{agent['id']}/pause", method="POST")
-    metadata = dict(agent.get("metadata") or {})
-    metadata[PAUSE_REASON] = QUOTA
-    metadata[RESUMES_AT] = when.isoformat().replace("+00:00", "Z")
-    try:
-        api(f"/api/agents/{agent['id']}", {"metadata": metadata}, "PATCH")
-    except Exception:
-        with suppress(Exception):
-            api(f"/api/agents/{agent['id']}/resume", method="POST")
-        raise
-
-
-def _clear_pause(api: Callable[..., Any], agent: Mapping[str, Any]) -> None:
-    # Call resume first so a failed endpoint call leaves metadata intact and
-    # due_resumes retries on the next tick.
-    api(f"/api/agents/{agent['id']}/resume", method="POST")
-    metadata = dict(agent.get("metadata") or {})
-    metadata.pop(PAUSE_REASON, None)
-    metadata.pop(RESUMES_AT, None)
-    api(f"/api/agents/{agent['id']}", {"metadata": metadata}, "PATCH")
+        return getattr(pauses, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
