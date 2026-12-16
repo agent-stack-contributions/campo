@@ -184,3 +184,54 @@ Scores order eligible peers with equal seniority and workload. The router gives 
 whole tie group its usual order if any member has no score. It also does this if the
 cache is missing, invalid, or at least 48 hours old. Review counts, follow-up counts,
 and reported cost stay out of routing scores.
+
+## Per-agent and per-model scorecard
+
+`./campo advisory --scorecard BUNDLES.json --as-of TIMESTAMP` reads a local JSON list of
+trace bundles and prints a per-agent and per-model table, or JSON with `--format json`.
+It makes no network calls. Each bundle needs an `issue.identifier`, a full `runs` list
+(use an empty list when a task had no runs), and an `agents` map from agent ID to the
+Paperclip metadata. A bundle with a `pull` object also feeds quality; a bundle without
+one still contributes run cost and reliability.
+
+The table separates quality from cost. Delivered and accepted count finalized tasks, and
+the Wilson 95 column is the lower bound of clean deliveries. Review rounds show the mean
+and median. Marginal USD sums metered spend: cloud API charges and local electricity and
+hardware wear. Subscription and unknown buckets appear in the JSON breakdown but never
+enter the marginal total, because a subscription run has no per-run charge and an
+unknown run has no pricing evidence. USD per accepted divides marginal cost by accepted
+tasks and stays `null` when the task set has no acceptance or no run reported a cost.
+Money uses exact decimal arithmetic; missing costs are `null`, never zero.
+
+## Live scorecard collection
+
+`./campo advisory-scorecard-live` reads a running sandbox and prints the same scorecard
+without a hand-built bundle file. It collects issues, heartbeat runs, and agents from
+the Paperclip API and the matching pull requests, reviews, and commit statuses from the
+Forgejo API, then assembles the bundles for you.
+
+```bash
+export PAPERCLIP_API_KEY=...   # or pass --paperclip-token-file
+export CAMPO_FORGEJO_TOKEN=... # or pass --forgejo-token-file
+./campo advisory-scorecard-live \
+  --paperclip-url http://127.0.0.1:39349 \
+  --forgejo-url http://forgejo:3000 \
+  --company-id COMPANY_ID \
+  --repo campo-team/campo \
+  --as-of 2026-12-16T00:00:00Z \
+  --format human
+```
+
+Read tokens from the environment or a token file, never from the command line, and the
+command never prints them. Add `--out PATH` to save the collected JSON bundles for
+offline inspection with `advisory --scorecard`. A task links to its pull request through
+a comment that names it, such as `PR #117`. A task with no such comment is still
+collected: its runs count toward cost and reliability, and it shows no quality row until
+a pull request exists.
+
+The collector pages every Paperclip read with an explicit status filter and a hard page
+cap. A sandbox with 500 or more issues then never triggers the unfiltered read that
+times out. It reads the heartbeat-run collection once and groups runs by task on the
+client side, since some Paperclip deployments repeat the first page and ignore the
+per-task filter. When collection hits the page cap before the data ends, the command
+stops with an error instead of looping or returning a partial result.
