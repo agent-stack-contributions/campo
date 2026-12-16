@@ -1,5 +1,6 @@
 # Campo starter: enforce Existing tools, Manual steps, and Checks in GitHub PR bodies.
-# Copy this file to `.github/workflows/pr-checklist.yml` in your project repository.
+# Copy this file to `.github/workflows/pr-checklist.yml` in your project repository
+# and protect `.github/workflows/*` with CODEOWNERS / owner review.
 name: PR checklist
 "on":
   pull_request:
@@ -25,6 +26,11 @@ jobs:
 
           body = re.sub(r"<!--.*?-->", "", os.environ.get("PR_BODY") or "", flags=re.S).strip()
           next_sec = re.compile(r"(?m)^(?:#{1,6}\s+|-\s+\*\*[^*\n]+:\*\*)")
+          prompts = (
+              "what existing platform feature or open-source library did you check",
+              "what does the operator still have to do by hand, and why?",
+              "which checks did you run?",
+          )
           checks = [
               (
                   "Existing tools",
@@ -51,7 +57,9 @@ jobs:
               tail = body[m.end():]
               nxt = next_sec.search(tail)
               answer = " ".join((tail[:nxt.start()] if nxt else tail).split()).strip()
-              if len(answer) < 10:
+              if any(p in answer.lower() for p in prompts):
+                  errors.append(f"Unfilled template prompt in `{name}`")
+              elif len(answer) < 10:
                   errors.append(f"`{name}` answer is too short")
           if errors:
               print("PR checklist failed:", *errors, sep="\n- ", file=sys.stderr)

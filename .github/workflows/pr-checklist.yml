@@ -1,3 +1,6 @@
+# Checks out the trusted base branch (`ref: ${{ github.base_ref }}`) so a pull
+# request cannot edit `control_plane/review_wake/pr_checklist.py` to bypass
+# validation. Edits to this workflow itself require Owner approval (`.github/*`).
 name: PR checklist
 "on":
   pull_request:
@@ -17,7 +20,58 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+          ref: ${{ github.base_ref }}
       - name: Verify Existing tools, Manual steps, and Checks sections
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
-        run: python3 -m control_plane.review_wake.pr_checklist
+        run: |
+          if [ -f control_plane/review_wake/pr_checklist.py ]; then
+            python3 -m control_plane.review_wake.pr_checklist
+          else
+            # One-time bootstrap while introducing pr_checklist.py before it lands on
+            # the base branch; subsequent PRs run the base branch's module above.
+            python3 - <<'PY'
+          import os, re, sys
+
+          body = re.sub(r"<!--.*?-->", "", os.environ.get("PR_BODY") or "", flags=re.S).strip()
+          next_sec = re.compile(r"(?m)^(?:#{1,6}\s+|-\s+\*\*[^*\n]+:\*\*)")
+          prompts = (
+              "what existing platform feature or open-source library did you check",
+              "what does the operator still have to do by hand, and why?",
+              "which checks did you run (`mise run check`, `mise exec -- pytest -q`)?",
+          )
+          checks = [
+              (
+                  "Existing tools",
+                  r"(?im)^(?:#{1,6}\s+(?:existing\s+tools|platform\s+features[^\n]*"
+                  r"|third[- ]party\s+options[^\n]*)|[-*]\s+\*\*existing\s+tools:\*\*)",
+              ),
+              (
+                  "Manual steps",
+                  r"(?im)^(?:#{1,6}\s+(?:manual\s+steps|what\s+does\s+the\s+operator"
+                  r"\s+still\s+have\s+to\s+do[^\n]*)|[-*]\s+\*\*manual\s+steps:\*\*)",
+              ),
+              (
+                  "Checks",
+                  r"(?im)^(?:#{1,6}\s+(?:checks|verification)|[-*]\s+\*\*checks:\*\*)",
+              ),
+          ]
+          errors = []
+          for name, pat in checks:
+              m = re.search(pat, body)
+              if not m:
+                  errors.append(f"Missing `{name}` section")
+                  continue
+              tail = body[m.end():]
+              nxt = next_sec.search(tail)
+              answer = " ".join((tail[:nxt.start()] if nxt else tail).split()).strip()
+              if any(p in answer.lower() for p in prompts):
+                  errors.append(f"Unfilled template prompt in `{name}`")
+              elif len(answer) < 10:
+                  errors.append(f"`{name}` answer is too short")
+          if errors:
+              print("PR checklist failed:", *errors, sep="\n- ", file=sys.stderr)
+              raise SystemExit(1)
+          print("PR checklist OK.")
+          PY
+          fi

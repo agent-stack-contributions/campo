@@ -1,8 +1,12 @@
 """Tests for PR checklist enforcement, reviewer Lens 4, and repo templates."""
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 from control_plane.review_wake import board, pr_checklist
 
@@ -111,3 +115,62 @@ def test_pr_templates_and_reviewer_checklist_stay_in_sync() -> None:
 
     assert "4. Reuse before custom code:" in board.REVIEW_CHECKLIST
     assert "open-source libraries" in board.REVIEW_CHECKLIST
+
+
+def test_starter_workflow_rejects_unfilled_starter_template_and_accepts_filled() -> (
+    None
+):
+    workflow = yaml.safe_load(
+        (
+            REPO_ROOT
+            / "examples"
+            / "repository"
+            / ".github"
+            / "workflows"
+            / "pr-checklist.yml"
+        ).read_text(encoding="utf-8")
+    )
+    assert "pull_request" in workflow["on"]
+    main_wf = yaml.safe_load(
+        (REPO_ROOT / ".github" / "workflows" / "pr-checklist.yml").read_text(
+            encoding="utf-8"
+        )
+    )
+    checkout = main_wf["jobs"]["pr-checklist"]["steps"][0]
+    assert checkout["with"]["ref"] == "${{ github.base_ref }}"
+    run_script = workflow["jobs"]["pr-checklist"]["steps"][0]["run"]
+    starter_template = (
+        REPO_ROOT / "examples" / "repository" / ".github" / "pull_request_template.md"
+    ).read_text(encoding="utf-8")
+
+    # Extract the inline Python block between `<<'PY'` and `PY` and run it directly.
+    py_code = run_script.split("<<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
+
+    unfilled = subprocess.run(  # noqa: S603 -- runs repo starter workflow script
+        [sys.executable, "-c", py_code],
+        env={**os.environ, "PR_BODY": starter_template},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert unfilled.returncode == 1
+    assert "Unfilled template prompt in `Existing tools`" in unfilled.stderr
+    assert "Unfilled template prompt in `Manual steps`" in unfilled.stderr
+    assert "Unfilled template prompt in `Checks`" in unfilled.stderr
+
+    filled = subprocess.run(  # noqa: S603 -- runs repo starter workflow script
+        [sys.executable, "-c", py_code],
+        env={
+            **os.environ,
+            "PR_BODY": (
+                "- **Existing tools:** Checked PyYAML and GitHub Actions.\n"
+                "- **Manual steps:** None for this test change.\n"
+                "- **Checks:** Ran pytest -q (all 10 tests passed).\n"
+            ),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert filled.returncode == 0
+    assert "PR checklist OK." in filled.stdout
