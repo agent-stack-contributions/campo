@@ -17,7 +17,12 @@ if __name__ == "__main__":
     ):
         os.execv(python, [str(python), __file__, *sys.argv[1:]])  # noqa: S606 -- checkout venv
 
-    if sys.argv[1:2] == ["advisory"]:
+    if sys.argv[1:2] == ["host"]:
+        sys.dont_write_bytecode = True
+        from control_plane.host.cli import main as host_main
+
+        host_main(sys.argv[2:])
+    elif sys.argv[1:2] == ["advisory"]:
         sys.dont_write_bytecode = True
         from control_plane.advisory.cli import main as advisory_main
 
@@ -48,6 +53,7 @@ if __name__ == "__main__":
             "command",
             choices=(
                 "sandbox",
+                "host",
                 "advisory",
                 "advisory-trace",
                 "advisory-aggregate",

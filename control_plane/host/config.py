@@ -1,0 +1,304 @@
+"""Parse and validate declarative YAML configs for connected Linux host deployments.
+
+Connected host mode deploys Paperclip (and optional Zulip) alongside per-identity
+Hermes gateways directly on an existing Linux VM without nested sandbox VMs or
+self-hosted Forgejo. Hermes can run either natively as user systemd services
+(`runtime: host`, inheriting host CLIs and tools) or in Docker containers
+(`runtime: container`). Credentials always live in separate `0600` env files or
+environment variables, never inline in YAML.
+"""
+
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+HERMES_RUNTIMES = ("host", "container")
+GIT_PROVIDER_KINDS = ("none", "github", "forgejo")
+# Standard unprivileged TCP port range so host configs cannot bind privileged
+# system ports (<1024) or invalid port numbers.
+MIN_PORT = 1024
+MAX_PORT = 65535
+DEFAULT_PAPERCLIP_PORT = 3100
+DEFAULT_HERMES_LISTEN_HOST = "127.0.0.1"
+
+
+@dataclass(frozen=True)
+class ModelBinding:
+    provider: str
+    name: str
+    base_url: str | None = None
+    reasoning_effort: str | None = None
+
+
+@dataclass(frozen=True)
+class HermesProfile:
+    id: str
+    name: str
+    role: str
+    port: int
+    model: ModelBinding
+    instructions: str = ""
+    env_file: Path | None = None
+
+
+@dataclass(frozen=True)
+class HermesConfig:
+    runtime: str
+    executable: str
+    profiles: tuple[HermesProfile, ...]
+    listen_host: str = DEFAULT_HERMES_LISTEN_HOST
+    image: str | None = None
+
+
+@dataclass(frozen=True)
+class PaperclipConfig:
+    port: int = DEFAULT_PAPERCLIP_PORT
+    public_url: str = f"http://127.0.0.1:{DEFAULT_PAPERCLIP_PORT}"
+    image: str | None = None
+
+
+@dataclass(frozen=True)
+class ZulipConfig:
+    enabled: bool = False
+    url: str = ""
+
+
+@dataclass(frozen=True)
+class GitProviderConfig:
+    kind: str = "none"
+    url: str = ""
+    repository: str = ""
+    token_env: str | None = None
+    token_file: Path | None = None
+
+
+@dataclass(frozen=True)
+class HostConfig:
+    name: str
+    state_dir: Path
+    paperclip: PaperclipConfig
+    hermes: HermesConfig
+    zulip: ZulipConfig = field(default_factory=ZulipConfig)
+    git_provider: GitProviderConfig = field(default_factory=GitProviderConfig)
+
+
+def _mapping(value: Any, allowed: set[str], label: str) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise ValueError(f"{label} must be a mapping")
+    extra = sorted(set(value) - allowed)
+    if extra:
+        raise ValueError(f"{label} has unknown keys: {', '.join(extra)}")
+    return value
+
+
+def _slug(value: Any, label: str) -> str:
+    if not isinstance(value, str) or not SLUG_RE.fullmatch(value):
+        raise ValueError(f"{label} must match {SLUG_RE.pattern}")
+    return value
+
+
+def _text(value: Any, label: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{label} must be a non-empty string")
+    cleaned = value.strip()
+    if any(ch in cleaned for ch in ("\n", "\r")):
+        raise ValueError(f"{label} must be a single line")
+    return cleaned
+
+
+def _port(value: Any, label: str) -> int:
+    if type(value) is not int or not MIN_PORT <= value <= MAX_PORT:
+        raise ValueError(
+            f"{label} must be an integer between {MIN_PORT} and {MAX_PORT}"
+        )
+    return value
+
+
+def _path(value: Any, base_dir: Path, label: str) -> Path:
+    raw = _text(value, label)
+    resolved = Path(raw).expanduser()
+    return resolved if resolved.is_absolute() else (base_dir / resolved).resolve()
+
+
+def _parse_model(raw: Any, label: str) -> ModelBinding:
+    data = _mapping(raw, {"provider", "name", "base_url", "reasoning_effort"}, label)
+    provider = _text(data.get("provider"), f"{label}.provider")
+    name = _text(data.get("name"), f"{label}.name")
+    base_url = (
+        _text(data["base_url"], f"{label}.base_url") if "base_url" in data else None
+    )
+    effort = (
+        _text(data["reasoning_effort"], f"{label}.reasoning_effort")
+        if "reasoning_effort" in data
+        else None
+    )
+    return ModelBinding(
+        provider=provider, name=name, base_url=base_url, reasoning_effort=effort
+    )
+
+
+def _parse_profiles(raw: Any, base_dir: Path) -> tuple[HermesProfile, ...]:
+    if not isinstance(raw, list) or not raw:
+        raise ValueError("hermes.profiles must be a non-empty list")
+    profiles: list[HermesProfile] = []
+    seen_ids: set[str] = set()
+    seen_ports: set[int] = set()
+    for idx, item in enumerate(raw):
+        label = f"hermes.profiles[{idx}]"
+        data = _mapping(
+            item,
+            {"id", "name", "role", "port", "model", "instructions", "env_file"},
+            label,
+        )
+        pid = _slug(data.get("id"), f"{label}.id")
+        if pid in seen_ids:
+            raise ValueError(f"duplicate hermes profile id: {pid}")
+        seen_ids.add(pid)
+        port = _port(data.get("port"), f"{label}.port")
+        if port in seen_ports:
+            raise ValueError(f"duplicate hermes profile port: {port}")
+        seen_ports.add(port)
+        instructions = data.get("instructions", "")
+        if not isinstance(instructions, str):
+            raise ValueError(f"{label}.instructions must be a string")
+        env_file = (
+            _path(data["env_file"], base_dir, f"{label}.env_file")
+            if "env_file" in data
+            else None
+        )
+        profiles.append(
+            HermesProfile(
+                id=pid,
+                name=_text(data.get("name", pid), f"{label}.name"),
+                role=_slug(data.get("role", "general"), f"{label}.role"),
+                port=port,
+                model=_parse_model(data.get("model"), f"{label}.model"),
+                instructions=instructions.strip(),
+                env_file=env_file,
+            )
+        )
+    return tuple(profiles)
+
+
+def _parse_hermes(raw: Any, base_dir: Path) -> HermesConfig:
+    data = _mapping(
+        raw, {"runtime", "executable", "listen_host", "image", "profiles"}, "hermes"
+    )
+    runtime = data.get("runtime", "host")
+    if runtime not in HERMES_RUNTIMES:
+        raise ValueError(f"hermes.runtime must be one of {', '.join(HERMES_RUNTIMES)}")
+    executable = _text(data.get("executable", "hermes"), "hermes.executable")
+    listen_host = _text(
+        data.get("listen_host", DEFAULT_HERMES_LISTEN_HOST), "hermes.listen_host"
+    )
+    if any(ch.isspace() for ch in listen_host):
+        raise ValueError("hermes.listen_host must not contain whitespace")
+    image = _text(data["image"], "hermes.image") if "image" in data else None
+    profiles = _parse_profiles(data.get("profiles"), base_dir)
+    return HermesConfig(
+        runtime=runtime,
+        executable=executable,
+        profiles=profiles,
+        listen_host=listen_host,
+        image=image,
+    )
+
+
+def _parse_paperclip(raw: Any) -> PaperclipConfig:
+    if raw is None:
+        return PaperclipConfig()
+    data = _mapping(raw, {"port", "public_url", "image"}, "paperclip")
+    port = _port(data.get("port", DEFAULT_PAPERCLIP_PORT), "paperclip.port")
+    public_url = _text(
+        data.get("public_url", f"http://127.0.0.1:{port}"), "paperclip.public_url"
+    )
+    if not public_url.startswith(("http://", "https://")):
+        raise ValueError("paperclip.public_url must start with http:// or https://")
+    image = _text(data["image"], "paperclip.image") if "image" in data else None
+    return PaperclipConfig(port=port, public_url=public_url, image=image)
+
+
+def _parse_zulip(raw: Any) -> ZulipConfig:
+    if raw is None:
+        return ZulipConfig()
+    data = _mapping(raw, {"enabled", "url"}, "zulip")
+    enabled = data.get("enabled", False)
+    if type(enabled) is not bool:
+        raise ValueError("zulip.enabled must be true or false")
+    if not enabled:
+        return ZulipConfig(enabled=False)
+    url = _text(data.get("url"), "zulip.url").rstrip("/")
+    if not url.startswith(("http://", "https://")):
+        raise ValueError("zulip.url must start with http:// or https://")
+    return ZulipConfig(enabled=True, url=url)
+
+
+def _parse_git_provider(raw: Any, base_dir: Path) -> GitProviderConfig:
+    if raw is None:
+        return GitProviderConfig()
+    data = _mapping(
+        raw, {"kind", "url", "repository", "token_env", "token_file"}, "git_provider"
+    )
+    kind = data.get("kind", "none")
+    if kind not in GIT_PROVIDER_KINDS:
+        raise ValueError(
+            f"git_provider.kind must be one of {', '.join(GIT_PROVIDER_KINDS)}"
+        )
+    if kind == "none":
+        return GitProviderConfig(kind="none")
+    default_url = "https://api.github.com" if kind == "github" else ""
+    url = _text(data.get("url", default_url), "git_provider.url")
+    repo = _text(data.get("repository"), "git_provider.repository")
+    if "/" not in repo:
+        raise ValueError("git_provider.repository must be in owner/repo format")
+    token_env = (
+        _text(data["token_env"], "git_provider.token_env")
+        if "token_env" in data
+        else None
+    )
+    token_file = (
+        _path(data["token_file"], base_dir, "git_provider.token_file")
+        if "token_file" in data
+        else None
+    )
+    return GitProviderConfig(
+        kind=kind, url=url, repository=repo, token_env=token_env, token_file=token_file
+    )
+
+
+def load(path: Path) -> HostConfig:
+    """Load and validate a connected-host deployment YAML file."""
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data = _mapping(
+        raw,
+        {"name", "state_dir", "paperclip", "hermes", "zulip", "git_provider"},
+        "host config",
+    )
+    name = _slug(data.get("name"), "name")
+    base_dir = path.resolve().parent
+    default_state = Path.home() / ".local" / "share" / "campo" / "hosts" / name
+    state_dir = (
+        _path(data["state_dir"], base_dir, "state_dir")
+        if "state_dir" in data
+        else default_state
+    )
+    paperclip = _parse_paperclip(data.get("paperclip"))
+    hermes = _parse_hermes(data.get("hermes"), base_dir)
+    if any(p.port == paperclip.port for p in hermes.profiles):
+        raise ValueError(
+            f"hermes profile port cannot collide with paperclip.port ({paperclip.port})"
+        )
+    zulip = _parse_zulip(data.get("zulip"))
+    git_provider = _parse_git_provider(data.get("git_provider"), base_dir)
+    return HostConfig(
+        name=name,
+        state_dir=state_dir,
+        paperclip=paperclip,
+        hermes=hermes,
+        zulip=zulip,
+        git_provider=git_provider,
+    )
