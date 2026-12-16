@@ -8,25 +8,17 @@ import socket
 import subprocess
 import urllib.error
 import urllib.request
-from dataclasses import asdict, dataclass
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+from control_plane.common.constants import CheckResult
 from control_plane.host.config import HostConfig, load
 from control_plane.host.render import pinned_images, render_all
 
 # Short loopback probe timeouts keep `campo host doctor` responsive even when a
 # service is down or not started yet.
 PROBE_TIMEOUT_SECONDS = 3.0
-
-
-@dataclass(frozen=True)
-class CheckResult:
-    component: str
-    check: str
-    ok: bool
-    detail: str
-    fix: str = ""
 
 
 def _http_health(url: str) -> tuple[bool, str]:
@@ -294,8 +286,42 @@ def _build_parser() -> argparse.ArgumentParser:
                 help="Write files and systemd units without starting services",
             )
         if name in ("plan", "doctor"):
+            cmd.add_argument(
+                "--format",
+                choices=("text", "json"),
+                default="text",
+                help="Output format (default: text)",
+            )
             cmd.add_argument("--json", action="store_true", help="Emit JSON output")
     return parser
+
+
+def _print_plan(payload: dict[str, Any], *, as_json: bool) -> None:
+    if as_json:
+        print(json.dumps(payload, indent=2, sort_keys=True))
+        return
+    print(f"Host: {payload['name']} ({payload['state_dir']})")
+    pc = payload["paperclip"]
+    print(f"Paperclip: {pc['public_url']} (port {pc['port']}, image {pc['image']})")
+    hm = payload["hermes"]
+    print(
+        f"Hermes: runtime={hm['runtime']} listen_host={hm['listen_host']} "
+        f"campo_rules={hm['include_campo_rules']}"
+    )
+    for prof in hm["profiles"]:
+        print(
+            f"  - {prof['id']} ({prof['role']}, port {prof['port']}): {prof['model']}"
+        )
+    if payload["zulip"]["enabled"]:
+        print(f"Zulip: {payload['zulip']['url']}")
+    if payload["git_provider"]["kind"] != "none":
+        gp = payload["git_provider"]
+        print(f"Git provider: {gp['kind']} ({gp['repository']})")
+    if payload["delivery"]["enabled"]:
+        dl = payload["delivery"]
+        print(
+            f"Delivery: pool={dl['reviewer_pool']} every {dl['interval_minutes']} min"
+        )
 
 
 def _print_doctor(results: list[CheckResult], *, as_json: bool) -> None:
@@ -317,8 +343,11 @@ def main(argv: list[str] | None = None) -> None:
     except (OSError, ValueError) as exc:
         parser.exit(2, f"campo host: {exc}\n")
 
+    as_json = bool(getattr(args, "json", False)) or (
+        getattr(args, "format", "text") == "json"
+    )
     if args.action == "plan":
-        print(json.dumps(_plan_payload(config), indent=2, sort_keys=True))
+        _print_plan(_plan_payload(config), as_json=as_json)
         return
     if args.action == "apply":
         rendered = render_all(config)
@@ -327,6 +356,6 @@ def main(argv: list[str] | None = None) -> None:
         print(json.dumps(rendered, indent=2, sort_keys=True))
         return
     results = run_doctor(config)
-    _print_doctor(results, as_json=bool(args.json))
+    _print_doctor(results, as_json=as_json)
     if any(not r.ok for r in results):
         raise SystemExit(1)

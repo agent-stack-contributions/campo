@@ -23,6 +23,10 @@ from urllib.request import (
 )
 
 
+class PageCapExceeded(RuntimeError):
+    """The listing needed more pages than `max_pages`. Nothing is returned."""
+
+
 class ClientError(RuntimeError):
     """A request that failed or returned an error status. Carries no body."""
 

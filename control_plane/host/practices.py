@@ -7,30 +7,8 @@ Paperclip task reporting) without importing `control_plane.sandbox`.
 
 from pathlib import Path
 
+from control_plane.common.constants import REUSE_RULES, WRITING_RULES
 from control_plane.host.config import HermesProfile
-
-REUSE_RULES = (
-    "## Use existing tools before writing custom code\n\n"
-    "- Before writing new code, check what the platform, framework, runtime, or a "
-    "proven permissively licensed open-source library already provides.\n"
-    "- Do not reimplement capabilities that an existing tool or library covers unless "
-    "you document why the existing option does not fit, both in the pull request and "
-    "next to the code.\n"
-    "- Every pull request must answer three items: Existing tools (what you checked), "
-    "Manual steps (what the operator still has to do by hand, and why), and Checks "
-    "(exact commands run and results).\n"
-    "- Stop patching the same custom workaround on its second fix within a week; open "
-    "a simplification task to move the behavior to the platform or a library instead."
-)
-
-WRITING_RULES = (
-    "## Write in plain English\n\n"
-    "- Write task comments, pull requests, and docs in short sentences using everyday "
-    "words instead of dense internal shorthand.\n"
-    "- Explain project-specific terms and acronyms on first use.\n"
-    "- Once you check out a repository, read its `AGENTS.md` and glossary and run its "
-    "checks (including Vale when configured) before opening a pull request."
-)
 
 ROLE_BRIEFS: dict[str, str] = {
     "lead": (

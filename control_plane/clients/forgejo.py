@@ -9,7 +9,14 @@ on the server's own signal.
 import re
 from typing import Any
 
-from control_plane.clients.http import ClientError, JsonClient, Response
+from control_plane.clients.http import (
+    ClientError,
+    JsonClient,
+    Response,
+)
+from control_plane.clients.http import (
+    PageCapExceeded as PageCapExceeded,
+)
 
 API = "/api/v1"
 DEFAULT_LIMIT = 50
@@ -20,10 +27,6 @@ MAX_LIMIT = 100
 # sync; test with a >10,000-item fixture before raising or lowering this cap.
 DEFAULT_MAX_PAGES = 200
 NEXT = re.compile(r'rel="?next"?')
-
-
-class PageCapExceeded(RuntimeError):
-    """The listing needed more pages than `max_pages`. Nothing is returned."""
 
 
 class ForgejoClient(JsonClient):

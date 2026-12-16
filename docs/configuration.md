@@ -411,7 +411,7 @@ Campo gives each granted profile its own tool settings and allows traffic to the
 declared gateway addresses and ports. Campo checks HTTP tool budgets but doesn't install
 command-line tools.
 
-First, name the connection under `connections` in `~/.config/campo/host.yml`. For
+First, name the connection under `connections` in `~/.config/campo/connections.yml`. For
 example, `workload: { port: 4000 }` uses a gateway on the host. A connection can also
 name a private endpoint, with the same address rules as a model connection. Keep
 provider addresses and keys out of `project_tools`.

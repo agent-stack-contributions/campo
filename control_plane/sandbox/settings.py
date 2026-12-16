@@ -1,12 +1,30 @@
 """The operator-facing sandbox YAML and its canonical, non-secret values."""
 
 import json
-import os
 import re
 from collections.abc import Callable
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 from typing import Any
+
+from control_plane.common import constants
+from control_plane.common.yaml_io import atomic_write_text
+from control_plane.common.yaml_io import (
+    file_ref as file_ref,
+)
+from control_plane.common.yaml_io import (
+    integer as integer,
+)
+from control_plane.common.yaml_io import (
+    mapping as mapping,
+)
+from control_plane.common.yaml_io import (
+    read_private as read_private,
+)
+from control_plane.common.yaml_io import (
+    read_yaml as read_yaml,
+)
+
+atomic_text = atomic_write_text
 
 DEFAULT_VM = {"cpus": 3, "memory_gib": 8, "disk_gib": 64, "base": None}
 
@@ -15,23 +33,6 @@ def revision(value: object) -> str:
     if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{40}", value):
         raise ValueError("revision must be a full, lowercase Git commit ID")
     return value
-
-
-def mapping(value: object, keys: set[str], label: str) -> dict[str, Any]:
-    if not isinstance(value, dict) or value.keys() - keys:
-        raise ValueError(f"Invalid {label} mapping (unknown fields or not a mapping)")
-    return value
-
-
-def integer(value: object, low: int, high: int, label: str) -> None:
-    if type(value) is not int or not low <= value <= high:
-        raise ValueError(f"{label} must be an integer between {low} and {high}")
-
-
-def file_ref(value: object, directory: Path, label: str) -> str:
-    if not isinstance(value, str) or not value or any(ord(c) < 32 for c in value):
-        raise ValueError(f"{label} must be a file path")
-    return str((directory / value).absolute())
 
 
 def model_settings(value: object, directory: Path) -> dict[str, Any] | None:
@@ -169,29 +170,10 @@ def check_seed_models(seed: dict[str, Any] | None, plan: dict[str, Any]) -> None
             raise ValueError("An organization peer's model must name a key in models.")
 
 
-def read_yaml(path: Path) -> object:
-    try:
-        from ruamel.yaml import YAML
-        from ruamel.yaml.error import YAMLError
-    except ImportError as error:
-        raise RuntimeError(
-            "Set up the checkout's Python environment using the sandbox guide "
-            "(docs/sandbox.md)."
-        ) from error
-    try:
-        return YAML(typ="safe").load(path.read_text())
-    except YAMLError:
-        # YAML exceptions can quote the input; never log its contents.
-        raise ValueError(
-            f"Invalid YAML in {path} (syntax or duplicate fields)"
-        ) from None
-
-
 def host_settings() -> dict[str, Any]:
     from control_plane.sandbox.models import host_connection
 
-    config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
-    file = config / "campo/host.yml"
+    file = constants.xdg_config_dir() / "connections.yml"
     try:
         raw = read_yaml(file)
     except FileNotFoundError:
@@ -276,12 +258,14 @@ def load(
     if "internet_access" in conf and type(conf["internet_access"]) is not bool:
         raise ValueError("internet_access must be true or false")
     zones = network_zones.parse(conf)
+    saved_host = host_settings()
     routing = (
         routing_config.parse(
             conf["routing"],
             conf.get("models"),
             identities(conf),
             path.parent,
+            connections=saved_host.get("connections", {}),
         )
         if "routing" in conf
         else None
@@ -290,7 +274,7 @@ def load(
     check_seed_models(seed, plan)
     tools = project_tools.parse(conf.get("project_tools", {}), path.parent, conf)
     if tools:
-        project_tools.check_connections(tools, host_settings().get("connections", {}))
+        project_tools.check_connections(tools, saved_host.get("connections", {}))
     vm = DEFAULT_VM | mapping(conf.get("vm", {}), set(DEFAULT_VM), "vm")
     for field, minimum, maximum in (
         ("cpus", 1, 128),
@@ -446,26 +430,3 @@ def document(value: dict[str, Any] | list[dict[str, Any]]) -> str:
 
 def atomic_json(path: Path, value: dict[str, Any] | list[dict[str, Any]]) -> None:
     atomic_text(path, document(value))
-
-
-def atomic_text(path: Path, text: str) -> None:
-    """Publish a complete private file using a fresh 0600 sibling."""
-    with NamedTemporaryFile(
-        dir=path.parent, mode="w", encoding="utf-8", delete=False
-    ) as stream:
-        temporary = Path(stream.name)
-        try:
-            stream.write(text)
-            stream.flush()
-            os.fsync(stream.fileno())
-            temporary.replace(path)
-        finally:
-            temporary.unlink(missing_ok=True)
-
-
-def read_private(path: Path) -> str | None:
-    """Return a nonblank credential, or None for a missing or blank file."""
-    try:
-        return path.read_text(encoding="utf-8").strip() or None
-    except FileNotFoundError:
-        return None

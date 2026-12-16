@@ -131,7 +131,7 @@ def test_apply_shows_urls_and_next_steps(browser, lab, tmp_path, monkeypatch, ca
 def test_host_browser_default_only_applies_to_new_sandboxes(lab, tmp_path, monkeypatch):
     directory = tmp_path / "config/campo"
     directory.mkdir(parents=True)
-    host = directory / "host.yml"
+    host = directory / "connections.yml"
     host.write_text(
         "access: {domain: campo.example.test, port: 8443, caddy_directory: browser}\n"
     )
@@ -161,7 +161,7 @@ def test_applied_sandbox_keeps_browser_access_after_host_change(
 ):
     directory = tmp_path / "config/campo"
     directory.mkdir(parents=True)
-    host = directory / "host.yml"
+    host = directory / "connections.yml"
     host.write_text(
         "access: {domain: original.example.test, port: 8443, caddy_directory: browser}\n"
     )

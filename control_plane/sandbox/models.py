@@ -1,15 +1,67 @@
 """Resolve operator-owned model connections and sandbox model selections."""
 
-import hashlib
-import ipaddress
-import re
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
+from control_plane.common.model_routes import (
+    BEHAVIOR as BEHAVIOR,
+)
+from control_plane.common.model_routes import (
+    CLAUDE as CLAUDE,
+)
+from control_plane.common.model_routes import (
+    CONNECTION as CONNECTION,
+)
+from control_plane.common.model_routes import (
+    DEFAULT_EXTRA_USAGE as DEFAULT_EXTRA_USAGE,
+)
+from control_plane.common.model_routes import (
+    EFFORTS as EFFORTS,
+)
+from control_plane.common.model_routes import (
+    EXTRA_USAGE as EXTRA_USAGE,
+)
+from control_plane.common.model_routes import (
+    HOST as HOST,
+)
+from control_plane.common.model_routes import (
+    LAN as LAN,
+)
+from control_plane.common.model_routes import (
+    LOCAL as LOCAL,
+)
+from control_plane.common.model_routes import (
+    QUOTA_GROUP as QUOTA_GROUP,
+)
+from control_plane.common.model_routes import (
+    TRANSPORTS as TRANSPORTS,
+)
+from control_plane.common.model_routes import (
+    address as address,
+)
+from control_plane.common.model_routes import (
+    behavior as behavior,
+)
+from control_plane.common.model_routes import (
+    check_route as check_route,
+)
+from control_plane.common.model_routes import (
+    connection as connection,
+)
+from control_plane.common.model_routes import (
+    entry as entry,
+)
+from control_plane.common.model_routes import (
+    origin as origin,
+)
+from control_plane.common.model_routes import (
+    quota_group as quota_group,
+)
+from control_plane.common.model_routes import (
+    resolve_model as resolve_model,
+)
 from control_plane.sandbox import settings, staffing
 
-HOST = "192.168.5.2"
 KEY_ENV = "CAMPO_MODEL_API_KEY"
 ASSIGNED_KEY_ENV = "CAMPO_ASSIGNED_MODEL_API_KEY"
 # The Board Secretary has no organization seed entry; the board creates it.
@@ -18,77 +70,8 @@ PROVIDER = "campo-gateway"
 # A Claude subscription runs through the Hermes DirectSDK plugin and the unmodified Claude
 # Code CLI. The connection names the host's HTTP CONNECT egress proxy, and api_key_file
 # holds the operator's own `claude setup-token` OAuth token.
-CLAUDE = "claude_subscription"
 CLAUDE_PROVIDER = "claude-subscription-directsdk-experimental"
 OAUTH_TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"  # noqa: S105 -- a variable name
-TRANSPORTS = ("chat_completions", "responses", CLAUDE)
-# A `claude setup-token` token can't read the plan's usage, so `stop` and `ask` refuse
-# every turn with it. `notify` sends and warns when the plugin sees extra usage. Cap
-# spending with the account's own extra-usage setting.
-EXTRA_USAGE = ("allow", "notify", "ask", "stop")
-DEFAULT_EXTRA_USAGE = "notify"
-CONNECTION = {"endpoint", "port", "transport", "api_key_file"}
-BEHAVIOR = {"name", "reasoning_effort", "context_window", "extra_usage"}
-# The quota share a route draws on. Optional: derived from the credential when
-# the catalog leaves it out. See control_plane.routing.config.
-QUOTA_GROUP = "quota_group"
-EFFORTS = {"none", "minimal", "low", "medium", "high", "xhigh", "max"}
-LOCAL = ipaddress.IPv4Address("127.0.0.1")
-LAN = tuple(
-    ipaddress.IPv4Network(cidr)
-    for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10")
-)
-
-
-def origin(value: object) -> tuple[str, str, int]:
-    if not isinstance(value, str) or not re.fullmatch(
-        r"https?://[0-9.]+(?::[0-9]{1,5})?/v1/?", value
-    ):
-        raise ValueError(
-            "A model endpoint needs an HTTP(S) IPv4 address ending in /v1."
-        )
-    url = urlsplit(value)
-    try:
-        address = ipaddress.IPv4Address(url.hostname or "")
-        port = (
-            url.port if url.port is not None else (443 if url.scheme == "https" else 80)
-        )
-    except ValueError:
-        raise ValueError("Invalid model endpoint address or port.") from None
-    if not port or (address != LOCAL and not any(address in net for net in LAN)):
-        raise ValueError("Use a loopback or private network model endpoint.")
-    if address == LOCAL and url.scheme != "http":
-        raise ValueError("Use HTTP for a Lima host loopback model endpoint.")
-    return url.scheme, str(address), port
-
-
-def address(model: dict[str, Any], *, guest: bool) -> tuple[str, str, int]:
-    if "endpoint" in model:
-        protocol, host, port = origin(model["endpoint"])
-    else:
-        protocol, host, port = "http", str(LOCAL), model["port"]
-    return protocol, HOST if guest and host == str(LOCAL) else host, port
-
-
-def connection(value: object, directory: Path) -> dict[str, Any]:
-    raw = settings.mapping(value, CONNECTION, "model connection")
-    result = raw.copy()
-    if "endpoint" in raw:
-        protocol, host, port = origin(raw["endpoint"])
-        result["endpoint"] = f"{protocol}://{host}:{port}/v1"
-    if "port" in raw:
-        settings.integer(raw["port"], 1, 65535, "model.port")
-    if "endpoint" in raw and "port" in raw:
-        raise ValueError("Use one endpoint or port per model connection.")
-    if "transport" in raw and raw["transport"] not in TRANSPORTS:
-        raise ValueError(
-            "model.transport must be chat_completions, responses or claude_subscription"
-        )
-    if raw.get("api_key_file") is not None:
-        result["api_key_file"] = settings.file_ref(
-            raw["api_key_file"], directory, "model.api_key_file"
-        )
-    return result
 
 
 def host_connection(value: object, directory: Path) -> dict[str, Any]:
@@ -110,94 +93,6 @@ def host_connection(value: object, directory: Path) -> dict[str, Any]:
         connection({k: v for k, v in raw.items() if k not in policy}, directory)
         | policy
     )
-
-
-def behavior(raw: dict[str, Any]) -> dict[str, Any]:
-    name = raw.get("name")
-    if not isinstance(name, str) or not re.fullmatch(
-        r"[A-Za-z0-9._:/@+~-]{1,200}", name
-    ):
-        raise ValueError("model.name must be an endpoint model ID")
-    if "reasoning_effort" in raw:
-        effort = raw["reasoning_effort"]
-        if not isinstance(effort, str) or effort not in EFFORTS:
-            raise ValueError("Use a supported Hermes reasoning effort.")
-    if "context_window" in raw:
-        settings.integer(
-            raw["context_window"], 64_000, 2**31 - 1, "model.context_window"
-        )
-    if "extra_usage" in raw and raw["extra_usage"] not in EXTRA_USAGE:
-        raise ValueError("model.extra_usage must be allow, notify, ask or stop")
-    return {key: raw[key] for key in sorted(BEHAVIOR) if key in raw}
-
-
-def resolve_model(
-    value: object, directory: Path, connections: dict[str, Any]
-) -> dict[str, Any]:
-    raw = settings.mapping(
-        value, CONNECTION | BEHAVIOR | {"connection", QUOTA_GROUP}, "model"
-    )
-    alias = raw.get("connection")
-    base: dict[str, Any] = {}
-    if "connection" in raw:
-        if not isinstance(alias, str) or alias not in connections:
-            raise ValueError("The model names an unknown host connection.")
-        base = {
-            key: connections[alias][key]
-            for key in CONNECTION
-            if key in connections[alias]
-        }
-    override = connection({key: raw[key] for key in raw.keys() & CONNECTION}, directory)
-    if "port" in override and "endpoint" in base:
-        scheme, host, _ = origin(base["endpoint"])
-        override["endpoint"] = f"{scheme}://{host}:{override.pop('port')}/v1"
-    if override.keys() & {"endpoint", "port"}:
-        old_origin = (
-            address(base, guest=False) if base.keys() & {"endpoint", "port"} else None
-        )
-        if address(override, guest=False) != old_origin:
-            base.pop("api_key_file", None)
-        base.pop("endpoint", None)
-        base.pop("port", None)
-    model = {"transport": "chat_completions"} | base | override | behavior(raw)
-    if QUOTA_GROUP in raw:
-        model[QUOTA_GROUP] = staffing.slug(raw[QUOTA_GROUP], "model.quota_group")
-    if not model.keys() & {"endpoint", "port"}:
-        raise ValueError("The model needs an endpoint or port.")
-    check_route(model)
-    if model.get("api_key_file") is None:
-        model.pop("api_key_file", None)
-    return model
-
-
-def quota_group(model: dict[str, Any]) -> str:
-    """The quota share a resolved route draws on.
-
-    Two entries that share one key file -- or one Claude login -- share a
-    group, so a provider 429 on one cools the other. The catalog overrides the
-    derived group when two keys draw on one account.
-    """
-    declared = model.get(QUOTA_GROUP)
-    if isinstance(declared, str):
-        return declared
-    protocol, host, port = address(model, guest=False)
-    key = model.get("api_key_file")
-    material = "\n".join(
-        (
-            str(model.get("transport", "chat_completions")),
-            f"{protocol}://{host}:{port}",
-            str(Path(key).resolve()) if key else "",
-        )
-    )
-    return "qg-" + hashlib.sha256(material.encode()).hexdigest()[:12]
-
-
-def entry(catalog: dict[str, Any], alias: str) -> object:
-    """A catalog entry without the catalog-only fallback reference."""
-    value = catalog[alias]
-    if isinstance(value, dict):
-        return {key: item for key, item in value.items() if key != "fallback"}
-    return value
 
 
 def fallback(
@@ -276,20 +171,6 @@ def saved_route(value: object, directory: Path) -> dict[str, Any]:
             )
         route["fallback"] = backup
     return route
-
-
-def check_route(model: dict[str, Any]) -> None:
-    protocol, host, _ = address(model, guest=False)
-    if model["transport"] == CLAUDE:
-        # The token travels inside the CONNECT tunnel's TLS to Anthropic, never to the proxy.
-        if protocol != "http":
-            raise ValueError(
-                "A claude_subscription connection names an http:// CONNECT proxy."
-            )
-    elif "extra_usage" in model:
-        raise ValueError("model.extra_usage applies to claude_subscription only.")
-    elif model.get("api_key_file") and protocol == "http" and host != str(LOCAL):
-        raise ValueError("Use HTTPS for a model key sent across the private network.")
 
 
 def model_plan(conf: dict[str, Any], directory: Path) -> dict[str, Any]:

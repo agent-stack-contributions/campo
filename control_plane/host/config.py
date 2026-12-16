@@ -13,7 +13,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-import yaml
+from control_plane.common.constants import xdg_state_dir
+from control_plane.common.model_routes import EFFORTS
+from control_plane.common.yaml_io import read_yaml
 
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 HERMES_RUNTIMES = ("host", "container")
@@ -166,6 +168,10 @@ def _parse_model(raw: Any, label: str) -> ModelBinding:
         if "reasoning_effort" in data
         else None
     )
+    if effort is not None and effort not in EFFORTS:
+        raise ValueError(
+            f"{label}.reasoning_effort must be one of {', '.join(sorted(EFFORTS))}"
+        )
     return ModelBinding(
         provider=provider, name=name, base_url=base_url, reasoning_effort=effort
     )
@@ -381,7 +387,7 @@ def _parse_delivery(raw: Any, base_dir: Path) -> DeliveryConfig:
 
 def load(path: Path) -> HostConfig:
     """Load and validate a connected-host deployment YAML file."""
-    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    raw = read_yaml(path)
     data = _mapping(
         raw,
         {
@@ -397,7 +403,7 @@ def load(path: Path) -> HostConfig:
     )
     name = _slug(data.get("name"), "name")
     base_dir = path.resolve().parent
-    default_state = Path.home() / ".local" / "share" / "campo" / "hosts" / name
+    default_state = xdg_state_dir("hosts", name)
     state_dir = (
         _path(data["state_dir"], base_dir, "state_dir")
         if "state_dir" in data

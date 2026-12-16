@@ -27,7 +27,7 @@ REVISION = "a" * 40
 def load(tmp_path, monkeypatch):
     monkeypatch.setattr(actions, "require_runner_host", lambda conf: conf)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    host = tmp_path / "campo" / "host.yml"
+    host = tmp_path / "campo" / "connections.yml"
     host.parent.mkdir()
     host.write_bytes((EXAMPLES / "model-connections.yml").read_bytes())
     sandbox = tmp_path / "work.yml"

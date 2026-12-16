@@ -31,9 +31,10 @@ Don't use production keys, data, or team budgets.
    Set each key's request limit to one. Use a different login from the brain model. The
    test checks the installed Codex version and gateway settings without sending a paid
    Codex request.
-6. In `~/.config/campo/host.yml`, add `s7-workload` and `s7-codex` under `connections`.
-   Set each to its private gateway address or host port. Use the same address rules as
-   in the [hosted tool settings](configuration.md#hosted-tools-for-sandbox-projects). If
+6. In `~/.config/campo/connections.yml`, add `s7-workload` and `s7-codex` under
+   `connections`. Set each to its private gateway address or host port. Use the same
+   address rules as in the
+   [hosted tool settings](configuration.md#hosted-tools-for-sandbox-projects). If
    readiness omits the fail-closed setting, confirm it on the `s7-workload` entry.
 
 ## Run the check
@@ -90,5 +91,5 @@ check fails, keep the failure and any partial evidence. Don't report a pass.
 
 Remove the VM with `./campo sandbox destroy hosted-tools-s7` and confirm the prompt.
 Revoke the four test keys, remove the test team and gateways, delete the private key
-files, and remove the two test connections from `host.yml`. Keep the evidence you need
-for review.
+files, and remove the two test connections from `connections.yml`. Keep the evidence you
+need for review.

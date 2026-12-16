@@ -7,6 +7,10 @@ from typing import Any
 
 import yaml
 
+from control_plane.catalog.pins import REPO_ROOT
+from control_plane.catalog.pins import pinned_images as pinned_images
+from control_plane.common.constants import xdg_config_dir
+from control_plane.common.yaml_io import write_private_once
 from control_plane.host.config import HermesProfile, HostConfig
 from control_plane.host.delivery import (
     delivery_service_name,
@@ -17,56 +21,6 @@ from control_plane.host.delivery import (
 from control_plane.host.practices import compose_soul, write_host_skills
 
 CONTAINER_SKILLS_DIR = "/opt/campo-skills"
-
-REPO_ROOT = Path(__file__).resolve().parents[2]
-PINS_FILE = REPO_ROOT / "components" / "build" / "pins.env"
-CATALOG_FILE = REPO_ROOT / "config" / "catalog" / "components.yml"
-
-
-def _read_pins(root: Path = REPO_ROOT) -> dict[str, str]:
-    pins: dict[str, str] = {}
-    for line in (
-        (root / "components" / "build" / "pins.env")
-        .read_text(encoding="utf-8")
-        .splitlines()
-    ):
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#") or "=" not in stripped:
-            continue
-        key, _, value = stripped.partition("=")
-        pins[key.strip()] = value.strip()
-    return pins
-
-
-def pinned_images(root: Path = REPO_ROOT) -> dict[str, str]:
-    """Return pinned GHCR Paperclip, Hermes, and Postgres image references."""
-    pins = _read_pins(root)
-    catalog = yaml.safe_load(
-        (root / "config" / "catalog" / "components.yml").read_text(encoding="utf-8")
-    )["stack_catalog"]
-    registry = pins["CAMPO_IMAGE_REGISTRY"]
-    paperclip_digest = pins["CAMPO_PAPERCLIP_REPORTING_LINE_IMAGE"]
-    hermes_digest = pins.get("CAMPO_HERMES_MANAGED_IMAGE")
-    return {
-        "paperclip": f"{registry}/paperclip-reporting-line@{paperclip_digest}",
-        "paperclip_db": str(catalog["paperclip"]["database_image"]),
-        "hermes_managed": (
-            f"{registry}/hermes-managed@{hermes_digest}"
-            if hermes_digest
-            else str(catalog["hermes"]["image"])
-        ),
-    }
-
-
-def _write_private_once(path: Path, content: str) -> bool:
-    """Create a 0600 file only if it does not exist; never clobber existing secrets."""
-    if path.exists():
-        return False
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        handle.write(content)
-    return True
 
 
 def paperclip_compose(config: HostConfig, images: dict[str, str]) -> dict[str, Any]:
@@ -311,7 +265,7 @@ def render_all(
     paperclip_dir.mkdir(parents=True, exist_ok=True)
     db_password = secrets.token_urlsafe(24)
     auth_secret = secrets.token_urlsafe(32)
-    _write_private_once(
+    write_private_once(
         paperclip_dir / ".env",
         f"BETTER_AUTH_SECRET={auth_secret}\n"
         f"PAPERCLIP_DB_PASSWORD={db_password}\n"
@@ -336,19 +290,13 @@ def render_all(
     hermes_root = config.state_dir / "hermes"
     hermes_root.mkdir(parents=True, exist_ok=True)
     units: list[str] = []
-    xdg_config = os.environ.get("XDG_CONFIG_HOME")
-    default_unit_dir = (
-        Path(xdg_config) / "systemd" / "user"
-        if xdg_config
-        else Path.home() / ".config" / "systemd" / "user"
-    )
-    unit_dir = systemd_dir or default_unit_dir
+    unit_dir = systemd_dir or (xdg_config_dir().parent / "systemd" / "user")
     for profile in config.hermes.profiles:
         pdir = hermes_root / profile.id
         pdir.mkdir(parents=True, exist_ok=True)
         os.chmod(pdir, 0o700)
         gateway_env = pdir / "gateway.env"
-        _write_private_once(
+        write_private_once(
             gateway_env,
             f"API_SERVER_KEY={secrets.token_urlsafe(32)}\n",
         )
