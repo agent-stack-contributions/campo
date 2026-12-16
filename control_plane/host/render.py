@@ -109,6 +109,10 @@ def paperclip_compose(config: HostConfig, images: dict[str, str]) -> dict[str, A
                     "PAPERCLIP_AUTH_PUBLIC_BASE_URL": config.paperclip.public_url,
                     "PAPERCLIP_DEPLOYMENT_MODE": "authenticated",
                     "PAPERCLIP_DEPLOYMENT_EXPOSURE": "private",
+                    # Keep the heartbeat scheduler enabled by default so assigned tasks and
+                    # recurring routines wake Hermes gateways without manual triggers.
+                    # Disabling it stops automatic heartbeats and routines (useful only for
+                    # UI-only checks without background LLM spend).
                     "HEARTBEAT_SCHEDULER_ENABLED": "true",
                 },
                 "volumes": ["paperclip:/paperclip"],
@@ -129,6 +133,10 @@ def paperclip_compose(config: HostConfig, images: dict[str, str]) -> dict[str, A
                     "retries": 12,
                     "start_period": "120s",
                 },
+                # Matches deploy/roles/component/templates/paperclip.compose.yml.j2: caps
+                # runaway child processes while leaving headroom for the Node server,
+                # plugin workers, and concurrent requests. Exceeding this limit fails new
+                # process spawns with EAGAIN; retest under concurrent load before lowering.
                 "pids_limit": 2048,
                 "restart": "unless-stopped",
             },
@@ -212,6 +220,10 @@ def hermes_container_compose(
         env: dict[str, str] = {
             "HERMES_HOME": "/opt/data",
             "HOME": "/opt/data",
+            # Matches deploy/roles/component/templates/hermes.compose.yml.j2: stops the
+            # pinned Hermes image from running its interactive config-migration pass and
+            # rewriting Campo's minimal config.yaml in place on container startup. Test a
+            # fresh container boot against an upgraded Hermes image before removing this.
             "HERMES_SKIP_CONFIG_MIGRATION": "1",
             # Container-internal bind only; host port mapping restricts exposure to listen_host.
             "API_SERVER_HOST": "0.0.0.0",  # noqa: S104 -- host port binds listen_host
