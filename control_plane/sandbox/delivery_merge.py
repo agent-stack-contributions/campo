@@ -4,6 +4,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from control_plane.common import yaml_io
 from control_plane.sandbox import install, merger, team
 
 DIRECTORY = "delivery"
@@ -59,9 +60,9 @@ def merge_enable(directory: Path, options: Any, private: Path) -> None:
     keep = (delivery / ENVIRONMENT).read_text().splitlines()
     shared = [line for line in keep if line.startswith("PAPERCLIP_")]
     token = (delivery / merger.TOKEN).read_text().strip()
-    environment.touch(mode=0o600)
-    environment.write_text("\n".join([*shared, f"CAMPO_MERGE_TOKEN={token}", ""]))
-    environment.chmod(0o600)
+    yaml_io.atomic_write_text(
+        environment, "\n".join([*shared, f"CAMPO_MERGE_TOKEN={token}", ""]), mode=0o600
+    )
     changed = False
     for name, content in merge_units(options, environment).items():
         changed = _stage(directory, name, content) or changed

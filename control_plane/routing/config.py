@@ -10,12 +10,12 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Protocol
 
-from control_plane.sandbox import models, settings, staffing
+from control_plane.common import constants, model_routes, yaml_io
 
 STAGED = "routing.json"
 POOL = "pool:"
 TIER = "tier:"
-TIERS = staffing.SENIORITIES
+TIERS = constants.SENIORITIES
 DEFAULT_TIER = "standard"
 # Default concurrent open-ticket caps (`todo` + `in_progress`) per seniority:
 # junior=1 serializes newer or lower-tier models to bound rework and review load;
@@ -61,16 +61,17 @@ def parse(
     catalog: object,
     identities: set[str],
     directory: Path,
+    *,
+    connections: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
-    """The validated `routing:` block, or None when the sandbox has none.
+    """The validated `routing:` block, or None when the deployment has none.
 
-    `catalog` is the sandbox's `models` mapping and `identities` the model
-    assignments that share its namespace (the lead, the seeded peers, the
-    secretary). No identity, agent ID or name appears in the pools.
+    `catalog` is the `models` mapping and `identities` the model assignments that
+    share its namespace. No identity, agent ID or name appears in the pools.
     """
     if value is None:
         return None
-    raw = settings.mapping(
+    raw = yaml_io.mapping(
         value, {"enabled", "pools", "cooldown", "escalate_after_hours"}, "routing"
     )
     enabled = raw.get("enabled", True)
@@ -91,8 +92,8 @@ def parse(
         "pools": pools,
         "cooldown": cooldown,
         "escalate_after_hours": hours,
-        "groups": groups(pools, catalog, directory),
-        "local": local(pools, catalog, directory),
+        "groups": groups(pools, catalog, directory, connections=connections),
+        "local": local(pools, catalog, directory, connections=connections),
         "labels": labels(pools) if enabled else [],
     }
 
@@ -125,7 +126,7 @@ def pool_settings(
 
 def pool_name_of(name: object, label: str) -> str:
     """A reference to a pool by name, as another block (`delivery:`) writes it."""
-    if not isinstance(name, str) or not staffing.SLUG.fullmatch(name):
+    if not isinstance(name, str) or not constants.SLUG.fullmatch(name):
         raise ValueError(f"{label} must be a routing pool name (a lowercase slug).")
     return name
 
@@ -142,7 +143,7 @@ def require_pool(name: object, routing: object) -> None:
 
 def pool_name(name: object, identities: set[str]) -> str:
     """A pool name is a role slug that no identity already uses."""
-    if not isinstance(name, str) or not staffing.SLUG.fullmatch(name):
+    if not isinstance(name, str) or not constants.SLUG.fullmatch(name):
         raise ValueError("routing pool names must be lowercase role slugs.")
     if len(name) > MAX_POOL_LENGTH:
         raise ValueError(
@@ -156,7 +157,7 @@ def pool_name(name: object, identities: set[str]) -> str:
 
 
 def pool(name: str, value: object, catalog: dict[str, Any]) -> dict[str, Any]:
-    raw = settings.mapping(
+    raw = yaml_io.mapping(
         value,
         {"models", "standby", "default_tier", "max_open"},
         f"routing pool {name}",
@@ -209,22 +210,22 @@ def standby(
 
 
 def max_open(name: str, value: object) -> dict[str, int]:
-    raw = settings.mapping(value, set(TIERS), f"routing pool {name} max_open")
+    raw = yaml_io.mapping(value, set(TIERS), f"routing pool {name} max_open")
     limits = dict(DEFAULT_MAX_OPEN)
     for tier, limit in raw.items():
-        settings.integer(limit, 0, 99, f"routing pool {name} max_open {tier}")
+        yaml_io.integer(limit, 0, 99, f"routing pool {name} max_open {tier}")
         limits[tier] = limit
     return limits
 
 
 def cooldown_settings(value: object) -> dict[str, int]:
-    raw = settings.mapping(value, {"default_minutes", "max_hours"}, "routing.cooldown")
+    raw = yaml_io.mapping(value, {"default_minutes", "max_hours"}, "routing.cooldown")
     minutes = raw.get("default_minutes", DEFAULT_COOLDOWN_MINUTES)
-    settings.integer(
+    yaml_io.integer(
         minutes, 1, MAX_COOLDOWN_MINUTES, "routing.cooldown.default_minutes"
     )
     hours = raw.get("max_hours", DEFAULT_MAX_HOURS)
-    settings.integer(hours, 1, MAX_MAX_HOURS, "routing.cooldown.max_hours")
+    yaml_io.integer(hours, 1, MAX_MAX_HOURS, "routing.cooldown.max_hours")
     if minutes > hours * 60:
         raise ValueError(
             "routing.cooldown.default_minutes must be at most max_hours in minutes"
@@ -242,28 +243,60 @@ def _aliases(pools: dict[str, Any]) -> set[str]:
     return out
 
 
-def groups(pools: dict[str, Any], catalog: object, directory: Path) -> dict[str, str]:
+def _load_connections() -> dict[str, Any]:
+    file = constants.xdg_config_dir() / "connections.yml"
+    try:
+        raw = yaml_io.read_yaml(file)
+    except FileNotFoundError:
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    raw_conns = raw.get("connections", {})
+    if not isinstance(raw_conns, dict):
+        raise ValueError("Campo host connections must be a mapping.")
+    return {
+        name: model_routes.connection(value, file.parent)
+        for name, value in raw_conns.items()
+    }
+
+
+def groups(
+    pools: dict[str, Any],
+    catalog: object,
+    directory: Path,
+    *,
+    connections: dict[str, Any] | None = None,
+) -> dict[str, str]:
     """Map every pooled model to the quota share its credential draws on."""
     aliases = sorted(_aliases(pools))
     if not isinstance(catalog, dict) or not aliases:
         return {}
-    connections = (
-        settings.host_settings().get("connections", {})
-        if any(
-            isinstance(catalog.get(alias), dict) and "connection" in catalog[alias]
-            for alias in aliases
-        )
-        else {}
+    needs_conn = any(
+        isinstance(catalog.get(alias), dict) and "connection" in catalog[alias]
+        for alias in aliases
+    )
+    resolved_conns = (
+        connections
+        if connections is not None
+        else (_load_connections() if needs_conn else {})
     )
     return {
-        alias: models.quota_group(
-            models.resolve_model(models.entry(catalog, alias), directory, connections)
+        alias: model_routes.quota_group(
+            model_routes.resolve_model(
+                model_routes.entry(catalog, alias), directory, resolved_conns
+            )
         )
         for alias in aliases
     }
 
 
-def local(pools: dict[str, Any], catalog: object, directory: Path) -> dict[str, str]:
+def local(
+    pools: dict[str, Any],
+    catalog: object,
+    directory: Path,
+    *,
+    connections: dict[str, Any] | None = None,
+) -> dict[str, str]:
     """Map each pooled model without a key file to the URL the router probes.
 
     A Claude subscription route and a keyed route have a quota, which the
@@ -273,19 +306,20 @@ def local(pools: dict[str, Any], catalog: object, directory: Path) -> dict[str, 
     aliases = sorted(_aliases(pools))
     if not isinstance(catalog, dict) or not aliases:
         return {}
-    connections = (
-        settings.host_settings().get("connections", {})
-        if any("connection" in catalog[alias] for alias in aliases)
-        else {}
+    needs_conn = any("connection" in catalog[alias] for alias in aliases)
+    resolved_conns = (
+        connections
+        if connections is not None
+        else (_load_connections() if needs_conn else {})
     )
     out: dict[str, str] = {}
     for alias in aliases:
-        route = models.resolve_model(
-            models.entry(catalog, alias), directory, connections
+        route = model_routes.resolve_model(
+            model_routes.entry(catalog, alias), directory, resolved_conns
         )
-        if route.get("transport") == models.CLAUDE or route.get("api_key_file"):
+        if route.get("transport") == model_routes.CLAUDE or route.get("api_key_file"):
             continue
-        protocol, host, port = models.address(route, guest=True)
+        protocol, host, port = model_routes.address(route, guest=True)
         out[alias] = f"{protocol}://{host}:{port}/v1"
     return out
 
@@ -332,7 +366,5 @@ def stage(directory: Path, routing: object) -> Path | None:
     if not isinstance(routing, dict) or not routing.get("enabled"):
         path.unlink(missing_ok=True)
         return None
-    path.touch(mode=0o600)
-    path.write_text(json.dumps(routing, sort_keys=True))
-    path.chmod(0o600)
+    yaml_io.atomic_write_text(path, json.dumps(routing, sort_keys=True), mode=0o600)
     return path

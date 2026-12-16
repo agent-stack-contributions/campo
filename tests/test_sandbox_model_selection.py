@@ -32,7 +32,7 @@ def write_json(path, data):
 
 def test_shipped_mixed_model_example_resolves_and_saves(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    host = tmp_path / "campo" / "host.yml"
+    host = tmp_path / "campo" / "connections.yml"
     host.parent.mkdir()
     host.write_bytes((ROOT / "examples/sandbox/model-connections.yml").read_bytes())
     sandbox = tmp_path / "work.yml"

@@ -2,11 +2,18 @@
 root_package = control_plane
 
 [importlinter:contract:1]
-name = review_wake and forgejo_access stay out of the sandbox CLI
+name = shared packages stay out of sandbox
 type = forbidden
 source_modules =
-    control_plane.review_wake
+    control_plane.advisory
+    control_plane.catalog
+    control_plane.common
     control_plane.forgejo_access
+    control_plane.git_provider
+    control_plane.host
+    control_plane.local_meter
+    control_plane.review_wake
+    control_plane.routing
 forbidden_modules =
     control_plane.sandbox
 
@@ -17,6 +24,29 @@ source_modules =
     control_plane.clients
 forbidden_modules =
     control_plane.advisory
+    control_plane.catalog
+    control_plane.common
     control_plane.forgejo_access
+    control_plane.git_provider
+    control_plane.host
+    control_plane.local_meter
     control_plane.review_wake
+    control_plane.routing
+    control_plane.sandbox
+
+[importlinter:contract:3]
+name = control_plane.common is a leaf package
+type = forbidden
+source_modules =
+    control_plane.common
+forbidden_modules =
+    control_plane.advisory
+    control_plane.catalog
+    control_plane.clients
+    control_plane.forgejo_access
+    control_plane.git_provider
+    control_plane.host
+    control_plane.local_meter
+    control_plane.review_wake
+    control_plane.routing
     control_plane.sandbox

@@ -10,6 +10,7 @@ from pathlib import Path
 from subprocess import CalledProcessError, TimeoutExpired
 from typing import Any, TypedDict
 
+from control_plane.catalog.pins import read_pins
 from control_plane.sandbox import paperclip_cli, settings
 from control_plane.sandbox.image_pins import (
     GATEWAY_DEFAULTS_INPUT as GATEWAY_DEFAULTS_INPUT,
@@ -57,15 +58,7 @@ def patch_entries(series: bytes) -> list[list[str]]:
 
 def build_pins(root: Path) -> dict[str, str]:
     """Read the literal assignments shared with the shell build, without running it."""
-    pins: dict[str, str] = {}
-    for line in (root / BUILD_DIR / "pins.env").read_text().splitlines():
-        if not line.strip() or line.lstrip().startswith("#"):
-            continue
-        key, value = line.split("=", 1)
-        if key in pins or not re.fullmatch(r"[A-Z][A-Z0-9_]*", key):
-            raise ValueError(f"Invalid or repeated build pin: {key}")
-        pins[key] = value
-    return pins
+    return read_pins(root)
 
 
 def image_pin_key(name: str, suffix: str) -> str:

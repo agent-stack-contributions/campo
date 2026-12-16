@@ -265,7 +265,7 @@ def test_cli_plan_and_apply_render_only_via_campo_launcher(tmp_path: Path) -> No
     env = {**os.environ, "XDG_CONFIG_HOME": str(xdg_dir)}
 
     plan = subprocess.run(  # noqa: S603 -- repo launcher smoke test
-        [str(REPO_ROOT / "campo"), "host", "plan", str(cfg_path)],
+        [str(REPO_ROOT / "campo"), "host", "plan", "--format", "json", str(cfg_path)],
         check=True,
         capture_output=True,
         text=True,
@@ -275,6 +275,16 @@ def test_cli_plan_and_apply_render_only_via_campo_launcher(tmp_path: Path) -> No
     assert plan_data["name"] == "dev-vm"
     assert plan_data["hermes"]["runtime"] == "host"
     assert len(plan_data["hermes"]["profiles"]) == 2
+
+    plan_text = subprocess.run(  # noqa: S603 -- repo launcher smoke test
+        [str(REPO_ROOT / "campo"), "host", "plan", str(cfg_path)],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    assert "Host: dev-vm" in plan_text.stdout
+    assert "Hermes: runtime=host" in plan_text.stdout
 
     applied = subprocess.run(  # noqa: S603 -- repo launcher smoke test
         [
@@ -379,3 +389,26 @@ def test_apply_live_invokes_hermes_compose_for_container_runtime(
     monkeypatch.setattr(shutil, "which", lambda _name: None)
     with pytest.raises(RuntimeError, match="not found on PATH"):
         cli._apply_live(cfg, rendered)  # pylint: disable=protected-access
+
+
+def test_host_config_rejects_duplicate_keys_invalid_effort_and_uses_xdg_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dup_yaml = tmp_path / "dup.yml"
+    dup_yaml.write_text(
+        "name: dev-vm\nname: other-vm\nhermes:\n  profiles: []\n", encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="duplicate"):
+        config.load(dup_yaml)
+
+    bad_effort = _sample_host_dict(tmp_path)
+    bad_effort["hermes"]["profiles"][0]["model"]["reasoning_effort"] = "turbo"
+    with pytest.raises(ValueError, match="reasoning_effort must be one of"):
+        config.load(_write_yaml(tmp_path / "effort.yml", bad_effort))
+
+    no_state = _sample_host_dict(tmp_path)
+    del no_state["state_dir"]
+    xdg_state = tmp_path / "xdg-state"
+    monkeypatch.setenv("XDG_STATE_HOME", str(xdg_state))
+    loaded = config.load(_write_yaml(tmp_path / "xdg.yml", no_state))
+    assert loaded.state_dir == xdg_state / "campo" / "hosts" / "dev-vm"

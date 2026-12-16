@@ -9,8 +9,9 @@
 name: dev-vm
 
 # Private directory for generated Compose files, 0600 secret files, and per-identity
-# Hermes home directories. Defaults to ~/.local/share/campo/hosts/<name>.
-# state_dir: ~/.local/share/campo/hosts/dev-vm
+# Hermes home directories. Defaults to $XDG_STATE_HOME/campo/hosts/<name>
+# (or ~/.local/state/campo/hosts/<name>).
+# state_dir: ~/.local/state/campo/hosts/dev-vm
 
 paperclip:
   port: 3100

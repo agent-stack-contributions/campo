@@ -1,17 +1,25 @@
 # Control plane
 
 Python control-plane packages that run Campo's CLI (`./campo`), sandbox lifecycle,
-role-pool routing, delivery reconciliation, and advisory reporting.
+connected-host deployments, role-pool routing, delivery reconciliation, and advisory
+reporting.
 
+- `common/`: leaf utilities, safe `ruamel.yaml` loading, slug/XDG helpers, atomic `0600`
+  file writers, operating rules, and model-route resolution.
+- `catalog/`: single loader for pinned component digests and `config/catalog/` metadata.
 - `sandbox/`: VM lifecycle, host-guest transport, staffing CLI, vault, packages, and
   sandbox operations.
+- `host/`: connected Linux host deployment (`./campo host plan|apply|doctor`).
 - `routing/`: role-pool configuration, provider cooldown availability, deterministic
   candidate selection, and ticket routing.
-- `review_wake/`: Forgejo pull-request review wake-up, reviewer pools, and opt-in
-  autonomous merge.
+- `review_wake/`: pull-request review wake-up, reviewer pools, PR checklist validation,
+  and opt-in autonomous merge.
+- `git_provider/`: pluggable Git host adapters (Forgejo and GitHub).
 - `forgejo_access/`: role-scoped Forgejo access verification.
-- `advisory/`: trace export and identity reporting.
+- `advisory/`: trace export, telemetry, and identity scorecards.
+- `local_meter/`: local GPU metering gateway for inference cost attribution.
 - `clients/`: leaf HTTP, Paperclip, and Forgejo API clients.
 
-Shared capabilities (`routing`, `review_wake`, `forgejo_access`, `clients`) stay
-independent of `sandbox/`, enforced by `.importlinter`.
+Shared capabilities (`advisory`, `catalog`, `common`, `forgejo_access`, `git_provider`,
+`host`, `local_meter`, `review_wake`, `routing`, and `clients`) stay independent of
+`sandbox/`, enforced by `.importlinter`.

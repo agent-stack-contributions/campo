@@ -163,7 +163,7 @@ def test_environment_contract_has_no_profile_wide_openai_names():
 
 
 def write_host(tmp_path, connections):
-    host = tmp_path / "config/campo/host.yml"
+    host = tmp_path / "config/campo/connections.yml"
     host.parent.mkdir(parents=True, exist_ok=True)
     settings.atomic_json(host, {"connections": connections})
     return host

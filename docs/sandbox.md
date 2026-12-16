@@ -133,14 +133,14 @@ command under your service manager. Keep its Unix admin socket inside the same
 directory. This is a shared listener for all sandboxes on the host.
 
 Save the `access` block from [the browser YAML example](../examples/sandbox/browser.yml)
-in `$HOME/.config/campo/host.yml`, or in `$XDG_CONFIG_HOME/campo/host.yml` if you set
-`XDG_CONFIG_HOME`. Fill in the DNS suffix, HTTPS port and Caddy directory. Point private
-DNS for the suffix at the listener. A wildcard certificate for `*.sandbox.example.com`
-covers the landing page at `open-work.sandbox.example.com` and the app names, such as
-`paperclip-work.sandbox.example.com`. Use a certificate your devices trust. Set `port`
-to an available high port when another service owns `443` or when Caddy runs without
-permission to bind a low port. Use the same port in the fallback site in your
-`Caddyfile`.
+in `$HOME/.config/campo/connections.yml`, or in `$XDG_CONFIG_HOME/campo/connections.yml`
+if you set `XDG_CONFIG_HOME`. Fill in the DNS suffix, HTTPS port and Caddy directory.
+Point private DNS for the suffix at the listener. A wildcard certificate for
+`*.sandbox.example.com` covers the landing page at `open-work.sandbox.example.com` and
+the app names, such as `paperclip-work.sandbox.example.com`. Use a certificate your
+devices trust. Set `port` to an available high port when another service owns `443` or
+when Caddy runs without permission to bind a low port. Use the same port in the fallback
+site in your `Caddyfile`.
 
 ```sh
 ./campo sandbox apply work "$HOME/.config/campo/sandboxes/work.yml"
@@ -585,8 +585,8 @@ local model for the lead and new hires, and Codex for review.
    server lists at `/v1/models`.
 2. Add the entries from
    [model-connections.yml](../examples/sandbox/model-connections.yml) under
-   `connections` in `~/.config/campo/host.yml`. Keep any existing `access` setting. Set
-   your server ports and the path to the model gateway key.
+   `connections` in `~/.config/campo/connections.yml`. Keep any existing `access`
+   setting. Set your server ports and the path to the model gateway key.
 3. Set `default_model` to the entry most of the team should use. Under `agent_models`,
    use `lead` or a peer's `id` and choose a model entry. A peer may also set `role` (a
    lowercase slug, `peer` by default); a role name under `agent_models` sets the model

@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from control_plane.common import yaml_io
 from control_plane.routing import config as routing_config
 from control_plane.sandbox import actions, board, install, services, team
 from control_plane.sandbox.delivery_config import (
@@ -266,8 +267,9 @@ def _stage_owner_gated(private: Path, conf: dict[str, Any]) -> str:
     directory = private / DIRECTORY
     directory.mkdir(mode=0o700, exist_ok=True)
     staged = directory / OWNER_GATED_FILE
-    staged.write_text(json.dumps(conf["owner_gated"], indent=2) + "\n")
-    staged.chmod(0o600)
+    yaml_io.atomic_write_text(
+        staged, json.dumps(conf["owner_gated"], indent=2) + "\n", mode=0o600
+    )
     return str(staged)
 
 
@@ -315,7 +317,6 @@ def credentials(
     board.provision_delivery_key(directory, api, agent["id"], {"kind": "standard"})
     key = (directory / "paperclip.token").read_text().strip()
     environment = directory / ENVIRONMENT
-    environment.touch(mode=0o600)
     env_lines = [
         f"PAPERCLIP_API_URL={managed['paperclipApiUrl']}",
         f"PAPERCLIP_API_KEY={key}",
@@ -334,8 +335,7 @@ def credentials(
             ]
         )
     env_lines.append("")
-    environment.write_text("\n".join(env_lines))
-    environment.chmod(0o600)
+    yaml_io.atomic_write_text(environment, "\n".join(env_lines), mode=0o600)
     routing_config.stage(directory, routing)
     lead = str(conf.get("lead", "")) or str(
         api.object(f"/api/projects/{managed['projectId']}").get("leadAgentId") or ""

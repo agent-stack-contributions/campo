@@ -10,8 +10,7 @@ import re
 from typing import Any
 from urllib.parse import urlsplit
 
-from control_plane.clients.forgejo import PageCapExceeded
-from control_plane.clients.http import ClientError, JsonClient
+from control_plane.clients.http import ClientError, JsonClient, PageCapExceeded
 from control_plane.git_provider.protocol import Row
 
 DEFAULT_ORIGIN = "https://api.github.com"
