@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlencode
 
-from control_plane.review_wake import policy, states
+from control_plane.delivery import policy, states
 
 # One JSON call to Paperclip: (path, body=None, method="GET") -> parsed body.
 Call = Callable[..., Any]
@@ -89,7 +89,7 @@ class Head:
 
     def stamp(self, marker: str) -> str:
         """The comment marker for one transition on this head."""
-        return f"campo:review-wake:{key(self.number, self.head)}:{marker}"
+        return f"campo:delivery:{key(self.number, self.head)}:{marker}"
 
 
 REVIEW_CHECKLIST = (
@@ -304,7 +304,7 @@ def backfill(api: Call, target: Any, reviewer: str, lead: str = "") -> list[str]
     null `executionPolicy` or missing `reviewPolicy` cannot move to `in_review`
     (422). Campo's own creation paths set both fields as they go; this closes
     the gap for issues already open. Two kinds of issue are left alone: the ones
-    this reconciler created (keys `PR-*`, whose head tasks carry their own
+    this reconciler created (keys `PR-*`, whose review tasks carry their own
     stage) and the ones that name no agent at all. An issue already assigned to
     the reviewer gets the lead instead, because a stage participant may not be
     the issue's own assignee or creator.

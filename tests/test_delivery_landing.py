@@ -1,14 +1,14 @@
-"""The review-wake tracker advertises the right landing path for its exact head."""
+"""The delivery tracker advertises the right landing path for its exact head."""
 
 import pytest
 
-from control_plane.review_wake import landing, merge, reconcile
-from tests.test_review_wake import (
+from control_plane.delivery import landing, merge, reconcile
+from tests.test_delivery import (
     HEAD,
     LEAD,
     NOW,
     OLD,
-    Forge,
+    FakeGitProvider,
     Paperclip,
     mk,
     pull,
@@ -26,7 +26,10 @@ def tick(desk, pr, rows, *, kind="export", **forge_options):
     mode = landing.Mode(kind, "work", (".forgejo/**", "requirements.lock"))
     target = mk(lead=LEAD, landing=mode)
     return reconcile.reconcile(
-        Forge([pr], rows, **({"statuses": GREEN} | forge_options)), desk, target, NOW
+        FakeGitProvider([pr], rows, **({"statuses": GREEN} | forge_options)),
+        desk,
+        target,
+        NOW,
     )
 
 
@@ -99,27 +102,3 @@ def test_export_still_honors_peer_requests_and_changes_requested():
         files=files,
     )
     assert not desk.labels
-
-
-def test_sweep_closes_only_legacy_tasks_and_does_not_scan_twice(tmp_path):
-    desk = Paperclip()
-    for key, repo in (("old", mk().slug), ("other", "example/other")):
-        desk.issues[key] = {
-            "id": key,
-            "status": "todo",
-            "parentId": "old-tracker",
-            "projectId": "proj",
-            "title": f"Land PR #20 at {OLD[:12]}",
-            "description": f"Pull request #20 of `{repo}` is at commit `{OLD}` and carries an independent approval",
-        }
-    stamp = tmp_path / "swept"
-    landing.sweep(desk, mk(), stamp)
-    count = len(desk.sent)
-    landing.sweep(desk, mk(), stamp)
-    assert len(desk.sent) == count
-    assert desk.one("old")["status"] == "done"
-    assert landing.EXPORT in desk.bodies("old")[0]
-    assert desk.one("other")["status"] == "todo"
-    # Without a disk stamp, the board transitions themselves are also idempotent.
-    landing.sweep(desk, mk(), None)
-    assert len(desk.bodies("old")) == 1

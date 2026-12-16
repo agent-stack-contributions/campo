@@ -137,7 +137,7 @@ The owner must approve the first public release.
   by stopped sandboxes. Campo refuses a notes directory or test SSH port that another
   sandbox already uses.
 - Open a reviewer task for every new pull request head with `campo_app.review_wake`. See
-  [the review wake-up](docs/review-wake.md).
+  [pull-request delivery](docs/delivery.md).
 
 - Use Paperclip's native hire and retirement paths for managed Hermes profiles.
 - Run Forgejo checks, independent review and protected merges through native branch

@@ -118,8 +118,8 @@ and optional components.
 - **Staff and route work:** Manage identities with `./campo sandbox staff`
   ([staffing](docs/staffing.md)) and route tasks across model pools
   ([sandbox routing](docs/sandbox.md#route-work-through-pools)).
-- **Automate reviews and delivery:** Enable [review wake-up](docs/review-wake.md) and
-  [Forgejo delivery policy](docs/forgejo-delivery.md).
+- **Automate reviews and delivery:** Enable [pull-request delivery](docs/delivery.md)
+  and [Forgejo delivery policy](docs/forgejo-delivery.md).
 - **Operate and recover:** See [operations](docs/operations.md) for upgrades, backups,
   and recovery.
 

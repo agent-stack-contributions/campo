@@ -8,11 +8,11 @@ source_modules =
     control_plane.advisory
     control_plane.catalog
     control_plane.common
+    control_plane.delivery
     control_plane.forgejo_access
     control_plane.git_provider
     control_plane.host
     control_plane.local_meter
-    control_plane.review_wake
     control_plane.routing
 forbidden_modules =
     control_plane.sandbox
@@ -26,11 +26,11 @@ forbidden_modules =
     control_plane.advisory
     control_plane.catalog
     control_plane.common
+    control_plane.delivery
     control_plane.forgejo_access
     control_plane.git_provider
     control_plane.host
     control_plane.local_meter
-    control_plane.review_wake
     control_plane.routing
     control_plane.sandbox
 
@@ -43,10 +43,10 @@ forbidden_modules =
     control_plane.advisory
     control_plane.catalog
     control_plane.clients
+    control_plane.delivery
     control_plane.forgejo_access
     control_plane.git_provider
     control_plane.host
     control_plane.local_meter
-    control_plane.review_wake
     control_plane.routing
     control_plane.sandbox

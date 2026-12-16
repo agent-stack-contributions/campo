@@ -1,6 +1,6 @@
-"""The reviewer pool, resolved through the routing availability module (M3.2-R5).
+"""The reviewer pool, resolved through the routing availability module.
 
-`delivery.reviewer_pool` names one routing pool (a role such as `qa`). Review-wake asks
+`delivery.reviewer_pool` names one routing pool (a role such as `qa`). Delivery asks
 the same membership and availability facts the router uses (`router.gather`), so there is
 one ledger of cooldowns and no agent-ID roster in YAML. Nothing here is stored: a
 `Roster` is built once per reconciler pass and read by the pure rules below.

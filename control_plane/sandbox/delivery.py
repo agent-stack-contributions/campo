@@ -1,18 +1,19 @@
-"""Run the review-wake reconciler from a guest timer, on its own identity.
+"""Run the pull-request delivery timer inside a guest on its own identity.
 
-The reconciler is a oneshot: it reads Forgejo, writes Paperclip and exits. A timer
-rather than an agent heartbeat is what keeps the delivery loop closed while no
-agent happens to be awake, and it gives the loop a clock that no approval waits on.
+The delivery sync runs as a oneshot service: it reads the Git host, writes
+Paperclip, and exits. A timer rather than an agent heartbeat is what keeps the
+delivery loop closed while no agent happens to be awake, and it gives the loop a
+clock that no approval waits on.
 
 Two things this module refuses to borrow:
 
 * the run key. A run key belongs to whatever run started it and dies with it, so
   the service carries a `process` agent of its own -- "Campo Delivery Service" --
-  that never wakes on assignment. It is the actor a reviewer sees on the head
+  that never wakes on assignment. It is the actor a reviewer sees on review
   tasks, and the only identity the API accepts from a timer.
-* write access to Forgejo. P0.1a reads pull requests, reviews, statuses and
-  checks and never writes one, so the credential it reads from the operator's
-  file is the read-only one.
+* write access to the Git host. The delivery timer reads pull requests, reviews,
+  statuses, and checks and never writes one, so the credential it reads from the
+  operator's file is the read-only one.
 
 Both secrets live in a single mode-600 environment file, because a unit's
 `ExecStart` is world-readable while its `EnvironmentFile` need not be.
@@ -96,7 +97,7 @@ class Options:  # pylint: disable=too-many-instance-attributes
     def merge_command(self) -> str:
         """The merge service's command line: it needs the lead, to tell of a red main."""
         forwarded = [
-            ("--forgejo", self.place.forgejo),
+            ("--git-url", self.place.forgejo),
             ("--repository", self.place.repository),
             ("--company", self.place.company),
             ("--project", self.place.project),
@@ -108,18 +109,17 @@ class Options:  # pylint: disable=too-many-instance-attributes
         arguments = " ".join(
             f"{name} {_argument(value, name)}" for name, value in forwarded
         )
-        return f"/usr/bin/python3 -m control_plane.review_wake.merge {arguments}"
+        return f"/usr/bin/python3 -m control_plane.delivery.merge {arguments}"
 
     def command(self) -> str:
         """The reconciler's own command line, as the unit starts it."""
         forwarded = [
-            ("--forgejo", self.place.forgejo),
+            ("--git-url", self.place.forgejo),
             ("--repository", self.place.repository),
             ("--company", self.place.company),
             ("--project", self.place.project),
             ("--reviewer-pool", self.reviewer_pool),
             ("--landing", "merge" if self.autonomous_merge else "export"),
-            ("--landing-sweep-stamp", f"/var/lib/{UNIT}/land-task-sweep-v1"),
         ]
         if self.lead:
             forwarded.append(("--lead", self.lead))
@@ -135,7 +135,7 @@ class Options:  # pylint: disable=too-many-instance-attributes
         arguments = " ".join(
             f"{name} {_argument(value, name)}" for name, value in forwarded
         )
-        return f"/usr/bin/python3 -m control_plane.review_wake.reconcile {arguments}"
+        return f"/usr/bin/python3 -m control_plane.delivery.reconcile {arguments}"
 
 
 def units(options: Options) -> dict[str, str]:
@@ -320,7 +320,7 @@ def credentials(
     env_lines = [
         f"PAPERCLIP_API_URL={managed['paperclipApiUrl']}",
         f"PAPERCLIP_API_KEY={key}",
-        f"CAMPO_FORGEJO_TOKEN={token.read_text().strip()}",
+        f"CAMPO_GIT_TOKEN={token.read_text().strip()}",
     ]
     # Paperclip requires an active heartbeat run ID (`X-Paperclip-Run-Id`) for
     # agent API keys writing across issues; host systemd timers run outside a

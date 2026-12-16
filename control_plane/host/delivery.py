@@ -23,14 +23,14 @@ def _python_executable(repo_root: Path) -> str:
 
 
 def delivery_service_unit(config: HostConfig, repo_root: Path) -> str:
-    """Render a oneshot user systemd service running `review_wake.reconcile`."""
+    """Render a oneshot user systemd service running `delivery.reconcile`."""
     delivery: DeliveryConfig = config.delivery
     gp = config.git_provider
     python_bin = _python_executable(repo_root)
     argv = [
         python_bin,
         "-m",
-        "control_plane.review_wake.reconcile",
+        "control_plane.delivery.reconcile",
         "--git-provider",
         gp.kind,
         "--git-url",

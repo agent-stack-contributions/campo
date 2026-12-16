@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from control_plane.review_wake import board, pr_checklist
+from control_plane.delivery import board, pr_checklist
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 

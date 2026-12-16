@@ -1,10 +1,10 @@
 """Classify one pull-request head into its delivery state and the wake it needs.
 
-Pure: the input is the facts Forgejo hands over -- the pull request, its reviews
-and the `campo/check` statuses on the head -- plus the delivery policy. There is no
-I/O here, so the same facts always produce the same verdict and every rule below is
-testable without a server. `board.py` turns a verdict into an idempotent Paperclip
-write; `reconcile.py` is the only part that talks HTTP.
+Pure: the input is the facts the Git host hands over -- the pull request, its
+reviews and the `campo/check` statuses on the head -- plus the delivery policy.
+There is no I/O here, so the same facts always produce the same verdict and every
+rule below is testable without a server. `board.py` turns a verdict into an
+idempotent Paperclip write; `reconcile.py` is the only part that talks HTTP.
 """
 
 import re

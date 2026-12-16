@@ -1,6 +1,6 @@
 """Land an approved pull request as `campo-merge`, only when every gate holds.
 
-CAM-79 (P0.1b). `eligible` is a pure function of the facts Forgejo hands over, so
+`eligible` is a pure function of the facts the Git host hands over, so
 every rule has a table test. `run` is the only part that talks HTTP, and it reads
 and merges through one `ForgejoClient` that holds `campo-merge`'s own token.
 
@@ -33,7 +33,6 @@ import json
 import os
 import re
 import sys
-from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -42,10 +41,9 @@ from urllib.parse import urlencode
 
 from control_plane.clients.forgejo import ForgejoClient, paginate
 from control_plane.clients.http import ClientError
-from control_plane.review_wake import board, states
-from control_plane.review_wake.auth import paperclip_from_env
+from control_plane.clients.paperclip import Call, paperclip_from_env
+from control_plane.delivery import board, states
 
-Call = Callable[..., Any]
 LIMIT = 100
 
 # The Forgejo account that lands pull requests. It never approves.
@@ -426,7 +424,7 @@ def run(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--forgejo", required=True, help="Forgejo origin")
+    parser.add_argument("--git-url", required=True, help="Git host API origin")
     parser.add_argument("--repository", required=True, help="owner/repo")
     parser.add_argument("--company", required=True)
     parser.add_argument("--project", required=True)
@@ -449,7 +447,7 @@ def main() -> None:
         ),
     )
     # Tokens come from the environment so they never appear in a command line.
-    forge = ForgejoClient(args.forgejo, os.environ["CAMPO_MERGE_TOKEN"])
+    forge = ForgejoClient(args.git_url, os.environ["CAMPO_MERGE_TOKEN"])
     paperclip = paperclip_from_env()
     result = run(forge, paperclip, conf)
     json.dump(result, sys.stdout, indent=2)

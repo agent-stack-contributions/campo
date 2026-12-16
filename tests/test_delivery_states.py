@@ -1,11 +1,11 @@
-"""Classification, check-gating, stale-approval, and pagination tests for review_wake."""
+"""Classification, check-gating, stale-approval, and backfill tests for delivery."""
 
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from control_plane.review_wake import board, policy, reconcile, states
-from tests.test_review_wake import (
+from control_plane.delivery import board, policy, reconcile, states
+from tests.test_delivery import (
     AGENT,
     HEAD,
     LEAD,
@@ -13,7 +13,7 @@ from tests.test_review_wake import (
     OLD,
     OTHER,
     TARGET,
-    Forge,
+    FakeGitProvider,
     Paperclip,
     pull,
     review,
@@ -46,7 +46,7 @@ def test_a_failed_campo_check_on_an_approved_head_wakes_the_author():
         {"context": "campo/check", "status": "failure", "id": 7, "commit_id": HEAD}
     ]
     result = reconcile.reconcile(
-        Forge([pull(user=author)], [review()], check), desk, target, NOW
+        FakeGitProvider([pull(user=author)], [review()], check), desk, target, NOW
     )
     assert result == {f"PR-6@{HEAD}": "check-failed"}
     assert desk.one("PR-6")["assigneeAgentId"] == AGENT
@@ -61,7 +61,9 @@ def test_a_running_check_on_an_approved_head_still_wakes_the_lead():
     check = [
         {"context": "campo/check", "status": "pending", "id": 7, "commit_id": HEAD}
     ]
-    result = reconcile.reconcile(Forge([pull()], [review()], check), desk, target, NOW)
+    result = reconcile.reconcile(
+        FakeGitProvider([pull()], [review()], check), desk, target, NOW
+    )
     assert result == {f"PR-6@{HEAD}": "approved"}
 
 
@@ -76,37 +78,15 @@ def test_stale_approval_ignores_the_authors_own_and_dismissed_reviews():
     assert states.state([theirs], HEAD, "author") == states.STALE_APPROVAL
 
 
-def test_a_clamped_page_does_not_truncate_the_listing():
-    """The read ends on an empty page, never on a page the server clamped."""
-
-    class Clamped:
-        """A server that caps a page at one row whatever `limit` asks."""
-
-        def __init__(self, rows):
-            self.rows = rows
-
-        def __call__(self, path, body=None, method=None):
-            page = int(path.split("page=")[1].split("&")[0])
-            return self.rows[page - 1 : page]
-
-    rows = [pull(1), pull(2), pull(3)]
-    assert reconcile.pages(Clamped(rows), "/api/v1/repos/o/r/pulls") == rows
-
-
 def test_the_reconciler_needs_no_read_user_scope():
-    """Reviews name their author, so review_wake never reads `GET /user`."""
-    seen: list[str] = []
+    """Reviews name their author, so `GitProvider` never reads `/user`."""
+    from control_plane.git_provider import GitProvider
 
-    class Watched(Forge):
-        def __call__(self, path, body=None, method=None):
-            seen.append(path)
-            return super().__call__(path, body, method)
-
+    provider = FakeGitProvider([pull()], [])
+    assert isinstance(provider, GitProvider)
+    assert not hasattr(provider, "get_user")
     desk = Paperclip()
-    assert reconcile.reconcile(Watched([pull()], []), desk, TARGET, NOW) == {
-        f"PR-6@{HEAD}": "open"
-    }
-    assert not [path for path in seen if path.rstrip("/").endswith("/user")]
+    assert reconcile.reconcile(provider, desk, TARGET, NOW) == {f"PR-6@{HEAD}": "open"}
 
 
 def test_backfill_sets_both_policies_and_unblocks_in_review_transition():

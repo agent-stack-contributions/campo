@@ -1150,8 +1150,8 @@ describes.
 
 ### Run the delivery reconciler
 
-The sandbox can run the review wake-up (`docs/review-wake.md`) from a guest timer, so a
-new head gets its review task even while no agent is awake. It reads pull requests,
+The sandbox can run pull-request delivery sync (`docs/delivery.md`) from a guest timer,
+giving a new head its review task even while no agent is awake. It reads pull requests,
 reviews and commit statuses and writes straight to Paperclip: it never approves, merges
 or pushes.
 

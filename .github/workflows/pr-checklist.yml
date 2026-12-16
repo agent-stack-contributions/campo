@@ -1,5 +1,5 @@
 # Checks out the trusted base branch (`ref: ${{ github.base_ref }}`) so a pull
-# request cannot edit `control_plane/review_wake/pr_checklist.py` to bypass
+# request cannot edit `control_plane/delivery/pr_checklist.py` to bypass
 # validation. Edits to this workflow itself require Owner approval (`.github/*`).
 name: PR checklist
 "on":
@@ -25,7 +25,9 @@ jobs:
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
         run: |
-          if [ -f control_plane/review_wake/pr_checklist.py ]; then
+          if [ -f control_plane/delivery/pr_checklist.py ]; then
+            python3 -m control_plane.delivery.pr_checklist
+          elif [ -f control_plane/review_wake/pr_checklist.py ]; then
             python3 -m control_plane.review_wake.pr_checklist
           else
             # One-time bootstrap while introducing pr_checklist.py before it lands on

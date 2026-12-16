@@ -6,7 +6,9 @@ Forgejo (default for sandboxes) and GitHub; external or private providers can
 register themselves via `register_provider` without forking core Campo.
 """
 
+import os
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 Row = dict[str, Any]
@@ -60,3 +62,30 @@ def create_provider(kind: str, origin: str, token: str, **options: Any) -> GitPr
         known = ", ".join(supported_providers()) or "(none)"
         raise ValueError(f"unsupported git_provider {kind!r}; expected one of: {known}")
     return factory(origin, token, **options)
+
+
+def resolve_token(kind: str, token_file: Path | None = None) -> str:
+    """Read a Git host token from a file or environment variable without logging it."""
+    key = kind.strip().lower()
+    if token_file is not None:
+        token = token_file.read_text(encoding="utf-8").strip()
+        if not token:
+            raise ValueError(f"empty credential file: {token_file}")
+        return token
+    env_order = (
+        ("CAMPO_GIT_TOKEN", "GITHUB_TOKEN")
+        if key == "github"
+        else ("CAMPO_GIT_TOKEN", "CAMPO_FORGEJO_TOKEN")
+    )
+    for var in env_order:
+        value = os.environ.get(var, "").strip()
+        if value:
+            return value
+    # Forgejo sandboxes serve private repos and always require a token. GitHub permits
+    # unauthenticated reads on public repos, though at a 60 req/hr rate limit and with
+    # HTTP 404 on private repos; retest both before requiring GITHUB_TOKEN unconditionally.
+    if key == "github":
+        return ""
+    raise ValueError(
+        f"missing credential: set {' or '.join(env_order)} or pass --git-token-file"
+    )

@@ -7,7 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from control_plane.review_wake import reconcile
+from control_plane.delivery import reconcile
 from control_plane.routing import config as routing_config
 from control_plane.routing import router
 from control_plane.sandbox import delivery
@@ -384,7 +384,7 @@ def test_a_malformed_config_is_reported_and_never_raises(tmp_path, config):
 
 
 def test_the_reviewer_pool_skips_a_cooled_member_from_the_same_ledger():
-    from control_plane.review_wake import pool
+    from control_plane.delivery import pool
 
     desk = Desk(TEAM, [], [limit_run("id-nia")])
     roster = pool.build(desk, "co", ROUTING, "engineer", NOW)

@@ -8,7 +8,7 @@ never silently swaps a primary member's model. This module is pure routing: it
 holds no state and reads availability from the same ledger the router builds.
 
 The standby is held out of primary selection: `router.pool_members` and
-`review_wake.pool.build` both drop the standby model from the members a selector
+`delivery.pool.build` both drop the standby model from the members a selector
 can rank, so the standby becomes a candidate only through `standby_agent`, and
 only when no primary member is free.
 """

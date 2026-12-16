@@ -2,14 +2,14 @@
 
 An agent's own pull request is never routed to it: Paperclip refuses a review
 stage whose participant is the issue's creator, and a self-review is no review.
-A Forgejo-requested agent wins while it is available, then the best available
+A Git-host-requested agent wins while it is available, then the best available
 member of `delivery.reviewer_pool` (see `pool.Roster`). There is no other source
 of reviewers: no agent-ID list and no default agent.
 """
 
 from typing import Any
 
-from control_plane.review_wake import pool, states
+from control_plane.delivery import pool, states
 
 
 def choose(pull: dict[str, Any], roster: pool.Roster | None) -> pool.Choice:
