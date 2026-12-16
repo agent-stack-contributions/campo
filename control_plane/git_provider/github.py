@@ -1,7 +1,7 @@
 """GitHub REST v3 Git host provider built on `control_plane.clients.http`.
 
 Normalizes GitHub reviews and check runs into the same dictionary shape that
-`control_plane.review_wake` and `control_plane.advisory.collect` expect, so
+`control_plane.delivery` and `control_plane.advisory.collect` expect, so
 connected-host deployments can use GitHub (or GitHub Enterprise Server) without
 requiring self-hosted Forgejo.
 """
@@ -36,7 +36,7 @@ _REVIEW_STATES = {
 #   passing, so enforce workflow triggers in branch protection.
 # - `cancelled`, `stale`, and unknown conclusions fall through to `error` so aborted
 #   or incomplete runs block merge instead of silently passing.
-# Retest tests/test_git_provider.py and tests/test_review_wake_checks.py before
+# Retest tests/test_git_provider.py and tests/test_delivery_checks.py before
 # changing either conclusion set.
 _SUCCESS_CONCLUSIONS = frozenset({"success", "neutral", "skipped"})
 _FAILURE_CONCLUSIONS = frozenset({"failure", "timed_out", "action_required"})

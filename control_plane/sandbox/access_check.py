@@ -9,7 +9,7 @@ from importlib import import_module
 from pathlib import Path
 from typing import Any
 
-from control_plane.review_wake.board import list_issues
+from control_plane.delivery.board import list_issues
 from control_plane.sandbox import install, lead_access, repository_access, team
 from control_plane.sandbox.delivery_config import _argument
 from control_plane.sandbox.doctor_result import Result

@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from control_plane.clients.forgejo import ForgejoClient
-from control_plane.review_wake import merge
+from control_plane.delivery import merge
 from control_plane.sandbox import delivery, merger
 
 ROOT = Path(__file__).resolve().parents[1]

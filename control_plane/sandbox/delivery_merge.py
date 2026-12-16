@@ -1,4 +1,4 @@
-"""Systemd unit and timer reconciliation for `campo-merge` (CAM-79)."""
+"""Systemd unit and timer reconciliation for `campo-merge`."""
 
 from collections.abc import Callable
 from pathlib import Path

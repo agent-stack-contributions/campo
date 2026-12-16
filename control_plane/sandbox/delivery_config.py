@@ -33,7 +33,7 @@ OWNER_GATED_FILE = "owner-gated.json"
 # 24 h lets an overnight or 5-hour-quota-paused reviewer finish without false chases
 # while still escalating a genuinely forgotten PR within a day; the 720 h cap catches
 # typos (such as passing seconds instead of hours) that would silently disable stall
-# detection. Re-test stall/escalation timing in `tests/test_review_wake.py` before
+# detection. Re-test stall/escalation timing in `tests/test_delivery.py` before
 # changing either bound.
 SLA_HOURS = 24.0
 MAX_SLA_HOURS = 24 * 30

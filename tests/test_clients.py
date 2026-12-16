@@ -9,7 +9,11 @@ import pytest
 
 from control_plane.clients.forgejo import ForgejoClient, PageCapExceeded, paginate
 from control_plane.clients.http import ClientError, JsonClient
-from control_plane.clients.paperclip import PaperclipClient
+from control_plane.clients.paperclip import (
+    PaperclipClient,
+    paperclip_from_env,
+    paperclip_owner,
+)
 
 SECRET = "s3cret-token"  # noqa: S105 -- a fixture value
 
@@ -268,3 +272,57 @@ def test_forge_pages_forwards_custom_ca_over_https(tmp_path, serve):
     untrusted.headers["Authorization"] = f"token {SECRET}"
     with pytest.raises(ClientError):
         forge.Repository(untrusted, "campo-team", "demo", "sync").pages("/pulls")
+
+
+def test_paperclip_owner_keeps_cookies_and_refuses_redirects(monkeypatch):
+    seen: list[tuple[str, str, str | None]] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            if length:
+                self.rfile.read(length)
+            seen.append(("POST", self.path, self.headers.get("Origin")))
+            raw = b'{"ok":true}'
+            self.send_response(200)
+            self.send_header("Set-Cookie", "session=owner-cookie; Path=/")
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self):
+            seen.append(("GET", self.path, self.headers.get("Cookie")))
+            if self.path == "/moved":
+                self.send_response(302)
+                self.send_header("Location", "/elsewhere")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            raw = b'{"id":"co-1"}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        origin = f"http://127.0.0.1:{httpd.server_port}"
+        monkeypatch.setenv("PAPERCLIP_API_URL", origin)
+        monkeypatch.setenv("PAPERCLIP_OWNER_EMAIL", "owner@example.test")
+        monkeypatch.setenv("PAPERCLIP_OWNER_PASSWORD", "pw")
+        call = paperclip_from_env()
+        assert call("/api/companies") == {"id": "co-1"}
+        with pytest.raises(ClientError, match="HTTP 302"):
+            paperclip_owner(origin, "owner@example.test", "pw")("/moved")
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+    assert seen[0] == ("POST", "/api/auth/sign-in/email", origin)
+    assert seen[1] == ("GET", "/api/companies", "session=owner-cookie")

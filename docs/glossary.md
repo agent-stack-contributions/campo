@@ -56,9 +56,9 @@ keeps identity separate from organizational role and from the underlying LLM mod
 
 ## Review-wake
 
-The stateless pull-request sync logic (`control_plane/review_wake/`) inside the delivery
-reconciler. It checks Forgejo pull-request state and wakes the right reviewer or author
-in Paperclip.
+Former name for the pull-request sync logic (now `control_plane/delivery/`) inside the
+delivery timer. It checks Git host pull-request state and wakes the right reviewer or
+author in Paperclip.
 
 ## Role pool
 

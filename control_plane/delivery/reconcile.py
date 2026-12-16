@@ -1,9 +1,9 @@
 """Drive every open pull request past review with one stateless check.
 
-The check reads Forgejo and writes Paperclip. It keeps no state of its own: the
-pull request, its reviews and the Paperclip issues it created earlier hold
-everything, so a scheduled run, a lead's heartbeat or a later webhook can all
-call it and get the same result.
+The check reads the Git host through `GitProvider` and writes Paperclip. It keeps no
+state of its own: the pull request, its reviews and the Paperclip issues it created
+earlier hold everything, so a scheduled run, a lead's heartbeat or a later webhook
+can all call it and get the same result.
 
 Each open pull request head is in exactly one delivery state (see ``states``)
 and the matching rule runs:
@@ -23,7 +23,7 @@ and the matching rule runs:
     This check never merges; landing is `campo-merge`'s job and stays behind the
     owner's opt-in.
 ``stalled``
-    A head is still waiting after ``--sla-hours`` of no Forgejo activity, so
+    A head is still waiting after ``--sla-hours`` of no Git host activity, so
     nudge once; after twice that, escalate to the lead once.
 
 Comments coalesce on a marker in their body, so a task that stays blocked does
@@ -32,33 +32,31 @@ not collect one comment per run.
 
 import argparse
 import json
-import os
 import sys
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlencode
 
-from control_plane.git_provider import supported_providers
-from control_plane.identity_score import FILENAME
-from control_plane.review_wake import (
+from control_plane.clients.paperclip import Call as Call
+from control_plane.clients.paperclip import paperclip_from_env as paperclip_from_env
+from control_plane.delivery import (
     board,
-    git_host,
     landing,
     merge,
     pool,
     routing,
     states,
 )
-from control_plane.review_wake.auth import Call as Call
-from control_plane.review_wake.auth import http as http
-from control_plane.review_wake.auth import paperclip_from_env as paperclip_from_env
-from control_plane.review_wake.landing import Mode as LandingMode
+from control_plane.delivery.landing import Mode as LandingMode
+from control_plane.git_provider import (
+    GitProvider,
+    provider_from_cli,
+    supported_providers,
+)
+from control_plane.identity_score import FILENAME
 from control_plane.routing import router
 
-# Forgejo caps a page at 50 by default. Paging stops at the first short page.
-PAGE = 50
 FAILED = "failed"
 # The action reported when the agent that must act is cooling: nothing was woken.
 WAITING = "waiting"
@@ -68,7 +66,7 @@ SLA_HOURS = 24.0
 
 @dataclass(frozen=True)
 class Target:  # pylint: disable=too-many-instance-attributes
-    """One Forgejo repository paired with one Paperclip project."""
+    """One Git repository paired with one Paperclip project."""
 
     slug: str
     company_id: str
@@ -89,30 +87,6 @@ class Target:  # pylint: disable=too-many-instance-attributes
     def repo(self) -> str:
         """The repository name half of the slug."""
         return self.slug.partition("/")[2]
-
-
-def pages(forge: Call, path: str) -> list[dict[str, Any]]:
-    """Every row of a Forgejo list route, one page at a time.
-
-    The read ends on the first empty page, the only end the server itself states:
-    `limit` is a request, and Forgejo caps a page at its own `MAX_RESPONSE_ITEMS`,
-    so a page shorter than the requested limit may just be clamped and must not end
-    the read. CAM-82's `control_plane.clients.forgejo.paginate` states the same rule from
-    the Link headers; migrating this helper onto it is follow-up work.
-    """
-    rows: list[dict[str, Any]] = []
-    # Safety bound (~50k items) against a misbehaving server returning full pages
-    # forever. Fail loudly if reached instead of silently skipping PRs; if a repository
-    # legitimately exceeds this, raise the cap or follow Link headers and test it.
-    for page in range(1, 1000):
-        batch = forge(
-            f"{path}{'&' if '?' in path else '?'}"
-            + urlencode({"page": page, "limit": PAGE})
-        )
-        if not batch:
-            return rows
-        rows += batch
-    raise RuntimeError(f"GET {path} exceeded 1000-page safety limit")
 
 
 def reviewer(pull: dict[str, Any], target: Target) -> str:
@@ -248,14 +222,14 @@ def _chase(paperclip: Call, target: Target, task: board.Head, quiet: float) -> s
             paperclip,
             chased,
             f"`{number}` has waited {quiet:.0f} SLAs at `{head}` with no "
-            "Forgejo activity. Escalated to the lead.",
+            "Git host activity. Escalated to the lead.",
             task.stamp("stall"),
         )
         return "escalated"
     board.comment_once(
         paperclip,
         chased,
-        f"`{number}` has waited an SLA at `{head}` with no Forgejo activity. "
+        f"`{number}` has waited an SLA at `{head}` with no Git host activity. "
         "Still waiting on the next action.",
         task.stamp("nudge"),
     )
@@ -336,10 +310,9 @@ def _supersede(paperclip: Call, target: Target, task: board.Head) -> None:
 
 
 def reconcile(
-    forge: Call, paperclip: Call, target: Target, now: datetime | None = None
+    provider: GitProvider, paperclip: Call, target: Target, now: datetime | None = None
 ) -> dict[str, str]:
     """Map every open pull request to the delivery action taken for its head."""
-    route = f"/api/v1/repos/{target.owner}/{target.repo}"
     moment = now or datetime.now(UTC)
     # Paperclip has no default review stage, so every project issue without one
     # is patched before the pulls are routed. A board that refuses the list must
@@ -348,27 +321,21 @@ def reconcile(
         ranked = target.roster.ranked if target.roster else ()
         board.backfill(paperclip, target, ranked[0] if ranked else "", target.lead)
     except (RuntimeError, OSError, ValueError) as error:
-        print(f"review-wake backfill skipped: {error}", file=sys.stderr)
+        print(f"delivery backfill skipped: {error}", file=sys.stderr)
     done: dict[str, str] = {}
-    try:
-        landing.sweep(paperclip, target, target.landing.sweep_stamp)
-    except (RuntimeError, OSError, ValueError) as error:
-        done["landing-sweep"] = f"{FAILED}: {error}"
-    for pull in pages(forge, f"{route}/pulls?state=open"):
+    for pull in provider.list_open_pulls(target.owner, target.repo):
         head = pull["head"]["sha"]
         key = board.key(pull["number"], head)
         try:
-            rows = pages(forge, f"{route}/pulls/{pull['number']}/reviews")
-            checks = pages(forge, f"{route}/commits/{head}/statuses")
+            rows = provider.list_reviews(target.owner, target.repo, pull["number"])
+            checks = provider.list_statuses(target.owner, target.repo, head)
             verdict = states.classify(pull, rows, checks, _policy(target), moment)
             facts = merge.Facts(pull, rows, checks, [], target.landing.owner_globs)
             if (
                 verdict.state == states.APPROVED
                 and states.check(checks, head) == "success"
             ):
-                facts = landing.facts_for(
-                    forge, pages, f"{route}/pulls/{pull['number']}", facts
-                )
+                facts = landing.facts_for(provider, target.owner, target.repo, facts)
             done[key] = route_pull(paperclip, target, verdict, moment, facts)
         except (RuntimeError, OSError, ValueError) as error:
             # One bad pull request (HTTP, network/URLError, timeout or JSON) must not
@@ -378,7 +345,7 @@ def reconcile(
 
 
 def load_routing(path: str) -> dict[str, Any]:
-    """The staged routing settings, which review-wake needs for its reviewer pool."""
+    """The staged routing settings, which delivery needs for its reviewer pool."""
     if not path:
         raise ValueError("--reviewer-pool needs --routing (routing must be enabled)")
     with open(path, encoding="utf-8") as handle:
@@ -395,11 +362,11 @@ def roster_for(
 
 
 def route_phase(paperclip: Call, target: Target, path: str) -> dict[str, str]:
-    """The router phase: it runs before review-wake and never stops it.
+    """The router phase: it runs before delivery sync and never stops it.
 
     The routing block is the operator's `routing:` settings, written by apply
     as a JSON file without secrets. An unreadable file or a failing pass is
-    reported under `routing` and the review-wake phase still runs.
+    reported under `routing` and the delivery phase still runs.
     """
     if not path:
         return {}
@@ -421,7 +388,12 @@ def main() -> None:
         "--git-provider", choices=supported_providers(), default="forgejo"
     )
     parser.add_argument("--git-url", help="Git host API origin")
-    parser.add_argument("--forgejo", help="Forgejo origin (alias for --git-url)")
+    parser.add_argument(
+        "--git-token-file",
+        type=Path,
+        default=None,
+        help="0600 file containing the Git host token",
+    )
     parser.add_argument("--repository", required=True, help="owner/repo")
     parser.add_argument("--company", required=True)
     parser.add_argument("--project", required=True)
@@ -438,7 +410,6 @@ def main() -> None:
     parser.add_argument(
         "--owner-gated", default="", help="JSON file listing owner-gated paths"
     )
-    parser.add_argument("--landing-sweep-stamp", type=Path)
     parser.add_argument(
         "--sla-hours",
         type=float,
@@ -462,14 +433,11 @@ def main() -> None:
             merge.owner_gated_from(args.owner_gated)
             if args.owner_gated
             else merge.OWNER_GATED,
-            args.landing_sweep_stamp,
         ),
     )
-    # Tokens come from the environment so they never appear in a command line.
-    forge = (
-        http(args.forgejo, "token " + os.environ["CAMPO_FORGEJO_TOKEN"])
-        if args.git_provider == "forgejo" and args.forgejo and not args.git_url
-        else git_host.from_cli_args(args.git_provider, args.git_url, args.forgejo)
+    # Tokens come from a file or the environment so they never appear on a command line.
+    provider = provider_from_cli(
+        args.git_provider, args.git_url, token_file=args.git_token_file
     )
     paperclip = paperclip_from_env()
     routed = route_phase(paperclip, target, args.routing)
@@ -478,11 +446,11 @@ def main() -> None:
     except Exception as error:
         # Without the availability facts nobody may be woken: a cooled account
         # would be woken blind. The pass reports it and the next tick retries.
-        result = {**routed, "review-wake": f"{FAILED}: {error}"}
+        result = {**routed, "delivery": f"{FAILED}: {error}"}
         json.dump(result, sys.stdout, indent=2)
         sys.stdout.write("\n")
         sys.exit(1)
-    result = {**routed, **reconcile(forge, paperclip, target)}
+    result = {**routed, **reconcile(provider, paperclip, target)}
     json.dump(result, sys.stdout, indent=2)
     sys.stdout.write("\n")
     if any(value.startswith(FAILED) for value in result.values()):

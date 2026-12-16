@@ -39,8 +39,8 @@ Keep user-facing configuration separate from implementation:
   `packages/repository/`, plus shared image build tooling in `components/build/`).
 - `deploy/`: thin cross-stack Ansible playbooks and shared roles that wire enabled
   components together.
-- `control_plane/`: Python control plane grouped by capability (`routing/`,
-  `review_wake/`, `forgejo_access/`, `advisory/`, `clients/`, and `sandbox/`).
+- `control_plane/`: Python control plane grouped by capability (`routing/`, `delivery/`,
+  `forgejo_access/`, `advisory/`, `clients/`, and `sandbox/`).
 - `tests/` and `qualification/`: automated tests, fixtures, and qualification harnesses.
 
 Every top-level directory (except `LICENSES`) and every

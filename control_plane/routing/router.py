@@ -123,7 +123,7 @@ def pool_members(
         ):
             out[role].append(agent)
     # The standby stays in `members` so `standby.standby_agent` can find it, but
-    # `pick` and `review_wake.pool.build` both drop it before ranking, so it is
+    # `pick` and `delivery.pool.build` both drop it before ranking, so it is
     # never a primary candidate.
     return out
 

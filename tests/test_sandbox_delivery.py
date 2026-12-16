@@ -139,9 +139,8 @@ def test_the_timer_is_armed_with_a_oneshot_and_left_alone_when_unchanged(
     service = (tmp_path / SERVICE).read_text()
     assert "Type=oneshot" in service
     assert f"EnvironmentFile={tmp_path / 'delivery.env'}" in service
-    assert (
-        "ExecStart=/usr/bin/python3 -m control_plane.review_wake.reconcile" in service
-    )
+    assert "ExecStart=/usr/bin/python3 -m control_plane.delivery.reconcile" in service
+    assert "--git-url http://" in service
     assert "--repository campo-team/campo" in service
     assert "--company 01fe2b7e-fca6-4c2d-849c-baae4110d27d" in service
     assert "--reviewer-pool qa" in service
@@ -171,7 +170,7 @@ def test_delivery_mode_uses_the_same_config_as_the_merge_timer(tmp_path):
     assert "--landing merge" in replace(base, autonomous_merge=True).command()
     assert "--sandbox work" in base.command()
     assert "--owner-gated /etc/gated.json" in base.command()
-    assert "--landing-sweep-stamp /var/lib/" in base.command()
+    assert "--landing-sweep-stamp" not in base.command()
 
 
 def test_disabling_stops_the_timer_and_removes_both_units(tmp_path, monkeypatch):
@@ -282,7 +281,7 @@ def test_credentials_provisions_standard_paperclip_key_scope(tmp_path):
     assert scopes == [{"kind": "standard"}]
     env_text = (tmp_path / "delivery" / "delivery.env").read_text()
     assert "PAPERCLIP_API_KEY=pc-secret" in env_text
-    assert "CAMPO_FORGEJO_TOKEN=ro-secret" in env_text
+    assert "CAMPO_GIT_TOKEN=ro-secret" in env_text
     assert "PAPERCLIP_OWNER_EMAIL=owner@example.test" in env_text
     assert "PAPERCLIP_OWNER_PASSWORD=owner-secret" in env_text
 
@@ -347,27 +346,33 @@ def test_owner_gated_keeps_the_workflow_always_gated():
 def test_paperclip_from_env_prefers_owner_session_and_falls_back_to_bearer(
     monkeypatch,
 ):
-    from control_plane.review_wake import auth as review_auth
+    from control_plane.clients import paperclip
 
-    seen: list[tuple[str, str, str, str | None]] = []
+    seen: list[tuple[str, str, object, object]] = []
 
-    def fake_owner(origin, email, password):
+    def fake_owner(origin, email, password, *, timeout=15):
         seen.append(("owner", origin, email, password))
         return lambda path, body=None, method=None: {"mode": "owner"}
 
-    def fake_http(origin, header, extra=None):
-        seen.append(("http", origin, header, (extra or {}).get("X-Paperclip-Run-Id")))
-        return lambda path, body=None, method=None: {"mode": "bearer"}
+    class FakeClient:
+        def __init__(self, origin, token, *, headers=None, timeout=15):
+            del timeout
+            seen.append(
+                ("bearer", origin, token, (headers or {}).get("X-Paperclip-Run-Id"))
+            )
 
-    monkeypatch.setattr(review_auth, "paperclip_owner", fake_owner)
-    monkeypatch.setattr(review_auth, "http", fake_http)
+        def call(self, path, body=None, method=None):
+            return {"mode": "bearer"}
+
+    monkeypatch.setattr(paperclip, "paperclip_owner", fake_owner)
+    monkeypatch.setattr(paperclip, "PaperclipClient", FakeClient)
     monkeypatch.setenv("PAPERCLIP_API_URL", "http://127.0.0.1:3100")
     monkeypatch.setenv("PAPERCLIP_API_KEY", "pc-key")
     monkeypatch.setenv("PAPERCLIP_RUN_ID", "run-123")
     monkeypatch.setenv("PAPERCLIP_OWNER_EMAIL", "owner@example.test")
     monkeypatch.setenv("PAPERCLIP_OWNER_PASSWORD", "owner-pw")
 
-    assert review_auth.paperclip_from_env()("/api/health") == {"mode": "owner"}
+    assert paperclip.paperclip_from_env()("/api/health") == {"mode": "owner"}
     assert seen[-1] == (
         "owner",
         "http://127.0.0.1:3100",
@@ -377,12 +382,12 @@ def test_paperclip_from_env_prefers_owner_session_and_falls_back_to_bearer(
 
     monkeypatch.delenv("PAPERCLIP_OWNER_EMAIL")
     monkeypatch.delenv("PAPERCLIP_OWNER_PASSWORD")
-    assert review_auth.paperclip_from_env()("/api/health") == {"mode": "bearer"}
-    assert seen[-1] == ("http", "http://127.0.0.1:3100", "Bearer pc-key", "run-123")
+    assert paperclip.paperclip_from_env()("/api/health") == {"mode": "bearer"}
+    assert seen[-1] == ("bearer", "http://127.0.0.1:3100", "pc-key", "run-123")
 
 
 def test_review_policy_emits_only_paperclip_accepted_stage_types():
-    from control_plane.review_wake import policy as rw_policy
+    from control_plane.delivery import policy as rw_policy
 
     payload = rw_policy.review_policy("reviewer-id", "author-id")
     assert payload["reviewPolicy"] == "not_creator"

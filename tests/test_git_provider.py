@@ -1,23 +1,25 @@
 """Tests for pluggable Git host providers (`control_plane.git_provider`)."""
 
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from control_plane.advisory import collect
-from control_plane.clients.forgejo import PageCapExceeded
-from control_plane.clients.http import Response
+from control_plane.clients.http import PageCapExceeded, Response
+from control_plane.delivery import pool, reconcile, states
 from control_plane.git_provider import (
     GITHUB_DEFAULT_ORIGIN,
     ForgejoProvider,
     GitHubProvider,
     GitProvider,
     create_provider,
+    provider_from_cli,
     register_provider,
+    resolve_token,
     supported_providers,
 )
-from control_plane.review_wake import git_host, reconcile, states
 
 
 class FakeJsonClient:
@@ -217,7 +219,7 @@ def test_github_provider_rejects_cross_origin_link_and_enforces_page_cap() -> No
         capped.list_open_pulls("acme", "app")
 
 
-def test_review_wake_adapter_drives_reconcile_from_github_provider() -> None:
+def test_delivery_reconcile_runs_directly_on_github_provider() -> None:
     sha = "c" * 40
     client = FakeJsonClient(
         {
@@ -270,26 +272,56 @@ def test_review_wake_adapter_drives_reconcile_from_github_provider() -> None:
         }
     )
     provider = GitHubProvider(client=client)  # type: ignore[arg-type]
-    forge_call = git_host.as_review_wake_call(provider)
+    sent: list[tuple[str, str]] = []
 
-    pulls = reconcile.pages(forge_call, "/api/v1/repos/acme/app/pulls?state=open")
-    reviews = reconcile.pages(forge_call, "/api/v1/repos/acme/app/pulls/42/reviews")
-    checks = reconcile.pages(
-        forge_call, f"/api/v1/repos/acme/app/commits/{sha}/statuses"
-    )
-    verdict = states.classify(
-        pulls[0],
-        reviews,
-        checks,
-        states.Policy(reviewer="rev-1", lead="lead-1"),
-        datetime(2026, 12, 16, 12, 10, tzinfo=UTC),
-    )
-    assert verdict.state == states.CHANGES_REQUESTED
-    assert verdict.review_id == 99
-    assert verdict.login == "bob"
+    def fake_paperclip(
+        path: str, body: dict[str, Any] | None = None, method: str | None = None
+    ) -> Any:
+        sent.append((method or ("POST" if body else "GET"), path))
+        if path.endswith("/comments") and body is None:
+            return []
+        if path.endswith("/issues") and body is not None:
+            return {"id": "iss-42", "projectId": "proj-1", **body}
+        return []
 
-    with pytest.raises(RuntimeError, match="read-only"):
-        forge_call("/api/v1/repos/acme/app/pulls", {"title": "x"})
+    target = reconcile.Target(
+        "acme/app",
+        "co-1",
+        "proj-1",
+        "qa",
+        lead="lead-1",
+        roster=pool.Roster("qa", members=("rev-1",), ranked=("rev-1",)),
+    )
+    now = datetime(2026, 12, 16, 12, 10, tzinfo=UTC)
+    result = reconcile.reconcile(provider, fake_paperclip, target, now)
+    assert result == {f"PR-42@{sha}": states.CHANGES_REQUESTED}
+    assert any(path.endswith("/comments") for method, path in sent if method == "POST")
+
+
+def test_provider_from_cli_and_resolve_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("CAMPO_GIT_TOKEN", raising=False)
+    monkeypatch.delenv("CAMPO_FORGEJO_TOKEN", raising=False)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+
+    assert resolve_token("github") == ""
+    with pytest.raises(ValueError, match="CAMPO_GIT_TOKEN"):
+        resolve_token("forgejo")
+    with pytest.raises(ValueError, match="--git-url is required"):
+        provider_from_cli("forgejo")
+
+    monkeypatch.setenv("GITHUB_TOKEN", "gh-tok")
+    monkeypatch.setenv("CAMPO_GIT_TOKEN", "unified-tok")
+    assert resolve_token("github") == "unified-tok"
+
+    token_file = tmp_path / "git.token"
+    token_file.write_text("file-tok\n", encoding="utf-8")
+    provider = provider_from_cli(
+        "forgejo", "http://forgejo.invalid:3000", token_file=token_file
+    )
+    assert isinstance(provider, ForgejoProvider)
+    assert provider.client.headers["Authorization"] == "token file-tok"
 
 
 def test_advisory_collect_live_readers_with_github_provider(

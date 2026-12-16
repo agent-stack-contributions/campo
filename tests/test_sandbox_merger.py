@@ -156,7 +156,7 @@ def test_apply_merge_turns_the_timer_and_the_account_on_then_fully_off(
     units = tmp_path / "units"
     units.mkdir()
     (root / "delivery" / "delivery.env").write_text(
-        "PAPERCLIP_API_URL=u\nPAPERCLIP_API_KEY=k\nCAMPO_FORGEJO_TOKEN=r\n"
+        "PAPERCLIP_API_URL=u\nPAPERCLIP_API_KEY=k\nCAMPO_GIT_TOKEN=r\n"
     )
     ran = []
     monkeypatch.setattr(install, "run", lambda *a, **k: ran.append(a))
@@ -168,7 +168,7 @@ def test_apply_merge_turns_the_timer_and_the_account_on_then_fully_off(
     assert server.rules["merge_whitelist_usernames"] == ["owner", "campo-merge"]
     env = (root / "delivery" / "delivery-merge.env").read_text()
     assert "CAMPO_MERGE_TOKEN=secret-token" in env
-    assert "CAMPO_FORGEJO_TOKEN" not in env
+    assert "CAMPO_GIT_TOKEN" not in env
     assert ("sudo", "systemctl", "enable", "--now", delivery.MERGE_TIMER) in ran
     off = {"enabled": True, "autonomous_merge": False}
     (units / delivery.MERGE_TIMER).write_text("")

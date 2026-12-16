@@ -6,8 +6,8 @@ reads one repository's open pull requests and drives each one to its next action
 Paperclip: a review task for the new head, the author woken when a reviewer requests
 changes, or the tracker updated to say who lands an approved head.
 
-This check never approves, never merges and never writes a branch. Landing is
-`campo-merge`'s job, behind the owner's opt-in (CAM-79).
+This check never approves, never merges, and never writes a branch. Landing is
+`campo-merge`'s job, behind the owner's opt-in.
 
 ## The state machine
 
@@ -16,14 +16,14 @@ review verdict counts while live: `APPROVED` or `REQUEST_CHANGES`, from someone 
 than the author, not dismissed, not stale, and on that exact commit. Each reviewer's
 latest live verdict wins.
 
-| State               | When                                                        | What the check does                                                          |
-| ------------------- | ----------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| `draft`             | the pull request has the draft flag set                     | nothing                                                                      |
-| `needs-review`      | no live verdict                                             | opens the review task for the head, assigned to the routed reviewer          |
-| `changes-requested` | a live request for changes                                  | assigns the tracker to the author's agent and names the review that asked    |
-| `stale-approval`    | an approval exists, but on an older commit                  | same as `needs-review` (routed via requested reviewer, pool, then default)   |
-| `approved`          | a live approval and no live request for changes             | opens the land task for the lead, pinned to the head; `campo/check` gates it |
-| `stalled`           | any of the above with no Forgejo activity for `--sla-hours` | nudges once; at twice the SLA it escalates to the lead once                  |
+| State               | When                                                         | What the check does                                                          |
+| ------------------- | ------------------------------------------------------------ | ---------------------------------------------------------------------------- |
+| `draft`             | the pull request has the draft flag set                      | nothing                                                                      |
+| `needs-review`      | no live verdict                                              | opens the review task for the head, assigned to the routed reviewer          |
+| `changes-requested` | a live request for changes                                   | assigns the tracker to the author's agent and names the review that asked    |
+| `stale-approval`    | an approval exists, but on an older commit                   | same as `needs-review` (routed via requested reviewer, pool, then default)   |
+| `approved`          | a live approval and no live request for changes              | opens the land task for the lead, pinned to the head; `campo/check` gates it |
+| `stalled`           | any of the above with no Git host activity for `--sla-hours` | nudges once; at twice the SLA it escalates to the lead once                  |
 
 Reviewers come from one routing pool, `delivery.reviewer_pool` (a role such as `qa`),
 read through the same membership and availability module as the router: a cooling quota
@@ -42,8 +42,8 @@ Campo wakes nobody while their quota group is cooling:
 - no one except the author left in the pool: the check reports the head as failed
   instead of looping.
 
-A pass that can't read availability reports `failed` and wakes nobody. Review-wake needs
-`--routing`, so it requires a sandbox with `routing.enabled`.
+A pass that can't read availability reports `failed` and wakes nobody. Delivery sync
+needs `--routing`, so it requires a sandbox or connected host with routing enabled.
 
 Keys are per head: the review task is `PR-<number>@<sha>`, the land task is
 `PR-<number>@<sha>:land`, and the tracker is `PR-<number>`. Campo creates each one
@@ -53,7 +53,7 @@ closes any previous task for an older commit as superseded and keeps its history
 ## Coalescing
 
 Every comment carries a marker naming the task and the transition, in the shape
-`<!-- campo:review-wake:PR-<number>@<sha>:<purpose> -->`. The check reads the issue's
+`<!-- campo:delivery:PR-<number>@<sha>:<purpose> -->`. The check reads the issue's
 comments before writing: a marker already there never posts again. Paperclip's own
 comment dedupe compares whole bodies, so the marker is what makes a second run against
 the same facts silent. An issue whose state and assignee already match the target gets
@@ -62,18 +62,20 @@ no write at all.
 ## Run it
 
 ```sh
-CAMPO_FORGEJO_TOKEN=... PAPERCLIP_API_KEY=... PAPERCLIP_API_URL=... \
-  python -m control_plane.review_wake.reconcile \
-  --forgejo http://forgejo:3000 --repository campo-team/campo \
+CAMPO_GIT_TOKEN=... PAPERCLIP_API_KEY=... PAPERCLIP_API_URL=... \
+  python -m control_plane.delivery.reconcile \
+  --git-provider forgejo --git-url http://forgejo:3000 --repository campo-team/campo \
   --company <company-id> --project <project-id> --reviewer-pool qa \
   --routing <routing.json> --lead <agent-id> --sla-hours 24
 ```
 
-`--forgejo` must be the bare origin: the HTTP client refuses every redirect, so it never
-forwards a token to another host. The Forgejo token needs read access to code and pull
-requests; the Paperclip key must be able to create and update issues in the project.
-Both come from the environment, so they stay out of the command line. The output maps
-every head to the action taken for it, and the exit code is 1 when any head failed.
+`--git-url` must be the bare origin: the HTTP client refuses every redirect, so it never
+forwards a token to another host. Read the Git host token from `CAMPO_GIT_TOKEN` (or
+`--git-token-file`, falling back to `CAMPO_FORGEJO_TOKEN` or `GITHUB_TOKEN`) with read
+access to code and pull requests; the Paperclip key must be able to create and update
+issues in the project. Credentials stay in private files or the environment, out of the
+command line. The output maps every commit head to the action taken for it, and the exit
+code is 1 when any head failed.
 
 ## Where it runs
 
@@ -106,17 +108,18 @@ Paperclip refuses `PATCH` to `in_review` with
 it, and it has no project-level or company-level default. So every issue the check
 creates carries `reviewPolicy: not_creator` and an `executionPolicy` review stage naming
 the head's reviewer, and every Campo creation path uses the same helper
-(`control_plane.review_wake/policy.py`). The backfill stamps open issues created before
+(`control_plane/delivery/policy.py`). The backfill stamps open issues created before
 that rule at the start of each run; it skips its own `PR-` issues, and an issue already
 assigned to the reviewer gets the lead instead, because a stage participant may not be
 the issue's own assignee.
 
 ## Router phase
 
-The delivery reconciler runs the router before review-wake, in the same `oneshot` run.
-The router stays off unless the sandbox turns `routing:` on; apply then stages the block
-as `routing.json` beside the service environment (mode 0600, no secrets) and the unit
-gains `--routing <file>`. Turning routing off removes the file and the flag.
+The delivery timer runs the router before pull-request review sync, in the same
+`oneshot` run. The router stays off unless the config turns `routing:` on; apply then
+stages the block as `routing.json` beside the service environment (mode 0600, no
+secrets) and the unit gains `--routing <file>`. Turning routing off removes the file and
+the flag.
 
 Each pass reads agents, heartbeat runs and open tickets, then handles every `todo`
 ticket that has one `pool:<name>` label (a `tier:<level>` label raises the required
@@ -132,4 +135,4 @@ and each skipped member with its reason.
 - Campo leaves alone a ticket without a pool label, a direct assignment, or one
   reassigned after the marker.
 - It never sets `assigneeAdapterOverrides` or changes a model or profile. Campo reports
-  any router failure under `routing`, and review-wake still runs.
+  any router failure under `routing`, and pull-request delivery sync still runs.

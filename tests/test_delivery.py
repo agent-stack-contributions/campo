@@ -5,14 +5,12 @@ and a fake Paperclip that remember only what a real Paperclip would remember:
 issues by idempotency key and comments by issue.
 """
 
-import threading
 from datetime import UTC, datetime, timedelta
-from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.error import URLError
 
 import pytest
 
-from control_plane.review_wake import board, pool, reconcile, states
+from control_plane.delivery import board, pool, reconcile, states
 
 HEAD, OLD = "b" * 40, "a" * 40
 AGENT = "11111111-2222-4333-8444-555555555555"
@@ -42,22 +40,36 @@ def review(state="APPROVED", commit=HEAD, **extra):
     }
 
 
-class Forge:
+class FakeGitProvider:
+    """In-memory `GitProvider` serving pull requests, reviews, statuses, and files."""
+
     def __init__(self, pulls, reviews, statuses=None, files=None):
         self.pulls, self.reviews = pulls, reviews
         self.statuses = statuses or []
         self.files = files or []
 
-    def __call__(self, path, body=None, method=None):
-        if "/reviews" in path:
-            return self.reviews if "page=1&" in path else []
-        if "/statuses" in path:
-            return self.statuses if "page=1&" in path else []
-        if "/files" in path:
-            return self.files if "page=1&" in path else []
-        if "?" not in path:
-            return next(p for p in self.pulls if path.endswith(f"/pulls/{p['number']}"))
-        return self.pulls if "page=1&" in path else []
+    def list_open_pulls(self, owner, repo):
+        del owner, repo
+        return list(self.pulls)
+
+    def get_pull(self, owner, repo, number):
+        del owner, repo
+        return next(p for p in self.pulls if p["number"] == number)
+
+    def list_reviews(self, owner, repo, number):
+        del owner, repo, number
+        return list(self.reviews)
+
+    def list_statuses(self, owner, repo, sha):
+        del owner, repo, sha
+        return list(self.statuses)
+
+    def get_combined_status(self, owner, repo, sha):
+        return {"statuses": self.list_statuses(owner, repo, sha)}
+
+    def list_files(self, owner, repo, number):
+        del owner, repo, number
+        return list(self.files)
 
 
 class Paperclip:
@@ -126,7 +138,7 @@ def pull(number=6, head=HEAD, **extra):
 
 
 def run(desk, pulls, reviews, target=TARGET, now=NOW):
-    return reconcile.reconcile(Forge(pulls, reviews), desk, target, now)
+    return reconcile.reconcile(FakeGitProvider(pulls, reviews), desk, target, now)
 
 
 def test_new_head_creates_one_assigned_task_and_rerun_adds_none():
@@ -241,11 +253,11 @@ def test_verdict_from_someone_else_counts_but_the_authors_does_not():
 
 
 def test_one_failing_pull_request_does_not_stop_the_others():
-    class Flaky(Forge):
-        def __call__(self, path, body=None, method=None):
-            if "/pulls/6/reviews" in path:
+    class Flaky(FakeGitProvider):
+        def list_reviews(self, owner, repo, number):
+            if number == 6:
                 raise RuntimeError("GET returned HTTP 502")
-            return super().__call__(path, body, method)
+            return super().list_reviews(owner, repo, number)
 
     desk = Paperclip()
     result = reconcile.reconcile(Flaky([pull(6), pull(7, OLD)], []), desk, TARGET, NOW)
@@ -257,11 +269,11 @@ def test_one_failing_pull_request_does_not_stop_the_others():
     "error", [URLError("connection refused"), ValueError("bad json")]
 )
 def test_network_and_json_errors_on_one_pr_do_not_stop_others(error):
-    class Flaky(Forge):
-        def __call__(self, path, body=None, method=None):
-            if "/pulls/6/reviews" in path:
+    class Flaky(FakeGitProvider):
+        def list_reviews(self, owner, repo, number):
+            if number == 6:
                 raise error
-            return super().__call__(path, body, method)
+            return super().list_reviews(owner, repo, number)
 
     desk = Paperclip()
     result = reconcile.reconcile(Flaky([pull(6), pull(7, OLD)], []), desk, TARGET, NOW)
@@ -369,34 +381,6 @@ def test_task_outside_project_is_refused():
         reconcile.wake(elsewhere, TARGET, pull(), HEAD)
 
 
-def test_http_refuses_redirects_without_following():
-    seen = []
-
-    class Handler(BaseHTTPRequestHandler):
-        def do_GET(self):
-            seen.append((self.path, self.headers.get("Authorization")))
-            self.send_response(302)
-            self.send_header("Location", f"http://127.0.0.1:{server.server_port}/leak")
-            self.end_headers()
-
-        def log_message(self, format, *args):  # noqa: A002 -- stdlib signature
-            pass
-
-    server = HTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        call = reconcile.http(
-            f"http://127.0.0.1:{server.server_port}", "token secret-value"
-        )
-        with pytest.raises(RuntimeError, match="HTTP 302"):
-            call("/start")
-    finally:
-        server.shutdown()
-        server.server_close()
-    assert seen == [("/start", "token secret-value")]
-
-
 def test_facts_travel_with_the_task_so_the_reviewer_needs_no_lookup():
     desk = Paperclip()
     run(desk, [pull(user={"login": "someone else"})], [])
@@ -470,7 +454,7 @@ def test_wake_comments_carry_the_contract_marker_and_repeat_nothing():
     quiet = pull(updated_at=(NOW - timedelta(minutes=90)).isoformat())
     assert run(desk, [quiet], [], target) == {f"PR-6@{HEAD}": "nudge"}
     task = desk.one(f"PR-6@{HEAD}")["id"]
-    assert f"<!-- campo:review-wake:PR-6@{HEAD}:nudge -->" in desk.bodies(task)[0]
+    assert f"<!-- campo:delivery:PR-6@{HEAD}:nudge -->" in desk.bodies(task)[0]
     written = len(desk.sent)
     assert run(desk, [quiet], [], target) == {f"PR-6@{HEAD}": "nudge"}
     # The tracker and the head task are re-sent every run, and Paperclip dedupes
@@ -482,4 +466,4 @@ def test_wake_comments_carry_the_contract_marker_and_repeat_nothing():
     ] == []
     long = pull(updated_at=(NOW - timedelta(hours=3)).isoformat())
     assert run(desk, [long], [], target) == {f"PR-6@{HEAD}": "escalated"}
-    assert f"<!-- campo:review-wake:PR-6@{HEAD}:stall -->" in desk.bodies(task)[-1]
+    assert f"<!-- campo:delivery:PR-6@{HEAD}:stall -->" in desk.bodies(task)[-1]

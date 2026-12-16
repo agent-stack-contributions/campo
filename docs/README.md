@@ -8,6 +8,5 @@ Guides for running and working on Campo.
   [team setup](development-organization.md), and [staffing](staffing.md).
 - For host setups, read [host config](configuration.md), [ops](operations.md), and
   [Hindsight memory](hindsight.md).
-- For PR flow and checks, read [Forgejo](forgejo-delivery.md),
-  [review wake](review-wake.md), [quality](quality.md), and
-  [test runs](qualification.md).
+- For PR flow and checks, read [Forgejo](forgejo-delivery.md), [delivery](delivery.md),
+  [quality](quality.md), and [test runs](qualification.md).

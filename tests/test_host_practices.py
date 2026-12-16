@@ -10,8 +10,8 @@ from typing import Any
 import pytest
 import yaml
 
+from control_plane.delivery import reconcile
 from control_plane.host import cli, config, render
-from control_plane.review_wake import git_host, reconcile
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -109,7 +109,7 @@ def test_render_injects_campo_rules_skills_and_delivery_timer(tmp_path: Path) ->
         "campo-delivery-team-vm.timer",
     ]
     svc_text = (unit_dir / "campo-delivery-team-vm.service").read_text(encoding="utf-8")
-    assert "control_plane.review_wake.reconcile" in svc_text
+    assert "control_plane.delivery.reconcile" in svc_text
     assert "--git-provider github" in svc_text
     assert "--repository acme/service" in svc_text
     assert "--company co-1" in svc_text
@@ -200,18 +200,18 @@ def test_delivery_service_execstart_flags_accepted_by_reconcile_cli(
         line for line in svc_text.splitlines() if line.startswith("ExecStart=")
     )
     argv = shlex.split(exec_line.removeprefix("ExecStart="))
-    assert argv[1:3] == ["-m", "control_plane.review_wake.reconcile"]
+    assert argv[1:3] == ["-m", "control_plane.delivery.reconcile"]
     cli_flags = argv[3:]
 
     captured: dict[str, Any] = {}
     monkeypatch.setattr(sys, "argv", ["reconcile", *cli_flags])
     monkeypatch.setattr(
-        git_host,
-        "from_cli_args",
-        lambda kind, git_url, forgejo_url: captured.update(
-            kind=kind, git_url=git_url, forgejo_url=forgejo_url
+        reconcile,
+        "provider_from_cli",
+        lambda kind, git_url=None, *, token_file=None: captured.update(
+            kind=kind, git_url=git_url, token_file=token_file
         )
-        or (lambda _path, _body=None, _method=None: []),
+        or object(),
     )
     monkeypatch.setattr(
         reconcile,

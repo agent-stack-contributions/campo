@@ -12,14 +12,14 @@ reporting.
 - `host/`: connected Linux host deployment (`./campo host plan|apply|doctor`).
 - `routing/`: role-pool configuration, provider cooldown availability, deterministic
   candidate selection, and ticket routing.
-- `review_wake/`: pull-request review wake-up, reviewer pools, PR checklist validation,
-  and opt-in autonomous merge.
+- `delivery/`: pull-request delivery sync, reviewer pools, PR checklist validation, and
+  opt-in autonomous merge.
 - `git_provider/`: pluggable Git host adapters (Forgejo and GitHub).
 - `forgejo_access/`: role-scoped Forgejo access verification.
 - `advisory/`: trace export, telemetry, and identity scorecards.
 - `local_meter/`: local GPU metering gateway for inference cost attribution.
 - `clients/`: leaf HTTP, Paperclip, and Forgejo API clients.
 
-Shared capabilities (`advisory`, `catalog`, `common`, `forgejo_access`, `git_provider`,
-`host`, `local_meter`, `review_wake`, `routing`, and `clients`) stay independent of
+Shared capabilities (`advisory`, `catalog`, `common`, `delivery`, `forgejo_access`,
+`git_provider`, `host`, `local_meter`, `routing`, and `clients`) stay independent of
 `sandbox/`, enforced by `.importlinter`.
