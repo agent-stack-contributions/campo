@@ -59,6 +59,10 @@ pause doesn't stall the team.
   reads the reset time from the error and pauses that agent with a `quota` reason and a
   resume time. Paperclip then sends it no new work until the window resets, and Campo
   resumes it after that time. Campo leaves an agent that a person paused in place.
+- **Local model health pause and resume.** When an agent's local model endpoint stops
+  answering, Campo pauses the members that use it with a `model_unavailable` reason.
+  When the endpoint answers again, Campo resumes those members. Campo never touches a
+  member a person paused or one that stopped on a quota window.
 - **Pool and standby fallback.** A role pool lists its primary members and, if you want
   one, a standby member. The standby is a separate agent with its own model. When every
   primary member of the pool sits in `paused` or `error` state, or cools on a quota

@@ -32,7 +32,7 @@ from typing import Any
 from urllib.parse import urlencode
 
 from control_plane import identity_score
-from control_plane.routing import availability, selector, standby
+from control_plane.routing import availability, pauses, selector, standby
 
 Call = Callable[..., Any]
 
@@ -465,7 +465,18 @@ def run(
     moment = now or datetime.now(UTC)
     done: dict[str, str] = {}
     agents = api(f"/api/companies/{place.company}/agents") or []
-    for who, action in availability.reconcile_pauses(api, agents, moment).items():
+    # Reconcile quota and local-model health pauses first so the ledger `gather`
+    # reads below already reflects the pauses and resumes this tick, and the
+    # pool/standby selection routes around a member whose endpoint just went
+    # down or came back.
+    reconciled = pauses.reconcile_pauses(
+        api,
+        agents,
+        moment,
+        routing.get("local", {}),
+        availability.models_probe(),
+    )
+    for who, action in reconciled.items():
         done[f"availability:{who}"] = action
     # `gather` reads the agents again so it sees the pauses this pass just
     # wrote; the extra read is the cost of routing on the fresh ledger.
