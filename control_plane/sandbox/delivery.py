@@ -72,9 +72,9 @@ IDENTITY = "Campo Delivery Service"
 
 @dataclass(frozen=True)
 class Place:
-    """Where one delivery loop runs: the forge, the repository and the project."""
+    """Where one delivery loop runs: the Git host, the repository and the project."""
 
-    forgejo: str
+    git_url: str
     repository: str
     company: str
     project: str
@@ -97,7 +97,7 @@ class Options:  # pylint: disable=too-many-instance-attributes
     def merge_command(self) -> str:
         """The merge service's command line: it needs the lead, to tell of a red main."""
         forwarded = [
-            ("--git-url", self.place.forgejo),
+            ("--git-url", self.place.git_url),
             ("--repository", self.place.repository),
             ("--company-id", self.place.company),
             ("--project-id", self.place.project),
@@ -114,7 +114,7 @@ class Options:  # pylint: disable=too-many-instance-attributes
     def command(self) -> str:
         """The reconciler's own command line, as the unit starts it."""
         forwarded = [
-            ("--git-url", self.place.forgejo),
+            ("--git-url", self.place.git_url),
             ("--repository", self.place.repository),
             ("--company-id", self.place.company),
             ("--project-id", self.place.project),
@@ -345,14 +345,14 @@ def credentials(
     qualified = repository if "/" in repository else f"{team.ORGANIZATION}/{repository}"
     return Options(
         place=Place(
-            forgejo=str(conf.get("forgejo") or team.GIT_ORIGIN),
+            git_url=str(conf.get("git_url") or team.GIT_ORIGIN),
             repository=qualified,
             company=managed["companyId"],
             project=managed["projectId"],
         ),
         reviewer_pool=pool,
         lead=lead,
-        sla_hours=float(conf.get("stall_after", SLA_HOURS)),
+        sla_hours=float(conf.get("sla_hours", SLA_HOURS)),
         environment=environment,
         # Default 30 min: long enough for a 5-15 min offline campo/check run plus runner
         # queue delay without false pauses, short enough to halt merges within half an

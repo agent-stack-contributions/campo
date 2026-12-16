@@ -9,7 +9,7 @@ network_zones:
   research:
     roles: [researcher]
     vault: none
-    forgejo: false
+    git_host: false
 compute:
   queue: true
   cpu_limits: true

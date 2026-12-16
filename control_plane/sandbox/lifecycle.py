@@ -114,7 +114,7 @@ def operation(lab: "Sandbox", desired: dict[str, Any]) -> tuple[str, dict[str, A
         "vault",
         "files",
         "actions",
-        "forge",
+        "git_host",
     ):
         if field not in desired:
             target.pop(field, None)
@@ -133,7 +133,7 @@ def require_same_layout(previous: dict[str, Any], desired: dict[str, Any]) -> No
         )
     if previous.get("organization") != desired.get("organization"):
         raise RuntimeError("The organization seed applies to a new sandbox.")
-    if bool(previous["model"]) != bool(desired["model"]):
+    if bool(previous.get("model")) != bool(desired.get("model")):
         raise RuntimeError(
             "Adding or removing the agent changes the deployment topology; use a separate sandbox."
         )
@@ -158,7 +158,7 @@ def update_operation(
     if old.get("source"):
         # A sandbox with workers reconciles their Compose settings through this path,
         # even when the model stays the same and only package settings change.
-        if desired["model"]:
+        if desired.get("model"):
             return "model"
         keys = ("packages", "project_tools", "internet_access", "network_zones")
         return (
@@ -167,7 +167,7 @@ def update_operation(
             else "resume"
         )
     if (
-        previous["model"] != desired["model"]
+        previous.get("model") != desired.get("model")
         or previous.get("packages") != desired.get("packages")
         or previous.get("internet_access") != desired.get("internet_access")
         or previous.get("network_zones") != desired.get("network_zones")

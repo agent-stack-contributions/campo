@@ -64,7 +64,7 @@ network_zones:
     # public research traffic; switch to read-only only when your vault holds
     # no confidential data.
     vault: none
-    forgejo: false
+    git_host: false
 
 compute:
   queue: true

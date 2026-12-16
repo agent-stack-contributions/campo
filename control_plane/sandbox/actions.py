@@ -21,7 +21,7 @@ FILE = "actions-policy.json"
 CHECK = "campo/check"
 # Advisory, runs on the admitted network lane, may report "not run".
 ONLINE = "campo/security-online"
-# Advisory plain-English check of the repository's Markdown (CAM-217). It never
+# Advisory plain-English check of the repository's Markdown. It never
 # changes CHECK; the delivery policy may list it as a required context.
 DOCS = "campo/docs"
 # The Runner passes `actions.docs_check` to every job as this variable.

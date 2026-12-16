@@ -21,12 +21,12 @@ the rendered `staffing` policy, never by reconfiguring a hired agent.
 """
 
 import json
-import re
 import subprocess
 import uuid
 from pathlib import Path
 from typing import Any
 
+from control_plane.common.constants import SLUG as SLUG
 from control_plane.sandbox import hermes_dashboard, team, zone_placement
 from control_plane.sandbox.services import (
     Api,
@@ -36,7 +36,6 @@ from control_plane.sandbox.services import (
 )
 from control_plane.sandbox.settings import atomic_json
 
-SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 IDENTITY, ROLE, LEGACY = "campoIdentity", "campoRole", "campoSeedRole"
 SENIORITY, MODEL, RETIRED = "campoSeniority", "campoModel", "campoRetired"
 SENIORITIES = ("junior", "standard", "senior")
@@ -50,7 +49,7 @@ PEER_ROLE = "peer"
 SECRETARY_ROLE = "secretary"
 LEAD = "lead"
 KEY_NAME = "Campo organization seed"
-# The default writing rule for every managed agent (CAM-217). It names no project
+# The default writing rule for every managed agent. It names no project
 # terms: each repository keeps its own glossary and Vale check, and an agent reads
 # that repository's AGENTS.md once it has a checkout. Peers get it in the manager
 # brief; `install` appends it to the lead's instructions, and the lead passes it on
@@ -72,7 +71,7 @@ Use CAMPO_VAULT, when set, to share decisions and handoffs with your teammates.
 Use CAMPO_INPUTS, when set, to read large inputs. Write lasting results in
 CAMPO_OUTPUT_HOME, your folder in CAMPO_OUTPUTS; copy teammates' files there.
 """
-# The default reuse rule (CAM-363), delivered like the writing rule. It rides on every
+# The default reuse rule, delivered like the writing rule. It rides on every
 # agent turn, so keep it short. Agents open pull requests through the API, which skips
 # pull request templates, so the rule carries the pull request question too.
 REUSE_BRIEF = """Use existing tools before writing custom code. First check what the

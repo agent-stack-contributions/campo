@@ -38,8 +38,11 @@ Install these tools on the Linux host before running `./campo host apply`:
    cp examples/host/connected-vm.yml ~/campo-host.yml
    ```
 
-2. Edit `~/campo-host.yml` to set your `name`, `hermes.profiles`, and `git_provider`
-   repository. Keep tokens in environment variables or `0600` files outside the YAML.
+2. Edit `~/campo-host.yml` to set your `name`, `models` catalog (`default_model` and
+   `hermes.profiles`), and `git_provider` repository. Each profile can pick a key from
+   `models`, omit `model` to inherit `default_model`, or declare an inline
+   `{provider, name}` mapping. Keep tokens in environment variables or `0600` files
+   outside the YAML.
 
 3. Preview the plan without writing files:
 

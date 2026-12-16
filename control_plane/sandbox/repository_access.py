@@ -43,11 +43,11 @@ def validate_aliases(access: dict[str, Any] | None, admitted: set[str]) -> None:
     if rules is None:
         if len(admitted) > 1:
             raise ValueError(
-                "Multiple repositories require explicit forge.access rules."
+                "Multiple repositories require explicit git_host.access rules."
             )
     elif set(rules) != admitted:
         raise ValueError(
-            "forge.access needs exactly one rule per admitted repository alias."
+            "git_host.access needs exactly one rule per admitted repository alias."
         )
 
 

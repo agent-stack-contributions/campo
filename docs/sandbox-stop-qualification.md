@@ -29,8 +29,8 @@ Paperclip health.
 ## Check gateway stop proof when the image supports it
 
 The planned halt path waits for active work to finish or refuses to stop. It has no
-proof that Hermes stopped an active run. The stop proof in the CAM-220 design needs a
-separate live check with the pinned images.
+proof that Hermes stopped an active run. Stop proof needs a separate live check with the
+pinned images.
 
 With the stop proof in place, trigger a planned halt with an active, issue-scoped
 gateway run. Record the terminal Hermes status, confirm that the session still contains

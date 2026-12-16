@@ -175,6 +175,11 @@ def _plan_payload(config: HostConfig) -> dict[str, Any]:
     return {
         "name": config.name,
         "state_dir": str(config.state_dir),
+        "models": {
+            key: f"{binding.provider}/{binding.name}"
+            for key, binding in sorted(config.models.items())
+        },
+        "default_model": config.default_model,
         "paperclip": {
             "port": config.paperclip.port,
             "public_url": config.paperclip.public_url,
@@ -197,6 +202,7 @@ def _plan_payload(config: HostConfig) -> dict[str, Any]:
                     "role": p.role,
                     "port": p.port,
                     "model": f"{p.model.provider}/{p.model.name}",
+                    **({"model_key": p.model_key} if p.model_key is not None else {}),
                 }
                 for p in config.hermes.profiles
             ],
@@ -309,9 +315,12 @@ def _print_plan(payload: dict[str, Any], *, as_json: bool) -> None:
         f"campo_rules={hm['include_campo_rules']}"
     )
     for prof in hm["profiles"]:
-        print(
-            f"  - {prof['id']} ({prof['role']}, port {prof['port']}): {prof['model']}"
+        model_label = (
+            f"{prof['model_key']} ({prof['model']})"
+            if prof.get("model_key")
+            else prof["model"]
         )
+        print(f"  - {prof['id']} ({prof['role']}, port {prof['port']}): {model_label}")
     if payload["zulip"]["enabled"]:
         print(f"Zulip: {payload['zulip']['url']}")
     if payload["git_provider"]["kind"] != "none":

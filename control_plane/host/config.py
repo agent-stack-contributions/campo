@@ -8,16 +8,14 @@ self-hosted Forgejo. Hermes can run either natively as user systemd services
 environment variables, never inline in YAML.
 """
 
-import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from control_plane.common.constants import xdg_state_dir
+from control_plane.common.constants import validate_slug, xdg_state_dir
 from control_plane.common.model_routes import EFFORTS
 from control_plane.common.yaml_io import read_yaml
 
-SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 HERMES_RUNTIMES = ("host", "container")
 GIT_PROVIDER_KINDS = ("none", "github", "forgejo")
 # Standard unprivileged TCP port range so host configs cannot bind privileged
@@ -49,12 +47,13 @@ class ModelBinding:
 
 
 @dataclass(frozen=True)
-class HermesProfile:
+class HermesProfile:  # pylint: disable=too-many-instance-attributes
     id: str
     name: str
     role: str
     port: int
     model: ModelBinding
+    model_key: str | None = None
     instructions: str = ""
     env_file: Path | None = None
 
@@ -108,11 +107,13 @@ class DeliveryConfig:  # pylint: disable=too-many-instance-attributes
 
 
 @dataclass(frozen=True)
-class HostConfig:
+class HostConfig:  # pylint: disable=too-many-instance-attributes
     name: str
     state_dir: Path
     paperclip: PaperclipConfig
     hermes: HermesConfig
+    models: dict[str, ModelBinding] = field(default_factory=dict)
+    default_model: str | None = None
     zulip: ZulipConfig = field(default_factory=ZulipConfig)
     git_provider: GitProviderConfig = field(default_factory=GitProviderConfig)
     delivery: DeliveryConfig = field(default_factory=DeliveryConfig)
@@ -124,12 +125,6 @@ def _mapping(value: Any, allowed: set[str], label: str) -> dict[str, Any]:
     extra = sorted(set(value) - allowed)
     if extra:
         raise ValueError(f"{label} has unknown keys: {', '.join(extra)}")
-    return value
-
-
-def _slug(value: Any, label: str) -> str:
-    if not isinstance(value, str) or not SLUG_RE.fullmatch(value):
-        raise ValueError(f"{label} must match {SLUG_RE.pattern}")
     return value
 
 
@@ -177,7 +172,41 @@ def _parse_model(raw: Any, label: str) -> ModelBinding:
     )
 
 
-def _parse_profiles(raw: Any, base_dir: Path) -> tuple[HermesProfile, ...]:
+def _parse_models(raw: Any) -> dict[str, ModelBinding]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict) or not raw:
+        raise ValueError("models must be a non-empty mapping")
+    catalog: dict[str, ModelBinding] = {}
+    for alias, entry in raw.items():
+        key = validate_slug(alias, "models key")
+        catalog[key] = _parse_model(entry, f"models.{key}")
+    return catalog
+
+
+def _resolve_profile_model(
+    raw_model: Any,
+    label: str,
+    models: dict[str, ModelBinding],
+    default_model: str | None,
+) -> tuple[ModelBinding, str | None]:
+    if raw_model is None:
+        if default_model is None:
+            raise ValueError(f"{label}.model is required unless default_model is set")
+        return models[default_model], default_model
+    if isinstance(raw_model, str):
+        if raw_model not in models:
+            raise ValueError(f"{label}.model must name a key in models: {raw_model}")
+        return models[raw_model], raw_model
+    return _parse_model(raw_model, f"{label}.model"), None
+
+
+def _parse_profiles(
+    raw: Any,
+    base_dir: Path,
+    models: dict[str, ModelBinding],
+    default_model: str | None,
+) -> tuple[HermesProfile, ...]:
     if not isinstance(raw, list) or not raw:
         raise ValueError("hermes.profiles must be a non-empty list")
     profiles: list[HermesProfile] = []
@@ -190,7 +219,7 @@ def _parse_profiles(raw: Any, base_dir: Path) -> tuple[HermesProfile, ...]:
             {"id", "name", "role", "port", "model", "instructions", "env_file"},
             label,
         )
-        pid = _slug(data.get("id"), f"{label}.id")
+        pid = validate_slug(data.get("id"), f"{label}.id")
         if pid in seen_ids:
             raise ValueError(f"duplicate hermes profile id: {pid}")
         seen_ids.add(pid)
@@ -206,13 +235,17 @@ def _parse_profiles(raw: Any, base_dir: Path) -> tuple[HermesProfile, ...]:
             if "env_file" in data
             else None
         )
+        model_binding, model_key = _resolve_profile_model(
+            data.get("model"), label, models, default_model
+        )
         profiles.append(
             HermesProfile(
                 id=pid,
                 name=_text(data.get("name", pid), f"{label}.name"),
-                role=_slug(data.get("role", "general"), f"{label}.role"),
+                role=validate_slug(data.get("role", "general"), f"{label}.role"),
                 port=port,
-                model=_parse_model(data.get("model"), f"{label}.model"),
+                model=model_binding,
+                model_key=model_key,
                 instructions=instructions.strip(),
                 env_file=env_file,
             )
@@ -220,7 +253,12 @@ def _parse_profiles(raw: Any, base_dir: Path) -> tuple[HermesProfile, ...]:
     return tuple(profiles)
 
 
-def _parse_hermes(raw: Any, base_dir: Path) -> HermesConfig:
+def _parse_hermes(
+    raw: Any,
+    base_dir: Path,
+    models: dict[str, ModelBinding],
+    default_model: str | None,
+) -> HermesConfig:
     data = _mapping(
         raw,
         {
@@ -246,7 +284,7 @@ def _parse_hermes(raw: Any, base_dir: Path) -> HermesConfig:
     include_rules = data.get("include_campo_rules", True)
     if type(include_rules) is not bool:
         raise ValueError("hermes.include_campo_rules must be true or false")
-    profiles = _parse_profiles(data.get("profiles"), base_dir)
+    profiles = _parse_profiles(data.get("profiles"), base_dir, models, default_model)
     return HermesConfig(
         runtime=runtime,
         executable=executable,
@@ -344,7 +382,7 @@ def _parse_delivery(raw: Any, base_dir: Path) -> DeliveryConfig:
         return DeliveryConfig(enabled=False)
     company_id = _text(data.get("company_id"), "delivery.company_id")
     project_id = _text(data.get("project_id"), "delivery.project_id")
-    reviewer_pool = _slug(
+    reviewer_pool = validate_slug(
         data.get("reviewer_pool", "reviewer"), "delivery.reviewer_pool"
     )
     lead = _text(data["lead"], "delivery.lead") if data.get("lead") else ""
@@ -393,6 +431,8 @@ def load(path: Path) -> HostConfig:
         {
             "name",
             "state_dir",
+            "models",
+            "default_model",
             "paperclip",
             "hermes",
             "zulip",
@@ -401,7 +441,14 @@ def load(path: Path) -> HostConfig:
         },
         "host config",
     )
-    name = _slug(data.get("name"), "name")
+    name = validate_slug(data.get("name"), "name")
+    models = _parse_models(data.get("models"))
+    default_model: str | None = None
+    if "default_model" in data:
+        raw_default = data["default_model"]
+        if not isinstance(raw_default, str) or raw_default not in models:
+            raise ValueError("default_model must name a key in models")
+        default_model = raw_default
     base_dir = path.resolve().parent
     # Mutable host runtime state (generated Compose files, 0600 secrets, and Hermes
     # homes) belongs under XDG_STATE_HOME (~/.local/state/campo/hosts/<name>) rather
@@ -416,7 +463,7 @@ def load(path: Path) -> HostConfig:
         else default_state
     )
     paperclip = _parse_paperclip(data.get("paperclip"))
-    hermes = _parse_hermes(data.get("hermes"), base_dir)
+    hermes = _parse_hermes(data.get("hermes"), base_dir, models, default_model)
     if any(p.port == paperclip.port for p in hermes.profiles):
         raise ValueError(
             f"hermes profile port cannot collide with paperclip.port ({paperclip.port})"
@@ -431,6 +478,8 @@ def load(path: Path) -> HostConfig:
         state_dir=state_dir,
         paperclip=paperclip,
         hermes=hermes,
+        models=models,
+        default_model=default_model,
         zulip=zulip,
         git_provider=git_provider,
         delivery=delivery,

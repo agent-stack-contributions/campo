@@ -199,7 +199,7 @@ def test_the_setting_must_be_a_strict_boolean(tmp_path):
 
 def test_absent_setting_leaves_the_record_unchanged(tmp_path):
     file = tmp_path / "sandbox.yml"
-    file.write_text("model: null\n")
+    file.write_text("vm: {}\n")
     config = settings.load(file, default_revision=lambda: "a" * 40)
     assert "internet_access" not in config
     assert "internet_access" not in settings.applied(config | {"revision": "a" * 40})

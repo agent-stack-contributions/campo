@@ -46,7 +46,7 @@ def test_explicit_repository_rules_and_default():
     assert grants(rules, rules, {"campoIdentity": "lead"}) == {"data": "developer"}
     assert grants(rules, rules, {"role": "builder", "pool": "builder"}) == {}
     assert grants(None, ["app"], {}) == {"app": "developer"}
-    with pytest.raises(ValueError, match=r"explicit forge\.access"):
+    with pytest.raises(ValueError, match=r"explicit git_host\.access"):
         repository_access.validate_aliases(None, {"app", "data"})
     with pytest.raises(ValueError, match="exactly one rule"):
         repository_access.validate_aliases(conf, {"app"})

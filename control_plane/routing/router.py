@@ -1,4 +1,4 @@
-"""The router phase of the delivery reconciler (M3.2-R4).
+"""The router phase of the delivery reconciler.
 
 One pass reads Paperclip, ranks the pool's members with `selector.select` and
 writes at most `assigneeAgentId` plus a marker comment per ticket. It keeps no

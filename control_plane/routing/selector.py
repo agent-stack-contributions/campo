@@ -1,8 +1,8 @@
-"""Pure ranking of a routing pool's members for one ticket (M3.2-R3).
+"""Pure ranking of a routing pool's members for one ticket.
 
 `select` picks the member a pooled ticket should go to and explains the choice.
 It is a pure function: no clock, no network, no Paperclip, no filesystem. The
-caller (the router phase, R4) supplies the pool's members, their availability
+caller (the router phase) supplies the pool's members, their availability
 and the track-record snapshot. The selector only orders peers that are already
 eligible; it never changes eligibility, seniority or `max_open`.
 
@@ -15,8 +15,7 @@ Order, applied in turn:
 4. least recently routed (never routed first);
 5. the identity slug, so the order is total and reproducible.
 
-The track record comes from the `campo-identity-score/1` snapshot defined in
-`Design - Identity evaluation and comparison (M3.3a)`. A score is neutral when
+The track record comes from the `campo-identity-score/1` snapshot. A score is neutral when
 the identity has fewer than five deliveries, and the key is skipped for a whole
 tied group when any member of it is neutral, which keeps the order transitive.
 A missing snapshot, one older than 48 h, one that cannot be read, or another

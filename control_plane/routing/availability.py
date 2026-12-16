@@ -1,4 +1,4 @@
-"""Which quota groups and agents are available right now (M3.2-R2).
+"""Which quota groups and agents are available right now.
 
 A pure function of Paperclip data: the failed heartbeat runs of the last
 `max_hours`, the agents' metadata and the model-to-quota-group map that

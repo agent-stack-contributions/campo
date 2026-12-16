@@ -89,8 +89,8 @@ still going. Configure it in the sandbox YAML:
 delivery:
   reviewer_pool: qa # the routing pool whose available members review heads
   lead: <agent-id> # the agent handed an approved head; defaults to the project lead
-  stall_after: 24 # hours of silence before the first chase
-  token_file: ../secrets/forgejo-read.token # read-scoped Forgejo credential
+  sla_hours: 24 # hours of silence before the first chase
+  token_file: ../secrets/forgejo-read.token # read-scoped Git host credential
   enabled: true # false stops and removes the timer on the next apply
 ```
 

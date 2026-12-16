@@ -174,12 +174,14 @@ def saved_route(value: object, directory: Path) -> dict[str, Any]:
 
 
 def model_plan(conf: dict[str, Any], directory: Path) -> dict[str, Any]:
+    if "model" in conf:
+        raise ValueError(
+            "Single model setting was removed; declare models and default_model instead."
+        )
     if "models" not in conf:
         if conf.keys() & {"default_model", "agent_models"}:
             raise ValueError("default_model and agent_models require a models mapping.")
-        return {"model": settings.model_settings(conf.get("model"), directory)}
-    if "model" in conf:
-        raise ValueError("Use models or the single model setting.")
+        return {}
     catalog = conf["models"]
     if not isinstance(catalog, dict) or not catalog:
         raise ValueError("models must be a non-empty mapping.")

@@ -1074,7 +1074,7 @@ and checks each agent's permissions.
 
 ### Give teammates access to more repositories
 
-Without `forge.access`, the first team repository keeps its default access. Later
+Without `git_host.access`, the first team repository keeps its default access. Later
 imports stay under **owner**. To add a second team repository, list both aliases in your
 sandbox settings. Pass those settings to the import command:
 
@@ -1083,7 +1083,7 @@ sandbox settings. Pass those settings to the import command:
 ```
 
 ```yaml
-forge:
+git_host:
   access:
     repositories:
       my-app:
@@ -1114,7 +1114,7 @@ reports the wrong permissions, Campo leaves the grant alone. Run `./campo sandbo
 to restore the approved grant. After three failed repair attempts in a row, the guest
 files one issue for the Paperclip owner.
 
-To stop automatic checks and repairs, set `forge.access.self_heal: false` in your
+To stop automatic checks and repairs, set `git_host.access.self_heal: false` in your
 sandbox YAML and apply it. The switch defaults to `true`, and you can set it without
 repository rules. Doctor still reads `private/access/status.json` and reports when
 automatic checks stay off. The delivery timer keeps its separate Forgejo credential with
@@ -1159,14 +1159,13 @@ or pushes.
 delivery:
   reviewer_pool: qa # the routing pool whose available members review heads
   lead: <agent-id> # the agent handed an approved head; defaults to the project lead
-  stall_after: 24 # hours of silence before the first chase
-  token_file: ../secrets/forgejo-read.token # read-scoped Forgejo credential
+  sla_hours: 24 # hours of silence before the first chase
+  token_file: ../secrets/forgejo-read.token # read-scoped Git host credential
   enabled: true # optional; false stops and removes the timer
 ```
 
-`reviewer_pool` must name a pool of an enabled `routing` block. Campo retires
-`delivery.reviewer` and `delivery.pool` (agent IDs) and refuses them with a clear
-message: move the reviewers into the pool by role and seniority instead.
+`reviewer_pool` must name a pool of an enabled `routing` block, using role-pool routing
+rather than raw agent IDs.
 
 The operator stages the credential file for Campo to read at apply time; nothing here
 writes to Forgejo, so a read-scoped token is enough. See `docs/forgejo-delivery.md` for

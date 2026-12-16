@@ -260,7 +260,7 @@ def doctor_result(private: Path, lead: str | None, now: int) -> Result:
     if row.get("enabled") is False:
         detail, fix = (
             "automatic repair disabled",
-            "Enable forge.access.self_heal and apply for fresh checks.",
+            "Enable git_host.access.self_heal and apply for fresh checks.",
         )
     # Allow two 15-minute timer intervals (1800 s) before treating the saved
     # status as stale so one tick skipped by a concurrent apply lock does not

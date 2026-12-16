@@ -29,7 +29,7 @@
               "enum": ["none", "read-only"],
               "default": "none"
             },
-            "forgejo": {
+            "git_host": {
               "const": false,
               "default": false
             }

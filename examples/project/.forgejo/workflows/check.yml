@@ -1,4 +1,4 @@
-# The offline check gate for a project repository you own (CAM-243).
+# The offline check gate for a project repository you own.
 #
 # Same three jobs as Campo's own `check.yml`: a network lane fetches the exact
 # commit and its locked wheels, an offline lane runs the command, and a network

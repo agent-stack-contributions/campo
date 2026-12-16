@@ -1,4 +1,4 @@
-"""The `campo-merge` Forgejo account behind `delivery.autonomous_merge` (CAM-79).
+"""The `campo-merge` Forgejo account behind `delivery.autonomous_merge`.
 
 One non-admin account on the sandbox Forgejo, write on the admitted repository
 only, with a token scoped `write:repository` and `read:user`. It needs no
