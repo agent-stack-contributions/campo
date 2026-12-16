@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from control_plane.routing import router, selector
+from control_plane.routing import router, selector, standby
 
 Call = Callable[..., Any]
 
@@ -38,6 +38,7 @@ class Roster:
     members: tuple[str, ...] = ()  # eligible members, any availability
     ranked: tuple[str, ...] = ()  # available members, best first
     out: Mapping[str, str] = field(default_factory=dict)  # agent id -> "who: why"
+    standby: str = ""  # the pool's standby agent id, when one is available
 
     def choose(self, author: str = "", asked: tuple[str, ...] = ()) -> Choice:
         """Pick the reviewer: a requested one if free, else the best available."""
@@ -47,6 +48,8 @@ class Roster:
         for agent in self.ranked:
             if agent != author:
                 return Choice(agent)
+        if self.standby and self.standby != author:
+            return Choice(self.standby)
         return Choice(
             waiting=tuple(
                 self.out[agent]
@@ -72,11 +75,17 @@ def build(
         raise ValueError(f"reviewer_pool {pool} is not a routing pool")
     moment = now or datetime.now(UTC)
     facts = router.gather(api, router.Place(company), routing, moment)
+    # `rows` still holds the standby (the handoff needs to find it), so it is
+    # dropped here: `free` is primaries only and the standby is chosen below,
+    # and only when no primary is free.
     rows = facts.members.get(pool, [])
-    # Availability is the router's ledger. A reviewer's own open-ticket cap is not
-    # applied: review is short work, and a full cap would stall every pull request.
+    held = standby.model(routing, pool)
+    primaries = [a for a in rows if not standby.is_standby(a, held)]
+    # Availability is the router's ledger. A reviewer's own open-ticket cap is
+    # not applied: review is short work, and a full cap would stall every pull
+    # request.
     free = sorted(
-        (agent for agent in rows if str(agent["id"]) not in facts.unavailable),
+        (agent for agent in primaries if str(agent["id"]) not in facts.unavailable),
         key=lambda agent: (
             facts.open.get(str(agent["id"]), 0),
             selector.SENIORITY_RANK.get(agent["metadata"][router.SENIORITY], 0),
@@ -86,8 +95,9 @@ def build(
     out = {
         str(agent["id"]): f"{router.identity_of(agent)}: "
         f"{facts.unavailable[str(agent['id'])].reason}"
-        for agent in rows
-        if str(agent["id"]) in facts.unavailable
+        for agent in facts.by_id.values()
+        if (agent.get("metadata") or {}).get(router.ROLE) == pool
+        and str(agent["id"]) in facts.unavailable
     }
     # An agent outside the pool (an author) can be cooling too; name it by id.
     for who, state in facts.unavailable.items():
@@ -100,4 +110,5 @@ def build(
         members=tuple(str(agent["id"]) for agent in rows),
         ranked=tuple(str(agent["id"]) for agent in free),
         out=out,
+        standby=standby.standby_agent(pool, routing, facts) or "",
     )

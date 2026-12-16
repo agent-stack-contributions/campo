@@ -47,6 +47,7 @@ def test_pools_parse_with_their_defaults(tmp_path):
     assert result["enabled"] is True
     assert result["pools"]["engineer"] == {
         "models": ["local", "gateway"],
+        "standby": "",
         "default_tier": "senior",
         "max_open": {"junior": 2, "standard": 3, "senior": 3},
     }
@@ -388,3 +389,112 @@ def test_only_a_keyless_route_is_probed_as_a_local_endpoint(tmp_path):
     local = parsed(tmp_path)["local"]
     assert set(local) == {"local"}
     assert local["local"].endswith(":18818/v1")
+
+
+def test_a_pool_parses_an_optional_standby_model(tmp_path):
+    block = {
+        "enabled": True,
+        "pools": {
+            "engineer": {"models": ["local"], "standby": "gateway"},
+        },
+    }
+    result = parsed(tmp_path, block)
+    assert result["pools"]["engineer"]["standby"] == "gateway"
+
+
+def test_a_standby_must_be_a_catalog_model(tmp_path):
+    block = {
+        "enabled": True,
+        "pools": {"engineer": {"models": ["local"], "standby": "nope"}},
+    }
+    with pytest.raises(ValueError, match="standby must name a model"):
+        parsed(tmp_path, block)
+
+
+def test_a_standby_cannot_duplicate_a_primary_model(tmp_path):
+    block = {
+        "enabled": True,
+        "pools": {"engineer": {"models": ["local"], "standby": "local"}},
+    }
+    with pytest.raises(ValueError, match="already a primary model"):
+        parsed(tmp_path, block)
+
+
+def test_parse_resets_at_normalizes_milliseconds_and_rejects_bad_lengths():
+    from datetime import UTC, datetime
+
+    from control_plane.routing import availability as av
+
+    # 13-digit Unix milliseconds normalize cleanly to the exact second.
+    ms_text = '{"type":"usage_limit_reached","resets_at":1797653303000}'
+    assert av.parse_resets_at(ms_text) == datetime.fromtimestamp(1797653303, tz=UTC)
+    # 11-, 12-, and 14-digit values are rejected rather than pausing forever.
+    for bad in ("17976533030", "179765330300", "17976533030000"):
+        assert (
+            av.parse_resets_at(f'{{"type":"usage_limit_reached","resets_at":{bad}}}')
+            is None
+        )
+
+
+def test_failed_pause_or_resume_does_not_mutate_metadata():
+    from datetime import UTC, datetime
+
+    from control_plane.routing import availability as av
+
+    calls: list[tuple[str, str]] = []
+
+    def failing_api(path: str, _body: object = None, method: str = "GET") -> None:
+        calls.append((method, path))
+        if path.endswith(("/pause", "/resume")):
+            raise RuntimeError("transient 503")
+
+    now = datetime(2026, 12, 16, 0, 0, tzinfo=UTC)
+    agents = [
+        {
+            "id": "a-err",
+            "status": "error",
+            "errorReason": '{"type":"usage_limit_reached","resets_at":1797653303}',
+            "metadata": {},
+        },
+        {
+            "id": "a-paused",
+            "status": "paused",
+            "metadata": {
+                av.PAUSE_REASON: av.QUOTA,
+                av.RESUMES_AT: "2026-12-15T00:00:00Z",
+            },
+        },
+    ]
+    result = av.reconcile_pauses(failing_api, agents, now)
+    assert result["a-err"].startswith("failed:")
+    assert result["a-paused"].startswith("failed:")
+    # Neither agent received a PATCH before its pause/resume POST succeeded.
+    assert all(method != "PATCH" for method, _ in calls)
+
+
+def test_pause_rolls_back_via_resume_when_metadata_patch_fails():
+    from datetime import UTC, datetime
+
+    from control_plane.routing import availability as av
+
+    calls: list[tuple[str, str]] = []
+
+    def patch_fails(path: str, _body: object = None, method: str = "GET") -> None:
+        calls.append((method, path))
+        if method == "PATCH":
+            raise RuntimeError("patch failed")
+
+    now = datetime(2026, 12, 16, 0, 0, tzinfo=UTC)
+    agent = {
+        "id": "a-err",
+        "status": "error",
+        "errorReason": '{"type":"usage_limit_reached","resets_at":1797653303}',
+        "metadata": {},
+    }
+    result = av.reconcile_pauses(patch_fails, [agent], now)
+    assert result["a-err"].startswith("failed:")
+    assert calls == [
+        ("POST", "/api/agents/a-err/pause"),
+        ("PATCH", "/api/agents/a-err"),
+        ("POST", "/api/agents/a-err/resume"),
+    ]
