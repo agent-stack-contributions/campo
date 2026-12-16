@@ -30,7 +30,7 @@ SYNC_SECONDS = 30
 PUBLISHED_RECORDS = ("objective-", "decision-", "commitment-")
 
 
-class Board:
+class Board:  # pylint: disable=too-many-instance-attributes
     port = 3100
     meeting_parent: str | None = None
 

@@ -1,4 +1,4 @@
-"""Verify the pylint and import-linter gates that run over control_plane/."""
+"""Verify the pylint and import-linter gates that run over control_plane/ and components/."""
 
 import configparser
 import importlib.util
@@ -17,7 +17,15 @@ PYLINT_FINDING = re.compile(
     r"^(?P<path>[^:]+\.py):\d+:\d+: (?P<code>[A-Z]\d{4}): .*\((?P<symbol>[a-z][a-z0-9-]*)\)$"
 )
 
-PYLINT_TARGET = "control_plane"
+
+def pylint_targets() -> list[str]:
+    """Return ``control_plane`` plus every component Python file."""
+    components = sorted(
+        str(path.relative_to(REPO_ROOT))
+        for path in (REPO_ROOT / "components").rglob("*.py")
+        if not any(part.startswith(".") or part == "__pycache__" for part in path.parts)
+    )
+    return ["control_plane", *components]
 
 
 def allowlist() -> set[str]:
@@ -40,7 +48,7 @@ def pylint_findings() -> set[str]:
             "--rcfile",
             "pyproject.toml",
             "--score=n",
-            PYLINT_TARGET,
+            *pylint_targets(),
         ],
         capture_output=True,
         text=True,
@@ -91,6 +99,7 @@ def test_the_pylint_allowlist_only_shrinks():
 
 
 def test_pylint_over_control_plane_matches_the_allowlist():
+    """Keep every control_plane/ and components/ module free of new pylint debt."""
     assert importlib.util.find_spec("pylint") is not None, (
         "pylint is missing, so the gate is off: install requirements-dev.txt"
     )

@@ -374,6 +374,10 @@ def test_board_governance_playbook_path_and_sources_exist(tmp_path, monkeypatch)
             assert resolved.is_file(), f"Missing copy source: {resolved}"
             checked.append(resolved.name)
     assert "board_governance.py" in checked
+    assert {
+        path.name
+        for path in (install.ROOT / "components/governance/board").glob("*.py")
+    } <= set(checked)
     assert "agent-organization-control.service" in checked
 
     invoked = []

@@ -15,7 +15,7 @@ from http.client import HTTPSConnection
 from typing import Any
 from urllib.parse import urlencode
 
-from ad_hoc import FOLLOWUP_PREFIX
+import board_zulip_publish
 from board_governance import BALLOTS, HEADERS, Governance, read, rows, topic_link
 from control import (
     Control,
@@ -68,8 +68,6 @@ class ZulipAuthority:
         certificate: str,
         paperclip: str,
     ) -> None:
-        self.layout = layout
-        self.control = control
         self.governance = Governance(control, layout)
         self.auth = (
             "Basic "
@@ -79,6 +77,14 @@ class ZulipAuthority:
         self.lock = threading.Lock()
         self.users = {actor: int(user) for user, actor in layout["accounts"].items()}
         self.paperclip = paperclip.rstrip("/")
+
+    @property
+    def control(self) -> Control:
+        return self.governance.control
+
+    @property
+    def layout(self) -> dict[str, Any]:
+        return self.governance.layout
 
     def api(self, path: str, method: str = "GET", **fields: Any) -> Any:
         encoded = urlencode(fields)
@@ -353,177 +359,7 @@ class ZulipAuthority:
             event(db, "board-executor", route, key, action)
 
     def publish(self) -> Any:
-        channel = self.layout["channel"]
-        items = {item["id"]: item for item in self.project("board-item")}
-        motions = self.project("board-motion")
-        self.publish_motions(channel, motions)
-        self.publish_meetings(channel)
-        self.publish_minutes(channel, items, motions)
-
-    def publish_meetings(self, channel: int) -> None:
-        for session in self.project("board-session"):
-            if not session.get("ad_hoc"):
-                continue
-            key = session["id"]
-            if session["state"] == "open" and not self.saved(
-                "board-publication", f"{key}:open"
-            ):
-                lead = self.layout["meeting_lead"]
-                roster = self.control.policy["actors"]
-                heads = ", ".join(
-                    f"{roster[seat]['name']} (Zulip ID {self.users[seat]})"
-                    for seat in sorted(self.governance.heads)
-                )
-                secretary = self.layout["meeting_secretary_id"]
-                seat = self.layout["accounts"][str(secretary)]
-                name = roster[seat]["name"]
-                message = self.post(
-                    channel,
-                    session["topic"],
-                    f"{self.mention(lead)} Please lead this discussion. Invite the "
-                    f"heads to respond here: {heads}. Use a Zulip mention when asking "
-                    "someone to take a turn. Ask the secretary for minutes when ready "
-                    f"to close: {name} (Zulip ID {secretary}).",
-                )
-                self.write("board-publication", f"{key}:open", message)
-            if session["state"] == "closed" and not self.saved(
-                "board-publication", f"{key}:minutes"
-            ):
-                self.publish_meeting_close(channel, session)
-
-    def mention(self, seat: str) -> str:
-        name = self.control.policy["actors"][seat]["name"]
-        return f"@**{name}|{self.users[seat]}**"
-
-    def publish_meeting_close(self, channel: int, session: dict[str, Any]) -> None:
-        key = session["id"]
-        url = topic_link(
-            self.layout["web_url"],
-            channel,
-            session["topic"],
-            session["minutes_message"],
-        )
-        body = f"**Meeting closed** · [Secretary's minutes]({url})"
-        if "assignee" in session:
-            with closing(self.control.connect()) as db:
-                delivered = db.execute(
-                    "SELECT delivered FROM outbox WHERE id=?",
-                    (FOLLOWUP_PREFIX + key,),
-                ).fetchone()
-            if not delivered or not delivered[0]:
-                return
-            issue = delivered[0]
-            body += f" · [Paperclip {issue}]({self.paperclip}/issues/{issue})"
-        message = self.post(channel, session["topic"], body)
-        self.write("board-publication", f"{key}:minutes", message)
-
-    def publish_motions(self, channel: int, motions: list[dict[str, Any]]) -> None:
-        for motion in motions:
-            state = motion["state"]
-            marker = f"{motion['id']}:{state}"
-            if self.saved("board-publication", marker):
-                continue
-            if state == "voting":
-                body = (
-                    f"**Motion**\n\n{motion['motion']}\n\n**Alternative**\n\n{motion['alternatives']}\n\n"
-                    "Standing heads can post `Vote approve`, `Vote decline` or `Vote abstain` on its own line "
-                    f"in a separate message. The board needs {self.governance.approvals_required} approvals. "
-                    f"Voting closes when all {len(self.governance.heads)} heads vote or at {motion['deadline']}."
-                )
-                if motion["week"].startswith("meeting-"):
-                    discussion = topic_link(
-                        self.layout["web_url"], channel, motion["topic"]
-                    )
-                    head_mentions = " ".join(
-                        self.mention(seat) for seat in sorted(self.governance.heads)
-                    )
-                    body += f"\n\n{head_mentions}\n[Meeting discussion]({discussion})"
-            elif state == "superseded":
-                body = f"**Superseded.** {motion['amendment_reason']} Please vote in the new revision."
-            else:
-                roster = self.control.policy["actors"]
-                votes = {row["seat"]: row["vote"] for row in motion["ballots"]}
-                ballots = "\n".join(
-                    f"- {roster[seat]['name']} · {votes.get(seat, 'no ballot')}"
-                    for seat in sorted(roster)
-                    if seat in self.layout["standing_heads"]
-                )
-                body = f"**Decision · {state.capitalize()}**\n\n{motion['motion']}\n\n{ballots}"
-                if state == "owner decision":
-                    body += "\n\nThe board recommends this proposal. It still requires the owner's decision."
-                if motion.get("owner_reason"):
-                    body += f"\n\n**Owner's reason**\n\n{motion['owner_reason']}"
-            message = self.post(channel, motion["vote_topic"], body)
-            self.write("board-publication", marker, message)
-
-    def publish_minutes(
-        self, channel: int, items: dict[str, Any], motions: list[dict[str, Any]]
-    ) -> None:
-        for session in self.project("board-session"):
-            marker = f"{session['id']}:minutes"
-            if (
-                session.get("ad_hoc")
-                or session["state"] != "closed"
-                or self.saved("board-publication", marker)
-            ):
-                continue
-            decisions = []
-            pending = False
-            for entry in session["agenda"]:
-                item = items[entry["id"]]
-                latest = next(
-                    (
-                        motion
-                        for motion in reversed(motions)
-                        if motion["item"] == item["id"]
-                        and motion["week"] == session["id"]
-                    ),
-                    None,
-                )
-                if latest:
-                    url = topic_link(
-                        self.layout["web_url"], channel, latest["vote_topic"]
-                    )
-                    line = f"- [{item['title']}]({url}) · {latest['state']}"
-                    action = self.saved("board-action", latest["id"])
-                    if action:
-                        with closing(self.control.connect()) as db:
-                            delivered = db.execute(
-                                "SELECT delivered FROM outbox WHERE id=?",
-                                (f"commitment-board-{latest['id']}",),
-                            ).fetchone()
-                        if (
-                            action["state"] == "approved"
-                            or not delivered
-                            or not delivered[0]
-                        ):
-                            pending = True
-                        else:
-                            issue = f"[{delivered[0]}]({self.paperclip}/issues/{delivered[0]})"
-                            line += (
-                                f" · {issue} · {action['state']}: {action['result']}"
-                            )
-                    decisions.append(line)
-                else:
-                    decisions.append(
-                        f"- {item['title']} · {item.get('discussion_outcome', 'discussion complete')}"
-                    )
-            if pending:
-                continue
-            body = "**Final decisions and follow-ups**\n\n" + (
-                "\n".join(decisions) or "No items were ready for the board."
-            )
-            post = self.post(channel, session["topic"], body)
-            if session["agenda"]:
-                page = topic_link(
-                    self.layout["web_url"], channel, session["topic"], post
-                )
-                self.dm(
-                    self.users["chair"],
-                    f"[Board decisions and follow-ups]({page})\n\n"
-                    + "\n".join(decisions),
-                )
-            self.write("board-publication", marker, post)
+        return board_zulip_publish.publish(self)
 
     def synchronize(self) -> None:
         with self.lock:

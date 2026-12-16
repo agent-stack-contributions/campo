@@ -36,9 +36,15 @@
       loop:
         - ad_hoc.py
         - board_governance.py
+        - board_spec.py
+        - board_voting.py
         - board_zulip.py
+        - board_zulip_publish.py
         - bridge.py
         - control.py
+        - control_governance.py
+        - control_operations.py
+        - control_store.py
       notify: Restart board governance
 
     - name: Install board policy, layout, and trusted Zulip certificate

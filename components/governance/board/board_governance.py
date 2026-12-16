@@ -2,233 +2,103 @@
 
 from __future__ import annotations
 
-import json
-import re
 import sqlite3
 from contextlib import closing
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, datetime
 from typing import Any
-from urllib.parse import quote, urlsplit
 from zoneinfo import ZoneInfo
 
 import ad_hoc
+import board_voting
+from board_spec import (
+    ACTIONS as ACTIONS,
+)
+from board_spec import (
+    ALTERNATIVE_LIMIT as ALTERNATIVE_LIMIT,
+)
+from board_spec import (
+    BALLOTS as BALLOTS,
+)
+from board_spec import (
+    HEADERS as HEADERS,
+)
+from board_spec import (
+    ITEM_TYPES as ITEM_TYPES,
+)
+from board_spec import (
+    MOTION_LIMIT as MOTION_LIMIT,
+)
+from board_spec import (
+    PROPOSAL_FIELDS as PROPOSAL_FIELDS,
+)
+from board_spec import (
+    ZULIP_TOPIC_LIMIT as ZULIP_TOPIC_LIMIT,
+)
+from board_spec import (
+    calendar as calendar,
+)
+from board_spec import (
+    conveners as conveners,
+)
+from board_spec import (
+    fields as fields,
+)
+from board_spec import (
+    following_board as following_board,
+)
+from board_spec import (
+    link as link,
+)
+from board_spec import (
+    read as read,
+)
+from board_spec import (
+    rows as rows,
+)
+from board_spec import (
+    short_topic as short_topic,
+)
+from board_spec import (
+    specification as specification,
+)
+from board_spec import (
+    topic_link as topic_link,
+)
+from board_spec import (
+    vote_deadline as vote_deadline,
+)
 from control import (
     Control,
     Rejected,
     board_heads,
-    canon,
     exact,
     ident,
     load,
-    new,
-    output,
     require,
     store,
     text,
 )
 
-BALLOTS = {"Vote approve": "yes", "Vote decline": "no", "Vote abstain": "abstain"}
-HEADERS = {
-    "Agenda proposal",
-    "Expert session",
-    "Amend motion",
-    "Close expert session",
-    "Chair decision",
-} | ad_hoc.HEADERS
-ACTIONS = {"none", "reserved", "tool-promote", "delegate", "resolve-expert-topic"}
-ITEM_TYPES = {"decision", "discussion", "information"}
-ZULIP_TOPIC_LIMIT = 60
-# Both meeting types publish the same Zulip ballot. Keep the motion and
-# alternative short enough to read with the voting instructions and mentions.
-# Before raising these limits, test ballot publication and amendment with both
-# fields full and all heads mentioned.
-MOTION_LIMIT = 460
-ALTERNATIVE_LIMIT = 400
-
-
-def calendar(week: str, zone: ZoneInfo) -> Any:
-    day = date.fromisoformat(week)
-    require(day.weekday() == 0, "the ordinary board date must be a Monday")
-    session = datetime.combine(day, time(9), zone)
-    cutoff = datetime.combine(day - timedelta(days=4), time(17), zone)
-    return cutoff, session - timedelta(days=3), session
-
-
-def following_board(now: datetime, zone: ZoneInfo) -> Any:
-    day = now.astimezone(zone).date()
-    monday = day + timedelta(days=(-day.weekday()) % 7)
-    if now >= datetime.combine(monday, time(9), zone):
-        monday += timedelta(days=7)
-    return monday.isoformat()
-
-
-def vote_deadline(now: datetime, zone: ZoneInfo) -> Any:
-    local = now.astimezone(zone)
-    candidate = local.date() + timedelta(days=1)
-    while candidate.weekday() >= 5:
-        candidate += timedelta(days=1)
-    return datetime.combine(candidate, time(9), zone).isoformat()
-
-
-def read(db: sqlite3.Connection, kind: str, key: str) -> Any:
-    row = db.execute(
-        "SELECT body FROM records WHERE kind=? AND id=?", (kind, key)
-    ).fetchone()
-    return json.loads(row[0]) if row else None
-
-
-def rows(db: sqlite3.Connection, kind: str) -> Any:
-    return [
-        json.loads(row[0])
-        for row in db.execute(
-            "SELECT body FROM records WHERE kind=? ORDER BY rowid", (kind,)
-        )
-    ]
-
-
-def fields(content: str, header: Any, allowed: Any, required: Any) -> Any:
-    lines = [row.strip() for row in content.splitlines() if row.strip()]
-    require(lines and lines[0] == header, "unknown board request")
-    result = {}
-    for line in lines[1:]:
-        key, separator, value = line.partition(":")
-        require(
-            separator and key in allowed and key not in result,
-            "unknown or repeated board field",
-        )
-        result[key] = value.strip()
-    require(set(required) <= result.keys(), "missing required board field")
-    return result
-
-
-def link(value: Any, zulip_url: Any) -> Any:
-    parsed = urlsplit(value)
-    origin = urlsplit(zulip_url)
-    require(
-        (parsed.scheme, parsed.netloc) == (origin.scheme, origin.netloc)
-        and parsed.path == "/"
-        and not parsed.query
-        and not any(c.isspace() for c in value)
-        and re.fullmatch(
-            r"narrow/channel/[\w.%/-]+/(?:near|with)/[1-9][0-9]*", parsed.fragment
-        ),
-        "evidence must be a link to a message in this Zulip organization",
-    )
-    return value
-
-
-def topic_link(origin: Any, channel: int, topic: Any, message: Any = None) -> Any:
-    encoded = quote(topic, safe="").replace(".", ".2E").replace("%", ".")
-    return f"{origin}/#narrow/channel/{channel}/topic/{encoded}" + (
-        f"/near/{message}" if message else ""
-    )
-
-
-def short_topic(prefix: str, title: str) -> Any:
-    return (prefix + title)[:ZULIP_TOPIC_LIMIT].rstrip()
-
-
-def conveners(policy: dict[str, Any]) -> set[str]:
-    return board_heads(policy) | {
-        name
-        for name, seat in policy["actors"].items()
-        if seat["kind"] in {"chair", "chief"}
-    }
-
-
-def specification(
-    values: Any, policy: dict[str, Any], author: str, *, existing_owner: Any = None
-) -> Any:
-    owner = ident(values.get("Owner", existing_owner or author))
-    require(owner in conveners(policy), "invalid accountable owner")
-    kind = values.get("Kind", "decision")
-    require(kind in ITEM_TYPES, "kind must be decision, discussion or information")
-    route = values.get("Action", "none" if kind != "decision" else "reserved")
-    require(
-        route in ACTIONS and (kind == "decision" or route == "none"),
-        "unknown action for this item",
-    )
-    require(
-        route in {"none", "reserved"} or owner == author,
-        "the accountable owner must submit or amend an executable motion",
-    )
-    arguments = json.loads(values.get("Arguments", "{}"))
-    require(isinstance(arguments, dict), "action arguments must be a JSON object")
-    if route in {"none", "reserved"}:
-        exact(arguments, "")
-    elif route == "resolve-expert-topic":
-        exact(arguments, "session")
-        ident(arguments["session"])
-    elif route == "tool-promote":
-        exact(arguments, "id artifact")
-        ident(arguments["id"])
-        require(
-            bool(re.fullmatch(r"[a-f0-9]{64}", arguments["artifact"])),
-            "exact artifact required",
-        )
-    else:
-        exact(arguments, "id objective role instruction")
-        for key in ("id", "objective", "role"):
-            ident(arguments[key])
-        arguments["instruction"] = text(arguments["instruction"])
-    affected = [
-        ident(value.strip())
-        for value in values.get("Affected", "").split(",")
-        if value.strip()
-    ]
-    require(
-        len(set(affected)) == len(affected)
-        and set(affected) <= policy["department_hosts"].keys(),
-        "use named departments in Affected",
-    )
-    require(
-        route in {"none", "reserved"}
-        or (values.get("Motion") and values.get("Review") and values.get("Success")),
-        "an executable motion needs a motion, review point and completion check",
-    )
-    return {
-        "kind": kind,
-        "owner": owner,
-        "affected": affected,
-        "route": route,
-        "arguments": arguments,
-        "motion": text(values.get("Motion") or values["Question"], MOTION_LIMIT),
-        "alternatives": text(values["Alternatives"], ALTERNATIVE_LIMIT)
-        if values.get("Alternatives")
-        else "",
-        "review": text(values["Review"], 120) if values.get("Review") else "",
-        "success": text(values["Success"], 240) if values.get("Success") else "",
-    }
-
-
-PROPOSAL_FIELDS = {
-    "Title",
-    "Question",
-    "Why now",
-    "Evidence",
-    "Source",
-    "Kind",
-    "Owner",
-    "Affected",
-    "Motion",
-    "Alternatives",
-    "Action",
-    "Arguments",
-    "Review",
-    "Success",
-}
-
 
 class Governance:
     def __init__(self, control: Control, layout: dict[str, Any]) -> None:
         self.control = control
-        self.policy = control.policy
         self.layout = layout
         self.zone = ZoneInfo(layout["timezone"])
-        self.heads = board_heads(self.policy)
-        self.conveners = conveners(self.policy)
-        self.runner = layout["runner_actor"]
-        self.approvals_required = len(self.heads) // 2 + 1
+        self.heads = board_heads(control.policy)
+        self.conveners = conveners(control.policy)
+
+    @property
+    def policy(self) -> dict[str, Any]:
+        return self.control.policy
+
+    @property
+    def runner(self) -> Any:
+        return self.layout["runner_actor"]
+
+    @property
+    def approvals_required(self) -> int:
+        return len(self.heads) // 2 + 1
 
     def ingest(self, message: Any) -> Any:
         """The caller fetches the message from Zulip. No client supplies a sender or a ballot body."""
@@ -489,133 +359,17 @@ class Governance:
     def motion(
         self, db: sqlite3.Connection, actor: Any, body: Any, now: datetime
     ) -> Any:
-        require(actor == self.runner, "trusted meeting runner required")
-        exact(body, "id result")
-        item = load(db, "board-item", ident(body["id"]))
-        if item.get("motion_id"):
-            return load(db, "board-motion", item["motion_id"])
-        if item.get("discussion_outcome"):
-            return item
-        require(item["state"] == "scheduled", "scheduled agenda item required")
-        session = load(db, "board-session", item["week"])
-        require(session["state"] == "open", "meeting is not open")
-        require(
-            body["result"] in {"vote", "discussed", "deferred"}, "invalid agenda result"
-        )
-        if item["kind"] != "decision" or body["result"] != "vote":
-            item["discussion_outcome"] = body["result"]
-            item["state"] = "discussed" if body["result"] == "discussed" else "queued"
-            store(db, "board-item", item["id"], item)
-            self.finish_session(db, item["week"])
-            return item
-        revisions = [
-            row["revision"]
-            for row in rows(db, "board-motion")
-            if row["item"] == item["id"]
-        ]
-        return self.open_motion(db, item, now, max(revisions, default=0) + 1)
+        return board_voting.motion(self, db, actor, body, now)
 
     def open_motion(
         self, db: sqlite3.Connection, item: Any, now: datetime, revision: Any
     ) -> Any:
-        motion = {
-            **{
-                key: item[key]
-                for key in (
-                    "title",
-                    "topic",
-                    "owner",
-                    "affected",
-                    "motion",
-                    "alternatives",
-                    "route",
-                    "arguments",
-                    "review",
-                    "success",
-                )
-            },
-            "id": f"{item['id']}-r{revision}",
-            "item": item["id"],
-            "revision": revision,
-            "week": item["week"],
-            "vote_topic": short_topic(
-                f"Vote {revision} | {item['message']} | ", item["title"]
-            ),
-            "opened": now.isoformat(timespec="seconds"),
-            "deadline": vote_deadline(now, self.zone),
-            "state": "voting",
-        }
-        new(db, "board-motion", motion["id"])
-        store(db, "board-motion", motion["id"], motion)
-        item["motion_id"] = motion["id"]
-        store(db, "board-item", item["id"], item)
-        return motion
+        return board_voting.open_motion(self, db, item, now, revision)
 
     def amend(
         self, db: sqlite3.Connection, author: str, message: Any, now: datetime
     ) -> Any:
-        data = fields(
-            message["content"],
-            "Amend motion",
-            {
-                "Motion",
-                "Reason",
-                "Action",
-                "Arguments",
-                "Review",
-                "Success",
-                "Alternatives",
-                "Evidence",
-                "Source",
-            },
-            ("Motion", "Reason"),
-        )
-        old = next(
-            (
-                row
-                for row in rows(db, "board-motion")
-                if row["vote_topic"] == message["subject"]
-            ),
-            None,
-        )
-        if old is None:
-            raise Rejected("motion cannot be amended")
-        require(
-            old["state"] == "voting"
-            and author in {old["owner"], "chair", "chief-of-staff"}
-            and now <= datetime.fromisoformat(old["deadline"]),
-            "motion cannot be amended",
-        )
-        require(
-            (read(db, "board-publication", f"{old['id']}:voting") or float("inf"))
-            < message["id"],
-            "the motion has not been published for amendment",
-        )
-        item = load(db, "board-item", old["item"])
-        if item.get("ad_hoc"):
-            require(
-                not {"Action", "Arguments"} & data.keys(),
-                "authorize an ad hoc follow-up when you close the meeting",
-            )
-        values = {
-            "Owner": old["owner"],
-            "Affected": ",".join(old["affected"]),
-            "Action": old["route"],
-            "Arguments": canon(old["arguments"]),
-            "Review": old["review"],
-            "Success": old["success"],
-            "Alternatives": old["alternatives"],
-            "Question": item["question"],
-            **data,
-        }
-        item.update(specification(values, self.policy, author))
-        if "Evidence" in data:
-            item["evidence"] = text(data["Evidence"], 500)
-        if "Source" in data:
-            item["source"] = link(data["Source"], self.layout["web_url"])
-        old.update(state="superseded", amendment_reason=text(data["Reason"], 300))
-        store(db, "board-motion", old["id"], old)
-        return self.open_motion(db, item, now, old["revision"] + 1)
+        return board_voting.amend(self, db, author, message, now)
 
     def ballot(
         self,
@@ -625,152 +379,16 @@ class Governance:
         vote: Any,
         now: datetime,
     ) -> Any:
-        require(
-            author in self.heads and message["stream_id"] == self.layout["channel"],
-            "standing board seat required",
-        )
-        motion = next(
-            (
-                row
-                for row in rows(db, "board-motion")
-                if row["vote_topic"] == message["subject"]
-            ),
-            None,
-        )
-        if motion is None:
-            raise Rejected("motion revision is not open for this ballot")
-        require(
-            motion["state"] == "voting"
-            and datetime.fromisoformat(motion["opened"])
-            <= now
-            <= datetime.fromisoformat(motion["deadline"]),
-            "motion revision is not open for this ballot",
-        )
-        require(
-            (read(db, "board-publication", f"{motion['id']}:voting") or float("inf"))
-            < message["id"],
-            "the motion has not been published for voting",
-        )
-        key = f"{motion['id']}:{author}"
-        last = read(db, "board-ballot", key)
-        value = {
-            "motion": motion["id"],
-            "seat": author,
-            "vote": vote,
-            "message": int(message["id"]),
-        }
-        if not last or value["message"] > last["message"]:
-            store(db, "board-ballot", key, value)
-        return value
+        return board_voting.ballot(self, db, message, (author, vote), now)
 
     def chair_decision(self, db: sqlite3.Connection, author: str, message: Any) -> Any:
-        require(author == "chair", "only the chair can decide a reserved motion")
-        data = fields(
-            message["content"],
-            "Chair decision",
-            {"Decision", "Reason"},
-            ("Decision", "Reason"),
-        )
-        motion = next(
-            (
-                row
-                for row in rows(db, "board-motion")
-                if row["vote_topic"] == message["subject"]
-            ),
-            None,
-        )
-        if motion is None:
-            raise Rejected("this motion is not awaiting a chair decision")
-        require(
-            motion["state"] == "owner decision",
-            "this motion is not awaiting a chair decision",
-        )
-        require(
-            data["Decision"] in {"approve", "decline"},
-            "chair decision must be approve or decline",
-        )
-        motion.update(
-            state=f"owner {data['Decision']}d",
-            owner_reason=text(data["Reason"], 400),
-            owner_message=message["id"],
-        )
-        store(db, "board-motion", motion["id"], motion)
-        return motion
+        return board_voting.chair_decision(db, author, message)
 
     def tally(self, now: datetime) -> Any:
-        with closing(self.control.connect()) as db, db:
-            db.execute("BEGIN IMMEDIATE")
-            for motion in rows(db, "board-motion"):
-                if motion["state"] != "voting":
-                    continue
-                ballots = [
-                    row
-                    for row in rows(db, "board-ballot")
-                    if row["motion"] == motion["id"]
-                ]
-                if len(ballots) < len(self.heads) and now < datetime.fromisoformat(
-                    motion["deadline"]
-                ):
-                    continue
-                yes = sum(row["vote"] == "yes" for row in ballots)
-                no = sum(row["vote"] == "no" for row in ballots)
-                status = "declined" if no >= self.approvals_required else "deferred"
-                if yes >= self.approvals_required:
-                    status = (
-                        "owner decision"
-                        if motion["route"] == "reserved"
-                        else "approved"
-                    )
-                motion.update(state=status, ballots=ballots, closed_at=now.isoformat())
-                store(db, "board-motion", motion["id"], motion)
-                item = load(db, "board-item", motion["item"])
-                item["state"] = (
-                    "queued"
-                    if status == "deferred" and not item.get("ad_hoc")
-                    else status
-                )
-                store(db, "board-item", item["id"], item)
-                if status == "approved" and motion["route"] != "none":
-                    action = {
-                        "id": motion["id"],
-                        "owner": motion["owner"],
-                        "route": motion["route"],
-                        "arguments": motion["arguments"],
-                        "state": "approved",
-                        "affected": motion["affected"],
-                        "topic": topic_link(
-                            self.layout["web_url"],
-                            self.layout["channel"],
-                            motion["vote_topic"],
-                        ),
-                    }
-                    store(db, "board-action", action["id"], action)
-                    output(
-                        db,
-                        f"commitment-board-{motion['id']}",
-                        motion["title"],
-                        "\n".join(
-                            [
-                                motion["motion"],
-                                f"Accountable owner: {self.policy['actors'][motion['owner']]['name']}",
-                                f"Review point: {motion['review']}",
-                                f"Completion check: {motion['success']}",
-                                f"Zulip discussion and vote: {action['topic']}",
-                            ]
-                        ),
-                    )
-                self.finish_session(db, item["week"])
+        return board_voting.tally(self, now)
 
     def finish_session(self, db: sqlite3.Connection, week: str) -> Any:
-        session = load(db, "board-session", week)
-        if session.get("ad_hoc"):
-            return
-        if all(
-            load(db, "board-item", entry["id"])["state"] != "scheduled"
-            for entry in session["agenda"]
-        ):
-            session["state"] = "closed"
-            store(db, "board-session", week, session)
+        return board_voting.finish_session(db, week)
 
     def snapshot(self) -> Any:
         with closing(self.control.connect()) as db:
