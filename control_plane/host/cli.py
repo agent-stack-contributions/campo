@@ -1,0 +1,292 @@
+"""CLI for connected Linux host deployments (`campo host plan|apply|doctor`)."""
+
+import argparse
+import json
+import os
+import shutil
+import socket
+import subprocess
+import urllib.error
+import urllib.request
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+
+from control_plane.host.config import HostConfig, load
+from control_plane.host.render import pinned_images, render_all
+
+# Short loopback probe timeouts keep `campo host doctor` responsive even when a
+# service is down or not started yet.
+PROBE_TIMEOUT_SECONDS = 3.0
+
+
+@dataclass(frozen=True)
+class CheckResult:
+    component: str
+    check: str
+    ok: bool
+    detail: str
+    fix: str = ""
+
+
+def _http_health(url: str) -> tuple[bool, str]:
+    try:
+        with urllib.request.urlopen(url, timeout=PROBE_TIMEOUT_SECONDS) as resp:  # noqa: S310 -- loopback health check
+            body = resp.read().decode("utf-8", errors="replace")
+            if resp.status == 200:
+                return True, f"HTTP 200 ({body[:60].strip() or 'ok'})"
+            return False, f"HTTP {resp.status}"
+    except (urllib.error.URLError, OSError) as exc:
+        return False, str(exc)
+
+
+def _tcp_open(host: str, port: int) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=PROBE_TIMEOUT_SECONDS):
+            return True
+    except OSError:
+        return False
+
+
+def _git_token_present(config: HostConfig) -> tuple[bool, str]:
+    gp = config.git_provider
+    if gp.token_file is not None:
+        if (
+            gp.token_file.is_file()
+            and gp.token_file.read_text(encoding="utf-8").strip()
+        ):
+            return True, f"token file present ({gp.token_file.name})"
+        return False, f"token file missing or empty ({gp.token_file})"
+    if gp.token_env is not None:
+        if os.environ.get(gp.token_env):
+            return True, f"env {gp.token_env} is set"
+        return False, f"env {gp.token_env} is unset"
+    return False, "no token_env or token_file configured"
+
+
+def run_doctor(config: HostConfig) -> list[CheckResult]:
+    """Check Docker, Paperclip, each Hermes identity, and optional Git provider auth."""
+    results: list[CheckResult] = []
+    docker_bin = shutil.which("docker")
+    results.append(
+        CheckResult(
+            "host",
+            "docker binary",
+            bool(docker_bin),
+            docker_bin or "not found on PATH",
+            "" if docker_bin else "Install Docker Engine with the Compose plugin.",
+        )
+    )
+    if config.hermes.runtime == "host":
+        hermes_bin = shutil.which(config.hermes.executable)
+        results.append(
+            CheckResult(
+                "hermes",
+                "host executable",
+                bool(hermes_bin),
+                hermes_bin or f"{config.hermes.executable} not found on PATH",
+                ""
+                if hermes_bin
+                else "Install Hermes or set hermes.executable in your host config.",
+            )
+        )
+    pc_url = f"http://127.0.0.1:{config.paperclip.port}/api/health"
+    ok, detail = _http_health(pc_url)
+    results.append(
+        CheckResult(
+            "paperclip",
+            f"health ({pc_url})",
+            ok,
+            detail,
+            ""
+            if ok
+            else "Run `campo host apply` and inspect Paperclip container logs.",
+        )
+    )
+    for profile in config.hermes.profiles:
+        host = config.hermes.listen_host
+        up = _tcp_open(host, profile.port)
+        results.append(
+            CheckResult(
+                f"hermes:{profile.id}",
+                f"gateway {host}:{profile.port}",
+                up,
+                "listening" if up else "not listening",
+                ""
+                if up
+                else (
+                    f"Check `systemctl --user status campo-hermes-{config.name}-{profile.id}.service`."
+                    if config.hermes.runtime == "host"
+                    else f"Check Docker Compose logs for hermes-{profile.id}."
+                ),
+            )
+        )
+    if config.zulip.enabled:
+        z_url = f"{config.zulip.url}/api/v1/server_settings"
+        z_ok, z_detail = _http_health(z_url)
+        results.append(
+            CheckResult(
+                "zulip",
+                f"server ({z_url})",
+                z_ok,
+                z_detail,
+                ""
+                if z_ok
+                else "Verify the Zulip server is running and reachable from this host.",
+            )
+        )
+    if config.git_provider.kind != "none":
+        tok_ok, tok_detail = _git_token_present(config)
+        results.append(
+            CheckResult(
+                f"git_provider:{config.git_provider.kind}",
+                f"credentials ({config.git_provider.repository})",
+                tok_ok,
+                tok_detail,
+                ""
+                if tok_ok
+                else "Set the configured token_env or create the 0600 token_file.",
+            )
+        )
+    return results
+
+
+def _plan_payload(config: HostConfig) -> dict[str, Any]:
+    images = pinned_images()
+    return {
+        "name": config.name,
+        "state_dir": str(config.state_dir),
+        "paperclip": {
+            "port": config.paperclip.port,
+            "public_url": config.paperclip.public_url,
+            "image": config.paperclip.image or images["paperclip"],
+        },
+        "hermes": {
+            "runtime": config.hermes.runtime,
+            "executable": config.hermes.executable,
+            "listen_host": config.hermes.listen_host,
+            "image": (
+                config.hermes.image or images["hermes_managed"]
+                if config.hermes.runtime == "container"
+                else None
+            ),
+            "profiles": [
+                {
+                    "id": p.id,
+                    "name": p.name,
+                    "role": p.role,
+                    "port": p.port,
+                    "model": f"{p.model.provider}/{p.model.name}",
+                }
+                for p in config.hermes.profiles
+            ],
+        },
+        "zulip": {"enabled": config.zulip.enabled, "url": config.zulip.url},
+        "git_provider": {
+            "kind": config.git_provider.kind,
+            "repository": config.git_provider.repository,
+        },
+    }
+
+
+def _require_bin(name: str) -> str:
+    found = shutil.which(name)
+    if not found:
+        raise RuntimeError(f"Required executable `{name}` was not found on PATH.")
+    return found
+
+
+def _apply_live(config: HostConfig, rendered: dict[str, Any]) -> None:
+    docker = _require_bin("docker")
+    subprocess.run(  # noqa: S603 -- fixed docker compose command
+        [
+            docker,
+            "compose",
+            "-f",
+            rendered["paperclip_compose"],
+            "up",
+            "-d",
+            "--wait",
+        ],
+        check=True,
+    )
+    if config.hermes.runtime == "host":
+        systemctl = _require_bin("systemctl")
+        subprocess.run(  # noqa: S603 -- fixed systemctl command
+            [systemctl, "--user", "daemon-reload"], check=True
+        )
+        for unit in rendered["systemd_units"]:
+            subprocess.run(  # noqa: S603 -- fixed systemctl command
+                [systemctl, "--user", "enable", "--now", unit], check=True
+            )
+    elif rendered["hermes_compose"]:
+        subprocess.run(  # noqa: S603 -- fixed docker compose command
+            [
+                docker,
+                "compose",
+                "-f",
+                rendered["hermes_compose"],
+                "up",
+                "-d",
+                "--wait",
+            ],
+            check=True,
+        )
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="campo host",
+        description="Deploy and check Campo directly on a connected Linux host.",
+    )
+    sub = parser.add_subparsers(dest="action", required=True)
+    for name, help_text in (
+        ("plan", "Validate host YAML and print the deployment plan"),
+        ("apply", "Render configs/units and start Paperclip and Hermes"),
+        ("doctor", "Check host binaries, Paperclip health, and Hermes gateways"),
+    ):
+        cmd = sub.add_parser(name, help=help_text)
+        cmd.add_argument("config", type=Path, help="Path to host YAML configuration")
+        if name == "apply":
+            cmd.add_argument(
+                "--render-only",
+                action="store_true",
+                help="Write files and systemd units without starting services",
+            )
+        if name in ("plan", "doctor"):
+            cmd.add_argument("--json", action="store_true", help="Emit JSON output")
+    return parser
+
+
+def _print_doctor(results: list[CheckResult], *, as_json: bool) -> None:
+    if as_json:
+        print(json.dumps([asdict(r) for r in results], indent=2, sort_keys=True))
+        return
+    for r in results:
+        mark = "OK" if r.ok else "FAIL"
+        print(f"[{mark}] {r.component} | {r.check}: {r.detail}")
+        if not r.ok and r.fix:
+            print(f"       fix: {r.fix}")
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    try:
+        config = load(args.config)
+    except (OSError, ValueError) as exc:
+        parser.exit(2, f"campo host: {exc}\n")
+
+    if args.action == "plan":
+        print(json.dumps(_plan_payload(config), indent=2, sort_keys=True))
+        return
+    if args.action == "apply":
+        rendered = render_all(config)
+        if not args.render_only:
+            _apply_live(config, rendered)
+        print(json.dumps(rendered, indent=2, sort_keys=True))
+        return
+    results = run_doctor(config)
+    _print_doctor(results, as_json=bool(args.json))
+    if any(not r.ok for r in results):
+        raise SystemExit(1)
