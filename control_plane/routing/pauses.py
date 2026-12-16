@@ -40,6 +40,11 @@ MODEL_UNAVAILABLE = "model_unavailable"
 # pause an agent into the far future.
 USAGE_LIMIT = re.compile(r'"type"\s*:\s*"usage_limit_reached"', re.IGNORECASE)
 RESETS_AT = re.compile(r'"resets_at"\s*:\s*(\d{10,13})(?!\d)')
+# Paperclip statuses paused when a local endpoint goes down: `running` members
+# fail on their next model call anyway and `error` members would retry against
+# the dead endpoint. Trade-off: pausing a `running` member cancels its in-flight
+# run; retest live Paperclip pause/resume of a running agent and
+# `tests/test_model_health_availability.py` before changing this set.
 ACTIVE = ("idle", "running", "error")
 
 
