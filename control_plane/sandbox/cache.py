@@ -350,6 +350,12 @@ def hermes_image(variant: str, tag: str, *, cached: bool = False) -> str:
     if not cached:
         pin = pins.get(image_pin_key(name, "IMAGE"), "")
         published = pins.get(image_pin_key(name, "PUBLISHED")) == "1"
+        # Default `auto` mode trades build time for availability by falling back
+        # to local `build.sh` during registry outages; `CAMPO_IMAGE_SOURCE=registry`
+        # fails closed so operators testing registry-only installs never silently
+        # trigger a long local compile. On an air-gapped host without a cached
+        # image, both pull and local build fail because upstream downloads are
+        # unreachable; pre-seed the guest cache before going offline.
         if pin and published and image_source() != "local":
             try:
                 _pull_pinned(
