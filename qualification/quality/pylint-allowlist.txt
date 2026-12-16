@@ -1,4 +1,4 @@
-# pylint allowlist for control_plane/.
+# pylint allowlist for control_plane/ and components/.
 #
 # This list only shrinks. Each line is "<path>:<message-id>" and must match
 # a finding that pylint still reports: tests/test_lint_gates.py fails on an

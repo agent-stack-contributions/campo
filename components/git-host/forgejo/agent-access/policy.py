@@ -35,7 +35,7 @@ def uuid(value: str) -> str:
 
 
 @dataclass(frozen=True)
-class Enrollment:
+class Enrollment:  # pylint: disable=too-many-instance-attributes
     company: str
     project: str
     agent: str
