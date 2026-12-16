@@ -65,6 +65,13 @@ def _local_metered(raw: Row) -> bool:
         details = src.get("costDetails")
         if not isinstance(details, dict):
             details = src.get("cost_details")
+        # Contract with `control_plane/local_meter/pricing.py`
+        # (`CostBreakdown.to_usage_fields`), which writes `power_source` inside
+        # `usage.cost_details`. If the local meter renames or drops this key
+        # without tagging `billingMode`/`billingType = "local_metered"`, local
+        # runs silently misclassify into `api` (when `costUsd` is present) or
+        # `unknown`; update this check and `tests/test_advisory_scorecard.py`
+        # together with the local meter schema.
         if isinstance(details, dict) and "power_source" in details:
             return True
     return False
