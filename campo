@@ -37,6 +37,11 @@ if __name__ == "__main__":
         from control_plane.advisory.telemetry import main as telemetry_main
 
         telemetry_main(sys.argv[2:])
+    elif sys.argv[1:2] == ["advisory-scorecard-live"]:
+        sys.dont_write_bytecode = True
+        from control_plane.advisory.collect import main as collect_main
+
+        collect_main(sys.argv[2:])
     elif sys.argv[1:] in (["-h"], ["--help"]):
         parser = argparse.ArgumentParser(prog="campo", description=__doc__)
         parser.add_argument(
@@ -47,6 +52,7 @@ if __name__ == "__main__":
                 "advisory-trace",
                 "advisory-aggregate",
                 "advisory-telemetry",
+                "advisory-scorecard-live",
             ),
         )
         parser.parse_args()
