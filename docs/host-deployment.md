@@ -104,6 +104,26 @@ Live scorecards and pull-request review sync use the same Git host adapter:
   --repo your-org/your-repo
 ```
 
+## Built-in Campo rules, skills, and review sync
+
+By default (`hermes.include_campo_rules: true`), `./campo host apply` brings the Campo
+operating discipline onto the VM alongside Paperclip and Hermes:
+
+- **Profile rules (`SOUL.md`):** Combines each profile's custom instructions with the
+  Campo reuse-first rule, plain-English writing rule, and role brief (including the
+  four-lens checklist for `role: reviewer`).
+- **Native Hermes skills (`skills.external_dirs`):** Writes `campo-paperclip` (native
+  Paperclip REST API reporting with `X-Paperclip-Run-Id`) and `campo-quality` (reuse and
+  pull-request checklist) into `<state_dir>/skills` and mounts them as `:ro` in
+  `runtime: container`.
+- **Pull-request review sync timer (`delivery:`):** Enable `delivery:` with your
+  Paperclip `company_id`, `project_id`, `reviewer_pool`, and a `0600` `env_file` to
+  install `campo-delivery-<name>.timer` (every two minutes by default). It runs
+  pull-request review sync and role-pool routing against your configured `git_provider`.
+- **Target repositories:** Copy `examples/repository/` (`AGENTS.md`, `GLOSSARY.md`,
+  `.vale.ini`, `.github/pull_request_template.md`, and `.github/workflows/`) into the
+  project repositories your VM team works on.
+
 ## Upgrades and secret preservation
 
 To upgrade Paperclip or apply YAML edits:

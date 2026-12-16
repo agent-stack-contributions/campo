@@ -24,6 +24,13 @@ MIN_PORT = 1024
 MAX_PORT = 65535
 DEFAULT_PAPERCLIP_PORT = 3100
 DEFAULT_HERMES_LISTEN_HOST = "127.0.0.1"
+# Matches Campo's sandbox delivery reconciler cadence (2 minutes): intervals below
+# 1 minute risk overlapping runs or GitHub API rate-limit pressure, while intervals
+# above 60 minutes delay review wakes. Retest against GitHub API quota before lowering.
+MIN_DELIVERY_INTERVAL_MINUTES = 1
+MAX_DELIVERY_INTERVAL_MINUTES = 60
+DEFAULT_DELIVERY_INTERVAL_MINUTES = 2
+DEFAULT_DELIVERY_SLA_HOURS = 24.0
 
 
 @dataclass(frozen=True)
@@ -52,6 +59,10 @@ class HermesConfig:
     profiles: tuple[HermesProfile, ...]
     listen_host: str = DEFAULT_HERMES_LISTEN_HOST
     image: str | None = None
+    # On by default so connected hosts automatically inherit Campo's reuse-first,
+    # plain-English, and four-lens review discipline plus native Hermes skills;
+    # set false only when an operator supplies external rule files instead.
+    include_campo_rules: bool = True
 
 
 @dataclass(frozen=True)
@@ -77,6 +88,19 @@ class GitProviderConfig:
 
 
 @dataclass(frozen=True)
+class DeliveryConfig:  # pylint: disable=too-many-instance-attributes
+    enabled: bool = False
+    company_id: str = ""
+    project_id: str = ""
+    reviewer_pool: str = "reviewer"
+    lead: str = ""
+    interval_minutes: int = DEFAULT_DELIVERY_INTERVAL_MINUTES
+    sla_hours: float = DEFAULT_DELIVERY_SLA_HOURS
+    routing_file: Path | None = None
+    env_file: Path | None = None
+
+
+@dataclass(frozen=True)
 class HostConfig:
     name: str
     state_dir: Path
@@ -84,6 +108,7 @@ class HostConfig:
     hermes: HermesConfig
     zulip: ZulipConfig = field(default_factory=ZulipConfig)
     git_provider: GitProviderConfig = field(default_factory=GitProviderConfig)
+    delivery: DeliveryConfig = field(default_factory=DeliveryConfig)
 
 
 def _mapping(value: Any, allowed: set[str], label: str) -> dict[str, Any]:
@@ -186,7 +211,16 @@ def _parse_profiles(raw: Any, base_dir: Path) -> tuple[HermesProfile, ...]:
 
 def _parse_hermes(raw: Any, base_dir: Path) -> HermesConfig:
     data = _mapping(
-        raw, {"runtime", "executable", "listen_host", "image", "profiles"}, "hermes"
+        raw,
+        {
+            "runtime",
+            "executable",
+            "listen_host",
+            "image",
+            "profiles",
+            "include_campo_rules",
+        },
+        "hermes",
     )
     runtime = data.get("runtime", "host")
     if runtime not in HERMES_RUNTIMES:
@@ -198,6 +232,9 @@ def _parse_hermes(raw: Any, base_dir: Path) -> HermesConfig:
     if any(ch.isspace() for ch in listen_host):
         raise ValueError("hermes.listen_host must not contain whitespace")
     image = _text(data["image"], "hermes.image") if "image" in data else None
+    include_rules = data.get("include_campo_rules", True)
+    if type(include_rules) is not bool:
+        raise ValueError("hermes.include_campo_rules must be true or false")
     profiles = _parse_profiles(data.get("profiles"), base_dir)
     return HermesConfig(
         runtime=runtime,
@@ -205,6 +242,7 @@ def _parse_hermes(raw: Any, base_dir: Path) -> HermesConfig:
         profiles=profiles,
         listen_host=listen_host,
         image=image,
+        include_campo_rules=include_rules,
     )
 
 
@@ -270,12 +308,86 @@ def _parse_git_provider(raw: Any, base_dir: Path) -> GitProviderConfig:
     )
 
 
+def _parse_delivery(raw: Any, base_dir: Path) -> DeliveryConfig:
+    if raw is None:
+        return DeliveryConfig()
+    data = _mapping(
+        raw,
+        {
+            "enabled",
+            "company_id",
+            "project_id",
+            "reviewer_pool",
+            "lead",
+            "interval_minutes",
+            "sla_hours",
+            "routing_file",
+            "env_file",
+        },
+        "delivery",
+    )
+    enabled = data.get("enabled", False)
+    if type(enabled) is not bool:
+        raise ValueError("delivery.enabled must be true or false")
+    if not enabled:
+        return DeliveryConfig(enabled=False)
+    company_id = _text(data.get("company_id"), "delivery.company_id")
+    project_id = _text(data.get("project_id"), "delivery.project_id")
+    reviewer_pool = _slug(
+        data.get("reviewer_pool", "reviewer"), "delivery.reviewer_pool"
+    )
+    lead = _text(data["lead"], "delivery.lead") if data.get("lead") else ""
+    interval = data.get("interval_minutes", DEFAULT_DELIVERY_INTERVAL_MINUTES)
+    if (
+        type(interval) is not int
+        or not MIN_DELIVERY_INTERVAL_MINUTES
+        <= interval
+        <= MAX_DELIVERY_INTERVAL_MINUTES
+    ):
+        raise ValueError(
+            "delivery.interval_minutes must be an integer between "
+            f"{MIN_DELIVERY_INTERVAL_MINUTES} and {MAX_DELIVERY_INTERVAL_MINUTES}"
+        )
+    sla = data.get("sla_hours", DEFAULT_DELIVERY_SLA_HOURS)
+    if type(sla) not in (int, float) or float(sla) < 0:
+        raise ValueError("delivery.sla_hours must be a non-negative number")
+    routing_file = (
+        _path(data["routing_file"], base_dir, "delivery.routing_file")
+        if "routing_file" in data
+        else None
+    )
+    env_file = (
+        _path(data["env_file"], base_dir, "delivery.env_file")
+        if "env_file" in data
+        else None
+    )
+    return DeliveryConfig(
+        enabled=True,
+        company_id=company_id,
+        project_id=project_id,
+        reviewer_pool=reviewer_pool,
+        lead=lead,
+        interval_minutes=interval,
+        sla_hours=float(sla),
+        routing_file=routing_file,
+        env_file=env_file,
+    )
+
+
 def load(path: Path) -> HostConfig:
     """Load and validate a connected-host deployment YAML file."""
     raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     data = _mapping(
         raw,
-        {"name", "state_dir", "paperclip", "hermes", "zulip", "git_provider"},
+        {
+            "name",
+            "state_dir",
+            "paperclip",
+            "hermes",
+            "zulip",
+            "git_provider",
+            "delivery",
+        },
         "host config",
     )
     name = _slug(data.get("name"), "name")
@@ -294,6 +406,9 @@ def load(path: Path) -> HostConfig:
         )
     zulip = _parse_zulip(data.get("zulip"))
     git_provider = _parse_git_provider(data.get("git_provider"), base_dir)
+    delivery = _parse_delivery(data.get("delivery"), base_dir)
+    if delivery.enabled and git_provider.kind == "none":
+        raise ValueError("delivery.enabled requires git_provider.kind to be configured")
     return HostConfig(
         name=name,
         state_dir=state_dir,
@@ -301,4 +416,5 @@ def load(path: Path) -> HostConfig:
         hermes=hermes,
         zulip=zulip,
         git_provider=git_provider,
+        delivery=delivery,
     )

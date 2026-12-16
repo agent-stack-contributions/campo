@@ -8,6 +8,15 @@ from typing import Any
 import yaml
 
 from control_plane.host.config import HermesProfile, HostConfig
+from control_plane.host.delivery import (
+    delivery_service_name,
+    delivery_service_unit,
+    delivery_timer_name,
+    delivery_timer_unit,
+)
+from control_plane.host.practices import compose_soul, write_host_skills
+
+CONTAINER_SKILLS_DIR = "/opt/campo-skills"
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PINS_FILE = REPO_ROOT / "components" / "build" / "pins.env"
@@ -149,7 +158,9 @@ def paperclip_compose(config: HostConfig, images: dict[str, str]) -> dict[str, A
     }
 
 
-def hermes_profile_config(profile: HermesProfile) -> dict[str, Any]:
+def hermes_profile_config(
+    profile: HermesProfile, *, skills_dir: str | None = None
+) -> dict[str, Any]:
     """Minimal Hermes config.yaml keeping Hermes defaults and explicit model binding."""
     model: dict[str, Any] = {
         "provider": profile.model.provider,
@@ -159,7 +170,10 @@ def hermes_profile_config(profile: HermesProfile) -> dict[str, Any]:
         model["base_url"] = profile.model.base_url
     if profile.model.reasoning_effort:
         model["reasoning_effort"] = profile.model.reasoning_effort
-    return {"model": model, "gateway": {"standalone": True}}
+    cfg: dict[str, Any] = {"model": model, "gateway": {"standalone": True}}
+    if skills_dir:
+        cfg["skills"] = {"external_dirs": [skills_dir]}
+    return cfg
 
 
 def systemd_unit_name(host_name: str, profile_id: str) -> str:
@@ -214,7 +228,11 @@ def hermes_systemd_unit(
 
 
 def hermes_container_compose(
-    config: HostConfig, images: dict[str, str], hermes_root: Path
+    config: HostConfig,
+    images: dict[str, str],
+    hermes_root: Path,
+    *,
+    skills_root: Path | None = None,
 ) -> dict[str, Any]:
     """Render Docker Compose when `hermes.runtime: container` is selected."""
     image = config.hermes.image or images["hermes_managed"]
@@ -236,13 +254,16 @@ def hermes_container_compose(
         }
         if config.zulip.enabled:
             env["ZULIP_SITE"] = config.zulip.url
+        volumes = [f"{profile_dir}:/opt/data"]
+        if skills_root is not None:
+            volumes.append(f"{skills_root}:{CONTAINER_SKILLS_DIR}:ro")
         svc: dict[str, Any] = {
             "image": image,
             "command": ["gateway", "run"],
             "ports": [f"{config.hermes.listen_host}:{profile.port}:{profile.port}"],
             "environment": env,
             "extra_hosts": ["host.docker.internal:host-gateway"],
-            "volumes": [f"{profile_dir}:/opt/data"],
+            "volumes": volumes,
             "env_file": [str(profile_dir / "gateway.env")],
             # Depends on the pinned hermes-managed image layout (/opt/hermes/.venv/bin/python
             # and the /health HTTP endpoint on API_SERVER_PORT); if either path changes,
@@ -298,6 +319,16 @@ def render_all(
         encoding="utf-8",
     )
 
+    skills_root: Path | None = None
+    skills_dir: str | None = None
+    if config.hermes.include_campo_rules:
+        skills_root = write_host_skills(config.state_dir / "skills")
+        skills_dir = (
+            str(skills_root)
+            if config.hermes.runtime == "host"
+            else CONTAINER_SKILLS_DIR
+        )
+
     hermes_root = config.state_dir / "hermes"
     hermes_root.mkdir(parents=True, exist_ok=True)
     units: list[str] = []
@@ -318,11 +349,16 @@ def render_all(
             f"API_SERVER_KEY={secrets.token_urlsafe(32)}\n",
         )
         (pdir / "config.yaml").write_text(
-            yaml.safe_dump(hermes_profile_config(profile), sort_keys=False),
+            yaml.safe_dump(
+                hermes_profile_config(profile, skills_dir=skills_dir), sort_keys=False
+            ),
             encoding="utf-8",
         )
-        if profile.instructions:
-            (pdir / "SOUL.md").write_text(profile.instructions + "\n", encoding="utf-8")
+        soul = compose_soul(
+            profile, include_campo_rules=config.hermes.include_campo_rules
+        )
+        if soul:
+            (pdir / "SOUL.md").write_text(soul, encoding="utf-8")
         if config.hermes.runtime == "host":
             unit_dir.mkdir(parents=True, exist_ok=True)
             unit_name = systemd_unit_name(config.name, profile.id)
@@ -337,16 +373,32 @@ def render_all(
         hermes_compose_path = hermes_root / "compose.yaml"
         hermes_compose_path.write_text(
             yaml.safe_dump(
-                hermes_container_compose(config, images, hermes_root), sort_keys=False
+                hermes_container_compose(
+                    config, images, hermes_root, skills_root=skills_root
+                ),
+                sort_keys=False,
             ),
             encoding="utf-8",
         )
+
+    delivery_units: list[str] = []
+    if config.delivery.enabled:
+        unit_dir.mkdir(parents=True, exist_ok=True)
+        svc_name = delivery_service_name(config.name)
+        tmr_name = delivery_timer_name(config.name)
+        (unit_dir / svc_name).write_text(
+            delivery_service_unit(config, repo_root), encoding="utf-8"
+        )
+        (unit_dir / tmr_name).write_text(delivery_timer_unit(config), encoding="utf-8")
+        delivery_units.extend([svc_name, tmr_name])
 
     return {
         "state_dir": str(config.state_dir),
         "paperclip_compose": str(compose_path),
         "hermes_runtime": config.hermes.runtime,
         "hermes_compose": str(hermes_compose_path) if hermes_compose_path else None,
+        "skills_dir": str(skills_root) if skills_root else None,
         "systemd_units": units,
+        "delivery_units": delivery_units,
         "images": images,
     }

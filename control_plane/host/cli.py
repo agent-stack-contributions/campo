@@ -148,6 +148,33 @@ def run_doctor(config: HostConfig) -> list[CheckResult]:
                 else "Set the configured token_env or create the 0600 token_file.",
             )
         )
+    if config.delivery.enabled:
+        if config.delivery.env_file is not None:
+            env_ok = config.delivery.env_file.is_file()
+            results.append(
+                CheckResult(
+                    "delivery",
+                    f"env file ({config.delivery.env_file.name})",
+                    env_ok,
+                    "present" if env_ok else f"missing ({config.delivery.env_file})",
+                    ""
+                    if env_ok
+                    else "Create the 0600 delivery env file with Paperclip and Git host tokens.",
+                )
+            )
+        if config.delivery.routing_file is not None:
+            rt_ok = config.delivery.routing_file.is_file()
+            results.append(
+                CheckResult(
+                    "delivery",
+                    f"routing file ({config.delivery.routing_file.name})",
+                    rt_ok,
+                    "present" if rt_ok else f"missing ({config.delivery.routing_file})",
+                    ""
+                    if rt_ok
+                    else "Create the routing JSON file referenced by delivery.routing_file.",
+                )
+            )
     return results
 
 
@@ -165,6 +192,7 @@ def _plan_payload(config: HostConfig) -> dict[str, Any]:
             "runtime": config.hermes.runtime,
             "executable": config.hermes.executable,
             "listen_host": config.hermes.listen_host,
+            "include_campo_rules": config.hermes.include_campo_rules,
             "image": (
                 config.hermes.image or images["hermes_managed"]
                 if config.hermes.runtime == "container"
@@ -185,6 +213,11 @@ def _plan_payload(config: HostConfig) -> dict[str, Any]:
         "git_provider": {
             "kind": config.git_provider.kind,
             "repository": config.git_provider.repository,
+        },
+        "delivery": {
+            "enabled": config.delivery.enabled,
+            "interval_minutes": config.delivery.interval_minutes,
+            "reviewer_pool": config.delivery.reviewer_pool,
         },
     }
 
@@ -210,15 +243,9 @@ def _apply_live(config: HostConfig, rendered: dict[str, Any]) -> None:
         ],
         check=True,
     )
+    units_to_enable: list[str] = []
     if config.hermes.runtime == "host":
-        systemctl = _require_bin("systemctl")
-        subprocess.run(  # noqa: S603 -- fixed systemctl command
-            [systemctl, "--user", "daemon-reload"], check=True
-        )
-        for unit in rendered["systemd_units"]:
-            subprocess.run(  # noqa: S603 -- fixed systemctl command
-                [systemctl, "--user", "enable", "--now", unit], check=True
-            )
+        units_to_enable.extend(rendered["systemd_units"])
     elif rendered["hermes_compose"]:
         subprocess.run(  # noqa: S603 -- fixed docker compose command
             [
@@ -232,6 +259,19 @@ def _apply_live(config: HostConfig, rendered: dict[str, Any]) -> None:
             ],
             check=True,
         )
+    delivery_timers = [
+        unit for unit in rendered.get("delivery_units", []) if unit.endswith(".timer")
+    ]
+    units_to_enable.extend(delivery_timers)
+    if units_to_enable:
+        systemctl = _require_bin("systemctl")
+        subprocess.run(  # noqa: S603 -- fixed systemctl command
+            [systemctl, "--user", "daemon-reload"], check=True
+        )
+        for unit in units_to_enable:
+            subprocess.run(  # noqa: S603 -- fixed systemctl command
+                [systemctl, "--user", "enable", "--now", unit], check=True
+            )
 
 
 def _build_parser() -> argparse.ArgumentParser:
