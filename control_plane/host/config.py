@@ -403,6 +403,12 @@ def load(path: Path) -> HostConfig:
     )
     name = _slug(data.get("name"), "name")
     base_dir = path.resolve().parent
+    # Mutable host runtime state (generated Compose files, 0600 secrets, and Hermes
+    # homes) belongs under XDG_STATE_HOME (~/.local/state/campo/hosts/<name>) rather
+    # than XDG_DATA_HOME (~/.local/share/campo/hosts/<name>). Existing deployments
+    # that relied on the old default must move that directory or set state_dir
+    # explicitly before running `campo host apply`; otherwise apply treats the new path
+    # as empty, regenerates secrets, and leaves earlier services running at the old path.
     default_state = xdg_state_dir("hosts", name)
     state_dir = (
         _path(data["state_dir"], base_dir, "state_dir")
