@@ -145,7 +145,7 @@ def _finalize(rows: dict[str | None, Row]) -> list[Row]:
         result.append(
             bucket
             | {
-                "wilson_95": wilson(accepted, delivered),
+                "wilson_95": wilson(accepted, delivered) if delivered else None,
                 "review_rounds": _review_stats(rounds),
                 "runs_total": summary["runs_total"],
                 "failure_or_timeout_rate": summary["failure_or_timeout_rate"],

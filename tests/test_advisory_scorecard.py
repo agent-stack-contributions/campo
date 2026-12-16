@@ -197,6 +197,25 @@ def test_render_table_empty():
     assert render_table(empty) == "No scorecard rows."
 
 
+def test_runs_only_bundle_without_pull_renders_without_crashing():
+    in_progress = {
+        "issue": {"identifier": "INPROG-1", "createdAt": ago(30)},
+        "agents": {AGENT: {"campoIdentity": "synthetic"}},
+        "runs": [run(billingMode="local_metered", costUsd="0.42")],
+    }
+    report = aggregate([in_progress], as_of=NOW)
+    row = by_agent(report)
+    assert row["delivered"] == 0
+    assert row["accepted"] == 0
+    assert row["wilson_95"] is None
+    assert row["runs_total"] == 1
+    assert row["marginal_cost_usd"] == "0.42"
+    assert row["cost_per_accepted_usd"] is None
+    table = render_table(report)
+    assert "synthetic" in table
+    assert "0.42" in table
+
+
 @pytest.mark.parametrize(
     "bundles",
     [
