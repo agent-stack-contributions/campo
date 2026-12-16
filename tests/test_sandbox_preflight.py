@@ -227,7 +227,8 @@ def test_each_worker_gets_its_own_outputs_folder(tmp_path):
 
 def test_lead_template_names_the_lead_folder():
     template = (
-        cli.REPO / "deploy/roles/component/templates/hermes.compose.yml.j2"
+        cli.REPO
+        / "components/agent-runtime/hermes/deploy/templates/hermes.compose.yml.j2"
     ).read_text()
     assert f"CAMPO_OUTPUT_HOME: {vault.output_home(vault.LEAD_OUTPUTS)}" in template
 

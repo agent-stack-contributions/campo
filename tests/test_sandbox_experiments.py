@@ -202,7 +202,9 @@ def test_doctor_checks_mlflow_health_and_research_isolation(tmp_path, monkeypatc
 
 
 def test_component_mlflow_template_uses_artifacts_destination():
-    template_path = ROOT / "deploy/roles/component/templates/mlflow.compose.yml.j2"
+    template_path = (
+        ROOT / "components/experiments/mlflow/deploy/templates/mlflow.compose.yml.j2"
+    )
     env = Environment(
         loader=FileSystemLoader(template_path.parent),
         autoescape=select_autoescape(),

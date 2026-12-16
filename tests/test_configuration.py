@@ -102,7 +102,8 @@ def test_conflicting_gateway_topology_is_denied_before_creating_state(
                     "tasks": [
                         {
                             "ansible.builtin.import_tasks": str(
-                                ROOT / "deploy/roles/component/tasks/hermes.yml"
+                                ROOT
+                                / "components/agent-runtime/hermes/deploy/tasks/hermes.yml"
                             )
                         }
                     ],
@@ -162,7 +163,7 @@ def rendered_profiles(tmp_path, approvals=None, env=None):
                         {
                             "ansible.builtin.import_tasks": str(
                                 ROOT
-                                / "deploy/roles/component/tasks/hermes-profiles.yml"
+                                / "components/agent-runtime/hermes/deploy/tasks/hermes-profiles.yml"
                             )
                         },
                         {
@@ -280,7 +281,10 @@ def test_insecure_or_credential_bearing_endpoints_are_rejected(endpoint):
 def render(
     name, uid=1001, gid=1001, *, shared_vault=False, configurations=None, **settings
 ):
-    root = ROOT / "deploy/roles/component/templates"
+    provider_dirs = yaml.safe_load(
+        (ROOT / "deploy/roles/component/defaults/main.yml").read_text()
+    )["component_provider_dirs"]
+    root = ROOT / provider_dirs[name] / "templates"
     env = jinja2.Environment(  # noqa: S701 -- renders Compose YAML, not HTML; escaping would corrupt native values
         loader=jinja2.FileSystemLoader(root), undefined=jinja2.StrictUndefined
     )

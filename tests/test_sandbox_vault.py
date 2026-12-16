@@ -95,7 +95,7 @@ def test_hermes_compose_template_grants_vault_write_root_only_when_mounted():
     template = env.from_string(
         (
             Path(__file__).resolve().parents[1]
-            / "deploy/roles/component/templates/hermes.compose.yml.j2"
+            / "components/agent-runtime/hermes/deploy/templates/hermes.compose.yml.j2"
         ).read_text()
     )
     base_vars = {

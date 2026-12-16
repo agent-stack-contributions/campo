@@ -1,0 +1,10 @@
+---
+component_provider_dirs:
+  forgejo: components/git-host/forgejo/deploy
+  grafana: components/observability/grafana/deploy
+  hermes: components/agent-runtime/hermes/deploy
+  hindsight: components/memory/hindsight/deploy
+  mlflow: components/experiments/mlflow/deploy
+  paperclip: components/orchestration/paperclip/deploy
+  prometheus: components/observability/prometheus/deploy
+  zulip: components/chat/zulip/deploy

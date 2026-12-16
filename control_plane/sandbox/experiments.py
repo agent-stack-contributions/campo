@@ -29,8 +29,10 @@ IMAGE = (
     "sha256:2cc40b3208991940d824d04f339833a0b69507569012aa5ec545690608602fc0"
 )
 # Basic auth requires Flask-WTF==1.3.0 and WTForms==3.3.2 layered onto IMAGE via
-# the shared deploy/roles/component/files/mlflow.Dockerfile.
-DOCKERFILE_DIR = Path(__file__).resolve().parents[2] / "deploy/roles/component/files"
+# the shared components/experiments/mlflow/deploy/files/mlflow.Dockerfile.
+DOCKERFILE_DIR = (
+    Path(__file__).resolve().parents[2] / "components/experiments/mlflow/deploy/files"
+)
 BUILT_IMAGE = "campo-sandbox-mlflow:3.17.2"
 UID = 10999
 STATE_VOLUME = "mlflow-data"

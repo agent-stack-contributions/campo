@@ -57,10 +57,12 @@ def test_compose_matches_the_pinned_native_schema(tmp_path, name):
 
 @pytest.mark.parametrize("name", ["hermes", "mlflow", "forgejo-runner"])
 def test_authored_dockerfiles_pass_hadolint(tmp_path, name):
-    component = ROOT / "deploy/roles/component"
     if name == "hermes":
         catalog = yaml.safe_load((ROOT / "config/catalog/components.yml").read_text())
-        source = (component / "templates/hermes.Dockerfile.j2").read_text()
+        source = (
+            ROOT
+            / "components/agent-runtime/hermes/deploy/templates/hermes.Dockerfile.j2"
+        ).read_text()
         # This template emits a Dockerfile, not HTML.
         rendered = jinja2.Template(source, undefined=jinja2.StrictUndefined).render(
             component_spec=catalog["stack_catalog"][name],
@@ -70,7 +72,9 @@ def test_authored_dockerfiles_pass_hadolint(tmp_path, name):
         assert "groupmod -o -g 1000 hermes" in rendered
         assert "usermod -o -u 1000 -g hermes hermes" in rendered
     elif name == "mlflow":
-        rendered = (component / "files/mlflow.Dockerfile").read_text()
+        rendered = (
+            ROOT / "components/experiments/mlflow/deploy/files/mlflow.Dockerfile"
+        ).read_text()
     else:
         rendered = (ROOT / "qualification/ci/forgejo-runner.Dockerfile").read_text()
     output = tmp_path / "Dockerfile"

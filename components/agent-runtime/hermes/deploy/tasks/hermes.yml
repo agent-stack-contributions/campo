@@ -139,7 +139,7 @@
     group: "{{ component_hermes_runtime_gid }}"
 - name: Render the pinned adapter dependency image
   ansible.builtin.template:
-    src: hermes.Dockerfile.j2
+    src: "{{ component_deploy_dir }}/templates/hermes.Dockerfile.j2"
     dest: "{{ component_root }}/Dockerfile"
     mode: "0600"
     owner: "{{ component_hermes_runtime_uid }}"
