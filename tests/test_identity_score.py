@@ -105,7 +105,7 @@ def test_score_monotonicity_and_telemetry_separation():
         "owner_caught": 1,
         "rework_7d": 1,
         "rework_14d": 2,
-        "attention_minutes": "not_measured",
+        "attention_minutes": None,
     }
     assert '"body"' not in json.dumps(report)
     del bundle["runs"][0]["costUsd"]
@@ -136,7 +136,7 @@ def test_classification_excludes_person_and_drafts_and_counts_abandoned():
     a, b, c, d = (evidence(i, None) for i in range(1, 5))
     for bundle in (a, b, c):
         bundle["pull"].update(merged=False, closed_at=ago(20))
-    b.update(issue_status="done")
+    b.update(issue={"identifier": "SYN-2", "status": "done"})
     c["pull"]["title"] = "[WIP] probe"
     d["pull"]["user"]["login"] = "human"
     records = scores.evaluate(collection([d, c, b, a]))["deliveries"]

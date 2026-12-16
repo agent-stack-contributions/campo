@@ -59,8 +59,8 @@ text.
 `./campo advisory-trace BUNDLE.json [--format json]` reads one local JSON file and
 prints a summary of a real task run. It makes no network calls and writes nothing. Build
 the file yourself from Paperclip and Forgejo exports: `issue`, `comments`, `runs`
-(Paperclip heartbeat runs), `reviews` (Forgejo PR reviews) and an optional `agent_names`
-map from agent ID to name.
+(Paperclip heartbeat runs), `reviews` (Forgejo PR reviews), optional `agents` metadata
+(`campoIdentity`), and an optional `agent_names` map from agent ID to name.
 
 The trace shows the task ID and title, agents and models, review rounds and verdicts,
 elapsed time (issue start to completion), Owner relays (comments from a human user) and
@@ -76,8 +76,9 @@ the trace never turns tokens into dollars. Each model comes from a run's
 a model ID. The exporter groups runs by agent, model and provider. Review rounds count
 every APPROVED or REQUEST_CHANGES verdict, including ones later dismissed or gone stale.
 The CLI rejects a wrong-shape bundle (a non-list `runs`, `comments` or `reviews`,
-non-object items, a non-string review `state` or `agent_names` value, or a non-finite
-`costUsd` such as `1e400`) as `invalid_bundle` with exit code 2.
+non-object items, a non-object `agents` entry, a non-string review `state` or
+`agent_names` value, or a non-finite `costUsd` such as `1e400`) as `invalid_bundle` with
+exit code 2.
 
 ## Per-identity rollup
 
@@ -185,14 +186,15 @@ whole tie group its usual order if any member has no score. It also does this if
 cache is missing, invalid, or at least 48 hours old. Review counts, follow-up counts,
 and reported cost stay out of routing scores.
 
-## Per-agent and per-model scorecard
+## Per-identity and per-model scorecard
 
 `./campo advisory --scorecard BUNDLES.json --as-of TIMESTAMP` reads a local JSON list of
-trace bundles and prints a per-agent and per-model table, or JSON with `--format json`.
-It makes no network calls. Each bundle needs an `issue.identifier`, a full `runs` list
-(use an empty list when a task had no runs), and an `agents` map from agent ID to the
-Paperclip metadata. A bundle with a `pull` object also feeds quality; a bundle without
-one still contributes run cost and reliability.
+trace bundles and prints a per-identity (`by_identity`) and per-model (`by_model`) table
+matching the telemetry axes, or JSON with `--format json`. It makes no network calls.
+Each bundle needs an `issue.identifier`, a full `runs` list (use an empty list when a
+task had no runs), and an `agents` map from agent ID to the Paperclip metadata. A bundle
+with a `pull` object also feeds quality; a bundle without one still contributes run cost
+and reliability.
 
 The table separates quality from cost. Delivered and accepted count finalized tasks, and
 the Wilson 95 column is the lower bound of clean deliveries. Review rounds show the mean

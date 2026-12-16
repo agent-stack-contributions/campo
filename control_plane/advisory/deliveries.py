@@ -102,7 +102,9 @@ def _outcome(bundle: Row, pull: Row, as_of: datetime) -> tuple[str, datetime | N
         return "merged", final
     if str(pull.get("title") or "").startswith(DRAFT_PREFIX):
         return "not_delivery", final
-    if bundle.get("issue_status") == "done":
+    issue = bundle.get("issue")
+    issue_status = issue.get("status") if isinstance(issue, dict) else None
+    if (issue_status or bundle.get("issue_status")) == "done":
         return "landed_elsewhere", final
     return "abandoned", final
 
@@ -156,7 +158,7 @@ def _followup_telemetry(bundle: Row, final: datetime, as_of: datetime) -> Row:
         # Reverts and other reworks share the same explicit follow-up marker.
         "rework_14d": _window_count(dated, followups, final, as_of, 14),
         "owner_caught": _window_count(catches, defects, final, as_of, 14, owner=True),
-        "attention_minutes": "not_measured",
+        "attention_minutes": None,
     }
 
 
