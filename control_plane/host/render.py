@@ -105,6 +105,10 @@ def paperclip_compose(config: HostConfig, images: dict[str, str]) -> dict[str, A
                     "DATABASE_URL": "${PAPERCLIP_DATABASE_URL:?Set database URL}",
                     "BETTER_AUTH_SECRET": "${BETTER_AUTH_SECRET:?Set BETTER_AUTH_SECRET}",
                     "PAPERCLIP_PUBLIC_URL": config.paperclip.public_url,
+                    # Paperclip's Better Auth layer requires explicit base-URL mode pinned
+                    # to PAPERCLIP_PUBLIC_URL when accessed over loopback port-forwards or
+                    # reverse proxies; changing this mode or mismatching public_url breaks
+                    # auth callback and session redirects.
                     "PAPERCLIP_AUTH_BASE_URL_MODE": "explicit",
                     "PAPERCLIP_AUTH_PUBLIC_BASE_URL": config.paperclip.public_url,
                     "PAPERCLIP_DEPLOYMENT_MODE": "authenticated",
@@ -240,6 +244,10 @@ def hermes_container_compose(
             "extra_hosts": ["host.docker.internal:host-gateway"],
             "volumes": [f"{profile_dir}:/opt/data"],
             "env_file": [str(profile_dir / "gateway.env")],
+            # Depends on the pinned hermes-managed image layout (/opt/hermes/.venv/bin/python
+            # and the /health HTTP endpoint on API_SERVER_PORT); if either path changes,
+            # `docker compose up --wait` hangs until timeout. Verify a container boot before
+            # bumping the pinned Hermes image.
             "healthcheck": {
                 "test": [
                     "CMD",

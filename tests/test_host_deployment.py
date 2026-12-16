@@ -292,3 +292,90 @@ def test_cli_plan_and_apply_render_only_via_campo_launcher(tmp_path: Path) -> No
     applied_data = json.loads(applied.stdout)
     assert Path(applied_data["paperclip_compose"]).is_file()
     assert (xdg_dir / "systemd" / "user" / "campo-hermes-dev-vm-lead.service").is_file()
+
+
+def test_apply_live_invokes_compose_and_systemd_for_host_runtime(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = config.load(_write_yaml(tmp_path / "host.yml", _sample_host_dict(tmp_path)))
+    rendered = render.render_all(
+        cfg, systemd_dir=tmp_path / "units", repo_root=REPO_ROOT
+    )
+    calls: list[list[str]] = []
+
+    monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda cmd, check=False: calls.append(list(cmd)),
+    )
+
+    cli._apply_live(cfg, rendered)  # pylint: disable=protected-access
+    assert calls == [
+        [
+            "/usr/bin/docker",
+            "compose",
+            "-f",
+            rendered["paperclip_compose"],
+            "up",
+            "-d",
+            "--wait",
+        ],
+        ["/usr/bin/systemctl", "--user", "daemon-reload"],
+        [
+            "/usr/bin/systemctl",
+            "--user",
+            "enable",
+            "--now",
+            "campo-hermes-dev-vm-lead.service",
+        ],
+        [
+            "/usr/bin/systemctl",
+            "--user",
+            "enable",
+            "--now",
+            "campo-hermes-dev-vm-reviewer.service",
+        ],
+    ]
+
+
+def test_apply_live_invokes_hermes_compose_for_container_runtime(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    raw = _sample_host_dict(tmp_path, runtime="container")
+    cfg = config.load(_write_yaml(tmp_path / "container.yml", raw))
+    rendered = render.render_all(cfg, repo_root=REPO_ROOT)
+    calls: list[list[str]] = []
+
+    monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda cmd, check=False: calls.append(list(cmd)),
+    )
+
+    cli._apply_live(cfg, rendered)  # pylint: disable=protected-access
+    assert calls == [
+        [
+            "/usr/bin/docker",
+            "compose",
+            "-f",
+            rendered["paperclip_compose"],
+            "up",
+            "-d",
+            "--wait",
+        ],
+        [
+            "/usr/bin/docker",
+            "compose",
+            "-f",
+            rendered["hermes_compose"],
+            "up",
+            "-d",
+            "--wait",
+        ],
+    ]
+
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    with pytest.raises(RuntimeError, match="not found on PATH"):
+        cli._apply_live(cfg, rendered)  # pylint: disable=protected-access
