@@ -35,9 +35,10 @@ pull request has approval.
 ## Forge
 
 Legacy configuration term for the Git host (`components/git-host/forgejo/` was formerly
-under `components/forge/`, and sandbox YAML still uses `forge:` until unified on
-`git_provider:`). New code and host configs use `git_provider` and plain-English "Git
-host" wording.
+under `components/forge/`, and sandbox YAML `git_host:` and
+`network_zones.research.git_host` replace the older `forge:` and `forgejo` keys). New
+code, host configs, and sandbox YAML use `git_provider` / `git_host` and plain-English
+"Git host" wording.
 
 ## Git host (`git_provider`)
 

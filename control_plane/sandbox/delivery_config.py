@@ -16,10 +16,10 @@ from control_plane.sandbox import settings
 FIELDS = {
     "reviewer_pool",
     "lead",
-    "stall_after",
+    "sla_hours",
     "enabled",
     "token_file",
-    "forgejo",
+    "git_url",
     "autonomous_merge",
     "main_check_timeout",
     "owner_gated",
@@ -29,7 +29,7 @@ FIELDS = {
 # and `delivery.owner_gated` can only ever add to it.
 OWNER_GATED_MINIMUM = ".forgejo/**"
 OWNER_GATED_FILE = "owner-gated.json"
-# Default stall threshold (24 h) and upper bound (720 h = 30 days) for `stall_after`:
+# Default stall threshold (24 h) and upper bound (720 h = 30 days) for `sla_hours`:
 # 24 h lets an overnight or 5-hour-quota-paused reviewer finish without false chases
 # while still escalating a genuinely forgotten PR within a day; the 720 h cap catches
 # typos (such as passing seconds instead of hours) that would silently disable stall
@@ -37,8 +37,6 @@ OWNER_GATED_FILE = "owner-gated.json"
 # changing either bound.
 SLA_HOURS = 24.0
 MAX_SLA_HOURS = 24 * 30
-# The agent-ID reviewer and pool, replaced by `reviewer_pool` (M3.2-R5).
-RETIRED = ("reviewer", "pool")
 # `parse` skips the routing cross-check unless the settings loader passes routing.
 UNCHECKED: Any = object()
 
@@ -70,11 +68,11 @@ def _who(conf: dict[str, Any], result: dict[str, Any]) -> None:
 
 def _when(conf: dict[str, Any], result: dict[str, Any]) -> None:
     """The timing and on/off switches a delivery block names, validated."""
-    if "stall_after" in conf:
-        hours = conf["stall_after"]
+    if "sla_hours" in conf:
+        hours = conf["sla_hours"]
         if type(hours) not in (int, float) or not 0 <= hours <= MAX_SLA_HOURS:
-            raise ValueError("delivery.stall_after must be hours between 0 and 720")
-        result["stall_after"] = float(hours)
+            raise ValueError("delivery.sla_hours must be hours between 0 and 720")
+        result["sla_hours"] = float(hours)
     if "enabled" in conf and type(conf["enabled"]) is not bool:
         raise ValueError("delivery.enabled must be true or false")
     result["enabled"] = conf.get("enabled", True)
@@ -117,20 +115,13 @@ def parse(
 ) -> dict[str, Any]:
     """The operator's `delivery:` block, or the defaults when it is absent.
 
-    `reviewer_pool` names the routing pool whose available members review heads
-    (`delivery.reviewer` and `delivery.pool` are retired); `lead` is the agent that
-    names who hears of a red `main`. `token_file` is the read-only
-    Forgejo credential the service reads at start, and `enabled` defaults to true:
-    a sandbox with a Forgejo team wants the loop closed without being asked.
+    `reviewer_pool` names the routing pool whose available members review heads;
+    `lead` is the agent that names who hears of a red `main`. `token_file` is the
+    read-only Git host credential the service reads at start, and `enabled` defaults
+    to true: a sandbox with a Git host team wants the loop closed without being asked.
     """
     if value is None:
         return {}
-    for retired in RETIRED:
-        if isinstance(value, dict) and retired in value:
-            raise ValueError(
-                f"delivery.{retired} is retired: name a routing pool with "
-                "delivery.reviewer_pool instead of agent IDs."
-            )
     conf = settings.mapping(value, FIELDS, "delivery")
     result: dict[str, Any] = {}
     _who(conf, result)
@@ -141,8 +132,8 @@ def parse(
         result["token_file"] = settings.file_ref(
             conf["token_file"], directory or Path.cwd(), "delivery.token_file"
         )
-    if "forgejo" in conf:
-        result["forgejo"] = _argument(conf["forgejo"], "delivery.forgejo")
+    if "git_url" in conf:
+        result["git_url"] = _argument(conf["git_url"], "delivery.git_url")
     if routing is not UNCHECKED and result["enabled"]:
         routing_config.require_pool(result.get("reviewer_pool"), routing)
     if "owner_gated" in conf:

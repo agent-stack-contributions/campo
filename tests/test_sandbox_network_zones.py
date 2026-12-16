@@ -34,14 +34,17 @@ def load(tmp_path, conf):
 
 @pytest.mark.parametrize(
     "research",
-    [{"roles": ["researcher"]}, {"roles": [], "vault": "read-only", "forgejo": False}],
+    [
+        {"roles": ["researcher"]},
+        {"roles": [], "vault": "read-only", "git_host": False},
+    ],
 )
 def test_settings_and_schema_accept_valid_research_settings(tmp_path, research):
     config = {"network_zones": {"research": research}, "internet_access": False}
     SCHEMA.validate(config)
     loaded = load(tmp_path, config)
     assert loaded["network_zones"] == {
-        "research": {"vault": "none", "forgejo": False} | research
+        "research": {"vault": "none", "git_host": False} | research
     }
     assert settings.applied(loaded)["network_zones"] == loaded["network_zones"]
 
@@ -73,12 +76,12 @@ def test_settings_and_schema_accept_valid_research_settings(tmp_path, research):
             "vault must be none or read-only",
         ),
         (
-            {"network_zones": {"research": {"roles": [], "forgejo": True}}},
-            "forgejo must be false",
+            {"network_zones": {"research": {"roles": [], "git_host": True}}},
+            "git_host must be false",
         ),
         (
-            {"network_zones": {"research": {"roles": [], "forgejo": 0}}},
-            "forgejo must be false",
+            {"network_zones": {"research": {"roles": [], "git_host": 0}}},
+            "git_host must be false",
         ),
     ],
 )

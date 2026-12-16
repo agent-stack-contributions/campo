@@ -178,7 +178,7 @@ def test_fixture_declares_the_new_settings(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(settings, "host_settings", lambda: {"connections": {}})
     config = load_fixture()
     assert config["network_zones"]["research"]["roles"] == ["researcher"]
-    assert config["network_zones"]["research"]["forgejo"] is False
+    assert config["network_zones"]["research"]["git_host"] is False
     assert config["experiments"]["mlflow"] is True
     assert config["compute"] == {"queue": True, "cpu_limits": True}
     assert [peer["id"] for peer in config["organization"]["peers"]] == list(

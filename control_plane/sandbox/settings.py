@@ -35,27 +35,6 @@ def revision(value: object) -> str:
     return value
 
 
-def model_settings(value: object, directory: Path) -> dict[str, Any] | None:
-    if value is None:
-        return None
-    model = mapping(value, {"name", "port", "transport", "api_key_file"}, "model")
-    name = model.get("name")
-    if not isinstance(name, str) or not re.fullmatch(
-        r"[A-Za-z0-9._:/@+~-]{1,200}", name
-    ):
-        raise ValueError("model.name must be an endpoint model ID")
-    integer(model.get("port"), 1, 65535, "model.port")
-    transport = model.get("transport", "chat_completions")
-    if transport not in ("chat_completions", "responses"):
-        raise ValueError("model.transport must be chat_completions or responses")
-    result = {"name": name, "port": model["port"], "transport": transport}
-    if "api_key_file" in model:
-        result["api_key_file"] = file_ref(
-            model["api_key_file"], directory, "model.api_key_file"
-        )
-    return result
-
-
 PACKAGE_PATHS = {
     "npm_path": "/repository/campo-npm/",
     "pypi_path": "/repository/campo-pypi/simple/",
@@ -162,7 +141,7 @@ def organization_seed(value: object) -> dict[str, Any]:
 def check_seed_models(seed: dict[str, Any] | None, plan: dict[str, Any]) -> None:
     if seed is None:
         return
-    if plan["model"] is None:
+    if plan.get("model") is None:
         raise ValueError("organization requires a model")
     for peer in seed["peers"]:
         model = peer.get("model")
@@ -224,7 +203,6 @@ def load(
         {
             "revision",
             "vm",
-            "model",
             "models",
             "agent_models",
             "agent_approvals",
@@ -244,7 +222,7 @@ def load(
             "delivery",
             "routing",
             "routines",
-            "forge",
+            "git_host",
         },
         "sandbox",
     )
@@ -300,8 +278,8 @@ def load(
         **plan,
         **({"project_tools": tools} if tools else {}),
         **(
-            {"forge": forge_access_config.parse(conf["forge"])}
-            if "forge" in conf
+            {"git_host": forge_access_config.parse(conf["git_host"])}
+            if "git_host" in conf
             else {}
         ),
         **({"routing": routing} if routing else {}),
@@ -313,8 +291,8 @@ def load(
         **strict_flag(conf, "board"),
         **strict_flag(conf, "internet_access"),
         **zones,
-        **compute.parse(conf, vm["cpus"], managed=bool(plan["model"])),
-        **experiments.parse(conf, managed=bool(plan["model"])),
+        **compute.parse(conf, vm["cpus"], managed=bool(plan.get("model"))),
+        **experiments.parse(conf, managed=bool(plan.get("model"))),
         **(
             {"actions": actions.require_runner_host(actions.parse(conf["actions"]))}
             if "actions" in conf
@@ -373,6 +351,7 @@ def strict_flag(state: dict[str, Any], name: str) -> dict[str, Any]:
 
 
 def applied(state: dict[str, Any]) -> dict[str, Any]:
+    """Return the canonical resolved configuration used to diff and apply state."""
     from control_plane.sandbox import compute, experiments, network_zones, project_tools
     from control_plane.sandbox.models import saved_route
     from control_plane.sandbox.vault import files_settings
@@ -383,7 +362,7 @@ def applied(state: dict[str, Any]) -> dict[str, Any]:
     config = {
         "revision": revision(state["revision"]),
         "vm": vm,
-        "model": saved_route(model, Path.cwd()) if model else None,
+        **({"model": saved_route(model, Path.cwd())} if model else {}),
         **vault_settings(state.get("vault"), Path.cwd()),
         **files_settings(state.get("files"), Path.cwd()),
         **catalog_settings(state.get("catalog")),
@@ -406,20 +385,50 @@ def applied(state: dict[str, Any]) -> dict[str, Any]:
         compute.parse(
             state,
             config["vm"].get("cpus", DEFAULT_VM["cpus"]),
-            managed=bool(config["model"]),
+            managed=bool(config.get("model")),
         )
     )
-    config.update(experiments.parse(state, managed=bool(config["model"])))
+    config.update(experiments.parse(state, managed=bool(config.get("model"))))
     for field in ("agent_approvals", "actions", "delivery", "routing", "routines"):
         if field in state:
             config[field] = state[field]
-    if "forge" in state:
+    if "git_host" in state:
         from control_plane.sandbox import forge_access_config
 
-        config["forge"] = forge_access_config.parse(state["forge"])
+        config["git_host"] = forge_access_config.parse(state["git_host"])
     tools = project_tools.parse(state.get("project_tools", {}), Path.cwd(), config)
     if tools:
         config["project_tools"] = tools
+    return config
+
+
+def _export_routing(routing: dict[str, Any]) -> dict[str, Any]:
+    pools: dict[str, Any] = {}
+    for name, pool in (routing.get("pools") or {}).items():
+        item = {
+            "models": list(pool["models"]),
+            "default_tier": pool["default_tier"],
+            "max_open": dict(pool["max_open"]),
+        }
+        if pool.get("standby"):
+            item["standby"] = pool["standby"]
+        pools[name] = item
+    return {
+        "enabled": routing["enabled"],
+        "pools": pools,
+        "cooldown": dict(routing["cooldown"]),
+        "escalate_after_hours": routing["escalate_after_hours"],
+    }
+
+
+def export(state: dict[str, Any]) -> dict[str, Any]:
+    """Export applied state as sandbox YAML settings accepted by `load()`."""
+    from control_plane.sandbox.models import export_models
+
+    config = applied(state)
+    export_models(config)
+    if isinstance(config.get("routing"), dict):
+        config["routing"] = _export_routing(config["routing"])
     return config
 
 

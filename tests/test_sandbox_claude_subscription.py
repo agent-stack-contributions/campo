@@ -162,9 +162,9 @@ def test_fallback_must_share_the_claude_route(tmp_path, override, message):
         fallback_plan(tmp_path, **override)
 
 
-def test_single_model_rejects_a_fallback(tmp_path):
-    with pytest.raises(ValueError, match="unknown fields"):
-        models.model_plan({"model": CLAUDE | {"fallback": "other"}}, tmp_path)
+def test_single_model_key_is_rejected(tmp_path):
+    with pytest.raises(ValueError, match="Single model setting was removed"):
+        models.model_plan({"model": CLAUDE}, tmp_path)
 
 
 def test_extra_usage_is_validated_and_limited_to_the_claude_route(tmp_path):

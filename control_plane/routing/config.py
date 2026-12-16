@@ -1,4 +1,4 @@
-"""Parse the sandbox `routing:` block (M3.2-R1).
+"""Parse the sandbox `routing:` block.
 
 The YAML owns the routing pools, the catalog they draw on, the cooldown
 defaults and the escalation deadline. Seniority and the fixed model stay in

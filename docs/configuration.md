@@ -294,7 +294,7 @@ network_zones:
   research:
     roles: [researcher]
     vault: none
-    forgejo: false
+    git_host: false
 ```
 
 List the Campo role pools that belong in the research zone. Campo matches the agent's
@@ -312,7 +312,7 @@ With `network_zones` set, Campo creates `/opt/files/staging` inside the sandbox.
 workers, including the standing lead, can read staging but can't write to it. Research
 workers can write to staging, with no access to `/opt/files/inputs` or
 `/opt/files/outputs`. The research vault setting defaults to `none`. If you choose
-`read-only`, research workers can read the entire shared vault. The research Forgejo
+`read-only`, research workers can read the entire shared vault. The research `git_host`
 setting must stay `false`.
 
 Treat files in staging as untrusted. A private worker should check a file before using

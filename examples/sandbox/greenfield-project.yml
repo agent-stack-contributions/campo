@@ -1,5 +1,5 @@
 ---
-# A sandbox that checks and merges your own project repository (CAM-243).
+# A sandbox that checks and merges your own project repository.
 # Planning and review use one provider, implementation another, so a review is
 # independent of the code it reads. Independence comes from the reviewer having
 # its own Forgejo login, not from the model.

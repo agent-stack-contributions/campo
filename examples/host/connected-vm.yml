@@ -13,6 +13,20 @@ name: dev-vm
 # (or ~/.local/state/campo/hosts/<name>).
 # state_dir: ~/.local/state/campo/hosts/dev-vm
 
+# Named model bindings shared across profiles (same `models:` catalog pattern
+# as sandbox YAML). Profiles can reference a key here, omit `model:` to use
+# `default_model`, or override inline with `{provider, name}`.
+models:
+  codex:
+    provider: openai-codex
+    name: gpt-5.4
+    reasoning_effort: high
+  claude-opus:
+    provider: claude-subscription
+    name: claude-opus-4-6
+
+default_model: codex
+
 paperclip:
   port: 3100
   public_url: http://127.0.0.1:3100
@@ -38,10 +52,7 @@ hermes:
       name: Lead Engineer
       role: lead
       port: 8642
-      model:
-        provider: openai-codex
-        name: gpt-5.4
-        reasoning_effort: high
+      model: codex
       instructions: >-
         Break goals into clear Paperclip tasks, coordinate pull requests, and route
         completed work for independent review.
@@ -52,9 +63,7 @@ hermes:
       name: Independent Reviewer
       role: reviewer
       port: 8643
-      model:
-        provider: claude-subscription
-        name: claude-opus-4-6
+      model: claude-opus
       instructions: >-
         Review pull requests against repository standards, check tests and security
         boundaries, and request changes when evidence is incomplete.

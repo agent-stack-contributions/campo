@@ -1,4 +1,4 @@
-# Campo starter (CAM-217): the plain-English docs check for a project repository
+# Campo starter: the plain-English docs check for a project repository
 # admitted to Forgejo Actions. Copy this file to `.forgejo/workflows/docs.yml`.
 #
 # It runs `campo-check docs` from the pinned check image on the offline lane and

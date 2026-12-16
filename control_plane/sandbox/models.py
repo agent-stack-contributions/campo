@@ -3,6 +3,7 @@
 from pathlib import Path
 from typing import Any
 
+from control_plane.common.constants import SLUG
 from control_plane.common.model_routes import (
     BEHAVIOR as BEHAVIOR,
 )
@@ -174,12 +175,14 @@ def saved_route(value: object, directory: Path) -> dict[str, Any]:
 
 
 def model_plan(conf: dict[str, Any], directory: Path) -> dict[str, Any]:
+    if "model" in conf:
+        raise ValueError(
+            "Single model setting was removed; declare models and default_model instead."
+        )
     if "models" not in conf:
         if conf.keys() & {"default_model", "agent_models"}:
             raise ValueError("default_model and agent_models require a models mapping.")
-        return {"model": settings.model_settings(conf.get("model"), directory)}
-    if "model" in conf:
-        raise ValueError("Use models or the single model setting.")
+        return {}
     catalog = conf["models"]
     if not isinstance(catalog, dict) or not catalog:
         raise ValueError("models must be a non-empty mapping.")
@@ -374,3 +377,79 @@ def delivery_request(
             alias: public(route) for alias, route in staged.items()
         }
     return {"model": public_model, **model_request}
+
+
+def _unique_alias(preferred: str, known: dict[str, Any]) -> str:
+    base = preferred if SLUG.fullmatch(preferred) else "model"
+    candidate, suffix = base, 2
+    while candidate in known:
+        candidate = f"{base}-{suffix}"
+        suffix += 1
+    return candidate
+
+
+def _alias_for(route: dict[str, Any], preferred: str, known: dict[str, Any]) -> str:
+    for alias in sorted(known):
+        if known[alias] == route:
+            return alias
+    alias = _unique_alias(preferred, known)
+    known[alias] = dict(route)
+    return alias
+
+
+def _fallback_alias(
+    alias: str, item_entry: dict[str, Any], known: dict[str, Any]
+) -> str:
+    fb = item_entry["fallback"]
+    if isinstance(fb, str):
+        for target in sorted(known):
+            candidate = known[target]
+            if (
+                target != alias
+                and "fallback" not in candidate
+                and candidate.get("transport") == CLAUDE
+                and candidate.get("name") == fb
+                and candidate.get("port") == item_entry.get("port")
+                and candidate.get("endpoint") == item_entry.get("endpoint")
+                and candidate.get("api_key_file") == item_entry.get("api_key_file")
+            ):
+                return target
+        target = _unique_alias(f"{alias}-fallback", known)
+        known[target] = {k: v for k, v in item_entry.items() if k != "fallback"} | {
+            "name": fb
+        }
+        return target
+    for target in sorted(known):
+        candidate = known[target]
+        if (
+            target != alias
+            and "fallback" not in candidate
+            and route_only(candidate) == fb
+        ):
+            return target
+    target = _unique_alias(f"{alias}-fallback", known)
+    known[target] = dict(fb)
+    return target
+
+
+def export_models(config: dict[str, Any]) -> None:
+    """Rewrite resolved `model`/`catalog`/`agent_models` into `models`/`default_model`."""
+    if "model" not in config:
+        return
+    known: dict[str, Any] = {
+        alias: dict(route) for alias, route in config.get("catalog", {}).items()
+    }
+    default_alias = _alias_for(config["model"], "default", known)
+    agent_aliases = {
+        role: _alias_for(route, role, known)
+        for role, route in sorted(config.get("agent_models", {}).items())
+    }
+    for alias in sorted(known):
+        if "fallback" in known[alias]:
+            known[alias]["fallback"] = _fallback_alias(alias, known[alias], known)
+    for field in ("model", "catalog", "agent_models"):
+        config.pop(field, None)
+    config["models"] = known
+    config["default_model"] = default_alias
+    if agent_aliases:
+        config["agent_models"] = agent_aliases

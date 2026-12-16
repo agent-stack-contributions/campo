@@ -131,7 +131,8 @@ def test_invalid_peer_settings_fail_before_install(tmp_path, fields, error):
         settings.document(
             {
                 "revision": "a" * 40,
-                "model": {"name": "local", "port": 4000},
+                "models": {"local": {"name": "local", "port": 4000}},
+                "default_model": "local",
                 "organization": {
                     "lead_instructions": "Coordinate.",
                     "peers": [{"id": "review-agent", "name": "Reviewer", **fields}],

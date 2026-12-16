@@ -17,7 +17,7 @@ def parse(conf: dict[str, Any]) -> dict[str, Any]:
     zones = settings.mapping(conf["network_zones"], {"research"}, "network_zones")
     label = "network_zones.research"
     research = settings.mapping(
-        zones.get("research"), {"roles", "vault", "forgejo"}, label
+        zones.get("research"), {"roles", "vault", "git_host"}, label
     )
     roles = research.get("roles")
     if not isinstance(roles, list):
@@ -28,11 +28,11 @@ def parse(conf: dict[str, Any]) -> dict[str, Any]:
     vault = research.get("vault", "none")
     if vault not in ("none", "read-only"):
         raise ValueError(f"{label}.vault must be none or read-only")
-    if research.get("forgejo", False) is not False:
-        raise ValueError(f"{label}.forgejo must be false")
+    if research.get("git_host", False) is not False:
+        raise ValueError(f"{label}.git_host must be false")
     return {
         "network_zones": {
-            "research": {"roles": roles, "vault": vault, "forgejo": False}
+            "research": {"roles": roles, "vault": vault, "git_host": False}
         }
     }
 

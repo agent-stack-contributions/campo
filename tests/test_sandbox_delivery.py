@@ -41,7 +41,7 @@ def test_a_reviewer_pool_needs_an_enabled_routing_pool_of_that_name(tmp_path):
         load(tmp_path, ROUTING.replace("    qa:", "    other:") + block)
     with pytest.raises(ValueError, match="reviewer_pool is required"):
         load(tmp_path, ROUTING + "delivery:\n  lead: " + LEAD + "\n")
-    with pytest.raises(ValueError, match="retired"):
+    with pytest.raises(ValueError, match="unknown"):
         load(tmp_path, ROUTING + f"delivery:\n  pool: [{AGENT}]\n")
 
 
@@ -53,13 +53,13 @@ def test_the_delivery_block_round_trips_through_applied(tmp_path):
         ROUTING + "delivery:\n"
         "  reviewer_pool: qa\n"
         f"  lead: {LEAD}\n"
-        f"  stall_after: 6\n"
+        "  sla_hours: 6\n"
         "  token_file: forgejo.token\n",
     )
     assert conf["delivery"] == {
         "reviewer_pool": "qa",
         "lead": LEAD,
-        "stall_after": 6.0,
+        "sla_hours": 6.0,
         "enabled": True,
         "autonomous_merge": False,
         "token_file": str(token.absolute()),
@@ -85,11 +85,11 @@ def test_a_sandbox_without_the_key_keeps_the_reconciler_unconfigured(tmp_path):
     [
         {"reviewer": AGENT},
         {"reviewer_pool": "Not A Pool"},
-        {"stall_after": -1},
-        {"stall_after": "soon"},
+        {"sla_hours": -1},
+        {"sla_hours": "soon"},
         {"enabled": "yes"},
         {"pool": [AGENT]},
-        {"forgejo": "http://forgejo:3000/with space"},
+        {"git_url": "http://forgejo:3000/with space"},
         {"unknown": 1},
     ],
 )
@@ -118,7 +118,7 @@ def fake_run(monkeypatch, calls):
 def options(tmp_path):
     return delivery.Options(
         place=delivery.Place(
-            forgejo="http://forgejo:3000",
+            git_url="http://forgejo:3000",
             repository="campo-team/campo",
             company="01fe2b7e-fca6-4c2d-849c-baae4110d27d",
             project="38d1a613-194b-4871-a231-c90858097457",

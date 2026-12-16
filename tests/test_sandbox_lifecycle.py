@@ -30,18 +30,19 @@ def yaml_file(path, revision, extra=""):
 
 def test_yaml_rejects_inline_credentials_and_duplicate_keys(tmp_path):
     path = tmp_path / "sandbox.yaml"
-    yaml_file(path, OLD, "model: {name: local, port: 4000, api_key: synthetic}\n")
+    yaml_file(path, OLD, "model: {name: local, port: 4000}\n")
+    with pytest.raises(ValueError, match="sandbox"):
+        settings.load(path, default_revision=lambda: OLD)
+    bad = "models: {local: {name: local, port: 4000, api_key: synthetic}}\ndefault_model: local\n"
+    yaml_file(path, OLD, bad)
     with pytest.raises(ValueError, match="Invalid model mapping") as rejected:
         settings.load(path, default_revision=lambda: OLD)
     assert "synthetic" not in str(rejected.value)
     yaml_file(path, OLD, "vm: {cpus: 3, cpus: 4}\n")
     with pytest.raises(ValueError, match="duplicate"):
         settings.load(path, default_revision=lambda: OLD)
-    yaml_file(
-        path,
-        OLD,
-        "model: {name: fixture, port: 4000, transport: responses, api_key_file: endpoint.key}\n",
-    )
+    good = "models: {fixture: {name: fixture, port: 4000, transport: responses, api_key_file: endpoint.key}}\ndefault_model: fixture\n"
+    yaml_file(path, OLD, good)
     config = settings.load(path, default_revision=lambda: OLD)
     assert config["model"]["api_key_file"] == str(tmp_path / "endpoint.key")
     assert config["vm"] == settings.DEFAULT_VM
@@ -102,7 +103,7 @@ def test_apply_without_revision_keeps_the_install_target(lab, tmp_path, monkeypa
 
 @pytest.mark.parametrize("browser", [False, True], ids=["local", "private-https"])
 def test_apply_shows_urls_and_next_steps(browser, lab, tmp_path, monkeypatch, capsys):
-    settings_yaml = "model: {name: sample, port: 18768}\n"
+    settings_yaml = "models: {s: {name: sample, port: 18768}}\ndefault_model: s\n"
     if browser:
         settings_yaml += "access: {domain: sandbox.example.com, port: 8443, caddy_directory: caddy}\n"
     path = yaml_file(tmp_path / "work.yml", OLD, settings_yaml)

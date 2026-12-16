@@ -310,7 +310,7 @@ class Sandbox(SandboxVM):
                     "actions": config.get("actions"),
                     "delivery": config.get("delivery"),
                     "sandbox_name": self.name.removeprefix("campo-"),
-                    "forge_access": config.get("forge", {}).get("access"),
+                    "forge_access": config.get("git_host", {}).get("access"),
                     "routing": config.get("routing"),
                     "external_vault": bool(config.get("vault")),
                     "files": config.get("files") or {},

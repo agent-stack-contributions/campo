@@ -258,11 +258,11 @@ def add(
             settings_file = settings.read_yaml(access_config)
             if not isinstance(settings_file, dict):
                 raise ValueError("The settings file must contain a mapping.")
-            access = forge_access_config.parse(settings_file.get("forge", {})).get(
+            access = forge_access_config.parse(settings_file.get("git_host", {})).get(
                 "access"
             )
             if access is None:
-                raise ValueError("The settings file must contain forge.access.")
+                raise ValueError("The settings file must contain git_host.access.")
             extra = (json.dumps(access),)
         lab.repo("add", alias, commit, binding["operation"], *extra, upload=bundle)
         atomic_json(record, {**binding, "ready": True})
