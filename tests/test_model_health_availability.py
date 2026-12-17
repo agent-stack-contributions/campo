@@ -306,3 +306,49 @@ def test_reconcile_pauses_probes_each_local_url_at_most_once_per_tick():
     )
     assert done == {"b": "resumed"}
     assert calls == [LOCAL["local-a"]]
+
+
+@pytest.mark.parametrize("lifecycle", ["pausing", "resuming", "verifying"])
+def test_resumes_defer_while_paperclip_lifecycle_is_transitional(lifecycle):
+    quota_member = agent(
+        "q", "local-a", status="paused", pausedAt=stamp(NOW), lifecycleState=lifecycle
+    )
+    quota_member["metadata"][pauses.PAUSE_REASON] = pauses.QUOTA
+    quota_member["metadata"][pauses.RESUMES_AT] = stamp(NOW)
+    model_member = agent(
+        "m", "local-a", status="paused", pausedAt=stamp(NOW), lifecycleState=lifecycle
+    )
+    model_member["metadata"][pauses.PAUSE_REASON] = pauses.MODEL_UNAVAILABLE
+    desk = Desk([quota_member, model_member])
+    done = pauses.reconcile_pauses(
+        desk, list(desk.agents.values()), NOW, LOCAL, healthy
+    )
+    assert done == {}
+    assert desk.calls == []
+
+
+def test_reconcile_pauses_defers_during_pausing_then_resumes_once_settled():
+    member = agent(
+        "m", "local-a", status="paused", pausedAt=stamp(NOW), lifecycleState="pausing"
+    )
+    member["metadata"][pauses.PAUSE_REASON] = pauses.MODEL_UNAVAILABLE
+    member["metadata"][pauses.RESUMES_AT] = stamp(NOW)
+    desk = Desk([member])
+
+    tick1 = pauses.reconcile_pauses(
+        desk, list(desk.agents.values()), NOW, LOCAL, healthy
+    )
+    assert tick1 == {}
+    assert desk.calls == []
+
+    member["lifecycleState"] = "paused"
+    tick2 = pauses.reconcile_pauses(
+        desk, list(desk.agents.values()), NOW, LOCAL, healthy
+    )
+    assert tick2 == {"m": "resumed"}
+    assert any(
+        method == "POST" and path == "/api/agents/m/resume"
+        for method, path, _body in desk.calls
+    )
+    assert pauses.PAUSE_REASON not in desk.agents["m"]["metadata"]
+    assert pauses.RESUMES_AT not in desk.agents["m"]["metadata"]

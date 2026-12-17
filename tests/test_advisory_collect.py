@@ -417,3 +417,67 @@ def test_cli_main_distinguishes_collection_oserror_from_missing_credentials(
     err = capsys.readouterr().err
     assert "collection_failed" in err
     assert "credential_unavailable" not in err
+
+
+def test_cli_main_publish_scores_writes_valid_snapshot(tmp_path, monkeypatch):
+    import control_plane.advisory.collect as collect
+    from control_plane import identity_score
+
+    pc = FakePaperclip(
+        [issue("SYN-1")], [run(billingMode="api", costUsd="2.00")], {}, [agent_record()]
+    )
+    monkeypatch.setenv("PAPERCLIP_API_KEY", "secret-p")
+    monkeypatch.setenv("CAMPO_GIT_TOKEN", "secret-f")
+    monkeypatch.setattr(
+        collect, "live_readers", lambda _s: readers(pc, FakeForgejo({}, {}, {}))
+    )
+    score_dir = tmp_path / "scores"
+    score_dir.mkdir()
+    collect.main(
+        [
+            "--paperclip-url",
+            "http://x",
+            "--git-url",
+            "http://y",
+            "--company-id",
+            "co",
+            "--as-of",
+            NOW.isoformat(),
+            "--publish-scores",
+            str(score_dir),
+            "--format",
+            "json",
+        ]
+    )
+    snap = identity_score.read(score_dir / identity_score.FILENAME, NOW)
+    assert snap.status == "ok"
+
+
+def test_cli_main_publish_scores_skips_publish_on_page_cap(tmp_path, monkeypatch):
+    import control_plane.advisory.collect as collect
+    from control_plane import identity_score
+
+    monkeypatch.setenv("PAPERCLIP_API_KEY", "secret-p")
+    monkeypatch.setenv("CAMPO_GIT_TOKEN", "secret-f")
+
+    def partial(_readers):
+        raise ValueError("page cap exceeded before the collection ended")
+
+    monkeypatch.setattr(collect, "collect_bundles", partial)
+    score_dir = tmp_path / "scores"
+    score_dir.mkdir()
+    with pytest.raises(SystemExit) as exit_info:
+        collect.main(
+            [
+                "--paperclip-url",
+                "http://x",
+                "--git-url",
+                "http://y",
+                "--company-id",
+                "co",
+                "--publish-scores",
+                str(score_dir),
+            ]
+        )
+    assert exit_info.value.code == 2
+    assert not (score_dir / identity_score.FILENAME).exists()
