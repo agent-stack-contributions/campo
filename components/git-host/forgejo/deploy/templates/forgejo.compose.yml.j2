@@ -2,10 +2,11 @@
 healthcheck:
       test: [CMD, wget, -q, -O, /dev/null, 'http://127.0.0.1:3000/api/healthz']
       # Forgejo runs database migrations and starts its HTTP listener on first boot;
-      # a shorter window marks a slow first start unhealthy and fails `compose up --wait`.
-      interval: 5s
+      # start_interval keeps cold-start readiness fast inside start_period.
+      interval: 47s
+      start_interval: 5s
       timeout: 4s
-      retries: 12
+      retries: 3
       start_period: 60s
 {% endmacro %}
 {%- if component.value.postgres | default(false) %}
@@ -56,9 +57,11 @@ services:
       POSTGRES_PASSWORD_FILE: /run/secrets/database_password
     healthcheck:
       test: [CMD, pg_isready, -h, 127.0.0.1, -U, forgejo, -d, forgejo]
-      interval: 5s
+      interval: 53s
+      start_interval: 5s
       timeout: 3s
-      retries: 12
+      retries: 3
+      start_period: 60s
     volumes:
       - forge-db:/var/lib/postgresql/data
     secrets:

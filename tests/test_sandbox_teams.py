@@ -246,10 +246,13 @@ def test_slot_dashboard_health_allows_a_slow_start(tmp_path, monkeypatch):
 
     services = json.loads(overlay.read_text())["services"]
     health = services["slot-11001-dashboard"]["healthcheck"]
-    # Compose --wait fails on the first unhealthy report, so the dashboard's
-    # start-up must fall inside the start period rather than the retry budget.
+    # Compose --wait fails on the first unhealthy report, so start_interval keeps
+    # startup checks fast inside start_period while relaxing steady-state probes.
+    assert health["test"][:3] == ["CMD", "bash", "-c"]
     assert health["start_period"] == "300s"
-    assert health["retries"] == 30
+    assert health["start_interval"] == "2s"
+    assert int(health["interval"].removesuffix("s")) >= 30
+    assert health["retries"] == 3
 
 
 def test_slot_dashboard_configures_non_loopback_public_url(tmp_path, monkeypatch):

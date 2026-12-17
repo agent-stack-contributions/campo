@@ -216,6 +216,9 @@ def test_render_container_mode_writes_hermes_compose(tmp_path: Path) -> None:
     assert lead_svc["environment"]["API_SERVER_HOST"] == "0.0.0.0"  # noqa: S104 -- container-internal bind
     assert "ZULIP_SITE" not in lead_svc["environment"]
     assert "healthcheck" in lead_svc
+    assert lead_svc["healthcheck"]["test"][0:2] == ["CMD", "curl"]
+    assert lead_svc["healthcheck"]["start_interval"] == "5s"
+    assert int(lead_svc["healthcheck"]["interval"].removesuffix("s")) >= 30
 
 
 def test_render_absolute_hermes_executable_skips_env_wrapper(tmp_path: Path) -> None:

@@ -201,10 +201,11 @@ def definitions(private: Path) -> dict[str, Any]:
                     "import urllib.request; "
                     f'urllib.request.urlopen("http://127.0.0.1:{PORT}/health")',
                 ],
-                "interval": "5s",
+                "interval": "47s",
+                "start_interval": "5s",
                 "timeout": "3s",
-                "retries": 12,
-                "start_period": "30s",
+                "retries": 3,
+                "start_period": "60s",
             },
         },
     }

@@ -89,13 +89,14 @@
       "healthcheck": {
         "test": [
           "CMD",
-          "/opt/hermes/.venv/bin/python",
+          "bash",
           "-c",
-          "import socket; socket.create_connection(('127.0.0.1', 8646), timeout=1).close()"
+          "exec 3<>/dev/tcp/127.0.0.1/8646"
         ],
-        "interval": "1s",
+        "interval": "36s",
+        "start_interval": "2s",
         "timeout": "2s",
-        "retries": 30,
+        "retries": 3,
         "start_period": "300s"
       },
       "environment": {

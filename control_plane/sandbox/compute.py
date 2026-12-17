@@ -88,9 +88,11 @@ def definitions(root: Path, quota: int | None, mounts: object) -> dict[str, Any]
                 "CMD-SHELL",
                 f"test -f {CHANNEL}/ready && pueue -c {CONFIG} status --json >/dev/null",
             ],
-            "interval": "5s",
+            "interval": "41s",
+            "start_interval": "5s",
             "timeout": "2s",
-            "retries": 10,
+            "retries": 3,
+            "start_period": "60s",
         },
     }
     if quota is not None:

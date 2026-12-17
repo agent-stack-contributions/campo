@@ -13,9 +13,11 @@ services:
       POSTGRES_PASSWORD: ${PAPERCLIP_DB_PASSWORD:?Set a private database password}
     healthcheck:
       test: [CMD, pg_isready, -h, 127.0.0.1, -U, paperclip, -d, paperclip]
-      interval: 5s
+      interval: 41s
+      start_interval: 5s
       timeout: 3s
-      retries: 12
+      retries: 3
+      start_period: 60s
   server:
     # Let Paperclip handle SIGTERM and finish shutdown writes before Docker kills it.
     stop_grace_period: 120s
@@ -26,18 +28,17 @@ services:
         condition: service_healthy
     healthcheck:
       test:
-        - CMD
-        - node
-        - -e
+        - CMD-SHELL
         - >-
-          fetch('http://127.0.0.1:' + (process.env.PORT || 3100) + '/api/health')
-          .then(async r => { if (!r.ok || (await r.json()).status !== 'ok') process.exit(1); })
-          .catch(() => process.exit(1))
+          curl -fsS "http://127.0.0.1:$${PORT:-3100}/api/health"
+          | grep -Eq '"status"[[:space:]]*:[[:space:]]*"ok"'
       # Paperclip runs database migrations and loads bundled plugins on first start
-      # (up to ~60-90 s on small VMs); a shorter window fails `docker compose up --wait`.
-      interval: 5s
+      # (up to ~60-90 s on small VMs); start_interval keeps cold-start probing fast
+      # while avoiding repeated Node.js V8 spawns during steady state.
+      interval: 31s
+      start_interval: 5s
       timeout: 4s
-      retries: 12
+      retries: 3
       start_period: 120s
     ports: !override ["127.0.0.1:{{ component.value.port | default(3100) }}:{{ component.value.port | default(3100) }}"]
     environment:
