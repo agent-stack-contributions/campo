@@ -366,3 +366,53 @@ def test_hermes_registry_pull_failure_falls_back_to_local_build(
     assert ("components/build/build.sh", "hermes", "managed", tag) in [
         entry.args for entry in run.call_args_list
     ]
+
+
+def _setup_builder_mock(tmp_path, monkeypatch):
+    build_root = tmp_path / "build-temp"
+    build_root.mkdir()
+    lab = Mock(
+        lima="limactl",
+        state=tmp_path / "state.json",
+        drain_options=(),
+        image_source="auto",
+    )
+    builder = Mock(name="builder", lima="limactl", lima_home=build_root / "vm")
+    builder.name = "campo-builder"
+    builder.instance_status.return_value = "Running"
+
+    def run_side_effect(*args, **_kwargs):
+        if args and args[0] == "start" and len(args) > 3:
+            lima_yaml = build_root / "vm" / "builder" / "lima.yaml"
+            lima_yaml.parent.mkdir(parents=True, exist_ok=True)
+            lima_yaml.write_text("arch: x86_64\n")
+        return b""
+
+    builder.run.side_effect = run_side_effect
+    monkeypatch.setattr(upgrade, "mkdtemp", lambda **_kwargs: str(build_root))
+    monkeypatch.setattr(upgrade, "SandboxVM", lambda *_a, **_k: builder)
+    monkeypatch.setattr(upgrade, "lima_config", Mock(return_value="vmType: qemu\n"))
+    monkeypatch.setattr(upgrade, "command", Mock(return_value=b"tar-bytes"))
+    return lab, builder, build_root
+
+
+def test_upgrade_builder_powers_off_without_paperclip_drain(tmp_path, monkeypatch):
+    lab, builder, _build_root = _setup_builder_mock(tmp_path, monkeypatch)
+    archive = tmp_path / "bundle.tar"
+    upgrade.build_bundle(lab, "a" * 40, archive)
+    builder.shutdown_for_snapshot.assert_not_called()
+    builder.quiesce.assert_not_called()
+    assert builder.poweroff.call_count == 2
+    assert ("delete", builder.name) in [c.args for c in builder.run.call_args_list]
+
+
+def test_upgrade_builder_cleanup_powers_off_after_failure(tmp_path, monkeypatch):
+    lab, builder, build_root = _setup_builder_mock(tmp_path, monkeypatch)
+    builder.guest.side_effect = RuntimeError("boom")
+    archive = tmp_path / "bundle.tar"
+    with pytest.raises(RuntimeError, match="boom"):
+        upgrade.build_bundle(lab, "a" * 40, archive)
+    builder.shutdown_for_snapshot.assert_not_called()
+    assert builder.poweroff.call_count == 2
+    assert ("delete", builder.name) in [c.args for c in builder.run.call_args_list]
+    assert not build_root.exists()
