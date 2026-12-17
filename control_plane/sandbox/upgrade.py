@@ -48,7 +48,6 @@ def inputs(lab: "Sandbox", target: dict[str, Any]) -> Path | None:
 def build_bundle(lab: "Sandbox", revision: str, archive: Path) -> None:
     root = Path(mkdtemp(prefix="build-", dir=lab.state.parent))
     builder = SandboxVM(lab.lima, root, "builder", lima_home=root / "vm")
-    builder.drain_options = lab.drain_options
     template = root / "builder.yaml"
     source = f"{GUEST}/source"
     remote_archive = f"{GUEST}/upgrade-inputs.tar"
@@ -69,7 +68,9 @@ def build_bundle(lab: "Sandbox", revision: str, archive: Path) -> None:
             builder.name,
             str(template),
         )
-        builder.shutdown_for_snapshot()
+        # The temporary dependency-builder VM never runs Paperclip, so power off cleanly
+        # without attempting a Paperclip drain (which fails before the fresh docker-group login).
+        builder.poweroff()
         builder.run("start", "--tty=false", builder.name)
         builder.guest("mkdir", "-p", source, data=b"")
         code = command(["git", "archive", revision], capture=True)
@@ -102,7 +103,7 @@ def build_bundle(lab: "Sandbox", revision: str, archive: Path) -> None:
             if (root / "vm/builder/lima.yaml").is_file():
                 status = builder.instance_status()
                 if status == "Running":
-                    builder.shutdown_for_snapshot()
+                    builder.poweroff()
                 # No force: Lima must refuse to delete a VM that is still live.
                 builder.run("delete", builder.name)
             rmtree(root)
