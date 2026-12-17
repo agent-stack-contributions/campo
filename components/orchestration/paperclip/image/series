@@ -4,6 +4,7 @@ paperclip-hermes-cache-reads.patch baseline managed reporting-line
 paperclip-hermes-served-model.patch baseline managed reporting-line
 paperclip-hermes-cache-writes.patch baseline managed reporting-line
 paperclip-self-blocked-no-rewake.patch baseline managed reporting-line
+paperclip-terminal-recovery-no-loop.patch baseline managed reporting-line
 paperclip-managed-profile.patch managed reporting-line
 paperclip-forgejo-access.patch managed reporting-line
 paperclip-unblock-notification.patch managed reporting-line
