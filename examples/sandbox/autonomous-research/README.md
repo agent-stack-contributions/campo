@@ -37,3 +37,13 @@ and performance diagnosis). Track four numbers with hidden final judgments:
 2. Independent quality score at the first valid result versus final handoff.
 3. Marginal cost in USD (cloud API plus local metered electricity and wear).
 4. Number of owner interventions required to suggest the next research question.
+
+## Sizing workloads and measuring contention
+
+- Separate bounded validation checks and remote model calls from heavy local training or
+  sweep jobs when scheduling work.
+- Before deferring a task due to slow execution, run a small time-bounded probe and
+  record its elapsed time together with `campo sandbox doctor` resource checks
+  (`cpu contention`, `memory pressure`, and host cgroup throttling).
+- Replace repeated identical deferrals with either a smaller probe or a concrete
+  escalation and revised plan for the lead or operator.

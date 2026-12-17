@@ -31,3 +31,11 @@ answers out of the starting brief so the team explores freely.
 6. **Challenge early closure.** When work goes idle before the deadline, check whether a
    material question remains and whether a useful test fits the remaining budget. Allow
    early completion when no informative experiment fits.
+7. **Measure host load before deferring work.** Separate lightweight, bounded local
+   checks and remote model calls from heavy local training or benchmark jobs. Run a
+   small, time-bounded trial and record its elapsed time and resource pressure before
+   deferring a task due to host contention.
+8. **Escalate rather than repeat idle deferrals.** Do not repeat identical deferrals
+   without new evidence. After a deferred attempt without new measurements, either
+   select a lighter experiment or escalate to the lead or operator with a concrete
+   revised plan.

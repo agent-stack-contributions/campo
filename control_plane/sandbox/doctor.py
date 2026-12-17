@@ -33,6 +33,7 @@ from control_plane.sandbox import (
     doctor_compute,
     doctor_experiments,
     doctor_mounts,
+    doctor_resources,
     file_checks,
     merger,
     organization,
@@ -475,6 +476,7 @@ def main() -> None:
         )
         results += network_results(PRIVATE)
         results += disk_results()
+        results += doctor_resources.results(PRIVATE, request.get("host_resources"))
         results += doctor_compute.results(PRIVATE)
         results += doctor_experiments.results(PRIVATE)
         results += delivery_results(PRIVATE, request.get("delivery"))
