@@ -1,0 +1,145 @@
+# Settle deferred comment recovery waits when an issue reaches terminal status
+
+# Upstream PR: https://github.com/paperclipai/paperclip/pull/25903
+
+diff --git a/server/src/services/heartbeat/queue.ts b/server/src/services/heartbeat/queue.ts
+index bbea40344..018a3b0e3 100644
+--- a/server/src/services/heartbeat/queue.ts
++++ b/server/src/services/heartbeat/queue.ts
+@@ -25,6 +25,7 @@ import {
+   isWaitingConversation,
+ } from "../agent-conversations.js";
+ import { legacyControllerClaim } from "../legacy-controller-lease.js";
++import { issueRecoveryActionService } from "../issue-recovery-actions.js";
+ import {
+   admitExplicitNativeContinuation,
+   undeliveredLegacyUserCommentIds,
+@@ -169,6 +170,33 @@ type HeartbeatRun = typeof heartbeatRuns.$inferSelect;
+ type HeartbeatRunState = ReturnType<typeof createHeartbeatRunState>;
+ type RunPreparation = ReturnType<typeof createHeartbeatRunPreparation>;
+ 
++/**
++ * Settle a deferred execution wake once its target issue reaches a terminal
++ * state so periodic recovery sweeps do not replay it into
++ * `issue_state_guard_mismatch`.
++ */
++export async function settleTerminalDeferredExecutionWait(
++  dbOrTx: Pick<Db, "update">,
++  scope: { companyId: string; requestId: string; now?: Date },
++) {
++  const settledAt = scope.now ?? new Date();
++  await dbOrTx
++    .update(agentWakeupRequests)
++    .set({
++      status: "cancelled",
++      finishedAt: settledAt,
++      updatedAt: settledAt,
++      error: "issue_terminal_status",
++    })
++    .where(
++      and(
++        eq(agentWakeupRequests.companyId, scope.companyId),
++        eq(agentWakeupRequests.id, scope.requestId),
++        eq(agentWakeupRequests.status, "deferred_issue_execution"),
++      ),
++    );
++}
++
+ /** Queue policy uses the service's lifecycle effects and process-wide ownership sets. */
+ export interface HeartbeatQueueDependencies extends Pick<HeartbeatRetryDependencies,
+   "setWakeupStatus" | "appendRunEvent" | "finalizeAgentStatus" |
+@@ -1769,7 +1797,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
+     // A server restart or a message/cleanup race can leave a deferred wake
+     // after its owner has released the issue lock. Revisit it through the same
+     // release admission, so recovery holds and operator Stops still apply.
+-    const strandedQueues = await db.select({ wake: agentWakeupRequests })
++    const strandedQueues = await db.select({ wake: agentWakeupRequests, issueStatus: issues.status })
+       .from(agentWakeupRequests)
+       .innerJoin(issues, and(eq(issues.companyId, agentWakeupRequests.companyId),
+         sql`${issues.id}::text = ${agentWakeupRequests.payload}->>'issueId'`,
+@@ -1784,7 +1812,44 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
+         sql`${agentWakeupRequests.payload}->'queuedCommentInterrupt' is null`,
+         cutoff ? gte(agentWakeupRequests.requestedAt, cutoff) : undefined))
+       .orderBy(asc(agentWakeupRequests.updatedAt)).limit(50);
+-    for (const { wake } of strandedQueues) {
++    for (const { wake, issueStatus } of strandedQueues) {
++      if (issueStatus === "done" || issueStatus === "cancelled") {
++        await settleTerminalDeferredExecutionWait(db, {
++          companyId: wake.companyId,
++          requestId: wake.id,
++        });
++        const terminalIssueId = typeof wake.payload?.issueId === "string" ? wake.payload.issueId : null;
++        if (terminalIssueId) {
++          const activeRecovery = await issueRecoveryActionService(db).getActiveForIssue(
++            wake.companyId,
++            terminalIssueId,
++          );
++          const executionWait = parseObject(wake.payload?.executionWait);
++          const waitRecoveryActionId = typeof executionWait.recoveryActionId === "string"
++            ? executionWait.recoveryActionId
++            : null;
++          const sysRecovery = parseObject(activeRecovery?.evidence).systemRecovery;
++          const sysState = sysRecovery && typeof sysRecovery === "object"
++            ? (sysRecovery as Record<string, unknown>).state
++            : undefined;
++          if (
++            activeRecovery &&
++            ((waitRecoveryActionId !== null && activeRecovery.id === waitRecoveryActionId) ||
++              activeRecovery.kind === "active_run_watchdog") &&
++            (typeof sysState !== "string" || !["scheduled", "running", "awaiting_evidence"].includes(sysState))
++          ) {
++            await issueRecoveryActionService(db).resolveActiveForIssue({
++              companyId: wake.companyId,
++              sourceIssueId: terminalIssueId,
++              actionId: activeRecovery.id,
++              status: "resolved",
++              outcome: "restored",
++              resolutionNote: "source_terminal",
++            });
++          }
++        }
++        continue;
++      }
+       if (!queuedCommentIdsFromWakePayload(wake.payload).length &&
+           !await readQueuedInteractionResponse(db, wake.companyId, String(wake.payload?.issueId), wake.payload)) continue;
+       const [latest] = await db.select().from(heartbeatRuns).where(and(
+@@ -2937,6 +3002,12 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
+             // A deferred monitor retains its schedule; do not create a receipt
+             // that could suppress its next admission attempt.
+             if (issueStateGuard.monitorNextCheckAt !== undefined) return { kind: "skipped" as const };
++            if (executionWaitRequestId && ["done", "cancelled"].includes(issue.status)) {
++              await settleTerminalDeferredExecutionWait(tx as unknown as Db, {
++                companyId: agent.companyId,
++                requestId: executionWaitRequestId,
++              });
++            }
+             await tx.insert(agentWakeupRequests).values({
+               ...durableReceiptFields,
+               companyId: agent.companyId,
+diff --git a/server/src/services/heartbeat/run-control.ts b/server/src/services/heartbeat/run-control.ts
+index f744f35d1..e4e929018 100644
+--- a/server/src/services/heartbeat/run-control.ts
++++ b/server/src/services/heartbeat/run-control.ts
+@@ -1,5 +1,5 @@
+ import { isHeartbeatRunTerminalStatus } from "./run-lifecycle.js";
+-import { DEFERRED_WAKE_CONTEXT_KEY } from "./queue.js";
++import { DEFERRED_WAKE_CONTEXT_KEY, settleTerminalDeferredExecutionWait } from "./queue.js";
+ import { CANCELLABLE_HEARTBEAT_RUN_STATUSES } from "./recovery.js";
+ import {
+   type WakeupOptions,
+@@ -533,6 +533,15 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
+     // authorize continuation across a stopped execution; ordinary completion
+     // uses normal deferred-wake promotion.
+     if (response && !interrupted) return;
++    if (!interrupted) {
++      const [task] = await db.select({ status: issues.status }).from(issues).where(and(
++        eq(issues.companyId, companyId), eq(issues.id, issueId),
++      )).limit(1);
++      if (!task || ["done", "cancelled"].includes(task.status)) {
++        await settleTerminalDeferredExecutionWait(db, { companyId, requestId: queueId });
++        return;
++      }
++    }
+     if (!interrupted) {
+       commentIds = await undeliveredLegacyUserCommentIds(db, companyId, issueId, wake.agentId, commentIds);
+       if (!commentIds.length) return;
