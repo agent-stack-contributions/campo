@@ -1,5 +1,5 @@
 diff --git a/packages/adapter-utils/src/chat-file-delivery.ts b/packages/adapter-utils/src/chat-file-delivery.ts
-index c3b83a1c..9e9d1ae3 100644
+index c3b83a1..9e9d1ae 100644
 --- a/packages/adapter-utils/src/chat-file-delivery.ts
 +++ b/packages/adapter-utils/src/chat-file-delivery.ts
 @@ -1,6 +1,6 @@
@@ -40,7 +40,7 @@ index c3b83a1c..9e9d1ae3 100644
        ...common,
        provider: authenticatedProvider,
 diff --git a/packages/adapter-utils/src/server-utils.ts b/packages/adapter-utils/src/server-utils.ts
-index adb904ee..4097b14b 100644
+index adb904e..4097b14 100644
 --- a/packages/adapter-utils/src/server-utils.ts
 +++ b/packages/adapter-utils/src/server-utils.ts
 @@ -776,7 +776,7 @@ type PaperclipWakeRecovery = {
@@ -62,7 +62,7 @@ index adb904ee..4097b14b 100644
  function normalizePaperclipExternalChatProvider(
 diff --git a/packages/db/src/migrations/0335_zulip_chat_provider.sql b/packages/db/src/migrations/0335_zulip_chat_provider.sql
 new file mode 100644
-index 00000000..2816bb18
+index 0000000..2816bb1
 --- /dev/null
 +++ b/packages/db/src/migrations/0335_zulip_chat_provider.sql
 @@ -0,0 +1,5 @@
@@ -72,7 +72,7 @@ index 00000000..2816bb18
 +ALTER TABLE "chat_external_principals" DROP CONSTRAINT IF EXISTS "chat_external_principals_provider_check", ADD CONSTRAINT "chat_external_principals_provider_check" CHECK ("chat_external_principals"."provider" in ('slack', 'github', 'discord', 'microsoft-teams', 'telegram', 'speko', 'agentmail', 'imessage-photon', 'zulip')) NOT VALID;--> statement-breakpoint
 +ALTER TABLE "chat_external_principals" VALIDATE CONSTRAINT "chat_external_principals_provider_check";
 diff --git a/packages/db/src/migrations/meta/_journal.json b/packages/db/src/migrations/meta/_journal.json
-index 063df4da..715e33a7 100644
+index 063df4d..715e33a 100644
 --- a/packages/db/src/migrations/meta/_journal.json
 +++ b/packages/db/src/migrations/meta/_journal.json
 @@ -2332,6 +2332,13 @@
@@ -91,7 +91,7 @@ index 063df4da..715e33a7 100644
  }
 \ No newline at end of file
 diff --git a/packages/db/src/schema/chat_channels.ts b/packages/db/src/schema/chat_channels.ts
-index 22b175e0..9d133995 100644
+index 22b175e..9d13399 100644
 --- a/packages/db/src/schema/chat_channels.ts
 +++ b/packages/db/src/schema/chat_channels.ts
 @@ -118,7 +118,7 @@ export const chatEndpoints = pgTable(
@@ -113,7 +113,7 @@ index 22b175e0..9d133995 100644
      check(
        "chat_external_principals_kind_check",
 diff --git a/packages/shared/src/app-definitions.generated.ts b/packages/shared/src/app-definitions.generated.ts
-index ae5dc89a..80cb4a6a 100644
+index ae5dc89..80cb4a6 100644
 --- a/packages/shared/src/app-definitions.generated.ts
 +++ b/packages/shared/src/app-definitions.generated.ts
 @@ -100,5 +100,6 @@ import a98 from "./app-definitions/messages-api.json" with { type: "json" };
@@ -125,7 +125,7 @@ index ae5dc89a..80cb4a6a 100644
 -export const APP_DEFINITIONS=[a0,a1,a2,a3,a4,a5,a6,a7,a8,a9,a10,a11,a12,a13,a14,a15,a16,a17,a18,a19,a20,a21,a22,a23,a24,a25,a26,a27,a28,a29,a30,a31,a32,a33,a34,a35,a36,a37,a38,a39,a40,a41,a42,a43,a44,a45,a46,a47,a48,a49,a50,a51,a52,a53,a54,a55,a56,a57,a58,a59,a60,a61,a62,a63,a64,a65,a66,a67,a68,a69,a70,a71,a72,a73,a74,a75,a76,a77,a78,a79,a80,a81,a82,a83,a84,a85,a86,a87,a88,a89,a90,a91,a92,a93,a94,a95,a96,a97,a98,a99,a100,a101] as AppDefinition[];
 +export const APP_DEFINITIONS=[a0,a1,a2,a3,a4,a5,a6,a7,a8,a9,a10,a11,a12,a13,a14,a15,a16,a17,a18,a19,a20,a21,a22,a23,a24,a25,a26,a27,a28,a29,a30,a31,a32,a33,a34,a35,a36,a37,a38,a39,a40,a41,a42,a43,a44,a45,a46,a47,a48,a49,a50,a51,a52,a53,a54,a55,a56,a57,a58,a59,a60,a61,a62,a63,a64,a65,a66,a67,a68,a69,a70,a71,a72,a73,a74,a75,a76,a77,a78,a79,a80,a81,a82,a83,a84,a85,a86,a87,a88,a89,a90,a91,a92,a93,a94,a95,a96,a97,a98,a99,a100,a101,a102] as AppDefinition[];
 diff --git a/packages/shared/src/app-definitions.ts b/packages/shared/src/app-definitions.ts
-index 6cde0916..1d508f0d 100644
+index 6cde091..1d508f0 100644
 --- a/packages/shared/src/app-definitions.ts
 +++ b/packages/shared/src/app-definitions.ts
 @@ -38,6 +38,7 @@ export const CONNECTABLE_APP_SLUGS = new Set([
@@ -138,7 +138,7 @@ index 6cde0916..1d508f0d 100644
  export const CONNECTABLE_APP_DEFINITIONS = APP_DEFINITIONS.filter((app) =>
 diff --git a/packages/shared/src/app-definitions/zulip.json b/packages/shared/src/app-definitions/zulip.json
 new file mode 100644
-index 00000000..06aa51e3
+index 0000000..06aa51e
 --- /dev/null
 +++ b/packages/shared/src/app-definitions/zulip.json
 @@ -0,0 +1,62 @@
@@ -205,7 +205,7 @@ index 00000000..06aa51e3
 +  ]
 +}
 diff --git a/packages/shared/src/types/chat-channels.ts b/packages/shared/src/types/chat-channels.ts
-index af49abfb..a34f55bb 100644
+index af49abf..a34f55b 100644
 --- a/packages/shared/src/types/chat-channels.ts
 +++ b/packages/shared/src/types/chat-channels.ts
 @@ -8,6 +8,7 @@ export const CHAT_PROVIDERS = [
@@ -217,7 +217,7 @@ index af49abfb..a34f55bb 100644
  export type ChatProvider = (typeof CHAT_PROVIDERS)[number];
  
 diff --git a/packages/shared/src/validators/app-definition.ts b/packages/shared/src/validators/app-definition.ts
-index cbb0879c..dccd8b22 100644
+index cbb0879..dccd8b2 100644
 --- a/packages/shared/src/validators/app-definition.ts
 +++ b/packages/shared/src/validators/app-definition.ts
 @@ -7,7 +7,7 @@ const appBrandAssetUrlSchema=z.string().refine((value)=>{
@@ -230,7 +230,7 @@ index cbb0879c..dccd8b22 100644
    if (value.aiConnectionRouter) {
      if (value.methods.length !== 0) ctx.addIssue({ code: "custom", message: "Pooled connectors use existing connections, not authentication methods", path: ["methods"] });
 diff --git a/server/src/services/chat-channels.ts b/server/src/services/chat-channels.ts
-index 12bff862..69e21757 100644
+index 12bff86..0235e66 100644
 --- a/server/src/services/chat-channels.ts
 +++ b/server/src/services/chat-channels.ts
 @@ -1,6 +1,8 @@
@@ -341,15 +341,18 @@ index 12bff862..69e21757 100644
      const local = discordGatewayOwnerships.get(endpoint.id);
      if (
        local &&
-@@ -6050,7 +6082,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -6050,9 +6082,9 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
          // destination toggle. Keep it closed until the operator explicitly
          // enables that surface, even when this process is running against a
          // database created before the column default was hardened.
 -        requireAtMention: input.provider === "slack",
 +        requireAtMention: input.provider === "slack" || input.provider === "zulip",
          allowGroupChats: !["microsoft-teams", "speko"].includes(input.provider),
-         allowUnlinkedPeople: !["slack", "imessage-photon", "speko"].includes(input.provider),
+-        allowUnlinkedPeople: !["slack", "imessage-photon", "speko"].includes(input.provider),
++        allowUnlinkedPeople: !["slack", "imessage-photon", "speko", "zulip"].includes(input.provider),
          capabilities: CAPABILITIES[input.provider],
+         setup: {
+           step: "provider_setup",
 @@ -6134,8 +6166,8 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
          if (input.allowDirectMessages !== undefined)
            values.allowDirectMessages = input.allowDirectMessages;
@@ -371,9 +374,18 @@ index 12bff862..69e21757 100644
      const teamsCredentials = normalizeMicrosoftTeamsCredentialIds(credentials);
      const body = new URLSearchParams({
        client_id: teamsCredentials.clientId,
-@@ -7221,9 +7256,10 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
-         // Slack inventory contains only channels the bot has joined. Apply the
-         // invitation default on insert; conflict updates preserve operator choices.
+@@ -7218,12 +7253,17 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+         label: item.label,
+         providerUrl: item.providerUrl ?? null,
+         availability: "available",
+-        // Slack inventory contains only channels the bot has joined. Apply the
+-        // invitation default on insert; conflict updates preserve operator choices.
++        // Slack inventory contains only channels the bot has joined, and Zulip's
++        // /users/me/subscriptions contains only streams an admin subscribed the
++        // bot to. Apply the enabled default on insert while access stays bounded
++        // by allowUnlinkedPeople=false and requireAtMention=true on new topics;
++        // flipping this to false would require operators to enable every
++        // subscribed stream by hand. Conflict updates preserve operator choices.
          enabled:
 -          endpoint.provider === "slack" &&
 -          item.type === "channel" &&
@@ -385,7 +397,7 @@ index 12bff862..69e21757 100644
          metadata: item.metadata ?? {},
        })
        .onConflictDoUpdate({
-@@ -7453,6 +7489,9 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -7453,6 +7493,9 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
            }),
          };
        }
@@ -395,7 +407,7 @@ index 12bff862..69e21757 100644
        return { credentials, inventory: null };
      } catch (error) {
        throw unprocessable(redactError(error), {
-@@ -7492,6 +7531,18 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -7492,6 +7535,18 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
            secretToken: credentials.webhookSecret,
          },
        };
@@ -414,7 +426,7 @@ index 12bff862..69e21757 100644
      if (endpoint.provider === "discord")
        return {
          provider: "discord",
-@@ -7882,6 +7933,25 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -7882,6 +7937,25 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
                  record.endpoint.provider === "telegram"
                    ? (event) => handleTelegramGenerationStopped(event, context)
                    : undefined,
@@ -440,7 +452,7 @@ index 12bff862..69e21757 100644
                onReaction:
                  record.endpoint.capabilities.reactions === true
                    ? (event) => handleReaction(event, context)
-@@ -7976,7 +8046,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -7976,7 +8050,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
        )
        .where(
          and(
@@ -449,7 +461,7 @@ index 12bff862..69e21757 100644
            inArray(chatEndpoints.status, ["verifying", "active", "attention"]),
            eq(toolConnections.status, "active"),
            eq(toolConnections.enabled, true),
-@@ -9411,7 +9481,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -9411,7 +9485,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
      ) {
        throw unprocessable("Unsupported chat endpoint setup action");
      }
@@ -458,9 +470,14 @@ index 12bff862..69e21757 100644
        throw unprocessable(
          `A public HTTPS Paperclip URL is required before connecting ${PROVIDER_LABELS[endpoint.provider]}`,
        );
-@@ -14999,10 +15069,15 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -14998,11 +15072,20 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+           resource.availability === "available" &&
            currentEndpoint.allowGroupChats;
        }
++      // Zulip DMs are private to the sender, and subscribed stream topics represent
++      // discrete threads the bot already joined after an explicit @mention.
++      // Exempt DMs and subscribed topic replies from repeating @mention while
++      // still gating new stream topics against accidental wakes and bot loops.
        const mentionRequired =
 -        endpoint.provider === "slack" &&
 -        currentEndpoint.requireAtMention &&
@@ -479,7 +496,7 @@ index 12bff862..69e21757 100644
        // conversations are a fallback for unaddressed replies, not permission
        // to wake every bot when the person names a different connected App.
 diff --git a/server/src/services/chat-provider-lifecycle.ts b/server/src/services/chat-provider-lifecycle.ts
-index 47c1b928..0e7a00fc 100644
+index 47c1b92..0e7a00f 100644
 --- a/server/src/services/chat-provider-lifecycle.ts
 +++ b/server/src/services/chat-provider-lifecycle.ts
 @@ -510,5 +510,7 @@ export function parseChatProviderLifecycle(
@@ -491,7 +508,7 @@ index 47c1b928..0e7a00fc 100644
    }
  }
 diff --git a/server/src/services/chat-provider-links.ts b/server/src/services/chat-provider-links.ts
-index 047b67f5..99a451b8 100644
+index 047b67f..99a451b 100644
 --- a/server/src/services/chat-provider-links.ts
 +++ b/server/src/services/chat-provider-links.ts
 @@ -1,4 +1,5 @@
@@ -513,7 +530,7 @@ index 047b67f5..99a451b8 100644
    return null;
  }
 diff --git a/server/src/services/chat-sdk-runtime.ts b/server/src/services/chat-sdk-runtime.ts
-index 2c6f96e5..a465181b 100644
+index 2c6f96e..a465181 100644
 --- a/server/src/services/chat-sdk-runtime.ts
 +++ b/server/src/services/chat-sdk-runtime.ts
 @@ -1,4 +1,7 @@
@@ -646,10 +663,10 @@ index 2c6f96e5..a465181b 100644
      })();
 diff --git a/server/src/services/zulip/adapter.ts b/server/src/services/zulip/adapter.ts
 new file mode 100644
-index 00000000..23fd7c7c
+index 0000000..c1974fb
 --- /dev/null
 +++ b/server/src/services/zulip/adapter.ts
-@@ -0,0 +1,479 @@
+@@ -0,0 +1,487 @@
 +import {
 +  Message,
 +  parseMarkdown,
@@ -677,6 +694,8 @@ index 00000000..23fd7c7c
 +  | { kind: "stream"; streamId: number; topic: string }
 +  | { kind: "direct"; userIds: number[] };
 +
++// Zulip's default MAX_MESSAGE_LENGTH is 10,000 characters; 9,500 reserves a
++// 500-character margin for formatting and prefixes so chunks avoid HTTP 400.
 +const MAX_ZULIP_MESSAGE_CHARS = 9_500;
 +
 +export function encodeZulipThreadId(thread: ZulipThread): string {
@@ -942,9 +961,12 @@ index 00000000..23fd7c7c
 +    }
 +
 +    const content = raw.content ?? "";
++    // Zulip sets flags=["mentioned"] on real mentions. Keep a strict fallback
++    // for fixtures that omit flags: match only active @**Name** / @**Name|id**
++    // syntax, never silent @_**Name** mentions or mid-word substrings.
 +    const mentionByName = this.botFullName
 +      ? new RegExp(
-+          `@_?(?:\\*\\*|\\*)?(?:${escapeRegExp(this.botFullName)}(?:\\|${escapeRegExp(this.botUserId)})?)(?:\\*\\*|\\*)?`,
++          `(?<![@A-Za-z0-9_])@\\*\\*${escapeRegExp(this.botFullName)}(?:\\|${escapeRegExp(this.botUserId)})?\\*\\*(?!\\*)`,
 +          "i",
 +        ).test(content)
 +      : false;
@@ -962,7 +984,10 @@ index 00000000..23fd7c7c
 +        userId: String(raw.sender_id),
 +        userName: raw.sender_email,
 +        fullName: raw.sender_full_name || raw.sender_email,
-+        isBot: false,
++        // Zulip message events omit sender_is_bot, while Zulip enforces "-bot@"
++        // addresses for bot accounts. Derive isBot from self-ID or "-bot@" email
++        // instead of hardcoding false so peer-bot messages are identified.
++        isBot: isMe || /-bot@/i.test(raw.sender_email ?? ""),
 +        isMe,
 +      },
 +      metadata: {
@@ -1131,15 +1156,25 @@ index 00000000..23fd7c7c
 +}
 diff --git a/server/src/services/zulip/client.ts b/server/src/services/zulip/client.ts
 new file mode 100644
-index 00000000..9534fac4
+index 0000000..806936b
 --- /dev/null
 +++ b/server/src/services/zulip/client.ts
-@@ -0,0 +1,422 @@
+@@ -0,0 +1,447 @@
 +/**
 + * Minimal Zulip REST and real-time event queue client using native `fetch`.
 + * Zero external runtime dependencies so both Paperclip upstream and stripped-TS
 + * container overlays run it directly.
 + */
++
++function isLoopbackHostname(hostname: string): boolean {
++  const normalized = hostname.trim().toLowerCase();
++  return (
++    normalized === "localhost" ||
++    normalized === "127.0.0.1" ||
++    normalized === "::1" ||
++    normalized === "[::1]"
++  );
++}
 +
 +export function normalizeZulipSiteUrl(rawUrl: string): string {
 +  const trimmed = rawUrl.trim();
@@ -1154,6 +1189,18 @@ index 00000000..9534fac4
 +  }
 +  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
 +    throw new Error("Zulip site URL must use http or https");
++  }
++  // Zulip sends the bot API key via HTTP Basic Auth on every request. Require
++  // https outside loopback unless PAPERCLIP_ZULIP_ALLOW_HTTP=1 is explicitly
++  // set for private container or test networks.
++  if (
++    parsed.protocol === "http:" &&
++    !isLoopbackHostname(parsed.hostname) &&
++    process.env.PAPERCLIP_ZULIP_ALLOW_HTTP !== "1"
++  ) {
++    throw new Error(
++      "Zulip site URL must use https (http is allowed only for localhost or when PAPERCLIP_ZULIP_ALLOW_HTTP=1)",
++    );
 +  }
 +  if (parsed.username || parsed.password) {
 +    throw new Error("Zulip site URL must not include embedded credentials");
@@ -1454,6 +1501,9 @@ index 00000000..9534fac4
 +    queueId: string,
 +    lastEventId: number,
 +    signal?: AbortSignal,
++    // Zulip long-poll /api/v1/events emits heartbeats every ~60s and closes
++    // idle queues around ~90s; 95s avoids premature reconnect churn while still
++    // bounding hung TCP connections.
 +    timeoutMs = 95_000,
 +  ): Promise<ZulipRawEvent[]> {
 +    const data = await this.request<{
@@ -1559,7 +1609,7 @@ index 00000000..9534fac4
 +}
 diff --git a/server/src/services/zulip/credentials.ts b/server/src/services/zulip/credentials.ts
 new file mode 100644
-index 00000000..956ece89
+index 0000000..956ece8
 --- /dev/null
 +++ b/server/src/services/zulip/credentials.ts
 @@ -0,0 +1,61 @@
@@ -1626,10 +1676,10 @@ index 00000000..956ece89
 +}
 diff --git a/server/src/services/zulip/receiver.ts b/server/src/services/zulip/receiver.ts
 new file mode 100644
-index 00000000..b1ed5c91
+index 0000000..909c35c
 --- /dev/null
 +++ b/server/src/services/zulip/receiver.ts
-@@ -0,0 +1,259 @@
+@@ -0,0 +1,295 @@
 +import { and, eq, sql } from "drizzle-orm";
 +import type { Db } from "@paperclipai/db";
 +import { chatEndpoints, toolConnections } from "@paperclipai/db";
@@ -1722,6 +1772,7 @@ index 00000000..b1ed5c91
 +    let queueId: string | null = null;
 +    let lastEventId = -1;
 +    let failureStreak = 0;
++    let badQueueStreak = 0;
 +
 +    while (!signal.aborted) {
 +      try {
@@ -1737,8 +1788,8 @@ index 00000000..b1ed5c91
 +
 +        const events = await this.client.getEvents(queueId, lastEventId, signal);
 +        if (signal.aborted) return;
++        badQueueStreak = 0;
 +
-+        failureStreak = 0;
 +        for (const event of events) {
 +          if (signal.aborted) return;
 +          const stillOwned = await this.assertOwned();
@@ -1749,17 +1800,52 @@ index 00000000..b1ed5c91
 +            event.message &&
 +            String(event.message.sender_id) !== this.botUserId
 +          ) {
-+            await this.onMessage(event.message, event.flags ?? []);
++            try {
++              await this.onMessage(event.message, event.flags ?? []);
++            } catch (dispatchError) {
++              if (signal.aborted) return;
++              const ownedAfterError = await this.assertOwned();
++              if (!ownedAfterError || signal.aborted) return;
++              // Advance past a single unprocessable event after logging it so a
++              // poison payload cannot replay indefinitely at 1s intervals.
++              logger.warn(
++                {
++                  endpointId: this.endpointId,
++                  eventId: event.id,
++                  messageId: event.message.id,
++                  error: redactSensitiveText(
++                    dispatchError instanceof Error
++                      ? dispatchError.message
++                      : String(dispatchError),
++                  ),
++                },
++                "Zulip message dispatch failed; advancing event cursor past poison event",
++              );
++            }
 +          }
 +          if (event.id > lastEventId) {
 +            lastEventId = event.id;
 +          }
 +        }
++        // Reset backoff only after the entire event batch has been processed.
++        failureStreak = 0;
 +      } catch (error) {
 +        if (signal.aborted) return;
 +        if (error instanceof ZulipApiError) {
 +          if (error.code === "BAD_EVENT_QUEUE_ID") {
 +            queueId = null;
++            badQueueStreak = Math.min(badQueueStreak + 1, 8);
++            if (badQueueStreak > 1) {
++              const delayMs = Math.min(
++                ZULIP_RECEIVER_MAX_BACKOFF_MS,
++                ZULIP_RECEIVER_INITIAL_BACKOFF_MS * 2 ** (badQueueStreak - 2),
++              );
++              logger.warn(
++                { endpointId: this.endpointId, badQueueStreak, delayMs },
++                "Zulip event queue expired repeatedly; backing off",
++              );
++              await this.waitBackoff(delayMs, signal);
++            }
 +            continue;
 +          }
 +          if (error.status === 401 || error.status === 403) {
@@ -1890,7 +1976,7 @@ index 00000000..b1ed5c91
 +  void input.invalidateRuntime(input.endpointId, input.context).catch(() => undefined);
 +}
 diff --git a/ui/public/brands/apps/manifest.json b/ui/public/brands/apps/manifest.json
-index 5544cced..bf9f1a98 100644
+index 5544cce..bf9f1a9 100644
 --- a/ui/public/brands/apps/manifest.json
 +++ b/ui/public/brands/apps/manifest.json
 @@ -659,6 +659,12 @@
@@ -1908,7 +1994,7 @@ index 5544cced..bf9f1a98 100644
  }
 diff --git a/ui/public/brands/apps/zulip.svg b/ui/public/brands/apps/zulip.svg
 new file mode 100644
-index 00000000..c2f1a425
+index 0000000..c2f1a42
 --- /dev/null
 +++ b/ui/public/brands/apps/zulip.svg
 @@ -0,0 +1,4 @@
@@ -1917,7 +2003,7 @@ index 00000000..c2f1a425
 +  <path d="M7.5 7.5H16.5L9.8 14.5H16.5V16.5H7.5L14.2 9.5H7.5V7.5Z" fill="#FFFFFF"/>
 +</svg>
 diff --git a/ui/src/api/chatEndpoints.ts b/ui/src/api/chatEndpoints.ts
-index a640a8e3..209cb9ac 100644
+index a640a8e..209cb9a 100644
 --- a/ui/src/api/chatEndpoints.ts
 +++ b/ui/src/api/chatEndpoints.ts
 @@ -21,7 +21,7 @@ export type {
@@ -1930,7 +2016,7 @@ index a640a8e3..209cb9ac 100644
    | "draft"
    | "verifying"
 diff --git a/ui/src/components/chat/AgentChannelsPanel.tsx b/ui/src/components/chat/AgentChannelsPanel.tsx
-index 187faa42..a56b2cf1 100644
+index 187faa4..a56b2cf 100644
 --- a/ui/src/components/chat/AgentChannelsPanel.tsx
 +++ b/ui/src/components/chat/AgentChannelsPanel.tsx
 @@ -16,6 +16,7 @@ const providerNames: Record<ChatProvider, string> = {
@@ -1942,7 +2028,7 @@ index 187faa42..a56b2cf1 100644
  
  export function AgentChannelsPanel({
 diff --git a/ui/src/components/chat/ExternallyConnectedTaskBanner.tsx b/ui/src/components/chat/ExternallyConnectedTaskBanner.tsx
-index bb92647d..e458fba2 100644
+index bb92647..e458fba 100644
 --- a/ui/src/components/chat/ExternallyConnectedTaskBanner.tsx
 +++ b/ui/src/components/chat/ExternallyConnectedTaskBanner.tsx
 @@ -41,6 +41,7 @@ const providerNames: Record<ChatProvider, string> = {
@@ -1954,7 +2040,7 @@ index bb92647d..e458fba2 100644
  
  type PublicationFeedback = {
 diff --git a/ui/src/pages/apps/chat/ChatEndpointDetail.tsx b/ui/src/pages/apps/chat/ChatEndpointDetail.tsx
-index d26e6b75..ae098224 100644
+index d26e6b7..8b9d16c 100644
 --- a/ui/src/pages/apps/chat/ChatEndpointDetail.tsx
 +++ b/ui/src/pages/apps/chat/ChatEndpointDetail.tsx
 @@ -78,6 +78,7 @@ const providerNames: Record<ChatProvider, string> = {
@@ -1978,16 +2064,19 @@ index d26e6b75..ae098224 100644
  };
  
  const activityKindLabels: Record<ChatActivityItem["kind"], string> = {
-@@ -540,7 +547,7 @@ function Settings({
-                 />
-               </div>
-             ))}
--            {endpoint.provider === "slack" && (
-+            {(endpoint.provider === "slack" || endpoint.provider === "zulip") && (
-               <p className="py-3 text-sm text-muted-foreground">
+@@ -545,6 +552,11 @@ function Settings({
                  Invite {endpoint.assignedAgentName} to a channel to add it
                </p>
-@@ -563,7 +570,7 @@ function Settings({
+             )}
++            {endpoint.provider === "zulip" && (
++              <p className="py-3 text-sm text-muted-foreground">
++                Subscribe {endpoint.assignedAgentName} to a stream in Zulip and reconnect to add it
++              </p>
++            )}
+           </div>
+         )}
+       </div>
+@@ -563,10 +575,14 @@ function Settings({
                updateEndpoint.mutate({ allowDirectMessages })
              }
            />
@@ -1995,18 +2084,17 @@ index d26e6b75..ae098224 100644
 +          {(endpoint.provider === "slack" || endpoint.provider === "zulip") && (
              <SettingToggle
                label="Require at-mention"
-               detail="Only respond to messages that @mention this bot, including thread replies and direct messages. Direct messages must also be allowed above."
-@@ -1349,7 +1356,7 @@ function Activity({
-               {` ${providerNames[endpoint.provider]}`}. Existing Paperclip tasks
-               remain available.{" "}
-               {providerLifecycleGuidance[endpoint.provider].remove}
--              {endpoint.provider === "slack" && (
-+              {(endpoint.provider === "slack" || endpoint.provider === "zulip") && (
-                 <> <a
-                   href={endpoint.setup?.slackRegistration?.managementUrl ?? "https://api.slack.com/apps"}
-                   target="_blank"
+-              detail="Only respond to messages that @mention this bot, including thread replies and direct messages. Direct messages must also be allowed above."
++              detail={
++                endpoint.provider === "zulip"
++                  ? "Require an @mention to start a new stream topic. Direct messages (when allowed above) and replies in topics the bot already joined continue without repeating the mention."
++                  : "Only respond to messages that @mention this bot, including thread replies and direct messages. Direct messages must also be allowed above."
++              }
+               checked={endpoint.requireAtMention ?? false}
+               pending={updateEndpoint.isPending}
+               onChange={(requireAtMention) =>
 diff --git a/ui/src/pages/apps/chat/ChatEndpointSetup.tsx b/ui/src/pages/apps/chat/ChatEndpointSetup.tsx
-index fae0c99b..5cac6e99 100644
+index fae0c99..5cac6e9 100644
 --- a/ui/src/pages/apps/chat/ChatEndpointSetup.tsx
 +++ b/ui/src/pages/apps/chat/ChatEndpointSetup.tsx
 @@ -59,6 +59,7 @@ const providerNames: Record<ChatProvider, string> = {
@@ -2077,7 +2165,7 @@ index fae0c99b..5cac6e99 100644
                  `Mention ${botMention} in a new channel message.`,
                  `Reply once in ${agentName}'s thread.`,
 diff --git a/ui/src/pages/apps/chat/ChatIdentityConfirm.tsx b/ui/src/pages/apps/chat/ChatIdentityConfirm.tsx
-index 57009017..64b5ac2c 100644
+index 5700901..64b5ac2 100644
 --- a/ui/src/pages/apps/chat/ChatIdentityConfirm.tsx
 +++ b/ui/src/pages/apps/chat/ChatIdentityConfirm.tsx
 @@ -17,6 +17,7 @@ const providerNames: Record<ChatProvider, string> = {
