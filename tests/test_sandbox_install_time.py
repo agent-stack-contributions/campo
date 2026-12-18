@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import time
+from pathlib import Path
 from unittest.mock import Mock, call
 
 import pytest
@@ -12,14 +13,17 @@ import pytest
 from control_plane.sandbox import (
     capacity,
     cli,
+    hermes_dashboard,
     install,
     install_time,
     instance,
     packages,
     services,
+    staffing,
     team,
     vault,
     vm,
+    zone_placement,
 )
 
 
@@ -27,11 +31,22 @@ def test_install_waits_scale(monkeypatch):
     monkeypatch.delenv(install_time.ENV, raising=False)
     default = install_time.current()
     assert (default.total, default.service, default.plugin) == (1800, 900, 120)
-    assert (default.hermes, default.dashboard) == (180, 120)
+    assert (default.hermes, default.dashboard, default.capacity, default.settle) == (
+        180,
+        180,
+        300,
+        420,
+    )
     monkeypatch.setenv(install_time.ENV, "3600")
     slow = install_time.current()
     assert (slow.total, slow.service, slow.plugin) == (3600, 1800, 240)
-    assert (slow.hermes, slow.dashboard) == (360, 240)
+    assert (slow.hermes, slow.dashboard, slow.capacity, slow.settle) == (
+        360,
+        360,
+        480,
+        720,
+    )
+    assert install_time.Waits(300).settle == 180
 
 
 @pytest.mark.parametrize("value", ["299", "7201", "30m", "-1", "1.5"])
@@ -156,6 +171,83 @@ def test_capacity_unit_and_deploy_use_install_timeout_env(tmp_path, monkeypatch)
     sub = Mock()
     monkeypatch.setattr(subprocess, "run", sub)
     capacity.deploy(private, state, tmp_path / "source", (1010, 18810, 19110))
-    args = sub.call_args.args[0]
-    assert args[args.index("--wait-timeout") + 1] == "240"
-    assert sub.call_args.kwargs["timeout"] == 270
+    store_call, up_call = sub.call_args_list
+    assert store_call.kwargs["timeout"] == 60
+    args = up_call.args[0]
+    assert args[args.index("--wait-timeout") + 1] == "360"
+    assert up_call.kwargs["timeout"] == 390
+
+
+def test_team_compose_and_staffing_settle_align_capacity_timeouts(
+    tmp_path, monkeypatch
+):
+    root = tmp_path / "root"
+    root.mkdir()
+    (tmp_path / "paperclip.env").write_text("")
+    monkeypatch.delenv(install_time.ENV, raising=False)
+    overlay = team.compose(root, tmp_path, "fixture/hermes:local", tmp_path / "bridge")
+    env = overlay["services"]["server"]["environment"]
+    assert env["PAPERCLIP_HERMES_CAPACITY_TIMEOUT_MS"] == "300000"
+
+    monkeypatch.setenv(install_time.ENV, "3600")
+    slow = team.compose(root, tmp_path, "fixture/hermes:local", tmp_path / "bridge")
+    assert (
+        slow["services"]["server"]["environment"][
+            "PAPERCLIP_HERMES_CAPACITY_TIMEOUT_MS"
+        ]
+        == "480000"
+    )
+
+    api = Mock()
+    api.object.return_value = {
+        "id": "agent-1",
+        "lifecycleState": "ready",
+        "adapterConfig": {
+            "expectedProfile": "paperclip-agent-1",
+            "apiBaseUrl": "http://127.0.0.1:18642/p/paperclip-agent-1",
+        },
+    }
+    api.call.return_value = []
+    wait_spy = Mock(wraps=lambda *args, **kwargs: api.object(""))
+    monkeypatch.setattr(staffing, "wait", wait_spy)
+    team_dir = tmp_path / "team"
+    team_dir.mkdir(exist_ok=True)
+    (team_dir / team.POLICY).write_text(
+        json.dumps(
+            {
+                "slots": [
+                    {
+                        "port": 18642,
+                        "adminUrl": "http://127.0.0.1:18643",
+                        "adminTokenFile": "/secret",
+                    }
+                ]
+            }
+        )
+    )
+    api.call.side_effect = [[], {"id": "k1", "token": "tok"}]
+    monkeypatch.setattr(zone_placement, "place_slot", Mock())
+    monkeypatch.setattr(hermes_dashboard, "put_soul", Mock())
+    monkeypatch.setattr(hermes_dashboard, "put_env", Mock())
+    monkeypatch.setattr(staffing, "_push_profile_settings", Mock())
+    staffing.settle(
+        api,
+        team_dir,
+        {"id": "agent-1"},
+        {"identity": "ada", "name": "Ada"},
+    )
+    assert wait_spy.call_args.kwargs["timeout"] == 720
+
+    patch = (
+        Path(__file__).resolve().parents[1]
+        / "components/orchestration/paperclip/image/paperclip-managed-profile.patch"
+    ).read_text()
+    assert "PAPERCLIP_HERMES_CAPACITY_TIMEOUT_MS" in patch
+    lifecycle_section = patch.split(
+        "+++ b/server/src/services/hermes-gateway-lifecycle.ts"
+    )[1].split("diff --git ")[0]
+    tx_body = lifecycle_section.split("async function tryReserveExistingSlot")[1].split(
+        "async function reserveConnection"
+    )[0]
+    assert "addRuntime(" not in tx_body
+    assert "async function reserveConnection" in lifecycle_section

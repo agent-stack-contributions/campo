@@ -10,6 +10,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from control_plane.sandbox import compute, experiments, paperclip_cli, relay, vault
+from control_plane.sandbox.install_time import current as install_waits
 from control_plane.sandbox.services import Api, ApiError, find_or_create
 from control_plane.sandbox.settings import atomic_json
 
@@ -166,6 +167,8 @@ def compose(  # noqa: PLR0913 -- the slot, its mounts and its zone all shape it.
             "PAPERCLIP_HERMES_PROFILE_POLICY_FILE": f"/etc/paperclip/{POLICY}",
             "PAPERCLIP_HERMES_RUNTIME_REGISTRY": f"/etc/paperclip/{REGISTRY}",
             "PAPERCLIP_HERMES_CAPACITY_SOCKET": f"/etc/paperclip/{CAPACITY_SOCKET}",
+            # Keep Paperclip's socket wait aligned with capacity.py's scaled Compose wait.
+            "PAPERCLIP_HERMES_CAPACITY_TIMEOUT_MS": f"{install_waits().capacity * 1000}",
             "CAMPO_FORGEJO_ACCESS_POLICY_FILE": "/etc/paperclip/forgejo-agent-access.json",
         },
         "volumes": [
