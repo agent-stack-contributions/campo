@@ -239,3 +239,32 @@ times out. It reads the heartbeat-run collection once and groups runs by task on
 client side, since some Paperclip deployments repeat the first page and ignore the
 per-task filter. When collection hits the page cap before the data ends, the command
 stops with an error instead of looping or returning a partial result.
+
+## External benchmark mixes
+
+Public benchmarks act as a starting prior before a role accumulates live site deliveries
+in Campo. Because software coding, architecture review, enterprise operations, and data
+science favor different models and reasoning effort levels, Campo stores four separate
+role mixes in `config/catalog/role-mixtures.yml` alongside the JSON schema
+`config/schemas/role-mixtures.schema.json`:
+
+- `engineering` (`engineering`): repository coding, terminal engineering, behavior
+  tests, long context, and strict instruction following.
+- `architecture-review` (`lead`, `architecture`, `reviewer`): frontier coding, hard
+  reasoning, long context, and factual non-hallucination for independent reviewers.
+- `ops-enterprise` (`secretary`, `operations`): multi-app automation, office files,
+  complex PDFs, real deliverables, and instruction following.
+- `data-science-research` (`data-science`, `research`): scientific terminal workflows,
+  data analysis, hard math and science reasoning, and long documents.
+
+Each mix ranks `(model, reasoning_effort)` variants by subscription cost per task rather
+than raw token prices. Open and inspect a mix on Priors through its `builder_url` when
+planning new hires or comparing models. Keep external priors for hiring, tier
+assignment, and model-refresh decisions rather than automatic per-request switching, so
+live per-identity scorecards stay cleanly attributed.
+
+On connected hosts, operators can grant Lead or Architecture profiles query access to
+the live Priors index through `hermes.profiles[].mcp_servers` (see
+[the host deployment guide](host-deployment.md#optional-mcp-servers)). Offline sandboxes
+never call external benchmark endpoints; a later advisory step caches exported prior
+snapshots locally for air-gapped reviews.

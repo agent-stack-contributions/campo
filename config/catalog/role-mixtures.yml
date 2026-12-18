@@ -1,0 +1,118 @@
+---
+# Role-specific external benchmark mixtures for staffing, hiring, and model-refresh reviews.
+# Ranks (model, reasoning_effort) variants by real per-task subscription economics
+# (`cost_basis: subscription`) rather than raw token prices; never drives silent per-request switching.
+version: 1
+provider: mypriors
+provider_url: https://mypriors.com
+mcp_url: https://mypriors.com/mcp
+read_only_mcp_tools:
+  - data_status
+  - list_benchmarks
+  - get_benchmark
+  - list_models
+  - get_model
+  - rank_models
+  - pareto_frontier
+  - compare_models
+  - get_mix
+  - index_link
+default_filters:
+  # Matches Priors's 1-year release cutoff where FrontierCode 2.0, Terminal-Bench v4.1,
+  # and AutomationBench have consistent coverage; older cohorts add heavily estimated
+  # scores, while newer dates drop still-active models. Recheck Priors data_status and
+  # model coverage before changing this cutoff or updating builder_url filters.
+  released_after: "2025-11-24"
+  variants: best
+  cost_basis: subscription
+
+mixtures:
+  engineering:
+    name: Campo Engineering
+    roles:
+      - engineering
+    # Strictness 60 keeps major coding models ranked without over-extrapolating sparse variants.
+    strictness: 60
+    weights:
+      aa-frontiercode-2-0: 28
+      aa-terminalbench-v4-1: 24
+      vals-programbench-v1: 12
+      arena-agent: 12
+      aa-ifbench: 8
+      aa-artificial-analysis-long-context-reasoning: 8
+      aa-omniscience-v1-1-software-engineering: 8
+    builder_url: "https://mypriors.com/builder?i=Campo+Engineering%7C\
+      aa-frontiercode-2-0:28,aa-terminalbench-v4-1:24,\
+      vals-programbench-v1:12,arena-agent:12,aa-ifbench:8,\
+      aa-artificial-analysis-long-context-reasoning:8,\
+      aa-omniscience-v1-1-software-engineering:8\
+      %7Cstrict=60%7Cvar=best%7Cafter=2025-11-24"
+
+  architecture-review:
+    name: Campo Architecture and Review
+    roles:
+      - lead
+      - architecture
+      - reviewer
+    # Requires >=60% measured benchmark weight; raising it drops lower-coverage frontier
+    # models, while lowering it admits sparsely tested estimates into reviewer rankings.
+    strictness: 60
+    weights:
+      aa-frontiercode-2-0: 26
+      aa-hle-diamond: 18
+      aa-artificial-analysis-long-context-reasoning: 12
+      vals-programbench-v1: 12
+      arena-agent: 12
+      aa-omniscience-v1-1: 10
+      aa-omniscience-v1-1-software-engineering: 10
+    builder_url: "https://mypriors.com/builder?i=Campo+Architecture+and+Review%7C\
+      aa-frontiercode-2-0:26,aa-hle-diamond:18,\
+      aa-artificial-analysis-long-context-reasoning:12,\
+      vals-programbench-v1:12,arena-agent:12,aa-omniscience-v1-1:10,\
+      aa-omniscience-v1-1-software-engineering:10\
+      %7Cstrict=60%7Cvar=best%7Cafter=2025-11-24"
+
+  ops-enterprise:
+    name: Campo Ops and Enterprise
+    roles:
+      - secretary
+      - operations
+    # Requires >=60% measured weight across AutomationBench and document tasks; raising it
+    # prunes newer enterprise variants, lowering it relies on estimated office scores.
+    strictness: 60
+    weights:
+      aa-automationbench-aa: 24
+      aa-briefcase: 16
+      aa-gdp-pdf: 14
+      aa-gdpval-aa: 12
+      arena-agent: 12
+      aa-terminalbench-v4-1: 10
+      aa-ifbench: 6
+      aa-omniscience-v1-1: 6
+    builder_url: "https://mypriors.com/builder?i=Campo+Ops+and+Enterprise%7C\
+      aa-automationbench-aa:24,aa-briefcase:16,aa-gdp-pdf:14,\
+      aa-gdpval-aa:12,arena-agent:12,aa-terminalbench-v4-1:10,\
+      aa-ifbench:6,aa-omniscience-v1-1:6\
+      %7Cstrict=60%7Cvar=best%7Cafter=2025-11-24"
+
+  data-science-research:
+    name: Campo Data Science and Research
+    roles:
+      - data-science
+      - research
+    # Strictness 55 accounts for narrower model coverage on aa-analyst-agent (55 models).
+    strictness: 55
+    weights:
+      aa-terminalbench-science: 24
+      aa-analyst-agent: 14
+      aa-hle-diamond: 14
+      aa-critpt-v2-hard: 12
+      aa-scicode: 10
+      aa-omniscience-v1-1-science: 10
+      aa-artificial-analysis-long-context-reasoning: 8
+      aa-gdp-pdf: 8
+    builder_url: "https://mypriors.com/builder?i=Campo+Data+Science+and+Research%7C\
+      aa-terminalbench-science:24,aa-analyst-agent:14,aa-hle-diamond:14,\
+      aa-critpt-v2-hard:12,aa-scicode:10,aa-omniscience-v1-1-science:10,\
+      aa-artificial-analysis-long-context-reasoning:8,aa-gdp-pdf:8\
+      %7Cstrict=55%7Cvar=best%7Cafter=2025-11-24"

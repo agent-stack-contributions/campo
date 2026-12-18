@@ -1,0 +1,134 @@
+"""Tests for optional per-profile `mcp_servers` on connected host deployments."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from control_plane.host import config, render
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _write_yaml(path: Path, data: dict[str, Any]) -> Path:
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    return path
+
+
+def _sample_host(tmp_path: Path) -> dict[str, Any]:
+    return {
+        "name": "dev-vm",
+        "state_dir": str(tmp_path / "state"),
+        "hermes": {
+            "runtime": "host",
+            "executable": "hermes",
+            "profiles": [
+                {
+                    "id": "lead",
+                    "name": "Lead Engineer",
+                    "role": "lead",
+                    "port": 8642,
+                    "model": {"provider": "openai-codex", "name": "gpt-5.4"},
+                },
+                {
+                    "id": "reviewer",
+                    "name": "Reviewer",
+                    "role": "reviewer",
+                    "port": 8643,
+                    "model": {
+                        "provider": "claude-subscription",
+                        "name": "claude-opus-4-6",
+                    },
+                },
+            ],
+        },
+    }
+
+
+def test_host_profile_mcp_servers_render_and_preserve_on_reapply(
+    tmp_path: Path,
+) -> None:
+    raw = _sample_host(tmp_path)
+    raw["hermes"]["profiles"][0]["mcp_servers"] = {
+        "priors": {
+            "url": "https://mypriors.com/mcp",
+            "tools": {
+                "include": ["rank_models", "pareto_frontier"],
+                "resources": False,
+                "prompts": False,
+            },
+        },
+        "local-helper": {"url": "http://127.0.0.1:8080/mcp"},
+    }
+    cfg = config.load(_write_yaml(tmp_path / "mcp.yml", raw))
+    render.render_all(cfg, systemd_dir=tmp_path / "systemd", repo_root=REPO_ROOT)
+
+    lead_cfg_path = cfg.state_dir / "hermes" / "lead" / "config.yaml"
+    lead_cfg = yaml.safe_load(lead_cfg_path.read_text(encoding="utf-8"))
+    expected = {
+        "priors": {
+            "url": "https://mypriors.com/mcp",
+            "tools": {
+                "include": ["rank_models", "pareto_frontier"],
+                "resources": False,
+                "prompts": False,
+            },
+        },
+        "local-helper": {"url": "http://127.0.0.1:8080/mcp"},
+    }
+    assert lead_cfg["mcp_servers"] == expected
+
+    # Re-apply preserves mcp_servers and leaves profiles without mcp_servers clean.
+    render.render_all(cfg, systemd_dir=tmp_path / "systemd", repo_root=REPO_ROOT)
+    assert (
+        yaml.safe_load(lead_cfg_path.read_text(encoding="utf-8"))["mcp_servers"]
+        == expected
+    )
+    reviewer_cfg = yaml.safe_load(
+        (cfg.state_dir / "hermes" / "reviewer" / "config.yaml").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert "mcp_servers" not in reviewer_cfg
+
+
+@pytest.mark.parametrize(
+    ("bad_mcp", "match"),
+    [
+        ({"bad": {"url": "http://example.com/mcp"}}, "https://"),
+        ({"bad": {"url": "https://u:p@mypriors.com/mcp"}}, "credentials"),
+        ({"bad": {"url": "https://mypriors.com/mcp", "extra": 1}}, "unknown keys"),
+        (
+            {"bad": {"url": "https://mypriors.com/mcp", "tools": {"include": []}}},
+            "non-empty list",
+        ),
+        (
+            {
+                "bad": {
+                    "url": "https://mypriors.com/mcp",
+                    "tools": {"include": ["a"], "exclude": ["b"]},
+                }
+            },
+            "both include and exclude",
+        ),
+        (
+            {
+                "bad": {
+                    "url": "https://mypriors.com/mcp",
+                    "tools": {"resources": "no"},
+                }
+            },
+            "must be a boolean",
+        ),
+    ],
+)
+def test_host_profile_mcp_servers_reject_invalid_entries(
+    tmp_path: Path, bad_mcp: Any, match: str
+) -> None:
+    raw = _sample_host(tmp_path)
+    raw["hermes"]["profiles"][0]["mcp_servers"] = bad_mcp
+    with pytest.raises(ValueError, match=match):
+        config.load(_write_yaml(tmp_path / "bad-mcp.yml", raw))

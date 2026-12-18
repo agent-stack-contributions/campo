@@ -127,6 +127,47 @@ operating discipline onto the VM alongside Paperclip and Hermes:
   `.vale.ini`, `.github/pull_request_template.md`, and `.github/workflows/`) into the
   project repositories your VM team works on.
 
+## Optional MCP servers
+
+Add `mcp_servers` to any entry under `hermes.profiles` to register Streamable HTTP MCP
+endpoints inside that identity's generated `config.yaml`. Campo accepts remote
+`https://` endpoints or loopback `http://` endpoints without embedded credentials, and
+supports Hermes's native `tools.include` / `tools.exclude` allowlists and `resources` /
+`prompts` toggles.
+
+For example, to let a Lead or Architecture profile query your role benchmark mixes in
+`config/catalog/role-mixtures.yml` during hiring or model reviews without write access:
+
+```yaml
+hermes:
+  profiles:
+    - id: lead
+      name: Lead Engineer
+      role: lead
+      port: 8642
+      model: codex
+      mcp_servers:
+        priors:
+          url: https://mypriors.com/mcp
+          tools:
+            include:
+              - data_status
+              - list_benchmarks
+              - get_benchmark
+              - list_models
+              - get_model
+              - rank_models
+              - pareto_frontier
+              - compare_models
+              - get_mix
+              - index_link
+            resources: false
+            prompts: false
+```
+
+Running `./campo host apply` writes `mcp_servers` into each profile's `config.yaml` and
+keeps it across upgrades.
+
 ## Upgrades and secret preservation
 
 To upgrade Paperclip or apply YAML edits:

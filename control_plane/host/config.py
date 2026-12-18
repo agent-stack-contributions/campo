@@ -15,6 +15,7 @@ from typing import Any
 from control_plane.common.constants import validate_slug, xdg_state_dir
 from control_plane.common.model_routes import EFFORTS
 from control_plane.common.yaml_io import read_yaml
+from control_plane.host.mcp import McpServerConfig, parse_mcp_servers
 
 HERMES_RUNTIMES = ("host", "container")
 GIT_PROVIDER_KINDS = ("none", "github", "forgejo")
@@ -56,6 +57,7 @@ class HermesProfile:  # pylint: disable=too-many-instance-attributes
     model_key: str | None = None
     instructions: str = ""
     env_file: Path | None = None
+    mcp_servers: dict[str, McpServerConfig] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -216,7 +218,16 @@ def _parse_profiles(
         label = f"hermes.profiles[{idx}]"
         data = _mapping(
             item,
-            {"id", "name", "role", "port", "model", "instructions", "env_file"},
+            {
+                "id",
+                "name",
+                "role",
+                "port",
+                "model",
+                "instructions",
+                "env_file",
+                "mcp_servers",
+            },
             label,
         )
         pid = validate_slug(data.get("id"), f"{label}.id")
@@ -248,6 +259,9 @@ def _parse_profiles(
                 model_key=model_key,
                 instructions=instructions.strip(),
                 env_file=env_file,
+                mcp_servers=parse_mcp_servers(
+                    data.get("mcp_servers"), f"{label}.mcp_servers"
+                ),
             )
         )
     return tuple(profiles)

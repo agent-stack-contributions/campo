@@ -18,6 +18,7 @@ from control_plane.host.delivery import (
     delivery_timer_name,
     delivery_timer_unit,
 )
+from control_plane.host.mcp import render_mcp_servers
 from control_plane.host.practices import compose_soul, write_host_skills
 from control_plane.systemd import ServiceSpec, render_service
 
@@ -135,6 +136,10 @@ def hermes_profile_config(
         # different Hermes version, skills silently stop loading; verify with
         # `hermes skills list` and `tools.skills_tool.skill_view` before bumping Hermes.
         cfg["skills"] = {"external_dirs": [skills_dir]}
+    if profile.mcp_servers:
+        # Depends on Hermes `mcp_servers.<name>.url` and `tools` filtering support
+        # (verified via mcp_tool_config and mcp_security on the pinned image).
+        cfg["mcp_servers"] = render_mcp_servers(profile.mcp_servers)
     return cfg
 
 
