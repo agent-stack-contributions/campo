@@ -45,8 +45,23 @@ class Waits:
 
     @property
     def dashboard(self) -> int:
-        # Give Compose and a restarted worker time to start on a small VM.
-        return self.total // 15
+        # Give Compose and a cold worker plus Dashboard headroom on busy or small VMs;
+        # busy 3-vCPU hosts already take ~95s on a first slot start. Re-test cold
+        # slot starts on a loaded VM before lowering this divider.
+        return self.total // 10
+
+    @property
+    def capacity(self) -> int:
+        # Cover optional stale-relay cleanup (OVERHEAD), volume init (2 * OVERHEAD),
+        # and `compose up --wait` plus its outer buffer (dashboard + OVERHEAD) so
+        # Paperclip never severs the capacity socket before capacity.py finishes.
+        return self.dashboard + OVERHEAD * 4
+
+    @property
+    def settle(self) -> int:
+        # Allow one cold slot start plus profile/plugin readiness before timing out
+        # staffing; keep at least the previous 180 s floor for short test timeouts.
+        return max(180, self.capacity + self.plugin)
 
 
 def current() -> Waits:

@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from control_plane.common import constants
-from control_plane.sandbox import hermes_dashboard, team, zone_placement
+from control_plane.sandbox import hermes_dashboard, install_time, team, zone_placement
 from control_plane.sandbox.services import (
     Api,
     managed_adapter_defaults,
@@ -343,6 +343,7 @@ def settle(
         lambda: api.object(path),
         lambda current: current["lifecycleState"] in ("ready", "terminated")
         or bool(current.get("lifecycleError")),
+        timeout=install_time.current().settle,
     )
     if row["lifecycleState"] != "ready":
         raise RuntimeError(f"{name} did not settle. Check its Paperclip lifecycle.")

@@ -171,7 +171,9 @@ def deploy(  # noqa: PLR0913 -- the slot plus the placement it deploys
             cwd=paperclip,
             check=True,
             stdout=sys.stderr,
-            timeout=20,
+            # Initializing the named volume on disk/CPU contention can exceed 20s;
+            # keep this inside Waits.capacity's 2 * OVERHEAD allowance.
+            timeout=install_time.OVERHEAD * 2,
         )
         subprocess.run(  # noqa: S603 -- start precisely the new worker and Dashboard
             [

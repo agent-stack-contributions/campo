@@ -281,7 +281,7 @@ new file mode 100644
 index 00000000..d91e1b51
 --- /dev/null
 +++ b/server/src/services/hermes-gateway-lifecycle.ts
-@@ -0,0 +1,315 @@
+@@ -0,0 +1,360 @@
 +import { randomBytes } from "node:crypto";
 +import { createConnection } from "node:net";
 +import { readFile } from "node:fs/promises";
@@ -381,11 +381,28 @@ index 00000000..d91e1b51
 +
 +// Only the sandbox's trusted deployment process owns this socket. The request asks
 +// for one more standard worker and supplies no image, paths or Docker arguments.
++const DEFAULT_CAPACITY_TIMEOUT_MS = 300_000;
++const MIN_CAPACITY_TIMEOUT_MS = 30_000;
++const MAX_CAPACITY_TIMEOUT_MS = 1_800_000;
++
++function capacityTimeoutMs(): number {
++  // Cold worker + Dashboard startup reached ~95s on a busy 3-vCPU VM, exceeding
++  // the earlier 75s socket limit. Keep the socket timeout aligned with
++  // capacity.py's scaled wait so slower hosts do not sever healthy cold-slot starts;
++  // re-test capacity.deploy() on a constrained VM before lowering this default.
++  const raw = process.env.PAPERCLIP_HERMES_CAPACITY_TIMEOUT_MS;
++  if (!raw || !/^\d+$/.test(raw)) return DEFAULT_CAPACITY_TIMEOUT_MS;
++  const parsed = Number(raw);
++  return parsed >= MIN_CAPACITY_TIMEOUT_MS && parsed <= MAX_CAPACITY_TIMEOUT_MS
++    ? parsed
++    : DEFAULT_CAPACITY_TIMEOUT_MS;
++}
++
 +function addRuntime(socketPath: string, count: number): Promise<void> {
 +  return new Promise((resolve, reject) => {
 +    const socket = createConnection(socketPath);
 +    socket.setEncoding("utf8");
-+    socket.setTimeout(75_000);
++    socket.setTimeout(capacityTimeoutMs());
 +    let response = "";
 +    socket.on("error", reject);
 +    socket.on("timeout", () => socket.destroy(new Error("Timed out starting a Hermes worker")));
@@ -401,17 +418,22 @@ index 00000000..d91e1b51
 +  });
 +}
 +
-+async function reserveConnection(
++type ReserveAttempt =
++  | { status: "reserved" }
++  | { status: "lost" }
++  | { status: "grow"; count: number };
++
++async function tryReserveExistingSlot(
 +  db: Db, snapshot: LifecycleAgent, gatewayHost: string,
-+): Promise<boolean> {
++): Promise<ReserveAttempt> {
 +  return db.transaction(async transaction => {
 +    const tx = transaction as unknown as Db;
 +    // All Paperclip processes sharing this database reserve from the same port pool.
 +    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${origin(gatewayHost).origin}, 0))`);
 +    const { policy, digest } = await loadManagedHermesPolicy(snapshot.companyId);
-+    if (policy.gatewayHost !== gatewayHost) return false;
++    if (policy.gatewayHost !== gatewayHost) return { status: "lost" as const };
 +    const agent = await lockedAgent(tx, snapshot);
-+    if (!agent) return false;
++    if (!agent) return { status: "lost" as const };
 +    const { managedProfileAuthorizedBy: requester, managedProfilePolicyDigest } = agent.adapterConfig;
 +    if (typeof requester !== "string") {
 +      throw new Error("Managed Hermes profile has no hire authorization");
@@ -430,7 +452,7 @@ index 00000000..d91e1b51
 +      if (binding.secretId !== existing.id || agent.adapterConfig.expectedProfile !== profileFor(agent)) {
 +        throw new Error("Managed Hermes binding is inconsistent with its saved credential");
 +      }
-+      return true;
++      return { status: "reserved" as const };
 +    }
 +    const [project] = await tx.select({ id: projects.id }).from(projects)
 +      .where(and(eq(projects.id, policy.projectId), eq(projects.companyId, agent.companyId)));
@@ -442,14 +464,13 @@ index 00000000..d91e1b51
 +      .map(value => URL.canParse(value) ? new URL(value) : null)
 +      .filter(url => url?.hostname === origin(policy.gatewayHost).hostname)
 +      .map(url => Number(url?.port)));
-+    let slot = policy.slots.find(candidate => !occupied.has(candidate.port));
-+    if (!slot && process.env.PAPERCLIP_HERMES_CAPACITY_SOCKET) {
-+      await addRuntime(process.env.PAPERCLIP_HERMES_CAPACITY_SOCKET, policy.slots.length + 1);
-+      const refreshed = await loadManagedHermesPolicy(snapshot.companyId);
-+      if (refreshed.digest !== digest || !await lockedAgent(tx, snapshot)) return false;
-+      slot = refreshed.policy.slots.find(candidate => !occupied.has(candidate.port));
++    const slot = policy.slots.find(candidate => !occupied.has(candidate.port));
++    if (!slot) {
++      if (process.env.PAPERCLIP_HERMES_CAPACITY_SOCKET) {
++        return { status: "grow" as const, count: policy.slots.length + 1 };
++      }
++      throw new Error("No managed Hermes gateway port is available");
 +    }
-+    if (!slot) throw new Error("No managed Hermes gateway port is available");
 +    const timeoutSec = await managedRunTimeout(agent.adapterConfig);
 +
 +    const profile = profileFor(agent);
@@ -476,8 +497,32 @@ index 00000000..d91e1b51
 +    // edits reset verification and would invalidate the worker's own lease.
 +    await storeBinding(tx, agent, config);
 +    await audit(tx, agent, "agent.hermes_gateway_bound");
-+    return true;
++    return { status: "reserved" as const };
 +  });
++}
++
++// Cap concurrent-growth retries so a hire contending with up to three sibling
++// lifecycle workers (the worker sweep concurrency is 4) can claim its own new
++// slot without looping indefinitely if capacity growth stops adding free ports.
++const MAX_CAPACITY_GROWTH_ATTEMPTS = 4;
++
++async function reserveConnection(
++  db: Db, snapshot: LifecycleAgent, gatewayHost: string,
++): Promise<boolean> {
++  let lastRequested = 0;
++  for (let attempt = 0; ; attempt++) {
++    const result = await tryReserveExistingSlot(db, snapshot, gatewayHost);
++    if (result.status !== "grow") return result.status === "reserved";
++    if (result.count <= lastRequested || attempt >= MAX_CAPACITY_GROWTH_ATTEMPTS) {
++      throw new Error("No managed Hermes gateway port is available");
++    }
++    const socketPath = process.env.PAPERCLIP_HERMES_CAPACITY_SOCKET;
++    if (!socketPath) throw new Error("No managed Hermes gateway port is available");
++    lastRequested = result.count;
++    // Release the agents FOR UPDATE row lock before blocking on Docker capacity growth;
++    // holding the lock stalls Paperclip's 30s lifecycle lease renewal and expires the 120s lease.
++    await addRuntime(socketPath, result.count);
++  }
 +}
 +
 +async function storeBinding(tx: Db, agent: AgentRow, config: Record<string, unknown>) {
