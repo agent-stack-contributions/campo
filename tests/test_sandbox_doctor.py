@@ -9,7 +9,14 @@ from pathlib import Path
 import pytest
 
 from control_plane.git_access import check
-from control_plane.sandbox import cli, doctor, install, sync_review, team
+from control_plane.sandbox import (
+    cli,
+    doctor,
+    doctor_resources,
+    install,
+    sync_review,
+    team,
+)
 from tests.test_git_access_check import REPO, Forge
 
 LEAD = "11111111-1111-4111-8111-111111111111"
@@ -269,6 +276,7 @@ def test_cli_exposes_doctor_and_exits_with_the_guest_status(tmp_path, monkeypatc
     monkeypatch.setattr(lab, "read", lambda: {})
     monkeypatch.setattr(lab, "_show_recovery", lambda source, config: None)
     monkeypatch.setattr(lab, "source", lambda config: "/src")
+    monkeypatch.setattr(doctor_resources, "read_host_cgroup", lambda: None)
     calls = []
 
     def guest(*args, **kwargs):
@@ -465,6 +473,7 @@ def test_cli_sends_the_delivery_block_to_the_guest_doctor(tmp_path, monkeypatch)
     monkeypatch.setattr(lab, "supports_doctor", lambda source: True)
     monkeypatch.setattr(lab, "_show_recovery", lambda source, config: None)
     monkeypatch.setattr(lab, "source", lambda config: "/src")
+    monkeypatch.setattr(doctor_resources, "read_host_cgroup", lambda: None)
     sent = []
 
     def guest(*args, **kwargs):
