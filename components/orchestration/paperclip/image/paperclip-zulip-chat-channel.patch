@@ -230,7 +230,7 @@ index cbb0879..dccd8b2 100644
    if (value.aiConnectionRouter) {
      if (value.methods.length !== 0) ctx.addIssue({ code: "custom", message: "Pooled connectors use existing connections, not authentication methods", path: ["methods"] });
 diff --git a/server/src/services/chat-channels.ts b/server/src/services/chat-channels.ts
-index 12bff86..0235e66 100644
+index 12bff86..186cb6c 100644
 --- a/server/src/services/chat-channels.ts
 +++ b/server/src/services/chat-channels.ts
 @@ -1,6 +1,8 @@
@@ -306,6 +306,15 @@ index 12bff86..0235e66 100644
    renewTimer: ReturnType<typeof setInterval> | null;
    renewal: Promise<void> | null;
    stopPromise: Promise<void> | null;
+@@ -1560,7 +1580,7 @@ function providerResourceType(
+   if (provider === "github") return "repository";
+   if (provider === "imessage-photon") return "group_chat";
+   if (provider === "discord") return "channel";
+-  if (provider === "microsoft-teams")
++  if (provider === "microsoft-teams" || provider === "zulip")
+     return surfaceKind === "linear_group" ? "group_chat" : "channel";
+   // Telegram topics are task/thread boundaries inside one group resource. The
+   // operator grants access to the chat once rather than having to rediscover
 @@ -1624,6 +1644,8 @@ function canonicalProviderResourceId(
    }
    if (provider === "telegram")
@@ -315,7 +324,26 @@ index 12bff86..0235e66 100644
    return thread.channelId;
  }
  
-@@ -2732,6 +2754,12 @@ function providerSetupState(
+@@ -1689,6 +1711,9 @@ function chatSurfaceKind(
+       ? "native_thread"
+       : "linear_group";
+   }
++  if (provider === "zulip" && thread.id.startsWith("zulip:dm:")) {
++    return "linear_group";
++  }
+   return "native_thread";
+ }
+ 
+@@ -1704,7 +1729,7 @@ function nonDirectDestinationAllowed(
+ ): boolean {
+   if (!resource || resource.availability !== "available") return false;
+   if (
+-    endpoint.provider === "microsoft-teams" &&
++    (endpoint.provider === "microsoft-teams" || endpoint.provider === "zulip") &&
+     resource.type === "group_chat"
+   ) {
+     return endpoint.allowGroupChats;
+@@ -2732,6 +2757,12 @@ function providerSetupState(
            : "https://t.me/BotFather",
          webhookUrl,
        } as const;
@@ -328,7 +356,7 @@ index 12bff86..0235e66 100644
    }
  }
  
-@@ -3316,7 +3344,11 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -3316,7 +3347,11 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
      context: RuntimeContext,
      waitForOwnership: boolean,
    ): Promise<DiscordGatewayOwnership | null> {
@@ -341,19 +369,20 @@ index 12bff86..0235e66 100644
      const local = discordGatewayOwnerships.get(endpoint.id);
      if (
        local &&
-@@ -6050,9 +6082,9 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -6050,9 +6085,9 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
          // destination toggle. Keep it closed until the operator explicitly
          // enables that surface, even when this process is running against a
          // database created before the column default was hardened.
 -        requireAtMention: input.provider === "slack",
-+        requireAtMention: input.provider === "slack" || input.provider === "zulip",
-         allowGroupChats: !["microsoft-teams", "speko"].includes(input.provider),
+-        allowGroupChats: !["microsoft-teams", "speko"].includes(input.provider),
 -        allowUnlinkedPeople: !["slack", "imessage-photon", "speko"].includes(input.provider),
++        requireAtMention: input.provider === "slack" || input.provider === "zulip",
++        allowGroupChats: !["microsoft-teams", "speko", "zulip"].includes(input.provider),
 +        allowUnlinkedPeople: !["slack", "imessage-photon", "speko", "zulip"].includes(input.provider),
          capabilities: CAPABILITIES[input.provider],
          setup: {
            step: "provider_setup",
-@@ -6134,8 +6166,8 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -6134,8 +6169,8 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
          if (input.allowDirectMessages !== undefined)
            values.allowDirectMessages = input.allowDirectMessages;
          if (input.requireAtMention !== undefined) {
@@ -364,7 +393,7 @@ index 12bff86..0235e66 100644
            values.requireAtMention = input.requireAtMention;
          }
          if (input.allowGroupChats && existing.endpoint.provider === "imessage-photon" && (!existing.endpoint.botExternalId || existing.endpoint.botExternalId.startsWith("photon-project:")))
-@@ -6393,6 +6425,9 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -6393,6 +6428,9 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
        const identity = await createSpekoProvider(credentials.apiKey, fetchImpl).verifyAgent(credentials.agentId);
        return { providerAccountId: identity.organizationId, providerAccountLabel: "Speko workspace", botExternalId: identity.id, botLabel: identity.name };
      }
@@ -374,7 +403,7 @@ index 12bff86..0235e66 100644
      const teamsCredentials = normalizeMicrosoftTeamsCredentialIds(credentials);
      const body = new URLSearchParams({
        client_id: teamsCredentials.clientId,
-@@ -7218,12 +7253,17 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -7218,12 +7256,17 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
          label: item.label,
          providerUrl: item.providerUrl ?? null,
          availability: "available",
@@ -397,7 +426,7 @@ index 12bff86..0235e66 100644
          metadata: item.metadata ?? {},
        })
        .onConflictDoUpdate({
-@@ -7453,6 +7493,9 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -7453,6 +7496,9 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
            }),
          };
        }
@@ -407,7 +436,7 @@ index 12bff86..0235e66 100644
        return { credentials, inventory: null };
      } catch (error) {
        throw unprocessable(redactError(error), {
-@@ -7492,6 +7535,18 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -7492,6 +7538,18 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
            secretToken: credentials.webhookSecret,
          },
        };
@@ -426,7 +455,7 @@ index 12bff86..0235e66 100644
      if (endpoint.provider === "discord")
        return {
          provider: "discord",
-@@ -7882,6 +7937,25 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -7882,6 +7940,25 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
                  record.endpoint.provider === "telegram"
                    ? (event) => handleTelegramGenerationStopped(event, context)
                    : undefined,
@@ -452,7 +481,7 @@ index 12bff86..0235e66 100644
                onReaction:
                  record.endpoint.capabilities.reactions === true
                    ? (event) => handleReaction(event, context)
-@@ -7976,7 +8050,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -7976,7 +8053,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
        )
        .where(
          and(
@@ -461,7 +490,7 @@ index 12bff86..0235e66 100644
            inArray(chatEndpoints.status, ["verifying", "active", "attention"]),
            eq(toolConnections.status, "active"),
            eq(toolConnections.enabled, true),
-@@ -9411,7 +9485,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -9411,7 +9488,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
      ) {
        throw unprocessable("Unsupported chat endpoint setup action");
      }
@@ -470,14 +499,24 @@ index 12bff86..0235e66 100644
        throw unprocessable(
          `A public HTTPS Paperclip URL is required before connecting ${PROVIDER_LABELS[endpoint.provider]}`,
        );
-@@ -14998,11 +15072,20 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -14998,11 +15075,30 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
            resource.availability === "available" &&
            currentEndpoint.allowGroupChats;
        }
-+      // Zulip DMs are private to the sender, and subscribed stream topics represent
-+      // discrete threads the bot already joined after an explicit @mention.
-+      // Exempt DMs and subscribed topic replies from repeating @mention while
-+      // still gating new stream topics against accidental wakes and bot loops.
++      if (
++        endpointAccepting &&
++        endpoint.provider === "zulip" &&
++        !thread.isDM &&
++        thread.id.startsWith("zulip:dm:")
++      ) {
++        await ensureResource(endpoint, thread, false, tx);
++        destinationAccepting = currentEndpoint.allowGroupChats;
++      }
++      // Zulip 1:1 DMs are private to the sender, and subscribed stream topics
++      // represent discrete threads the bot already joined after an explicit
++      // @mention. Exempt 1:1 DMs and subscribed topic replies from repeating
++      // @mention while gating new stream topics and multi-user group DMs
++      // against accidental wakes and bot loops.
        const mentionRequired =
 -        endpoint.provider === "slack" &&
 -        currentEndpoint.requireAtMention &&
@@ -495,6 +534,16 @@ index 12bff86..0235e66 100644
        // GitHub sends the same comment to every installed App. Subscribed
        // conversations are a fallback for unaddressed replies, not permission
        // to wake every bot when the person names a different connected App.
+@@ -15025,7 +15121,8 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+         (!thread.isDM &&
+           (endpoint.provider === "microsoft-teams" ||
+             endpoint.provider === "telegram" ||
+-            endpoint.provider === "imessage-photon") &&
++            endpoint.provider === "imessage-photon" ||
++            (endpoint.provider === "zulip" && thread.id.startsWith("zulip:dm:"))) &&
+           (!accepting || provisionalTeamsSetupReply));
+       const ignoredAt = accepting ? null : new Date();
+       const inactiveReason = !endpointAccepting
 diff --git a/server/src/services/chat-provider-lifecycle.ts b/server/src/services/chat-provider-lifecycle.ts
 index 47c1b92..0e7a00f 100644
 --- a/server/src/services/chat-provider-lifecycle.ts
@@ -663,10 +712,10 @@ index 2c6f96e..a465181 100644
      })();
 diff --git a/server/src/services/zulip/adapter.ts b/server/src/services/zulip/adapter.ts
 new file mode 100644
-index 0000000..c1974fb
+index 0000000..19d2cd7
 --- /dev/null
 +++ b/server/src/services/zulip/adapter.ts
-@@ -0,0 +1,487 @@
+@@ -0,0 +1,501 @@
 +import {
 +  Message,
 +  parseMarkdown,
@@ -747,8 +796,9 @@ index 0000000..c1974fb
 +}
 +
 +export function zulipHashEncode(value: string): string {
-+  // Zulip's web hash URLs escape percent-encoded bytes using dots (`.20` instead of `%20`).
-+  return encodeURIComponent(value).replace(/%/g, ".");
++  // Zulip web hash URLs decode every `.` as `%`, so literal periods must
++  // be escaped to `.2E` before replacing `%` with `.`.
++  return encodeURIComponent(value).replace(/\./g, "%2E").replace(/%/g, ".");
 +}
 +
 +export function zulipConversationUrl(
@@ -898,7 +948,11 @@ index 0000000..c1974fb
 +  }
 +
 +  isDM(threadId: string): boolean {
-+    return this.decodeThreadId(threadId).kind === "direct";
++    const parsed = this.decodeThreadId(threadId);
++    // Zulip uses "private" messages for both 1:1 and multi-user group DMs.
++    // Treat only single-recipient threads as 1:1 DMs so group DMs enforce
++    // requireAtMention on new threads and honor allowGroupChats.
++    return parsed.kind === "direct" && parsed.userIds.length === 1;
 +  }
 +
 +  parseMessage(raw: ZulipRawMessage): Message<ZulipRawMessage> {
@@ -1044,19 +1098,28 @@ index 0000000..c1974fb
 +    if (!Number.isSafeInteger(numericId) || numericId <= 0) {
 +      throw new Error("Invalid Zulip message ID for edit");
 +    }
-+    const content = postableText(message).trim() || "(empty)";
-+    await this.client.editMessage(numericId, content);
++    const chunks = splitZulipText(postableText(message));
++    const [firstChunk, ...overflowChunks] = chunks;
++    const editedContent = firstChunk ?? "(empty)";
++    await this.client.editMessage(numericId, editedContent);
++    let lastId = messageId;
++    let lastContent = editedContent;
++    for (const chunk of overflowChunks) {
++      const sent = await this.client.sendMessage(target, chunk);
++      lastId = sent.id;
++      lastContent = chunk;
++    }
 +    return {
-+      id: messageId,
++      id: lastId,
 +      threadId,
 +      raw: {
-+        id: numericId,
++        id: Number(lastId) || numericId,
 +        type: target.kind === "stream" ? "stream" : "private",
 +        sender_id: Number(this.botUserId) || 0,
 +        sender_email: this.client.botEmail,
 +        sender_full_name: this.botFullName,
 +        timestamp: Math.floor(Date.now() / 1_000),
-+        content,
++        content: lastContent,
 +        ...(target.kind === "stream"
 +          ? {
 +              stream_id: target.streamId,
@@ -2040,7 +2103,7 @@ index bb92647..e458fba 100644
  
  type PublicationFeedback = {
 diff --git a/ui/src/pages/apps/chat/ChatEndpointDetail.tsx b/ui/src/pages/apps/chat/ChatEndpointDetail.tsx
-index d26e6b7..8b9d16c 100644
+index d26e6b7..21a7790 100644
 --- a/ui/src/pages/apps/chat/ChatEndpointDetail.tsx
 +++ b/ui/src/pages/apps/chat/ChatEndpointDetail.tsx
 @@ -78,6 +78,7 @@ const providerNames: Record<ChatProvider, string> = {
@@ -2064,6 +2127,15 @@ index d26e6b7..8b9d16c 100644
  };
  
  const activityKindLabels: Record<ChatActivityItem["kind"], string> = {
+@@ -203,7 +210,7 @@ export function isIndividuallyToggleableResource(
+   resourceType: string,
+ ): boolean {
+   return !(
+-    provider === "microsoft-teams" &&
++    (provider === "microsoft-teams" || provider === "zulip") &&
+     (resourceType === "direct_message" || resourceType === "group_chat")
+   );
+ }
 @@ -545,6 +552,11 @@ function Settings({
                  Invite {endpoint.assignedAgentName} to a channel to add it
                </p>
@@ -2093,6 +2165,23 @@ index d26e6b7..8b9d16c 100644
                checked={endpoint.requireAtMention ?? false}
                pending={updateEndpoint.isPending}
                onChange={(requireAtMention) =>
+@@ -574,10 +590,14 @@ function Settings({
+               }
+             />
+           )}
+-          {endpoint.provider === "microsoft-teams" && (
++          {(endpoint.provider === "microsoft-teams" || endpoint.provider === "zulip") && (
+             <SettingToggle
+               label="Allow group chats"
+-              detail="The bot may participate in group chats where it is installed."
++              detail={
++                endpoint.provider === "zulip"
++                  ? "The bot may participate in multi-user group direct messages when @mentioned."
++                  : "The bot may participate in group chats where it is installed."
++              }
+               checked={endpoint.allowGroupChats ?? false}
+               pending={updateEndpoint.isPending}
+               onChange={(allowGroupChats) =>
 diff --git a/ui/src/pages/apps/chat/ChatEndpointSetup.tsx b/ui/src/pages/apps/chat/ChatEndpointSetup.tsx
 index fae0c99..5cac6e9 100644
 --- a/ui/src/pages/apps/chat/ChatEndpointSetup.tsx
