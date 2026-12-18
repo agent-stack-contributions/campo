@@ -206,12 +206,18 @@ def guest_results(
     cpu_ok = (steal is None or steal < STEAL_FAIL_PERCENT) and not (
         cpu_some_60 >= PSI_FAIL_PERCENT and active_runs == 0
     )
-    cpu_fix = (
-        "Host CPU steal or cgroup throttling outside the guest is starving the VM; "
-        "inspect sibling workloads or enclosing host slice limits before blaming agent tasks."
-        if (steal is not None and steal >= STEAL_FAIL_PERCENT) or active_runs == 0
-        else "Reduce concurrent local sandbox jobs or inspect running Paperclip tasks."
-    )
+    if cpu_ok:
+        cpu_fix = ""
+    elif (steal is not None and steal >= STEAL_FAIL_PERCENT) or active_runs == 0:
+        cpu_fix = (
+            "Host CPU steal or cgroup throttling outside the guest is starving the VM; "
+            "inspect sibling workloads or enclosing host slice limits before blaming "
+            "agent tasks."
+        )
+    else:
+        cpu_fix = (
+            "Reduce concurrent local sandbox jobs or inspect running Paperclip tasks."
+        )
     cpu_result = Result(
         "resources",
         "cpu contention",
@@ -229,12 +235,18 @@ def guest_results(
     swap_used = max(0, swap_total - mem.get("SwapFree", 0))
     mem_some_60 = mem_psi.get("some", (0.0, 0.0))[1]
     mem_ok = mem_some_60 < PSI_FAIL_PERCENT
-    mem_fix = (
-        "High memory pressure with zero active Paperclip runs indicates host-side "
-        "memory pressure or background services; inspect host memory and sandbox RAM sizing."
-        if active_runs == 0
-        else "Increase sandbox vm.memory_gib or reduce concurrent memory-heavy jobs."
-    )
+    if mem_ok:
+        mem_fix = ""
+    elif active_runs == 0:
+        mem_fix = (
+            "High memory pressure with zero active Paperclip runs indicates host-side "
+            "memory pressure or background services; inspect host memory and sandbox RAM "
+            "sizing."
+        )
+    else:
+        mem_fix = (
+            "Increase sandbox vm.memory_gib or reduce concurrent memory-heavy jobs."
+        )
     mem_detail = (
         f"available {avail_bytes / GIB:.1f}/{total_bytes / GIB:.1f} GiB, "
         f"swap {swap_used / GIB:.1f}/{swap_total / GIB:.1f} GiB "
@@ -352,7 +364,9 @@ def host_cgroup_results(snapshot: dict[str, Any] | None) -> list[Result]:
     if snapshot.get("cpus") and snapshot.get("loadavg"):
         load = snapshot["loadavg"]
         parts.append(f"host CPUs={snapshot['cpus']} load={load[0]:.2f}/{load[1]:.2f}")
-    if enc_high and not own_high:
+    if ok:
+        fix = ""
+    elif enc_high and not own_high:
         fix = (
             "The enclosing host account or user slice is CPU-throttled while Campo's "
             "own slice is within quota; raise the enclosing slice CPUQuota or stop "

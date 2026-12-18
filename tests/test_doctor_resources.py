@@ -47,6 +47,7 @@ def test_guest_resources_pass_when_healthy(tmp_path):
         tmp_path, proc_root=proc, wait=advance, count_runs=lambda _: 0
     )
     assert all(item.ok and not item.skipped for item in results)
+    assert all(item.fix == "" for item in results)
     assert [item.subject for item in results] == ["cpu contention", "memory pressure"]
     assert "active Paperclip runs 0" in results[0].detail
     assert "available 12.0/16.0 GiB" in results[1].detail
@@ -66,6 +67,7 @@ def test_guest_resources_fail_on_high_cpu_steal(tmp_path):
     assert "steal 50.0%" in cpu_res.detail
     assert "outside the guest" in cpu_res.fix
     assert mem_res.ok
+    assert mem_res.fix == ""
 
 
 def test_guest_resources_distinguish_psi_by_active_runs(tmp_path):
@@ -171,6 +173,7 @@ def test_cli_forwards_host_cgroup_and_guest_doctor_evaluates_it(tmp_path, monkey
     findings = doctor_resources.results(tmp_path, sent[0]["host_resources"])
     assert [item.service for item in findings] == ["resources", "host-resources"]
     assert all(item.ok for item in findings)
+    assert findings[1].fix == ""
 
 
 def test_active_run_count_handles_contract_mismatch_and_unknown_psi(
@@ -192,4 +195,5 @@ def test_active_run_count_handles_contract_mismatch_and_unknown_psi(
         tmp_path, proc_root=proc, wait=lambda _: None, count_runs=lambda _: None
     )
     assert cpu_res.ok
+    assert cpu_res.fix == ""
     assert "active Paperclip runs unknown" in cpu_res.detail
