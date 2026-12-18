@@ -400,4 +400,7 @@ def test_unified_campo_and_advisory_help():
         text=True,
         check=True,
     ).stdout
-    assert "{staffing,trace,identity,telemetry,scorecard,collect}" in advisory_help
+    assert (
+        "{staffing,trace,identity,telemetry,scorecard,collect,priors,compare}"
+        in advisory_help
+    )
