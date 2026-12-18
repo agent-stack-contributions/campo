@@ -7,5 +7,6 @@ host deployments.
   (`check-image.yml`), Forgejo Runner pin (`forgejo-runner.yml`), role benchmark
   mixtures (`role-mixtures.yml`), extensions, and publication policy.
 - [`schemas/`](schemas/): JSON schemas for deployment inventories
-  (`inventory.schema.json`), role benchmark mixtures (`role-mixtures.schema.json`), and
-  the sandbox `project_tools` section (`project-tools.schema.json`).
+  (`inventory.schema.json`), role benchmark mixtures (`role-mixtures.schema.json`),
+  cached external prior snapshots (`priors-snapshot.schema.json`), and the sandbox
+  `project_tools` section (`project-tools.schema.json`).

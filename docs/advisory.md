@@ -266,5 +266,41 @@ live per-identity scorecards stay cleanly attributed.
 On connected hosts, operators can grant Lead or Architecture profiles query access to
 the live Priors index through `hermes.profiles[].mcp_servers` (see
 [the host deployment guide](host-deployment.md#optional-mcp-servers)). Offline sandboxes
-never call external benchmark endpoints; a later advisory step caches exported prior
-snapshots locally for air-gapped reviews.
+never call external benchmark endpoints; instead, fetch and inspect cached snapshots
+from a connected machine:
+
+```bash
+./campo advisory priors fetch --out priors-snapshot.json
+./campo advisory priors show priors-snapshot.json --role engineering --frontier-only
+```
+
+`priors fetch` calls the configured external provider (`mypriors` by default) and writes
+a validated `campo-priors-snapshot/1` JSON file matching
+`config/schemas/priors-snapshot.schema.json`. `priors show` runs offline and displays
+either top variants or the cost-score Pareto frontier for a role or mixture slug.
+
+## Comparing external priors with site scorecards
+
+Compare a cached `priors-snapshot.json` file against live or exported site outcomes with
+`./campo advisory compare`, which makes no network calls:
+
+```bash
+./campo advisory compare --priors priors-snapshot.json --scorecard scorecard.json --role engineering
+./campo advisory compare --priors priors-snapshot.json --bundles bundles.json --as-of 2026-12-18T00:00:00Z --role engineering
+```
+
+Pass an optional `--model-map MAP.json` file (JSON or YAML) to map site model IDs (for
+example, OpenRouter slugs or local aliases) to exact Priors variant IDs or model IDs.
+When a model has at least five finalized site deliveries, `compare` reports one signal
+per observed model:
+
+- `aligned`: site performance sits within expected bounds for its benchmark rank.
+- `outperforming_prior`: clean delivery Wilson lower bound reaches 75 percent or higher
+  even though the prior score trails the role leader by 10 points or more.
+- `underperforming_prior`: a top-tier prior model shows a Wilson upper bound under 70
+  percent or a run failure and timeout rate of 30 percent or higher.
+- `insufficient_site_data`, `unmatched_prior`, or `unattributed`: fewer than five
+  deliveries, no safe match in the prior catalog, or runs missing a model name.
+
+Each row also lists up to three frontier variants (`dominated_by`) that score higher at
+equal or lower cost per task, plus unused frontier candidates for hiring reviews.

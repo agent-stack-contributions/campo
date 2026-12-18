@@ -1,9 +1,10 @@
 """Read-only staffing advisory for bounded Campo code changes."""
 
 import argparse
+import importlib
 import json
 from pathlib import Path
-from typing import Never
+from typing import Any, Never
 
 from control_plane.advisory.fixture_input import load
 from control_plane.advisory.report import Row, report
@@ -54,7 +55,16 @@ def render_human(result: Row) -> str:
     return "\n".join(lines)
 
 
-SUBCOMMANDS = ("staffing", "trace", "identity", "telemetry", "scorecard", "collect")
+SUBCOMMANDS = (
+    "staffing",
+    "trace",
+    "identity",
+    "telemetry",
+    "scorecard",
+    "collect",
+    "priors",
+    "compare",
+)
 
 
 class AdvisoryParser(argparse.ArgumentParser):
@@ -92,30 +102,9 @@ def main(argv: list[str]) -> None:
     if head == "staffing":
         _run_staffing(argv[1:])
         return
-    if head == "trace":
-        from control_plane.advisory.trace import main as trace_main
-
-        trace_main(argv[1:])
-        return
-    if head == "identity":
-        from control_plane.advisory.identity import main as identity_main
-
-        identity_main(argv[1:])
-        return
-    if head == "telemetry":
-        from control_plane.advisory.telemetry import main as telemetry_main
-
-        telemetry_main(argv[1:])
-        return
-    if head == "scorecard":
-        from control_plane.advisory.scorecard import main as scorecard_main
-
-        scorecard_main(argv[1:])
-        return
-    if head == "collect":
-        from control_plane.advisory.collect import main as collect_main
-
-        collect_main(argv[1:])
+    if head in SUBCOMMANDS:
+        module: Any = importlib.import_module(f"control_plane.advisory.{head}")
+        module.main(argv[1:])
         return
 
     parser = AdvisoryParser(prog="campo advisory", description=__doc__)

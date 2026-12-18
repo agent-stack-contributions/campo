@@ -1,0 +1,171 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://campo.invalid/schemas/priors-snapshot.schema.json",
+  "title": "Campo external benchmark priors snapshot",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "provider",
+    "provider_url",
+    "fetched_at",
+    "data_date",
+    "data_generated_at",
+    "cost_basis",
+    "released_after",
+    "mixtures"
+  ],
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "campo-priors-snapshot/1"
+    },
+    "provider": {
+      "type": "string",
+      "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+    },
+    "provider_url": {
+      "type": "string",
+      "pattern": "^https://[^\\s]+$"
+    },
+    "fetched_at": {
+      "type": "string",
+      "minLength": 1
+    },
+    "data_date": {
+      "type": ["string", "null"]
+    },
+    "data_generated_at": {
+      "type": ["string", "null"]
+    },
+    "cost_basis": {
+      "type": "string",
+      "enum": ["subscription", "api"]
+    },
+    "released_after": {
+      "type": ["string", "null"],
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+    },
+    "mixtures": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[a-z0-9]+(?:-[a-z0-9]+)*$": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "name",
+            "roles",
+            "strictness",
+            "builder_url",
+            "variants",
+            "frontier"
+          ],
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "roles": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+              }
+            },
+            "strictness": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "builder_url": {
+              "type": "string",
+              "pattern": "^https://[^\\s]+$"
+            },
+            "variants": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/variant" }
+            },
+            "frontier": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/variant" }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "variant": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rank",
+        "model",
+        "model_id",
+        "variant_id",
+        "effort",
+        "lab",
+        "score",
+        "measured_share",
+        "cost_usd",
+        "speed_tps",
+        "on_frontier",
+        "open_weights",
+        "released"
+      ],
+      "properties": {
+        "rank": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1
+        },
+        "model_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "variant_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "effort": {
+          "type": "string",
+          "minLength": 1
+        },
+        "lab": {
+          "type": "string",
+          "minLength": 1
+        },
+        "score": {
+          "type": "number"
+        },
+        "measured_share": {
+          "type": ["number", "null"]
+        },
+        "cost_usd": {
+          "type": ["number", "null"],
+          "minimum": 0
+        },
+        "speed_tps": {
+          "type": ["number", "null"],
+          "minimum": 0
+        },
+        "on_frontier": {
+          "type": "boolean"
+        },
+        "open_weights": {
+          "type": "boolean"
+        },
+        "released": {
+          "type": ["string", "null"]
+        }
+      }
+    }
+  }
+}
