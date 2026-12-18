@@ -199,6 +199,61 @@ adapter (`niyazmft/zulip-hermes-integration`) into `~/.hermes/plugins/platforms/
 `./campo host doctor ~/campo-host.yml` to check Zulip reachability, plugin files, and
 profile environment files.
 
+### Acting on Paperclip from Zulip
+
+To let Hermes identities inspect or update Paperclip issues directly during Zulip
+conversations, configure shared workspace identifiers under `paperclip:` and enable
+role-scoped Paperclip MCP access on each participating profile:
+
+```yaml
+paperclip:
+  company_id: "00000000-0000-4000-8000-000000000001"
+  project_id: "00000000-0000-4000-8000-000000000002"
+
+hermes:
+  profiles:
+    - id: lead
+      role: lead
+      port: 8642
+      model: codex
+      env_file: ~/.config/campo/lead.env
+      paperclip:
+        agent_id: "00000000-0000-4000-8000-000000000011"
+        mcp_enabled: true
+      zulip:
+        email: lead-bot@zulip.example.internal
+```
+
+Each profile uses its own persistent `PAPERCLIP_API_KEY=...` stored inside its `0600`
+`env_file`, never inline in YAML. `./campo host apply` wires the native stdio
+`@paperclipai/mcp-server` (`paperclip-mcp-server`) into each enabled profile's
+`config.yaml` with a role-scoped `tools.include` allowlist (`lead`, `engineer`,
+`reviewer`, `secretary`, or `readonly` for unrecognized roles). Every preset omits raw
+`/api` pass-through requests (`paperclipApiRequest`) and approval decisions
+(`paperclipApprovalDecision`) so chat turns keep Paperclip governance and role
+boundaries intact.
+
+When `hermes.include_campo_rules` stays enabled, Campo also writes collaboration
+guardrails into each profile's `SOUL.md` and `campo-paperclip` skill:
+
+- Separate brainstorming from action: treat open questions in Zulip as discussion until
+  someone confirms a task plan or asks the agent to act.
+- Record and deduplicate `Origin:` links: include
+  `Origin: Zulip #<stream> > <topic> (msg <id>, <url>)` on issues created from chat,
+  check open issues for that marker before creating another task, and report status back
+  to the same Zulip topic.
+- Guard boundaries: include `X-Paperclip-Run-Id` on Paperclip heartbeat writes while
+  omitting it on Zulip-triggered turns that authenticate with a persistent agent API
+  key, keep bot-to-bot follow-ups bounded, and request operator approval before changing
+  budgets, permissions, or security rules.
+
+Operators still complete three manual setup steps once per agent: create a persistent
+agent API key in Paperclip, place `PAPERCLIP_API_KEY=...` inside that profile's `0600`
+`env_file`, and install `@paperclipai/mcp-server` (for example with
+`npm install -g @paperclipai/mcp-server`) on the host when running
+`hermes.runtime: host`, or bundle it in `hermes.image` when using
+`hermes.runtime: container` without a pre-installed `paperclip-mcp-server` binary.
+
 ## Upgrades and secret preservation
 
 To upgrade Paperclip or apply YAML edits:

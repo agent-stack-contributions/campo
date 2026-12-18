@@ -14,6 +14,7 @@ from typing import Any
 
 from control_plane.common.constants import CheckResult
 from control_plane.host.config import HostConfig, load
+from control_plane.host.paperclip_tools import resolve_tool_preset
 from control_plane.host.render import pinned_images, render_all
 
 # Short loopback probe timeouts keep `campo host doctor` responsive even when a
@@ -102,6 +103,62 @@ def _doctor_zulip_profiles(config: HostConfig) -> list[CheckResult]:
     return checks
 
 
+def _doctor_paperclip_profiles(config: HostConfig) -> list[CheckResult]:
+    checks: list[CheckResult] = []
+    for profile in config.hermes.profiles:
+        pp = profile.paperclip
+        if pp is None or not pp.mcp_enabled:
+            continue
+        if config.hermes.runtime == "host":
+            cmd_path = Path(pp.mcp_command)
+            cmd_ok = (
+                cmd_path.is_file()
+                if cmd_path.is_absolute()
+                else bool(shutil.which(pp.mcp_command))
+            )
+            checks.append(
+                CheckResult(
+                    f"paperclip:{profile.id}",
+                    f"mcp command ({pp.mcp_command})",
+                    cmd_ok,
+                    "installed" if cmd_ok else f"{pp.mcp_command} not found on PATH",
+                    ""
+                    if cmd_ok
+                    else (
+                        "Install `@paperclipai/mcp-server` or set `paperclip.mcp_command` "
+                        "to its executable path."
+                    ),
+                )
+            )
+        if profile.env_file is not None:
+            env_ok = profile.env_file.is_file()
+            checks.append(
+                CheckResult(
+                    f"paperclip:{profile.id}:env",
+                    f"credentials ({profile.env_file.name})",
+                    env_ok,
+                    "present" if env_ok else f"missing ({profile.env_file})",
+                    ""
+                    if env_ok
+                    else "Create the 0600 profile env_file holding PAPERCLIP_API_KEY.",
+                )
+            )
+        else:
+            key_ok = bool(os.environ.get("PAPERCLIP_API_KEY"))
+            checks.append(
+                CheckResult(
+                    f"paperclip:{profile.id}:env",
+                    "credentials (PAPERCLIP_API_KEY)",
+                    key_ok,
+                    "set in environment" if key_ok else "PAPERCLIP_API_KEY is unset",
+                    ""
+                    if key_ok
+                    else "Set PAPERCLIP_API_KEY in a 0600 profile env_file (recommended).",
+                )
+            )
+    return checks
+
+
 def run_doctor(config: HostConfig) -> list[CheckResult]:
     """Check Docker, Paperclip, each Hermes identity, and optional Git provider auth."""
     results: list[CheckResult] = []
@@ -159,6 +216,7 @@ def run_doctor(config: HostConfig) -> list[CheckResult]:
                 ),
             )
         )
+    results.extend(_doctor_paperclip_profiles(config))
     if config.zulip.enabled:
         z_url = f"{config.zulip.url}/api/v1/server_settings"
         z_ok, z_detail = _http_health(z_url)
@@ -231,6 +289,16 @@ def _plan_payload(config: HostConfig) -> dict[str, Any]:
             "port": config.paperclip.port,
             "public_url": config.paperclip.public_url,
             "image": config.paperclip.image or images["paperclip"],
+            **(
+                {"company_id": config.paperclip.company_id}
+                if config.paperclip.company_id is not None
+                else {}
+            ),
+            **(
+                {"project_id": config.paperclip.project_id}
+                if config.paperclip.project_id is not None
+                else {}
+            ),
         },
         "hermes": {
             "runtime": config.hermes.runtime,
@@ -250,6 +318,20 @@ def _plan_payload(config: HostConfig) -> dict[str, Any]:
                     "port": p.port,
                     "model": f"{p.model.provider}/{p.model.name}",
                     **({"model_key": p.model_key} if p.model_key is not None else {}),
+                    **(
+                        {
+                            "paperclip_mcp_preset": resolve_tool_preset(
+                                p.paperclip, p.role
+                            )
+                        }
+                        if p.paperclip is not None and p.paperclip.mcp_enabled
+                        else {}
+                    ),
+                    **(
+                        {"paperclip_agent_id": p.paperclip.agent_id}
+                        if p.paperclip is not None and p.paperclip.agent_id is not None
+                        else {}
+                    ),
                 }
                 for p in config.hermes.profiles
             ],

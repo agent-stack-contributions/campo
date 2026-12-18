@@ -16,6 +16,19 @@ from control_plane.common.constants import validate_slug, xdg_state_dir
 from control_plane.common.model_routes import EFFORTS
 from control_plane.common.yaml_io import read_yaml
 from control_plane.host.mcp import McpServerConfig, parse_mcp_servers
+from control_plane.host.paperclip_tools import (
+    DEFAULT_PAPERCLIP_PORT as DEFAULT_PAPERCLIP_PORT,
+)
+from control_plane.host.paperclip_tools import (
+    PaperclipConfig as PaperclipConfig,
+)
+from control_plane.host.paperclip_tools import (
+    ProfilePaperclipConfig as ProfilePaperclipConfig,
+)
+from control_plane.host.paperclip_tools import (
+    parse_paperclip_config,
+    parse_profile_paperclip,
+)
 from control_plane.host.zulip import (
     ProfileZulipConfig as ProfileZulipConfig,
 )
@@ -34,7 +47,6 @@ GIT_PROVIDER_KINDS = ("none", "github", "forgejo")
 # system ports (<1024) or invalid port numbers.
 MIN_PORT = 1024
 MAX_PORT = 65535
-DEFAULT_PAPERCLIP_PORT = 3100
 DEFAULT_HERMES_LISTEN_HOST = "127.0.0.1"
 # Matches Campo's sandbox delivery reconciler cadence (2 minutes): intervals below
 # 1 minute risk overlapping runs or GitHub API rate-limit pressure, while intervals
@@ -70,6 +82,7 @@ class HermesProfile:  # pylint: disable=too-many-instance-attributes
     env_file: Path | None = None
     mcp_servers: dict[str, McpServerConfig] = field(default_factory=dict)
     zulip: ProfileZulipConfig | None = None
+    paperclip: ProfilePaperclipConfig | None = None
 
 
 @dataclass(frozen=True)
@@ -83,13 +96,6 @@ class HermesConfig:
     # plain-English, and four-lens review discipline plus native Hermes skills;
     # set false only when an operator supplies external rule files instead.
     include_campo_rules: bool = True
-
-
-@dataclass(frozen=True)
-class PaperclipConfig:
-    port: int = DEFAULT_PAPERCLIP_PORT
-    public_url: str = f"http://127.0.0.1:{DEFAULT_PAPERCLIP_PORT}"
-    image: str | None = None
 
 
 @dataclass(frozen=True)
@@ -234,6 +240,7 @@ def _parse_profiles(
                 "env_file",
                 "mcp_servers",
                 "zulip",
+                "paperclip",
             },
             label,
         )
@@ -256,6 +263,19 @@ def _parse_profiles(
         model_binding, model_key = _resolve_profile_model(
             data.get("model"), label, models, default_model
         )
+        mcp_servers = parse_mcp_servers(data.get("mcp_servers"), f"{label}.mcp_servers")
+        profile_paperclip = parse_profile_paperclip(
+            data.get("paperclip"), f"{label}.paperclip"
+        )
+        if (
+            profile_paperclip is not None
+            and profile_paperclip.mcp_enabled
+            and "paperclip" in mcp_servers
+        ):
+            raise ValueError(
+                f"{label}.paperclip.mcp_enabled conflicts with {label}.mcp_servers.paperclip; "
+                "configure only one"
+            )
         profiles.append(
             HermesProfile(
                 id=pid,
@@ -266,10 +286,9 @@ def _parse_profiles(
                 model_key=model_key,
                 instructions=instructions.strip(),
                 env_file=env_file,
-                mcp_servers=parse_mcp_servers(
-                    data.get("mcp_servers"), f"{label}.mcp_servers"
-                ),
+                mcp_servers=mcp_servers,
                 zulip=parse_profile_zulip(data.get("zulip"), f"{label}.zulip"),
+                paperclip=profile_paperclip,
             )
         )
     return tuple(profiles)
@@ -315,20 +334,6 @@ def _parse_hermes(
         image=image,
         include_campo_rules=include_rules,
     )
-
-
-def _parse_paperclip(raw: Any) -> PaperclipConfig:
-    if raw is None:
-        return PaperclipConfig()
-    data = _mapping(raw, {"port", "public_url", "image"}, "paperclip")
-    port = _port(data.get("port", DEFAULT_PAPERCLIP_PORT), "paperclip.port")
-    public_url = _text(
-        data.get("public_url", f"http://127.0.0.1:{port}"), "paperclip.public_url"
-    )
-    if not public_url.startswith(("http://", "https://")):
-        raise ValueError("paperclip.public_url must start with http:// or https://")
-    image = _text(data["image"], "paperclip.image") if "image" in data else None
-    return PaperclipConfig(port=port, public_url=public_url, image=image)
 
 
 def _parse_git_provider(raw: Any, base_dir: Path) -> GitProviderConfig:
@@ -469,7 +474,7 @@ def load(path: Path) -> HostConfig:
         if "state_dir" in data
         else default_state
     )
-    paperclip = _parse_paperclip(data.get("paperclip"))
+    paperclip = parse_paperclip_config(data.get("paperclip"))
     hermes = _parse_hermes(data.get("hermes"), base_dir, models, default_model)
     if any(p.port == paperclip.port for p in hermes.profiles):
         raise ValueError(

@@ -20,6 +20,11 @@ from control_plane.host.delivery import (
     delivery_timer_unit,
 )
 from control_plane.host.mcp import render_mcp_servers
+from control_plane.host.paperclip_tools import (
+    PaperclipConfig,
+    profile_paperclip_env,
+    render_paperclip_mcp_entry,
+)
 from control_plane.host.practices import compose_soul, write_host_skills
 from control_plane.host.zulip import profile_zulip_env
 from control_plane.systemd import ServiceSpec, render_service
@@ -119,8 +124,17 @@ def paperclip_compose(config: HostConfig, images: dict[str, str]) -> dict[str, A
     }
 
 
+def _paperclip_api_url(paperclip: PaperclipConfig, runtime: str) -> str:
+    host = "127.0.0.1" if runtime == "host" else "host.docker.internal"
+    return f"http://{host}:{paperclip.port}"
+
+
 def hermes_profile_config(
-    profile: HermesProfile, *, skills_dir: str | None = None
+    profile: HermesProfile,
+    *,
+    skills_dir: str | None = None,
+    paperclip: PaperclipConfig | None = None,
+    runtime: str = "host",
 ) -> dict[str, Any]:
     """Minimal Hermes config.yaml keeping Hermes defaults and explicit model binding."""
     model: dict[str, Any] = {
@@ -138,10 +152,19 @@ def hermes_profile_config(
         # different Hermes version, skills silently stop loading; verify with
         # `hermes skills list` and `tools.skills_tool.skill_view` before bumping Hermes.
         cfg["skills"] = {"external_dirs": [skills_dir]}
-    if profile.mcp_servers:
-        # Depends on Hermes `mcp_servers.<name>.url` and `tools` filtering support
+    mcp_servers = render_mcp_servers(profile.mcp_servers) if profile.mcp_servers else {}
+    if profile.paperclip is not None and profile.paperclip.mcp_enabled:
+        effective_paperclip = paperclip or PaperclipConfig()
+        mcp_servers["paperclip"] = render_paperclip_mcp_entry(
+            _paperclip_api_url(effective_paperclip, runtime),
+            effective_paperclip,
+            profile.paperclip,
+            profile.role,
+        )
+    if mcp_servers:
+        # Depends on Hermes `mcp_servers` and `tools` filtering support
         # (verified via mcp_tool_config and mcp_security on the pinned image).
-        cfg["mcp_servers"] = render_mcp_servers(profile.mcp_servers)
+        cfg["mcp_servers"] = mcp_servers
     if profile.zulip is not None and profile.zulip.enabled:
         apply_zulip_config(cfg)
     return cfg
@@ -169,8 +192,12 @@ def hermes_systemd_unit(
         ("HERMES_HOME", str(profile_dir)),
         ("API_SERVER_HOST", config.hermes.listen_host),
         ("API_SERVER_PORT", str(profile.port)),
-        ("PAPERCLIP_API_URL", f"http://127.0.0.1:{config.paperclip.port}"),
+        ("PAPERCLIP_API_URL", _paperclip_api_url(config.paperclip, "host")),
     ]
+    for key, value in profile_paperclip_env(
+        config.paperclip, profile.paperclip
+    ).items():
+        environment.append((key, value))
     for key, value in _zulip_env_map(config, profile).items():
         environment.append((key, value))
     env_files = [str(gateway_env)]
@@ -226,8 +253,9 @@ def hermes_container_compose(
             # Container-internal bind only; host port mapping restricts exposure to listen_host.
             "API_SERVER_HOST": "0.0.0.0",  # noqa: S104 -- host port binds listen_host
             "API_SERVER_PORT": str(profile.port),
-            "PAPERCLIP_API_URL": f"http://host.docker.internal:{config.paperclip.port}",
+            "PAPERCLIP_API_URL": _paperclip_api_url(config.paperclip, "container"),
         }
+        env.update(profile_paperclip_env(config.paperclip, profile.paperclip))
         env.update(_zulip_env_map(config, profile))
         volumes = [f"{profile_dir}:/opt/data"]
         if skills_root is not None:
@@ -318,7 +346,13 @@ def render_all(
         )
         (pdir / "config.yaml").write_text(
             yaml.safe_dump(
-                hermes_profile_config(profile, skills_dir=skills_dir), sort_keys=False
+                hermes_profile_config(
+                    profile,
+                    skills_dir=skills_dir,
+                    paperclip=config.paperclip,
+                    runtime=config.hermes.runtime,
+                ),
+                sort_keys=False,
             ),
             encoding="utf-8",
         )
