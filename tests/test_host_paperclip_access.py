@@ -73,8 +73,6 @@ def _host_with_paperclip_chat(
         "zulip": {
             "enabled": True,
             "url": "https://zulip.example.internal",
-            "streams": ["engineering"],
-            "allowed_users": ["stefan@example.com"],
         },
         "hermes": {
             "runtime": runtime,

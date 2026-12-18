@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import stat
 from typing import Any
 from urllib.parse import quote
 
@@ -73,6 +74,14 @@ def resolve_owner_credentials(config: HostConfig) -> tuple[str, str] | None:
         and delivery_env is not None
         and delivery_env.is_file()
     ):
+        # Match the secret-file boundary enforced on profile env files: delivery.env
+        # holds persistent board-owner and API credentials, so refuse group/world-readable modes.
+        mode = stat.S_IMODE(delivery_env.stat().st_mode)
+        if mode != 0o600:
+            raise ValueError(
+                f"delivery.env_file has insecure mode {oct(mode)} ({delivery_env}); "
+                f"run `chmod 0600 {delivery_env}` before reading Paperclip owner credentials"
+            )
         if not email:
             email = (
                 read_env_file_value(delivery_env, "PAPERCLIP_OWNER_EMAIL") or ""
@@ -140,17 +149,27 @@ def sync_zulip_endpoints(config: HostConfig, call: Call) -> list[dict[str, Any]]
         endpoint_id = str(existing["id"])
         chatmode = pz.chatmode if pz.chatmode is not None else config.zulip.chatmode
         dm_policy = pz.dm_policy if pz.dm_policy is not None else config.zulip.dm_policy
+        # Paperclip Zulip endpoints default allowUnlinkedPeople and allowGroupChats to
+        # false (closed by default). dm_policy: allowlist keeps 1:1 DMs restricted to
+        # Paperclip-linked accounts; omitting allowGroupChats preserves the closed
+        # default and any operator choice made in the Paperclip UI.
         patched = call(
             f"/api/chat-endpoints/{quote(endpoint_id, safe='')}",
             {
                 "requireAtMention": chatmode == "oncall",
                 "allowDirectMessages": dm_policy != "disabled",
-                "allowGroupChats": True,
             },
             method="PATCH",
         )
         current = patched if isinstance(patched, dict) else existing
 
+        # Paperclip's /setup contract allows `configure` only from `draft`; `reconnect`
+        # updates credentials and resets non-draft endpoints (`verifying`, `attention`,
+        # or identity changes on `active`) back to `verifying` (restarting the Zulip
+        # queue until re-tested). Because GET /chat-endpoints never returns stored API
+        # keys, active endpoints with matching siteUrl and botEmail skip /setup so
+        # routine `campo host apply` runs do not disrupt live queues; rotate active keys
+        # by reconnecting in the Paperclip UI.
         same_identity = (
             current.get("status") == "active"
             and current.get("providerAccountId") == config.zulip.url
@@ -255,7 +274,19 @@ def doctor_paperclip_zulip(config: HostConfig) -> list[CheckResult]:
     if not profiles:
         return checks
 
-    creds = resolve_owner_credentials(config)
+    try:
+        creds = resolve_owner_credentials(config)
+    except (OSError, ValueError) as exc:
+        checks.append(
+            CheckResult(
+                "zulip:paperclip",
+                "owner credentials",
+                False,
+                str(exc),
+                "Ensure delivery.env_file is readable with mode 0600, or set PAPERCLIP_OWNER_EMAIL and PAPERCLIP_OWNER_PASSWORD.",
+            )
+        )
+        return checks
     if creds is None:
         checks.append(
             CheckResult(

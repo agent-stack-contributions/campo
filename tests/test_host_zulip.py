@@ -215,11 +215,22 @@ def test_host_doctor_checks_zulip_plugin_and_env_file(
 def test_host_zulip_defaults_to_paperclip_ingress_and_disables_hermes_plugin(
     tmp_path: Path,
 ) -> None:
-    raw = _host_with_zulip(tmp_path, runtime="host", ingress="paperclip")
+    def _paperclip_raw(runtime: str) -> dict[str, Any]:
+        raw = _host_with_zulip(tmp_path, runtime=runtime, ingress="paperclip")
+        for key in ("streams", "allowed_users", "allow_agent_mentions", "home_channel"):
+            raw["zulip"].pop(key, None)
+        for prof in raw["hermes"]["profiles"]:
+            pz = prof.get("zulip")
+            if isinstance(pz, dict):
+                for key in ("streams", "allowed_users", "home_channel"):
+                    pz.pop(key, None)
+        raw["paperclip"] = {"port": 3100, "company_id": "company-1"}
+        raw["hermes"]["profiles"][0]["paperclip"] = {"agent_id": "agent-lead"}
+        raw["hermes"]["profiles"][1]["paperclip"] = {"agent_id": "agent-rev"}
+        return raw
+
+    raw = _paperclip_raw("host")
     del raw["zulip"]["ingress"]
-    raw["paperclip"] = {"port": 3100, "company_id": "company-1"}
-    raw["hermes"]["profiles"][0]["paperclip"] = {"agent_id": "agent-lead"}
-    raw["hermes"]["profiles"][1]["paperclip"] = {"agent_id": "agent-rev"}
 
     cfg = config.load(_write_yaml(tmp_path / "paperclip-ingress.yml", raw))
     assert cfg.zulip.ingress == "paperclip"
@@ -239,10 +250,7 @@ def test_host_zulip_defaults_to_paperclip_ingress_and_disables_hermes_plugin(
     assert "ZULIP_" not in lead_unit
 
     # Container mode also omits ZULIP_* env vars and Zulip plugin under Paperclip ingress.
-    raw_c = _host_with_zulip(tmp_path, runtime="container", ingress="paperclip")
-    raw_c["paperclip"] = {"port": 3100, "company_id": "company-1"}
-    raw_c["hermes"]["profiles"][0]["paperclip"] = {"agent_id": "agent-lead"}
-    raw_c["hermes"]["profiles"][1]["paperclip"] = {"agent_id": "agent-rev"}
+    raw_c = _paperclip_raw("container")
     cfg_c = config.load(_write_yaml(tmp_path / "paperclip-c.yml", raw_c))
     rendered_c = render.render_all(cfg_c, repo_root=REPO_ROOT)
     compose = yaml.safe_load(
@@ -256,6 +264,13 @@ def test_host_zulip_paperclip_ingress_requires_agent_and_company_ids(
     tmp_path: Path,
 ) -> None:
     raw = _host_with_zulip(tmp_path, ingress="paperclip")
+    for key in ("streams", "allowed_users", "allow_agent_mentions", "home_channel"):
+        raw["zulip"].pop(key, None)
+    for prof in raw["hermes"]["profiles"]:
+        pz = prof.get("zulip")
+        if isinstance(pz, dict):
+            for key in ("streams", "allowed_users", "home_channel"):
+                pz.pop(key, None)
     with pytest.raises(ValueError, match=r"requires paperclip\.agent_id"):
         config.load(_write_yaml(tmp_path / "no-agent.yml", raw))
 
@@ -263,3 +278,65 @@ def test_host_zulip_paperclip_ingress_requires_agent_and_company_ids(
     raw["hermes"]["profiles"][1]["paperclip"] = {"agent_id": "agent-rev"}
     with pytest.raises(ValueError, match=r"requires paperclip\.company_id"):
         config.load(_write_yaml(tmp_path / "no-company.yml", raw))
+
+
+@pytest.mark.parametrize(
+    ("mutator", "match"),
+    [
+        (
+            lambda d: d["zulip"].update(streams=["engineering"]),
+            r"zulip\.streams is only supported with zulip\.ingress: 'hermes'",
+        ),
+        (
+            lambda d: d["zulip"].update(allowed_users=["owner@example.com"]),
+            r"zulip\.allowed_users is only supported with zulip\.ingress: 'hermes'",
+        ),
+        (
+            lambda d: d["zulip"].update(allow_agent_mentions=True),
+            r"zulip\.allow_agent_mentions is only supported with zulip\.ingress: 'hermes'",
+        ),
+        (
+            lambda d: d["zulip"].update(allow_agent_mentions=False),
+            r"zulip\.allow_agent_mentions is only supported with zulip\.ingress: 'hermes'",
+        ),
+        (
+            lambda d: d["zulip"].update(home_channel="engineering"),
+            r"zulip\.home_channel is only supported with zulip\.ingress: 'hermes'",
+        ),
+        (
+            lambda d: d["hermes"]["profiles"][0]["zulip"].update(
+                streams=["engineering"]
+            ),
+            r"hermes profile 'lead' zulip\.streams is only supported with zulip\.ingress: 'hermes'",
+        ),
+        (
+            lambda d: d["hermes"]["profiles"][0]["zulip"].update(
+                allowed_users=["owner@example.com"]
+            ),
+            r"hermes profile 'lead' zulip\.allowed_users is only supported with zulip\.ingress: 'hermes'",
+        ),
+        (
+            lambda d: d["hermes"]["profiles"][0]["zulip"].update(
+                home_channel="engineering"
+            ),
+            r"hermes profile 'lead' zulip\.home_channel is only supported with zulip\.ingress: 'hermes'",
+        ),
+    ],
+)
+def test_host_zulip_paperclip_ingress_rejects_hermes_only_fields(
+    tmp_path: Path, mutator: Any, match: str
+) -> None:
+    raw = _host_with_zulip(tmp_path, ingress="paperclip")
+    for key in ("streams", "allowed_users", "allow_agent_mentions", "home_channel"):
+        raw["zulip"].pop(key, None)
+    for prof in raw["hermes"]["profiles"]:
+        pz = prof.get("zulip")
+        if isinstance(pz, dict):
+            for key in ("streams", "allowed_users", "home_channel"):
+                pz.pop(key, None)
+    raw["paperclip"] = {"port": 3100, "company_id": "company-1"}
+    raw["hermes"]["profiles"][0]["paperclip"] = {"agent_id": "agent-lead"}
+    raw["hermes"]["profiles"][1]["paperclip"] = {"agent_id": "agent-rev"}
+    mutator(raw)
+    with pytest.raises(ValueError, match=match):
+        config.load(_write_yaml(tmp_path / "bad-paperclip-zulip.yml", raw))

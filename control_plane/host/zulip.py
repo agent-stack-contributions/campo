@@ -56,10 +56,11 @@ class ZulipConfig:  # pylint: disable=too-many-instance-attributes
     dm_policy: str = "allowlist"
     chatmode: str = "oncall"
     home_channel: str | None = None
-    # When true, every Zulip-enabled profile accepts @mentions from sibling
-    # profiles in shared streams (`ZULIP_GROUP_ALLOW_FROM`) while keeping DMs
-    # restricted to human `allowed_users` (`ZULIP_ALLOWED_USERS`).
-    allow_agent_mentions: bool = True
+    # When omitted under `ingress: hermes`, every Zulip-enabled profile accepts
+    # @mentions from sibling profiles in shared streams (`ZULIP_GROUP_ALLOW_FROM`)
+    # while keeping DMs restricted to human `allowed_users` (`ZULIP_ALLOWED_USERS`).
+    # Explicitly setting this field under `ingress: paperclip` is rejected.
+    allow_agent_mentions: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -169,8 +170,10 @@ def parse_zulip_config(raw: Any) -> ZulipConfig:
             data.get("chatmode", "oncall"), ZULIP_CHATMODES, "zulip.chatmode"
         ),
         home_channel=_home_channel(data.get("home_channel"), "zulip.home_channel"),
-        allow_agent_mentions=_bool_field(
-            data.get("allow_agent_mentions", True), "zulip.allow_agent_mentions"
+        allow_agent_mentions=(
+            _bool_field(data["allow_agent_mentions"], "zulip.allow_agent_mentions")
+            if "allow_agent_mentions" in data
+            else None
         ),
     )
 
@@ -218,6 +221,52 @@ def parse_profile_zulip(raw: Any, label: str) -> ProfileZulipConfig | None:
     )
 
 
+def _validate_paperclip_host_fields(zulip: ZulipConfig) -> None:
+    if zulip.streams:
+        raise ValueError(
+            "zulip.streams is only supported with zulip.ingress: 'hermes'; "
+            "under 'paperclip', manage stream subscriptions and enabled channels "
+            "in Zulip and Paperclip"
+        )
+    if zulip.allowed_users:
+        raise ValueError(
+            "zulip.allowed_users is only supported with zulip.ingress: 'hermes'; "
+            "under 'paperclip', link allowed human operators to Paperclip accounts "
+            "in the Paperclip UI"
+        )
+    if zulip.allow_agent_mentions is not None:
+        raise ValueError(
+            "zulip.allow_agent_mentions is only supported with zulip.ingress: 'hermes'; "
+            "Paperclip ignores bot-authored Zulip messages by default"
+        )
+    if zulip.home_channel is not None:
+        raise ValueError(
+            "zulip.home_channel is only supported with zulip.ingress: 'hermes'"
+        )
+
+
+def _validate_paperclip_profile_fields(
+    profile: Any, pz: ProfileZulipConfig, default_company: str | None
+) -> None:
+    for field_name in ("streams", "allowed_users", "home_channel"):
+        if getattr(pz, field_name) is not None:
+            raise ValueError(
+                f"hermes profile {profile.id!r} zulip.{field_name} is only supported "
+                "with zulip.ingress: 'hermes'"
+            )
+    pp = getattr(profile, "paperclip", None)
+    if pp is None or not getattr(pp, "agent_id", None):
+        raise ValueError(
+            f"hermes profile {profile.id!r} requires paperclip.agent_id "
+            "when zulip.ingress is 'paperclip'"
+        )
+    if not (getattr(pp, "company_id", None) or default_company):
+        raise ValueError(
+            f"hermes profile {profile.id!r} requires paperclip.company_id "
+            "(or top-level paperclip.company_id) when zulip.ingress is 'paperclip'"
+        )
+
+
 def validate_host_zulip(
     zulip: ZulipConfig,
     profiles: Sequence[Any],
@@ -226,6 +275,8 @@ def validate_host_zulip(
     """Check cross-profile Zulip invariants (host enablement, unique emails, bindings)."""
     seen_emails: set[str] = set()
     default_company = getattr(paperclip, "company_id", None) if paperclip else None
+    if zulip.enabled and zulip.ingress == "paperclip":
+        _validate_paperclip_host_fields(zulip)
     for profile in profiles:
         pz = profile.zulip
         if pz is None or not pz.enabled:
@@ -239,17 +290,7 @@ def validate_host_zulip(
             raise ValueError(f"duplicate hermes profile zulip email: {pz.email}")
         seen_emails.add(lowered)
         if zulip.ingress == "paperclip":
-            pp = getattr(profile, "paperclip", None)
-            if pp is None or not getattr(pp, "agent_id", None):
-                raise ValueError(
-                    f"hermes profile {profile.id!r} requires paperclip.agent_id "
-                    "when zulip.ingress is 'paperclip'"
-                )
-            if not (getattr(pp, "company_id", None) or default_company):
-                raise ValueError(
-                    f"hermes profile {profile.id!r} requires paperclip.company_id "
-                    "(or top-level paperclip.company_id) when zulip.ingress is 'paperclip'"
-                )
+            _validate_paperclip_profile_fields(profile, pz, default_company)
 
 
 def profile_zulip_env(
@@ -266,7 +307,7 @@ def profile_zulip_env(
     )
     group_allow: list[str] = list(allowed_users)
     seen = {email.lower() for email in group_allow}
-    if zulip.allow_agent_mentions:
+    if zulip.allow_agent_mentions is not False:
         for peer in all_profiles:
             peer_zulip = peer.zulip
             if (

@@ -102,10 +102,11 @@ zulip:
   enabled: false
   # ingress: paperclip
   # url: https://zulip.example.internal
-  # streams: [engineering, architecture]
-  # allowed_users: [you@example.com]
   # chatmode: oncall
   # dm_policy: allowlist
+  # Only supported with `ingress: hermes` (rejected under `ingress: paperclip`):
+  # streams: [engineering, architecture]
+  # allowed_users: [you@example.com]
   # allow_agent_mentions: true
 
 # Connect to an external Git host instead of self-hosting Forgejo.

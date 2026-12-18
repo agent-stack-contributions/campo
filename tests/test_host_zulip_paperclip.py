@@ -142,9 +142,11 @@ def test_sync_zulip_endpoints_creates_configures_and_stays_idempotent(
         {
             "requireAtMention": True,
             "allowDirectMessages": True,
-            "allowGroupChats": True,
         },
     ) in calls
+    for method, path, body in calls:
+        if method == "PATCH" and path == "/api/chat-endpoints/ep-1":
+            assert "allowGroupChats" not in body
 
     # Once active with the same siteUrl + botEmail, repeated sync leaves it unchanged.
     endpoints[0]["status"] = "active"
@@ -285,3 +287,161 @@ def test_apply_live_and_plan_wire_paperclip_zulip_ingress(
         "Zulip: https://zulip.example.internal (ingress=paperclip)"
         in capsys.readouterr().out
     )
+
+
+def test_sync_zulip_endpoints_onmessage_disabled_dm_and_reconnect_states(
+    tmp_path: Path,
+) -> None:
+    lead_env = tmp_path / "lead.env"
+    lead_env.write_text("ZULIP_API_KEY=zulip-secret-value\n", encoding="utf-8")
+    lead_env.chmod(0o600)
+    raw: dict[str, Any] = {
+        "name": "dev-vm",
+        "state_dir": str(tmp_path / "state"),
+        "paperclip": {
+            "port": 3100,
+            "public_url": "http://127.0.0.1:3100",
+            "company_id": "co-1",
+            "project_id": "proj-1",
+        },
+        "zulip": {
+            "enabled": True,
+            "ingress": "paperclip",
+            "url": "https://zulip.example.internal",
+            "chatmode": "onmessage",
+            "dm_policy": "disabled",
+        },
+        "hermes": {
+            "runtime": "host",
+            "executable": "hermes",
+            "profiles": [
+                {
+                    "id": "lead",
+                    "name": "Lead Engineer",
+                    "role": "lead",
+                    "port": 8642,
+                    "model": {"provider": "openai-codex", "name": "gpt-5.4"},
+                    "env_file": str(lead_env),
+                    "paperclip": {"agent_id": "agent-lead", "mcp_enabled": True},
+                    "zulip": {"email": "lead-bot@zulip.example.internal"},
+                }
+            ],
+        },
+    }
+    cfg = config.load(_write_yaml(tmp_path / "host-reconnect.yml", raw))
+
+    def _run_case(initial_ep: dict[str, Any]) -> tuple[list[Any], list[dict[str, Any]]]:
+        calls: list[Any] = []
+        current = dict(initial_ep)
+
+        def fake_call(path: str, body: Any = None, method: str | None = None) -> Any:
+            calls.append((method, path, body))
+            if path == "/api/instance/settings/experimental":
+                return {"enableChatConnectors": True}
+            if path == "/api/companies/co-1/chat-endpoints" and body is None:
+                return [current]
+            if path == "/api/chat-endpoints/ep-1" and method == "PATCH":
+                return current
+            if path == "/api/chat-endpoints/ep-1/setup":
+                assert body["action"] == "reconnect"
+                return {
+                    **current,
+                    "status": "verifying",
+                    "providerAccountId": "https://zulip.example.internal",
+                    "botUsername": "lead-bot@zulip.example.internal",
+                    "setup": {"step": "test"},
+                }
+            raise AssertionError(f"Unexpected call: {method} {path} {body}")
+
+        result = zulip_paperclip.sync_zulip_endpoints(cfg, fake_call)
+        return calls, result
+
+    # 1. Re-applying a `verifying` endpoint sends `reconnect` and passes onmessage/disabled DM.
+    calls_v, res_v = _run_case(
+        {
+            "id": "ep-1",
+            "provider": "zulip",
+            "assignedAgentId": "agent-lead",
+            "status": "verifying",
+            "providerAccountId": "https://zulip.example.internal",
+            "botUsername": "lead-bot@zulip.example.internal",
+        }
+    )
+    assert (
+        "PATCH",
+        "/api/chat-endpoints/ep-1",
+        {"requireAtMention": False, "allowDirectMessages": False},
+    ) in calls_v
+    assert res_v[0]["action"] == "reconnect"
+    assert res_v[0]["status"] == "verifying"
+
+    # 2. `attention` endpoint sends `reconnect`.
+    _, res_a = _run_case(
+        {
+            "id": "ep-1",
+            "provider": "zulip",
+            "assignedAgentId": "agent-lead",
+            "status": "attention",
+            "providerAccountId": "https://zulip.example.internal",
+            "botUsername": "lead-bot@zulip.example.internal",
+        }
+    )
+    assert res_a[0]["action"] == "reconnect"
+
+    # 3. `active` endpoint whose siteUrl or botEmail changed sends `reconnect`.
+    _, res_site = _run_case(
+        {
+            "id": "ep-1",
+            "provider": "zulip",
+            "assignedAgentId": "agent-lead",
+            "status": "active",
+            "providerAccountId": "https://old-zulip.example.internal",
+            "botUsername": "lead-bot@zulip.example.internal",
+        }
+    )
+    assert res_site[0]["action"] == "reconnect"
+
+    _, res_bot = _run_case(
+        {
+            "id": "ep-1",
+            "provider": "zulip",
+            "assignedAgentId": "agent-lead",
+            "status": "active",
+            "providerAccountId": "https://zulip.example.internal",
+            "botUsername": "old-bot@zulip.example.internal",
+        }
+    )
+    assert res_bot[0]["action"] == "reconnect"
+
+
+def test_owner_credentials_enforce_0600_and_doctor_handles_os_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("PAPERCLIP_OWNER_EMAIL", raising=False)
+    monkeypatch.delenv("PAPERCLIP_OWNER_PASSWORD", raising=False)
+    delivery_env = tmp_path / "delivery.env"
+    delivery_env.write_text(
+        "PAPERCLIP_API_KEY=k\nGITHUB_TOKEN=g\n"
+        "PAPERCLIP_OWNER_EMAIL=owner@example.com\n"
+        "PAPERCLIP_OWNER_PASSWORD=pw\n",
+        encoding="utf-8",
+    )
+    delivery_env.chmod(0o644)
+    cfg = _host_cfg(tmp_path, delivery_env=delivery_env)
+
+    with pytest.raises(ValueError, match="insecure mode"):
+        zulip_paperclip.resolve_owner_credentials(cfg)
+
+    insecure = {c.component: c for c in zulip_paperclip.doctor_paperclip_zulip(cfg)}
+    assert insecure["zulip:paperclip"].ok is False
+    assert "insecure mode" in insecure["zulip:paperclip"].detail
+
+    delivery_env.chmod(0o600)
+
+    def _raise_perm(_path: Path, _key: str) -> str | None:
+        raise PermissionError("permission denied")
+
+    monkeypatch.setattr(zulip_paperclip, "read_env_file_value", _raise_perm)
+    unreadable = {c.component: c for c in zulip_paperclip.doctor_paperclip_zulip(cfg)}
+    assert unreadable["zulip:paperclip"].ok is False
+    assert "permission denied" in unreadable["zulip:paperclip"].detail

@@ -178,11 +178,8 @@ zulip:
   enabled: true
   ingress: paperclip
   url: https://zulip.example.internal
-  streams: [engineering, architecture]
-  allowed_users: [owner@example.com]
   chatmode: oncall
   dm_policy: allowlist
-  allow_agent_mentions: true
 ```
 
 Add `zulip: { email: <bot-email> }` under each participating entry in `hermes.profiles`,
@@ -194,10 +191,15 @@ of putting secrets in YAML:
   public webhook address. Each profile under this mode needs `paperclip.agent_id` and
   `company_id` (or top-level `paperclip.company_id`). Paperclip starts a tracked run
   (`X-Paperclip-Run-Id`) for each turn and links the Zulip topic on the task. It also
-  keeps Hermes's direct Zulip plugin off so two clients never compete for messages. When
-  you set `PAPERCLIP_OWNER_EMAIL` and `PAPERCLIP_OWNER_PASSWORD` (in the shell or
-  `delivery.env_file`), `./campo host apply` enables chat connectors and registers each
-  bot in Paperclip.
+  keeps Hermes's direct Zulip plugin off so two clients never compete for messages.
+  `dm_policy: allowlist` keeps 1:1 DMs restricted to Paperclip-linked accounts, while
+  `allowUnlinkedPeople` and `allowGroupChats` stay off by default in Paperclip. Manage
+  stream subscriptions, enabled channels, and group DM access in Zulip and Paperclip;
+  `streams`, `allowed_users`, `allow_agent_mentions`, and `home_channel` apply to
+  `ingress: hermes`; `./campo host apply` rejects them under `ingress: paperclip`. When
+  you set `PAPERCLIP_OWNER_EMAIL` and `PAPERCLIP_OWNER_PASSWORD` (in the shell or a
+  `0600` `delivery.env_file`), `./campo host apply` enables chat connectors and
+  registers each bot in Paperclip.
 - **`ingress: hermes`:** Hermes connects to Zulip directly through its Zulip plugin.
   `./campo host apply` sets quiet Zulip defaults and per-topic sessions. It sets
   `ZULIP_REQUIRE_MENTION=true` for `oncall` mode and adds peer bot addresses to
