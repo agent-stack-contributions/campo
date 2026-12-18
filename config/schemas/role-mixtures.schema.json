@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://campo.invalid/schemas/role-mixtures.schema.json",
+  "title": "Campo role benchmark mixtures catalog",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "provider",
+    "provider_url",
+    "mcp_url",
+    "read_only_mcp_tools",
+    "default_filters",
+    "mixtures"
+  ],
+  "properties": {
+    "version": {
+      "type": "integer",
+      "const": 1
+    },
+    "provider": {
+      "type": "string",
+      "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+    },
+    "provider_url": {
+      "type": "string",
+      "pattern": "^https://[^\\s]+$"
+    },
+    "mcp_url": {
+      "type": "string",
+      "pattern": "^https://[^\\s]+$"
+    },
+    "read_only_mcp_tools": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9_]+$"
+      }
+    },
+    "default_filters": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["released_after", "variants", "cost_basis"],
+      "properties": {
+        "released_after": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "variants": {
+          "type": "string",
+          "enum": ["best", "all"]
+        },
+        "cost_basis": {
+          "type": "string",
+          "enum": ["subscription", "api"]
+        }
+      }
+    },
+    "mixtures": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[a-z0-9]+(?:-[a-z0-9]+)*$": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name", "roles", "strictness", "weights", "builder_url"],
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "roles": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+              }
+            },
+            "strictness": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "weights": {
+              "type": "object",
+              "minProperties": 1,
+              "additionalProperties": false,
+              "patternProperties": {
+                "^[a-z0-9][a-z0-9.-]*$": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "builder_url": {
+              "type": "string",
+              "pattern": "^https://[^\\s]+$"
+            }
+          }
+        }
+      }
+    }
+  }
+}

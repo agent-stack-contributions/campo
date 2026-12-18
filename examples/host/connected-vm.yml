@@ -58,6 +58,14 @@ hermes:
         completed work for independent review.
       # Optional 0600 env file with extra provider or chat credentials for this profile:
       # env_file: ~/.config/campo/lead.env
+      # Optional read-only HTTP MCP servers (such as Priors role mixtures):
+      # mcp_servers:
+      #   priors:
+      #     url: https://mypriors.com/mcp
+      #     tools:
+      #       include: [data_status, list_benchmarks, get_benchmark, list_models, get_model, rank_models, pareto_frontier, compare_models, get_mix, index_link]
+      #       resources: false
+      #       prompts: false
 
     - id: reviewer
       name: Independent Reviewer
