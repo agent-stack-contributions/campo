@@ -37,7 +37,12 @@ mixtures:
       aa-ifbench: 8
       aa-artificial-analysis-long-context-reasoning: 8
       aa-omniscience-v1-1-software-engineering: 8
-    builder_url: https://mypriors.com/builder?i=Campo+Engineering%7Caa-frontiercode-2-0:28,aa-terminalbench-v4-1:24,vals-programbench-v1:12,arena-agent:12,aa-ifbench:8,aa-artificial-analysis-long-context-reasoning:8,aa-omniscience-v1-1-software-engineering:8%7Cstrict=60%7Cvar=best%7Cafter=2025-11-24
+    builder_url: "https://mypriors.com/builder?i=Campo+Engineering%7C\
+      aa-frontiercode-2-0:28,aa-terminalbench-v4-1:24,\
+      vals-programbench-v1:12,arena-agent:12,aa-ifbench:8,\
+      aa-artificial-analysis-long-context-reasoning:8,\
+      aa-omniscience-v1-1-software-engineering:8\
+      %7Cstrict=60%7Cvar=best%7Cafter=2025-11-24"
 
   architecture-review:
     name: Campo Architecture and Review
@@ -54,7 +59,12 @@ mixtures:
       arena-agent: 12
       aa-omniscience-v1-1: 10
       aa-omniscience-v1-1-software-engineering: 10
-    builder_url: https://mypriors.com/builder?i=Campo+Architecture+and+Review%7Caa-frontiercode-2-0:26,aa-hle-diamond:18,aa-artificial-analysis-long-context-reasoning:12,vals-programbench-v1:12,arena-agent:12,aa-omniscience-v1-1:10,aa-omniscience-v1-1-software-engineering:10%7Cstrict=60%7Cvar=best%7Cafter=2025-11-24
+    builder_url: "https://mypriors.com/builder?i=Campo+Architecture+and+Review%7C\
+      aa-frontiercode-2-0:26,aa-hle-diamond:18,\
+      aa-artificial-analysis-long-context-reasoning:12,\
+      vals-programbench-v1:12,arena-agent:12,aa-omniscience-v1-1:10,\
+      aa-omniscience-v1-1-software-engineering:10\
+      %7Cstrict=60%7Cvar=best%7Cafter=2025-11-24"
 
   ops-enterprise:
     name: Campo Ops and Enterprise
@@ -71,7 +81,11 @@ mixtures:
       aa-terminalbench-v4-1: 10
       aa-ifbench: 6
       aa-omniscience-v1-1: 6
-    builder_url: https://mypriors.com/builder?i=Campo+Ops+and+Enterprise%7Caa-automationbench-aa:24,aa-briefcase:16,aa-gdp-pdf:14,aa-gdpval-aa:12,arena-agent:12,aa-terminalbench-v4-1:10,aa-ifbench:6,aa-omniscience-v1-1:6%7Cstrict=60%7Cvar=best%7Cafter=2025-11-24
+    builder_url: "https://mypriors.com/builder?i=Campo+Ops+and+Enterprise%7C\
+      aa-automationbench-aa:24,aa-briefcase:16,aa-gdp-pdf:14,\
+      aa-gdpval-aa:12,arena-agent:12,aa-terminalbench-v4-1:10,\
+      aa-ifbench:6,aa-omniscience-v1-1:6\
+      %7Cstrict=60%7Cvar=best%7Cafter=2025-11-24"
 
   data-science-research:
     name: Campo Data Science and Research
@@ -89,4 +103,8 @@ mixtures:
       aa-omniscience-v1-1-science: 10
       aa-artificial-analysis-long-context-reasoning: 8
       aa-gdp-pdf: 8
-    builder_url: https://mypriors.com/builder?i=Campo+Data+Science+and+Research%7Caa-terminalbench-science:24,aa-analyst-agent:14,aa-hle-diamond:14,aa-critpt-v2-hard:12,aa-scicode:10,aa-omniscience-v1-1-science:10,aa-artificial-analysis-long-context-reasoning:8,aa-gdp-pdf:8%7Cstrict=55%7Cvar=best%7Cafter=2025-11-24
+    builder_url: "https://mypriors.com/builder?i=Campo+Data+Science+and+Research%7C\
+      aa-terminalbench-science:24,aa-analyst-agent:14,aa-hle-diamond:14,\
+      aa-critpt-v2-hard:12,aa-scicode:10,aa-omniscience-v1-1-science:10,\
+      aa-artificial-analysis-long-context-reasoning:8,aa-gdp-pdf:8\
+      %7Cstrict=55%7Cvar=best%7Cafter=2025-11-24"
