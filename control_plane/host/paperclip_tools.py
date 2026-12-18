@@ -7,9 +7,15 @@ stored in a `0600` env file rather than YAML.
 
 from __future__ import annotations
 
+import os
+import shutil
+import stat
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from control_plane.common.constants import CheckResult
 
 DEFAULT_PAPERCLIP_PORT = 3100
 # Standard unprivileged TCP port range so host configs cannot bind privileged
@@ -338,3 +344,114 @@ def render_paperclip_mcp_entry(
             "prompts": False,
         },
     }
+
+
+def _env_file_has_key(path: Path, key: str) -> bool:
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export ") and len(line) > 7:
+            line = line[7:].lstrip()
+        if "=" not in line:
+            continue
+        parsed_key, raw_val = line.split("=", 1)
+        if parsed_key.strip() != key:
+            continue
+        val = raw_val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in {"'", '"'}:
+            val = val[1:-1].strip()
+        if val:
+            return True
+    return False
+
+
+def check_paperclip_env_file(env_file: Path) -> tuple[bool, str, str]:
+    """Verify a profile's Paperclip `env_file` exists, has `0600` mode, and sets a key."""
+    if not env_file.is_file():
+        return (
+            False,
+            f"missing ({env_file})",
+            "Create the 0600 profile env_file holding PAPERCLIP_API_KEY.",
+        )
+    # PAPERCLIP_API_KEY is a persistent per-agent credential for off-heartbeat API
+    # calls; require exact 0600 permissions so group or world users cannot read it.
+    mode = stat.S_IMODE(env_file.stat().st_mode)
+    if mode != 0o600:
+        return (
+            False,
+            f"insecure mode {oct(mode)} ({env_file})",
+            f"Run `chmod 0600 {env_file}` so PAPERCLIP_API_KEY stays private.",
+        )
+    try:
+        has_key = _env_file_has_key(env_file, "PAPERCLIP_API_KEY")
+    except OSError:
+        return (
+            False,
+            f"unreadable ({env_file})",
+            f"Check read permissions on {env_file}.",
+        )
+    if not has_key:
+        return (
+            False,
+            f"PAPERCLIP_API_KEY missing or empty ({env_file.name})",
+            f"Add `PAPERCLIP_API_KEY=<agent-key>` to {env_file}.",
+        )
+    return True, f"0600 with PAPERCLIP_API_KEY set ({env_file.name})", ""
+
+
+def doctor_paperclip_profiles(
+    profiles: Sequence[Any], runtime: str
+) -> list[CheckResult]:
+    """Run readiness checks for profiles with Paperclip MCP access enabled."""
+    checks: list[CheckResult] = []
+    for profile in profiles:
+        pp = profile.paperclip
+        if pp is None or not pp.mcp_enabled:
+            continue
+        if runtime == "host":
+            cmd_path = Path(pp.mcp_command)
+            cmd_ok = (
+                cmd_path.is_file()
+                if cmd_path.is_absolute()
+                else bool(shutil.which(pp.mcp_command))
+            )
+            checks.append(
+                CheckResult(
+                    f"paperclip:{profile.id}",
+                    f"mcp command ({pp.mcp_command})",
+                    cmd_ok,
+                    "installed" if cmd_ok else f"{pp.mcp_command} not found on PATH",
+                    ""
+                    if cmd_ok
+                    else (
+                        "Install `@paperclipai/mcp-server` or set "
+                        "`paperclip.mcp_command` to its executable path."
+                    ),
+                )
+            )
+        if profile.env_file is not None:
+            env_ok, detail, fix = check_paperclip_env_file(profile.env_file)
+            checks.append(
+                CheckResult(
+                    f"paperclip:{profile.id}:env",
+                    f"credentials ({profile.env_file.name})",
+                    env_ok,
+                    detail,
+                    fix,
+                )
+            )
+        else:
+            key_ok = bool(os.environ.get("PAPERCLIP_API_KEY"))
+            checks.append(
+                CheckResult(
+                    f"paperclip:{profile.id}:env",
+                    "credentials (PAPERCLIP_API_KEY)",
+                    key_ok,
+                    "set in environment" if key_ok else "PAPERCLIP_API_KEY is unset",
+                    ""
+                    if key_ok
+                    else "Set PAPERCLIP_API_KEY in a 0600 profile env_file (recommended).",
+                )
+            )
+    return checks

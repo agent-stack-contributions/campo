@@ -250,9 +250,30 @@ def test_doctor_and_plan_report_paperclip_mcp_state(
     assert [c.ok for c in missing_env] == [True, False]
     assert "PAPERCLIP_API_KEY" in missing_env[1].fix
 
-    (tmp_path / "lead.env").write_text("PAPERCLIP_API_KEY=test\n", encoding="utf-8")
+    env_path = tmp_path / "lead.env"
+    env_path.write_text("PAPERCLIP_API_KEY=secret-test-value\n", encoding="utf-8")
+    env_path.chmod(0o644)
+    insecure = cli._doctor_paperclip_profiles(cfg)
+    assert [c.ok for c in insecure] == [True, False]
+    assert "insecure mode" in insecure[1].detail
+    assert "chmod 0600" in insecure[1].fix
+    assert "secret-test-value" not in insecure[1].detail
+
+    env_path.chmod(0o600)
+    env_path.write_text(
+        "# PAPERCLIP_API_KEY=commented\nPAPERCLIP_API_KEY=\n", encoding="utf-8"
+    )
+    empty_key = cli._doctor_paperclip_profiles(cfg)
+    assert [c.ok for c in empty_key] == [True, False]
+    assert "missing or empty" in empty_key[1].detail
+
+    env_path.write_text(
+        'export PAPERCLIP_API_KEY="secret-test-value"\n', encoding="utf-8"
+    )
     present_env = cli._doctor_paperclip_profiles(cfg)
     assert [c.ok for c in present_env] == [True, True]
+    assert "0600 with PAPERCLIP_API_KEY set" in present_env[1].detail
+    assert "secret-test-value" not in present_env[1].detail
 
     # Without env_file, falls back to checking PAPERCLIP_API_KEY in process env.
     raw_no_env = _host_with_paperclip_chat(

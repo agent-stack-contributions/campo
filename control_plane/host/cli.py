@@ -14,7 +14,10 @@ from typing import Any
 
 from control_plane.common.constants import CheckResult
 from control_plane.host.config import HostConfig, load
-from control_plane.host.paperclip_tools import resolve_tool_preset
+from control_plane.host.paperclip_tools import (
+    doctor_paperclip_profiles,
+    resolve_tool_preset,
+)
 from control_plane.host.render import pinned_images, render_all
 
 # Short loopback probe timeouts keep `campo host doctor` responsive even when a
@@ -104,59 +107,7 @@ def _doctor_zulip_profiles(config: HostConfig) -> list[CheckResult]:
 
 
 def _doctor_paperclip_profiles(config: HostConfig) -> list[CheckResult]:
-    checks: list[CheckResult] = []
-    for profile in config.hermes.profiles:
-        pp = profile.paperclip
-        if pp is None or not pp.mcp_enabled:
-            continue
-        if config.hermes.runtime == "host":
-            cmd_path = Path(pp.mcp_command)
-            cmd_ok = (
-                cmd_path.is_file()
-                if cmd_path.is_absolute()
-                else bool(shutil.which(pp.mcp_command))
-            )
-            checks.append(
-                CheckResult(
-                    f"paperclip:{profile.id}",
-                    f"mcp command ({pp.mcp_command})",
-                    cmd_ok,
-                    "installed" if cmd_ok else f"{pp.mcp_command} not found on PATH",
-                    ""
-                    if cmd_ok
-                    else (
-                        "Install `@paperclipai/mcp-server` or set `paperclip.mcp_command` "
-                        "to its executable path."
-                    ),
-                )
-            )
-        if profile.env_file is not None:
-            env_ok = profile.env_file.is_file()
-            checks.append(
-                CheckResult(
-                    f"paperclip:{profile.id}:env",
-                    f"credentials ({profile.env_file.name})",
-                    env_ok,
-                    "present" if env_ok else f"missing ({profile.env_file})",
-                    ""
-                    if env_ok
-                    else "Create the 0600 profile env_file holding PAPERCLIP_API_KEY.",
-                )
-            )
-        else:
-            key_ok = bool(os.environ.get("PAPERCLIP_API_KEY"))
-            checks.append(
-                CheckResult(
-                    f"paperclip:{profile.id}:env",
-                    "credentials (PAPERCLIP_API_KEY)",
-                    key_ok,
-                    "set in environment" if key_ok else "PAPERCLIP_API_KEY is unset",
-                    ""
-                    if key_ok
-                    else "Set PAPERCLIP_API_KEY in a 0600 profile env_file (recommended).",
-                )
-            )
-    return checks
+    return doctor_paperclip_profiles(config.hermes.profiles, config.hermes.runtime)
 
 
 def run_doctor(config: HostConfig) -> list[CheckResult]:
