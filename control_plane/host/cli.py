@@ -19,6 +19,10 @@ from control_plane.host.paperclip_tools import (
     resolve_tool_preset,
 )
 from control_plane.host.render import pinned_images, render_all
+from control_plane.host.zulip_paperclip import (
+    doctor_paperclip_zulip,
+    sync_host_zulip_if_configured,
+)
 
 # Short loopback probe timeouts keep `campo host doctor` responsive even when a
 # service is down or not started yet.
@@ -61,6 +65,8 @@ def _git_token_present(config: HostConfig) -> tuple[bool, str]:
 
 
 def _doctor_zulip_profiles(config: HostConfig) -> list[CheckResult]:
+    if config.zulip.ingress == "paperclip":
+        return doctor_paperclip_zulip(config)
     checks: list[CheckResult] = []
     shared_plugin = Path.home() / ".hermes" / "plugins" / "platforms" / "zulip"
     for profile in config.hermes.profiles:
@@ -287,7 +293,11 @@ def _plan_payload(config: HostConfig) -> dict[str, Any]:
                 for p in config.hermes.profiles
             ],
         },
-        "zulip": {"enabled": config.zulip.enabled, "url": config.zulip.url},
+        "zulip": {
+            "enabled": config.zulip.enabled,
+            "ingress": config.zulip.ingress,
+            "url": config.zulip.url,
+        },
         "git_provider": {
             "kind": config.git_provider.kind,
             "repository": config.git_provider.repository,
@@ -350,6 +360,8 @@ def _apply_live(config: HostConfig, rendered: dict[str, Any]) -> None:
             subprocess.run(  # noqa: S603 -- fixed systemctl command
                 [systemctl, "--user", "enable", "--now", unit], check=True
             )
+    if config.zulip.enabled and config.zulip.ingress == "paperclip":
+        sync_host_zulip_if_configured(config)
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -402,7 +414,9 @@ def _print_plan(payload: dict[str, Any], *, as_json: bool) -> None:
         )
         print(f"  - {prof['id']} ({prof['role']}, port {prof['port']}): {model_label}")
     if payload["zulip"]["enabled"]:
-        print(f"Zulip: {payload['zulip']['url']}")
+        print(
+            f"Zulip: {payload['zulip']['url']} (ingress={payload['zulip']['ingress']})"
+        )
     if payload["git_provider"]["kind"] != "none":
         gp = payload["git_provider"]
         print(f"Git provider: {gp['kind']} ({gp['repository']})")

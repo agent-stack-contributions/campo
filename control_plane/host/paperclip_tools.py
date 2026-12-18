@@ -346,7 +346,8 @@ def render_paperclip_mcp_entry(
     }
 
 
-def _env_file_has_key(path: Path, key: str) -> bool:
+def read_env_file_value(path: Path, key: str) -> str | None:
+    """Return a non-empty value for `key` from a `0600` KEY=VALUE env file, if set."""
     for raw_line in path.read_text(encoding="utf-8").splitlines():
         line = raw_line.strip()
         if not line or line.startswith("#"):
@@ -362,29 +363,34 @@ def _env_file_has_key(path: Path, key: str) -> bool:
         if len(val) >= 2 and val[0] == val[-1] and val[0] in {"'", '"'}:
             val = val[1:-1].strip()
         if val:
-            return True
-    return False
+            return val
+    return None
 
 
-def check_paperclip_env_file(env_file: Path) -> tuple[bool, str, str]:
-    """Verify a profile's Paperclip `env_file` exists, has `0600` mode, and sets a key."""
+def check_env_file_key(
+    env_file: Path,
+    key: str,
+    *,
+    fix_hint: str,
+) -> tuple[bool, str, str]:
+    """Verify a `0600` env file exists and defines a non-empty secret value for `key`."""
     if not env_file.is_file():
         return (
             False,
             f"missing ({env_file})",
-            "Create the 0600 profile env_file holding PAPERCLIP_API_KEY.",
+            fix_hint,
         )
-    # PAPERCLIP_API_KEY is a persistent per-agent credential for off-heartbeat API
-    # calls; require exact 0600 permissions so group or world users cannot read it.
+    # Credential env files hold persistent keys read across local processes; require exact
+    # 0600 permissions so group or world users cannot inspect secrets.
     mode = stat.S_IMODE(env_file.stat().st_mode)
     if mode != 0o600:
         return (
             False,
             f"insecure mode {oct(mode)} ({env_file})",
-            f"Run `chmod 0600 {env_file}` so PAPERCLIP_API_KEY stays private.",
+            f"Run `chmod 0600 {env_file}` so {key} stays private.",
         )
     try:
-        has_key = _env_file_has_key(env_file, "PAPERCLIP_API_KEY")
+        has_key = read_env_file_value(env_file, key) is not None
     except OSError:
         return (
             False,
@@ -394,10 +400,19 @@ def check_paperclip_env_file(env_file: Path) -> tuple[bool, str, str]:
     if not has_key:
         return (
             False,
-            f"PAPERCLIP_API_KEY missing or empty ({env_file.name})",
-            f"Add `PAPERCLIP_API_KEY=<agent-key>` to {env_file}.",
+            f"{key} missing or empty ({env_file.name})",
+            f"Add `{key}=<value>` to {env_file}.",
         )
-    return True, f"0600 with PAPERCLIP_API_KEY set ({env_file.name})", ""
+    return True, f"0600 with {key} set ({env_file.name})", ""
+
+
+def check_paperclip_env_file(env_file: Path) -> tuple[bool, str, str]:
+    """Verify a profile's Paperclip `env_file` exists, has `0600` mode, and sets a key."""
+    return check_env_file_key(
+        env_file,
+        "PAPERCLIP_API_KEY",
+        fix_hint="Create the 0600 profile env_file holding PAPERCLIP_API_KEY.",
+    )
 
 
 def doctor_paperclip_profiles(

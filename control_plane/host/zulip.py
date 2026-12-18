@@ -13,9 +13,12 @@ from control_plane.chat.zulip import (
     render_zulip_env,
 )
 
+ZULIP_INGRESS_MODES = ("paperclip", "hermes")
+
 HOST_ZULIP_KEYS = frozenset(
     {
         "enabled",
+        "ingress",
         "url",
         "streams",
         "allowed_users",
@@ -43,6 +46,10 @@ class ZulipConfig:  # pylint: disable=too-many-instance-attributes
     """Host-level Zulip connection and default channel policy."""
 
     enabled: bool = False
+    # Default to `paperclip` so Paperclip owns Zulip event queues and runs every
+    # Zulip turn inside a persisted heartbeat run (`X-Paperclip-Run-Id`), keeping
+    # issue writes audited and safe; set `hermes` for legacy direct plugin polling.
+    ingress: str = "paperclip"
     url: str = ""
     streams: tuple[str, ...] = ()
     allowed_users: tuple[str, ...] = ()
@@ -143,11 +150,15 @@ def parse_zulip_config(raw: Any) -> ZulipConfig:
     enabled = _bool_field(data.get("enabled", False), "zulip.enabled")
     if not enabled:
         return ZulipConfig(enabled=False)
+    ingress = _choice(
+        data.get("ingress", "paperclip"), ZULIP_INGRESS_MODES, "zulip.ingress"
+    )
     url = _single_line(data.get("url"), "zulip.url").rstrip("/")
     if not url.startswith(("http://", "https://")):
         raise ValueError("zulip.url must start with http:// or https://")
     return ZulipConfig(
         enabled=True,
+        ingress=ingress,
         url=url,
         streams=_stream_list(data.get("streams", []), "zulip.streams"),
         allowed_users=_email_list(data.get("allowed_users", []), "zulip.allowed_users"),
@@ -207,9 +218,14 @@ def parse_profile_zulip(raw: Any, label: str) -> ProfileZulipConfig | None:
     )
 
 
-def validate_host_zulip(zulip: ZulipConfig, profiles: Sequence[Any]) -> None:
-    """Check cross-profile Zulip invariants (host enablement and unique bot emails)."""
+def validate_host_zulip(
+    zulip: ZulipConfig,
+    profiles: Sequence[Any],
+    paperclip: Any = None,
+) -> None:
+    """Check cross-profile Zulip invariants (host enablement, unique emails, bindings)."""
     seen_emails: set[str] = set()
+    default_company = getattr(paperclip, "company_id", None) if paperclip else None
     for profile in profiles:
         pz = profile.zulip
         if pz is None or not pz.enabled:
@@ -222,6 +238,18 @@ def validate_host_zulip(zulip: ZulipConfig, profiles: Sequence[Any]) -> None:
         if lowered in seen_emails:
             raise ValueError(f"duplicate hermes profile zulip email: {pz.email}")
         seen_emails.add(lowered)
+        if zulip.ingress == "paperclip":
+            pp = getattr(profile, "paperclip", None)
+            if pp is None or not getattr(pp, "agent_id", None):
+                raise ValueError(
+                    f"hermes profile {profile.id!r} requires paperclip.agent_id "
+                    "when zulip.ingress is 'paperclip'"
+                )
+            if not (getattr(pp, "company_id", None) or default_company):
+                raise ValueError(
+                    f"hermes profile {profile.id!r} requires paperclip.company_id "
+                    "(or top-level paperclip.company_id) when zulip.ingress is 'paperclip'"
+                )
 
 
 def profile_zulip_env(

@@ -135,6 +135,7 @@ def hermes_profile_config(
     skills_dir: str | None = None,
     paperclip: PaperclipConfig | None = None,
     runtime: str = "host",
+    zulip_ingress: str = "paperclip",
 ) -> dict[str, Any]:
     """Minimal Hermes config.yaml keeping Hermes defaults and explicit model binding."""
     model: dict[str, Any] = {
@@ -165,13 +166,20 @@ def hermes_profile_config(
         # Depends on Hermes `mcp_servers` and `tools` filtering support
         # (verified via mcp_tool_config and mcp_security on the pinned image).
         cfg["mcp_servers"] = mcp_servers
-    if profile.zulip is not None and profile.zulip.enabled:
+    # Only enable Hermes's direct Zulip plugin under legacy `ingress: hermes`. Enabling
+    # it alongside Paperclip's native Zulip receiver double-polls the same bot account
+    # and produces duplicate replies.
+    if (
+        profile.zulip is not None
+        and profile.zulip.enabled
+        and zulip_ingress == "hermes"
+    ):
         apply_zulip_config(cfg)
     return cfg
 
 
 def _zulip_env_map(config: HostConfig, profile: HermesProfile) -> dict[str, str]:
-    if not config.zulip.enabled:
+    if not config.zulip.enabled or config.zulip.ingress != "hermes":
         return {}
     resolved = profile_zulip_env(config.zulip, profile, config.hermes.profiles)
     return resolved if resolved else {"ZULIP_SITE": config.zulip.url}
@@ -351,6 +359,7 @@ def render_all(
                     skills_dir=skills_dir,
                     paperclip=config.paperclip,
                     runtime=config.hermes.runtime,
+                    zulip_ingress=config.zulip.ingress,
                 ),
                 sort_keys=False,
             ),

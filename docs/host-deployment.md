@@ -170,12 +170,13 @@ keeps it across upgrades.
 
 ## Connecting Zulip channels
 
-Enable `zulip:` in your host YAML to connect Hermes identities to an existing Zulip
-workspace for human-to-agent direct messages and mixed human-and-agent channels:
+Enable `zulip:` in your host YAML to connect agents to an existing Zulip workspace for
+human-to-agent direct messages and mixed human-and-agent channels:
 
 ```yaml
 zulip:
   enabled: true
+  ingress: paperclip
   url: https://zulip.example.internal
   streams: [engineering, architecture]
   allowed_users: [owner@example.com]
@@ -186,18 +187,29 @@ zulip:
 
 Add `zulip: { email: <bot-email> }` under each participating entry in `hermes.profiles`,
 and store that bot's `ZULIP_API_KEY=...` inside the profile's `0600` `env_file` instead
-of putting secrets in YAML. `./campo host apply` configures quiet Zulip display
-defaults, isolates Hermes session state per Zulip topic, sets
-`ZULIP_REQUIRE_MENTION=true` for `oncall` mode so bots wait for `@mention` in shared
-channels, and adds sibling Zulip-enabled bot emails to `ZULIP_GROUP_ALLOW_FROM` when
-`allow_agent_mentions` stays true while limiting direct messages to `allowed_users`.
+of putting secrets in YAML:
 
-If Hermes runs directly on the host (`hermes.runtime: host`), install the Zulip platform
-adapter (`niyazmft/zulip-hermes-integration`) into `~/.hermes/plugins/platforms/zulip`
-(or each profile's `plugins/platforms/zulip` folder). Container mode
-(`hermes.runtime: container`) bundles this adapter inside `hermes-managed`. Run
-`./campo host doctor ~/campo-host.yml` to check Zulip reachability, plugin files, and
-profile environment files.
+- **`ingress: paperclip` (default):** Paperclip owns the Zulip bot connection using its
+  event-queue listener (`POST /api/v1/register` and `GET /api/v1/events`). It needs no
+  public webhook address. Each profile under this mode needs `paperclip.agent_id` and
+  `company_id` (or top-level `paperclip.company_id`). Paperclip starts a tracked run
+  (`X-Paperclip-Run-Id`) for each turn and links the Zulip topic on the task. It also
+  keeps Hermes's direct Zulip plugin off so two clients never compete for messages. When
+  you set `PAPERCLIP_OWNER_EMAIL` and `PAPERCLIP_OWNER_PASSWORD` (in the shell or
+  `delivery.env_file`), `./campo host apply` enables chat connectors and registers each
+  bot in Paperclip.
+- **`ingress: hermes`:** Hermes connects to Zulip directly through its Zulip plugin.
+  `./campo host apply` sets quiet Zulip defaults and per-topic sessions. It sets
+  `ZULIP_REQUIRE_MENTION=true` for `oncall` mode and adds peer bot addresses to
+  `ZULIP_GROUP_ALLOW_FROM` when `allow_agent_mentions` stays true. Direct messages stay
+  limited to `allowed_users`. Under `hermes.runtime: host`, install
+  `niyazmft/zulip-hermes-integration` into `~/.hermes/plugins/platforms/zulip` (or the
+  profile's `plugins/platforms/zulip` folder); `hermes.runtime: container` bundles that
+  adapter. Because `ingress: hermes` runs outside Paperclip heartbeats, Paperclip blocks
+  direct agent issue writes (`POST` and `PATCH`) unless the caller is a board owner.
+
+Run `./campo host doctor ~/campo-host.yml` to check `ZULIP_API_KEY` file permissions,
+Zulip server reachability, and Paperclip Zulip endpoint status.
 
 ### Acting on Paperclip from Zulip
 
@@ -242,17 +254,25 @@ guardrails into each profile's `SOUL.md` and `campo-paperclip` skill:
   `Origin: Zulip #<stream> > <topic> (msg <id>, <url>)` on issues created from chat,
   check open issues for that marker before creating another task, and report status back
   to the same Zulip topic.
-- Guard boundaries: include `X-Paperclip-Run-Id` on Paperclip heartbeat writes while
-  omitting it on Zulip-triggered turns that authenticate with a persistent agent API
-  key, keep bot-to-bot follow-ups bounded, and request operator approval before changing
-  budgets, permissions, or security rules.
+- Guard boundaries and run tracking: pass the active `runId` (`$PAPERCLIP_RUN_ID`) on
+  every mutating `paperclip` MCP call and `X-Paperclip-Run-Id` on REST writes, including
+  on Paperclip Zulip turns. Act directly on explicit task requests within your role
+  without extra prompts. Keep bot-to-bot follow-ups short, and ask an operator before
+  changing budgets, access, or security rules.
 
-Operators still complete three manual setup steps once per agent: create a persistent
-agent API key in Paperclip, place `PAPERCLIP_API_KEY=...` inside that profile's `0600`
-`env_file`, and install `@paperclipai/mcp-server` (for example with
-`npm install -g @paperclipai/mcp-server`) on the host when running
-`hermes.runtime: host`, or bundle it in `hermes.image` when using
-`hermes.runtime: container` without a pre-installed `paperclip-mcp-server` binary.
+Operators still do three manual steps once per deployment:
+
+1. Create a persistent agent API key in Paperclip for each profile and save
+   `PAPERCLIP_API_KEY=...` in that profile's `0600` `env_file`.
+2. Install `@paperclipai/mcp-server` with per-call `runId` support (matching the pinned
+   Paperclip image) for `paperclip-mcp-server` on `hermes.runtime: host`, or bundle it
+   in `hermes.image` for `runtime: container`. You can also point
+   `paperclip.mcp_command` and `mcp_args` at the Paperclip container's
+   `packages/mcp-server/src/stdio.ts`.
+3. Under `zulip.ingress: paperclip`, link each human operator's Zulip user in Paperclip
+   and send one test thread in Zulip so each bot endpoint moves from `verifying` to
+   `active`. If you ran `./campo host apply` without owner credentials, add each Zulip
+   bot in the Paperclip UI.
 
 ## Upgrades and secret preservation
 

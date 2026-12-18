@@ -94,9 +94,13 @@ hermes:
       # zulip:
       #   email: reviewer-bot@zulip.example.internal
 
-# Optional: point Hermes profiles at an existing Zulip server (disabled by default).
+# Optional: connect agents to an existing Zulip server (disabled by default).
+# `ingress: paperclip` (default) routes Zulip messages through Paperclip's native
+# event-queue receiver so every turn gets a persisted run ID; set `ingress: hermes`
+# to have Hermes poll Zulip directly instead.
 zulip:
   enabled: false
+  # ingress: paperclip
   # url: https://zulip.example.internal
   # streams: [engineering, architecture]
   # allowed_users: [you@example.com]

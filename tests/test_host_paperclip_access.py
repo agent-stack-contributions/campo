@@ -197,7 +197,7 @@ def test_render_wires_role_scoped_paperclip_mcp_and_env(
     assert "paperclipCreateIssue" in lead_pc["tools"]["include"]
     assert "paperclipApiRequest" not in lead_pc["tools"]["include"]
     assert "priors" in lead_cfg["mcp_servers"]
-    assert lead_cfg["gateway"]["platforms"]["zulip"]["enabled"] is True
+    assert "plugins" not in lead_cfg
 
     rev_tools = reviewer_cfg["mcp_servers"]["paperclip"]["tools"]["include"]
     assert "paperclipAddApprovalComment" in rev_tools
@@ -226,10 +226,13 @@ def test_render_wires_role_scoped_paperclip_mcp_and_env(
     assert "Brainstorming vs. action" in soul
     assert "Origin: Zulip" in soul
     assert "Reply-loop and authority" in soul
+    assert "runId" in soul
 
     skill = (state / "skills/campo-paperclip/SKILL.md").read_text("utf-8")
     assert "Origin: Zulip" in skill
-    assert "persistent agent API key" in skill
+    assert "runId" in skill
+    assert "X-Paperclip-Run-Id" in skill
+    assert "HTTP 403" in skill
 
 
 def test_doctor_and_plan_report_paperclip_mcp_state(

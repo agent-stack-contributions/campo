@@ -22,13 +22,18 @@ def _write_yaml(path: Path, data: dict[str, Any]) -> Path:
 
 
 def _host_with_zulip(
-    tmp_path: Path, *, runtime: str = "host", allow_agent_mentions: bool = True
+    tmp_path: Path,
+    *,
+    runtime: str = "host",
+    ingress: str = "hermes",
+    allow_agent_mentions: bool = True,
 ) -> dict[str, Any]:
     return {
         "name": "dev-vm",
         "state_dir": str(tmp_path / "state"),
         "zulip": {
             "enabled": True,
+            "ingress": ingress,
             "url": "https://zulip.example.internal/",
             "streams": ["engineering", "architecture"],
             "allowed_users": ["stefan@example.com"],
@@ -205,3 +210,56 @@ def test_host_doctor_checks_zulip_plugin_and_env_file(
     assert after["zulip:lead"].ok is True
     assert after["zulip:lead:env"].ok is True
     assert after["zulip:reviewer"].ok is True
+
+
+def test_host_zulip_defaults_to_paperclip_ingress_and_disables_hermes_plugin(
+    tmp_path: Path,
+) -> None:
+    raw = _host_with_zulip(tmp_path, runtime="host", ingress="paperclip")
+    del raw["zulip"]["ingress"]
+    raw["paperclip"] = {"port": 3100, "company_id": "company-1"}
+    raw["hermes"]["profiles"][0]["paperclip"] = {"agent_id": "agent-lead"}
+    raw["hermes"]["profiles"][1]["paperclip"] = {"agent_id": "agent-rev"}
+
+    cfg = config.load(_write_yaml(tmp_path / "paperclip-ingress.yml", raw))
+    assert cfg.zulip.ingress == "paperclip"
+
+    rendered = render.render_all(
+        cfg, systemd_dir=tmp_path / "systemd", repo_root=REPO_ROOT
+    )
+    lead_cfg = yaml.safe_load(
+        (cfg.state_dir / "hermes" / "lead" / "config.yaml").read_text(encoding="utf-8")
+    )
+    assert "plugins" not in lead_cfg
+    assert "zulip" not in lead_cfg.get("display", {}).get("platforms", {})
+
+    lead_unit = (tmp_path / "systemd" / rendered["systemd_units"][0]).read_text(
+        encoding="utf-8"
+    )
+    assert "ZULIP_" not in lead_unit
+
+    # Container mode also omits ZULIP_* env vars and Zulip plugin under Paperclip ingress.
+    raw_c = _host_with_zulip(tmp_path, runtime="container", ingress="paperclip")
+    raw_c["paperclip"] = {"port": 3100, "company_id": "company-1"}
+    raw_c["hermes"]["profiles"][0]["paperclip"] = {"agent_id": "agent-lead"}
+    raw_c["hermes"]["profiles"][1]["paperclip"] = {"agent_id": "agent-rev"}
+    cfg_c = config.load(_write_yaml(tmp_path / "paperclip-c.yml", raw_c))
+    rendered_c = render.render_all(cfg_c, repo_root=REPO_ROOT)
+    compose = yaml.safe_load(
+        Path(rendered_c["hermes_compose"]).read_text(encoding="utf-8")
+    )
+    for key in compose["services"]["hermes-lead"]["environment"]:
+        assert not key.startswith("ZULIP_")
+
+
+def test_host_zulip_paperclip_ingress_requires_agent_and_company_ids(
+    tmp_path: Path,
+) -> None:
+    raw = _host_with_zulip(tmp_path, ingress="paperclip")
+    with pytest.raises(ValueError, match=r"requires paperclip\.agent_id"):
+        config.load(_write_yaml(tmp_path / "no-agent.yml", raw))
+
+    raw["hermes"]["profiles"][0]["paperclip"] = {"agent_id": "agent-lead"}
+    raw["hermes"]["profiles"][1]["paperclip"] = {"agent_id": "agent-rev"}
+    with pytest.raises(ValueError, match=r"requires paperclip\.company_id"):
+        config.load(_write_yaml(tmp_path / "no-company.yml", raw))

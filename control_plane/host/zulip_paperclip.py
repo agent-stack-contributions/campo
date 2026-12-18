@@ -1,0 +1,323 @@
+"""Reconcile and verify Paperclip-owned Zulip chat endpoints for connected hosts."""
+
+from __future__ import annotations
+
+import os
+from typing import Any
+from urllib.parse import quote
+
+from control_plane.clients.http import ClientError
+from control_plane.clients.paperclip import Call, paperclip_owner
+from control_plane.common.constants import CheckResult
+from control_plane.host.config import HermesProfile, HostConfig
+from control_plane.host.paperclip_tools import check_env_file_key, read_env_file_value
+
+
+def _zulip_profiles(config: HostConfig) -> list[HermesProfile]:
+    if not config.zulip.enabled:
+        return []
+    return [
+        profile
+        for profile in config.hermes.profiles
+        if profile.zulip is not None and profile.zulip.enabled
+    ]
+
+
+def _profile_company_and_agent(
+    config: HostConfig, profile: HermesProfile
+) -> tuple[str, str]:
+    pp = profile.paperclip
+    agent_id = pp.agent_id if pp is not None else None
+    company_id = (
+        pp.company_id
+        if pp is not None and pp.company_id is not None
+        else config.paperclip.company_id
+    )
+    if not agent_id or not company_id:
+        raise ValueError(
+            f"hermes profile {profile.id!r} requires paperclip.agent_id and company_id "
+            "for Paperclip Zulip ingress"
+        )
+    return company_id, agent_id
+
+
+def _profile_zulip_api_key(profile: HermesProfile) -> str:
+    if profile.env_file is None:
+        raise ValueError(
+            f"hermes profile {profile.id!r} requires a 0600 env_file holding ZULIP_API_KEY"
+        )
+    ok, detail, fix = check_env_file_key(
+        profile.env_file,
+        "ZULIP_API_KEY",
+        fix_hint=f"Create 0600 {profile.env_file} with ZULIP_API_KEY=<bot-key>.",
+    )
+    if not ok:
+        raise ValueError(
+            f"hermes profile {profile.id!r} env_file invalid: {detail}. {fix}"
+        )
+    api_key = read_env_file_value(profile.env_file, "ZULIP_API_KEY")
+    if not api_key:
+        raise ValueError(
+            f"hermes profile {profile.id!r} env_file is missing ZULIP_API_KEY"
+        )
+    return api_key
+
+
+def resolve_owner_credentials(config: HostConfig) -> tuple[str, str] | None:
+    """Resolve Paperclip board-owner email/password from environment or delivery env."""
+    email = os.environ.get("PAPERCLIP_OWNER_EMAIL", "").strip()
+    password = os.environ.get("PAPERCLIP_OWNER_PASSWORD", "").strip()
+    delivery_env = config.delivery.env_file
+    if (
+        (not email or not password)
+        and delivery_env is not None
+        and delivery_env.is_file()
+    ):
+        if not email:
+            email = (
+                read_env_file_value(delivery_env, "PAPERCLIP_OWNER_EMAIL") or ""
+            ).strip()
+        if not password:
+            password = (
+                read_env_file_value(delivery_env, "PAPERCLIP_OWNER_PASSWORD") or ""
+            ).strip()
+    if email and password:
+        return email, password
+    return None
+
+
+def _find_matching_endpoint(endpoints: Any, agent_id: str) -> dict[str, Any] | None:
+    if not isinstance(endpoints, list):
+        return None
+    for endpoint in endpoints:
+        if (
+            isinstance(endpoint, dict)
+            and endpoint.get("provider") == "zulip"
+            and endpoint.get("assignedAgentId") == agent_id
+            and endpoint.get("status") != "archived"
+        ):
+            return endpoint
+    return None
+
+
+def sync_zulip_endpoints(config: HostConfig, call: Call) -> list[dict[str, Any]]:
+    """Ensure Paperclip chat connectors are enabled and Zulip endpoints are configured."""
+    profiles = _zulip_profiles(config)
+    if not profiles:
+        return []
+    call(
+        "/api/instance/settings/experimental",
+        {"enableChatConnectors": True},
+        method="PATCH",
+    )
+    endpoints_by_company: dict[str, list[dict[str, Any]]] = {}
+    results: list[dict[str, Any]] = []
+    for profile in profiles:
+        pz = profile.zulip
+        if pz is None:
+            continue
+        company_id, agent_id = _profile_company_and_agent(config, profile)
+        api_key = _profile_zulip_api_key(profile)
+        if company_id not in endpoints_by_company:
+            listed = call(f"/api/companies/{quote(company_id, safe='')}/chat-endpoints")
+            endpoints_by_company[company_id] = (
+                listed if isinstance(listed, list) else []
+            )
+
+        existing = _find_matching_endpoint(endpoints_by_company[company_id], agent_id)
+        created = existing is None
+        if existing is None:
+            existing = call(
+                f"/api/companies/{quote(company_id, safe='')}/chat-endpoints",
+                {
+                    "provider": "zulip",
+                    "assignedAgentId": agent_id,
+                    "name": f"{profile.name} (Zulip)",
+                },
+            )
+            endpoints_by_company[company_id].append(existing)
+
+        endpoint_id = str(existing["id"])
+        chatmode = pz.chatmode if pz.chatmode is not None else config.zulip.chatmode
+        dm_policy = pz.dm_policy if pz.dm_policy is not None else config.zulip.dm_policy
+        patched = call(
+            f"/api/chat-endpoints/{quote(endpoint_id, safe='')}",
+            {
+                "requireAtMention": chatmode == "oncall",
+                "allowDirectMessages": dm_policy != "disabled",
+                "allowGroupChats": True,
+            },
+            method="PATCH",
+        )
+        current = patched if isinstance(patched, dict) else existing
+
+        same_identity = (
+            current.get("status") == "active"
+            and current.get("providerAccountId") == config.zulip.url
+            and current.get("botUsername") == pz.email
+        )
+        if same_identity:
+            action = "unchanged"
+            final = current
+        else:
+            setup_action = (
+                "configure" if current.get("status") == "draft" else "reconnect"
+            )
+            action = f"created+{setup_action}" if created else setup_action
+            final = call(
+                f"/api/chat-endpoints/{quote(endpoint_id, safe='')}/setup",
+                {
+                    "action": setup_action,
+                    "credentials": {
+                        "siteUrl": config.zulip.url,
+                        "botEmail": pz.email,
+                        "apiKey": api_key,
+                    },
+                },
+            )
+
+        setup_state = final.get("setup") if isinstance(final, dict) else None
+        results.append(
+            {
+                "profile": profile.id,
+                "endpoint_id": endpoint_id,
+                "status": final.get("status") if isinstance(final, dict) else None,
+                "step": (
+                    setup_state.get("step") if isinstance(setup_state, dict) else None
+                ),
+                "action": action,
+            }
+        )
+    return results
+
+
+def sync_host_zulip_if_configured(config: HostConfig) -> list[dict[str, Any]]:
+    """Sync Paperclip Zulip endpoints after `campo host apply` when owner auth is set."""
+    profiles = _zulip_profiles(config)
+    if not profiles:
+        return []
+    creds = resolve_owner_credentials(config)
+    if creds is None:
+        print(
+            "Paperclip Zulip endpoints were not synced automatically: set "
+            "PAPERCLIP_OWNER_EMAIL and PAPERCLIP_OWNER_PASSWORD to register bot "
+            "credentials cleanly, or configure Zulip endpoints in the Paperclip UI."
+        )
+        return []
+    email, password = creds
+    origin = f"http://127.0.0.1:{config.paperclip.port}"
+    call = paperclip_owner(origin, email, password)
+    synced = sync_zulip_endpoints(config, call)
+    for item in synced:
+        print(
+            f"Paperclip Zulip endpoint {item['profile']}: "
+            f"status={item['status']} action={item['action']}"
+        )
+    if any(item["status"] == "verifying" for item in synced):
+        print(
+            "Confirm your operator Zulip identity link and send the test conversation "
+            "in the Paperclip UI to activate verifying Zulip endpoints."
+        )
+    return synced
+
+
+def doctor_paperclip_zulip(config: HostConfig) -> list[CheckResult]:
+    """Verify bot env files and Paperclip Zulip endpoints for `ingress: paperclip`."""
+    checks: list[CheckResult] = []
+    profiles = _zulip_profiles(config)
+    for profile in profiles:
+        if profile.env_file is None:
+            checks.append(
+                CheckResult(
+                    f"zulip:{profile.id}:env",
+                    "credentials (ZULIP_API_KEY)",
+                    False,
+                    "env_file is not configured",
+                    "Set profile.env_file to a 0600 file holding ZULIP_API_KEY.",
+                )
+            )
+            continue
+        ok, detail, fix = check_env_file_key(
+            profile.env_file,
+            "ZULIP_API_KEY",
+            fix_hint="Create the 0600 profile env_file holding ZULIP_API_KEY.",
+        )
+        checks.append(
+            CheckResult(
+                f"zulip:{profile.id}:env",
+                f"credentials ({profile.env_file.name})",
+                ok,
+                detail,
+                fix,
+            )
+        )
+
+    if not profiles:
+        return checks
+
+    creds = resolve_owner_credentials(config)
+    if creds is None:
+        checks.append(
+            CheckResult(
+                "zulip:paperclip",
+                "chat endpoints",
+                True,
+                "skipped live probe (set PAPERCLIP_OWNER_EMAIL and PAPERCLIP_OWNER_PASSWORD to verify Paperclip endpoints)",
+                "",
+            )
+        )
+        return checks
+
+    email, password = creds
+    origin = f"http://127.0.0.1:{config.paperclip.port}"
+    try:
+        call = paperclip_owner(origin, email, password)
+        by_company: dict[str, list[dict[str, Any]]] = {}
+        for profile in profiles:
+            company_id, agent_id = _profile_company_and_agent(config, profile)
+            if company_id not in by_company:
+                listed = call(
+                    f"/api/companies/{quote(company_id, safe='')}/chat-endpoints"
+                )
+                by_company[company_id] = listed if isinstance(listed, list) else []
+            endpoint = _find_matching_endpoint(by_company[company_id], agent_id)
+            if endpoint is None:
+                checks.append(
+                    CheckResult(
+                        f"zulip:{profile.id}",
+                        f"paperclip endpoint ({profile.zulip.email if profile.zulip else ''})",
+                        False,
+                        "not configured in Paperclip",
+                        "Run `campo host apply` with PAPERCLIP_OWNER_EMAIL and PAPERCLIP_OWNER_PASSWORD set.",
+                    )
+                )
+                continue
+            status = str(endpoint.get("status") or "unknown")
+            ok = status == "active"
+            fix = (
+                "Confirm your Zulip identity link and complete the setup test in the Paperclip UI."
+                if status == "verifying"
+                else ""
+                if ok
+                else "Inspect endpoint health in Paperclip and re-run `campo host apply`."
+            )
+            checks.append(
+                CheckResult(
+                    f"zulip:{profile.id}",
+                    f"paperclip endpoint ({endpoint.get('botUsername') or agent_id})",
+                    ok,
+                    f"status={status}",
+                    fix,
+                )
+            )
+    except (ClientError, OSError, ValueError) as exc:
+        checks.append(
+            CheckResult(
+                "zulip:paperclip",
+                "chat endpoints",
+                False,
+                str(exc),
+                "Verify Paperclip is running and board-owner credentials are valid.",
+            )
+        )
+    return checks

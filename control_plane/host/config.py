@@ -481,7 +481,7 @@ def load(path: Path) -> HostConfig:
             f"hermes profile port cannot collide with paperclip.port ({paperclip.port})"
         )
     zulip = parse_zulip_config(data.get("zulip"))
-    validate_host_zulip(zulip, hermes.profiles)
+    validate_host_zulip(zulip, hermes.profiles, paperclip)
     git_provider = _parse_git_provider(data.get("git_provider"), base_dir)
     delivery = _parse_delivery(data.get("delivery"), base_dir)
     if delivery.enabled and git_provider.kind == "none":
