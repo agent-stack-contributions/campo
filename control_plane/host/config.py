@@ -16,6 +16,17 @@ from control_plane.common.constants import validate_slug, xdg_state_dir
 from control_plane.common.model_routes import EFFORTS
 from control_plane.common.yaml_io import read_yaml
 from control_plane.host.mcp import McpServerConfig, parse_mcp_servers
+from control_plane.host.zulip import (
+    ProfileZulipConfig as ProfileZulipConfig,
+)
+from control_plane.host.zulip import (
+    ZulipConfig as ZulipConfig,
+)
+from control_plane.host.zulip import (
+    parse_profile_zulip,
+    parse_zulip_config,
+    validate_host_zulip,
+)
 
 HERMES_RUNTIMES = ("host", "container")
 GIT_PROVIDER_KINDS = ("none", "github", "forgejo")
@@ -58,6 +69,7 @@ class HermesProfile:  # pylint: disable=too-many-instance-attributes
     instructions: str = ""
     env_file: Path | None = None
     mcp_servers: dict[str, McpServerConfig] = field(default_factory=dict)
+    zulip: ProfileZulipConfig | None = None
 
 
 @dataclass(frozen=True)
@@ -78,12 +90,6 @@ class PaperclipConfig:
     port: int = DEFAULT_PAPERCLIP_PORT
     public_url: str = f"http://127.0.0.1:{DEFAULT_PAPERCLIP_PORT}"
     image: str | None = None
-
-
-@dataclass(frozen=True)
-class ZulipConfig:
-    enabled: bool = False
-    url: str = ""
 
 
 @dataclass(frozen=True)
@@ -227,6 +233,7 @@ def _parse_profiles(
                 "instructions",
                 "env_file",
                 "mcp_servers",
+                "zulip",
             },
             label,
         )
@@ -262,6 +269,7 @@ def _parse_profiles(
                 mcp_servers=parse_mcp_servers(
                     data.get("mcp_servers"), f"{label}.mcp_servers"
                 ),
+                zulip=parse_profile_zulip(data.get("zulip"), f"{label}.zulip"),
             )
         )
     return tuple(profiles)
@@ -321,21 +329,6 @@ def _parse_paperclip(raw: Any) -> PaperclipConfig:
         raise ValueError("paperclip.public_url must start with http:// or https://")
     image = _text(data["image"], "paperclip.image") if "image" in data else None
     return PaperclipConfig(port=port, public_url=public_url, image=image)
-
-
-def _parse_zulip(raw: Any) -> ZulipConfig:
-    if raw is None:
-        return ZulipConfig()
-    data = _mapping(raw, {"enabled", "url"}, "zulip")
-    enabled = data.get("enabled", False)
-    if type(enabled) is not bool:
-        raise ValueError("zulip.enabled must be true or false")
-    if not enabled:
-        return ZulipConfig(enabled=False)
-    url = _text(data.get("url"), "zulip.url").rstrip("/")
-    if not url.startswith(("http://", "https://")):
-        raise ValueError("zulip.url must start with http:// or https://")
-    return ZulipConfig(enabled=True, url=url)
 
 
 def _parse_git_provider(raw: Any, base_dir: Path) -> GitProviderConfig:
@@ -482,7 +475,8 @@ def load(path: Path) -> HostConfig:
         raise ValueError(
             f"hermes profile port cannot collide with paperclip.port ({paperclip.port})"
         )
-    zulip = _parse_zulip(data.get("zulip"))
+    zulip = parse_zulip_config(data.get("zulip"))
+    validate_host_zulip(zulip, hermes.profiles)
     git_provider = _parse_git_provider(data.get("git_provider"), base_dir)
     delivery = _parse_delivery(data.get("delivery"), base_dir)
     if delivery.enabled and git_provider.kind == "none":

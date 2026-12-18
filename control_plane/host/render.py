@@ -9,6 +9,7 @@ import yaml
 
 from control_plane.catalog.pins import REPO_ROOT
 from control_plane.catalog.pins import pinned_images as pinned_images
+from control_plane.chat.zulip import apply_zulip_config
 from control_plane.common.constants import xdg_config_dir
 from control_plane.common.yaml_io import write_private_once
 from control_plane.host.config import HermesProfile, HostConfig
@@ -20,6 +21,7 @@ from control_plane.host.delivery import (
 )
 from control_plane.host.mcp import render_mcp_servers
 from control_plane.host.practices import compose_soul, write_host_skills
+from control_plane.host.zulip import profile_zulip_env
 from control_plane.systemd import ServiceSpec, render_service
 
 CONTAINER_SKILLS_DIR = "/opt/campo-skills"
@@ -140,7 +142,16 @@ def hermes_profile_config(
         # Depends on Hermes `mcp_servers.<name>.url` and `tools` filtering support
         # (verified via mcp_tool_config and mcp_security on the pinned image).
         cfg["mcp_servers"] = render_mcp_servers(profile.mcp_servers)
+    if profile.zulip is not None and profile.zulip.enabled:
+        apply_zulip_config(cfg)
     return cfg
+
+
+def _zulip_env_map(config: HostConfig, profile: HermesProfile) -> dict[str, str]:
+    if not config.zulip.enabled:
+        return {}
+    resolved = profile_zulip_env(config.zulip, profile, config.hermes.profiles)
+    return resolved if resolved else {"ZULIP_SITE": config.zulip.url}
 
 
 def systemd_unit_name(host_name: str, profile_id: str) -> str:
@@ -160,8 +171,8 @@ def hermes_systemd_unit(
         ("API_SERVER_PORT", str(profile.port)),
         ("PAPERCLIP_API_URL", f"http://127.0.0.1:{config.paperclip.port}"),
     ]
-    if config.zulip.enabled:
-        environment.append(("ZULIP_SITE", config.zulip.url))
+    for key, value in _zulip_env_map(config, profile).items():
+        environment.append((key, value))
     env_files = [str(gateway_env)]
     if profile.env_file is not None:
         env_files.append(f"-{profile.env_file}")
@@ -217,8 +228,7 @@ def hermes_container_compose(
             "API_SERVER_PORT": str(profile.port),
             "PAPERCLIP_API_URL": f"http://host.docker.internal:{config.paperclip.port}",
         }
-        if config.zulip.enabled:
-            env["ZULIP_SITE"] = config.zulip.url
+        env.update(_zulip_env_map(config, profile))
         volumes = [f"{profile_dir}:/opt/data"]
         if skills_root is not None:
             volumes.append(f"{skills_root}:{CONTAINER_SKILLS_DIR}:ro")

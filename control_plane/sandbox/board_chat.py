@@ -5,63 +5,20 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode, urlsplit
 
+from control_plane.chat.zulip import (
+    QUIET_ZULIP_DISPLAY as QUIET_ZULIP_DISPLAY,
+)
+from control_plane.chat.zulip import (
+    ZULIP_PROFILE_CONFIG as ZULIP_PROFILE_CONFIG,
+)
+from control_plane.chat.zulip import (
+    apply_zulip_config as apply_zulip_config,
+)
 from control_plane.sandbox import hermes_dashboard, managed_models, team
 from control_plane.sandbox.release import ROOT
 from control_plane.sandbox.services import Api, ApiError, container, docker, wait
 
 CHANNEL = "Campo Board"
-
-# Suppress Hermes tool-progress bubbles, intermediate narration turns, warning/busy
-# notices, and restart banners in Zulip so board topics stay focused on decisions.
-# These keys are tied to the pinned Hermes runtime (gateway/display_config.py
-# OVERRIDEABLE_KEYS and gateway/config.py PlatformConfig); Hermes silently ignores
-# unknown display keys or falls back to noisy defaults if a key is renamed. Before
-# upgrading the pinned Hermes image, verify these keys against OVERRIDEABLE_KEYS
-# and PlatformConfig.from_dict in the new image and check a live board reply for
-# suppressed progress, narration, and restart notices.
-QUIET_ZULIP_DISPLAY: dict[str, Any] = {
-    "tool_progress": "off",
-    "streaming": False,
-    "interim_assistant_messages": False,
-    "suppress_warning_notifications": True,
-    "long_running_notifications": False,
-    "busy_ack_detail": False,
-    "busy_steer_ack_enabled": False,
-}
-
-ZULIP_PROFILE_CONFIG: dict[str, Any] = {
-    "plugins": {"enabled": ["zulip"]},
-    "gateway": {
-        "platforms": {
-            "zulip": {
-                "enabled": True,
-                "gateway_restart_notification": False,
-            }
-        }
-    },
-    "display": {"platforms": {"zulip": QUIET_ZULIP_DISPLAY}},
-}
-
-
-def apply_zulip_config(configuration: dict[str, Any]) -> None:
-    """Merge the quiet Zulip platform and display defaults into a Hermes profile."""
-    plugins = configuration.setdefault("plugins", {})
-    enabled = list(plugins.get("enabled", []))
-    if "zulip" not in enabled:
-        enabled.append("zulip")
-    plugins["enabled"] = enabled
-    zulip_gateway = (
-        configuration.setdefault("gateway", {})
-        .setdefault("platforms", {})
-        .setdefault("zulip", {})
-    )
-    zulip_gateway.update(ZULIP_PROFILE_CONFIG["gateway"]["platforms"]["zulip"])
-    zulip_display = (
-        configuration.setdefault("display", {})
-        .setdefault("platforms", {})
-        .setdefault("zulip", {})
-    )
-    zulip_display.update(QUIET_ZULIP_DISPLAY)
 
 
 INSTALL_ADAPTER = """\
