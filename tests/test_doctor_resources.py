@@ -2,8 +2,9 @@
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
-from control_plane.sandbox import cli, doctor, doctor_resources
+from control_plane.sandbox import cli, doctor, doctor_resources, sync_review
 
 
 def _write_proc_fixture(
@@ -170,3 +171,25 @@ def test_cli_forwards_host_cgroup_and_guest_doctor_evaluates_it(tmp_path, monkey
     findings = doctor_resources.results(tmp_path, sent[0]["host_resources"])
     assert [item.service for item in findings] == ["resources", "host-resources"]
     assert all(item.ok for item in findings)
+
+
+def test_active_run_count_handles_contract_mismatch_and_unknown_psi(
+    tmp_path, monkeypatch
+):
+    fake_api = SimpleNamespace(call=lambda _path: {"items": []})
+    monkeypatch.setattr(
+        sync_review, "owner", lambda _dir: (fake_api, {"companyId": "c1"})
+    )
+    assert doctor_resources.active_run_count(tmp_path) is None
+
+    proc = tmp_path / "proc"
+    _write_proc_fixture(
+        proc,
+        stat_first="cpu  100 0 50 850 0 0 0 0 0 0\n",
+        cpu_psi="some avg10=40.00 avg60=32.50 avg300=12.00 total=500\n",
+    )
+    cpu_res, _mem_res = doctor_resources.guest_results(
+        tmp_path, proc_root=proc, wait=lambda _: None, count_runs=lambda _: None
+    )
+    assert cpu_res.ok
+    assert "active Paperclip runs unknown" in cpu_res.detail

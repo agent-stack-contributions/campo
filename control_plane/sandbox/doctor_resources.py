@@ -18,10 +18,32 @@ from control_plane.sandbox import sync_review
 from control_plane.sandbox.doctor_result import Result
 from control_plane.sandbox.services import ApiError
 
+# Diagnostic thresholds and sampling window (tuned for read-only doctor runs):
+# - STAT_SAMPLE_SECONDS = 0.25 keeps doctor under ~1 s while collecting ~25+ kernel
+#   ticks per CPU so steal % isn't quantized to 0% or 100%; shorter windows miss jitter
+#   and longer windows slow doctor down.
+# - STEAL_FAIL_PERCENT = 15.0 tolerates brief hypervisor noise while catching sustained
+#   host CPU starvation; lowering causes false alarms on shared hosts, raising hides
+#   external contention.
+# - PSI_FAIL_PERCENT = 25.0 checks Linux 60s `some` pressure averages so brief startup
+#   bursts pass while sustained CPU or memory stalls fail cleanly.
+# - CGROUP_THROTTLE_FAIL_PERCENT = 20.0 ignores occasional burst throttling while flagging
+#   slices repeatedly capped by host CPU quotas.
+# Before changing any threshold, test `tests/test_doctor_resources.py` plus live
+# `campo sandbox doctor` output on both an idle healthy sandbox and a CPU-contended VM.
 STEAL_FAIL_PERCENT = 15.0
 PSI_FAIL_PERCENT = 25.0
 CGROUP_THROTTLE_FAIL_PERCENT = 20.0
 STAT_SAMPLE_SECONDS = 0.25
+
+# Paperclip `GET /api/companies/{companyId}/heartbeat-runs?limit=200` contract (also
+# queried by `control_plane/routing/router.py` and `control_plane/advisory/collect.py`):
+# - `companyId` comes from `hermes-profile-policy.json` (`control_plane/sandbox/team.py`).
+# - Paperclip returns a JSON list sorted newest-first where active work carries
+#   status `"running"` or `"queued"`; `limit=200` covers concurrent runs in one call
+#   without pagination. If Paperclip wraps the payload, renames those statuses, or
+#   pushes live runs past 200 entries, `active_run_count` would under-count to 0 and
+#   misattribute guest workload to host contention (non-list payloads fall back to None).
 HEARTBEAT_RUN_LIMIT = 200
 ACTIVE_RUN_STATUSES = frozenset({"running", "queued"})
 MIN_PROC_STAT_FIELDS = 8
@@ -131,15 +153,18 @@ def active_run_count(team_dir: Path) -> int | None:
             return None
         paperclip, managed = session
         company_id = managed["companyId"]
-        rows = (
-            paperclip.call(
-                f"/api/companies/{company_id}/heartbeat-runs?limit={HEARTBEAT_RUN_LIMIT}"
-            )
-            or []
+        rows = paperclip.call(
+            f"/api/companies/{company_id}/heartbeat-runs?limit={HEARTBEAT_RUN_LIMIT}"
         )
     except (ApiError, OSError, ValueError, KeyError, TypeError, RuntimeError):
         return None
-    return sum(1 for row in rows if row.get("status") in ACTIVE_RUN_STATUSES)
+    if not isinstance(rows, list):
+        return None
+    return sum(
+        1
+        for row in rows
+        if isinstance(row, dict) and row.get("status") in ACTIVE_RUN_STATUSES
+    )
 
 
 def _format_psi(metrics: dict[str, tuple[float, float]]) -> str:
