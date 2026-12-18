@@ -230,7 +230,7 @@ index cbb0879..dccd8b2 100644
    if (value.aiConnectionRouter) {
      if (value.methods.length !== 0) ctx.addIssue({ code: "custom", message: "Pooled connectors use existing connections, not authentication methods", path: ["methods"] });
 diff --git a/server/src/services/chat-channels.ts b/server/src/services/chat-channels.ts
-index 12bff86..186cb6c 100644
+index 12bff86..ec3af96 100644
 --- a/server/src/services/chat-channels.ts
 +++ b/server/src/services/chat-channels.ts
 @@ -1,6 +1,8 @@
@@ -529,7 +529,7 @@ index 12bff86..186cb6c 100644
 +        (endpoint.provider === "zulip" &&
 +          currentEndpoint.requireAtMention &&
 +          !thread.isDM &&
-+          trigger !== "subscribed_message" &&
++          !(trigger === "subscribed_message" && thread.id.startsWith("zulip:stream:")) &&
 +          !addressed);
        // GitHub sends the same comment to every installed App. Subscribed
        // conversations are a fallback for unaddressed replies, not permission
@@ -544,6 +544,27 @@ index 12bff86..186cb6c 100644
            (!accepting || provisionalTeamsSetupReply));
        const ignoredAt = accepting ? null : new Date();
        const inactiveReason = !endpointAccepting
+@@ -16462,10 +16559,16 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+           ? currentEndpoint.allowDirectMessages
+           : nonDirectDestinationAllowed(currentEndpoint, currentResource);
+         const mentionStillAllowed =
+-          currentEndpoint.provider !== "slack" ||
+-          !currentEndpoint.requireAtMention ||
+-          trigger === "mention" ||
+-          message.isMention === true;
++          (currentEndpoint.provider !== "slack" ||
++            !currentEndpoint.requireAtMention ||
++            trigger === "mention" ||
++            message.isMention === true) &&
++          (currentEndpoint.provider !== "zulip" ||
++            !currentEndpoint.requireAtMention ||
++            thread.isDM ||
++            (trigger === "subscribed_message" && thread.id.startsWith("zulip:stream:")) ||
++            trigger === "mention" ||
++            message.isMention === true);
+         if (
+           !endpointStillAllowed ||
+           !mentionStillAllowed ||
 diff --git a/server/src/services/chat-provider-lifecycle.ts b/server/src/services/chat-provider-lifecycle.ts
 index 47c1b92..0e7a00f 100644
 --- a/server/src/services/chat-provider-lifecycle.ts
@@ -712,7 +733,7 @@ index 2c6f96e..a465181 100644
      })();
 diff --git a/server/src/services/zulip/adapter.ts b/server/src/services/zulip/adapter.ts
 new file mode 100644
-index 0000000..19d2cd7
+index 0000000..1ef8e1a
 --- /dev/null
 +++ b/server/src/services/zulip/adapter.ts
 @@ -0,0 +1,501 @@
@@ -951,7 +972,7 @@ index 0000000..19d2cd7
 +    const parsed = this.decodeThreadId(threadId);
 +    // Zulip uses "private" messages for both 1:1 and multi-user group DMs.
 +    // Treat only single-recipient threads as 1:1 DMs so group DMs enforce
-+    // requireAtMention on new threads and honor allowGroupChats.
++    // requireAtMention and honor allowGroupChats.
 +    return parsed.kind === "direct" && parsed.userIds.length === 1;
 +  }
 +
@@ -1165,7 +1186,7 @@ index 0000000..19d2cd7
 +        this.threadLabels.get(id) ??
 +        this.channelLabels.get(channelId) ??
 +        channelId,
-+      isDM: parsed.kind === "direct",
++      isDM: this.isDM(id),
 +      metadata:
 +        parsed.kind === "stream"
 +          ? { streamId: parsed.streamId, topic: parsed.topic }
@@ -1174,7 +1195,7 @@ index 0000000..19d2cd7
 +  }
 +
 +  async fetchChannelInfo(channelId: string): Promise<ChannelInfo> {
-+    const isDM = channelId.startsWith("zulip:dm:");
++    const isDM = /^zulip:dm:[1-9][0-9]*$/.test(channelId);
 +    return {
 +      id: channelId,
 +      name: this.channelLabels.get(channelId) ?? channelId,
@@ -2103,7 +2124,7 @@ index bb92647..e458fba 100644
  
  type PublicationFeedback = {
 diff --git a/ui/src/pages/apps/chat/ChatEndpointDetail.tsx b/ui/src/pages/apps/chat/ChatEndpointDetail.tsx
-index d26e6b7..21a7790 100644
+index d26e6b7..3a70104 100644
 --- a/ui/src/pages/apps/chat/ChatEndpointDetail.tsx
 +++ b/ui/src/pages/apps/chat/ChatEndpointDetail.tsx
 @@ -78,6 +78,7 @@ const providerNames: Record<ChatProvider, string> = {
@@ -2159,7 +2180,7 @@ index d26e6b7..21a7790 100644
 -              detail="Only respond to messages that @mention this bot, including thread replies and direct messages. Direct messages must also be allowed above."
 +              detail={
 +                endpoint.provider === "zulip"
-+                  ? "Require an @mention to start a new stream topic. Direct messages (when allowed above) and replies in topics the bot already joined continue without repeating the mention."
++                  ? "Require an @mention to start a new stream topic or in multi-user group direct messages. 1:1 direct messages (when allowed above) and replies in stream topics the bot already joined continue without repeating the mention."
 +                  : "Only respond to messages that @mention this bot, including thread replies and direct messages. Direct messages must also be allowed above."
 +              }
                checked={endpoint.requireAtMention ?? false}
