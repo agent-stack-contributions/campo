@@ -1,0 +1,2090 @@
+diff --git a/packages/adapter-utils/src/chat-file-delivery.ts b/packages/adapter-utils/src/chat-file-delivery.ts
+index c3b83a1c..9e9d1ae3 100644
+--- a/packages/adapter-utils/src/chat-file-delivery.ts
++++ b/packages/adapter-utils/src/chat-file-delivery.ts
+@@ -1,6 +1,6 @@
+ export interface PaperclipChatFilePreparationDelivery {
+   readonly provider:
+-    "slack" | "github" | "discord" | "microsoft-teams" | "telegram" | "imessage-photon" | "speko" | null;
++    "slack" | "github" | "discord" | "microsoft-teams" | "telegram" | "imessage-photon" | "speko" | "zulip" | null;
+   readonly mode: "provider_attachment" | "paperclip_task_only" | "unknown";
+   readonly preparationState: "prepared";
+   readonly providerDeliveryConfirmed: false;
+@@ -18,14 +18,25 @@ export function paperclipChatFilePreparationDelivery(
+   if (
+     authenticatedProvider === "github" ||
+     authenticatedProvider === "microsoft-teams" ||
+-    authenticatedProvider === "speko"
++    authenticatedProvider === "speko" ||
++    authenticatedProvider === "zulip"
+   ) {
+     const providerName =
+-      authenticatedProvider === "github" ? "GitHub App" : authenticatedProvider === "speko" ? "Speko voice" : "Microsoft Teams";
++      authenticatedProvider === "github"
++        ? "GitHub App"
++        : authenticatedProvider === "speko"
++          ? "Speko voice"
++          : authenticatedProvider === "zulip"
++            ? "Zulip"
++            : "Microsoft Teams";
+     const surface =
+       authenticatedProvider === "github"
+         ? "comments or review threads"
+-        : authenticatedProvider === "speko" ? "voice conversations" : "chats";
++        : authenticatedProvider === "speko"
++          ? "voice conversations"
++          : authenticatedProvider === "zulip"
++            ? "streams or direct messages"
++            : "chats";
+     return {
+       ...common,
+       provider: authenticatedProvider,
+diff --git a/packages/adapter-utils/src/server-utils.ts b/packages/adapter-utils/src/server-utils.ts
+index adb904ee..4097b14b 100644
+--- a/packages/adapter-utils/src/server-utils.ts
++++ b/packages/adapter-utils/src/server-utils.ts
+@@ -776,7 +776,7 @@ type PaperclipWakeRecovery = {
+ };
+ 
+ export type PaperclipExternalChatProvider =
+-  "slack" | "github" | "discord" | "microsoft-teams" | "telegram" | "imessage-photon" | "speko";
++  "slack" | "github" | "discord" | "microsoft-teams" | "telegram" | "imessage-photon" | "speko" | "zulip";
+ 
+ type PaperclipWakePayload = {
+   executionContinuation: ExecutionContinuationEnvelope | null;
+@@ -1647,6 +1647,7 @@ const PAPERCLIP_EXTERNAL_CHAT_PROVIDERS =
+     "telegram",
+     "speko",
+     "imessage-photon",
++    "zulip",
+   ]);
+ 
+ function normalizePaperclipExternalChatProvider(
+diff --git a/packages/db/src/migrations/0335_zulip_chat_provider.sql b/packages/db/src/migrations/0335_zulip_chat_provider.sql
+new file mode 100644
+index 00000000..2816bb18
+--- /dev/null
++++ b/packages/db/src/migrations/0335_zulip_chat_provider.sql
+@@ -0,0 +1,5 @@
++-- paperclip:migration-compat online_compatible: widens chat_endpoints_provider_check and chat_external_principals_provider_check to allow 'zulip'; every value accepted by the previous release remains accepted, and both constraints are re-added NOT VALID then validated under SHARE UPDATE EXCLUSIVE without blocking reads or writes.
++ALTER TABLE "chat_endpoints" DROP CONSTRAINT IF EXISTS "chat_endpoints_provider_check", ADD CONSTRAINT "chat_endpoints_provider_check" CHECK ("chat_endpoints"."provider" in ('slack', 'github', 'discord', 'microsoft-teams', 'telegram', 'speko', 'agentmail', 'imessage-photon', 'zulip')) NOT VALID;--> statement-breakpoint
++ALTER TABLE "chat_endpoints" VALIDATE CONSTRAINT "chat_endpoints_provider_check";--> statement-breakpoint
++ALTER TABLE "chat_external_principals" DROP CONSTRAINT IF EXISTS "chat_external_principals_provider_check", ADD CONSTRAINT "chat_external_principals_provider_check" CHECK ("chat_external_principals"."provider" in ('slack', 'github', 'discord', 'microsoft-teams', 'telegram', 'speko', 'agentmail', 'imessage-photon', 'zulip')) NOT VALID;--> statement-breakpoint
++ALTER TABLE "chat_external_principals" VALIDATE CONSTRAINT "chat_external_principals_provider_check";
+diff --git a/packages/db/src/migrations/meta/_journal.json b/packages/db/src/migrations/meta/_journal.json
+index 063df4da..715e33a7 100644
+--- a/packages/db/src/migrations/meta/_journal.json
++++ b/packages/db/src/migrations/meta/_journal.json
+@@ -2332,6 +2332,13 @@
+       "when": 1795793557998,
+       "tag": "0334_reporting_line_hiring_policy",
+       "breakpoints": true
++    },
++    {
++      "idx": 335,
++      "version": "7",
++      "when": 1797616800000,
++      "tag": "0335_zulip_chat_provider",
++      "breakpoints": true
+     }
+   ]
+ }
+\ No newline at end of file
+diff --git a/packages/db/src/schema/chat_channels.ts b/packages/db/src/schema/chat_channels.ts
+index 22b175e0..9d133995 100644
+--- a/packages/db/src/schema/chat_channels.ts
++++ b/packages/db/src/schema/chat_channels.ts
+@@ -118,7 +118,7 @@ export const chatEndpoints = pgTable(
+     check("chat_endpoints_email_policy_check", sql`${table.provider} <> 'agentmail' or (${table.publicationMode} = 'explicit' and ${table.externalExecutionPolicy} = 'agent')`),
+     check(
+       "chat_endpoints_provider_check",
+-      sql`${table.provider} in ('slack', 'github', 'discord', 'microsoft-teams', 'telegram', 'speko', 'agentmail', 'imessage-photon')`,
++      sql`${table.provider} in ('slack', 'github', 'discord', 'microsoft-teams', 'telegram', 'speko', 'agentmail', 'imessage-photon', 'zulip')`,
+     ),
+     check(
+       "chat_endpoints_status_check",
+@@ -283,7 +283,7 @@ export const chatExternalPrincipals = pgTable(
+   (table) => [
+     check(
+       "chat_external_principals_provider_check",
+-      sql`${table.provider} in ('slack', 'github', 'discord', 'microsoft-teams', 'telegram', 'speko', 'agentmail', 'imessage-photon')`,
++      sql`${table.provider} in ('slack', 'github', 'discord', 'microsoft-teams', 'telegram', 'speko', 'agentmail', 'imessage-photon', 'zulip')`,
+     ),
+     check(
+       "chat_external_principals_kind_check",
+diff --git a/packages/shared/src/app-definitions.generated.ts b/packages/shared/src/app-definitions.generated.ts
+index ae5dc89a..80cb4a6a 100644
+--- a/packages/shared/src/app-definitions.generated.ts
++++ b/packages/shared/src/app-definitions.generated.ts
+@@ -100,5 +100,6 @@ import a98 from "./app-definitions/messages-api.json" with { type: "json" };
+ import a99 from "./app-definitions/chat-completions-api.json" with { type: "json" };
+ import a100 from "./app-definitions/local.json" with { type: "json" };
+ import a101 from "./app-definitions/monday.json" with { type: "json" };
++import a102 from "./app-definitions/zulip.json" with { type: "json" };
+ import type { AppDefinition } from "./types/app-definition.js";
+-export const APP_DEFINITIONS=[a0,a1,a2,a3,a4,a5,a6,a7,a8,a9,a10,a11,a12,a13,a14,a15,a16,a17,a18,a19,a20,a21,a22,a23,a24,a25,a26,a27,a28,a29,a30,a31,a32,a33,a34,a35,a36,a37,a38,a39,a40,a41,a42,a43,a44,a45,a46,a47,a48,a49,a50,a51,a52,a53,a54,a55,a56,a57,a58,a59,a60,a61,a62,a63,a64,a65,a66,a67,a68,a69,a70,a71,a72,a73,a74,a75,a76,a77,a78,a79,a80,a81,a82,a83,a84,a85,a86,a87,a88,a89,a90,a91,a92,a93,a94,a95,a96,a97,a98,a99,a100,a101] as AppDefinition[];
++export const APP_DEFINITIONS=[a0,a1,a2,a3,a4,a5,a6,a7,a8,a9,a10,a11,a12,a13,a14,a15,a16,a17,a18,a19,a20,a21,a22,a23,a24,a25,a26,a27,a28,a29,a30,a31,a32,a33,a34,a35,a36,a37,a38,a39,a40,a41,a42,a43,a44,a45,a46,a47,a48,a49,a50,a51,a52,a53,a54,a55,a56,a57,a58,a59,a60,a61,a62,a63,a64,a65,a66,a67,a68,a69,a70,a71,a72,a73,a74,a75,a76,a77,a78,a79,a80,a81,a82,a83,a84,a85,a86,a87,a88,a89,a90,a91,a92,a93,a94,a95,a96,a97,a98,a99,a100,a101,a102] as AppDefinition[];
+diff --git a/packages/shared/src/app-definitions.ts b/packages/shared/src/app-definitions.ts
+index 6cde0916..1d508f0d 100644
+--- a/packages/shared/src/app-definitions.ts
++++ b/packages/shared/src/app-definitions.ts
+@@ -38,6 +38,7 @@ export const CONNECTABLE_APP_SLUGS = new Set([
+   "microsoft-teams",
+   "telegram",
+   "imessage-photon",
++  "zulip",
+ ]);
+ 
+ export const CONNECTABLE_APP_DEFINITIONS = APP_DEFINITIONS.filter((app) =>
+diff --git a/packages/shared/src/app-definitions/zulip.json b/packages/shared/src/app-definitions/zulip.json
+new file mode 100644
+index 00000000..06aa51e3
+--- /dev/null
++++ b/packages/shared/src/app-definitions/zulip.json
+@@ -0,0 +1,62 @@
++{
++  "schemaVersion": 1,
++  "slug": "zulip",
++  "name": "Zulip",
++  "description": "Let people start and continue Paperclip work with an agent from Zulip.",
++  "categories": [
++    "communication"
++  ],
++  "featured": false,
++  "branding": {
++    "logoUrl": "/brands/apps/zulip.svg"
++  },
++  "urlPatterns": [],
++  "methods": [
++    {
++      "key": "chat-agent",
++      "label": "Chat with an agent",
++      "purpose": "channel",
++      "provider": "zulip",
++      "transport": "chat_sdk",
++      "auth": "api_key",
++      "ownershipModes": [
++        "customer"
++      ],
++      "whenToUse": "Let people in Zulip start and continue work with one Paperclip agent.",
++      "credentialFields": [
++        {
++          "key": "siteUrl",
++          "label": "Zulip server URL",
++          "type": "text",
++          "required": true,
++          "placeholder": "https://zulip.example.com",
++          "secret": false
++        },
++        {
++          "key": "botEmail",
++          "label": "Bot email",
++          "type": "text",
++          "required": true,
++          "placeholder": "agent-bot@zulip.example.com",
++          "secret": false
++        },
++        {
++          "key": "apiKey",
++          "label": "Bot API key",
++          "type": "password",
++          "required": true,
++          "placeholder": "Paste the Zulip bot API key",
++          "secret": true
++        }
++      ],
++      "guidanceMd": "Create one dedicated generic bot in Zulip, subscribe it to the streams it should monitor, and connect its server URL, bot email, and API key. Paperclip connects over Zulip's event queue long-polling API with no public webhook URL required.",
++      "consoleLinks": {
++        "docs": "https://zulip.com/help/add-a-bot-or-integration"
++      },
++      "riskTier": "S3",
++      "requiredResourceFilters": [
++        "channel"
++      ]
++    }
++  ]
++}
+diff --git a/packages/shared/src/types/chat-channels.ts b/packages/shared/src/types/chat-channels.ts
+index af49abfb..a34f55bb 100644
+--- a/packages/shared/src/types/chat-channels.ts
++++ b/packages/shared/src/types/chat-channels.ts
+@@ -8,6 +8,7 @@ export const CHAT_PROVIDERS = [
+   "speko",
+   "agentmail",
+   "imessage-photon",
++  "zulip",
+ ] as const;
+ export type ChatProvider = (typeof CHAT_PROVIDERS)[number];
+ 
+diff --git a/packages/shared/src/validators/app-definition.ts b/packages/shared/src/validators/app-definition.ts
+index cbb0879c..dccd8b22 100644
+--- a/packages/shared/src/validators/app-definition.ts
++++ b/packages/shared/src/validators/app-definition.ts
+@@ -7,7 +7,7 @@ const appBrandAssetUrlSchema=z.string().refine((value)=>{
+  try{return new URL(value).protocol==="https:";}catch{return false;}
+ },{message:"Brand assets must be HTTPS URLs or local /brands/apps SVG/PNG paths"});
+ const field=z.object({key:z.string().min(1),label:z.string().min(1),type:z.enum(["text","password","textarea","datetime","select","checkbox"]),required:z.boolean().optional(),advanced:z.boolean().optional(),hidden:z.boolean().optional(),placeholder:z.string().optional(),helperMd:z.string().optional(),secret:z.boolean().optional(),prefix:z.string().optional(),defaultValue:z.union([z.string(),z.boolean()]).optional(),validation:z.object({pattern:z.string().optional(),maxLength:z.number().int().positive().optional()}).optional(),options:z.array(z.object({value:z.string(),label:z.string()})).optional(),transport:z.object({location:z.enum(["query","header"]),name:z.string().min(1),format:z.enum(["string","csv","boolean"]).optional(),omitFalse:z.boolean().optional()}).optional()}).superRefine((v,c)=>{if(v.required&&v.type!=="checkbox"&&!v.placeholder)c.addIssue({code:"custom",message:"Required fields need placeholders",path:["placeholder"]});if(v.type==="select"&&(!v.options||v.options.length===0))c.addIssue({code:"custom",message:"Select fields need options",path:["options"]});if(v.hidden&&v.defaultValue===undefined)c.addIssue({code:"custom",message:"Hidden fields need defaults",path:["defaultValue"]})});
+-export const connectionMethodDefSchema=z.object({key:z.string().min(1),label:z.string().min(1).optional(),purpose:z.union([toolConnectionPurposeSchema,z.literal("ai")]).optional(),provider:z.enum(["slack","github","discord","microsoft-teams","telegram","speko","agentmail","imessage-photon"]).optional(),transport:z.union([toolConnectionTransportSchema,z.literal("runtime_auth")]),ai:aiConnectionMetadataSchema.optional(),auth:z.enum(["oauth","api_key","none"]),oauthStrategy:z.enum(["paperclip_cloud_connector","paperclip_id_connector"]).optional(),connectorProfile:z.string().regex(/^[a-z0-9]+(?:[.-][a-z0-9]+)*$/).optional(),oauthClientSecretRequired:z.boolean().optional(),oauthClientRegistration:z.literal("dcr").optional(),capabilityProfile:z.object({key:z.string().min(1),label:z.string().min(1),description:z.string().min(1).optional()}).optional(),grantKinds:z.array(connectionGrantKindSchema).min(1).optional(),ownershipModes:z.array(toolConnectionOwnershipSchema).min(1),whenToUse:z.string().min(1),defaults:z.object({serverUrl:z.string().url().optional(),serverUrlTemplate:z.string().regex(/^https:\/\//).optional(),discoveryUrl:z.string().url().nullable().optional(),serviceHost:z.string().optional(),templateKey:z.string().optional(),authorizationEndpoint:z.string().url().optional(),tokenEndpoint:z.string().url().optional(),metadataUrl:z.string().url().optional(),scopesHint:z.array(z.string()).optional(),oauthAuthorizationParams:z.object({access_type:z.literal("offline").optional(),prompt:z.literal("consent").optional()}).optional(),toolArgumentDefaults:z.record(z.string(),z.unknown()).optional(),mcpSessionRequired:z.boolean().optional()}).optional(),tenantFields:z.array(field).optional(),extensionFields:z.array(field).optional(),configRequirements:z.object({atLeastOneOf:z.array(z.string().min(1)).min(1).optional()}).optional(),credentialFields:z.array(field).optional(),keyPlacement:z.object({location:z.enum(["header","query","body_json","env"]),name:z.string().min(1),prefix:z.string().nullable().optional()}).optional(),credentialSources:z.object({vercelConnect:z.object({services:z.array(z.string().min(1)).min(1),principalModes:z.array(z.enum(["app","user"])).min(1),scopes:z.array(z.string().min(1)).min(1),header:z.object({name:z.string().min(1),prefix:z.string().nullable().optional()})}).optional()}).optional(),guidanceMd:z.string().min(1),consoleLinks:z.object({register:z.string().url().optional(),keys:z.string().url().optional(),settings:z.string().url().optional(),docs:z.string().url().optional()}).optional(),warnings:z.array(z.string()).optional(),variants:z.array(z.object({key:z.string(),label:z.string(),whenToUse:z.string(),tenantFields:z.array(field).optional()})).optional(),riskTier:z.enum(["S1","S2","S3","S4"]),requiredResourceFilters:z.array(z.string()).optional()}).superRefine((v,c)=>{if((v.transport==="runtime_auth")!==Boolean(v.ai))c.addIssue({code:"custom",message:"Runtime authentication requires AI metadata and AI metadata requires runtime_auth",path:["ai"]});if(v.ai&&!AI_CONNECTION_CAPABILITIES[v.ai.provider].methods[v.ai.method])c.addIssue({code:"custom",message:"Unsupported AI sign-in method",path:["ai","method"]});if(v.ai&&v.auth!==(v.ai.method==="subscription"?"oauth":"api_key"))c.addIssue({code:"custom",message:"AI sign-in method must match authentication",path:["auth"]});if(v.oauthClientRegistration&&(v.auth!=="oauth"||v.transport!=="mcp_remote"||!v.ownershipModes.includes("dcr")))c.addIssue({code:"custom",message:"DCR client registration requires a remote MCP OAuth method with DCR ownership",path:["oauthClientRegistration"]});if(v.defaults?.mcpSessionRequired&&v.transport!=="mcp_remote")c.addIssue({code:"custom",message:"MCP session initialization preferences require remote MCP transport",path:["defaults","mcpSessionRequired"]});const purpose=v.purpose??"tool";if((purpose==="ai")!==(v.transport==="runtime_auth"))c.addIssue({code:"custom",message:"AI methods require runtime_auth and runtime_auth requires AI purpose",path:["purpose"]});if(["chat_sdk","voice"].includes(v.transport)&&purpose!=="channel")c.addIssue({code:"custom",message:"Chat SDK methods must be channel connections",path:["purpose"]});if(purpose==="channel"&&!["chat_sdk","voice"].includes(v.transport)&&!(v.provider==="agentmail"&&v.transport==="rest_api"))c.addIssue({code:"custom",message:"Channel connections must use the Chat SDK transport",path:["transport"]});if(purpose==="channel"&&((v.provider==="speko")!==(v.transport==="voice")))c.addIssue({code:"custom",message:"Speko channels require the voice transport",path:["transport"]});if(purpose==="channel"&&!v.provider)c.addIssue({code:"custom",message:"Channel connections require a chat provider",path:["provider"]});if(v.auth==="api_key"&&!v.keyPlacement&&purpose!=="channel")c.addIssue({code:"custom",message:"API-key tool methods require keyPlacement",path:["keyPlacement"]});if(v.oauthStrategy&&v.auth!=="oauth")c.addIssue({code:"custom",message:"OAuth strategies require OAuth auth",path:["oauthStrategy"]});if(v.oauthStrategy&&!v.connectorProfile)c.addIssue({code:"custom",message:"Paperclip Cloud connector methods require connectorProfile",path:["connectorProfile"]});if(v.connectorProfile&&!v.oauthStrategy)c.addIssue({code:"custom",message:"connectorProfile requires a Paperclip Cloud OAuth strategy",path:["connectorProfile"]});if(v.credentialSources?.vercelConnect&&(v.transport!=="mcp_remote"||v.auth==="none"))c.addIssue({code:"custom",message:"Vercel Connect requires an authenticated remote MCP method",path:["credentialSources","vercelConnect"]});const keys=new Set([...(v.tenantFields??[]),...(v.extensionFields??[])].map((entry)=>entry.key));for(const key of v.configRequirements?.atLeastOneOf??[])if(!keys.has(key))c.addIssue({code:"custom",message:"Config requirement references an unknown field",path:["configRequirements","atLeastOneOf"]});if(v.defaults?.serverUrl&&v.defaults.serverUrlTemplate)c.addIssue({code:"custom",message:"Use either serverUrl or serverUrlTemplate",path:["defaults"]});for(const placeholder of v.defaults?.serverUrlTemplate?.matchAll(/\{([a-zA-Z0-9_-]+)\}/g)??[])if(!keys.has(placeholder[1]))c.addIssue({code:"custom",message:"Server URL template references an unknown field",path:["defaults","serverUrlTemplate"]})});
++export const connectionMethodDefSchema=z.object({key:z.string().min(1),label:z.string().min(1).optional(),purpose:z.union([toolConnectionPurposeSchema,z.literal("ai")]).optional(),provider:z.enum(["slack","github","discord","microsoft-teams","telegram","speko","agentmail","imessage-photon","zulip"]).optional(),transport:z.union([toolConnectionTransportSchema,z.literal("runtime_auth")]),ai:aiConnectionMetadataSchema.optional(),auth:z.enum(["oauth","api_key","none"]),oauthStrategy:z.enum(["paperclip_cloud_connector","paperclip_id_connector"]).optional(),connectorProfile:z.string().regex(/^[a-z0-9]+(?:[.-][a-z0-9]+)*$/).optional(),oauthClientSecretRequired:z.boolean().optional(),oauthClientRegistration:z.literal("dcr").optional(),capabilityProfile:z.object({key:z.string().min(1),label:z.string().min(1),description:z.string().min(1).optional()}).optional(),grantKinds:z.array(connectionGrantKindSchema).min(1).optional(),ownershipModes:z.array(toolConnectionOwnershipSchema).min(1),whenToUse:z.string().min(1),defaults:z.object({serverUrl:z.string().url().optional(),serverUrlTemplate:z.string().regex(/^https:\/\//).optional(),discoveryUrl:z.string().url().nullable().optional(),serviceHost:z.string().optional(),templateKey:z.string().optional(),authorizationEndpoint:z.string().url().optional(),tokenEndpoint:z.string().url().optional(),metadataUrl:z.string().url().optional(),scopesHint:z.array(z.string()).optional(),oauthAuthorizationParams:z.object({access_type:z.literal("offline").optional(),prompt:z.literal("consent").optional()}).optional(),toolArgumentDefaults:z.record(z.string(),z.unknown()).optional(),mcpSessionRequired:z.boolean().optional()}).optional(),tenantFields:z.array(field).optional(),extensionFields:z.array(field).optional(),configRequirements:z.object({atLeastOneOf:z.array(z.string().min(1)).min(1).optional()}).optional(),credentialFields:z.array(field).optional(),keyPlacement:z.object({location:z.enum(["header","query","body_json","env"]),name:z.string().min(1),prefix:z.string().nullable().optional()}).optional(),credentialSources:z.object({vercelConnect:z.object({services:z.array(z.string().min(1)).min(1),principalModes:z.array(z.enum(["app","user"])).min(1),scopes:z.array(z.string().min(1)).min(1),header:z.object({name:z.string().min(1),prefix:z.string().nullable().optional()})}).optional()}).optional(),guidanceMd:z.string().min(1),consoleLinks:z.object({register:z.string().url().optional(),keys:z.string().url().optional(),settings:z.string().url().optional(),docs:z.string().url().optional()}).optional(),warnings:z.array(z.string()).optional(),variants:z.array(z.object({key:z.string(),label:z.string(),whenToUse:z.string(),tenantFields:z.array(field).optional()})).optional(),riskTier:z.enum(["S1","S2","S3","S4"]),requiredResourceFilters:z.array(z.string()).optional()}).superRefine((v,c)=>{if((v.transport==="runtime_auth")!==Boolean(v.ai))c.addIssue({code:"custom",message:"Runtime authentication requires AI metadata and AI metadata requires runtime_auth",path:["ai"]});if(v.ai&&!AI_CONNECTION_CAPABILITIES[v.ai.provider].methods[v.ai.method])c.addIssue({code:"custom",message:"Unsupported AI sign-in method",path:["ai","method"]});if(v.ai&&v.auth!==(v.ai.method==="subscription"?"oauth":"api_key"))c.addIssue({code:"custom",message:"AI sign-in method must match authentication",path:["auth"]});if(v.oauthClientRegistration&&(v.auth!=="oauth"||v.transport!=="mcp_remote"||!v.ownershipModes.includes("dcr")))c.addIssue({code:"custom",message:"DCR client registration requires a remote MCP OAuth method with DCR ownership",path:["oauthClientRegistration"]});if(v.defaults?.mcpSessionRequired&&v.transport!=="mcp_remote")c.addIssue({code:"custom",message:"MCP session initialization preferences require remote MCP transport",path:["defaults","mcpSessionRequired"]});const purpose=v.purpose??"tool";if((purpose==="ai")!==(v.transport==="runtime_auth"))c.addIssue({code:"custom",message:"AI methods require runtime_auth and runtime_auth requires AI purpose",path:["purpose"]});if(["chat_sdk","voice"].includes(v.transport)&&purpose!=="channel")c.addIssue({code:"custom",message:"Chat SDK methods must be channel connections",path:["purpose"]});if(purpose==="channel"&&!["chat_sdk","voice"].includes(v.transport)&&!(v.provider==="agentmail"&&v.transport==="rest_api"))c.addIssue({code:"custom",message:"Channel connections must use the Chat SDK transport",path:["transport"]});if(purpose==="channel"&&((v.provider==="speko")!==(v.transport==="voice")))c.addIssue({code:"custom",message:"Speko channels require the voice transport",path:["transport"]});if(purpose==="channel"&&!v.provider)c.addIssue({code:"custom",message:"Channel connections require a chat provider",path:["provider"]});if(v.auth==="api_key"&&!v.keyPlacement&&purpose!=="channel")c.addIssue({code:"custom",message:"API-key tool methods require keyPlacement",path:["keyPlacement"]});if(v.oauthStrategy&&v.auth!=="oauth")c.addIssue({code:"custom",message:"OAuth strategies require OAuth auth",path:["oauthStrategy"]});if(v.oauthStrategy&&!v.connectorProfile)c.addIssue({code:"custom",message:"Paperclip Cloud connector methods require connectorProfile",path:["connectorProfile"]});if(v.connectorProfile&&!v.oauthStrategy)c.addIssue({code:"custom",message:"connectorProfile requires a Paperclip Cloud OAuth strategy",path:["connectorProfile"]});if(v.credentialSources?.vercelConnect&&(v.transport!=="mcp_remote"||v.auth==="none"))c.addIssue({code:"custom",message:"Vercel Connect requires an authenticated remote MCP method",path:["credentialSources","vercelConnect"]});const keys=new Set([...(v.tenantFields??[]),...(v.extensionFields??[])].map((entry)=>entry.key));for(const key of v.configRequirements?.atLeastOneOf??[])if(!keys.has(key))c.addIssue({code:"custom",message:"Config requirement references an unknown field",path:["configRequirements","atLeastOneOf"]});if(v.defaults?.serverUrl&&v.defaults.serverUrlTemplate)c.addIssue({code:"custom",message:"Use either serverUrl or serverUrlTemplate",path:["defaults"]});for(const placeholder of v.defaults?.serverUrlTemplate?.matchAll(/\{([a-zA-Z0-9_-]+)\}/g)??[])if(!keys.has(placeholder[1]))c.addIssue({code:"custom",message:"Server URL template references an unknown field",path:["defaults","serverUrlTemplate"]})});
+ export const appDefinitionSchema=z.object({agentInstructions:connectionInstructionTemplateSchema.optional(),aiConnectionRouter:z.object({pluginKey:z.string().min(1)}).optional(),schemaVersion:z.literal(1),slug:z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),name:z.string().min(1),description:z.string().min(1),categories:z.array(z.enum(["ai","analytics","commerce","communication","content","data","developer","productivity","other"])).min(1),tags:z.array(z.string().min(1)).optional(),featured:z.boolean().optional(),branding:z.object({logoUrl:appBrandAssetUrlSchema,darkLogoUrl:appBrandAssetUrlSchema.optional(),backgroundColor:z.string().optional(),accentColor:z.string().optional()}),urlPatterns:z.array(z.string()),docsUrl:z.string().url().optional(),setupPrerequisite:z.object({title:z.string().min(1),description:z.string().min(1),steps:z.array(z.string().min(1)).min(1).optional(),actionLabel:z.string().min(1),actionUrl:z.string().url()} ).optional(),redirectConstraints:z.enum(["https-or-loopback-http"]).optional(),methods:z.array(connectionMethodDefSchema),suggestable:z.boolean().optional(),availability:z.object({available:z.boolean(),reason:z.string().optional(),robotEmail:z.string().optional()}).optional(),ownershipAvailability:z.object({platform_shared:z.boolean().optional(),platform_provisioned:z.boolean().optional(),customer:z.boolean().optional(),dcr:z.boolean().optional()}).optional()}).superRefine((value, ctx) => {
+   if (value.aiConnectionRouter) {
+     if (value.methods.length !== 0) ctx.addIssue({ code: "custom", message: "Pooled connectors use existing connections, not authentication methods", path: ["methods"] });
+diff --git a/server/src/services/chat-channels.ts b/server/src/services/chat-channels.ts
+index 12bff862..69e21757 100644
+--- a/server/src/services/chat-channels.ts
++++ b/server/src/services/chat-channels.ts
+@@ -1,6 +1,8 @@
+ import { dueChatAction, nextChatActionAt, SLACK_COMMAND_POST_STALE_MS, SLACK_COMMAND_EXPLICIT_RETRY_STALE_MS, SLACK_COMMAND_ADMISSION_STALE_MS, PROVIDER_EFFECT_STALE_MS } from "./chat-action-work.js";
+ import type { ScheduledChatAction } from "./chat-work-notifications.js";
+ import { notifyChatDeliveryWork, notifyChatPublicationWork, notifyChatEndpointWork, notifyChatActionWork, notifyChatVerificationWork } from "./chat-work-notifications.js";
++import { prepareZulipInventory, verifyZulipCredentials } from "./zulip/credentials.js";
++import { handleZulipFatalError } from "./zulip/receiver.js";
+ import { syncSpekoVoiceTools } from "./voice/speko-agent-tools.js";
+ import { configureSpekoSessionTools } from "./voice/speko-tool-setup.js";
+ import { voiceSessionService } from "./voice/voice-session-service.js";
+@@ -467,6 +469,7 @@ const PROVIDER_LABELS: Record<ChatProvider, string> = {
+   discord: "Discord",
+   "microsoft-teams": "Microsoft Teams",
+   telegram: "Telegram",
++  zulip: "Zulip",
+ };
+ 
+ type PublicationOrderTable = {
+@@ -786,6 +789,21 @@ const CAPABILITIES: Record<ChatProvider, ChatAdapterCapabilities> = {
+     ephemeralMessages: false,
+     proactiveDirectMessages: false,
+   },
++  zulip: {
++    threads: true,
++    directMessages: true,
++    nativeStreaming: false,
++    messageEdits: true,
++    messageDeletes: false,
++    reactions: true,
++    files: false,
++    cards: false,
++    actions: false,
++    modals: false,
++    slashCommands: false,
++    ephemeralMessages: false,
++    proactiveDirectMessages: false,
++  },
+ };
+ 
+ const REQUIRED_CREDENTIALS: Record<
+@@ -799,6 +817,7 @@ const REQUIRED_CREDENTIALS: Record<
+   discord: ["botToken", "applicationId", "guildId"],
+   "microsoft-teams": ["clientId", "tenantId", "clientSecret"],
+   telegram: ["botToken"],
++  zulip: ["siteUrl", "botEmail", "apiKey"],
+ };
+ 
+ const REQUIRED_SLACK_BOT_SCOPES = SLACK_CHAT_BOT_SCOPES;
+@@ -845,6 +864,7 @@ const SUPPLIED_CREDENTIAL_KEYS: Record<ChatProvider, readonly string[]> = {
+   discord: ["botToken", "applicationId", "guildId"],
+   "microsoft-teams": ["clientId", "tenantId", "clientSecret"],
+   telegram: ["botToken"],
++  zulip: ["siteUrl", "botEmail", "apiKey"],
+ };
+ 
+ const MAX_INBOUND_TEXT = 100_000;
+@@ -871,7 +891,7 @@ const ORPHAN_FOLLOW_UP_GRACE_MS = 5_000;
+ const ORPHAN_FOLLOW_UP_MAX_ATTEMPTS = 12;
+ const PUBLICATION_ENDPOINT_CONCURRENCY = 4;
+ const DISCORD_GATEWAY_LEASE_KEY = "discord_gateway_runtime";
+-function leasedChatProvider(provider: string): boolean { return provider === "discord" || provider === "imessage-photon"; }
++function leasedChatProvider(provider: string): boolean { return provider === "discord" || provider === "imessage-photon" || provider === "zulip"; }
+ const DISCORD_GATEWAY_LEASE_TTL_MS = 15_000;
+ const DISCORD_GATEWAY_LEASE_WAIT_MS = 20_000;
+ const DISCORD_GATEWAY_LEASE_POLL_MS = 100;
+@@ -1540,7 +1560,7 @@ type DiscordGatewayOwnership = {
+   context: RuntimeContext;
+   endpointId: string;
+   expiresAt: Date;
+-  leaseKey: typeof DISCORD_GATEWAY_LEASE_KEY | "photon_receiver_runtime";
++  leaseKey: typeof DISCORD_GATEWAY_LEASE_KEY | "photon_receiver_runtime" | "zulip_queue_runtime";
+   renewTimer: ReturnType<typeof setInterval> | null;
+   renewal: Promise<void> | null;
+   stopPromise: Promise<void> | null;
+@@ -1624,6 +1644,8 @@ function canonicalProviderResourceId(
+   }
+   if (provider === "telegram")
+     return thread.channelId.replace(/^telegram:/, "");
++  if (provider === "zulip")
++    return thread.channelId.replace(/^zulip:stream:/, "");
+   return thread.channelId;
+ }
+ 
+@@ -2732,6 +2754,12 @@ function providerSetupState(
+           : "https://t.me/BotFather",
+         webhookUrl,
+       } as const;
++    case "zulip":
++      return {
++        step,
++        testStartedAt: endpoint.setup.testStartedAt ?? null,
++        providerUrl: endpoint.providerAccountId ?? null,
++      } as const;
+   }
+ }
+ 
+@@ -3316,7 +3344,11 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+     context: RuntimeContext,
+     waitForOwnership: boolean,
+   ): Promise<DiscordGatewayOwnership | null> {
+-    const receiverLeaseKey = endpoint.provider === "imessage-photon" ? "photon_receiver_runtime" : DISCORD_GATEWAY_LEASE_KEY;
++    const receiverLeaseKey = endpoint.provider === "imessage-photon"
++      ? "photon_receiver_runtime"
++      : endpoint.provider === "zulip"
++        ? "zulip_queue_runtime"
++        : DISCORD_GATEWAY_LEASE_KEY;
+     const local = discordGatewayOwnerships.get(endpoint.id);
+     if (
+       local &&
+@@ -6050,7 +6082,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+         // destination toggle. Keep it closed until the operator explicitly
+         // enables that surface, even when this process is running against a
+         // database created before the column default was hardened.
+-        requireAtMention: input.provider === "slack",
++        requireAtMention: input.provider === "slack" || input.provider === "zulip",
+         allowGroupChats: !["microsoft-teams", "speko"].includes(input.provider),
+         allowUnlinkedPeople: !["slack", "imessage-photon", "speko"].includes(input.provider),
+         capabilities: CAPABILITIES[input.provider],
+@@ -6134,8 +6166,8 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+         if (input.allowDirectMessages !== undefined)
+           values.allowDirectMessages = input.allowDirectMessages;
+         if (input.requireAtMention !== undefined) {
+-          if (existing.endpoint.provider !== "slack")
+-            throw unprocessable("Require at-mention only applies to Slack connections");
++          if (!["slack", "zulip"].includes(existing.endpoint.provider))
++            throw unprocessable("Require at-mention only applies to Slack and Zulip connections");
+           values.requireAtMention = input.requireAtMention;
+         }
+         if (input.allowGroupChats && existing.endpoint.provider === "imessage-photon" && (!existing.endpoint.botExternalId || existing.endpoint.botExternalId.startsWith("photon-project:")))
+@@ -6393,6 +6425,9 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+       const identity = await createSpekoProvider(credentials.apiKey, fetchImpl).verifyAgent(credentials.agentId);
+       return { providerAccountId: identity.organizationId, providerAccountLabel: "Speko workspace", botExternalId: identity.id, botLabel: identity.name };
+     }
++    if (provider === "zulip") {
++      return verifyZulipCredentials(credentials, fetchImpl, PROVIDER_CREDENTIAL_CHECK_TIMEOUT_MS);
++    }
+     const teamsCredentials = normalizeMicrosoftTeamsCredentialIds(credentials);
+     const body = new URLSearchParams({
+       client_id: teamsCredentials.clientId,
+@@ -7221,9 +7256,10 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+         // Slack inventory contains only channels the bot has joined. Apply the
+         // invitation default on insert; conflict updates preserve operator choices.
+         enabled:
+-          endpoint.provider === "slack" &&
+-          item.type === "channel" &&
+-          item.metadata?.creator !== endpoint.botExternalId,
++          (endpoint.provider === "slack" &&
++            item.type === "channel" &&
++            item.metadata?.creator !== endpoint.botExternalId) ||
++          (endpoint.provider === "zulip" && item.type === "channel"),
+         metadata: item.metadata ?? {},
+       })
+       .onConflictDoUpdate({
+@@ -7453,6 +7489,9 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+           }),
+         };
+       }
++      if (endpoint.provider === "zulip") {
++        return await prepareZulipInventory(credentials, fetchImpl);
++      }
+       return { credentials, inventory: null };
+     } catch (error) {
+       throw unprocessable(redactError(error), {
+@@ -7492,6 +7531,18 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+           secretToken: credentials.webhookSecret,
+         },
+       };
++    if (endpoint.provider === "zulip")
++      return {
++        provider: "zulip",
++        userName,
++        credentials: {
++          siteUrl: credentials.siteUrl,
++          botEmail: credentials.botEmail,
++          apiKey: credentials.apiKey,
++          botUserId: endpoint.botExternalId ?? "",
++          botFullName: endpoint.botDisplayName ?? userName,
++        },
++      };
+     if (endpoint.provider === "discord")
+       return {
+         provider: "discord",
+@@ -7882,6 +7933,25 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+                 record.endpoint.provider === "telegram"
+                   ? (event) => handleTelegramGenerationStopped(event, context)
+                   : undefined,
++              onZulipAssertOwned:
++                record.endpoint.provider === "zulip"
++                  ? () => ensureDiscordGatewayRuntimeIsCurrent(record.endpoint.id, context)
++                  : undefined,
++              onZulipFatalError:
++                record.endpoint.provider === "zulip"
++                  ? (status, description) =>
++                      handleZulipFatalError(db, {
++                        endpointId: record.endpoint.id,
++                        status,
++                        description,
++                        context,
++                        runtimeCallbackEndpoint,
++                        notifyChatReceiver: async (tx) => {
++                          await notifyChatEndpointWork(tx);
++                        },
++                        invalidateRuntime,
++                      })
++                  : undefined,
+               onReaction:
+                 record.endpoint.capabilities.reactions === true
+                   ? (event) => handleReaction(event, context)
+@@ -7976,7 +8046,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+       )
+       .where(
+         and(
+-          inArray(chatEndpoints.provider, ["discord", "imessage-photon"]),
++          inArray(chatEndpoints.provider, ["discord", "imessage-photon", "zulip"]),
+           inArray(chatEndpoints.status, ["verifying", "active", "attention"]),
+           eq(toolConnections.status, "active"),
+           eq(toolConnections.enabled, true),
+@@ -9411,7 +9481,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+     ) {
+       throw unprocessable("Unsupported chat endpoint setup action");
+     }
+-    if (!getWebhookPublicBaseUrl() && endpoint.provider !== "discord" && endpoint.provider !== "imessage-photon" && !(endpoint.provider === "github" && endpoint.setup.github?.cloudRegistrationId)) {
++    if (!getWebhookPublicBaseUrl() && endpoint.provider !== "discord" && endpoint.provider !== "imessage-photon" && endpoint.provider !== "zulip" && !(endpoint.provider === "github" && endpoint.setup.github?.cloudRegistrationId)) {
+       throw unprocessable(
+         `A public HTTPS Paperclip URL is required before connecting ${PROVIDER_LABELS[endpoint.provider]}`,
+       );
+@@ -14999,10 +15069,15 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+           currentEndpoint.allowGroupChats;
+       }
+       const mentionRequired =
+-        endpoint.provider === "slack" &&
+-        currentEndpoint.requireAtMention &&
+-        trigger !== "mention" &&
+-        message.isMention !== true;
++        (endpoint.provider === "slack" &&
++          currentEndpoint.requireAtMention &&
++          trigger !== "mention" &&
++          message.isMention !== true) ||
++        (endpoint.provider === "zulip" &&
++          currentEndpoint.requireAtMention &&
++          !thread.isDM &&
++          trigger !== "subscribed_message" &&
++          !addressed);
+       // GitHub sends the same comment to every installed App. Subscribed
+       // conversations are a fallback for unaddressed replies, not permission
+       // to wake every bot when the person names a different connected App.
+diff --git a/server/src/services/chat-provider-lifecycle.ts b/server/src/services/chat-provider-lifecycle.ts
+index 47c1b928..0e7a00fc 100644
+--- a/server/src/services/chat-provider-lifecycle.ts
++++ b/server/src/services/chat-provider-lifecycle.ts
+@@ -510,5 +510,7 @@ export function parseChatProviderLifecycle(
+       return parseTeamsLifecycle(input);
+     case "telegram":
+       return parseTelegramLifecycle(input);
++    case "zulip":
++      return [];
+   }
+ }
+diff --git a/server/src/services/chat-provider-links.ts b/server/src/services/chat-provider-links.ts
+index 047b67f5..99a451b8 100644
+--- a/server/src/services/chat-provider-links.ts
++++ b/server/src/services/chat-provider-links.ts
+@@ -1,4 +1,5 @@
+ import type { ChatProvider } from "@paperclipai/shared";
++import { zulipConversationUrl } from "./zulip/adapter.js";
+ 
+ type ProviderLinkInput = {
+   provider: ChatProvider;
+@@ -189,5 +190,11 @@ export function chatProviderConversationUrl(
+   }
+   if (input.provider === "microsoft-teams") return teamsConversationLink(input);
+   if (input.provider === "telegram") return telegramConversationLink(input);
++  if (input.provider === "zulip")
++    return zulipConversationUrl(
++      input.providerAccountId ?? "",
++      input.threadId,
++      input.providerMessageId,
++    );
+   return null;
+ }
+diff --git a/server/src/services/chat-sdk-runtime.ts b/server/src/services/chat-sdk-runtime.ts
+index 2c6f96e5..a465181b 100644
+--- a/server/src/services/chat-sdk-runtime.ts
++++ b/server/src/services/chat-sdk-runtime.ts
+@@ -1,4 +1,7 @@
+ import { PhotonChatAdapter, parsePhotonThreadId } from "./photon/adapter.js";
++import { ZulipChatAdapter } from "./zulip/adapter.js";
++import { ZulipClient } from "./zulip/client.js";
++import { ZulipReceiver } from "./zulip/receiver.js";
+ import { PhotonLineAuthentication } from "./photon/cloud.js";
+ import { PhotonState } from "./photon/state.js";
+ import { PhotonReceiver } from "./photon/receiver.js";
+@@ -136,8 +139,8 @@ const DISCORD_GATEWAY_HEALTHY_SESSION_MS = 60_000;
+ 
+ /** Public Paperclip provider ids. The Teams SDK name remains an internal detail. */
+ export type ChatSdkProvider =
+-  "slack" | "github" | "discord" | "microsoft-teams" | "telegram" | "imessage-photon";
+-type ChatSdkAdapterKey = "slack" | "github" | "discord" | "teams" | "telegram" | "imessage-photon";
++  "slack" | "github" | "discord" | "microsoft-teams" | "telegram" | "imessage-photon" | "zulip";
++type ChatSdkAdapterKey = "slack" | "github" | "discord" | "teams" | "telegram" | "imessage-photon" | "zulip";
+ 
+ interface ProviderConfigBase {
+   /** Agent-derived native bot display/mention name. */
+@@ -211,13 +214,24 @@ export interface ResolvedPhotonChatConfig extends ProviderConfigBase {
+   intakeAfter: number;
+   credentials: { allocation?: "dedicated" | "shared"; projectId: string; projectSecret: string; lineId: string; phoneNumber: string };
+ }
++export interface ResolvedZulipChatConfig extends ProviderConfigBase {
++  provider: "zulip";
++  credentials: {
++    siteUrl: string;
++    botEmail: string;
++    apiKey: string;
++    botUserId: string;
++    botFullName: string;
++  };
++}
+ export type ResolvedChatSdkProviderConfig =
+   | ResolvedPhotonChatConfig
+   | ResolvedSlackChatConfig
+   | ResolvedGitHubChatConfig
+   | ResolvedDiscordChatConfig
+   | ResolvedMicrosoftTeamsChatConfig
+-  | ResolvedTelegramChatConfig;
++  | ResolvedTelegramChatConfig
++  | ResolvedZulipChatConfig;
+ 
+ export type ChatSdkMessageTrigger =
+   "direct_message" | "mention" | "subscribed_message" | "unaddressed_message";
+@@ -474,6 +488,8 @@ export interface ChatSdkRuntimeCallbacks {
+   onTelegramGenerationStopped?(
+     event: ChatSdkCallbackEvent<TelegramGenerationStoppedProof>,
+   ): Promise<void> | void;
++  onZulipAssertOwned?(): Promise<boolean>;
++  onZulipFatalError?(status: number, description: string): Promise<void> | void;
+   onDiscordRootMentionAdmission?(
+     event: DiscordRootMentionAdmissionEvent,
+   ): Promise<boolean> | boolean;
+@@ -1558,6 +1574,18 @@ function createProviderAdapter(
+       };
+       return adapter;
+     }
++    case "zulip": {
++      return new ZulipChatAdapter({
++        userName: config.userName,
++        botUserId: config.credentials.botUserId,
++        botFullName: config.credentials.botFullName,
++        client: new ZulipClient({
++          siteUrl: config.credentials.siteUrl,
++          botEmail: config.credentials.botEmail,
++          apiKey: config.credentials.apiKey,
++        }),
++      });
++    }
+   }
+ }
+ 
+@@ -2042,6 +2070,7 @@ export class ChatSdkEndpointRuntime {
+   private initialization: Promise<void> | null = null;
+   private retired = false;
+   private photonReceiver?: PhotonReceiver;
++  private zulipReceiver?: ZulipReceiver;
+   private readonly runtimeOptions: CreateChatSdkEndpointRuntimeOptions;
+   private shutdownTask: Promise<void> | null = null;
+   private shutdownCompleted = false;
+@@ -2296,6 +2325,38 @@ export class ChatSdkEndpointRuntime {
+     if (this.provider === "discord" && this.discordGatewayEnabled) {
+       this.startDiscordGateway();
+     }
++    if (
++      this.adapter instanceof ZulipChatAdapter &&
++      this.discordGatewayEnabled &&
++      !this.zulipReceiver
++    ) {
++      const adapter = this.adapter;
++      const assertOwned = this.runtimeOptions.callbacks.onZulipAssertOwned;
++      const onFatalError = this.runtimeOptions.callbacks.onZulipFatalError;
++      const zulipReceiver = new ZulipReceiver({
++        client: adapter.client,
++        endpointId: this.endpointId,
++        botUserId: adapter.botUserId,
++        assertOwned: async () => {
++          if (this.retired) return false;
++          return assertOwned ? await assertOwned() : true;
++        },
++        onMessage: async (raw, flags) => {
++          await adapter.dispatchMessage(raw, flags);
++        },
++        onFatalError: async (status, description) => {
++          try {
++            await onFatalError?.(status, description);
++          } finally {
++            if (this.zulipReceiver === zulipReceiver) {
++              this.zulipReceiver = undefined;
++            }
++          }
++        },
++      });
++      this.zulipReceiver = zulipReceiver;
++      zulipReceiver.start();
++    }
+   }
+ 
+   private async initializeChat(): Promise<void> {
+@@ -3139,6 +3200,7 @@ export class ChatSdkEndpointRuntime {
+       await this.discordGatewayTask?.catch(() => undefined);
+       this.discordGatewayAbort = null;
+       await this.photonReceiver?.close();
++      await this.zulipReceiver?.stop();
+       await this.chat.shutdown();
+       this.shutdownCompleted = true;
+     })();
+diff --git a/server/src/services/zulip/adapter.ts b/server/src/services/zulip/adapter.ts
+new file mode 100644
+index 00000000..23fd7c7c
+--- /dev/null
++++ b/server/src/services/zulip/adapter.ts
+@@ -0,0 +1,479 @@
++import {
++  Message,
++  parseMarkdown,
++  stringifyMarkdown,
++  type Adapter,
++  type AdapterPostableMessage,
++  type ChannelInfo,
++  type ChatInstance,
++  type EmojiValue,
++  type FetchOptions,
++  type FetchResult,
++  type FormattedContent,
++  type RawMessage,
++  type ThreadInfo,
++  type UserInfo,
++} from "chat";
++import {
++  ZulipClient,
++  normalizeZulipSiteUrl,
++  type ZulipDisplayRecipientUser,
++  type ZulipRawMessage,
++} from "./client.js";
++
++export type ZulipThread =
++  | { kind: "stream"; streamId: number; topic: string }
++  | { kind: "direct"; userIds: number[] };
++
++const MAX_ZULIP_MESSAGE_CHARS = 9_500;
++
++export function encodeZulipThreadId(thread: ZulipThread): string {
++  if (thread.kind === "stream") {
++    if (!Number.isSafeInteger(thread.streamId) || thread.streamId <= 0) {
++      throw new Error("Invalid Zulip stream ID");
++    }
++    const encodedTopic = Buffer.from(thread.topic, "utf8").toString("base64url");
++    return `zulip:stream:${thread.streamId}:${encodedTopic}`;
++  }
++  const uniqueIds = Array.from(
++    new Set(thread.userIds.filter((id) => Number.isSafeInteger(id) && id > 0)),
++  ).sort((a, b) => a - b);
++  if (uniqueIds.length === 0) {
++    throw new Error("Zulip direct message requires at least one user ID");
++  }
++  return `zulip:dm:${uniqueIds.join(",")}`;
++}
++
++export function parseZulipThreadId(threadId: string): ZulipThread {
++  const streamMatch = /^zulip:stream:([1-9][0-9]*):([a-zA-Z0-9_-]*)$/.exec(
++    threadId,
++  );
++  if (streamMatch) {
++    const streamId = Number(streamMatch[1]);
++    const topic = Buffer.from(streamMatch[2], "base64url").toString("utf8");
++    if (
++      !Number.isSafeInteger(streamId) ||
++      Buffer.from(topic, "utf8").toString("base64url") !== streamMatch[2]
++    ) {
++      throw new Error("Invalid Zulip stream thread ID");
++    }
++    return { kind: "stream", streamId, topic };
++  }
++  const dmMatch = /^zulip:dm:([1-9][0-9]*(?:,[1-9][0-9]*)*)$/.exec(threadId);
++  if (dmMatch) {
++    const userIds = dmMatch[1]
++      .split(",")
++      .map((part) => Number(part))
++      .filter((id) => Number.isSafeInteger(id) && id > 0);
++    if (userIds.length > 0) {
++      return {
++        kind: "direct",
++        userIds: Array.from(new Set(userIds)).sort((a, b) => a - b),
++      };
++    }
++  }
++  throw new Error("Invalid Zulip conversation identity");
++}
++
++export function zulipHashEncode(value: string): string {
++  // Zulip's web hash URLs escape percent-encoded bytes using dots (`.20` instead of `%20`).
++  return encodeURIComponent(value).replace(/%/g, ".");
++}
++
++export function zulipConversationUrl(
++  siteUrl: string,
++  threadId: string,
++  providerMessageId?: string | null,
++): string | null {
++  let baseUrl: string;
++  try {
++    baseUrl = normalizeZulipSiteUrl(siteUrl);
++  } catch {
++    return null;
++  }
++  let parsed: ZulipThread;
++  try {
++    parsed = parseZulipThreadId(threadId);
++  } catch {
++    return null;
++  }
++  const near =
++    providerMessageId && /^[1-9][0-9]*$/.test(providerMessageId.trim())
++      ? `/near/${providerMessageId.trim()}`
++      : "";
++  if (parsed.kind === "stream") {
++    const topicSegment = zulipHashEncode(parsed.topic);
++    return `${baseUrl}/#narrow/channel/${parsed.streamId}/topic/${topicSegment}${near}`;
++  }
++  return `${baseUrl}/#narrow/dm/${parsed.userIds.join(",")}-dm${near}`;
++}
++
++export function splitZulipText(
++  text: string,
++  maxChars = MAX_ZULIP_MESSAGE_CHARS,
++): string[] {
++  const normalized = text.trim();
++  if (!normalized) return ["(empty)"];
++  const chars = Array.from(normalized);
++  if (chars.length <= maxChars) return [normalized];
++  const chunks: string[] = [];
++  while (chars.length > maxChars) {
++    const slice = chars.slice(0, maxChars).join("");
++    const breakIndex = slice.lastIndexOf("\n\n");
++    const cut =
++      breakIndex >= maxChars / 2
++        ? Array.from(slice.slice(0, breakIndex + 2)).length
++        : maxChars;
++    chunks.push(chars.splice(0, cut).join("").trimEnd());
++  }
++  if (chars.length > 0) {
++    chunks.push(chars.join("").trimStart());
++  }
++  return chunks.filter((chunk) => chunk.length > 0);
++}
++
++function escapeRegExp(value: string): string {
++  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
++}
++
++function postableText(postable: AdapterPostableMessage): string {
++  if (typeof postable === "string") return postable;
++  if ("markdown" in postable && typeof postable.markdown === "string") {
++    return postable.markdown;
++  }
++  if ("raw" in postable && typeof postable.raw === "string") {
++    return postable.raw;
++  }
++  if ("ast" in postable) {
++    return stringifyMarkdown(postable.ast);
++  }
++  if ("fallbackText" in postable && typeof postable.fallbackText === "string") {
++    return postable.fallbackText;
++  }
++  throw new Error("Zulip message payload must contain text or markdown");
++}
++
++function toZulipEmojiName(emoji: EmojiValue | string): string {
++  const raw = (typeof emoji === "string" ? emoji : emoji.name)
++    .trim()
++    .replace(/^:+|:+$/g, "")
++    .toLowerCase();
++  if (!raw || raw === "thumbs_up" || raw === "thumbsup") return "+1";
++  if (raw === "thumbs_down" || raw === "thumbsdown") return "-1";
++  return raw;
++}
++
++export interface ZulipChatAdapterOptions {
++  userName: string;
++  botUserId: string;
++  botFullName: string;
++  client: ZulipClient;
++}
++
++export class ZulipChatAdapter implements Adapter<ZulipThread, ZulipRawMessage> {
++  readonly name = "zulip";
++  readonly userName: string;
++  readonly botUserId: string;
++  readonly botFullName: string;
++  readonly client: ZulipClient;
++  private chat?: ChatInstance;
++  private readonly channelLabels = new Map<string, string>();
++  private readonly threadLabels = new Map<string, string>();
++
++  constructor(options: ZulipChatAdapterOptions) {
++    this.userName = options.userName;
++    this.botUserId = options.botUserId;
++    this.botFullName = options.botFullName;
++    this.client = options.client;
++  }
++
++  async initialize(chat: ChatInstance): Promise<void> {
++    this.chat = chat;
++  }
++
++  async dispatchMessage(
++    raw: ZulipRawMessage,
++    flags: string[] = [],
++  ): Promise<void> {
++    if (!this.chat) {
++      throw new Error("Zulip adapter is not initialized");
++    }
++    const parsed = this.parseMessageWithFlags(raw, flags);
++    const waitTasks: Array<Promise<unknown>> = [];
++    await this.chat.processMessage(this, parsed.threadId, parsed, {
++      waitUntil: (task) => {
++        waitTasks.push(task);
++      },
++    });
++    if (waitTasks.length > 0) {
++      await Promise.all(waitTasks);
++    }
++  }
++
++  encodeThreadId(platformData: ZulipThread): string {
++    return encodeZulipThreadId(platformData);
++  }
++
++  decodeThreadId(threadId: string): ZulipThread {
++    return parseZulipThreadId(threadId);
++  }
++
++  channelIdFromThreadId(threadId: string): string {
++    const parsed = this.decodeThreadId(threadId);
++    if (parsed.kind === "stream") {
++      return `zulip:stream:${parsed.streamId}`;
++    }
++    return `zulip:dm:${parsed.userIds.join(",")}`;
++  }
++
++  isDM(threadId: string): boolean {
++    return this.decodeThreadId(threadId).kind === "direct";
++  }
++
++  parseMessage(raw: ZulipRawMessage): Message<ZulipRawMessage> {
++    return this.parseMessageWithFlags(raw, []);
++  }
++
++  parseMessageWithFlags(
++    raw: ZulipRawMessage,
++    flags: string[],
++  ): Message<ZulipRawMessage> {
++    const isMe = String(raw.sender_id) === this.botUserId;
++    let threadId: string;
++    if (raw.type === "stream") {
++      if (
++        typeof raw.stream_id !== "number" ||
++        !Number.isSafeInteger(raw.stream_id)
++      ) {
++        throw new Error("Zulip stream message is missing stream_id");
++      }
++      const topic = raw.subject ?? "";
++      threadId = this.encodeThreadId({
++        kind: "stream",
++        streamId: raw.stream_id,
++        topic,
++      });
++      const streamName =
++        typeof raw.display_recipient === "string"
++          ? raw.display_recipient.trim()
++          : "";
++      const channelId = `zulip:stream:${raw.stream_id}`;
++      if (streamName) {
++        this.channelLabels.set(channelId, `#${streamName}`);
++        this.threadLabels.set(
++          threadId,
++          topic ? `#${streamName} > ${topic}` : `#${streamName}`,
++        );
++      }
++    } else {
++      const recipients = Array.isArray(raw.display_recipient)
++        ? (raw.display_recipient as ZulipDisplayRecipientUser[])
++        : [];
++      const selfId = Number(this.botUserId);
++      const otherIds = recipients
++        .map((r) => r.id)
++        .filter(
++          (id) =>
++            typeof id === "number" &&
++            Number.isSafeInteger(id) &&
++            id > 0 &&
++            id !== selfId,
++        );
++      const userIds = otherIds.length > 0 ? otherIds : [raw.sender_id];
++      threadId = this.encodeThreadId({ kind: "direct", userIds });
++      const dmLabel =
++        raw.sender_full_name?.trim() ||
++        raw.sender_email?.trim() ||
++        `User ${raw.sender_id}`;
++      this.channelLabels.set(threadId, dmLabel);
++      this.threadLabels.set(threadId, dmLabel);
++    }
++
++    const content = raw.content ?? "";
++    const mentionByName = this.botFullName
++      ? new RegExp(
++          `@_?(?:\\*\\*|\\*)?(?:${escapeRegExp(this.botFullName)}(?:\\|${escapeRegExp(this.botUserId)})?)(?:\\*\\*|\\*)?`,
++          "i",
++        ).test(content)
++      : false;
++    const isMention = flags.includes("mentioned") || mentionByName;
++
++    return new Message({
++      id: String(raw.id),
++      threadId,
++      text: content,
++      formatted: parseMarkdown(content),
++      raw,
++      attachments: [],
++      isMention,
++      author: {
++        userId: String(raw.sender_id),
++        userName: raw.sender_email,
++        fullName: raw.sender_full_name || raw.sender_email,
++        isBot: false,
++        isMe,
++      },
++      metadata: {
++        dateSent: new Date(raw.timestamp * 1_000),
++        edited: false,
++      },
++    });
++  }
++
++  async startTyping(): Promise<void> {
++    // Zulip bot replies arrive quickly via standard messages; typing indicators are omitted.
++  }
++
++  async postMessage(
++    threadId: string,
++    message: AdapterPostableMessage,
++  ): Promise<RawMessage<ZulipRawMessage>> {
++    const target = this.decodeThreadId(threadId);
++    const chunks = splitZulipText(postableText(message));
++    let lastId = "";
++    for (const chunk of chunks) {
++      const sent = await this.client.sendMessage(target, chunk);
++      lastId = sent.id;
++    }
++    return {
++      id: lastId,
++      threadId,
++      raw: {
++        id: Number(lastId) || 0,
++        type: target.kind === "stream" ? "stream" : "private",
++        sender_id: Number(this.botUserId) || 0,
++        sender_email: this.client.botEmail,
++        sender_full_name: this.botFullName,
++        timestamp: Math.floor(Date.now() / 1_000),
++        content: chunks[chunks.length - 1] ?? "",
++        ...(target.kind === "stream"
++          ? {
++              stream_id: target.streamId,
++              subject: target.topic,
++              display_recipient: String(target.streamId),
++            }
++          : { display_recipient: [] }),
++      },
++    };
++  }
++
++  async editMessage(
++    threadId: string,
++    messageId: string,
++    message: AdapterPostableMessage,
++  ): Promise<RawMessage<ZulipRawMessage>> {
++    const target = this.decodeThreadId(threadId);
++    const numericId = Number(messageId);
++    if (!Number.isSafeInteger(numericId) || numericId <= 0) {
++      throw new Error("Invalid Zulip message ID for edit");
++    }
++    const content = postableText(message).trim() || "(empty)";
++    await this.client.editMessage(numericId, content);
++    return {
++      id: messageId,
++      threadId,
++      raw: {
++        id: numericId,
++        type: target.kind === "stream" ? "stream" : "private",
++        sender_id: Number(this.botUserId) || 0,
++        sender_email: this.client.botEmail,
++        sender_full_name: this.botFullName,
++        timestamp: Math.floor(Date.now() / 1_000),
++        content,
++        ...(target.kind === "stream"
++          ? {
++              stream_id: target.streamId,
++              subject: target.topic,
++              display_recipient: String(target.streamId),
++            }
++          : { display_recipient: [] }),
++      },
++    };
++  }
++
++  async deleteMessage(): Promise<never> {
++    throw new Error("Zulip message deletion is not supported");
++  }
++
++  async addReaction(
++    _threadId: string,
++    messageId: string,
++    emoji: EmojiValue | string,
++  ): Promise<void> {
++    const numericId = Number(messageId);
++    if (!Number.isSafeInteger(numericId) || numericId <= 0) return;
++    await this.client.addReaction(numericId, toZulipEmojiName(emoji));
++  }
++
++  async removeReaction(
++    _threadId: string,
++    messageId: string,
++    emoji: EmojiValue | string,
++  ): Promise<void> {
++    const numericId = Number(messageId);
++    if (!Number.isSafeInteger(numericId) || numericId <= 0) return;
++    await this.client.removeReaction(numericId, toZulipEmojiName(emoji));
++  }
++
++  async fetchThread(id: string): Promise<ThreadInfo> {
++    const parsed = this.decodeThreadId(id);
++    const channelId = this.channelIdFromThreadId(id);
++    return {
++      id,
++      channelId,
++      channelName:
++        this.threadLabels.get(id) ??
++        this.channelLabels.get(channelId) ??
++        channelId,
++      isDM: parsed.kind === "direct",
++      metadata:
++        parsed.kind === "stream"
++          ? { streamId: parsed.streamId, topic: parsed.topic }
++          : { userIds: parsed.userIds },
++    };
++  }
++
++  async fetchChannelInfo(channelId: string): Promise<ChannelInfo> {
++    const isDM = channelId.startsWith("zulip:dm:");
++    return {
++      id: channelId,
++      name: this.channelLabels.get(channelId) ?? channelId,
++      isDM,
++      metadata: {},
++    };
++  }
++
++  async fetchMessages(
++    _id: string,
++    _options?: FetchOptions,
++  ): Promise<FetchResult<ZulipRawMessage>> {
++    return { messages: [], nextCursor: undefined };
++  }
++
++  async openDM(userId: string): Promise<string> {
++    const numeric = Number(userId);
++    if (!Number.isSafeInteger(numeric) || numeric <= 0) {
++      throw new Error("Invalid Zulip user ID");
++    }
++    return this.encodeThreadId({ kind: "direct", userIds: [numeric] });
++  }
++
++  async getUser(userId: string): Promise<UserInfo> {
++    return {
++      userId,
++      fullName: userId,
++      userName: userId,
++      isBot: userId === this.botUserId,
++    };
++  }
++
++  async handleWebhook(): Promise<Response> {
++    return new Response("Zulip uses leased event-queue polling", {
++      status: 405,
++    });
++  }
++
++  renderFormatted(content: FormattedContent): string {
++    return stringifyMarkdown(content);
++  }
++}
+diff --git a/server/src/services/zulip/client.ts b/server/src/services/zulip/client.ts
+new file mode 100644
+index 00000000..9534fac4
+--- /dev/null
++++ b/server/src/services/zulip/client.ts
+@@ -0,0 +1,422 @@
++/**
++ * Minimal Zulip REST and real-time event queue client using native `fetch`.
++ * Zero external runtime dependencies so both Paperclip upstream and stripped-TS
++ * container overlays run it directly.
++ */
++
++export function normalizeZulipSiteUrl(rawUrl: string): string {
++  const trimmed = rawUrl.trim();
++  if (!trimmed) {
++    throw new Error("Zulip site URL is required");
++  }
++  let parsed: URL;
++  try {
++    parsed = new URL(trimmed);
++  } catch {
++    throw new Error("Zulip site URL must be a valid URL");
++  }
++  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
++    throw new Error("Zulip site URL must use http or https");
++  }
++  if (parsed.username || parsed.password) {
++    throw new Error("Zulip site URL must not include embedded credentials");
++  }
++  parsed.hash = "";
++  parsed.search = "";
++  const cleanedPath = parsed.pathname.replace(/\/+$/, "");
++  return `${parsed.origin}${cleanedPath}`;
++}
++
++export class ZulipApiError extends Error {
++  readonly status: number;
++  readonly code?: string;
++  readonly retryAfterSeconds?: number;
++
++  constructor(
++    message: string,
++    status: number,
++    options?: { code?: string; retryAfterSeconds?: number },
++  ) {
++    super(message);
++    this.name = "ZulipApiError";
++    this.status = status;
++    this.code = options?.code;
++    this.retryAfterSeconds = options?.retryAfterSeconds;
++  }
++}
++
++export interface ZulipBotProfile {
++  userId: number;
++  email: string;
++  fullName: string;
++  isBot: boolean;
++  avatarUrl: string | null;
++}
++
++export interface ZulipSubscription {
++  streamId: number;
++  name: string;
++  description: string;
++  isPrivate: boolean;
++}
++
++export interface ZulipRegisteredQueue {
++  queueId: string;
++  lastEventId: number;
++}
++
++export interface ZulipDisplayRecipientUser {
++  id: number;
++  email?: string;
++  full_name?: string;
++  is_mirror_dummy?: boolean;
++}
++
++export interface ZulipRawMessage {
++  id: number;
++  type: "stream" | "private";
++  sender_id: number;
++  sender_email: string;
++  sender_full_name: string;
++  sender_realm_str?: string;
++  timestamp: number;
++  content: string;
++  subject?: string;
++  stream_id?: number;
++  display_recipient: string | ZulipDisplayRecipientUser[];
++  is_me_message?: boolean;
++}
++
++export interface ZulipRawEvent {
++  id: number;
++  type: string;
++  message?: ZulipRawMessage;
++  flags?: string[];
++}
++
++export type ZulipMessageTarget =
++  | { kind: "stream"; streamId: number; topic: string }
++  | { kind: "direct"; userIds: number[] };
++
++export interface ZulipClientOptions {
++  siteUrl: string;
++  botEmail: string;
++  apiKey: string;
++  fetchImpl?: typeof globalThis.fetch;
++}
++
++interface ZulipApiEnvelope {
++  result?: string;
++  msg?: string;
++  code?: string;
++  [key: string]: unknown;
++}
++
++export class ZulipClient {
++  readonly siteUrl: string;
++  readonly botEmail: string;
++  private readonly apiKey: string;
++  private readonly fetchImpl: typeof globalThis.fetch;
++  private readonly authHeader: string;
++
++  constructor(options: ZulipClientOptions) {
++    this.siteUrl = normalizeZulipSiteUrl(options.siteUrl);
++    const email = options.botEmail.trim();
++    const key = options.apiKey.trim();
++    if (!email) throw new Error("Zulip bot email is required");
++    if (!key) throw new Error("Zulip API key is required");
++    this.botEmail = email;
++    this.apiKey = key;
++    this.fetchImpl = options.fetchImpl ?? globalThis.fetch;
++    this.authHeader = `Basic ${Buffer.from(`${this.botEmail}:${this.apiKey}`).toString("base64")}`;
++  }
++
++  private async request<T extends ZulipApiEnvelope>(
++    path: string,
++    init: {
++      method: "GET" | "POST" | "PATCH" | "DELETE";
++      form?: Record<string, string>;
++      query?: Record<string, string>;
++      timeoutMs?: number;
++      signal?: AbortSignal;
++    },
++  ): Promise<T> {
++    const url = new URL(`${this.siteUrl}${path}`);
++    if (init.query) {
++      for (const [key, value] of Object.entries(init.query)) {
++        url.searchParams.set(key, value);
++      }
++    }
++    const headers: Record<string, string> = {
++      authorization: this.authHeader,
++      accept: "application/json",
++    };
++    let body: string | undefined;
++    if (init.form) {
++      headers["content-type"] = "application/x-www-form-urlencoded";
++      const params = new URLSearchParams();
++      for (const [key, value] of Object.entries(init.form)) {
++        params.set(key, value);
++      }
++      body = params.toString();
++    }
++    const timeoutSignal = AbortSignal.timeout(init.timeoutMs ?? 20_000);
++    const signal = init.signal
++      ? AbortSignal.any([init.signal, timeoutSignal])
++      : timeoutSignal;
++
++    const response = await this.fetchImpl(url, {
++      method: init.method,
++      headers,
++      ...(body !== undefined ? { body } : {}),
++      signal,
++    });
++
++    const retryAfterRaw = response.headers.get("retry-after");
++    const retryAfterParsed = retryAfterRaw ? Number(retryAfterRaw) : NaN;
++    const retryAfterSeconds =
++      Number.isFinite(retryAfterParsed) && retryAfterParsed > 0
++        ? retryAfterParsed
++        : undefined;
++
++    let payload: ZulipApiEnvelope;
++    try {
++      payload = (await response.json()) as ZulipApiEnvelope;
++    } catch {
++      throw new ZulipApiError(
++        `Zulip returned an unreadable response (${response.status})`,
++        response.status,
++        { retryAfterSeconds },
++      );
++    }
++
++    if (!response.ok || payload.result === "error") {
++      const msg =
++        typeof payload.msg === "string" && payload.msg.trim()
++          ? payload.msg.trim()
++          : `Zulip API failed (${response.status})`;
++      const code =
++        typeof payload.code === "string" && payload.code.trim()
++          ? payload.code.trim()
++          : undefined;
++      throw new ZulipApiError(msg, response.status, {
++        code,
++        retryAfterSeconds,
++      });
++    }
++
++    return payload as T;
++  }
++
++  async verify(timeoutMs = 10_000): Promise<ZulipBotProfile> {
++    const data = await this.request<{
++      result: string;
++      user_id?: unknown;
++      email?: unknown;
++      full_name?: unknown;
++      is_bot?: unknown;
++      avatar_url?: unknown;
++    }>("/api/v1/users/me", {
++      method: "GET",
++      timeoutMs,
++    });
++    if (
++      typeof data.user_id !== "number" ||
++      !Number.isSafeInteger(data.user_id) ||
++      typeof data.email !== "string"
++    ) {
++      throw new ZulipApiError(
++        "Zulip /users/me response did not return a valid bot profile",
++        502,
++      );
++    }
++    return {
++      userId: data.user_id,
++      email: data.email,
++      fullName:
++        typeof data.full_name === "string" && data.full_name.trim()
++          ? data.full_name.trim()
++          : data.email,
++      isBot: data.is_bot === true,
++      avatarUrl:
++        typeof data.avatar_url === "string" && data.avatar_url.trim()
++          ? data.avatar_url.trim()
++          : null,
++    };
++  }
++
++  async listSubscriptions(timeoutMs = 15_000): Promise<ZulipSubscription[]> {
++    const data = await this.request<{
++      result: string;
++      subscriptions?: Array<{
++        stream_id?: unknown;
++        name?: unknown;
++        description?: unknown;
++        invite_only?: unknown;
++        is_archived?: unknown;
++      }>;
++    }>("/api/v1/users/me/subscriptions", {
++      method: "GET",
++      timeoutMs,
++    });
++    const list = Array.isArray(data.subscriptions) ? data.subscriptions : [];
++    const results: ZulipSubscription[] = [];
++    for (const sub of list) {
++      if (
++        typeof sub.stream_id !== "number" ||
++        !Number.isSafeInteger(sub.stream_id) ||
++        typeof sub.name !== "string" ||
++        sub.is_archived === true
++      ) {
++        continue;
++      }
++      results.push({
++        streamId: sub.stream_id,
++        name: sub.name,
++        description:
++          typeof sub.description === "string" ? sub.description.trim() : "",
++        isPrivate: sub.invite_only === true,
++      });
++    }
++    return results;
++  }
++
++  async registerQueue(signal?: AbortSignal): Promise<ZulipRegisteredQueue> {
++    const data = await this.request<{
++      result: string;
++      queue_id?: unknown;
++      last_event_id?: unknown;
++    }>("/api/v1/register", {
++      method: "POST",
++      form: {
++        event_types: JSON.stringify(["message"]),
++        apply_markdown: "false",
++        all_public_streams: "false",
++      },
++      timeoutMs: 25_000,
++      signal,
++    });
++    if (
++      typeof data.queue_id !== "string" ||
++      !data.queue_id ||
++      typeof data.last_event_id !== "number" ||
++      !Number.isSafeInteger(data.last_event_id)
++    ) {
++      throw new ZulipApiError(
++        "Zulip /register did not return a valid event queue",
++        502,
++      );
++    }
++    return {
++      queueId: data.queue_id,
++      lastEventId: data.last_event_id,
++    };
++  }
++
++  async getEvents(
++    queueId: string,
++    lastEventId: number,
++    signal?: AbortSignal,
++    timeoutMs = 95_000,
++  ): Promise<ZulipRawEvent[]> {
++    const data = await this.request<{
++      result: string;
++      events?: unknown;
++    }>("/api/v1/events", {
++      method: "GET",
++      query: {
++        queue_id: queueId,
++        last_event_id: String(lastEventId),
++      },
++      timeoutMs,
++      signal,
++    });
++    if (!Array.isArray(data.events)) return [];
++    const events: ZulipRawEvent[] = [];
++    for (const candidate of data.events) {
++      if (
++        candidate &&
++        typeof candidate === "object" &&
++        typeof (candidate as { id?: unknown }).id === "number" &&
++        typeof (candidate as { type?: unknown }).type === "string"
++      ) {
++        events.push(candidate as ZulipRawEvent);
++      }
++    }
++    return events;
++  }
++
++  async sendMessage(
++    target: ZulipMessageTarget,
++    content: string,
++    timeoutMs = 20_000,
++  ): Promise<{ id: string }> {
++    const form: Record<string, string> =
++      target.kind === "stream"
++        ? {
++            type: "stream",
++            to: String(target.streamId),
++            topic: target.topic,
++            content,
++          }
++        : {
++            type: "direct",
++            to: JSON.stringify(target.userIds),
++            content,
++          };
++    const data = await this.request<{
++      result: string;
++      id?: unknown;
++    }>("/api/v1/messages", {
++      method: "POST",
++      form,
++      timeoutMs,
++    });
++    if (
++      typeof data.id !== "number" &&
++      typeof data.id !== "string"
++    ) {
++      throw new ZulipApiError(
++        "Zulip /messages response did not include a message id",
++        502,
++      );
++    }
++    return { id: String(data.id) };
++  }
++
++  async editMessage(
++    messageId: number,
++    content: string,
++    timeoutMs = 20_000,
++  ): Promise<void> {
++    await this.request(`/api/v1/messages/${messageId}`, {
++      method: "PATCH",
++      form: { content },
++      timeoutMs,
++    });
++  }
++
++  async addReaction(
++    messageId: number,
++    emojiName: string,
++    timeoutMs = 10_000,
++  ): Promise<void> {
++    await this.request(`/api/v1/messages/${messageId}/reactions`, {
++      method: "POST",
++      form: { emoji_name: emojiName },
++      timeoutMs,
++    });
++  }
++
++  async removeReaction(
++    messageId: number,
++    emojiName: string,
++    timeoutMs = 10_000,
++  ): Promise<void> {
++    await this.request(`/api/v1/messages/${messageId}/reactions`, {
++      method: "DELETE",
++      form: { emoji_name: emojiName },
++      timeoutMs,
++    });
++  }
++}
+diff --git a/server/src/services/zulip/credentials.ts b/server/src/services/zulip/credentials.ts
+new file mode 100644
+index 00000000..956ece89
+--- /dev/null
++++ b/server/src/services/zulip/credentials.ts
+@@ -0,0 +1,61 @@
++import type { ChatProviderInventoryResult } from "../chat-provider-inventory.js";
++import { ZulipClient, normalizeZulipSiteUrl } from "./client.js";
++
++export interface VerifiedZulipIdentity {
++  providerAccountId: string;
++  providerAccountLabel: string;
++  botExternalId: string;
++  botUsername: string;
++  botLabel: string;
++}
++
++export async function verifyZulipCredentials(
++  credentials: Record<string, string>,
++  fetchImpl: typeof globalThis.fetch,
++  timeoutMs: number,
++): Promise<VerifiedZulipIdentity> {
++  const siteUrl = normalizeZulipSiteUrl(credentials.siteUrl ?? "");
++  const botEmail = credentials.botEmail?.trim() ?? "";
++  const apiKey = credentials.apiKey?.trim() ?? "";
++  const client = new ZulipClient({ siteUrl, botEmail, apiKey, fetchImpl });
++  const profile = await client.verify(timeoutMs);
++  return {
++    providerAccountId: siteUrl,
++    providerAccountLabel: new URL(siteUrl).host,
++    botExternalId: String(profile.userId),
++    botUsername: profile.email,
++    botLabel: profile.fullName,
++  };
++}
++
++export async function prepareZulipInventory(
++  credentials: Record<string, string>,
++  fetchImpl: typeof globalThis.fetch,
++): Promise<{
++  credentials: Record<string, string>;
++  inventory: ChatProviderInventoryResult;
++}> {
++  const siteUrl = normalizeZulipSiteUrl(credentials.siteUrl ?? "");
++  const client = new ZulipClient({
++    siteUrl,
++    botEmail: credentials.botEmail?.trim() ?? "",
++    apiKey: credentials.apiKey?.trim() ?? "",
++    fetchImpl,
++  });
++  const subscriptions = await client.listSubscriptions();
++  const inventory: ChatProviderInventoryResult = {
++    provider: "zulip",
++    resources: subscriptions.map((sub) => ({
++      providerResourceId: String(sub.streamId),
++      type: "channel",
++      label: `#${sub.name}`,
++      providerUrl: `${siteUrl}/#narrow/channel/${sub.streamId}`,
++      metadata: {
++        description: sub.description,
++        private: sub.isPrivate,
++        source: "provider_inventory",
++      },
++    })),
++  };
++  return { credentials, inventory };
++}
+diff --git a/server/src/services/zulip/receiver.ts b/server/src/services/zulip/receiver.ts
+new file mode 100644
+index 00000000..b1ed5c91
+--- /dev/null
++++ b/server/src/services/zulip/receiver.ts
+@@ -0,0 +1,259 @@
++import { and, eq, sql } from "drizzle-orm";
++import type { Db } from "@paperclipai/db";
++import { chatEndpoints, toolConnections } from "@paperclipai/db";
++import { logger } from "../../middleware/logger.js";
++import { redactSensitiveText } from "../../redaction.js";
++import { ZulipApiError, type ZulipClient, type ZulipRawMessage } from "./client.js";
++
++const ZULIP_RECEIVER_INITIAL_BACKOFF_MS = 1_000;
++const ZULIP_RECEIVER_MAX_BACKOFF_MS = 30_000;
++
++export interface ZulipReceiverOptions {
++  client: ZulipClient;
++  endpointId: string;
++  botUserId: string;
++  assertOwned: () => Promise<boolean>;
++  onMessage: (raw: ZulipRawMessage, flags: string[]) => Promise<void>;
++  onFatalError?: (status: number, message: string) => void | Promise<void>;
++}
++
++/**
++ * Lease-guarded Zulip long-polling event queue receiver.
++ *
++ * Zulip streams events via `POST /api/v1/register` + `GET /api/v1/events`,
++ * requiring no inbound HTTPS webhook URL. `lastEventId` advances only after
++ * Paperclip's inbound callback resolves for each event.
++ */
++export class ZulipReceiver {
++  private readonly client: ZulipClient;
++  private readonly endpointId: string;
++  private readonly botUserId: string;
++  private readonly assertOwned: () => Promise<boolean>;
++  private readonly onMessage: (
++    raw: ZulipRawMessage,
++    flags: string[],
++  ) => Promise<void>;
++  private readonly onFatalError?: (
++    status: number,
++    message: string,
++  ) => void | Promise<void>;
++  private abortController: AbortController | null = null;
++  private task: Promise<void> | null = null;
++
++  constructor(options: ZulipReceiverOptions) {
++    this.client = options.client;
++    this.endpointId = options.endpointId;
++    this.botUserId = options.botUserId;
++    this.assertOwned = options.assertOwned;
++    this.onMessage = options.onMessage;
++    this.onFatalError = options.onFatalError;
++  }
++
++  start(): void {
++    if (this.task) return;
++    const abort = new AbortController();
++    this.abortController = abort;
++    this.task = this.run(abort.signal).finally(() => {
++      if (this.abortController === abort) {
++        this.abortController = null;
++      }
++      this.task = null;
++    });
++  }
++
++  async stop(): Promise<void> {
++    this.abortController?.abort();
++    const pending = this.task;
++    if (pending) {
++      await pending.catch(() => undefined);
++    }
++  }
++
++  private async waitBackoff(ms: number, signal: AbortSignal): Promise<void> {
++    if (signal.aborted || ms <= 0) return;
++    await new Promise<void>((resolve) => {
++      let settled = false;
++      const finish = () => {
++        if (settled) return;
++        settled = true;
++        clearTimeout(timer);
++        signal.removeEventListener("abort", finish);
++        resolve();
++      };
++      const timer = setTimeout(finish, ms);
++      timer.unref?.();
++      signal.addEventListener("abort", finish, { once: true });
++    });
++  }
++
++  private async run(signal: AbortSignal): Promise<void> {
++    let queueId: string | null = null;
++    let lastEventId = -1;
++    let failureStreak = 0;
++
++    while (!signal.aborted) {
++      try {
++        const owned = await this.assertOwned();
++        if (!owned || signal.aborted) return;
++
++        if (!queueId) {
++          const registered = await this.client.registerQueue(signal);
++          if (signal.aborted) return;
++          queueId = registered.queueId;
++          lastEventId = registered.lastEventId;
++        }
++
++        const events = await this.client.getEvents(queueId, lastEventId, signal);
++        if (signal.aborted) return;
++
++        failureStreak = 0;
++        for (const event of events) {
++          if (signal.aborted) return;
++          const stillOwned = await this.assertOwned();
++          if (!stillOwned || signal.aborted) return;
++
++          if (
++            event.type === "message" &&
++            event.message &&
++            String(event.message.sender_id) !== this.botUserId
++          ) {
++            await this.onMessage(event.message, event.flags ?? []);
++          }
++          if (event.id > lastEventId) {
++            lastEventId = event.id;
++          }
++        }
++      } catch (error) {
++        if (signal.aborted) return;
++        if (error instanceof ZulipApiError) {
++          if (error.code === "BAD_EVENT_QUEUE_ID") {
++            queueId = null;
++            continue;
++          }
++          if (error.status === 401 || error.status === 403) {
++            await this.onFatalError?.(
++              error.status,
++              redactSensitiveText(error.message),
++            );
++            return;
++          }
++          failureStreak = Math.min(failureStreak + 1, 8);
++          const delayMs = error.retryAfterSeconds
++            ? error.retryAfterSeconds * 1_000
++            : Math.min(
++                ZULIP_RECEIVER_MAX_BACKOFF_MS,
++                ZULIP_RECEIVER_INITIAL_BACKOFF_MS * 2 ** (failureStreak - 1),
++              );
++          logger.warn(
++            {
++              endpointId: this.endpointId,
++              status: error.status,
++              code: error.code,
++              failureStreak,
++            },
++            "Zulip event queue poll returned an API error; backing off",
++          );
++          await this.waitBackoff(delayMs, signal);
++          continue;
++        }
++
++        failureStreak = Math.min(failureStreak + 1, 8);
++        const delayMs = Math.min(
++          ZULIP_RECEIVER_MAX_BACKOFF_MS,
++          ZULIP_RECEIVER_INITIAL_BACKOFF_MS * 2 ** (failureStreak - 1),
++        );
++        logger.warn(
++          {
++            endpointId: this.endpointId,
++            failureStreak,
++            error: redactSensitiveText(
++              error instanceof Error ? error.message : String(error),
++            ),
++          },
++          "Zulip event queue poll failed; backing off",
++        );
++        await this.waitBackoff(delayMs, signal);
++      }
++    }
++  }
++}
++
++export async function handleZulipFatalError<
++  TContext extends {
++    credentialFingerprint: string;
++    generation: number;
++  },
++>(
++  db: Db,
++  input: {
++    endpointId: string;
++    status: number;
++    description: string;
++    context: TContext;
++    runtimeCallbackEndpoint: (
++      tx: Parameters<Parameters<Db["transaction"]>[0]>[0],
++      endpointId: string,
++      context: TContext,
++      allowedStatuses: Array<typeof chatEndpoints.$inferSelect.status>,
++    ) => Promise<typeof chatEndpoints.$inferSelect | null>;
++    notifyChatReceiver: (
++      tx: Parameters<Parameters<Db["transaction"]>[0]>[0],
++      endpoint: typeof chatEndpoints.$inferSelect,
++    ) => Promise<void>;
++    invalidateRuntime: (
++      endpointId: string,
++      expectedContext?: TContext,
++    ) => Promise<boolean>;
++  },
++): Promise<void> {
++  const message =
++    input.status === 401 || input.status === 403
++      ? "Zulip rejected the bot credentials. Reconnect with a valid Zulip bot email and API key."
++      : `Zulip event queue failed (${input.status}): ${input.description}. Reconnect this bot in Settings.`;
++  const shouldInvalidate = await db.transaction(async (tx) => {
++    const endpoint = await input.runtimeCallbackEndpoint(
++      tx,
++      input.endpointId,
++      input.context,
++      ["verifying", "active", "attention"],
++    );
++    if (!endpoint) return false;
++    await input.notifyChatReceiver(tx, endpoint);
++    const setupGeneration = (
++      endpoint.setup as { runtimeGeneration?: unknown } | null | undefined
++    )?.runtimeGeneration;
++    const nextGeneration =
++      typeof setupGeneration === "number" &&
++      Number.isSafeInteger(setupGeneration) &&
++      setupGeneration >= 1
++        ? setupGeneration + 1
++        : input.context.generation + 1;
++    const generationPatch = JSON.stringify({
++      runtimeGeneration: nextGeneration,
++    });
++    await tx
++      .update(chatEndpoints)
++      .set({
++        status: "attention",
++        healthMessage: message,
++        lastError: message,
++        setup: sql`${chatEndpoints.setup} || ${generationPatch}::jsonb`,
++        updatedAt: new Date(),
++      })
++      .where(and(eq(chatEndpoints.id, endpoint.id), eq(chatEndpoints.companyId, endpoint.companyId)));
++    await tx
++      .update(toolConnections)
++      .set({
++        status: "disabled",
++        enabled: false,
++        healthStatus: "failed",
++        healthMessage: message,
++        lastError: message,
++        updatedAt: new Date(),
++      })
++      .where(eq(toolConnections.id, endpoint.connectionId));
++    return true;
++  });
++  if (!shouldInvalidate) return;
++  void input.invalidateRuntime(input.endpointId, input.context).catch(() => undefined);
++}
+diff --git a/ui/public/brands/apps/manifest.json b/ui/public/brands/apps/manifest.json
+index 5544cced..bf9f1a98 100644
+--- a/ui/public/brands/apps/manifest.json
++++ b/ui/public/brands/apps/manifest.json
+@@ -659,6 +659,12 @@
+       "catalogVisible": false,
+       "localAsset": "/brands/apps/monday.png",
+       "darkAsset": "/brands/apps/monday-dark.png"
++    },
++    {
++      "slug": "zulip",
++      "provider": "Zulip",
++      "catalogVisible": true,
++      "localAsset": "/brands/apps/zulip.svg"
+     }
+   ]
+ }
+diff --git a/ui/public/brands/apps/zulip.svg b/ui/public/brands/apps/zulip.svg
+new file mode 100644
+index 00000000..c2f1a425
+--- /dev/null
++++ b/ui/public/brands/apps/zulip.svg
+@@ -0,0 +1,4 @@
++<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">
++  <circle cx="12" cy="12" r="11" fill="#6492FE"/>
++  <path d="M7.5 7.5H16.5L9.8 14.5H16.5V16.5H7.5L14.2 9.5H7.5V7.5Z" fill="#FFFFFF"/>
++</svg>
+diff --git a/ui/src/api/chatEndpoints.ts b/ui/src/api/chatEndpoints.ts
+index a640a8e3..209cb9ac 100644
+--- a/ui/src/api/chatEndpoints.ts
++++ b/ui/src/api/chatEndpoints.ts
+@@ -21,7 +21,7 @@ export type {
+ } from "@paperclipai/shared";
+ 
+ export type ChatProvider =
+-  "slack" | "github" | "discord" | "microsoft-teams" | "telegram" | "agentmail" | "imessage-photon" | "speko";
++  "slack" | "github" | "discord" | "microsoft-teams" | "telegram" | "agentmail" | "imessage-photon" | "speko" | "zulip";
+ export type ChatEndpointStatus =
+   | "draft"
+   | "verifying"
+diff --git a/ui/src/components/chat/AgentChannelsPanel.tsx b/ui/src/components/chat/AgentChannelsPanel.tsx
+index 187faa42..a56b2cf1 100644
+--- a/ui/src/components/chat/AgentChannelsPanel.tsx
++++ b/ui/src/components/chat/AgentChannelsPanel.tsx
+@@ -16,6 +16,7 @@ const providerNames: Record<ChatProvider, string> = {
+   telegram: "Telegram",
+   "imessage-photon": "iMessage Photon",
+   agentmail: "AgentMail",
++  zulip: "Zulip",
+ };
+ 
+ export function AgentChannelsPanel({
+diff --git a/ui/src/components/chat/ExternallyConnectedTaskBanner.tsx b/ui/src/components/chat/ExternallyConnectedTaskBanner.tsx
+index bb92647d..e458fba2 100644
+--- a/ui/src/components/chat/ExternallyConnectedTaskBanner.tsx
++++ b/ui/src/components/chat/ExternallyConnectedTaskBanner.tsx
+@@ -41,6 +41,7 @@ const providerNames: Record<ChatProvider, string> = {
+   telegram: "Telegram",
+   agentmail: "AgentMail",
+   "imessage-photon": "iMessage Photon",
++  zulip: "Zulip",
+ };
+ 
+ type PublicationFeedback = {
+diff --git a/ui/src/pages/apps/chat/ChatEndpointDetail.tsx b/ui/src/pages/apps/chat/ChatEndpointDetail.tsx
+index d26e6b75..ae098224 100644
+--- a/ui/src/pages/apps/chat/ChatEndpointDetail.tsx
++++ b/ui/src/pages/apps/chat/ChatEndpointDetail.tsx
+@@ -78,6 +78,7 @@ const providerNames: Record<ChatProvider, string> = {
+   "microsoft-teams": "Microsoft Teams",
+   telegram: "Telegram",
+   "imessage-photon": "iMessage Photon",
++  zulip: "Zulip",
+ };
+ 
+ const providerLifecycleGuidance: Record<
+@@ -123,6 +124,12 @@ const providerLifecycleGuidance: Record<
+     remove:
+       "Paperclip archives the endpoint and queues durable removal of its Telegram webhook and command menu. After Telegram confirms that cleanup, Paperclip retires the saved token. The BotFather bot and its chat memberships remain until you remove them in Telegram.",
+   },
++  zulip: {
++    reconnect:
++      "Reconnect verifies this same Zulip bot and refreshes its subscribed stream list. Existing stream permissions and task history remain.",
++    remove:
++      "Paperclip archives the endpoint, stops its Zulip event queue receiver, and retires its saved API key. The bot account and streams remain in Zulip until you remove them there.",
++  },
+ };
+ 
+ const activityKindLabels: Record<ChatActivityItem["kind"], string> = {
+@@ -540,7 +547,7 @@ function Settings({
+                 />
+               </div>
+             ))}
+-            {endpoint.provider === "slack" && (
++            {(endpoint.provider === "slack" || endpoint.provider === "zulip") && (
+               <p className="py-3 text-sm text-muted-foreground">
+                 Invite {endpoint.assignedAgentName} to a channel to add it
+               </p>
+@@ -563,7 +570,7 @@ function Settings({
+               updateEndpoint.mutate({ allowDirectMessages })
+             }
+           />
+-          {endpoint.provider === "slack" && (
++          {(endpoint.provider === "slack" || endpoint.provider === "zulip") && (
+             <SettingToggle
+               label="Require at-mention"
+               detail="Only respond to messages that @mention this bot, including thread replies and direct messages. Direct messages must also be allowed above."
+@@ -1349,7 +1356,7 @@ function Activity({
+               {` ${providerNames[endpoint.provider]}`}. Existing Paperclip tasks
+               remain available.{" "}
+               {providerLifecycleGuidance[endpoint.provider].remove}
+-              {endpoint.provider === "slack" && (
++              {(endpoint.provider === "slack" || endpoint.provider === "zulip") && (
+                 <> <a
+                   href={endpoint.setup?.slackRegistration?.managementUrl ?? "https://api.slack.com/apps"}
+                   target="_blank"
+diff --git a/ui/src/pages/apps/chat/ChatEndpointSetup.tsx b/ui/src/pages/apps/chat/ChatEndpointSetup.tsx
+index fae0c99b..5cac6e99 100644
+--- a/ui/src/pages/apps/chat/ChatEndpointSetup.tsx
++++ b/ui/src/pages/apps/chat/ChatEndpointSetup.tsx
+@@ -59,6 +59,7 @@ const providerNames: Record<ChatProvider, string> = {
+   "microsoft-teams": "Microsoft Teams",
+   telegram: "Telegram",
+   "imessage-photon": "iMessage Photon",
++  zulip: "Zulip",
+ };
+ 
+ const knownProviders = new Set(Object.keys(providerNames));
+@@ -889,6 +890,43 @@ function ProviderConnectStep({
+     2,
+   );
+   if (provider === "imessage-photon") return <PhotonConnectStep endpoint={endpoint} agentName={agentName} repairing={repairing} pending={pending} onAction={onAction} />;
++  if (provider === "zulip") {
++    return (
++      <div className="space-y-5">
++        <div>
++          <h1 className="text-xl font-bold">Connect {agentName} to Zulip</h1>
++          <p className="mt-1 text-sm text-muted-foreground">
++            {repairing
++              ? "Reconnect verifies this same Zulip bot and refreshes its subscribed stream list. Leave fields blank to reuse saved credentials."
++              : "Create a generic bot in Zulip, subscribe it to the streams it should monitor, and enter its credentials below."}
++          </p>
++        </div>
++        <ol className="list-decimal space-y-2 pl-5 text-sm">
++          <li>In Zulip, open Personal settings &rarr; Bots and add a Generic bot.</li>
++          <li>Subscribe the bot to any streams where people will talk to this agent.</li>
++          <li>Copy the Zulip server URL, bot email, and bot API key below.</li>
++        </ol>
++        {field("siteUrl", "Zulip server URL", "text")}
++        {field("botEmail", "Bot email", "text")}
++        {field("apiKey", "Bot API key")}
++        <Button
++          disabled={
++            (!repairing &&
++              (!credentials.siteUrl ||
++                !credentials.botEmail ||
++                !credentials.apiKey)) ||
++            pending
++          }
++          onClick={() =>
++            onAction(repairing ? "reconnect" : "configure", credentials)
++          }
++        >
++          {pending && <Loader2 className="h-4 w-4 animate-spin" />}
++          {repairing ? "Reconnect Zulip bot" : "Connect Zulip bot"}
++        </Button>
++      </div>
++    );
++  }
+   if (provider === "discord") {
+     const applicationId = credentials.applicationId?.trim() ?? "";
+     const guildId = credentials.guildId?.trim() ?? "";
+@@ -1853,7 +1891,13 @@ function TryStep({
+                 `Mention ${botMention} in the post.`,
+                 "Reply once beneath the post.",
+               ]
+-            : [
++            : provider === "zulip"
++              ? [
++                  "Open a subscribed Zulip stream topic or send a direct message to the bot.",
++                  `Mention @**${botLabel ?? agentName}** in a stream topic.`,
++                  "Reply once in that same topic to continue the conversation.",
++                ]
++              : [
+                 `Open a channel and invite ${botMention} if needed.`,
+                 `Mention ${botMention} in a new channel message.`,
+                 `Reply once in ${agentName}'s thread.`,
+diff --git a/ui/src/pages/apps/chat/ChatIdentityConfirm.tsx b/ui/src/pages/apps/chat/ChatIdentityConfirm.tsx
+index 57009017..64b5ac2c 100644
+--- a/ui/src/pages/apps/chat/ChatIdentityConfirm.tsx
++++ b/ui/src/pages/apps/chat/ChatIdentityConfirm.tsx
+@@ -17,6 +17,7 @@ const providerNames: Record<ChatProvider, string> = {
+   telegram: "Telegram",
+   agentmail: "AgentMail",
+   "imessage-photon": "iMessage Photon",
++  zulip: "Zulip",
+ };
+ 
+ export function ChatIdentityConfirm() {
