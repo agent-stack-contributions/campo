@@ -168,6 +168,37 @@ hermes:
 Running `./campo host apply` writes `mcp_servers` into each profile's `config.yaml` and
 keeps it across upgrades.
 
+## Connecting Zulip channels
+
+Enable `zulip:` in your host YAML to connect Hermes identities to an existing Zulip
+workspace for human-to-agent direct messages and mixed human-and-agent channels:
+
+```yaml
+zulip:
+  enabled: true
+  url: https://zulip.example.internal
+  streams: [engineering, architecture]
+  allowed_users: [owner@example.com]
+  chatmode: oncall
+  dm_policy: allowlist
+  allow_agent_mentions: true
+```
+
+Add `zulip: { email: <bot-email> }` under each participating entry in `hermes.profiles`,
+and store that bot's `ZULIP_API_KEY=...` inside the profile's `0600` `env_file` instead
+of putting secrets in YAML. `./campo host apply` configures quiet Zulip display
+defaults, isolates Hermes session state per Zulip topic, sets
+`ZULIP_REQUIRE_MENTION=true` for `oncall` mode so bots wait for `@mention` in shared
+channels, and adds sibling Zulip-enabled bot emails to `ZULIP_GROUP_ALLOW_FROM` when
+`allow_agent_mentions` stays true while limiting direct messages to `allowed_users`.
+
+If Hermes runs directly on the host (`hermes.runtime: host`), install the Zulip platform
+adapter (`niyazmft/zulip-hermes-integration`) into `~/.hermes/plugins/platforms/zulip`
+(or each profile's `plugins/platforms/zulip` folder). Container mode
+(`hermes.runtime: container`) bundles this adapter inside `hermes-managed`. Run
+`./campo host doctor ~/campo-host.yml` to check Zulip reachability, plugin files, and
+profile environment files.
+
 ## Upgrades and secret preservation
 
 To upgrade Paperclip or apply YAML edits:

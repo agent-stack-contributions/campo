@@ -56,6 +56,52 @@ def _git_token_present(config: HostConfig) -> tuple[bool, str]:
     return False, "no token_env or token_file configured"
 
 
+def _doctor_zulip_profiles(config: HostConfig) -> list[CheckResult]:
+    checks: list[CheckResult] = []
+    shared_plugin = Path.home() / ".hermes" / "plugins" / "platforms" / "zulip"
+    for profile in config.hermes.profiles:
+        if profile.zulip is None or not profile.zulip.enabled:
+            continue
+        if config.hermes.runtime == "host":
+            profile_plugin = (
+                config.state_dir
+                / "hermes"
+                / profile.id
+                / "plugins"
+                / "platforms"
+                / "zulip"
+            )
+            plugin_ok = profile_plugin.is_dir() or shared_plugin.is_dir()
+            checks.append(
+                CheckResult(
+                    f"zulip:{profile.id}",
+                    f"plugin ({profile.zulip.email})",
+                    plugin_ok,
+                    "installed" if plugin_ok else f"missing ({profile_plugin})",
+                    ""
+                    if plugin_ok
+                    else (
+                        "Install niyazmft/zulip-hermes-integration into "
+                        "plugins/platforms/zulip or switch to hermes.runtime: container."
+                    ),
+                )
+            )
+        if profile.env_file is not None:
+            env_ok = profile.env_file.is_file()
+            checks.append(
+                CheckResult(
+                    f"zulip:{profile.id}:env",
+                    f"credentials ({profile.env_file.name})",
+                    env_ok,
+                    "present" if env_ok else f"missing ({profile.env_file})",
+                    ""
+                    if env_ok
+                    else "Create the 0600 profile env_file holding ZULIP_API_KEY.",
+                )
+            )
+    return checks
+
+
 def run_doctor(config: HostConfig) -> list[CheckResult]:
     """Check Docker, Paperclip, each Hermes identity, and optional Git provider auth."""
     results: list[CheckResult] = []
@@ -127,6 +173,7 @@ def run_doctor(config: HostConfig) -> list[CheckResult]:
                 else "Verify the Zulip server is running and reachable from this host.",
             )
         )
+        results.extend(_doctor_zulip_profiles(config))
     if config.git_provider.kind != "none":
         tok_ok, tok_detail = _git_token_present(config)
         results.append(

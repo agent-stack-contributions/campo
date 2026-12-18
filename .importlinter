@@ -7,6 +7,7 @@ type = forbidden
 source_modules =
     control_plane.advisory
     control_plane.catalog
+    control_plane.chat
     control_plane.common
     control_plane.delivery
     control_plane.git_access

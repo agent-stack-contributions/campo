@@ -1,0 +1,207 @@
+"""Tests for shared Zulip configuration and connected-host Zulip integration."""
+
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from control_plane.chat.zulip import QUIET_ZULIP_DISPLAY, apply_zulip_config
+from control_plane.host import cli, config, render
+from control_plane.sandbox import board_chat
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _write_yaml(path: Path, data: dict[str, Any]) -> Path:
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    return path
+
+
+def _host_with_zulip(
+    tmp_path: Path, *, runtime: str = "host", allow_agent_mentions: bool = True
+) -> dict[str, Any]:
+    return {
+        "name": "dev-vm",
+        "state_dir": str(tmp_path / "state"),
+        "zulip": {
+            "enabled": True,
+            "url": "https://zulip.example.internal/",
+            "streams": ["engineering", "architecture"],
+            "allowed_users": ["stefan@example.com"],
+            "chatmode": "oncall",
+            "dm_policy": "allowlist",
+            "allow_agent_mentions": allow_agent_mentions,
+        },
+        "hermes": {
+            "runtime": runtime,
+            "executable": "hermes",
+            "profiles": [
+                {
+                    "id": "lead",
+                    "name": "Lead Engineer",
+                    "role": "lead",
+                    "port": 8642,
+                    "model": {"provider": "openai-codex", "name": "gpt-5.4"},
+                    "env_file": "lead.env",
+                    "zulip": {
+                        "email": "lead-bot@zulip.example.internal",
+                        "home_channel": "engineering",
+                    },
+                },
+                {
+                    "id": "reviewer",
+                    "name": "Reviewer",
+                    "role": "reviewer",
+                    "port": 8643,
+                    "model": {
+                        "provider": "claude-subscription",
+                        "name": "claude-opus-4-6",
+                    },
+                    "env_file": "reviewer.env",
+                    "zulip": {
+                        "email": "reviewer-bot@zulip.example.internal",
+                        "streams": ["architecture"],
+                    },
+                },
+                {
+                    "id": "worker",
+                    "name": "Background Worker",
+                    "role": "engineer",
+                    "port": 8644,
+                    "model": {"provider": "openai-codex", "name": "gpt-5.4"},
+                },
+            ],
+        },
+    }
+
+
+def test_shared_board_chat_reexport_and_apply_zulip_config() -> None:
+    assert board_chat.QUIET_ZULIP_DISPLAY == QUIET_ZULIP_DISPLAY
+    cfg: dict[str, Any] = {"plugins": {"enabled": ["memory"]}, "display": {}}
+    apply_zulip_config(cfg)
+    assert cfg["plugins"]["enabled"] == ["memory", "zulip"]
+    assert cfg["gateway"]["platforms"]["zulip"]["enabled"] is True
+    assert cfg["display"]["platforms"]["zulip"] == QUIET_ZULIP_DISPLAY
+
+
+def test_host_zulip_renders_host_systemd_and_container_compose(
+    tmp_path: Path,
+) -> None:
+    raw = _host_with_zulip(tmp_path, runtime="host", allow_agent_mentions=True)
+    cfg = config.load(_write_yaml(tmp_path / "host.yml", raw))
+    rendered = render.render_all(
+        cfg, systemd_dir=tmp_path / "systemd", repo_root=REPO_ROOT
+    )
+
+    lead_cfg = yaml.safe_load(
+        (cfg.state_dir / "hermes" / "lead" / "config.yaml").read_text(encoding="utf-8")
+    )
+    assert lead_cfg["plugins"]["enabled"] == ["zulip"]
+    assert lead_cfg["display"]["platforms"]["zulip"] == QUIET_ZULIP_DISPLAY
+
+    worker_cfg = yaml.safe_load(
+        (cfg.state_dir / "hermes" / "worker" / "config.yaml").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert "plugins" not in worker_cfg
+
+    lead_unit = (tmp_path / "systemd" / rendered["systemd_units"][0]).read_text(
+        encoding="utf-8"
+    )
+    assert "ZULIP_SITE=https://zulip.example.internal" in lead_unit
+    assert "ZULIP_EMAIL=lead-bot@zulip.example.internal" in lead_unit
+    assert "ZULIP_STREAMS=engineering,architecture" in lead_unit
+    assert (
+        "ZULIP_GROUP_ALLOW_FROM=stefan@example.com,reviewer-bot@zulip.example.internal"
+        in lead_unit
+    )
+    assert "ZULIP_ALLOWED_USERS=stefan@example.com" in lead_unit
+    assert "ZULIP_REQUIRE_MENTION=true" in lead_unit
+    assert "ZULIP_HOME_CHANNEL=engineering" in lead_unit
+
+    worker_unit = (tmp_path / "systemd" / rendered["systemd_units"][2]).read_text(
+        encoding="utf-8"
+    )
+    assert "ZULIP_SITE=https://zulip.example.internal" in worker_unit
+    assert "ZULIP_EMAIL" not in worker_unit
+
+    # Container mode and allow_agent_mentions=False omit sibling bots from allowlist.
+    raw_container = _host_with_zulip(
+        tmp_path, runtime="container", allow_agent_mentions=False
+    )
+    cfg_container = config.load(_write_yaml(tmp_path / "container.yml", raw_container))
+    rendered_c = render.render_all(cfg_container, repo_root=REPO_ROOT)
+    compose = yaml.safe_load(
+        Path(rendered_c["hermes_compose"]).read_text(encoding="utf-8")
+    )
+    rev_env = compose["services"]["hermes-reviewer"]["environment"]
+    assert rev_env["ZULIP_STREAMS"] == "architecture"
+    assert rev_env["ZULIP_GROUP_ALLOW_FROM"] == "stefan@example.com"
+
+
+@pytest.mark.parametrize(
+    ("mutator", "match"),
+    [
+        (
+            lambda d: d["hermes"]["profiles"][0]["zulip"].update(api_key="secret"),
+            "api_key is not allowed",
+        ),
+        (
+            lambda d: d["hermes"]["profiles"][1]["zulip"].update(
+                email="lead-bot@zulip.example.internal"
+            ),
+            "duplicate hermes profile zulip email",
+        ),
+        (
+            lambda d: d.update(zulip={"enabled": False}),
+            "top-level zulip.enabled is false",
+        ),
+        (
+            lambda d: d["zulip"].update(chatmode="whisper"),
+            "zulip.chatmode must be one of",
+        ),
+    ],
+)
+def test_host_zulip_validation_rejects_bad_configs(
+    tmp_path: Path, mutator: Any, match: str
+) -> None:
+    raw = _host_with_zulip(tmp_path)
+    mutator(raw)
+    with pytest.raises(ValueError, match=match):
+        config.load(_write_yaml(tmp_path / "bad.yml", raw))
+
+
+def test_host_doctor_checks_zulip_plugin_and_env_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    raw = _host_with_zulip(tmp_path, runtime="host")
+    cfg = config.load(_write_yaml(tmp_path / "doctor.yml", raw))
+    render.render_all(cfg, systemd_dir=tmp_path / "systemd", repo_root=REPO_ROOT)
+
+    monkeypatch.setattr(shutil, "which", lambda _exe: "/usr/bin/true")
+    monkeypatch.setattr(cli, "_http_health", lambda _url: (True, "ok"))
+    monkeypatch.setattr(cli, "_tcp_open", lambda _host, _port: True)
+
+    before = {c.component: c for c in cli.run_doctor(cfg)}
+    assert before["zulip:lead"].ok is False
+    assert before["zulip:lead:env"].ok is False
+
+    (cfg.state_dir / "hermes" / "lead" / "plugins" / "platforms" / "zulip").mkdir(
+        parents=True
+    )
+    (tmp_path / "lead.env").write_text("ZULIP_API_KEY=dummy\n", encoding="utf-8")
+    (cfg.state_dir / "hermes" / "reviewer" / "plugins" / "platforms" / "zulip").mkdir(
+        parents=True
+    )
+    (tmp_path / "reviewer.env").write_text("ZULIP_API_KEY=dummy\n", encoding="utf-8")
+
+    after = {c.component: c for c in cli.run_doctor(cfg)}
+    assert after["zulip:lead"].ok is True
+    assert after["zulip:lead:env"].ok is True
+    assert after["zulip:reviewer"].ok is True

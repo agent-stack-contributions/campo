@@ -56,8 +56,11 @@ hermes:
       instructions: >-
         Break goals into clear Paperclip tasks, coordinate pull requests, and route
         completed work for independent review.
-      # Optional 0600 env file with extra provider or chat credentials for this profile:
+      # Optional 0600 env file with extra provider or Zulip credentials (ZULIP_API_KEY):
       # env_file: ~/.config/campo/lead.env
+      # Optional Zulip bot identity for this profile:
+      # zulip:
+      #   email: lead-bot@zulip.example.internal
       # Optional read-only HTTP MCP servers (such as Priors role mixtures):
       # mcp_servers:
       #   priors:
@@ -76,11 +79,18 @@ hermes:
         Review pull requests against repository standards, check tests and security
         boundaries, and request changes when evidence is incomplete.
       # env_file: ~/.config/campo/reviewer.env
+      # zulip:
+      #   email: reviewer-bot@zulip.example.internal
 
 # Optional: point Hermes profiles at an existing Zulip server (disabled by default).
 zulip:
   enabled: false
   # url: https://zulip.example.internal
+  # streams: [engineering, architecture]
+  # allowed_users: [you@example.com]
+  # chatmode: oncall
+  # dm_policy: allowlist
+  # allow_agent_mentions: true
 
 # Connect to an external Git host instead of self-hosting Forgejo.
 git_provider:
