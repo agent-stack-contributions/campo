@@ -226,6 +226,7 @@ def test_host_zulip_defaults_to_paperclip_ingress_and_disables_hermes_plugin(
                     pz.pop(key, None)
         raw["paperclip"] = {"port": 3100, "company_id": "company-1"}
         raw["hermes"]["profiles"][0]["paperclip"] = {"agent_id": "agent-lead"}
+        raw["hermes"]["profiles"][0]["zulip"]["env_file"] = "lead-zulip.env"
         raw["hermes"]["profiles"][1]["paperclip"] = {"agent_id": "agent-rev"}
         return raw
 
@@ -248,16 +249,22 @@ def test_host_zulip_defaults_to_paperclip_ingress_and_disables_hermes_plugin(
         encoding="utf-8"
     )
     assert "ZULIP_" not in lead_unit
+    assert "lead.env" in lead_unit
+    assert "lead-zulip.env" not in lead_unit
 
-    # Container mode also omits ZULIP_* env vars and Zulip plugin under Paperclip ingress.
+    # Container mode also omits ZULIP_* env vars, Zulip plugin, and host-only zulip.env_file.
     raw_c = _paperclip_raw("container")
     cfg_c = config.load(_write_yaml(tmp_path / "paperclip-c.yml", raw_c))
     rendered_c = render.render_all(cfg_c, repo_root=REPO_ROOT)
     compose = yaml.safe_load(
         Path(rendered_c["hermes_compose"]).read_text(encoding="utf-8")
     )
-    for key in compose["services"]["hermes-lead"]["environment"]:
+    lead_service = compose["services"]["hermes-lead"]
+    for key in lead_service["environment"]:
         assert not key.startswith("ZULIP_")
+    env_files_text = " ".join(str(p) for p in lead_service.get("env_file", []))
+    assert "lead.env" in env_files_text
+    assert "lead-zulip.env" not in env_files_text
 
 
 def test_host_zulip_paperclip_ingress_requires_agent_and_company_ids(
@@ -340,3 +347,40 @@ def test_host_zulip_paperclip_ingress_rejects_hermes_only_fields(
     mutator(raw)
     with pytest.raises(ValueError, match=match):
         config.load(_write_yaml(tmp_path / "bad-paperclip-zulip.yml", raw))
+
+
+def test_host_zulip_env_file_credential_boundary_validation(tmp_path: Path) -> None:
+    def _paperclip_raw() -> dict[str, Any]:
+        raw = _host_with_zulip(tmp_path, ingress="paperclip")
+        for key in ("streams", "allowed_users", "allow_agent_mentions", "home_channel"):
+            raw["zulip"].pop(key, None)
+        for prof in raw["hermes"]["profiles"]:
+            pz = prof.get("zulip")
+            if isinstance(pz, dict):
+                for key in ("streams", "allowed_users", "home_channel"):
+                    pz.pop(key, None)
+        raw["paperclip"] = {"port": 3100, "company_id": "company-1"}
+        raw["hermes"]["profiles"][0]["paperclip"] = {"agent_id": "agent-lead"}
+        raw["hermes"]["profiles"][1]["paperclip"] = {"agent_id": "agent-rev"}
+        return raw
+
+    # Rejects reusing own runtime env_file.
+    own = _paperclip_raw()
+    own["hermes"]["profiles"][0]["zulip"]["env_file"] = "lead.env"
+    with pytest.raises(ValueError, match="separate host-only file"):
+        config.load(_write_yaml(tmp_path / "same-env.yml", own))
+
+    # Rejects reusing another profile's runtime env_file.
+    peer = _paperclip_raw()
+    peer["hermes"]["profiles"][0]["zulip"]["env_file"] = "reviewer.env"
+    with pytest.raises(ValueError, match="separate host-only file"):
+        config.load(_write_yaml(tmp_path / "peer-env.yml", peer))
+
+    # Rejects zulip.env_file under legacy `ingress: hermes`.
+    hermes_raw = _host_with_zulip(tmp_path, ingress="hermes")
+    hermes_raw["hermes"]["profiles"][0]["zulip"]["env_file"] = "lead-zulip.env"
+    with pytest.raises(
+        ValueError,
+        match=r"zulip\.env_file is only supported with zulip\.ingress: 'paperclip'",
+    ):
+        config.load(_write_yaml(tmp_path / "hermes-zulip-env.yml", hermes_raw))

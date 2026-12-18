@@ -287,7 +287,9 @@ def _parse_profiles(
                 instructions=instructions.strip(),
                 env_file=env_file,
                 mcp_servers=mcp_servers,
-                zulip=parse_profile_zulip(data.get("zulip"), f"{label}.zulip"),
+                zulip=parse_profile_zulip(
+                    data.get("zulip"), f"{label}.zulip", base_dir
+                ),
                 paperclip=profile_paperclip,
             )
         )

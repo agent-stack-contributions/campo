@@ -182,9 +182,12 @@ zulip:
   dm_policy: allowlist
 ```
 
-Add `zulip: { email: <bot-email> }` under each participating entry in `hermes.profiles`,
-and store that bot's `ZULIP_API_KEY=...` inside the profile's `0600` `env_file` instead
-of putting secrets in YAML:
+Add `zulip: { email: <bot-email>, env_file: <host-zulip-env> }` under each participating
+entry in `hermes.profiles`. Under `ingress: paperclip`, each profile keeps
+`ZULIP_API_KEY=...` in its own `0600` `zulip.env_file`, separate from the Hermes runtime
+`env_file`, so Paperclip registers the bot without exposing `ZULIP_API_KEY` to the agent
+process. Under `ingress: hermes`, place `ZULIP_API_KEY=...` inside `profile.env_file`
+instead of putting secrets in YAML:
 
 - **`ingress: paperclip` (default):** Paperclip owns the Zulip bot connection using its
   event-queue listener (`POST /api/v1/register` and `GET /api/v1/events`). It needs no
@@ -236,6 +239,7 @@ hermes:
         mcp_enabled: true
       zulip:
         email: lead-bot@zulip.example.internal
+        env_file: ~/.config/campo/lead-zulip.env
 ```
 
 Each profile uses its own persistent `PAPERCLIP_API_KEY=...` stored inside its `0600`

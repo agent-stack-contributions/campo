@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from control_plane.chat.zulip import (
@@ -32,6 +33,7 @@ PROFILE_ZULIP_KEYS = frozenset(
     {
         "enabled",
         "email",
+        "env_file",
         "streams",
         "allowed_users",
         "dm_policy",
@@ -64,11 +66,12 @@ class ZulipConfig:  # pylint: disable=too-many-instance-attributes
 
 
 @dataclass(frozen=True)
-class ProfileZulipConfig:
+class ProfileZulipConfig:  # pylint: disable=too-many-instance-attributes
     """Per-profile Zulip bot identity and optional overrides."""
 
     email: str
     enabled: bool = True
+    env_file: Path | None = None
     streams: tuple[str, ...] | None = None
     allowed_users: tuple[str, ...] | None = None
     dm_policy: str | None = None
@@ -178,7 +181,9 @@ def parse_zulip_config(raw: Any) -> ZulipConfig:
     )
 
 
-def parse_profile_zulip(raw: Any, label: str) -> ProfileZulipConfig | None:
+def parse_profile_zulip(
+    raw: Any, label: str, base_dir: Path | None = None
+) -> ProfileZulipConfig | None:
     """Parse optional `hermes.profiles[].zulip` bot settings without secrets."""
     if raw is None:
         return None
@@ -190,9 +195,17 @@ def parse_profile_zulip(raw: Any, label: str) -> ProfileZulipConfig | None:
     enabled = _bool_field(data.get("enabled", True), f"{label}.enabled")
     if not enabled:
         return ProfileZulipConfig(email="", enabled=False)
+    env_file: Path | None = None
+    if "env_file" in data:
+        raw_env = Path(_single_line(data["env_file"], f"{label}.env_file")).expanduser()
+        if not raw_env.is_absolute() and base_dir is not None:
+            env_file = (base_dir / raw_env).resolve()
+        else:
+            env_file = raw_env.resolve()
     return ProfileZulipConfig(
         email=_email(data.get("email"), f"{label}.email"),
         enabled=True,
+        env_file=env_file,
         streams=(
             _stream_list(data["streams"], f"{label}.streams")
             if "streams" in data
@@ -246,7 +259,10 @@ def _validate_paperclip_host_fields(zulip: ZulipConfig) -> None:
 
 
 def _validate_paperclip_profile_fields(
-    profile: Any, pz: ProfileZulipConfig, default_company: str | None
+    profile: Any,
+    pz: ProfileZulipConfig,
+    default_company: str | None,
+    runtime_env_files: set[Path],
 ) -> None:
     for field_name in ("streams", "allowed_users", "home_channel"):
         if getattr(pz, field_name) is not None:
@@ -254,6 +270,11 @@ def _validate_paperclip_profile_fields(
                 f"hermes profile {profile.id!r} zulip.{field_name} is only supported "
                 "with zulip.ingress: 'hermes'"
             )
+    if pz.env_file is not None and pz.env_file.resolve() in runtime_env_files:
+        raise ValueError(
+            f"hermes profile {profile.id!r} zulip.env_file must be a separate "
+            "host-only file from Hermes runtime env_file under zulip.ingress: 'paperclip'"
+        )
     pp = getattr(profile, "paperclip", None)
     if pp is None or not getattr(pp, "agent_id", None):
         raise ValueError(
@@ -275,6 +296,11 @@ def validate_host_zulip(
     """Check cross-profile Zulip invariants (host enablement, unique emails, bindings)."""
     seen_emails: set[str] = set()
     default_company = getattr(paperclip, "company_id", None) if paperclip else None
+    runtime_env_files = {
+        p.env_file.resolve()
+        for p in profiles
+        if getattr(p, "env_file", None) is not None
+    }
     if zulip.enabled and zulip.ingress == "paperclip":
         _validate_paperclip_host_fields(zulip)
     for profile in profiles:
@@ -290,7 +316,15 @@ def validate_host_zulip(
             raise ValueError(f"duplicate hermes profile zulip email: {pz.email}")
         seen_emails.add(lowered)
         if zulip.ingress == "paperclip":
-            _validate_paperclip_profile_fields(profile, pz, default_company)
+            _validate_paperclip_profile_fields(
+                profile, pz, default_company, runtime_env_files
+            )
+        elif pz.env_file is not None:
+            raise ValueError(
+                f"hermes profile {profile.id!r} zulip.env_file is only supported "
+                "with zulip.ingress: 'paperclip'; under 'hermes', place ZULIP_API_KEY "
+                "in profile.env_file"
+            )
 
 
 def profile_zulip_env(

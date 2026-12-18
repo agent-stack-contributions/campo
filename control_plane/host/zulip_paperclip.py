@@ -43,23 +43,28 @@ def _profile_company_and_agent(
 
 
 def _profile_zulip_api_key(profile: HermesProfile) -> str:
-    if profile.env_file is None:
+    # Under Paperclip ingress, Paperclip owns Zulip bot access. Keep ZULIP_API_KEY
+    # in a separate host-only zulip.env_file that is never mounted or sourced into
+    # the Hermes runtime so agents cannot bypass Paperclip to call Zulip directly.
+    zulip_env = profile.zulip.env_file if profile.zulip is not None else None
+    if zulip_env is None:
         raise ValueError(
-            f"hermes profile {profile.id!r} requires a 0600 env_file holding ZULIP_API_KEY"
+            f"hermes profile {profile.id!r} requires zulip.env_file pointing to a "
+            "host-only 0600 file holding ZULIP_API_KEY"
         )
     ok, detail, fix = check_env_file_key(
-        profile.env_file,
+        zulip_env,
         "ZULIP_API_KEY",
-        fix_hint=f"Create 0600 {profile.env_file} with ZULIP_API_KEY=<bot-key>.",
+        fix_hint=f"Create 0600 {zulip_env} with ZULIP_API_KEY=<bot-key>.",
     )
     if not ok:
         raise ValueError(
-            f"hermes profile {profile.id!r} env_file invalid: {detail}. {fix}"
+            f"hermes profile {profile.id!r} zulip.env_file invalid: {detail}. {fix}"
         )
-    api_key = read_env_file_value(profile.env_file, "ZULIP_API_KEY")
+    api_key = read_env_file_value(zulip_env, "ZULIP_API_KEY")
     if not api_key:
         raise ValueError(
-            f"hermes profile {profile.id!r} env_file is missing ZULIP_API_KEY"
+            f"hermes profile {profile.id!r} zulip.env_file is missing ZULIP_API_KEY"
         )
     return api_key
 
@@ -240,36 +245,58 @@ def sync_host_zulip_if_configured(config: HostConfig) -> list[dict[str, Any]]:
     return synced
 
 
-def doctor_paperclip_zulip(config: HostConfig) -> list[CheckResult]:
-    """Verify bot env files and Paperclip Zulip endpoints for `ingress: paperclip`."""
+def _check_profile_zulip_env(profile: HermesProfile) -> list[CheckResult]:
     checks: list[CheckResult] = []
-    profiles = _zulip_profiles(config)
-    for profile in profiles:
-        if profile.env_file is None:
-            checks.append(
-                CheckResult(
-                    f"zulip:{profile.id}:env",
-                    "credentials (ZULIP_API_KEY)",
-                    False,
-                    "env_file is not configured",
-                    "Set profile.env_file to a 0600 file holding ZULIP_API_KEY.",
-                )
+    zulip_env = profile.zulip.env_file if profile.zulip is not None else None
+    if zulip_env is None:
+        checks.append(
+            CheckResult(
+                f"zulip:{profile.id}:env",
+                "credentials (ZULIP_API_KEY)",
+                False,
+                "zulip.env_file is not configured",
+                "Set zulip.env_file to a host-only 0600 file holding ZULIP_API_KEY.",
             )
-            continue
+        )
+    else:
         ok, detail, fix = check_env_file_key(
-            profile.env_file,
+            zulip_env,
             "ZULIP_API_KEY",
-            fix_hint="Create the 0600 profile env_file holding ZULIP_API_KEY.",
+            fix_hint="Create the host-only 0600 zulip.env_file holding ZULIP_API_KEY.",
         )
         checks.append(
             CheckResult(
                 f"zulip:{profile.id}:env",
-                f"credentials ({profile.env_file.name})",
+                f"credentials ({zulip_env.name})",
                 ok,
                 detail,
                 fix,
             )
         )
+    if profile.env_file is not None and profile.env_file.is_file():
+        try:
+            leaked = read_env_file_value(profile.env_file, "ZULIP_API_KEY") is not None
+        except OSError:
+            leaked = False
+        if leaked:
+            checks.append(
+                CheckResult(
+                    f"zulip:{profile.id}:boundary",
+                    f"credential boundary ({profile.env_file.name})",
+                    False,
+                    "ZULIP_API_KEY is present in Hermes runtime env_file",
+                    f"Move ZULIP_API_KEY out of {profile.env_file} into host-only zulip.env_file so Hermes cannot call Zulip directly.",
+                )
+            )
+    return checks
+
+
+def doctor_paperclip_zulip(config: HostConfig) -> list[CheckResult]:
+    """Verify bot env files and Paperclip Zulip endpoints for `ingress: paperclip`."""
+    checks: list[CheckResult] = []
+    profiles = _zulip_profiles(config)
+    for profile in profiles:
+        checks.extend(_check_profile_zulip_env(profile))
 
     if not profiles:
         return checks

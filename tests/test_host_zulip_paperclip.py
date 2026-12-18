@@ -22,9 +22,12 @@ def _host_cfg(
     tmp_path: Path, *, with_key: bool = True, delivery_env: Path | None = None
 ) -> config.HostConfig:
     lead_env = tmp_path / "lead.env"
+    lead_env.write_text("PAPERCLIP_API_KEY=paperclip-runtime-key\n", encoding="utf-8")
+    lead_env.chmod(0o600)
+    zulip_env = tmp_path / "lead-zulip.env"
     if with_key:
-        lead_env.write_text("ZULIP_API_KEY=zulip-secret-value\n", encoding="utf-8")
-        lead_env.chmod(0o600)
+        zulip_env.write_text("ZULIP_API_KEY=zulip-secret-value\n", encoding="utf-8")
+        zulip_env.chmod(0o600)
     raw: dict[str, Any] = {
         "name": "dev-vm",
         "state_dir": str(tmp_path / "state"),
@@ -53,7 +56,10 @@ def _host_cfg(
                     "model": {"provider": "openai-codex", "name": "gpt-5.4"},
                     "env_file": str(lead_env),
                     "paperclip": {"agent_id": "agent-lead", "mcp_enabled": True},
-                    "zulip": {"email": "lead-bot@zulip.example.internal"},
+                    "zulip": {
+                        "email": "lead-bot@zulip.example.internal",
+                        "env_file": str(zulip_env),
+                    },
                 }
             ],
         },
@@ -169,14 +175,27 @@ def test_sync_zulip_endpoints_rejects_insecure_or_missing_env_file(
     tmp_path: Path,
 ) -> None:
     cfg = _host_cfg(tmp_path, with_key=False)
+    # Even if ZULIP_API_KEY sits in Hermes runtime env_file, sync must refuse it.
+    (tmp_path / "lead.env").write_text(
+        "PAPERCLIP_API_KEY=runtime-key\nZULIP_API_KEY=should-not-be-used\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "lead.env").chmod(0o600)
     with pytest.raises(ValueError, match="missing"):
         zulip_paperclip.sync_zulip_endpoints(cfg, lambda *_a, **_k: {})
 
-    env_path = tmp_path / "lead.env"
-    env_path.write_text("ZULIP_API_KEY=secret-abc\n", encoding="utf-8")
-    env_path.chmod(0o644)
+    zulip_env = tmp_path / "lead-zulip.env"
+    zulip_env.write_text("ZULIP_API_KEY=secret-abc\n", encoding="utf-8")
+    zulip_env.chmod(0o644)
     with pytest.raises(ValueError, match="insecure mode"):
         zulip_paperclip.sync_zulip_endpoints(cfg, lambda *_a, **_k: {})
+
+    # Doctor checks zulip.env_file and flags ZULIP_API_KEY leaked into profile.env_file.
+    zulip_env.chmod(0o600)
+    checks = {c.component: c for c in zulip_paperclip.doctor_paperclip_zulip(cfg)}
+    assert checks["zulip:lead:env"].ok is True
+    assert checks["zulip:lead:boundary"].ok is False
+    assert "ZULIP_API_KEY is present" in checks["zulip:lead:boundary"].detail
 
 
 def test_doctor_paperclip_zulip_probes_env_and_live_endpoints(
@@ -293,8 +312,11 @@ def test_sync_zulip_endpoints_onmessage_disabled_dm_and_reconnect_states(
     tmp_path: Path,
 ) -> None:
     lead_env = tmp_path / "lead.env"
-    lead_env.write_text("ZULIP_API_KEY=zulip-secret-value\n", encoding="utf-8")
+    lead_env.write_text("PAPERCLIP_API_KEY=runtime-key\n", encoding="utf-8")
     lead_env.chmod(0o600)
+    zulip_env = tmp_path / "lead-zulip.env"
+    zulip_env.write_text("ZULIP_API_KEY=zulip-secret-value\n", encoding="utf-8")
+    zulip_env.chmod(0o600)
     raw: dict[str, Any] = {
         "name": "dev-vm",
         "state_dir": str(tmp_path / "state"),
@@ -323,7 +345,10 @@ def test_sync_zulip_endpoints_onmessage_disabled_dm_and_reconnect_states(
                     "model": {"provider": "openai-codex", "name": "gpt-5.4"},
                     "env_file": str(lead_env),
                     "paperclip": {"agent_id": "agent-lead", "mcp_enabled": True},
-                    "zulip": {"email": "lead-bot@zulip.example.internal"},
+                    "zulip": {
+                        "email": "lead-bot@zulip.example.internal",
+                        "env_file": str(zulip_env),
+                    },
                 }
             ],
         },
