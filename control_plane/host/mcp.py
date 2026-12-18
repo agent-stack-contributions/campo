@@ -50,6 +50,8 @@ def _validate_url(value: Any, label: str) -> str:
     parsed = urlparse(cleaned)
     if parsed.username is not None or parsed.password is not None:
         raise ValueError(f"{label}.url must not embed credentials")
+    # Restrict plain HTTP to loopback listeners so remote MCP calls stay encrypted;
+    # keep non-HTTPS remote endpoints blocked unless transport security is explicitly waived.
     if parsed.scheme == "https" and parsed.hostname:
         return cleaned
     if parsed.scheme == "http" and (parsed.hostname or "").lower() in LOOPBACK_HOSTS:
@@ -82,6 +84,10 @@ def _parse_tools(raw: Any, label: str) -> McpToolsFilter | None:
         for key in ("include", "exclude")
         if key in data
     }
+    # Pinned Hermes (`tools/mcp_tool_registration.py`) lets `include` override
+    # `exclude` and silently ignores `exclude` when both are set. Reject both
+    # keys together so operators do not assume `exclude` subtracts from `include`;
+    # verify Hermes filter semantics against the pinned image before relaxing.
     if len(lists) > 1:
         raise ValueError(f"{label} cannot set both include and exclude")
     flags: dict[str, bool | None] = {}
