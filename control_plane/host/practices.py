@@ -13,11 +13,12 @@ from control_plane.host.config import HermesProfile
 ROLE_BRIEFS: dict[str, str] = {
     "lead": (
         "## Lead responsibilities\n\n"
-        "- Use Paperclip (`PAPERCLIP_API_URL` and `PAPERCLIP_API_KEY`) to break goals "
-        "into clear tasks, assign implementation and review to separate teammates, and "
-        "track outcomes.\n"
-        "- Include `X-Paperclip-Run-Id` on Paperclip writes during an assigned run and "
-        "keep credentials out of logs and comments.\n"
+        "- Use Paperclip (`PAPERCLIP_API_URL` and `PAPERCLIP_API_KEY`, or your "
+        "configured `paperclip` MCP tools) to break goals into clear tasks, assign "
+        "implementation and review to separate teammates, and track outcomes.\n"
+        "- Include `X-Paperclip-Run-Id` on Paperclip HTTP writes during a heartbeat "
+        "run; omit it when acting from a chat conversation using your persistent "
+        "API key.\n"
         "- Escalate consequential trade-offs or missing authority to the operator."
     ),
     "reviewer": (
@@ -42,22 +43,50 @@ ROLE_BRIEFS: dict[str, str] = {
         "request.\n"
         "- Report task progress and blockers clearly on the assigned Paperclip issue."
     ),
+    "secretary": (
+        "## Coordinator and secretary workflow\n\n"
+        "- Summarize multi-party chat threads, update Paperclip issue comments and "
+        "documents, and propose follow-up tasks once participants agree.\n"
+        "- Never approve pull requests, bypass deployment gates, or change budgets, "
+        "permissions, or security rules without explicit operator approval."
+    ),
 }
 
 DEFAULT_ROLE_BRIEF = ROLE_BRIEFS["engineer"]
 
+CHAT_COLLABORATION_RULES = (
+    "## Chat-to-Paperclip collaboration boundaries\n\n"
+    "- **Brainstorming vs. action:** Treat open questions, hypotheses, and design "
+    "debates in Zulip as discussion; create, assign, or reprioritize Paperclip "
+    "issues only when explicitly asked to act or after confirming a concrete plan in "
+    "the thread.\n"
+    "- **Origin traceability and deduplication:** Include "
+    "`Origin: Zulip #<stream> > <topic> (msg <id>, <url>)` in any Paperclip issue "
+    "created from chat. Search open issues for that `Origin:` marker before creating "
+    "a new task so retried chat events never create duplicates, and report "
+    "completion or blockers back to the originating Zulip topic.\n"
+    "- **Reply-loop and authority discipline:** Stay quiet in shared streams unless "
+    "addressed, stop unprompted agent-to-agent handoffs once the next owner is clear, "
+    "never override review or deployment gates, and ask the operator before changing "
+    "budgets, permissions, or security settings."
+)
+
 PAPERCLIP_SKILL_MD = """---
 name: campo-paperclip
-description: Inspect and update assigned Paperclip tasks using the native REST API.
+description: Inspect and update Paperclip tasks using role-scoped MCP tools or the REST API.
 ---
 
 # Paperclip task reporting
 
-Use the native Paperclip REST API at `$PAPERCLIP_API_URL` with `Authorization: Bearer $PAPERCLIP_API_KEY`.
+Prefer your role-scoped `paperclip` MCP tools when enabled; otherwise call the native Paperclip REST API at `$PAPERCLIP_API_URL` with `Authorization: Bearer $PAPERCLIP_API_KEY`.
 
-- Always include `-H "X-Paperclip-Run-Id: $PAPERCLIP_RUN_ID"` on writes (`POST` / `PATCH`) made during an assigned run.
-- Never print `$PAPERCLIP_API_KEY` or other secrets into task comments, pull requests, or logs.
-- Common operations:
+- During a Paperclip heartbeat run, include `-H "X-Paperclip-Run-Id: $PAPERCLIP_RUN_ID"` on REST writes (`POST` / `PATCH`). During off-heartbeat Zulip turns authenticated by a persistent agent API key, omit `X-Paperclip-Run-Id`.
+- Never print `$PAPERCLIP_API_KEY` or other secrets into task comments, Zulip messages, pull requests, or logs.
+- When creating or updating an issue from a Zulip conversation:
+  1. Confirm the thread asked for action rather than open brainstorming.
+  2. Search existing open issues for an `Origin: Zulip #<stream> > <topic>` marker first so retried chat messages do not create duplicate tasks.
+  3. Record `Origin: Zulip #<stream> > <topic> (msg <id>, <url>)` in the issue body and post results back to that Zulip topic.
+- Common REST operations:
   - Read an issue: `GET $PAPERCLIP_API_URL/api/issues/{issueId}`
   - Post a status comment: `POST $PAPERCLIP_API_URL/api/issues/{issueId}/comments` with `{"body": "..."}`
   - Update issue status (`in_progress`, `in_review`, `done`, `blocked`): `PATCH $PAPERCLIP_API_URL/api/issues/{issueId}` with `{"status": "..."}`
@@ -92,7 +121,9 @@ def compose_soul(profile: HermesProfile, *, include_campo_rules: bool) -> str:
         sections.append(profile.instructions.strip())
     if include_campo_rules:
         role_brief = ROLE_BRIEFS.get(profile.role, DEFAULT_ROLE_BRIEF)
-        sections.extend([role_brief, REUSE_RULES, WRITING_RULES])
+        sections.extend(
+            [role_brief, CHAT_COLLABORATION_RULES, REUSE_RULES, WRITING_RULES]
+        )
     if not sections:
         return ""
     return "\n\n".join(sections) + "\n"
