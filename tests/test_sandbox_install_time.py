@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -251,3 +252,101 @@ def test_team_compose_and_staffing_settle_align_capacity_timeouts(
     )[0]
     assert "addRuntime(" not in tx_body
     assert "async function reserveConnection" in lifecycle_section
+
+
+def test_paperclip_reserve_connection_retries_and_errors(tmp_path):
+    patch = (
+        Path(__file__).resolve().parents[1]
+        / "components/orchestration/paperclip/image/paperclip-managed-profile.patch"
+    ).read_text()
+    section = patch.split("+++ b/server/src/services/hermes-gateway-lifecycle.ts")[
+        1
+    ].split("diff --git ")[0]
+    source_ts = "\n".join(
+        line[1:] for line in section.splitlines()[1:] if line.startswith("+")
+    )
+    probe_mjs = tmp_path / "probe.mjs"
+    probe_mjs.write_text(
+        """
+import assert from "node:assert/strict";
+import { stripTypeScriptTypes } from "node:module";
+
+const ts = process.env.LIFECYCLE_TS;
+const js = stripTypeScriptTypes(ts, { mode: "transform" });
+const timeoutSlice = js.slice(
+  js.indexOf("const DEFAULT_CAPACITY_TIMEOUT_MS"),
+  js.indexOf("function addRuntime"),
+);
+const capacityTimeoutMs = new Function(
+  "process",
+  timeoutSlice + "; return capacityTimeoutMs;",
+);
+assert.equal(capacityTimeoutMs({ env: {} })(), 300000);
+assert.equal(
+  capacityTimeoutMs({ env: { PAPERCLIP_HERMES_CAPACITY_TIMEOUT_MS: "480000" } })(),
+  480000,
+);
+for (const bad of ["1000", "9999999", "abc"]) {
+  assert.equal(
+    capacityTimeoutMs({ env: { PAPERCLIP_HERMES_CAPACITY_TIMEOUT_MS: bad } })(),
+    300000,
+  );
+}
+
+const reserveSlice = js.slice(
+  js.indexOf("const MAX_CAPACITY_GROWTH_ATTEMPTS"),
+  js.indexOf("async function storeBinding"),
+);
+const makeReserve = (outcomes, calls) => new Function(
+  "tryReserveExistingSlot",
+  "addRuntime",
+  "process",
+  reserveSlice + "; return reserveConnection;",
+)(
+  async () => outcomes.shift(),
+  async (_sock, count) => { calls.push(count); },
+  { env: { PAPERCLIP_HERMES_CAPACITY_SOCKET: "/tmp/cap.sock" } },
+);
+
+const retryCalls = [];
+const ok = await makeReserve(
+  [{ status: "grow", count: 2 }, { status: "grow", count: 3 }, { status: "reserved" }],
+  retryCalls,
+)({}, {}, "https://h");
+assert.equal(ok, true);
+assert.deepEqual(retryCalls, [2, 3]);
+
+const flatCalls = [];
+await assert.rejects(
+  makeReserve(
+    [{ status: "grow", count: 2 }, { status: "grow", count: 2 }],
+    flatCalls,
+  )({}, {}, "https://h"),
+  /No managed Hermes gateway port is available/,
+);
+assert.deepEqual(flatCalls, [2]);
+
+const boundedCalls = [];
+await assert.rejects(
+  makeReserve(
+    [2, 3, 4, 5, 6].map((count) => ({ status: "grow", count })),
+    boundedCalls,
+  )({}, {}, "https://h"),
+  /No managed Hermes gateway port is available/,
+);
+assert.deepEqual(boundedCalls, [2, 3, 4, 5]);
+
+const lostCalls = [];
+const lost = await makeReserve([{ status: "lost" }], lostCalls)({}, {}, "https://h");
+assert.equal(lost, false);
+assert.deepEqual(lostCalls, []);
+"""
+    )
+    node = shutil.which("node")
+    assert node, "node binary required on PATH"
+    subprocess.run(  # noqa: S603 -- runs local unit probe against patched TypeScript slice
+        [node, str(probe_mjs)],
+        env={**os.environ, "LIFECYCLE_TS": source_ts},
+        check=True,
+        timeout=20,
+    )

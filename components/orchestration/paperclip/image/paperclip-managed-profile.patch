@@ -281,7 +281,7 @@ new file mode 100644
 index 00000000..d91e1b51
 --- /dev/null
 +++ b/server/src/services/hermes-gateway-lifecycle.ts
-@@ -0,0 +1,350 @@
+@@ -0,0 +1,360 @@
 +import { randomBytes } from "node:crypto";
 +import { createConnection } from "node:net";
 +import { readFile } from "node:fs/promises";
@@ -501,18 +501,28 @@ index 00000000..d91e1b51
 +  });
 +}
 +
++// Cap concurrent-growth retries so a hire contending with up to three sibling
++// lifecycle workers (the worker sweep concurrency is 4) can claim its own new
++// slot without looping indefinitely if capacity growth stops adding free ports.
++const MAX_CAPACITY_GROWTH_ATTEMPTS = 4;
++
 +async function reserveConnection(
 +  db: Db, snapshot: LifecycleAgent, gatewayHost: string,
 +): Promise<boolean> {
-+  const first = await tryReserveExistingSlot(db, snapshot, gatewayHost);
-+  if (first.status !== "grow") return first.status === "reserved";
-+  const socketPath = process.env.PAPERCLIP_HERMES_CAPACITY_SOCKET;
-+  if (!socketPath) throw new Error("No managed Hermes gateway port is available");
-+  // Release the agents FOR UPDATE row lock before blocking on Docker capacity growth;
-+  // holding the lock stalls Paperclip's 30s lifecycle lease renewal and expires the 120s lease.
-+  await addRuntime(socketPath, first.count);
-+  const second = await tryReserveExistingSlot(db, snapshot, gatewayHost);
-+  return second.status === "reserved";
++  let lastRequested = 0;
++  for (let attempt = 0; ; attempt++) {
++    const result = await tryReserveExistingSlot(db, snapshot, gatewayHost);
++    if (result.status !== "grow") return result.status === "reserved";
++    if (result.count <= lastRequested || attempt >= MAX_CAPACITY_GROWTH_ATTEMPTS) {
++      throw new Error("No managed Hermes gateway port is available");
++    }
++    const socketPath = process.env.PAPERCLIP_HERMES_CAPACITY_SOCKET;
++    if (!socketPath) throw new Error("No managed Hermes gateway port is available");
++    lastRequested = result.count;
++    // Release the agents FOR UPDATE row lock before blocking on Docker capacity growth;
++    // holding the lock stalls Paperclip's 30s lifecycle lease renewal and expires the 120s lease.
++    await addRuntime(socketPath, result.count);
++  }
 +}
 +
 +async function storeBinding(tx: Db, agent: AgentRow, config: Record<string, unknown>) {
