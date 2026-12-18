@@ -18,6 +18,10 @@ read_only_mcp_tools:
   - get_mix
   - index_link
 default_filters:
+  # Matches Priors's 1-year release cutoff where FrontierCode 2.0, Terminal-Bench v4.1,
+  # and AutomationBench have consistent coverage; older cohorts add heavily estimated
+  # scores, while newer dates drop still-active models. Recheck Priors data_status and
+  # model coverage before changing this cutoff or updating builder_url filters.
   released_after: "2025-11-24"
   variants: best
   cost_basis: subscription
@@ -50,6 +54,8 @@ mixtures:
       - lead
       - architecture
       - reviewer
+    # Requires >=60% measured benchmark weight; raising it drops lower-coverage frontier
+    # models, while lowering it admits sparsely tested estimates into reviewer rankings.
     strictness: 60
     weights:
       aa-frontiercode-2-0: 26
@@ -71,6 +77,8 @@ mixtures:
     roles:
       - secretary
       - operations
+    # Requires >=60% measured weight across AutomationBench and document tasks; raising it
+    # prunes newer enterprise variants, lowering it relies on estimated office scores.
     strictness: 60
     weights:
       aa-automationbench-aa: 24
