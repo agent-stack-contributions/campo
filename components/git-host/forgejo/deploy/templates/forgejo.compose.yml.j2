@@ -60,6 +60,8 @@ services:
     healthcheck:
       test: [CMD, pg_isready, -h, 127.0.0.1, -U, forgejo, -d, forgejo]
       interval: 53s
+      # start_interval requires Docker Engine >= 25.0 and Compose >= 2.20.2;
+      # older daemons fail schema validation on compose up.
       start_interval: 5s
       timeout: 3s
       retries: 3
