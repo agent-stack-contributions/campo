@@ -88,6 +88,7 @@ def test_fetch_mypriors_normalizes_validates_and_writes_atomically(
                 return {"date": "2026-12-18", "generatedAt": "2026-12-18T09:00:00Z"}
             assert path == "/api/tools/rank_models"
             return {
+                "settings": {"costBasis": body["index"]["costBasis"]},
                 "rows": [
                     _fake_rank_row(
                         1,
@@ -117,7 +118,7 @@ def test_fetch_mypriors_normalizes_validates_and_writes_atomically(
                         on_frontier=False,
                         open_weights=True,
                     ),
-                ]
+                ],
             }
 
     monkeypatch.setattr(priors, "JsonClient", FakeClient)
@@ -140,6 +141,7 @@ def test_fetch_mypriors_normalizes_validates_and_writes_atomically(
     assert len(calls) == 3
     assert calls[0][0] == "/api/tools/data_status"
     assert calls[1][1]["index"]["releasedAfter"] == "2025-11-24"
+    assert calls[1][1]["index"]["costBasis"] == "subscription"
     assert calls[1][1]["top"] == 25
 
     snapshot = priors.load_snapshot(out_path)
@@ -293,6 +295,19 @@ def test_custom_provider_and_validation_errors(
     )
     with pytest.raises(ValueError, match="non-finite"):
         priors.load_snapshot(bad_file)
+
+    class MismatchClient:
+        def __init__(self, origin: str, **kwargs: Any) -> None:
+            pass
+
+        def call(self, path: str, body: Any = None, method: str | None = None) -> Any:
+            if path == "/api/tools/data_status":
+                return {"date": "2026-12-18"}
+            return {"settings": {"costBasis": "api"}, "rows": []}
+
+    monkeypatch.setattr(priors, "JsonClient", MismatchClient)
+    with pytest.raises(ValueError, match="returned costBasis='api'"):
+        priors.fetch_snapshot(mixtures_path=_sample_catalog(tmp_path), top=5)
 
     class FailingClient:
         def __init__(self, origin: str, **kwargs: Any) -> None:

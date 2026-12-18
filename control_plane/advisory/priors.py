@@ -24,6 +24,11 @@ DEFAULT_TOP = 50
 MAX_TOP = 200
 # Remote benchmark queries should complete well within 20s without blocking CLI runs.
 REQUEST_TIMEOUT_SECONDS = 20.0
+# Default to subscription pricing so benchmark cost-per-task aligns with Campo's
+# subscription-backed frontier roles; set default_filters.cost_basis: api in the
+# catalog for pay-per-token billing, and confirm settings.costBasis on every reply.
+COST_BASES = frozenset({"subscription", "api"})
+DEFAULT_COST_BASIS = "subscription"
 
 Row = dict[str, Any]
 PriorFetcher = Callable[[Row, int], Row]
@@ -133,16 +138,32 @@ def _load_catalog(path: Path) -> Row:
     return data
 
 
-def _mypriors_index_payload(mix: Row, filters: Row) -> Row:
+def _mypriors_index_payload(mix: Row, filters: Row, cost_basis: str) -> Row:
     payload: Row = {
         "name": _require_str(mix.get("name"), "mixture.name"),
         "weights": mix["weights"],
         "strictness": mix["strictness"],
+        "costBasis": cost_basis,
     }
     released_after = filters.get("released_after")
     if released_after:
         payload["releasedAfter"] = released_after
     return payload
+
+
+def _confirmed_cost_basis(ranked: Any, slug: str, expected: str) -> str:
+    settings = ranked.get("settings") if isinstance(ranked, dict) else None
+    actual = settings.get("costBasis") if isinstance(settings, dict) else None
+    if actual not in COST_BASES:
+        raise ValueError(
+            f"mypriors rank_models.{slug}.settings.costBasis missing or invalid: {actual!r}"
+        )
+    if actual != expected:
+        raise ValueError(
+            f"mypriors rank_models.{slug} returned costBasis={actual!r}, "
+            f"expected {expected!r}"
+        )
+    return str(actual)
 
 
 def fetch_mypriors(catalog: Row, top: int) -> Row:
@@ -151,6 +172,11 @@ def fetch_mypriors(catalog: Row, top: int) -> Row:
     filters = catalog.get("default_filters") or {}
     if not isinstance(filters, dict):
         raise ValueError("default_filters must be a mapping")
+    requested_basis = filters.get("cost_basis", DEFAULT_COST_BASIS)
+    if requested_basis not in COST_BASES:
+        raise ValueError(
+            f"default_filters.cost_basis must be one of {sorted(COST_BASES)}"
+        )
     client = JsonClient(
         provider_url,
         headers={"User-Agent": "campo-advisory/1.0"},
@@ -161,17 +187,19 @@ def fetch_mypriors(catalog: Row, top: int) -> Row:
         raise ValueError("mypriors data_status response must be an object")
 
     mixtures_out: dict[str, Row] = {}
+    confirmed_basis: str | None = None
     for slug, mix in catalog["mixtures"].items():
         if not isinstance(mix, dict) or not isinstance(mix.get("weights"), dict):
             raise ValueError(f"mixtures.{slug} must define weights")
         ranked = client.call(
             "/api/tools/rank_models",
             {
-                "index": _mypriors_index_payload(mix, filters),
+                "index": _mypriors_index_payload(mix, filters, requested_basis),
                 "efforts": "all",
                 "top": top,
             },
         )
+        confirmed_basis = _confirmed_cost_basis(ranked, str(slug), requested_basis)
         rows_raw = ranked.get("rows") if isinstance(ranked, dict) else None
         if not isinstance(rows_raw, list):
             raise ValueError(f"mypriors rank_models.{slug}.rows must be a list")
@@ -201,7 +229,7 @@ def fetch_mypriors(catalog: Row, top: int) -> Row:
         "data_generated_at": _optional_str(
             status.get("generatedAt"), "data_status.generatedAt"
         ),
-        "cost_basis": str(filters.get("cost_basis", "subscription")),
+        "cost_basis": confirmed_basis or requested_basis,
         "released_after": _optional_str(
             filters.get("released_after"), "default_filters.released_after"
         ),
