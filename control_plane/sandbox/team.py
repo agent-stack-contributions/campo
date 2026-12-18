@@ -325,21 +325,25 @@ def register_services(  # noqa: PLR0913 -- deployment inputs plus shared-folder 
             "--no-open",
         ],
         "healthcheck": {
+            # Use a lightweight bash TCP probe instead of spawning Python every second;
+            # start_interval keeps cold-start readiness fast inside start_period while
+            # staggering the steady-state interval avoids synchronized bursts across slots.
             "test": [
                 "CMD",
-                "/opt/hermes/.venv/bin/python",
+                "bash",
                 "-c",
-                "import socket; "
-                f"socket.create_connection(('127.0.0.1', {admin_port}), timeout=1).close()",
+                f"exec 3<>/dev/tcp/127.0.0.1/{admin_port}",
             ],
-            "interval": "1s",
+            "interval": f"{30 + (uid % 5) * 3}s",
+            # start_interval requires Docker >= 25.0 and Compose >= 2.20.2 (guest pins
+            # 29.10.0 / 5.8.0); older pins reject it or wait for the steady interval.
+            "start_interval": "2s",
             "timeout": "2s",
-            "retries": 30,
+            "retries": 3,
             # The dashboard checks the Hermes install before it listens. With every
             # slot starting at once after an image rebuild, a 3-CPU guest took about
-            # 70 s, so 30 one-second retries marked it unhealthy and Compose --wait
-            # failed the upgrade. Failures inside the start period don't count, and
-            # the container still turns healthy on its first successful check.
+            # 70 s. start_interval keeps startup probing fast inside start_period and
+            # the container turns healthy on its first successful check.
             "start_period": "300s",
         },
         "environment": {

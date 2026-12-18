@@ -50,9 +50,13 @@ def paperclip_compose(config: HostConfig, images: dict[str, str]) -> dict[str, A
                         "-d",
                         "paperclip",
                     ],
-                    "interval": "5s",
+                    "interval": "41s",
+                    # start_interval requires Docker >= 25.0 and Compose >= 2.20.2
+                    # (older engines reject it or wait the full steady interval).
+                    "start_interval": "5s",
                     "timeout": "3s",
-                    "retries": 12,
+                    "retries": 3,
+                    "start_period": "60s",
                 },
                 "restart": "unless-stopped",
             },
@@ -86,19 +90,17 @@ def paperclip_compose(config: HostConfig, images: dict[str, str]) -> dict[str, A
                 "volumes": ["paperclip:/paperclip"],
                 "healthcheck": {
                     "test": [
-                        "CMD",
-                        "node",
-                        "-e",
+                        "CMD-SHELL",
                         (
-                            "fetch('http://127.0.0.1:' + (process.env.PORT || 3100) "
-                            "+ '/api/health').then(async r => { if (!r.ok || "
-                            "(await r.json()).status !== 'ok') process.exit(1); })"
-                            ".catch(() => process.exit(1))"
+                            f'curl -fsS "http://127.0.0.1:{port}/api/health" '
+                            '| grep -Eq \'"status"[[:space:]]*:[[:space:]]*"ok"\''
                         ),
                     ],
-                    "interval": "5s",
+                    "interval": "31s",
+                    # start_interval requires Docker >= 25.0 and Compose >= 2.20.2.
+                    "start_interval": "5s",
                     "timeout": "4s",
-                    "retries": 12,
+                    "retries": 3,
                     "start_period": "120s",
                 },
                 # Matches
@@ -194,7 +196,7 @@ def hermes_container_compose(
     """Render Docker Compose when `hermes.runtime: container` is selected."""
     image = config.hermes.image or images["hermes_managed"]
     services: dict[str, Any] = {}
-    for profile in config.hermes.profiles:
+    for index, profile in enumerate(config.hermes.profiles):
         profile_dir = hermes_root / profile.id
         env: dict[str, str] = {
             "HERMES_HOME": "/opt/data",
@@ -223,23 +225,22 @@ def hermes_container_compose(
             "extra_hosts": ["host.docker.internal:host-gateway"],
             "volumes": volumes,
             "env_file": [str(profile_dir / "gateway.env")],
-            # Depends on the pinned hermes-managed image layout (/opt/hermes/.venv/bin/python
-            # and the /health HTTP endpoint on API_SERVER_PORT); if either path changes,
-            # `docker compose up --wait` hangs until timeout. Verify a container boot before
-            # bumping the pinned Hermes image.
+            # Depends on curl and the /health HTTP endpoint on API_SERVER_PORT in the
+            # pinned hermes-managed image; verify a container boot before bumping Hermes.
             "healthcheck": {
                 "test": [
                     "CMD",
-                    "/opt/hermes/.venv/bin/python",
-                    "-c",
-                    (
-                        "from urllib.request import urlopen; "
-                        f"urlopen('http://127.0.0.1:{profile.port}/health', timeout=2).close()"
-                    ),
+                    "curl",
+                    "-fsS",
+                    "--max-time",
+                    "2",
+                    f"http://127.0.0.1:{profile.port}/health",
                 ],
-                "interval": "5s",
+                "interval": f"{37 + (index % 5) * 3}s",
+                # start_interval requires Docker >= 25.0 and Compose >= 2.20.2.
+                "start_interval": "5s",
                 "timeout": "4s",
-                "retries": 12,
+                "retries": 3,
                 "start_period": "120s",
             },
             "restart": "unless-stopped",

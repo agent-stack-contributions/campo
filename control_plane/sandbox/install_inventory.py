@@ -139,9 +139,13 @@ def prepare_dispatch(*, with_agent: bool = True, proxy: str | None = None) -> No
                     "/dev/null",
                     "http://127.0.0.1:8444/",
                 ],
-                "interval": "5s",
+                "interval": "37s",
+                # start_interval requires Docker >= 25.0 and Compose >= 2.20.2 (guest pins
+                # 29.10.0 / 5.8.0); older pins reject it or wait the 37s steady interval.
+                "start_interval": "2s",
                 "timeout": "4s",
-                "retries": 12,
+                "retries": 3,
+                "start_period": "30s",
             },
             "read_only": True,
             "user": "1000:1000",

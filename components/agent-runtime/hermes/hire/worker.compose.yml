@@ -14,11 +14,13 @@ services:
           stat.S_ISFIFO(os.lstat(path).st_mode); os.close(os.open(path, os.O_WRONLY |
           os.O_NONBLOCK))
       # Managed worker containers initialize their profile volume and s6-svscan tree
-      # on first start; a shorter window marks a slow-starting worker unhealthy and
-      # fails `docker compose up --wait`.
-      interval: 5s
+      # on first start; start_interval keeps startup readiness fast inside start_period.
+      # Requires Docker >= 25.0 and Compose >= 2.20.2 (guest pins: 29.10.0 / 5.8.0);
+      # older pins reject start_interval or wait the full 43s steady interval on boot.
+      interval: 43s
+      start_interval: 5s
       timeout: 4s
-      retries: 12
+      retries: 3
       start_period: 120s
     network_mode: none
     environment:

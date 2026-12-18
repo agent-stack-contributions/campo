@@ -23,17 +23,16 @@ services:
    host profiles without that listener would make `docker compose up --wait` fail. #}
 {% if component.value.ca_bundle_file is defined and component.value.gateway_network is defined %}
     healthcheck:
-      test:
-        - CMD
-        - /opt/hermes/.venv/bin/python
-        - -c
-        - "from urllib.request import urlopen; urlopen('http://127.0.0.1:8642/health', timeout=2).close()"
+      test: ["CMD", "curl", "-fsS", "--max-time", "2", "http://127.0.0.1:8642/health"]
       # Hermes loads Python, plugins, and Zulip/gateway state on cold start (up to
-      # ~60-90 s on small VMs); a shorter window marks a booting gateway unhealthy
-      # and fails `docker compose up --wait`.
-      interval: 5s
+      # ~60-90 s on small VMs); start_interval keeps cold-start readiness fast while
+      # avoiding repeated Python interpreter spawns during steady state.
+      # Requires Docker >= 25.0 and Compose >= 2.20.2 (guest pins: 29.10.0 / 5.8.0 in
+      # qualification/ci/ubuntu-24.04.yaml); older pins reject it or wait for interval.
+      interval: 37s
+      start_interval: 5s
       timeout: 4s
-      retries: 12
+      retries: 3
       start_period: 120s
 {% endif %}
     read_only: true

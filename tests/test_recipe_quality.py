@@ -143,6 +143,15 @@ def test_rendered_sandbox_services_have_healthchecks(guest, monkeypatch):
             probe = service.get("healthcheck", {})
             assert not probe.get("disable"), name
             assert probe.get("test", [None])[0] in {"CMD", "CMD-SHELL"}, name
+            assert int(probe["start_interval"].removesuffix("s")) <= 5, (name, probe)
+            assert int(probe["interval"].removesuffix("s")) >= 30, (name, probe)
+            probe_cmd = " ".join(probe.get("test", []))
+            if name == "rabbitmq":
+                assert "rabbitmq-diagnostics" not in probe_cmd, probe
+            if name == "server":
+                assert "node " not in probe_cmd, probe
+            if name.endswith("-dashboard"):
+                assert "python" not in probe_cmd, probe
             for dependency, spec in service.get("depends_on", {}).items():
                 if dependency != store:
                     assert spec["condition"] == "service_healthy", (name, dependency)
