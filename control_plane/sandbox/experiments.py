@@ -202,6 +202,8 @@ def definitions(private: Path) -> dict[str, Any]:
                     f'urllib.request.urlopen("http://127.0.0.1:{PORT}/health")',
                 ],
                 "interval": "47s",
+                # start_interval requires Docker >= 25.0 and Compose >= 2.20.2 (guest pins
+                # 29.10.0 / 5.8.0); older pins reject it or wait the 47s steady interval.
                 "start_interval": "5s",
                 "timeout": "3s",
                 "retries": 3,

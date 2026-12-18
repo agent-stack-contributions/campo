@@ -15,6 +15,8 @@ services:
           os.O_NONBLOCK))
       # Managed worker containers initialize their profile volume and s6-svscan tree
       # on first start; start_interval keeps startup readiness fast inside start_period.
+      # Requires Docker >= 25.0 and Compose >= 2.20.2 (guest pins: 29.10.0 / 5.8.0);
+      # older pins reject start_interval or wait the full 43s steady interval on boot.
       interval: 43s
       start_interval: 5s
       timeout: 4s

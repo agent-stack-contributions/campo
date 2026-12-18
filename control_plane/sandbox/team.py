@@ -335,6 +335,8 @@ def register_services(  # noqa: PLR0913 -- deployment inputs plus shared-folder 
                 f"exec 3<>/dev/tcp/127.0.0.1/{admin_port}",
             ],
             "interval": f"{30 + (uid % 5) * 3}s",
+            # start_interval requires Docker >= 25.0 and Compose >= 2.20.2 (guest pins
+            # 29.10.0 / 5.8.0); older pins reject it or wait for the steady interval.
             "start_interval": "2s",
             "timeout": "2s",
             "retries": 3,

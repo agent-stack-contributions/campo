@@ -51,6 +51,8 @@ def paperclip_compose(config: HostConfig, images: dict[str, str]) -> dict[str, A
                         "paperclip",
                     ],
                     "interval": "41s",
+                    # start_interval requires Docker >= 25.0 and Compose >= 2.20.2
+                    # (older engines reject it or wait the full steady interval).
                     "start_interval": "5s",
                     "timeout": "3s",
                     "retries": 3,
@@ -95,6 +97,7 @@ def paperclip_compose(config: HostConfig, images: dict[str, str]) -> dict[str, A
                         ),
                     ],
                     "interval": "31s",
+                    # start_interval requires Docker >= 25.0 and Compose >= 2.20.2.
                     "start_interval": "5s",
                     "timeout": "4s",
                     "retries": 3,
@@ -234,6 +237,7 @@ def hermes_container_compose(
                     f"http://127.0.0.1:{profile.port}/health",
                 ],
                 "interval": f"{37 + (index % 5) * 3}s",
+                # start_interval requires Docker >= 25.0 and Compose >= 2.20.2.
                 "start_interval": "5s",
                 "timeout": "4s",
                 "retries": 3,

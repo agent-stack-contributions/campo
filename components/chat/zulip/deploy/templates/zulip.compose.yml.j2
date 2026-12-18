@@ -24,7 +24,9 @@ services:
           -H "Host: $$SETTING_EXTERNAL_HOST" https://127.0.0.1/api/v1/server_settings)" = 200
       # Zulip runs database migrations and builds static assets on first boot (up to
       # ~3-4 minutes on smaller VMs); start_interval keeps cold-start probing fast
-      # inside start_period while relaxing steady-state probes.
+      # inside start_period while relaxing steady-state probes. Requires Docker >= 25.0
+      # and Compose >= 2.20.2 (guest pins: 29.10.0 / 5.8.0); older pins reject it or
+      # wait the full steady interval on startup.
       interval: 43s
       start_interval: 5s
       timeout: 4s
@@ -55,7 +57,8 @@ services:
 {% endif %}
       # Backing stores (Postgres, RabbitMQ, Redis, Memcached) can take up to ~45 s on
       # cold start or WAL replay; start_interval keeps cold-start checks fast while
-      # staggered steady-state intervals avoid synchronized CPU bursts.
+      # staggered steady-state intervals avoid synchronized CPU bursts (requires
+      # Docker >= 25.0 and Compose >= 2.20.2; older pins reject it or delay startup).
       interval: {{ {'database': '37s', 'rabbitmq': '47s', 'memcached': '53s', 'redis': '59s'}[name] }}
       start_interval: 5s
       timeout: 4s

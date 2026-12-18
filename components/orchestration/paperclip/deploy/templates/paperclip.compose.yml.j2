@@ -14,6 +14,8 @@ services:
     healthcheck:
       test: [CMD, pg_isready, -h, 127.0.0.1, -U, paperclip, -d, paperclip]
       interval: 41s
+      # start_interval requires Docker >= 25.0 and Compose >= 2.20.2 (guest pins:
+      # 29.10.0 / 5.8.0); older pins reject it or wait the full steady interval.
       start_interval: 5s
       timeout: 3s
       retries: 3
@@ -34,7 +36,8 @@ services:
           | grep -Eq '"status"[[:space:]]*:[[:space:]]*"ok"'
       # Paperclip runs database migrations and loads bundled plugins on first start
       # (up to ~60-90 s on small VMs); start_interval keeps cold-start probing fast
-      # while avoiding repeated Node.js V8 spawns during steady state.
+      # while avoiding repeated Node.js V8 spawns during steady state (requires
+      # Docker >= 25.0 and Compose >= 2.20.2; older pins reject it or delay startup).
       interval: 31s
       start_interval: 5s
       timeout: 4s

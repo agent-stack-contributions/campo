@@ -27,6 +27,8 @@ services:
       # Hermes loads Python, plugins, and Zulip/gateway state on cold start (up to
       # ~60-90 s on small VMs); start_interval keeps cold-start readiness fast while
       # avoiding repeated Python interpreter spawns during steady state.
+      # Requires Docker >= 25.0 and Compose >= 2.20.2 (guest pins: 29.10.0 / 5.8.0 in
+      # qualification/ci/ubuntu-24.04.yaml); older pins reject it or wait for interval.
       interval: 37s
       start_interval: 5s
       timeout: 4s

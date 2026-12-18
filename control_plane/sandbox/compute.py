@@ -89,6 +89,8 @@ def definitions(root: Path, quota: int | None, mounts: object) -> dict[str, Any]
                 f"test -f {CHANNEL}/ready && pueue -c {CONFIG} status --json >/dev/null",
             ],
             "interval": "41s",
+            # start_interval requires Docker >= 25.0 and Compose >= 2.20.2 (guest pins
+            # 29.10.0 / 5.8.0); older pins reject it or wait the 41s steady interval.
             "start_interval": "5s",
             "timeout": "2s",
             "retries": 3,
