@@ -165,6 +165,12 @@ def _path(value: Any, base_dir: Path, label: str) -> Path:
     return resolved if resolved.is_absolute() else (base_dir / resolved).resolve()
 
 
+def _opt_path(
+    data: dict[str, Any], key: str, base_dir: Path, prefix: str
+) -> Path | None:
+    return _path(data[key], base_dir, f"{prefix}.{key}") if key in data else None
+
+
 def _parse_model(raw: Any, label: str) -> ModelBinding:
     data = _mapping(raw, {"provider", "name", "base_url", "reasoning_effort"}, label)
     provider = _text(data.get("provider"), f"{label}.provider")
@@ -255,11 +261,7 @@ def _parse_profiles(
         instructions = data.get("instructions", "")
         if not isinstance(instructions, str):
             raise ValueError(f"{label}.instructions must be a string")
-        env_file = (
-            _path(data["env_file"], base_dir, f"{label}.env_file")
-            if "env_file" in data
-            else None
-        )
+        env_file = _opt_path(data, "env_file", base_dir, label)
         model_binding, model_key = _resolve_profile_model(
             data.get("model"), label, models, default_model
         )
@@ -361,11 +363,7 @@ def _parse_git_provider(raw: Any, base_dir: Path) -> GitProviderConfig:
         if "token_env" in data
         else None
     )
-    token_file = (
-        _path(data["token_file"], base_dir, "git_provider.token_file")
-        if "token_file" in data
-        else None
-    )
+    token_file = _opt_path(data, "token_file", base_dir, "git_provider")
     return GitProviderConfig(
         kind=kind, url=url, repository=repo, token_env=token_env, token_file=token_file
     )
@@ -414,16 +412,8 @@ def _parse_delivery(raw: Any, base_dir: Path) -> DeliveryConfig:
     sla = data.get("sla_hours", DEFAULT_DELIVERY_SLA_HOURS)
     if type(sla) not in (int, float) or float(sla) < 0:
         raise ValueError("delivery.sla_hours must be a non-negative number")
-    routing_file = (
-        _path(data["routing_file"], base_dir, "delivery.routing_file")
-        if "routing_file" in data
-        else None
-    )
-    env_file = (
-        _path(data["env_file"], base_dir, "delivery.env_file")
-        if "env_file" in data
-        else None
-    )
+    routing_file = _opt_path(data, "routing_file", base_dir, "delivery")
+    env_file = _opt_path(data, "env_file", base_dir, "delivery")
     return DeliveryConfig(
         enabled=True,
         company_id=company_id,
