@@ -1,0 +1,423 @@
+diff --git a/server/src/services/chat-channels.ts b/server/src/services/chat-channels.ts
+index 480934b..d8b5bdc 100644
+--- a/server/src/services/chat-channels.ts
++++ b/server/src/services/chat-channels.ts
+@@ -14746,7 +14746,12 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+         githubManual = { policy: { ...config.configuration.defaults, ...config.configuration.repositories[repositoryId] }, revision: config.revision, event: trigger === "mention" || message.isMention ? "mention" : "comment" };
+       }
+     }
+-    const providerEventId = `${durableExternalThreadIdentity(thread.id)}:${message.id}`;
++    const baseProviderEventId = `${durableExternalThreadIdentity(thread.id)}:${message.id}`;
++    const isZulipEditedMention =
++      endpoint.provider === "zulip" && message.metadata.edited === true;
++    const providerEventId = isZulipEditedMention
++      ? `${baseProviderEventId}:mention-edit`
++      : baseProviderEventId;
+     const surfaceKind = chatSurfaceKind(endpoint.provider, thread);
+     const addressed =
+       endpoint.provider === "imessage-photon" ||
+@@ -15270,6 +15275,29 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+             .then((rows) => rows[0] ?? null)
+         : null;
+       if (!admittedDeliveryId) {
++        if (isZulipEditedMention) {
++          // Block remove-and-re-add edits on a message that already woke this
++          // bot while still allowing an unmentioned human message (filtered) or
++          // a bot progress edit (early-returned) to wake once under :mention-edit.
++          const priorDelivered = await tx
++            .select({ id: chatDeliveries.id })
++            .from(chatDeliveries)
++            .where(
++              and(
++                eq(chatDeliveries.endpointId, endpoint.id),
++                eq(chatDeliveries.providerEventId, baseProviderEventId),
++                inArray(chatDeliveries.state, [
++                  "received",
++                  "retry",
++                  "processing",
++                  "processed",
++                ]),
++              ),
++            )
++            .limit(1)
++            .then((rows) => rows[0] ?? null);
++          if (priorDelivered) return null;
++        }
+         await notifyChatDeliveryWork(tx);
+         const [delivery] = await tx
+           .insert(chatDeliveries)
+@@ -17493,6 +17521,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+         externalId?: unknown;
+         displayName?: unknown;
+         handle?: unknown;
++        isBot?: unknown;
+       };
+       message?: {
+         providerMessageId?: unknown;
+@@ -17613,11 +17642,14 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+           typeof normalized.principal?.displayName === "string"
+             ? normalized.principal.displayName
+             : externalId,
+-        isBot: false,
++        isBot: normalized.principal?.isBot === true,
+         isMe: false,
+         isSystem: false,
+       },
+-      metadata: { dateSent: delivery.receivedAt, edited: false },
++      metadata: {
++        dateSent: delivery.receivedAt,
++        edited: delivery.providerEventId.endsWith(":mention-edit"),
++      },
+       attachments,
+       links: [],
+       isMention: normalized.message?.mentionedBot === true,
+diff --git a/server/src/services/chat-sdk-runtime.ts b/server/src/services/chat-sdk-runtime.ts
+index a465181..37e6af0 100644
+--- a/server/src/services/chat-sdk-runtime.ts
++++ b/server/src/services/chat-sdk-runtime.ts
+@@ -2337,12 +2337,13 @@ export class ChatSdkEndpointRuntime {
+         client: adapter.client,
+         endpointId: this.endpointId,
+         botUserId: adapter.botUserId,
++        botFullName: adapter.botFullName,
+         assertOwned: async () => {
+           if (this.retired) return false;
+           return assertOwned ? await assertOwned() : true;
+         },
+-        onMessage: async (raw, flags) => {
+-          await adapter.dispatchMessage(raw, flags);
++        onMessage: async (raw, flags, options) => {
++          await adapter.dispatchMessage(raw, flags, options);
+         },
+         onFatalError: async (status, description) => {
+           try {
+diff --git a/server/src/services/zulip/adapter.ts b/server/src/services/zulip/adapter.ts
+index 1ef8e1a..c66b7b3 100644
+--- a/server/src/services/zulip/adapter.ts
++++ b/server/src/services/zulip/adapter.ts
+@@ -139,6 +139,22 @@ function escapeRegExp(value: string): string {
+   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+ }
+ 
++/**
++ * Matches active Zulip `@**Name**` / `@**Name|id**` mentions while ignoring
++ * silent `@_**Name**` mentions and mid-word substrings.
++ */
++export function hasActiveZulipBotMention(
++  content: string,
++  botFullName: string,
++  botUserId: string,
++): boolean {
++  if (!botFullName) return false;
++  return new RegExp(
++    `(?<![@A-Za-z0-9_])@\\*\\*${escapeRegExp(botFullName)}(?:\\|${escapeRegExp(botUserId)})?\\*\\*(?!\\*)`,
++    "i",
++  ).test(content);
++}
++
+ function postableText(postable: AdapterPostableMessage): string {
+   if (typeof postable === "string") return postable;
+   if ("markdown" in postable && typeof postable.markdown === "string") {
+@@ -197,11 +213,12 @@ export class ZulipChatAdapter implements Adapter<ZulipThread, ZulipRawMessage> {
+   async dispatchMessage(
+     raw: ZulipRawMessage,
+     flags: string[] = [],
++    options?: { editedMention?: boolean },
+   ): Promise<void> {
+     if (!this.chat) {
+       throw new Error("Zulip adapter is not initialized");
+     }
+-    const parsed = this.parseMessageWithFlags(raw, flags);
++    const parsed = this.parseMessageWithFlags(raw, flags, options);
+     const waitTasks: Array<Promise<unknown>> = [];
+     await this.chat.processMessage(this, parsed.threadId, parsed, {
+       waitUntil: (task) => {
+@@ -244,6 +261,7 @@ export class ZulipChatAdapter implements Adapter<ZulipThread, ZulipRawMessage> {
+   parseMessageWithFlags(
+     raw: ZulipRawMessage,
+     flags: string[],
++    options?: { editedMention?: boolean },
+   ): Message<ZulipRawMessage> {
+     const isMe = String(raw.sender_id) === this.botUserId;
+     let threadId: string;
+@@ -300,12 +318,11 @@ export class ZulipChatAdapter implements Adapter<ZulipThread, ZulipRawMessage> {
+     // Zulip sets flags=["mentioned"] on real mentions. Keep a strict fallback
+     // for fixtures that omit flags: match only active @**Name** / @**Name|id**
+     // syntax, never silent @_**Name** mentions or mid-word substrings.
+-    const mentionByName = this.botFullName
+-      ? new RegExp(
+-          `(?<![@A-Za-z0-9_])@\\*\\*${escapeRegExp(this.botFullName)}(?:\\|${escapeRegExp(this.botUserId)})?\\*\\*(?!\\*)`,
+-          "i",
+-        ).test(content)
+-      : false;
++    const mentionByName = hasActiveZulipBotMention(
++      content,
++      this.botFullName,
++      this.botUserId,
++    );
+     const isMention = flags.includes("mentioned") || mentionByName;
+ 
+     return new Message({
+@@ -328,7 +345,7 @@ export class ZulipChatAdapter implements Adapter<ZulipThread, ZulipRawMessage> {
+       },
+       metadata: {
+         dateSent: new Date(raw.timestamp * 1_000),
+-        edited: false,
++        edited: options?.editedMention === true,
+       },
+     });
+   }
+diff --git a/server/src/services/zulip/client.ts b/server/src/services/zulip/client.ts
+index 806936b..3629326 100644
+--- a/server/src/services/zulip/client.ts
++++ b/server/src/services/zulip/client.ts
+@@ -114,6 +114,20 @@ export interface ZulipRawEvent {
+   type: string;
+   message?: ZulipRawMessage;
+   flags?: string[];
++  message_id?: number;
++  user_id?: number;
++  edit_timestamp?: number;
++  stream_id?: number;
++  stream_name?: string;
++  subject?: string;
++  orig_content?: string;
++  content?: string;
++}
++
++export interface ZulipFetchedMessage {
++  message: ZulipRawMessage;
++  rawContent: string;
++  flags: string[];
+ }
+ 
+ export type ZulipMessageTarget =
+@@ -311,7 +325,10 @@ export class ZulipClient {
+     }>("/api/v1/register", {
+       method: "POST",
+       form: {
+-        event_types: JSON.stringify(["message"]),
++        // Subscribe to update_message as well as message so edits that newly
++        // introduce an @mention (such as queued -> working -> final replies)
++        // reach Paperclip without missing agent handoffs.
++        event_types: JSON.stringify(["message", "update_message"]),
+         apply_markdown: "false",
+         all_public_streams: "false",
+       },
+@@ -371,6 +388,58 @@ export class ZulipClient {
+     return events;
+   }
+ 
++  async getMessage(
++    messageId: number,
++    signal?: AbortSignal,
++    timeoutMs = 15_000,
++  ): Promise<ZulipFetchedMessage> {
++    const data = await this.request<{
++      result: string;
++      raw_content?: unknown;
++      message?: unknown;
++    }>(`/api/v1/messages/${messageId}`, {
++      method: "GET",
++      query: { apply_markdown: "false" },
++      timeoutMs,
++      signal,
++    });
++    const candidate = data.message as
++      | (Partial<ZulipRawMessage> & { flags?: unknown })
++      | undefined;
++    if (
++      !candidate ||
++      typeof candidate !== "object" ||
++      typeof candidate.id !== "number" ||
++      !Number.isSafeInteger(candidate.id) ||
++      typeof candidate.sender_id !== "number" ||
++      !Number.isSafeInteger(candidate.sender_id) ||
++      typeof candidate.sender_email !== "string" ||
++      typeof candidate.sender_full_name !== "string" ||
++      typeof candidate.timestamp !== "number" ||
++      (candidate.type !== "stream" && candidate.type !== "private") ||
++      (typeof candidate.display_recipient !== "string" &&
++        !Array.isArray(candidate.display_recipient)) ||
++      typeof candidate.content !== "string"
++    ) {
++      throw new ZulipApiError(
++        "Zulip /messages/:id response did not return a valid message",
++        502,
++      );
++    }
++    const rawContent =
++      typeof data.raw_content === "string"
++        ? data.raw_content
++        : candidate.content;
++    const flags = Array.isArray(candidate.flags)
++      ? candidate.flags.filter((flag): flag is string => typeof flag === "string")
++      : [];
++    return {
++      message: { ...(candidate as ZulipRawMessage), content: rawContent },
++      rawContent,
++      flags,
++    };
++  }
++
+   async sendMessage(
+     target: ZulipMessageTarget,
+     content: string,
+diff --git a/server/src/services/zulip/receiver.ts b/server/src/services/zulip/receiver.ts
+index 909c35c..f661be3 100644
+--- a/server/src/services/zulip/receiver.ts
++++ b/server/src/services/zulip/receiver.ts
+@@ -3,7 +3,13 @@ import type { Db } from "@paperclipai/db";
+ import { chatEndpoints, toolConnections } from "@paperclipai/db";
+ import { logger } from "../../middleware/logger.js";
+ import { redactSensitiveText } from "../../redaction.js";
+-import { ZulipApiError, type ZulipClient, type ZulipRawMessage } from "./client.js";
++import { hasActiveZulipBotMention } from "./adapter.js";
++import {
++  ZulipApiError,
++  type ZulipClient,
++  type ZulipRawEvent,
++  type ZulipRawMessage,
++} from "./client.js";
+ 
+ const ZULIP_RECEIVER_INITIAL_BACKOFF_MS = 1_000;
+ const ZULIP_RECEIVER_MAX_BACKOFF_MS = 30_000;
+@@ -12,8 +18,13 @@ export interface ZulipReceiverOptions {
+   client: ZulipClient;
+   endpointId: string;
+   botUserId: string;
++  botFullName: string;
+   assertOwned: () => Promise<boolean>;
+-  onMessage: (raw: ZulipRawMessage, flags: string[]) => Promise<void>;
++  onMessage: (
++    raw: ZulipRawMessage,
++    flags: string[],
++    options?: { editedMention?: boolean },
++  ) => Promise<void>;
+   onFatalError?: (status: number, message: string) => void | Promise<void>;
+ }
+ 
+@@ -28,10 +39,12 @@ export class ZulipReceiver {
+   private readonly client: ZulipClient;
+   private readonly endpointId: string;
+   private readonly botUserId: string;
++  private readonly botFullName: string;
+   private readonly assertOwned: () => Promise<boolean>;
+   private readonly onMessage: (
+     raw: ZulipRawMessage,
+     flags: string[],
++    options?: { editedMention?: boolean },
+   ) => Promise<void>;
+   private readonly onFatalError?: (
+     status: number,
+@@ -44,6 +57,7 @@ export class ZulipReceiver {
+     this.client = options.client;
+     this.endpointId = options.endpointId;
+     this.botUserId = options.botUserId;
++    this.botFullName = options.botFullName;
+     this.assertOwned = options.assertOwned;
+     this.onMessage = options.onMessage;
+     this.onFatalError = options.onFatalError;
+@@ -86,6 +100,68 @@ export class ZulipReceiver {
+     });
+   }
+ 
++  private async handleUpdateMessage(
++    event: ZulipRawEvent,
++    signal: AbortSignal,
++  ): Promise<void> {
++    if (
++      typeof event.message_id !== "number" ||
++      !Number.isSafeInteger(event.message_id) ||
++      event.message_id <= 0 ||
++      typeof event.user_id !== "number" ||
++      !Number.isSafeInteger(event.user_id) ||
++      event.user_id <= 0 ||
++      typeof event.content !== "string" ||
++      typeof event.orig_content !== "string"
++    ) {
++      return;
++    }
++    if (String(event.user_id) === this.botUserId) return;
++
++    const wasMentioned = hasActiveZulipBotMention(
++      event.orig_content,
++      this.botFullName,
++      this.botUserId,
++    );
++    const nowMentioned = hasActiveZulipBotMention(
++      event.content,
++      this.botFullName,
++      this.botUserId,
++    );
++    if (wasMentioned || !nowMentioned) return;
++
++    const fetched = await this.client.getMessage(event.message_id, signal);
++    if (signal.aborted) return;
++    if (fetched.message.id !== event.message_id) return;
++    // Reject self-authored messages and edits made by anyone other than the
++    // original author so moderator/admin edits cannot spoof an agent mention.
++    if (
++      String(fetched.message.sender_id) === this.botUserId ||
++      fetched.message.sender_id !== event.user_id
++    ) {
++      return;
++    }
++    // Re-check the authoritative fetched content in case a subsequent edit
++    // already removed the mention before the lookup completed.
++    if (
++      !hasActiveZulipBotMention(
++        fetched.rawContent,
++        this.botFullName,
++        this.botUserId,
++      )
++    ) {
++      return;
++    }
++    const stillOwned = await this.assertOwned();
++    if (!stillOwned || signal.aborted) return;
++    const effectiveFlags = Array.from(new Set([...fetched.flags, "mentioned"]));
++    await this.onMessage(
++      { ...fetched.message, content: fetched.rawContent },
++      effectiveFlags,
++      { editedMention: true },
++    );
++  }
++
+   private async run(signal: AbortSignal): Promise<void> {
+     let queueId: string | null = null;
+     let lastEventId = -1;
+@@ -140,6 +216,33 @@ export class ZulipReceiver {
+                 "Zulip message dispatch failed; advancing event cursor past poison event",
+               );
+             }
++          } else if (event.type === "update_message") {
++            try {
++              await this.handleUpdateMessage(event, signal);
++            } catch (dispatchError) {
++              if (signal.aborted) return;
++              if (
++                dispatchError instanceof ZulipApiError &&
++                dispatchError.status === 401
++              ) {
++                throw dispatchError;
++              }
++              const ownedAfterError = await this.assertOwned();
++              if (!ownedAfterError || signal.aborted) return;
++              logger.warn(
++                {
++                  endpointId: this.endpointId,
++                  eventId: event.id,
++                  messageId: event.message_id,
++                  error: redactSensitiveText(
++                    dispatchError instanceof Error
++                      ? dispatchError.message
++                      : String(dispatchError),
++                  ),
++                },
++                "Zulip edited-mention dispatch failed; advancing event cursor past poison event",
++              );
++            }
+           }
+           if (event.id > lastEventId) {
+             lastEventId = event.id;
