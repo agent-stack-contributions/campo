@@ -13,3 +13,4 @@ paperclip-workspace-handoff.patch reporting-line
 paperclip-mcp-run-id.patch reporting-line
 paperclip-zulip-chat-channel.patch reporting-line
 paperclip-chat-agent-mentions.patch reporting-line
+paperclip-zulip-edited-mentions.patch reporting-line
