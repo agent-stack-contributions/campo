@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 import time
+from http import HTTPStatus
 from http.client import HTTPConnection, HTTPException
 from http.cookies import SimpleCookie
 from pathlib import Path
@@ -26,6 +27,10 @@ DOCKER_SECONDS = 10
 STOP_GRACE_SECONDS = 120
 # A zero wait permits one API sweep so we can refuse rather than guess.
 PROBE_SECONDS = 15
+# Better Auth rate-limits POST /api/auth/sign-in/email to 3 requests per 10s.
+SIGN_IN_MAX_ATTEMPTS = 3
+SIGN_IN_DEFAULT_WAIT_SECONDS = 11.0
+SIGN_IN_MAX_WAIT_SECONDS = 15.0
 PROJECT = "label=com.docker.compose.project=campo-sandbox-paperclip"
 # Both halves of a research slot's HAProxy relay carry the slot uid.
 RELAY_PATTERN = r"slot-[0-9]+-relay(-server)?"
@@ -34,6 +39,29 @@ DOCKER_BIN = Path("/usr/bin/docker")
 
 class DrainError(RuntimeError):
     """The host must not halt the guest if it cannot confirm the drain."""
+
+
+class RateLimitError(DrainError):
+    """Raised when Paperclip returns HTTP 429 with an optional Retry-After delay."""
+
+    def __init__(self, message: str, retry_after: float) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+def retry_delay(headers: list[tuple[str, str]]) -> float:
+    lowered = {name.lower(): value for name, value in headers}
+    for name in ("retry-after", "x-retry-after"):
+        raw = lowered.get(name, "").strip()
+        if not raw:
+            continue
+        try:
+            seconds = float(raw)
+        except ValueError:
+            continue
+        if seconds >= 0:
+            return min(seconds, SIGN_IN_MAX_WAIT_SECONDS)
+    return SIGN_IN_DEFAULT_WAIT_SECONDS
 
 
 def docker(*args: str, timeout: int = DOCKER_SECONDS) -> str:
@@ -97,6 +125,11 @@ class Paperclip:
             )
             with client.getresponse() as response:
                 if not 200 <= response.status < 300:
+                    if response.status == HTTPStatus.TOO_MANY_REQUESTS:
+                        raise RateLimitError(
+                            f"Paperclip returned HTTP {response.status} for {path}.",
+                            retry_delay(response.getheaders()),
+                        )
                     raise DrainError(
                         f"Paperclip returned HTTP {response.status} for {path}."
                     )
@@ -141,14 +174,20 @@ def drain(port: int, password_file: Path, timeout: int) -> None:
     # drain before changing them.
     deadline = time.monotonic() + (timeout or PROBE_SECONDS)
     api = Paperclip(port, deadline)
+    login = {
+        "email": "owner@example.test",
+        "password": password_file.read_text().strip(),
+    }
     try:
-        api.call(
-            "/api/auth/sign-in/email",
-            {
-                "email": "owner@example.test",
-                "password": password_file.read_text().strip(),
-            },
-        )
+        for attempt in range(SIGN_IN_MAX_ATTEMPTS):
+            try:
+                api.call("/api/auth/sign-in/email", login)
+                break
+            except RateLimitError as error:
+                remaining = deadline - time.monotonic()
+                if attempt + 1 >= SIGN_IN_MAX_ATTEMPTS or remaining <= 0:
+                    raise
+                time.sleep(min(error.retry_after, remaining))
         while True:
             active = has_live_runs(api)
             remaining = deadline - time.monotonic()

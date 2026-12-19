@@ -84,6 +84,41 @@ def package_safety_age(private: Path) -> int | None:
     return None
 
 
+# Closed sandbox guests block public APT mirrors, so apt-daily-upgrade hangs on
+# HTTP retries and leaves unattended-upgrades.service blocking systemctl poweroff
+# for up to 30 minutes (TimeoutStopSec=1800) during snapshot shutdown.
+OFFLINE_APT_UNITS = (
+    "apt-daily.timer",
+    "apt-daily-upgrade.timer",
+    "unattended-upgrades.service",
+)
+
+
+def disable_offline_apt_timers() -> None:
+    """Disable and stop Ubuntu background APT units on closed sandbox guests."""
+    from control_plane.sandbox import install
+
+    listed = install.run(
+        "sudo",
+        "systemctl",
+        "list-unit-files",
+        "--no-legend",
+        "--no-pager",
+        *OFFLINE_APT_UNITS,
+        capture=True,
+    )
+    allowed = set(OFFLINE_APT_UNITS)
+    present = [
+        unit
+        for line in listed.splitlines()
+        if (parts := line.split()) and (unit := parts[0]) in allowed
+    ]
+    if not present:
+        return
+    install.run("sudo", "systemctl", "disable", *present)
+    install.run("sudo", "systemctl", "stop", "--no-block", *present)
+
+
 def rewrite_firewall(private: Path) -> None:
     """Write the guest firewall, closing the guest unless it opted in.
 
@@ -154,6 +189,8 @@ def guarded_network(
     if policy in (INTERNET, OFFLINE):
         (install.PRIVATE / SPLIT_MARKER).unlink(missing_ok=True)
     ensure_loopback_name(CHAT)
+    if policy != SETUP:
+        disable_offline_apt_timers()
 
 
 def add_service_routes(rules: str, private: Path, policy: str) -> str:

@@ -39,7 +39,7 @@ from control_plane.sandbox.health import (
     check_hermes_route,
     require_idle,
 )
-from control_plane.sandbox.services import FORGEJO_HEALTH_PATH
+from control_plane.sandbox.services import FORGEJO_HEALTH_PATH, Api
 
 
 def inventory() -> dict[str, Any]:
@@ -366,9 +366,9 @@ def stage_upgrade(request: dict[str, Any]) -> None:  # noqa: PLR0915 -- ordered 
     experiments.finish_apply(install.PRIVATE)
     if model:
         forge_endpoint = vars_["stack_components"]["forgejo"]["endpoint"]
-        finish_team_upgrade(forge_endpoint, changed)
+        owner = finish_team_upgrade(forge_endpoint, changed)
         # Deploy rewrites the lead's private environment even if the model is unchanged.
-        lead_access.re_enroll(install.PRIVATE, forge_endpoint)
+        lead_access.re_enroll(install.PRIVATE, forge_endpoint, owner=owner)
     verify(vars_, request)
     install.save_inventory(vars_, install.PRIVATE / "inventory.json")
     if receipts := metadata.get("image_receipts"):
@@ -379,11 +379,11 @@ def stage_upgrade(request: dict[str, Any]) -> None:  # noqa: PLR0915 -- ordered 
         settings.atomic_json(install.PRIVATE / "verified-model.json", model)
 
 
-def finish_team_upgrade(forge_endpoint: str, default_changed: bool) -> None:
+def finish_team_upgrade(forge_endpoint: str, default_changed: bool) -> Api | None:
     directory = install.PRIVATE / "team"
     policy = managed_models.read(directory / team.POLICY)
     if not policy:
-        return
+        return None
     paperclip_cli.register_skill(policy["profileConfig"])
     settings.atomic_json(directory / team.POLICY, policy)
     install.rewrite_firewall(install.PRIVATE)
@@ -401,6 +401,7 @@ def finish_team_upgrade(forge_endpoint: str, default_changed: bool) -> None:
             preserve=actions.opted_in(install.PRIVATE, repository),
             merger=organization.merger_login(install.PRIVATE),
         )
+    return api
 
 
 configure_packages = guest_network.configure_packages

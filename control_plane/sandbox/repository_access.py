@@ -185,6 +185,8 @@ def configure(
     forge: Api,
     access: dict[str, Any] | None,
     adding: str | None = None,
+    *,
+    paperclip: Api | None = None,
 ) -> None:
     managed = json.loads((directory / team.POLICY).read_text())
     company, project = managed["companyId"], managed["projectId"]
@@ -196,7 +198,7 @@ def configure(
             raise ValueError("This repository alias is reserved for the access check.")
         repositories.add(adding)
     validate_aliases(access, repositories)
-    paperclip = team.paperclip_owner(directory, managed)
+    paperclip = paperclip or team.paperclip_owner(directory, managed)
     agents = roster(managed, paperclip)
     validate_subjects(directory, access, agents)
     if not repositories:

@@ -51,7 +51,13 @@ path.chmod(0o600)
 ACCESS_MODULE = "components.git-host.forgejo.agent-access.reconcile"
 
 
-def grant(directory: Path, repository: str, *, saved_only: bool = False) -> Any:
+def grant(
+    directory: Path,
+    repository: str,
+    *,
+    saved_only: bool = False,
+    owner: Api | None = None,
+) -> Any:
     """Resolve the shared grant for the verified standing lead."""
     access = import_module(ACCESS_MODULE)
     policy = json.loads((directory / team.POLICY).read_text())
@@ -62,7 +68,7 @@ def grant(directory: Path, repository: str, *, saved_only: bool = False) -> Any:
         + access.read_secret(str(directory.parent / "paperclip-lead-key")).decode()
     )
     identity = lead.object("/api/agents/me")
-    owner = team.paperclip_owner(directory, policy)
+    owner = owner or team.paperclip_owner(directory, policy)
     agent = owner.object("/api/agents/" + access.uuid(identity["id"]))
     project = owner.object("/api/projects/" + access.uuid(policy["projectId"]))
     if (
@@ -111,8 +117,10 @@ def reconciler_for(directory: Path, origin: str, enrollment: Any) -> Any:
     )
 
 
-def enroll(directory: Path, forge: Api, repository: str) -> None:
-    enrollment = grant(directory, repository)
+def enroll(
+    directory: Path, forge: Api, repository: str, *, owner: Api | None = None
+) -> None:
+    enrollment = grant(directory, repository, owner=owner)
     reconciler = reconciler_for(directory, forge.origin, enrollment)
     target = container("hermes", PROFILE)
     issued = None
@@ -168,7 +176,9 @@ def restart_profile() -> None:
     docker("restart", container("hermes", PROFILE))
 
 
-def re_enroll(private: Path, forge_endpoint: str | None) -> None:
+def re_enroll(
+    private: Path, forge_endpoint: str | None, *, owner: Api | None = None
+) -> None:
     """Restore the standing lead's Forgejo token when a repo is already admitted."""
     directory = private / "team"
     if not (directory / team.POLICY).is_file():
@@ -183,7 +193,11 @@ def re_enroll(private: Path, forge_endpoint: str | None) -> None:
     forge_port = urlsplit(forge_endpoint or "").port
     if forge_port is None:
         raise RuntimeError("The sandbox Forgejo endpoint has no port.")
-    enroll(directory, Api(f"http://127.0.0.1:{forge_port}"), repository)
+    forge = Api(f"http://127.0.0.1:{forge_port}")
+    if owner is None:
+        enroll(directory, forge, repository)
+    else:
+        enroll(directory, forge, repository, owner=owner)
 
 
 def profile_token() -> str | None:

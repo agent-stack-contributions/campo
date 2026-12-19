@@ -197,3 +197,47 @@ def test_fresh_guest_without_docker_or_password_skips_drain(tmp_path, monkeypatc
     password_file.write_text("fixture-password\n")
     with pytest.raises(SystemExit, match="Could not verify"):
         drain_guest.main("quiesce", password_file, 15)
+
+
+def test_drain_retries_http_429_within_deadline(tmp_path, monkeypatch):
+    import time
+
+    password_file = tmp_path / "paperclip-password"
+    password_file.write_text("pw\n")
+    sleeps: list[float] = []
+    calls = 0
+
+    class StubPaperclip:
+        def __init__(self, port, deadline):
+            pass
+
+        def call(self, path, body=None):
+            nonlocal calls
+            if path == "/api/auth/sign-in/email":
+                calls += 1
+                if calls == 1:
+                    raise drain_guest.RateLimitError("HTTP 429", 3.0)
+                return {}
+            return []
+
+    monkeypatch.setattr(drain_guest, "Paperclip", StubPaperclip)
+    monkeypatch.setattr(time, "sleep", sleeps.append)
+    drain_guest.drain(12345, password_file, 10)
+    assert calls == 2
+    assert sleeps == [3.0]
+
+    # When deadline is exhausted during retry loop, drain stops cleanly with HTTP 429.
+    class Always429:
+        def __init__(self, port, deadline):
+            pass
+
+        def call(self, path, body=None):
+            raise drain_guest.RateLimitError("HTTP 429", 10.0)
+
+    clock = iter([0.0, 1.0, 12.0])
+    sleeps.clear()
+    monkeypatch.setattr(drain_guest, "Paperclip", Always429)
+    monkeypatch.setattr(time, "monotonic", lambda: next(clock))
+    with pytest.raises(drain_guest.RateLimitError, match="429"):
+        drain_guest.drain(12345, password_file, 1)
+    assert not sleeps

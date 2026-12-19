@@ -11,7 +11,12 @@ from urllib.parse import urlsplit
 
 from control_plane.sandbox import compute, experiments, paperclip_cli, relay, vault
 from control_plane.sandbox.install_time import current as install_waits
-from control_plane.sandbox.services import Api, ApiError, find_or_create
+from control_plane.sandbox.services import (
+    Api,
+    ApiError,
+    find_or_create,
+    sign_in_paperclip,
+)
 from control_plane.sandbox.settings import atomic_json
 
 ORGANIZATION = "campo-team"
@@ -463,13 +468,8 @@ def paperclip_owner(directory: Path, managed: dict[str, Any]) -> Api:
     from control_plane.sandbox.install import EMAIL
 
     paperclip = Api(managed["paperclipApiUrl"])
-    paperclip.call(
-        "/api/auth/sign-in/email",
-        {
-            "email": EMAIL,
-            "password": (directory.parent / "paperclip-password").read_text().strip(),
-        },
-    )
+    password = (directory.parent / "paperclip-password").read_text().strip()
+    sign_in_paperclip(paperclip, EMAIL, password)
     return paperclip
 
 

@@ -8,6 +8,7 @@ import subprocess
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from http import HTTPStatus
 from pathlib import Path
 from typing import Any, TypeVar
 from urllib.error import HTTPError, URLError
@@ -21,6 +22,10 @@ from urllib.request import (
 )
 
 from control_plane.clients.http import NoRedirect
+from control_plane.clients.paperclip import (
+    SIGN_IN_RATE_LIMIT_MAX_ATTEMPTS,
+    sign_in_retry_delay,
+)
 from control_plane.sandbox import install_time
 from control_plane.sandbox.release import ROOT
 from control_plane.sandbox.settings import atomic_text, read_private
@@ -35,9 +40,12 @@ GATEWAY_DEFAULTS = ROOT / "components/agent-runtime/hermes/deploy/hermes-gateway
 
 
 class ApiError(RuntimeError):
-    def __init__(self, path: str, status: int) -> None:
+    def __init__(
+        self, path: str, status: int, *, retry_after: float | None = None
+    ) -> None:
         super().__init__(f"{path} returned HTTP {status}")
         self.status = status
+        self.retry_after = retry_after
 
 
 class Api:
@@ -83,7 +91,16 @@ class Api:
                 payload = response.read()
                 return json.loads(payload) if payload else None
         except HTTPError as error:
-            raise ApiError(path.split("?")[0], error.code) from None
+            wait_for = (
+                sign_in_retry_delay(
+                    dict(error.headers.items()) if error.headers else None
+                )
+                if error.code == HTTPStatus.TOO_MANY_REQUESTS
+                else None
+            )
+            raise ApiError(
+                path.split("?")[0], error.code, retry_after=wait_for
+            ) from None
 
     def object(self, path: str) -> dict[str, Any]:
         result = self.call(path)
@@ -149,10 +166,32 @@ def container(project: str, service: str) -> str:
     return output[0]
 
 
+def sign_in_paperclip(api: Api, email: str, password: str) -> None:
+    """Sign in to Paperclip, retrying bounded HTTP 429 bursts from Better Auth."""
+    payload = {"email": email, "password": password}
+    for attempt in range(SIGN_IN_RATE_LIMIT_MAX_ATTEMPTS):
+        try:
+            api.call("/api/auth/sign-in/email", payload)
+            return
+        except ApiError as error:
+            if (
+                error.status == HTTPStatus.TOO_MANY_REQUESTS
+                and attempt + 1 < SIGN_IN_RATE_LIMIT_MAX_ATTEMPTS
+            ):
+                delay = (
+                    sign_in_retry_delay(None)
+                    if error.retry_after is None
+                    else error.retry_after
+                )
+                time.sleep(delay)
+                continue
+            raise
+
+
 def paperclip_owner(api: Api, email: str, password: str) -> None:
     login = {"email": email, "password": password}
     try:
-        api.call("/api/auth/sign-in/email", login)
+        sign_in_paperclip(api, email, password)
     except ApiError as error:
         if error.status not in (400, 401):
             raise
