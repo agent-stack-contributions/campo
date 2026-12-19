@@ -12,6 +12,7 @@ name: Runtime images
   push:
     branches: [main]
     paths: *runtime_inputs
+  workflow_dispatch: {}
 
 permissions: {}
 
@@ -44,7 +45,7 @@ jobs:
           git archive HEAD | limactl shell --workdir=/tmp paperclip-image -- sh -ec \
             'mkdir -p /tmp/candidate; tar -xf - -C /tmp/candidate'
       - name: Log in to GHCR inside Lima
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -88,7 +89,7 @@ jobs:
             fi
             local repo=$registry/$name
             local tag=$repo:inputs-${inputs:0:12}
-            if [[ $mode == push ]] && docker buildx imagetools inspect "$repo@$pin" >/dev/null 2>&1; then
+            if [[ $mode == push || $mode == workflow_dispatch ]] && docker buildx imagetools inspect "$repo@$pin" >/dev/null 2>&1; then
               echo "$name already published at $repo@$pin; skipping build and push"
               return 0
             fi
@@ -100,7 +101,7 @@ jobs:
               echo "$name manifest differs from the pin; nothing pushed" >&2
               exit 1
             fi
-            if [[ $mode == push ]]; then
+            if [[ $mode == push || $mode == workflow_dispatch ]]; then
               docker push "$tag"
               local published
               published=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$tag")
@@ -130,9 +131,9 @@ jobs:
         run: limactl delete --force paperclip-image
 
   publish:
-    if:
-      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-      github.repository == 'henss/campo'
+    if: >-
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      github.ref == 'refs/heads/main' && github.repository == 'henss/campo'
     permissions:
       contents: read
       packages: write

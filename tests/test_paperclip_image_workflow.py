@@ -32,7 +32,11 @@ def test_only_paperclip_inputs_trigger_prs_and_main_pushes() -> None:
             ".github/workflows/images.yml",
         ],
     }
-    assert triggers == {"pull_request": event, "push": event}
+    assert triggers == {
+        "pull_request": event,
+        "push": event,
+        "workflow_dispatch": {},
+    }
 
 
 def test_publish_credentials_are_only_available_on_upstream_main_pushes() -> None:
@@ -44,8 +48,8 @@ def test_publish_credentials_are_only_available_on_upstream_main_pushes() -> Non
     assert verify["if"] == "github.event_name == 'pull_request'"
     assert publish["permissions"] == {"contents": "read", "packages": "write"}
     assert publish["if"] == (
-        "github.event_name == 'push' && github.ref == 'refs/heads/main'"
-        " && github.repository == 'henss/campo'"
+        "(github.event_name == 'push' || github.event_name == 'workflow_dispatch')"
+        " && github.ref == 'refs/heads/main' && github.repository == 'henss/campo'"
     )
     for job in (verify, publish):
         assert job["runs-on"] == "ubuntu-24.04"
@@ -62,7 +66,10 @@ def test_publish_credentials_are_only_available_on_upstream_main_pushes() -> Non
             {"GHCR_TOKEN": "${{ secrets.GITHUB_TOKEN }}"}
         ]
         login = next(step for step in steps if "env" in step)
-        assert login["if"] == "github.event_name == 'push'"
+        assert (
+            login["if"]
+            == "github.event_name == 'push' || github.event_name == 'workflow_dispatch'"
+        )
         assert "docker login ghcr.io" in login["run"]
         assert "--password-stdin" in login["run"]
 
@@ -132,8 +139,11 @@ def run_guest(
     return result, (guest / "calls").read_text().splitlines()
 
 
-def test_existing_registry_digest_skips_the_build_and_push(guest: Path) -> None:
-    result, calls = run_guest(guest, "push", miss=False, built=OTHER, published=OTHER)
+@pytest.mark.parametrize("mode", ["push", "workflow_dispatch"])
+def test_existing_registry_digest_skips_the_build_and_push(
+    guest: Path, mode: str
+) -> None:
+    result, calls = run_guest(guest, mode, miss=False, built=OTHER, published=OTHER)
     assert result.returncode == 0, result.stderr
     assert not any(call.startswith(("build ", "docker push ")) for call in calls)
     for name in NAMES:
@@ -141,7 +151,7 @@ def test_existing_registry_digest_skips_the_build_and_push(guest: Path) -> None:
     assert "skipping build and push" in result.stdout
 
 
-@pytest.mark.parametrize("mode", ["push", "pull_request"])
+@pytest.mark.parametrize("mode", ["push", "workflow_dispatch", "pull_request"])
 def test_only_main_pushes_a_matching_digest(guest: Path, mode: str) -> None:
     result, calls = run_guest(guest, mode, miss=True, built=PIN, published=PIN)
     assert result.returncode == 0, result.stderr
@@ -152,7 +162,7 @@ def test_only_main_pushes_a_matching_digest(guest: Path, mode: str) -> None:
     assert f"Built manifest: {PIN}" in result.stdout
     assert f"paperclip-reporting-line inputs: {INPUTS}" in result.stdout
     pushes = [call for call in calls if call.startswith("docker push ")]
-    if mode == "push":
+    if mode in {"push", "workflow_dispatch"}:
         assert pushes == [f"docker push {tag}" for tag in TAGS]
         assert (
             calls[-1]
