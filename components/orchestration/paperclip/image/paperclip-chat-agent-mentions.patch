@@ -1,0 +1,704 @@
+diff --git a/packages/db/src/migrations/0336_chat_endpoint_agent_mentions.sql b/packages/db/src/migrations/0336_chat_endpoint_agent_mentions.sql
+new file mode 100644
+index 0000000..5e1f6ac
+--- /dev/null
++++ b/packages/db/src/migrations/0336_chat_endpoint_agent_mentions.sql
+@@ -0,0 +1,4 @@
++-- paperclip:migration-compat online_compatible: adds nullable-safe defaulted columns allow_agent_mentions (false), max_agent_handoffs (12), and agent_handoff_window_seconds (900) to chat_endpoints; existing rows inherit defaults with metadata-only ADD COLUMN and no rewrite on PostgreSQL 11+.
++ALTER TABLE "chat_endpoints" ADD COLUMN "allow_agent_mentions" boolean DEFAULT false NOT NULL;--> statement-breakpoint
++ALTER TABLE "chat_endpoints" ADD COLUMN "max_agent_handoffs" integer DEFAULT 12 NOT NULL;--> statement-breakpoint
++ALTER TABLE "chat_endpoints" ADD COLUMN "agent_handoff_window_seconds" integer DEFAULT 900 NOT NULL;
+diff --git a/packages/db/src/migrations/meta/_journal.json b/packages/db/src/migrations/meta/_journal.json
+index 715e33a..ed25805 100644
+--- a/packages/db/src/migrations/meta/_journal.json
++++ b/packages/db/src/migrations/meta/_journal.json
+@@ -2339,6 +2339,13 @@
+       "when": 1797616800000,
+       "tag": "0335_zulip_chat_provider",
+       "breakpoints": true
++    },
++    {
++      "idx": 336,
++      "version": "7",
++      "when": 1797670800000,
++      "tag": "0336_chat_endpoint_agent_mentions",
++      "breakpoints": true
+     }
+   ]
+ }
+\ No newline at end of file
+diff --git a/packages/db/src/schema/chat_channels.ts b/packages/db/src/schema/chat_channels.ts
+index 9d13399..fcb7f3a 100644
+--- a/packages/db/src/schema/chat_channels.ts
++++ b/packages/db/src/schema/chat_channels.ts
+@@ -70,6 +70,11 @@ export const chatEndpoints = pgTable(
+       .default(true),
+     requireAtMention: boolean("require_at_mention").notNull().default(false),
+     allowGroupChats: boolean("allow_group_chats").notNull().default(false),
++    allowAgentMentions: boolean("allow_agent_mentions").notNull().default(false),
++    maxAgentHandoffs: integer("max_agent_handoffs").notNull().default(12),
++    agentHandoffWindowSeconds: integer("agent_handoff_window_seconds")
++      .notNull()
++      .default(900),
+     allowUnlinkedPeople: boolean("allow_unlinked_people")
+       .notNull()
+       .default(true),
+diff --git a/packages/shared/src/types/chat-channels.ts b/packages/shared/src/types/chat-channels.ts
+index a34f55b..2f10f38 100644
+--- a/packages/shared/src/types/chat-channels.ts
++++ b/packages/shared/src/types/chat-channels.ts
+@@ -162,6 +162,9 @@ export interface ChatEndpointBehaviorPolicy {
+   allowDirectMessages: boolean;
+   requireAtMention: boolean;
+   allowGroupChats: boolean;
++  allowAgentMentions: boolean;
++  maxAgentHandoffs: number;
++  agentHandoffWindowSeconds: number;
+   allowUnlinkedPeople: boolean;
+ }
+ 
+@@ -269,6 +272,9 @@ export interface ChatEndpoint {
+   allowDirectMessages: boolean;
+   requireAtMention: boolean;
+   allowGroupChats: boolean;
++  allowAgentMentions: boolean;
++  maxAgentHandoffs: number;
++  agentHandoffWindowSeconds: number;
+   allowUnlinkedPeople: boolean;
+   replyMode: "subscribed";
+   capabilities: ChatAdapterCapabilities;
+@@ -518,6 +524,9 @@ export interface UpdateChatEndpointInput {
+   allowDirectMessages?: boolean;
+   requireAtMention?: boolean;
+   allowGroupChats?: boolean;
++  allowAgentMentions?: boolean;
++  maxAgentHandoffs?: number;
++  agentHandoffWindowSeconds?: number;
+   allowUnlinkedPeople?: boolean;
+ }
+ 
+diff --git a/packages/shared/src/validators/chat-channels.ts b/packages/shared/src/validators/chat-channels.ts
+index f255358..6c5bb2f 100644
+--- a/packages/shared/src/validators/chat-channels.ts
++++ b/packages/shared/src/validators/chat-channels.ts
+@@ -94,6 +94,9 @@ export const updateChatEndpointSchema = z
+     allowDirectMessages: z.boolean().optional(),
+     requireAtMention: z.boolean().optional(),
+     allowGroupChats: z.boolean().optional(),
++    allowAgentMentions: z.boolean().optional(),
++    maxAgentHandoffs: z.number().int().min(1).max(100).optional(),
++    agentHandoffWindowSeconds: z.number().int().min(60).max(86400).optional(),
+     allowUnlinkedPeople: z.boolean().optional(),
+   })
+   .strict()
+diff --git a/server/src/routes/openapi.ts b/server/src/routes/openapi.ts
+index f39cd53..5458121 100644
+--- a/server/src/routes/openapi.ts
++++ b/server/src/routes/openapi.ts
+@@ -865,6 +865,9 @@ const chatEndpointResponseSchema = z
+     botAvatarUrl: z.string().nullable(),
+     allowDirectMessages: z.boolean(),
+     allowGroupChats: z.boolean(),
++    allowAgentMentions: z.boolean(),
++    maxAgentHandoffs: z.number().int().min(1).max(100),
++    agentHandoffWindowSeconds: z.number().int().min(60).max(86400),
+     allowUnlinkedPeople: z.boolean(),
+     replyMode: z.literal("subscribed"),
+     capabilities: chatAdapterCapabilitiesResponseSchema,
+diff --git a/server/src/services/chat-channels.ts b/server/src/services/chat-channels.ts
+index ec3af96..480934b 100644
+--- a/server/src/services/chat-channels.ts
++++ b/server/src/services/chat-channels.ts
+@@ -5899,6 +5899,9 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+       allowDirectMessages: endpoint.allowDirectMessages,
+       requireAtMention: endpoint.requireAtMention,
+       allowGroupChats: endpoint.allowGroupChats,
++      allowAgentMentions: endpoint.allowAgentMentions,
++      maxAgentHandoffs: endpoint.maxAgentHandoffs,
++      agentHandoffWindowSeconds: endpoint.agentHandoffWindowSeconds,
+       allowUnlinkedPeople: endpoint.allowUnlinkedPeople,
+       replyMode: "subscribed",
+       capabilities: endpoint.capabilities,
+@@ -6177,6 +6180,12 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+           throw unprocessable("Photon shared channels support direct messages only; groups require a dedicated channel");
+         if (input.allowGroupChats !== undefined)
+           values.allowGroupChats = input.allowGroupChats;
++        if (input.allowAgentMentions !== undefined)
++          values.allowAgentMentions = input.allowAgentMentions;
++        if (input.maxAgentHandoffs !== undefined)
++          values.maxAgentHandoffs = input.maxAgentHandoffs;
++        if (input.agentHandoffWindowSeconds !== undefined)
++          values.agentHandoffWindowSeconds = input.agentHandoffWindowSeconds;
+         if (input.allowUnlinkedPeople !== undefined)
+           values.allowUnlinkedPeople = input.allowUnlinkedPeople;
+         await db.transaction(async (tx) => {
+@@ -10382,6 +10391,37 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+     );
+   }
+ 
++  async function findRegisteredPeerAgentEndpoint(
++    tx: DbOrTransaction,
++    endpoint: Pick<EndpointRow, "id" | "companyId" | "provider" | "providerAccountId">,
++    externalId: string,
++    options?: { lock?: boolean },
++  ): Promise<{ endpointId: string; agentId: string } | null> {
++    if (!endpoint.providerAccountId) return null;
++    const baseQuery = tx
++      .select({
++        endpointId: chatEndpoints.id,
++        agentId: chatEndpoints.assignedAgentId,
++      })
++      .from(chatEndpoints)
++      .innerJoin(agents, eq(agents.id, chatEndpoints.assignedAgentId))
++      .where(
++        and(
++          eq(chatEndpoints.companyId, endpoint.companyId),
++          eq(chatEndpoints.provider, endpoint.provider),
++          eq(chatEndpoints.providerAccountId, endpoint.providerAccountId),
++          eq(chatEndpoints.botExternalId, externalId),
++          eq(chatEndpoints.status, "active"),
++          ne(chatEndpoints.id, endpoint.id),
++          eq(agents.companyId, endpoint.companyId),
++          notInArray(agents.status, ["paused", "terminated"]),
++        ),
++      )
++      .limit(1);
++    const rows = options?.lock ? await baseQuery.for("share") : await baseQuery;
++    return rows[0] ?? null;
++  }
++
+   async function lockCurrentPrincipalAuthorization(
+     tx: DbOrTransaction,
+     endpoint: EndpointRow,
+@@ -10390,6 +10430,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+     allowed: boolean;
+     linkedDenied: boolean;
+     userId: string | null;
++    agentId?: string | null;
+     sponsorUserId?: string | null;
+   }> {
+     if (endpoint.provider === "speko") {
+@@ -10404,6 +10445,36 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+     }
+     const githubAccess = await githubChatPrincipalAccess(tx, endpoint, principalId);
+     if (githubAccess) return githubAccess;
++    const principalRecord = await tx
++      .select({
++        kind: chatExternalPrincipals.kind,
++        isBot: chatExternalPrincipals.isBot,
++        externalId: chatExternalPrincipals.externalId,
++      })
++      .from(chatExternalPrincipals)
++      .where(
++        and(
++          eq(chatExternalPrincipals.id, principalId),
++          eq(chatExternalPrincipals.companyId, endpoint.companyId),
++        ),
++      )
++      .limit(1)
++      .then((rows) => rows[0] ?? null);
++    if (principalRecord && (principalRecord.isBot || principalRecord.kind === "bot")) {
++      if (endpoint.status !== "active" || !endpoint.allowAgentMentions) {
++        return { allowed: false, linkedDenied: false, userId: null, agentId: null };
++      }
++      const peer = await findRegisteredPeerAgentEndpoint(
++        tx,
++        endpoint,
++        principalRecord.externalId,
++        { lock: true },
++      );
++      if (!peer) {
++        return { allowed: false, linkedDenied: false, userId: null, agentId: null };
++      }
++      return { allowed: true, linkedDenied: false, userId: null, agentId: peer.agentId };
++    }
+     // Link confirmation already uses this transaction-scoped identity key.
+     // Taking it at the final task mutation boundary prevents a newly confirmed
+     // identity from racing the authorization snapshot. Row locks below also
+@@ -10603,10 +10674,14 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+         availability: "available",
+         // Slack can deliver the invitation's app_mention before the membership
+         // callback. Give either arrival order the same new-channel default.
++        // Zulip bots only receive events from streams they are subscribed to;
++        // auto-enable subscribed streams while keeping group_chat gated by
++        // allowGroupChats and preserving manual disables via onConflictDoUpdate.
+         enabled:
+           thread.isDM ||
+           enabledBySetupActivation ||
+-          (endpoint.provider === "slack" && type === "channel"),
++          ((endpoint.provider === "slack" || endpoint.provider === "zulip") &&
++            type === "channel"),
+       })
+       .onConflictDoUpdate({
+         target: [
+@@ -11652,6 +11727,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+       commentId: string;
+       principalId: string;
+       actorUserId: string | null;
++      actorAgentId?: string | null;
+     },
+   ) {
+     await tx
+@@ -11671,8 +11747,13 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+           agentId: input.endpoint.assignedAgentId,
+           commentId: input.commentId,
+           sessionGeneration: input.conversation.sessionGeneration,
+-          requestedByActorType: input.actorUserId ? "user" : "system",
+-          requestedByActorId: input.actorUserId ?? input.principalId,
++          requestedByActorType: input.actorUserId
++            ? "user"
++            : input.actorAgentId
++              ? "agent"
++              : "system",
++          requestedByActorId:
++            input.actorUserId ?? input.actorAgentId ?? input.principalId,
+         },
+       })
+       .onConflictDoNothing();
+@@ -11697,7 +11778,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+       !action.conversationId ||
+       !action.principalId ||
+       !action.deliveryId ||
+-      !["user", "system"].includes(String(payload.requestedByActorType)) ||
++      !["user", "agent", "system"].includes(String(payload.requestedByActorType)) ||
+       typeof payload.requestedByActorId !== "string"
+     )
+       throw deny();
+@@ -11806,19 +11887,30 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+       if (!admission?.allowed) throw deny();
+       authorization.userId = admission.responsibleUserId ?? null;
+     }
+-    if (!(await canActorReadIssuePrivacy(tx, authorization.userId
+-      ? { type: "board", userId: authorization.userId }
+-      : { type: "none" }, issue))) throw deny();
++    if (!(await canActorReadIssuePrivacy(
++      tx,
++      authorization.userId
++        ? { type: "board", userId: authorization.userId }
++        : authorization.agentId
++          ? { type: "agent", agentId: authorization.agentId, companyId: endpoint.companyId }
++          : { type: "none" },
++      issue,
++    ))) throw deny();
+     const expectedUserId =
+       payload.requestedByActorType === "user"
+         ? payload.requestedByActorId
+         : null;
++    const expectedAgentId =
++      payload.requestedByActorType === "agent"
++        ? payload.requestedByActorId
++        : null;
+     if (
+       !(conversation.isDirectMessage
+         ? endpoint.allowDirectMessages
+         : nonDirectDestinationAllowed(endpoint, resource)) ||
+       !authorization.allowed ||
+       authorization.userId !== expectedUserId ||
++      (authorization.agentId ?? null) !== expectedAgentId ||
+       (payload.requestedByActorType === "system" &&
+         payload.requestedByActorId !== action.principalId)
+     )
+@@ -11826,6 +11918,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+     const source = await tx
+       .select({
+         authorUserId: issueComments.authorUserId,
++        authorAgentId: issueComments.authorAgentId,
+         deletedAt: issueComments.deletedAt,
+       })
+       .from(chatMessageLinks)
+@@ -11852,7 +11945,8 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+     if (
+       !source ||
+       (source.deletedAt && !notice?.terminal) ||
+-      source.authorUserId !== expectedUserId
++      source.authorUserId !== expectedUserId ||
++      source.authorAgentId !== expectedAgentId
+     )
+       throw deny();
+     return { issue, delivery, endpoint, conversation };
+@@ -14459,7 +14553,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+         typeof claimed.payload.issueId !== "string" ||
+         typeof claimed.payload.commentId !== "string" ||
+         typeof claimed.payload.requestedByActorId !== "string" ||
+-        !["user", "system"].includes(
++        !["user", "agent", "system"].includes(
+           String(claimed.payload.requestedByActorType),
+         )
+       ) {
+@@ -14475,6 +14569,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+         commentId: claimed.payload.commentId,
+         requestedByActorType: claimed.payload.requestedByActorType as
+           | "user"
++          | "agent"
+           | "system",
+         requestedByActorId: String(claimed.payload.requestedByActorId),
+         requestedAt: claimed.createdAt,
+@@ -14613,12 +14708,29 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+         isTelegramMigrationRaw(message.raw))
+     )
+       return;
+-    if (
+-      message.author.isMe ||
+-      message.author.isBot === true ||
+-      message.author.isSystem
+-    )
+-      return;
++    if (message.author.isMe || message.author.isSystem) return;
++    const isBotAuthor = message.author.isBot === true;
++    if (isBotAuthor) {
++      if (
++        endpoint.status !== "active" ||
++        !endpoint.allowAgentMentions ||
++        thread.isDM ||
++        (trigger !== "mention" && message.isMention !== true)
++      ) {
++        return;
++      }
++      const peerExternalId = stableExternalPrincipalId(
++        endpoint.provider,
++        message.author,
++        message.raw,
++      );
++      const peer = await findRegisteredPeerAgentEndpoint(
++        db,
++        endpoint,
++        peerExternalId,
++      );
++      if (!peer) return;
++    }
+     // One provider message can match both a mention handler and the catch-all
+     // new-message handler. The trigger is policy metadata, not provider event
+     // identity, so it must not defeat durable deduplication.
+@@ -14789,8 +14901,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+       ...(githubIssue ? { githubIssue } : {}),
+       ...(githubManual ? { githubManual } : {}),
+       principal: {
+-        // Bot/system authors have already been rejected at this intake boundary.
+-        isBot: false,
++        isBot: isBotAuthor,
+         externalId: stableExternalPrincipalId(
+           endpoint.provider,
+           message.author,
+@@ -14912,6 +15023,9 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+           allowDirectMessages: chatEndpoints.allowDirectMessages,
+           requireAtMention: chatEndpoints.requireAtMention,
+           allowGroupChats: chatEndpoints.allowGroupChats,
++          allowAgentMentions: chatEndpoints.allowAgentMentions,
++          maxAgentHandoffs: chatEndpoints.maxAgentHandoffs,
++          agentHandoffWindowSeconds: chatEndpoints.agentHandoffWindowSeconds,
+           botUsername: chatEndpoints.botUsername,
+         })
+         .from(chatEndpoints)
+@@ -15090,6 +15204,11 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+       // @mention while gating new stream topics and multi-user group DMs
+       // against accidental wakes and bot loops.
+       const mentionRequired =
++        (isBotAuthor &&
++          (currentEndpoint.status !== "active" ||
++            thread.isDM ||
++            !currentEndpoint.allowAgentMentions ||
++            (trigger !== "mention" && message.isMention !== true))) ||
+         (endpoint.provider === "slack" &&
+           currentEndpoint.requireAtMention &&
+           trigger !== "mention" &&
+@@ -15775,12 +15894,25 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+         endpoint.provider === "telegram"
+           ? telegramGuidanceCommand(message.text)
+           : null;
+-      const endpointAllowed =
+-        endpoint.status === "verifying" || endpoint.status === "active";
++      const endpointAllowed = isBotAuthor
++        ? endpoint.status === "active"
++        : endpoint.status === "verifying" || endpoint.status === "active";
+       const destinationAllowed = thread.isDM
+         ? endpoint.allowDirectMessages
+         : nonDirectDestinationAllowed(endpoint, resource);
++      const peerAgentAllowed =
++        isBotAuthor &&
++        endpoint.status === "active" &&
++        endpoint.allowAgentMentions &&
++        !thread.isDM &&
++        (trigger === "mention" || message.isMention === true) &&
++        (await findRegisteredPeerAgentEndpoint(
++          db,
++          endpoint,
++          principalResolution.principal.externalId,
++        )) !== null;
+       const guestSponsorAllowed =
++        !isBotAuthor &&
+         principalResolution.userId === null &&
+         !principalResolution.linkedDenied &&
+         endpoint.allowUnlinkedPeople
+@@ -15798,9 +15930,12 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+           if (!(error instanceof HttpError && [403, 404].includes(error.status))) throw error;
+         }
+       }
+-      const principalAllowed =
+-        !principalResolution.linkedDenied &&
+-        (principalResolution.userId !== null || guestSponsorAllowed || publicVoiceTaskAllowed);
++      const principalAllowed = isBotAuthor
++        ? peerAgentAllowed
++        : !principalResolution.linkedDenied &&
++          (principalResolution.userId !== null ||
++            guestSponsorAllowed ||
++            publicVoiceTaskAllowed);
+       const activationAllowed = addressed || existingConversation !== null;
+       const allowed =
+         endpointAllowed &&
+@@ -15876,9 +16011,11 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+             : principalResolution.linkedDenied
+               ? "Linked Paperclip account is not currently permitted"
+               : !principalAllowed
+-                ? endpoint.allowUnlinkedPeople
+-                  ? "Endpoint sponsor can no longer authorize external guests"
+-                  : "External identity must be linked to a Paperclip account"
++                ? isBotAuthor
++                  ? "Bot identity is not an authorized Paperclip agent"
++                  : endpoint.allowUnlinkedPeople
++                    ? "Endpoint sponsor can no longer authorize external guests"
++                    : "External identity must be linked to a Paperclip account"
+                 : "Message did not address the agent or an active task thread";
+         await db.transaction(async (tx) => {
+           await notifyChatDeliveryWork(tx);
+@@ -16187,6 +16324,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+         taskTx: DbOrTransaction,
+         taskEndpoint: EndpointRow,
+         taskUserId: string | null,
++        taskAgentId: string | null,
+       ) => {
+         let conversation = existingConversation;
+         if (!conversation) {
+@@ -16206,7 +16344,8 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+               status: "todo",
+               priority: "medium",
+               assigneeAgentId: endpoint.assignedAgentId,
+-              createdByUserId: taskUserId ?? endpoint.sponsorUserId,
++              createdByUserId: taskUserId ?? (taskAgentId ? null : endpoint.sponsorUserId),
++              createdByAgentId: taskAgentId ?? null,
+               responsibleUserId: taskUserId ?? endpoint.sponsorUserId,
+               originKind: "chat_channel",
+               originId: `${endpoint.id}:${thread.id}:${sessionGeneration}`,
+@@ -16264,7 +16403,11 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+                 .then((rows) => rows[0] ?? null);
+         if (!issue) throw notFound("Bound task not found");
+           const [assignedAgentTrust] = taskEndpoint.provider === "github" ? await taskTx.select({ permissions: agents.permissions }).from(agents).where(and(eq(agents.companyId, taskEndpoint.companyId), eq(agents.id, taskEndpoint.assignedAgentId))) : [];
+-        if (!taskUserId || ((githubAutomatic || githubIssue) && !principalResolution.userId) || assignedAgentTrust?.permissions?.trustPreset === LOW_TRUST_REVIEW_PRESET) {
++        if (
++          (!taskUserId && !taskAgentId) ||
++          ((githubAutomatic || githubIssue) && !principalResolution.userId) ||
++          assignedAgentTrust?.permissions?.trustPreset === LOW_TRUST_REVIEW_PRESET
++        ) {
+             const reviewPreset = {
+               id: LOW_TRUST_REVIEW_PRESET,
+               version: LOW_TRUST_REVIEW_PRESET_VERSION,
+@@ -16362,9 +16505,13 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+         comment = await issuesSvc.addComment(
+           conversation!.issueId,
+           body.slice(0, MAX_INBOUND_TEXT),
+-          taskUserId ? { userId: taskUserId } : {},
++          taskUserId
++            ? { userId: taskUserId }
++            : taskAgentId
++              ? { agentId: taskAgentId }
++              : {},
+           {
+-            authorType: taskUserId ? "user" : "system",
++            authorType: taskUserId ? "user" : taskAgentId ? "agent" : "system",
+             metadata: {
+               version: 1,
+               ...(endpoint.provider === "imessage-photon"
+@@ -16413,13 +16560,15 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+                       label: "Authority",
+                       value: taskUserId
+                         ? "Linked Paperclip user"
+-                        : "Sponsored external guest (restricted)",
++                        : taskAgentId
++                          ? "Registered Paperclip agent"
++                          : "Sponsored external guest (restricted)",
+                     },
+                   ],
+                 },
+               ],
+             },
+-            sourceTrust: taskUserId
++            sourceTrust: taskUserId || taskAgentId
+               ? null
+               : {
+                   preset: LOW_TRUST_REVIEW_PRESET,
+@@ -16491,6 +16640,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+           commentId: comment.id,
+           principalId: principalResolution.principal.id,
+           actorUserId: taskUserId,
++          actorAgentId: taskAgentId,
+         });
+         if (taskEndpoint.provider === "imessage-photon") {
+           await logActivity(
+@@ -16552,13 +16702,18 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+         const automaticAdmission = automaticContext ? await githubAutomaticAdmission(tx, currentEndpoint, automaticContext) : null;
+         if (automaticContext && !automaticAdmission?.allowed) currentPrincipalAuthorization.allowed = false;
+         if (automaticAdmission?.allowed) currentPrincipalAuthorization.userId = automaticAdmission.responsibleUserId ?? null;
+-        const endpointStillAllowed =
+-          currentEndpoint.status === "verifying" ||
+-          currentEndpoint.status === "active";
++        const endpointStillAllowed = isBotAuthor
++          ? currentEndpoint.status === "active"
++          : currentEndpoint.status === "verifying" ||
++            currentEndpoint.status === "active";
+         const destinationStillAllowed = thread.isDM
+           ? currentEndpoint.allowDirectMessages
+           : nonDirectDestinationAllowed(currentEndpoint, currentResource);
+         const mentionStillAllowed =
++          (!isBotAuthor ||
++            (!thread.isDM &&
++              currentEndpoint.allowAgentMentions &&
++              (trigger === "mention" || message.isMention === true))) &&
+           (currentEndpoint.provider !== "slack" ||
+             !currentEndpoint.requireAtMention ||
+             trigger === "mention" ||
+@@ -16591,9 +16746,11 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+                   ? destinationStillAllowed
+                     ? currentPrincipalAuthorization.linkedDenied
+                       ? "Linked Paperclip account is not currently permitted"
+-                      : currentEndpoint.allowUnlinkedPeople
+-                        ? "Endpoint sponsor can no longer authorize external guests"
+-                        : "External identity must be linked to a Paperclip account"
++                      : isBotAuthor
++                        ? "Bot identity is not an authorized Paperclip agent"
++                        : currentEndpoint.allowUnlinkedPeople
++                          ? "Endpoint sponsor can no longer authorize external guests"
++                          : "External identity must be linked to a Paperclip account"
+                     : "Destination is not enabled in Paperclip"
+                   : "Connection is not active",
+               updatedAt: filteredAt,
+@@ -16653,10 +16810,82 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+         // Recheck after the lock: an old input held between precheck and task
+         // mutation must not create work after that control commits.
+         if (await filterPreControlSource(tx)) return null;
++        const taskAgentId = currentPrincipalAuthorization.agentId ?? null;
++        if (isBotAuthor && taskAgentId && currentEndpoint.providerAccountId) {
++          // Serialize peer handoffs on the same external topic so concurrent
++          // bot replies cannot slip past the rolling-window limit together.
++          await tx.execute(
++            sql`select pg_advisory_xact_lock(hashtextextended(${`chat-agent-handoff:${currentEndpoint.companyId}:${currentEndpoint.provider}:${currentEndpoint.providerAccountId}:${thread.id}`}, 0))`,
++          );
++          const windowCutoff = new Date(
++            Date.now() - currentEndpoint.agentHandoffWindowSeconds * 1_000,
++          );
++          const [lastHuman] = await tx
++            .select({
++              createdAt: sql<Date | null>`max(${chatDeliveries.createdAt})`,
++            })
++            .from(chatDeliveries)
++            .innerJoin(chatEndpoints, eq(chatEndpoints.id, chatDeliveries.endpointId))
++            .where(
++              and(
++                eq(chatDeliveries.companyId, currentEndpoint.companyId),
++                eq(chatEndpoints.provider, currentEndpoint.provider),
++                eq(chatEndpoints.providerAccountId, currentEndpoint.providerAccountId),
++                inArray(chatDeliveries.state, ["processing", "processed"]),
++                sql`${chatDeliveries.normalizedEvent}->'conversation'->>'externalThreadId' = ${thread.id}`,
++                sql`(${chatDeliveries.normalizedEvent}->'principal'->>'isBot') IS DISTINCT FROM 'true'`,
++              ),
++            );
++          const lastHumanAt = lastHuman?.createdAt
++            ? new Date(lastHuman.createdAt)
++            : null;
++          const since =
++            lastHumanAt && lastHumanAt.getTime() > windowCutoff.getTime()
++              ? lastHumanAt
++              : windowCutoff;
++          const [handoffCount] = await tx
++            .select({ count: sql<number>`count(*)::int` })
++            .from(chatDeliveries)
++            .innerJoin(chatEndpoints, eq(chatEndpoints.id, chatDeliveries.endpointId))
++            .where(
++              and(
++                eq(chatDeliveries.companyId, currentEndpoint.companyId),
++                eq(chatEndpoints.provider, currentEndpoint.provider),
++                eq(chatEndpoints.providerAccountId, currentEndpoint.providerAccountId),
++                ne(chatDeliveries.id, activeDelivery.id),
++                inArray(chatDeliveries.state, ["processing", "processed"]),
++                sql`${chatDeliveries.normalizedEvent}->'conversation'->>'externalThreadId' = ${thread.id}`,
++                sql`${chatDeliveries.normalizedEvent}->'principal'->>'isBot' = 'true'`,
++                gt(chatDeliveries.createdAt, since),
++              ),
++            );
++          if ((handoffCount?.count ?? 0) >= currentEndpoint.maxAgentHandoffs) {
++            const filteredAt = new Date();
++            await notifyChatDeliveryWork(tx);
++            await tx
++              .update(chatDeliveries)
++              .set({
++                state: "filtered",
++                nextAttemptAt: null,
++                processedAt: filteredAt,
++                redactedError:
++                  "Agent handoff rate limit reached for this thread; cooling down or waiting for a human message",
++                updatedAt: filteredAt,
++              })
++              .where(
++                and(
++                  eq(chatDeliveries.id, activeDelivery.id),
++                  eq(chatDeliveries.state, "processing"),
++                ),
++              );
++            return null;
++          }
++        }
+         return persistTaskMutation(
+           tx,
+           currentPrincipalAuthorization.sponsorUserId ? { ...currentEndpoint, sponsorUserId: currentPrincipalAuthorization.sponsorUserId } : currentEndpoint,
+           currentPrincipalAuthorization.userId,
++          taskAgentId,
+         );
+       });
+       if (!taskMutation) return;
+diff --git a/server/src/services/durable-chat-wakeup.ts b/server/src/services/durable-chat-wakeup.ts
+index ed248f5..c7e3a2d 100644
+--- a/server/src/services/durable-chat-wakeup.ts
++++ b/server/src/services/durable-chat-wakeup.ts
+@@ -203,7 +203,7 @@ export interface DurableChatWakeupRequest {
+   readonly agentId: string;
+   readonly issueId: string;
+   readonly commentId: string;
+-  readonly requestedByActorType: "user" | "system";
++  readonly requestedByActorType: "user" | "agent" | "system";
+   readonly requestedByActorId: string;
+   readonly requestedAt: Date;
+   readonly idempotencyKey: string;
+diff --git a/ui/src/api/chatEndpoints.ts b/ui/src/api/chatEndpoints.ts
+index 209cb9a..4d349c7 100644
+--- a/ui/src/api/chatEndpoints.ts
++++ b/ui/src/api/chatEndpoints.ts
+@@ -120,6 +120,9 @@ export interface ChatEndpoint {
+   allowDirectMessages?: boolean;
+   requireAtMention?: boolean;
+   allowGroupChats?: boolean;
++  allowAgentMentions?: boolean;
++  maxAgentHandoffs?: number;
++  agentHandoffWindowSeconds?: number;
+   allowUnlinkedPeople: boolean;
+   replyMode?: "subscribed" | "mention_each_reply" | null;
+   healthMessage?: string | null;
+diff --git a/ui/src/pages/apps/chat/ChatEndpointDetail.tsx b/ui/src/pages/apps/chat/ChatEndpointDetail.tsx
+index 3a70104..9beeb78 100644
+--- a/ui/src/pages/apps/chat/ChatEndpointDetail.tsx
++++ b/ui/src/pages/apps/chat/ChatEndpointDetail.tsx
+@@ -605,6 +605,17 @@ function Settings({
+               }
+             />
+           )}
++          {endpoint.provider === "zulip" && (
++            <SettingToggle
++              label="Allow agent-to-agent mentions"
++              detail="Let other registered active Paperclip agent bots in this company wake this bot via explicit @mentions in enabled streams or group chats, bounded by a rolling per-topic handoff limit."
++              checked={endpoint.allowAgentMentions ?? false}
++              pending={updateEndpoint.isPending}
++              onChange={(allowAgentMentions) =>
++                updateEndpoint.mutate({ allowAgentMentions })
++              }
++            />
++          )}
+         </div>
+       )}
+       {endpoint.provider === "slack" && <ChatCommunicationInstructions
