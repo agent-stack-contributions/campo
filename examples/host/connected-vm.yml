@@ -59,7 +59,8 @@ hermes:
       instructions: >-
         Break goals into clear Paperclip tasks, coordinate pull requests, and route
         completed work for independent review.
-      # Optional 0600 env file with ZULIP_API_KEY and persistent PAPERCLIP_API_KEY:
+      # Optional 0600 Hermes runtime env file with persistent PAPERCLIP_API_KEY
+      # (add ZULIP_API_KEY here for `ingress: hermes` instead of zulip.env_file):
       # env_file: ~/.config/campo/lead.env
       # Optional Paperclip identity and role-scoped MCP access for Zulip conversations:
       # paperclip:
@@ -67,9 +68,10 @@ hermes:
       #   mcp_enabled: true
       #   # tool_preset defaults to the profile role (unknown roles default to readonly):
       #   # tool_preset: lead
-      # Optional Zulip bot identity for this profile:
+      # Optional Zulip bot identity and host-only 0600 ZULIP_API_KEY file (for `ingress: paperclip`):
       # zulip:
       #   email: lead-bot@zulip.example.internal
+      #   env_file: ~/.config/campo/lead-zulip.env
       # Optional read-only HTTP MCP servers (such as Priors role mixtures):
       # mcp_servers:
       #   priors:
@@ -93,15 +95,21 @@ hermes:
       #   mcp_enabled: true
       # zulip:
       #   email: reviewer-bot@zulip.example.internal
+      #   env_file: ~/.config/campo/reviewer-zulip.env
 
-# Optional: point Hermes profiles at an existing Zulip server (disabled by default).
+# Optional: connect agents to an existing Zulip server (disabled by default).
+# `ingress: paperclip` (default) routes Zulip messages through Paperclip's native
+# event-queue receiver so every turn gets a persisted run ID; set `ingress: hermes`
+# to have Hermes poll Zulip directly instead.
 zulip:
   enabled: false
+  # ingress: paperclip
   # url: https://zulip.example.internal
-  # streams: [engineering, architecture]
-  # allowed_users: [you@example.com]
   # chatmode: oncall
   # dm_policy: allowlist
+  # Only supported with `ingress: hermes` (rejected under `ingress: paperclip`):
+  # streams: [engineering, architecture]
+  # allowed_users: [you@example.com]
   # allow_agent_mentions: true
 
 # Connect to an external Git host instead of self-hosting Forgejo.

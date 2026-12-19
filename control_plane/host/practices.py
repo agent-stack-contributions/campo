@@ -16,9 +16,10 @@ ROLE_BRIEFS: dict[str, str] = {
         "- Use Paperclip (`PAPERCLIP_API_URL` and `PAPERCLIP_API_KEY`, or your "
         "configured `paperclip` MCP tools) to break goals into clear tasks, assign "
         "implementation and review to separate teammates, and track outcomes.\n"
-        "- Include `X-Paperclip-Run-Id` on Paperclip HTTP writes during a heartbeat "
-        "run; omit it when acting from a chat conversation using your persistent "
-        "API key.\n"
+        "- Include `runId` (your active Paperclip run ID, `$PAPERCLIP_RUN_ID`) on every "
+        "mutating `paperclip` MCP tool call and `X-Paperclip-Run-Id` on Paperclip REST "
+        "writes, including during Paperclip-routed Zulip turns; Paperclip rejects "
+        "unattributed issue writes with HTTP 403.\n"
         "- Escalate consequential trade-offs or missing authority to the operator."
     ),
     "reviewer": (
@@ -57,14 +58,15 @@ DEFAULT_ROLE_BRIEF = ROLE_BRIEFS["engineer"]
 CHAT_COLLABORATION_RULES = (
     "## Chat-to-Paperclip collaboration boundaries\n\n"
     "- **Brainstorming vs. action:** Treat open questions, hypotheses, and design "
-    "debates in Zulip as discussion; create, assign, or reprioritize Paperclip "
-    "issues only when explicitly asked to act or after confirming a concrete plan in "
-    "the thread.\n"
-    "- **Origin traceability and deduplication:** Include "
-    "`Origin: Zulip #<stream> > <topic> (msg <id>, <url>)` in any Paperclip issue "
-    "created from chat. Search open issues for that `Origin:` marker before creating "
-    "a new task so retried chat events never create duplicates, and report "
-    "completion or blockers back to the originating Zulip topic.\n"
+    "debates in Zulip as discussion; act directly on explicit requests to create, "
+    "comment on, reassign, or update Paperclip issues within your normal role "
+    "permissions without asking for extra confirmation, and confirm a concrete plan "
+    "before acting on ambiguous threads.\n"
+    "- **Origin traceability and deduplication:** Paperclip-routed Zulip conversations "
+    "record origin links automatically on the conversation issue. When filing a "
+    "separate issue from chat, include `Origin: Zulip #<stream> > <topic> "
+    "(msg <id>, <url>)`, search open issues first so retried messages never create "
+    "duplicates, and report completion or blockers back to the originating Zulip topic.\n"
     "- **Reply-loop and authority discipline:** Stay quiet in shared streams unless "
     "addressed, stop unprompted agent-to-agent handoffs once the next owner is clear, "
     "never override review or deployment gates, and ask the operator before changing "
@@ -80,10 +82,10 @@ description: Inspect and update Paperclip tasks using role-scoped MCP tools or t
 
 Prefer your role-scoped `paperclip` MCP tools when enabled; otherwise call the native Paperclip REST API at `$PAPERCLIP_API_URL` with `Authorization: Bearer $PAPERCLIP_API_KEY`.
 
-- During a Paperclip heartbeat run, include `-H "X-Paperclip-Run-Id: $PAPERCLIP_RUN_ID"` on REST writes (`POST` / `PATCH`). During off-heartbeat Zulip turns authenticated by a persistent agent API key, omit `X-Paperclip-Run-Id`.
+- Pass your current turn's `runId` (`$PAPERCLIP_RUN_ID`) on every mutating `paperclip` MCP tool call and `-H "X-Paperclip-Run-Id: $PAPERCLIP_RUN_ID"` on Paperclip REST writes (`POST` / `PATCH`), including Paperclip-routed Zulip turns. Every agent write must carry a valid heartbeat run ID; unattributed writes return HTTP 403.
 - Never print `$PAPERCLIP_API_KEY` or other secrets into task comments, Zulip messages, pull requests, or logs.
 - When creating or updating an issue from a Zulip conversation:
-  1. Confirm the thread asked for action rather than open brainstorming.
+  1. Confirm the request is actionable rather than open brainstorming, then perform the requested create, comment, reassign, or status update directly without unnecessary confirmation prompts.
   2. Search existing open issues for an `Origin: Zulip #<stream> > <topic>` marker first so retried chat messages do not create duplicate tasks.
   3. Record `Origin: Zulip #<stream> > <topic> (msg <id>, <url>)` in the issue body and post results back to that Zulip topic.
 - Common REST operations:

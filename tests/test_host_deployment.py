@@ -55,7 +55,11 @@ def _sample_host_dict(tmp_path: Path, *, runtime: str = "host") -> dict[str, Any
                 },
             ],
         },
-        "zulip": {"enabled": True, "url": "https://zulip.internal.example/"},
+        "zulip": {
+            "enabled": True,
+            "ingress": "hermes",
+            "url": "https://zulip.internal.example/",
+        },
         "git_provider": {
             "kind": "github",
             "repository": "acme/platform",
