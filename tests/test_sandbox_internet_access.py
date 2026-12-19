@@ -351,3 +351,62 @@ def test_status_reports_the_setting(guest, monkeypatch, capsys):
     )
     lab.status()
     assert "Internet access: on" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("policy", ["offline", "internet", "split", "setup"])
+def test_apt_timers_disabled_under_post_setup_policies(guest, monkeypatch, policy):
+    from control_plane.sandbox import guest_network
+
+    stage(monkeypatch, guest)
+    calls: list[tuple[str, ...]] = []
+
+    def run(*args: str, capture: bool = False, data: str | None = None) -> str:
+        calls.append(args)
+        if args[:3] == ("ip", "-4", "-json"):
+            return '[{"dev": "ens3"}]'
+        if args[:3] == ("ip", "-6", "-json"):
+            return "[]"
+        if args[:4] == ("sudo", "systemctl", "list-unit-files", "--no-legend"):
+            return (
+                "apt-daily.timer enabled enabled\n"
+                "apt-daily-upgrade.service static -\n"
+                "unattended-upgrades.service enabled enabled\n"
+            )
+        return ""
+
+    monkeypatch.setattr(install, "run", run)
+    install.guarded_network(policy=policy, install_tools=False)
+    systemctl_calls = [
+        call
+        for call in calls
+        if call[:2] == ("sudo", "systemctl") and "nftables.service" not in call
+    ]
+    if policy == install.SETUP:
+        assert not systemctl_calls
+    else:
+        assert systemctl_calls == [
+            (
+                "sudo",
+                "systemctl",
+                "list-unit-files",
+                "--no-legend",
+                "--no-pager",
+                *guest_network.OFFLINE_APT_STOP_UNITS,
+            ),
+            (
+                "sudo",
+                "systemctl",
+                "disable",
+                "apt-daily.timer",
+                "unattended-upgrades.service",
+            ),
+            (
+                "sudo",
+                "systemctl",
+                "stop",
+                "--no-block",
+                "apt-daily.timer",
+                "unattended-upgrades.service",
+                "apt-daily-upgrade.service",
+            ),
+        ]

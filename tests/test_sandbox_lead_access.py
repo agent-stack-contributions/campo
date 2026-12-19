@@ -198,3 +198,115 @@ def test_access_module_imports_reconciler():
     module = importlib.import_module(lead_access.ACCESS_MODULE)
     assert callable(module.read_secret)
     assert callable(module.uuid)
+
+
+def test_sign_in_paperclip_retries_http_429(monkeypatch):
+    import time
+
+    import pytest
+
+    from control_plane.sandbox import services
+
+    sleeps: list[float] = []
+    attempts = 0
+
+    class StubApi(services.Api):
+        def call(self, path, body=None, *, method=None, form=False):
+            nonlocal attempts
+            assert path == "/api/auth/sign-in/email"
+            attempts += 1
+            if attempts == 1:
+                raise services.ApiError(path, 429, retry_after=2.5)
+            return {}
+
+    monkeypatch.setattr(time, "sleep", sleeps.append)
+    services.sign_in_paperclip(
+        StubApi("http://127.0.0.1:1"), "owner@example.test", "pw"
+    )
+    assert attempts == 2
+    assert sleeps == [2.5]
+
+    class Always429(services.Api):
+        def call(self, path, body=None, *, method=None, form=False):
+            raise services.ApiError(path, 429, retry_after=1.0)
+
+    sleeps.clear()
+    with pytest.raises(services.ApiError, match="HTTP 429"):
+        services.sign_in_paperclip(
+            Always429("http://127.0.0.1:1"), "owner@example.test", "pw"
+        )
+    assert sleeps == [1.0, 1.0]
+
+
+def test_re_enroll_reuses_passed_owner_session(tmp_path, monkeypatch):
+    from control_plane.sandbox import install, services
+
+    private = tmp_path / "private"
+    team_dir = private / "team"
+    team_dir.mkdir(parents=True)
+    (team_dir / team.POLICY).write_text("{}")
+    monkeypatch.setattr(team, "admitted_repository", lambda directory: "demo")
+    seen: list[object] = []
+    sentinel = services.Api("http://127.0.0.1:1")
+    monkeypatch.setattr(
+        lead_access,
+        "enroll",
+        lambda directory, server, repo, **kw: seen.append(kw.get("owner")),
+    )
+    monkeypatch.setattr(install, "PRIVATE", private)
+    lead_access.re_enroll(private, "http://127.0.0.1:41234", owner=sentinel)
+    assert seen == [sentinel]
+
+
+def test_api_call_parses_429_headers_through_sign_in_paperclip(monkeypatch):
+    import threading
+    import time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    import pytest
+
+    from control_plane.clients import paperclip as pc
+    from control_plane.sandbox import services
+
+    responses: list[tuple[int, dict[str, str], bytes]] = [
+        (429, {"Retry-After": "2.5"}, b"{}"),
+        (429, {"X-Retry-After": "99"}, b"{}"),
+        (200, {}, b"{}"),
+    ]
+    sleeps: list[float] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):  # noqa: A002
+            return
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            self.rfile.read(length)
+            code, hdrs, raw = responses.pop(0)
+            self.send_response(code)
+            for k, v in hdrs.items():
+                self.send_header(k, v)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    monkeypatch.setattr(time, "sleep", sleeps.append)
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        api = services.Api(f"http://127.0.0.1:{httpd.server_port}")
+        services.sign_in_paperclip(api, "owner@example.test", "pw")
+        assert sleeps == [2.5, pc.SIGN_IN_RATE_LIMIT_MAX_WAIT_SECONDS]
+
+        responses[:] = [(429, {}, b"{}"), (429, {}, b"{}"), (429, {}, b"{}")]
+        sleeps.clear()
+        with pytest.raises(services.ApiError, match="HTTP 429"):
+            services.sign_in_paperclip(api, "owner@example.test", "pw")
+        assert sleeps == [
+            pc.SIGN_IN_RATE_LIMIT_DEFAULT_WAIT_SECONDS,
+            pc.SIGN_IN_RATE_LIMIT_DEFAULT_WAIT_SECONDS,
+        ]
+    finally:
+        httpd.shutdown()
+        httpd.server_close()

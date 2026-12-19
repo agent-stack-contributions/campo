@@ -197,3 +197,125 @@ def test_fresh_guest_without_docker_or_password_skips_drain(tmp_path, monkeypatc
     password_file.write_text("fixture-password\n")
     with pytest.raises(SystemExit, match="Could not verify"):
         drain_guest.main("quiesce", password_file, 15)
+
+
+def test_drain_retries_http_429_within_deadline(tmp_path, monkeypatch):
+    import time
+
+    password_file = tmp_path / "paperclip-password"
+    password_file.write_text("pw\n")
+    sleeps: list[float] = []
+    calls = 0
+
+    class StubPaperclip:
+        def __init__(self, port, deadline):
+            pass
+
+        def call(self, path, body=None):
+            nonlocal calls
+            if path == "/api/auth/sign-in/email":
+                calls += 1
+                if calls == 1:
+                    raise drain_guest.RateLimitError("HTTP 429", 3.0)
+                return {}
+            return []
+
+    monkeypatch.setattr(drain_guest, "Paperclip", StubPaperclip)
+    monkeypatch.setattr(time, "sleep", sleeps.append)
+    drain_guest.drain(12345, password_file, 10)
+    assert calls == 2
+    assert sleeps == [3.0]
+
+    # When deadline is exhausted during retry loop, drain stops cleanly with HTTP 429.
+    class Always429:
+        def __init__(self, port, deadline):
+            pass
+
+        def call(self, path, body=None):
+            raise drain_guest.RateLimitError("HTTP 429", 10.0)
+
+    clock = iter([0.0, 1.0, 12.0])
+    sleeps.clear()
+    monkeypatch.setattr(drain_guest, "Paperclip", Always429)
+    monkeypatch.setattr(time, "monotonic", lambda: next(clock))
+    with pytest.raises(drain_guest.RateLimitError, match="429"):
+        drain_guest.drain(12345, password_file, 1)
+    assert not sleeps
+
+    # Even with positive remaining time, retry_after >= remaining fails immediately.
+    clock_short = iter([0.0, 5.0])
+    sleeps.clear()
+    monkeypatch.setattr(time, "monotonic", lambda: next(clock_short))
+    with pytest.raises(drain_guest.RateLimitError, match="429"):
+        drain_guest.drain(12345, password_file, 10)
+    assert not sleeps
+
+
+def test_drain_retry_delay_and_paperclip_http_429(tmp_path, monkeypatch):
+    import threading
+    import time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    assert drain_guest.retry_delay([]) == drain_guest.SIGN_IN_DEFAULT_WAIT_SECONDS
+    assert drain_guest.retry_delay([("Retry-After", "4")]) == 4.0
+    assert (
+        drain_guest.retry_delay([("X-Retry-After", "99")])
+        == drain_guest.SIGN_IN_MAX_WAIT_SECONDS
+    )
+    assert (
+        drain_guest.retry_delay([("Retry-After", "abc")])
+        == drain_guest.SIGN_IN_DEFAULT_WAIT_SECONDS
+    )
+    assert (
+        drain_guest.retry_delay([("Retry-After", "-1")])
+        == drain_guest.SIGN_IN_DEFAULT_WAIT_SECONDS
+    )
+
+    password_file = tmp_path / "paperclip-password"
+    password_file.write_text("pw\n")
+    responses: list[tuple[int, list[tuple[str, str]], bytes]] = [
+        (429, [("Retry-After", "3")], b"{}"),
+        (429, [("X-Retry-After", "45")], b"{}"),
+        (200, [], b"{}"),
+    ]
+    sleeps: list[float] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):  # noqa: A002
+            return
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            self.rfile.read(length)
+            code, hdrs, raw = responses.pop(0)
+            self.send_response(code)
+            for k, v in hdrs:
+                self.send_header(k, v)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self):
+            raw = b"[]"
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    monkeypatch.setattr(time, "sleep", sleeps.append)
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        drain_guest.drain(httpd.server_port, password_file, 30)
+        assert sleeps == [3.0, drain_guest.SIGN_IN_MAX_WAIT_SECONDS]
+
+        responses[:] = [(429, [], b"{}")]
+        api = drain_guest.Paperclip(httpd.server_port, time.monotonic() + 30)
+        with pytest.raises(drain_guest.RateLimitError) as exc_info:
+            api.call("/api/auth/sign-in/email", {"email": "a", "password": "b"})
+        assert exc_info.value.retry_after == drain_guest.SIGN_IN_DEFAULT_WAIT_SECONDS
+    finally:
+        httpd.shutdown()
+        httpd.server_close()

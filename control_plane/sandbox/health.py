@@ -22,6 +22,7 @@ from control_plane.sandbox.services import (
     ApiError,
     container,
     docker,
+    sign_in_paperclip,
     wait,
 )
 
@@ -390,10 +391,7 @@ def require_model(models: object, name: str, address: str) -> None:
 def require_idle(port: int, email: str, password_file: Path) -> None:
     """Refuse upgrade while any Paperclip company has live runs."""
     api = Api(f"http://127.0.0.1:{port}")
-    api.call(
-        "/api/auth/sign-in/email",
-        {"email": email, "password": password_file.read_text().strip()},
-    )
+    sign_in_paperclip(api, email, password_file.read_text().strip())
     for company in api.call("/api/companies"):
         if api.call(f"/api/companies/{company['id']}/live-runs"):
             raise RuntimeError(

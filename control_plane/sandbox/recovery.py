@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from control_plane.sandbox.services import Api
+from control_plane.sandbox.services import Api, sign_in_paperclip
 
 # Paperclip issue-recovery API contract (pinned reporting-line server,
 # routes/issues.js and services/issue-recovery-actions.js):
@@ -81,10 +81,7 @@ def decision(
 def report(port: int, board: str, email: str, password_file: Path) -> None:
     print("Work waiting for your decision:", flush=True)
     api = Api(f"http://127.0.0.1:{port}")
-    api.call(
-        "/api/auth/sign-in/email",
-        {"email": email, "password": password_file.read_text().strip()},
-    )
+    sign_in_paperclip(api, email, password_file.read_text().strip())
     found = False
     for line in pending(api, board):
         print(f"  {line}", flush=True)

@@ -4,12 +4,37 @@ Paperclip lists aren't paged the way Forgejo's are, so this has no `paginate`.
 """
 
 import os
-from collections.abc import Callable
+import time
+from collections.abc import Callable, Mapping
+from http import HTTPStatus
 from typing import Any
 
-from control_plane.clients.http import JsonClient
+from control_plane.clients.http import ClientError, JsonClient
 
 Call = Callable[..., Any]
+
+# Better Auth rate-limits POST /api/auth/sign-in/email to 3 requests per 10s.
+# Three attempts cover short bursts while capping any server-supplied wait.
+SIGN_IN_RATE_LIMIT_MAX_ATTEMPTS = 3
+SIGN_IN_RATE_LIMIT_DEFAULT_WAIT_SECONDS = 11.0
+SIGN_IN_RATE_LIMIT_MAX_WAIT_SECONDS = 15.0
+
+
+def sign_in_retry_delay(headers: Mapping[str, str] | None) -> float:
+    """Return bounded seconds to wait before retrying a rate-limited sign-in."""
+    if headers:
+        lowered = {key.lower(): value for key, value in headers.items()}
+        for name in ("retry-after", "x-retry-after"):
+            raw = lowered.get(name, "").strip()
+            if not raw:
+                continue
+            try:
+                seconds = float(raw)
+            except ValueError:
+                continue
+            if seconds >= 0:
+                return min(seconds, SIGN_IN_RATE_LIMIT_MAX_WAIT_SECONDS)
+    return SIGN_IN_RATE_LIMIT_DEFAULT_WAIT_SECONDS
 
 
 class PaperclipClient(JsonClient):
@@ -36,7 +61,18 @@ def paperclip_owner(
         timeout=timeout,
         cookies=True,
     )
-    client.call("/api/auth/sign-in/email", {"email": email, "password": password})
+    payload = {"email": email, "password": password}
+    for attempt in range(SIGN_IN_RATE_LIMIT_MAX_ATTEMPTS):
+        response = client.request("POST", "/api/auth/sign-in/email", payload)
+        if HTTPStatus.OK <= response.status < HTTPStatus.MULTIPLE_CHOICES:
+            return client.call
+        if (
+            response.status == HTTPStatus.TOO_MANY_REQUESTS
+            and attempt + 1 < SIGN_IN_RATE_LIMIT_MAX_ATTEMPTS
+        ):
+            time.sleep(sign_in_retry_delay(response.headers))
+            continue
+        raise ClientError("POST", "/api/auth/sign-in/email", response.status)
     return client.call
 
 

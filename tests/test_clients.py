@@ -339,3 +339,56 @@ def test_paperclip_owner_keeps_cookies_and_refuses_redirects(monkeypatch):
 
     assert seen[0] == ("POST", "/api/auth/sign-in/email", origin)
     assert seen[1] == ("GET", "/api/companies", "session=owner-cookie")
+
+
+def test_paperclip_owner_retries_http_429_and_caps_wait(monkeypatch):
+    import time
+
+    from control_plane.clients import paperclip as pc
+
+    sleeps: list[float] = []
+    responses: list[tuple[int, dict[str, str], bytes]] = [
+        (429, {"Retry-After": "4"}, b"{}"),
+        (429, {"X-Retry-After": "99"}, b"{}"),
+        (200, {}, b"{}"),
+    ]
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):  # noqa: A002
+            return
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            self.rfile.read(length)
+            code, hdrs, raw = responses.pop(0)
+            self.send_response(code)
+            for k, v in hdrs.items():
+                self.send_header(k, v)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    monkeypatch.setattr(time, "sleep", sleeps.append)
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        origin = f"http://127.0.0.1:{httpd.server_port}"
+        pc.paperclip_owner(origin, "owner@example.test", "pw")
+        assert sleeps == [4.0, pc.SIGN_IN_RATE_LIMIT_MAX_WAIT_SECONDS]
+        assert pc.sign_in_retry_delay({}) == pc.SIGN_IN_RATE_LIMIT_DEFAULT_WAIT_SECONDS
+        responses[:] = [
+            (429, {}, b"{}"),
+            (429, {}, b"{}"),
+            (429, {}, b"{}"),
+        ]
+        sleeps.clear()
+        with pytest.raises(ClientError, match="HTTP 429"):
+            pc.paperclip_owner(origin, "owner@example.test", "pw")
+        assert sleeps == [
+            pc.SIGN_IN_RATE_LIMIT_DEFAULT_WAIT_SECONDS,
+            pc.SIGN_IN_RATE_LIMIT_DEFAULT_WAIT_SECONDS,
+        ]
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
