@@ -353,8 +353,8 @@ def test_status_reports_the_setting(guest, monkeypatch, capsys):
     assert "Internet access: on" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("policy", [install.OFFLINE, install.SETUP])
-def test_apt_timers_disabled_only_on_closed_policies(guest, monkeypatch, policy):
+@pytest.mark.parametrize("policy", ["offline", "internet", "split", "setup"])
+def test_apt_timers_disabled_under_post_setup_policies(guest, monkeypatch, policy):
     from control_plane.sandbox import guest_network
 
     stage(monkeypatch, guest)
@@ -369,6 +369,7 @@ def test_apt_timers_disabled_only_on_closed_policies(guest, monkeypatch, policy)
         if args[:4] == ("sudo", "systemctl", "list-unit-files", "--no-legend"):
             return (
                 "apt-daily.timer enabled enabled\n"
+                "apt-daily-upgrade.service static -\n"
                 "unattended-upgrades.service enabled enabled\n"
             )
         return ""
@@ -390,7 +391,7 @@ def test_apt_timers_disabled_only_on_closed_policies(guest, monkeypatch, policy)
                 "list-unit-files",
                 "--no-legend",
                 "--no-pager",
-                *guest_network.OFFLINE_APT_UNITS,
+                *guest_network.OFFLINE_APT_STOP_UNITS,
             ),
             (
                 "sudo",
@@ -406,5 +407,6 @@ def test_apt_timers_disabled_only_on_closed_policies(guest, monkeypatch, policy)
                 "--no-block",
                 "apt-daily.timer",
                 "unattended-upgrades.service",
+                "apt-daily-upgrade.service",
             ),
         ]

@@ -185,9 +185,12 @@ def drain(port: int, password_file: Path, timeout: int) -> None:
                 break
             except RateLimitError as error:
                 remaining = deadline - time.monotonic()
-                if attempt + 1 >= SIGN_IN_MAX_ATTEMPTS or remaining <= 0:
+                if (
+                    attempt + 1 >= SIGN_IN_MAX_ATTEMPTS
+                    or remaining <= error.retry_after
+                ):
                     raise
-                time.sleep(min(error.retry_after, remaining))
+                time.sleep(error.retry_after)
         while True:
             active = has_live_runs(api)
             remaining = deadline - time.monotonic()

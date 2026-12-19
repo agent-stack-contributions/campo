@@ -84,18 +84,27 @@ def package_safety_age(private: Path) -> int | None:
     return None
 
 
-# Closed sandbox guests block public APT mirrors, so apt-daily-upgrade hangs on
-# HTTP retries and leaves unattended-upgrades.service blocking systemctl poweroff
-# for up to 30 minutes (TimeoutStopSec=1800) during snapshot shutdown.
-OFFLINE_APT_UNITS = (
+# Every post-setup policy (OFFLINE, INTERNET, and SPLIT) blocks public outbound
+# traffic from the guest OS itself (`chain output`); INTERNET and SPLIT only open
+# container bridges. Background APT units therefore cannot reach Ubuntu mirrors,
+# and leaving them enabled lets apt-daily-upgrade hang on retries and causes
+# unattended-upgrades.service to block systemctl poweroff for up to 30 minutes
+# (TimeoutStopSec=1800) during snapshot shutdown.
+OFFLINE_APT_DISABLE_UNITS = (
     "apt-daily.timer",
     "apt-daily-upgrade.timer",
     "unattended-upgrades.service",
 )
+OFFLINE_APT_STOP_UNITS = (
+    *OFFLINE_APT_DISABLE_UNITS,
+    "apt-daily.service",
+    "apt-daily-upgrade.service",
+)
+OFFLINE_APT_UNITS = OFFLINE_APT_STOP_UNITS
 
 
 def disable_offline_apt_timers() -> None:
-    """Disable and stop Ubuntu background APT units on closed sandbox guests."""
+    """Disable and stop guest APT units under post-setup firewall policies."""
     from control_plane.sandbox import install
 
     listed = install.run(
@@ -104,19 +113,24 @@ def disable_offline_apt_timers() -> None:
         "list-unit-files",
         "--no-legend",
         "--no-pager",
-        *OFFLINE_APT_UNITS,
+        *OFFLINE_APT_STOP_UNITS,
         capture=True,
     )
-    allowed = set(OFFLINE_APT_UNITS)
-    present = [
-        unit
+    present_set = {
+        parts[0]
         for line in listed.splitlines()
-        if (parts := line.split()) and (unit := parts[0]) in allowed
-    ]
-    if not present:
-        return
-    install.run("sudo", "systemctl", "disable", *present)
-    install.run("sudo", "systemctl", "stop", "--no-block", *present)
+        if (parts := line.split()) and parts[0] in OFFLINE_APT_STOP_UNITS
+    }
+    to_disable = [u for u in OFFLINE_APT_DISABLE_UNITS if u in present_set]
+    to_stop = [u for u in OFFLINE_APT_STOP_UNITS if u in present_set]
+    if to_disable:
+        install.run("sudo", "systemctl", "disable", *to_disable)
+    if to_stop:
+        # Use --no-block so applying the firewall neither waits on a stuck HTTP
+        # retry nor force-kills dpkg mid-unpack. Trade-off: an already-running
+        # apt-daily-upgrade.service stop job could still delay an immediate
+        # poweroff until it exits; subsequent boots never start disabled units.
+        install.run("sudo", "systemctl", "stop", "--no-block", *to_stop)
 
 
 def rewrite_firewall(private: Path) -> None:
