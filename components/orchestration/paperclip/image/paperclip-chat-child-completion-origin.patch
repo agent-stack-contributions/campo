@@ -1,0 +1,408 @@
+diff --git a/server/src/services/chat-run-publications.ts b/server/src/services/chat-run-publications.ts
+index f8c4575c2..2bc9fab65 100644
+--- a/server/src/services/chat-run-publications.ts
++++ b/server/src/services/chat-run-publications.ts
+@@ -206,6 +206,7 @@ type ChatRunMilestoneCandidate = {
+   endpointId: string;
+   conversationId: string;
+   agentName: string;
++  hasExistingProgress: boolean;
+ };
+ 
+ type SafeNativeChatProgressCandidate = {
+@@ -247,11 +248,23 @@ export function safeMilestoneText(input: {
+   milestone: SafeRunMilestone;
+   issueId: string;
+   publicBaseUrl?: string | null;
++  includeTaskLinkOnCompleted?: boolean;
+ }): string {
+   if (input.milestone === "queued") return `${input.agentName} is queued.`;
+   if (input.milestone === "working") return `${input.agentName} is working…`;
+-  if (input.milestone === "completed")
+-    return `${input.agentName} completed this turn.`;
++  if (input.milestone === "completed") {
++    const taskUrl = input.includeTaskLinkOnCompleted
++      ? safeChatTaskUrl(input.publicBaseUrl, input.issueId)
++      : null;
++    if (!input.includeTaskLinkOnCompleted) {
++      return `${input.agentName} completed this turn.`;
++    }
++    return `${input.agentName} completed this turn.${
++      taskUrl
++        ? ` Open the task in Paperclip: ${taskUrl}`
++        : " Open the task in Paperclip for details."
++    }`;
++  }
+   if (input.errorCode === "slack_session_stopped")
+     return `${input.agentName} stopped at your request.`;
+   const taskUrl = safeChatTaskUrl(input.publicBaseUrl, input.issueId);
+@@ -736,6 +749,32 @@ export async function enqueueChatRunMilestones(
+         )
+       )
+   )`;
++  // Keep this key pattern coupled to `run:${row.runId}:${milestone}:${row.endpointId}`
++  // inserted below so terminal reconciliation only matches this exact run and endpoint.
++  const hasExistingRunProgressPublication = sql<boolean>`exists (
++    select 1
++    from chat_publications existing_progress
++    where existing_progress.company_id = ${heartbeatRuns.companyId}
++      and existing_progress.endpoint_id = ${chatConversations.endpointId}
++      and existing_progress.conversation_id = ${chatConversations.id}
++      and existing_progress.issue_id = ${chatConversations.issueId}
++      and existing_progress.state in ('pending', 'published')
++      and (
++        existing_progress.idempotency_key = 'run:' || ${heartbeatRuns.id}::text || ':queued:' || ${chatConversations.endpointId}::text
++        or existing_progress.idempotency_key = 'run:' || ${heartbeatRuns.id}::text || ':working:' || ${chatConversations.endpointId}::text
++      )
++  )`;
++  const isChildCompletionRunContext = sql<boolean>`(
++    ${heartbeatRuns.contextSnapshot} ->> 'wakeReason' = 'issue_children_completed'
++    and ${heartbeatRuns.contextSnapshot} ->> 'completedChildIssueId' is not null
++    and (
++      ${heartbeatRuns.contextSnapshot} ->> 'source' = 'issue.children_completed'
++      or (
++        ${heartbeatRuns.contextSnapshot} ->> 'source' = 'native_status_decision'
++        and ${heartbeatRuns.contextSnapshot} ->> 'statusDecisionSource' = 'native_status_decision'
++      )
++    )
++  )`;
+   let inserted = 0;
+   let cursor: {
+     updatedAt: Date;
+@@ -761,6 +800,7 @@ export async function enqueueChatRunMilestones(
+         endpointId: chatConversations.endpointId,
+         conversationId: chatConversations.id,
+         agentName: agents.name,
++        hasExistingProgress: hasExistingRunProgressPublication,
+       })
+       .from(heartbeatRuns)
+       .innerJoin(
+@@ -822,6 +862,17 @@ export async function enqueueChatRunMilestones(
+               hasDirectInteractionContinuation,
+             ),
+             hasQuestionContinuationTarget,
++            isChildCompletionRunContext,
++            and(
++              inArray(heartbeatRuns.status, [
++                "succeeded",
++                "interrupted",
++                "failed",
++                "timed_out",
++                "cancelled",
++              ]),
++              hasExistingRunProgressPublication,
++            ),
+           ),
+           // Heartbeat marks a run succeeded before the presentation resolver
+           // finishes. Waiting for its durable decision prevents a generic
+@@ -901,6 +952,26 @@ export async function enqueueChatRunMilestones(
+                 and target_delivery.target_run_id = ${heartbeatRuns.id}
+                 and target_delivery.status in ('delivered', 'fallback_queued')
+             )`,
++            and(
++              isChildCompletionRunContext,
++              sql`exists (
++                select 1
++                from ${chatMessageLinks}
++                where ${chatMessageLinks.companyId} = ${heartbeatRuns.companyId}
++                  and ${chatMessageLinks.conversationId} = ${chatConversations.id}
++                  and ${chatMessageLinks.direction} = 'inbound'
++              )`,
++            ),
++            and(
++              inArray(heartbeatRuns.status, [
++                "succeeded",
++                "interrupted",
++                "failed",
++                "timed_out",
++                "cancelled",
++              ]),
++              hasExistingRunProgressPublication,
++            ),
+           ),
+           gte(heartbeatRuns.updatedAt, since),
+           isNull(chatPublications.id),
+@@ -950,11 +1021,22 @@ export async function enqueueChatRunMilestones(
+         );
+         bindingsCache.set(bindingCacheKey, bindings);
+       }
++      const hasVerifiedBinding = bindings.some(
++        (binding) =>
++          binding.endpointId === row.endpointId &&
++          binding.conversationId === row.conversationId,
++      );
++      // If the run already posted a `queued` or `working` progress message for
++      // this exact (company, endpoint, conversation, issue, run), still emit a
++      // safe terminal milestone even when binding resolution later returns empty
++      // (for example after an internal handoff or superseded context). Only
++      // generic status text and a Paperclip link are emitted—never internal
++      // run prose—so the chat never stays stuck showing "is working…".
+       if (
+-        !bindings.some(
+-          (binding) =>
+-            binding.endpointId === row.endpointId &&
+-            binding.conversationId === row.conversationId,
++        !hasVerifiedBinding &&
++        !(
++          (milestone === "completed" || milestone === "failed") &&
++          row.hasExistingProgress === true
+         )
+       ) {
+         continue;
+@@ -1018,6 +1100,8 @@ export async function enqueueChatRunMilestones(
+                 milestone,
+                 issueId: row.issueId,
+                 publicBaseUrl: input.publicBaseUrl,
++                includeTaskLinkOnCompleted:
++                  !hasVerifiedBinding && row.hasExistingProgress === true,
+               }),
+               progressState: milestone,
+             }),
+diff --git a/server/src/services/heartbeat-run-summary.ts b/server/src/services/heartbeat-run-summary.ts
+index d12661e89..ee9b3d2b3 100644
+--- a/server/src/services/heartbeat-run-summary.ts
++++ b/server/src/services/heartbeat-run-summary.ts
+@@ -192,6 +192,33 @@ function record(value: unknown): Record<string, unknown> {
+     : {};
+ }
+ 
++/**
++ * Identify context snapshots belonging to a child-completion wake so callers
++ * can require durable server-side provenance before authorizing external chat
++ * publication. Never trust this shape on its own as authorization.
++ */
++export function isChildCompletionWakeContext(
++  contextSnapshot: unknown,
++): boolean {
++  const context = record(contextSnapshot);
++  const source =
++    typeof context.source === "string" ? context.source.trim() : "";
++  const wakeReason =
++    typeof context.wakeReason === "string" ? context.wakeReason.trim() : "";
++  const completedChildIssueId =
++    typeof context.completedChildIssueId === "string"
++      ? context.completedChildIssueId.trim()
++      : "";
++  if (wakeReason !== "issue_children_completed" || !completedChildIssueId) {
++    return false;
++  }
++  return (
++    source === "issue.children_completed" ||
++    (source === "native_status_decision" &&
++      context.statusDecisionSource === "native_status_decision")
++  );
++}
++
+ export function isExternalChatPresentationContext(
+   contextSnapshot: unknown,
+   verifiedToolReviewChatOrigin = false,
+@@ -200,12 +227,14 @@ export function isExternalChatPresentationContext(
+   const wake = record(context.paperclipWake);
+   const source =
+     typeof context.source === "string" ? context.source.trim() : "";
+-  // Approvals and Board comments also resume ordinary internal tasks. Only
+-  // durable source-run or mirrored-comment proof authorizes an external reply.
++  // Approvals, Board comments, and child-completion wakes also resume ordinary
++  // internal tasks. Only durable source-run or mirrored-comment proof
++  // authorizes an external reply.
+   if (
+     source === "tool_action_review" ||
+     source.startsWith("issue.comment") ||
+-    source === "issue.update"
++    source === "issue.update" ||
++    isChildCompletionWakeContext(context)
+   )
+     return verifiedToolReviewChatOrigin;
+   return (
+diff --git a/server/src/services/heartbeat/run-completion.ts b/server/src/services/heartbeat/run-completion.ts
+index abda3c7f2..781f4f9f3 100644
+--- a/server/src/services/heartbeat/run-completion.ts
++++ b/server/src/services/heartbeat/run-completion.ts
+@@ -17,7 +17,7 @@ import { HttpError } from "../../errors.js";
+ import { logger } from "../../middleware/logger.js";
+ import { normalizeResponsibleUserDenialCode } from "../responsible-user-denial-run-outcomes.js";
+ import { parseObject } from "../../adapters/utils.js";
+-import { CHAT_RUN_PRESENTATION_AUTHORIZATION_REASON, isExternalChatPresentationContext, mergeHeartbeatRunResultJson, resolveHeartbeatRunResponse, type RunPresentationDecision } from "../heartbeat-run-summary.js";
++import { CHAT_RUN_PRESENTATION_AUTHORIZATION_REASON, isChildCompletionWakeContext, isExternalChatPresentationContext, mergeHeartbeatRunResultJson, resolveHeartbeatRunResponse, type RunPresentationDecision } from "../heartbeat-run-summary.js";
+ import { normalizeMaxTurnStopReason } from "../heartbeat-stop-metadata.js";
+ import { CHAT_CONTROL_RECOVERY_UNRESOLVED_CODE } from "../chat-control-recovery-stop.js";
+ import { logActivity } from "../activity-log.js";
+@@ -711,7 +711,8 @@ export function createHeartbeatRunCompletion(db: Db, dependencies: HeartbeatRunC
+           isExternalChatPresentationContext(livenessRun.contextSnapshot) ||
+           parseObject(livenessRun.contextSnapshot).source === "tool_action_review" ||
+           String(parseObject(livenessRun.contextSnapshot).source ?? "").startsWith("issue.comment") ||
+-          parseObject(livenessRun.contextSnapshot).source === "issue.update";
++          parseObject(livenessRun.contextSnapshot).source === "issue.update" ||
++          isChildCompletionWakeContext(livenessRun.contextSnapshot);
+         const externalChatPresentationAuthorization =
+           issueId && externalChatPresentationCandidate
+             ? await resolveChatRunPresentationAuthorizationReason(db, {
+diff --git a/server/src/services/heartbeat/run-preparation.ts b/server/src/services/heartbeat/run-preparation.ts
+index ad4fbd646..3a10bcb08 100644
+--- a/server/src/services/heartbeat/run-preparation.ts
++++ b/server/src/services/heartbeat/run-preparation.ts
+@@ -1846,13 +1846,40 @@ export function mergeCoalescedContextSnapshot(
+   const existing = parseObject(existingRaw);
+   const existingSource = readNonEmptyString(existing.source);
+   const incomingSource = readNonEmptyString(incoming.source);
++  const sameIssueId =
++    readNonEmptyString(existing.issueId) !== null &&
++    existing.issueId === incoming.issueId;
++  const incomingHasComment =
++    readNonEmptyString(incoming.commentId) !== null ||
++    readNonEmptyString(incoming.wakeCommentId) !== null ||
++    extractWakeCommentIds(incoming).length > 0;
++  // Native status, child-completion, and blocker-resolution wakes are
++  // server-generated control-flow signals rather than new external user input.
++  // Keep the verified chat source on the live parent run so its final response
++  // can still prove its external conversation route while retaining all child
++  // and blocker metadata for the agent. Unrelated or comment-bearing wakes do
++  // not qualify and keep normal replacement semantics.
++  // Paperclip emits `issue_blockers_resolved` wakes under either `issue.update`
++  // or `issue.blockers_resolved` depending on the call path, so coalescing
++  // accepts both when `resolvedBlockerIssueId` is present. Deferred blocker
++  // runs stay excluded from `resolveChatOriginPublicationBindings` because an
++  // unblocked peer dependency is not a direct child subtask of the chat turn.
++  const isPreservedControlFlowWake =
++    !incomingHasComment &&
++    ((incomingSource === "native_status_decision" &&
++      readNonEmptyString(incoming.statusDecisionSource) ===
++        "native_status_decision") ||
++      (incomingSource === "issue.children_completed" &&
++        readNonEmptyString(incoming.wakeReason) === "issue_children_completed" &&
++        readNonEmptyString(incoming.completedChildIssueId) !== null) ||
++      ((incomingSource === "issue.update" ||
++        incomingSource === "issue.blockers_resolved") &&
++        readNonEmptyString(incoming.wakeReason) === "issue_blockers_resolved" &&
++        readNonEmptyString(incoming.resolvedBlockerIssueId) !== null));
+   const preservesExternalChatOrigin =
+     existingSource?.startsWith("chat:") === true &&
+-    readNonEmptyString(existing.issueId) !== null &&
+-    existing.issueId === incoming.issueId &&
+-    incomingSource === "native_status_decision" &&
+-    readNonEmptyString(incoming.statusDecisionSource) ===
+-      "native_status_decision";
++    sameIssueId &&
++    isPreservedControlFlowWake;
+   const merged: Record<string, unknown> = {
+     ...existing,
+     ...incoming,
+@@ -1870,10 +1897,9 @@ export function mergeCoalescedContextSnapshot(
+   } else {
+     delete merged[EXTERNAL_ATTACHMENT_OMISSIONS_KEY];
+   }
+-  // A native status wake is control-flow metadata, not a new user-input
+-  // provenance. When it coalesces into the live run, retain the verified chat
+-  // source so the eventual terminal presentation can still prove its route.
+-  // Fresh status-decision runs keep their native_status_decision source.
++  // Retain the verified chat source when server-generated control-flow wakes
++  // coalesce into the live run so the eventual terminal presentation can still
++  // prove its route. Fresh control-flow runs keep their own source.
+   if (preservesExternalChatOrigin) {
+     merged.source = existingSource;
+   }
+diff --git a/server/src/services/issues.ts b/server/src/services/issues.ts
+index 70af50054..5bab46892 100644
+--- a/server/src/services/issues.ts
++++ b/server/src/services/issues.ts
+@@ -159,6 +159,7 @@ import { getDefaultCompanyGoal } from "./goals.js";
+ import { assertAssignableAgent } from "./agent-assignability.js";
+ import {
+   CHAT_RUN_PRESENTATION_AUTHORIZATION_REASON,
++  isChildCompletionWakeContext,
+   isExternalChatPresentationContext,
+   LEGACY_WITHHELD_RUN_COMMENT,
+   projectHistoricalHeartbeatRunComment,
+@@ -1147,6 +1148,7 @@ export async function resolveChatOriginPublicationBindings(
+         agentId: heartbeatRuns.agentId,
+         responsibleUserId: heartbeatRuns.responsibleUserId,
+         contextSnapshot: heartbeatRuns.contextSnapshot,
++        createdAt: heartbeatRuns.createdAt,
+       })
+       .from(heartbeatRuns)
+       .where(
+@@ -1161,6 +1163,7 @@ export async function resolveChatOriginPublicationBindings(
+             agentId: string;
+             responsibleUserId: string | null;
+             contextSnapshot: Record<string, unknown> | null;
++            createdAt: Date;
+           }>,
+         ) => rows[0] ?? null,
+       );
+@@ -1373,6 +1376,76 @@ export async function resolveChatOriginPublicationBindings(
+       contextSnapshot = snapshot;
+       break;
+     }
++    if (isChildCompletionWakeContext(snapshot)) {
++      // Deferred child-completion runs inherit the parent issue's external chat
++      // destination only when backed by a server-generated automation wake, a
++      // terminal direct child of this exact parent issue, and an immediately
++      // preceding run on the same issue (strictly earlier by createdAt, then
++      // id) that itself resolves to an external chat run through this loop.
++      const completedChildIssueId = readStringFromRecord(
++        snapshot,
++        "completedChildIssueId",
++      );
++      if (!completedChildIssueId || !isUuidLike(completedChildIssueId)) {
++        return [];
++      }
++      const [childWake] = await dbOrTx
++        .select({ id: agentWakeupRequests.id })
++        .from(agentWakeupRequests)
++        .where(
++          and(
++            eq(agentWakeupRequests.companyId, companyId),
++            eq(agentWakeupRequests.agentId, lineageAgentId!),
++            eq(agentWakeupRequests.runId, originRunId),
++            eq(agentWakeupRequests.source, "automation"),
++            eq(agentWakeupRequests.triggerDetail, "system"),
++            eq(agentWakeupRequests.reason, "issue_children_completed"),
++            ne(agentWakeupRequests.status, "skipped"),
++            sql`${agentWakeupRequests.payload}->>'issueId' = ${issueId}`,
++            sql`${agentWakeupRequests.payload}->>'completedChildIssueId' = ${completedChildIssueId}`,
++          ),
++        )
++        .limit(1);
++      if (!childWake) return [];
++      const [completedChild] = await dbOrTx
++        .select({ id: issues.id })
++        .from(issues)
++        .where(
++          and(
++            eq(issues.id, completedChildIssueId),
++            eq(issues.companyId, companyId),
++            eq(issues.parentId, issueId),
++            inArray(issues.status, ["done", "cancelled"]),
++          ),
++        )
++        .limit(1);
++      if (!completedChild) return [];
++      // Select only the latest run strictly before (run.createdAt, originRunId)
++      // so intervening internal turns break chat inheritance and later chat
++      // runs can never retroactively authorize an earlier child-completion run.
++      const [previousRun] = await dbOrTx
++        .select({ id: heartbeatRuns.id })
++        .from(heartbeatRuns)
++        .where(
++          and(
++            eq(heartbeatRuns.companyId, companyId),
++            eq(heartbeatRuns.agentId, lineageAgentId!),
++            or(
++              lt(heartbeatRuns.createdAt, run.createdAt),
++              and(
++                eq(heartbeatRuns.createdAt, run.createdAt),
++                lt(heartbeatRuns.id, originRunId),
++              ),
++            ),
++            sql`coalesce(${heartbeatRuns.contextSnapshot}->>'issueId', ${heartbeatRuns.contextSnapshot}->>'taskId') = ${issueId}`,
++          ),
++        )
++        .orderBy(desc(heartbeatRuns.createdAt), desc(heartbeatRuns.id))
++        .limit(1);
++      if (!previousRun) return [];
++      originRunId = previousRun.id;
++      continue;
++    }
+     if (
+       contextSource !== "issue.interaction.respond" &&
+       contextSource !== "issue.interaction.accept" &&
