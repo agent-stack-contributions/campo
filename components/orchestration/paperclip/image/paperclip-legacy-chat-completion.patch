@@ -1,0 +1,120 @@
+diff --git a/packages/adapter-utils/src/server-utils.ts b/packages/adapter-utils/src/server-utils.ts
+index 4097b14b4..e02612042 100644
+--- a/packages/adapter-utils/src/server-utils.ts
++++ b/packages/adapter-utils/src/server-utils.ts
+@@ -2223,15 +2223,25 @@ export function selectPaperclipPromptSections(
+     /** @deprecated Generic execution instructions are no longer injected. */
+     includeExecutionContract?: boolean;
+     nativeWakeReaderAvailable?: boolean;
++    semanticCompletionAvailable?: boolean;
+   } = {},
+ ): { taskContextNote: string; wakePrompt: string } {
+   const taskContextNote = selectPaperclipTaskMarkdown(context, options);
++  // Only native `paperclip_runner` passes `nativeWakeReaderAvailable: true`
++  // (`server/src/services/native-runtime/native-execution-input.ts`) and owns
++  // task status transitions via structured semantic completions. Legacy direct
++  // adapters (`codex_local`, `claude_local`, `hermes`, etc.) call this helper
++  // without that option and have no semantic completion handler.
++  const semanticCompletionAvailable =
++    options.semanticCompletionAvailable ??
++    options.nativeWakeReaderAvailable === true;
+   return {
+     taskContextNote,
+     wakePrompt: renderPaperclipWakePrompt(context?.paperclipWake, {
+       resumedSession: options.resumedSession,
+       includeExecutionContract: options.includeExecutionContract,
+       nativeWakeReaderAvailable: options.nativeWakeReaderAvailable,
++      semanticCompletionAvailable,
+       conversationMode: context?.conversationMode === true,
+       suppressIssueDescription: taskContextNote.length > 0,
+     }),
+@@ -2263,6 +2273,7 @@ function renderPaperclipWakePromptBody(
+     // task disposition and child-delegation instructions conflict with it.
+     conversationMode?: boolean;
+     nativeWakeReaderAvailable?: boolean;
++    semanticCompletionAvailable?: boolean;
+     // Set by adapters whose prompt already carries the task-context markdown
+     // (the authoritative, uncapped brief) so the description is not delivered
+     // twice in one prompt.
+@@ -2272,6 +2283,11 @@ function renderPaperclipWakePromptBody(
+   const normalized = normalizePaperclipWakePayload(value);
+   if (!normalized) return "";
+   const resumedSession = options.resumedSession === true;
++  // Direct callers of renderPaperclipWakePrompt that omit this flag keep
++  // upstream's native default for backwards compatibility; selectPaperclipPromptSections
++  // derives it from `nativeWakeReaderAvailable === true`.
++  const semanticCompletionAvailable =
++    options.semanticCompletionAvailable ?? true;
+   const externalChatTurn = isNormalizedPaperclipExternalChatTurn(normalized);
+   const externalChatReaderTurn =
+     options.nativeWakeReaderAvailable === true &&
+@@ -2388,11 +2404,24 @@ function renderPaperclipWakePromptBody(
+               "The inline comment batch is incomplete. Before answering, call `read_current_wake_comments` without a cursor, then pass each returned `nextCursor` until `complete` is true. That closed reader exposes only the exact comments accepted for this run. Attachment entries marked `metadata_only` are not readable bytes; state that limitation instead of inferring their contents.",
+               "After the complete read, answer every accepted comment in order. For a text answer that does not require structured human input, use the supplied context. Make zero other Paperclip API calls: do not fetch broader task history, inbox, status, artifacts, workspace, or provider connections; do not post progress or completion comments; do not write task status; and do not check out the issue again.",
+             ]
++          : semanticCompletionAvailable
++            ? [
++                "For a self-contained text answer that does not require structured human input, answer directly from the supplied task and wake context. Make zero Paperclip API calls: do not refetch the issue, inbox, status, artifacts, workspace, or provider connections; do not post progress or completion comments; do not write task status; and do not check out the issue again.",
++              ]
++            : [
++                normalized.checkedOutByHarness
++                  ? "For a self-contained text answer that does not require structured human input, answer directly from the supplied task and wake context. Do not post duplicate progress or completion comments and do not check out the issue again."
++                  : "For a self-contained text answer that does not require structured human input, answer directly from the supplied task and wake context. Do not post duplicate progress or completion comments, do not change task status, and do not check out the issue again.",
++              ]),
++        ...(semanticCompletionAvailable
++          ? [
++              "The harness owns task state and persists your final assistant response. If the runtime offers a semantic completion operation, emit exactly one semantic completion and do not duplicate that response in a Paperclip comment or status update.",
++              "The semantic completion summary is the user-visible final answer. Include every requested answer, exact value, description, and any actionable file-access or delivery limitation there; a statement that you read, checked, or prepared something is not a substitute. Private progress commentary is not delivered as the final answer.",
++            ]
+           : [
+-              "For a self-contained text answer that does not require structured human input, answer directly from the supplied task and wake context. Make zero Paperclip API calls: do not refetch the issue, inbox, status, artifacts, workspace, or provider connections; do not post progress or completion comments; do not write task status; and do not check out the issue again.",
++              "Paperclip persists and publishes your final assistant response automatically, so do not duplicate that answer in a Paperclip comment.",
++              "Your final assistant response is the user-visible final answer. Include every requested answer, exact value, description, and any actionable file-access or delivery limitation there; a statement that you read, checked, or prepared something is not a substitute. Private progress commentary is not delivered as the final answer.",
+             ]),
+-        "The harness owns task state and persists your final assistant response. If the runtime offers a semantic completion operation, emit exactly one semantic completion and do not duplicate that response in a Paperclip comment or status update.",
+-        "The semantic completion summary is the user-visible final answer. Include every requested answer, exact value, description, and any actionable file-access or delivery limitation there; a statement that you read, checked, or prepared something is not a substitute. Private progress commentary is not delivered as the final answer.",
+         ...(normalized.externalChatProvider === "github"
+           ? [
+               "GitHub publication uses the task-scoped bot tools when they are available. Paperclip creates one working comment for this request. You may and should periodically edit that same comment with update_comment during longer work, reporting brief, factual progress or blockers before the final result. Use a distinct stable idempotency key for each update and reuse it for retries. Publish the final answer with comment, or a requested review with begin_review and submit_review; these replace the same working comment. This is the provider reply, not a Paperclip progress or completion comment. Your semantic completion remains internal to Paperclip and does not post another GitHub reply. Never substitute personal credentials or choose another comment, connection, or repository.",
+@@ -2400,15 +2429,36 @@ function renderPaperclipWakePromptBody(
+           : []),
+         "In a normal successful answer, omit routine file-preparation, unconfirmed-delivery, and waiting-for-next-message status; end after the requested content or a neutral file label. Report a genuine failure or required user action plainly, without claiming a delivery that has not been confirmed.",
+         ...(externalChatQuestionResponseTurn
++          ? semanticCompletionAvailable
++            ? [
++                "Use the authoritative answer below to complete the original request; do not repeat or re-ask the resolved question. Preserve the original request's exact-output constraints literally. Put the requested result, including the chosen value, in the semantic completion summary—not an acknowledgment that the answer was received or that the task was updated.",
++                "This answer resolves only the named question, not a separate approval or completion review. Report the work disposition truthfully in the semantic control fields; do not change task status, clear a review, or manufacture a new wait or monitor to force a reply. Paperclip independently preserves genuine pending review gates.",
++              ]
++            : [
++                "Use the authoritative answer below to complete the original request; do not repeat or re-ask the resolved question. Preserve the original request's exact-output constraints literally. Put the requested result, including the chosen value, in your final assistant response—not an acknowledgment that the answer was received or that the task was updated.",
++                normalized.checkedOutByHarness
++                  ? "This answer resolves only the named question, not a separate approval or completion review. Do not clear a review, bypass a pending review gate, or manufacture a new wait or monitor to force a reply. Paperclip independently preserves genuine pending review gates."
++                  : "This answer resolves only the named question, not a separate approval or completion review. Do not clear a review, bypass a pending review gate, or manufacture a new wait or monitor to force a reply. Paperclip independently preserves genuine pending review gates. Do not change task status.",
++              ]
++          : []),
++        ...(semanticCompletionAvailable
+           ? [
+-              "Use the authoritative answer below to complete the original request; do not repeat or re-ask the resolved question. Preserve the original request's exact-output constraints literally. Put the requested result, including the chosen value, in the semantic completion summary—not an acknowledgment that the answer was received or that the task was updated.",
+-              "This answer resolves only the named question, not a separate approval or completion review. Report the work disposition truthfully in the semantic control fields; do not change task status, clear a review, or manufacture a new wait or monitor to force a reply. Paperclip independently preserves genuine pending review gates.",
++              "If the user explicitly asks to keep this current chat task open and wait for their next provider message without scheduling more work, report `yielded` with continuation kind `response_wake`; do not report `done`. Use that wait only after completing this turn's requested response, and never use it to defer unfinished work or for an ordinary completed request. Paperclip independently verifies the current chat binding before preserving the task.",
+             ]
+-          : []),
+-        "If the user explicitly asks to keep this current chat task open and wait for their next provider message without scheduling more work, report `yielded` with continuation kind `response_wake`; do not report `done`. Use that wait only after completing this turn's requested response, and never use it to defer unfinished work or for an ordinary completed request. Paperclip independently verifies the current chat binding before preserving the task.",
++          : [
++              normalized.checkedOutByHarness
++                ? "This adapter does not automatically transition task status after a turn. When you finish the requested work and no open child tasks, blockers, or required approvals remain, update this issue's status to `done` via the Paperclip API before ending your turn. If the work is blocked, mark it `blocked`. Leave it `in_progress` only while waiting on delegated child tasks, ongoing work, or an explicit user request to keep the task open."
++                : "The task remains in review: do not change its status or bypass any review gate.",
++            ]),
+         `File-delivery contract: ${paperclipChatFilePreparationDelivery(normalized.externalChatProvider).guidance}`,
+         "When the request genuinely requires files, investigation, external access, or mutations, use the appropriate tools and complete every required permission, approval, execution-policy, containment, budget, pause/cancel, and company-boundary check. This response shortcut grants no new authority.",
+-        "Keep the final response concise and provider-facing. Do not narrate Paperclip workflow, checkout, status, or completion bookkeeping. Keep wait and review dispositions in the semantic control fields rather than appending status boilerplate to the answer. Mention task state only when the user asks about it or must act on a real blocker.",
++        ...(semanticCompletionAvailable
++          ? [
++              "Keep the final response concise and provider-facing. Do not narrate Paperclip workflow, checkout, status, or completion bookkeeping. Keep wait and review dispositions in the semantic control fields rather than appending status boilerplate to the answer. Mention task state only when the user asks about it or must act on a real blocker.",
++            ]
++          : [
++              "Keep the final response concise and provider-facing. Do not narrate Paperclip workflow, checkout, status, or completion bookkeeping. Mention task state only when the user asks about it or must act on a real blocker.",
++            ]),
+         "",
+       ]
+     : recoveryScoped
