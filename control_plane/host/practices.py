@@ -68,9 +68,12 @@ CHAT_COLLABORATION_RULES = (
     "(msg <id>, <url>)`, search open issues first so retried messages never create "
     "duplicates, and report completion or blockers back to the originating Zulip topic.\n"
     "- **Reply-loop and authority discipline:** Stay quiet in shared streams unless "
-    "addressed, stop unprompted agent-to-agent handoffs once the next owner is clear, "
-    "never override review or deployment gates, and ask the operator before changing "
-    "budgets, permissions, or security settings."
+    "addressed, mention teammates explicitly with `@**Name**` in shared streams when "
+    "handing off work (unmentioned bot replies do not wake peers and bot-to-bot direct "
+    "messages are blocked), stop handoffs once the next owner is clear so threads stay "
+    "within the rolling per-topic handoff limit, never override review or deployment "
+    "gates, and ask the operator before changing budgets, permissions, or security "
+    "settings."
 )
 
 PAPERCLIP_SKILL_MD = """---

@@ -148,6 +148,9 @@ def test_sync_zulip_endpoints_creates_configures_and_stays_idempotent(
         {
             "requireAtMention": True,
             "allowDirectMessages": True,
+            "allowAgentMentions": True,
+            "maxAgentHandoffs": 12,
+            "agentHandoffWindowSeconds": 900,
         },
     ) in calls
     for method, path, body in calls:
@@ -251,13 +254,16 @@ def test_doctor_paperclip_zulip_probes_env_and_live_endpoints(
                     "assignedAgentId": "agent-lead",
                     "botUsername": "lead-bot@zulip.example.internal",
                     "status": "active",
+                    "allowAgentMentions": True,
+                    "maxAgentHandoffs": 12,
+                    "agentHandoffWindowSeconds": 900,
                 }
             ]
         ),
     )
     active = {c.component: c for c in zulip_paperclip.doctor_paperclip_zulip(cfg)}
     assert active["zulip:lead"].ok is True
-    assert active["zulip:lead"].detail == "status=active"
+    assert active["zulip:lead"].detail == "status=active, agent_mentions=on (12/15m)"
 
     def fail_owner(_o: str, _e: str, _p: str) -> Any:
         raise ClientError("POST", "/api/auth/sign-in/email", 401)
@@ -395,7 +401,13 @@ def test_sync_zulip_endpoints_onmessage_disabled_dm_and_reconnect_states(
     assert (
         "PATCH",
         "/api/chat-endpoints/ep-1",
-        {"requireAtMention": False, "allowDirectMessages": False},
+        {
+            "requireAtMention": False,
+            "allowDirectMessages": False,
+            "allowAgentMentions": True,
+            "maxAgentHandoffs": 12,
+            "agentHandoffWindowSeconds": 900,
+        },
     ) in calls_v
     assert res_v[0]["action"] == "reconnect"
     assert res_v[0]["status"] == "verifying"

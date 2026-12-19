@@ -196,13 +196,19 @@ instead of putting secrets in YAML:
   (`X-Paperclip-Run-Id`) for each turn and links the Zulip topic on the task. It also
   keeps Hermes's direct Zulip plugin off so two clients never compete for messages.
   `dm_policy: allowlist` keeps 1:1 DMs restricted to Paperclip-linked accounts, while
-  `allowUnlinkedPeople` and `allowGroupChats` stay off by default in Paperclip. Manage
-  stream subscriptions, enabled channels, and group DM access in Zulip and Paperclip;
-  `streams`, `allowed_users`, `allow_agent_mentions`, and `home_channel` apply to
-  `ingress: hermes`; `./campo host apply` rejects them under `ingress: paperclip`. When
-  you set `PAPERCLIP_OWNER_EMAIL` and `PAPERCLIP_OWNER_PASSWORD` (in the shell or a
-  `0600` `delivery.env_file`), `./campo host apply` enables chat connectors and
-  registers each bot in Paperclip.
+  `allowUnlinkedPeople` and `allowGroupChats` stay off by default in Paperclip. By
+  default (`allow_agent_mentions: true`), Paperclip admits explicit peer `@mentions`
+  between active registered bots in the same company and Zulip server, bounded by a
+  rolling per-topic handoff limit (`max_agent_handoffs: 12` per
+  `agent_handoff_window_minutes: 15`). Topics recover automatically as the window rolls,
+  and any linked human message resets the counter. Profiles may override these three
+  settings. Manage stream subscriptions, enabled channels, and group DM access in Zulip
+  and Paperclip; `streams`, `allowed_users`, and `home_channel` apply to
+  `ingress: hermes` (rejected under `ingress: paperclip`), while `max_agent_handoffs`
+  and `agent_handoff_window_minutes` apply under `ingress: paperclip` (rejected under
+  `ingress: hermes`). When you set `PAPERCLIP_OWNER_EMAIL` and
+  `PAPERCLIP_OWNER_PASSWORD` (in the shell or a `0600` `delivery.env_file`),
+  `./campo host apply` enables chat connectors and registers each bot in Paperclip.
 - **`ingress: hermes`:** Hermes connects to Zulip directly through its Zulip plugin.
   `./campo host apply` sets quiet Zulip defaults and per-topic sessions. It sets
   `ZULIP_REQUIRE_MENTION=true` for `oncall` mode and adds peer bot addresses to

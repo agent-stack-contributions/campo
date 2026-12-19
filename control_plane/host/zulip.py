@@ -16,6 +16,21 @@ from control_plane.chat.zulip import (
 
 ZULIP_INGRESS_MODES = ("paperclip", "hermes")
 
+# Mirror Paperclip's packages/db/src/schema/chat_channels.ts defaults and
+# packages/shared/src/validators/chat-channels.ts bounds: 12 handoffs per 15-minute
+# (900s) rolling window gives a multi-role team (lead, engineer, reviewer) room for
+# back-and-forth work and review in one topic while halting runaway ping-pong loops
+# within minutes. Bounds 1..100 and 1..1440 minutes (60..86400s) prevent disabling
+# loop protection or stalling autonomous multi-day topics until a human intervenes.
+# Keep aligned with components/orchestration/paperclip/image/paperclip-chat-agent-mentions.patch
+# and re-run tests/test_host_zulip.py and tests/test_host_zulip_paperclip.py before changing.
+DEFAULT_MAX_AGENT_HANDOFFS = 12
+MIN_MAX_AGENT_HANDOFFS = 1
+MAX_MAX_AGENT_HANDOFFS = 100
+DEFAULT_AGENT_HANDOFF_WINDOW_MINUTES = 15
+MIN_AGENT_HANDOFF_WINDOW_MINUTES = 1
+MAX_AGENT_HANDOFF_WINDOW_MINUTES = 1440
+
 HOST_ZULIP_KEYS = frozenset(
     {
         "enabled",
@@ -27,6 +42,8 @@ HOST_ZULIP_KEYS = frozenset(
         "chatmode",
         "home_channel",
         "allow_agent_mentions",
+        "max_agent_handoffs",
+        "agent_handoff_window_minutes",
     }
 )
 PROFILE_ZULIP_KEYS = frozenset(
@@ -39,6 +56,9 @@ PROFILE_ZULIP_KEYS = frozenset(
         "dm_policy",
         "chatmode",
         "home_channel",
+        "allow_agent_mentions",
+        "max_agent_handoffs",
+        "agent_handoff_window_minutes",
     }
 )
 
@@ -58,11 +78,13 @@ class ZulipConfig:  # pylint: disable=too-many-instance-attributes
     dm_policy: str = "allowlist"
     chatmode: str = "oncall"
     home_channel: str | None = None
-    # When omitted under `ingress: hermes`, every Zulip-enabled profile accepts
-    # @mentions from sibling profiles in shared streams (`ZULIP_GROUP_ALLOW_FROM`)
-    # while keeping DMs restricted to human `allowed_users` (`ZULIP_ALLOWED_USERS`).
-    # Explicitly setting this field under `ingress: paperclip` is rejected.
+    # Defaults to True when omitted under both `ingress: paperclip` and
+    # `ingress: hermes`, so autonomous teams collaborate in shared streams out of
+    # the box unless the operator sets false. Under `paperclip`, handoffs stay
+    # bounded by the per-topic rolling window below.
     allow_agent_mentions: bool | None = None
+    max_agent_handoffs: int | None = None
+    agent_handoff_window_minutes: int | None = None
 
 
 @dataclass(frozen=True)
@@ -77,6 +99,9 @@ class ProfileZulipConfig:  # pylint: disable=too-many-instance-attributes
     dm_policy: str | None = None
     chatmode: str | None = None
     home_channel: str | None = None
+    allow_agent_mentions: bool | None = None
+    max_agent_handoffs: int | None = None
+    agent_handoff_window_minutes: int | None = None
 
 
 def _mapping(value: Any, allowed: frozenset[str], label: str) -> dict[str, Any]:
@@ -146,6 +171,12 @@ def _bool_field(value: Any, label: str) -> bool:
     return value
 
 
+def _int_range(value: Any, min_val: int, max_val: int, label: str) -> int:
+    if type(value) is not int or not min_val <= value <= max_val:
+        raise ValueError(f"{label} must be an integer between {min_val} and {max_val}")
+    return value
+
+
 def parse_zulip_config(raw: Any) -> ZulipConfig:
     """Parse and validate top-level `zulip:` host settings."""
     if raw is None:
@@ -176,6 +207,26 @@ def parse_zulip_config(raw: Any) -> ZulipConfig:
         allow_agent_mentions=(
             _bool_field(data["allow_agent_mentions"], "zulip.allow_agent_mentions")
             if "allow_agent_mentions" in data
+            else None
+        ),
+        max_agent_handoffs=(
+            _int_range(
+                data["max_agent_handoffs"],
+                MIN_MAX_AGENT_HANDOFFS,
+                MAX_MAX_AGENT_HANDOFFS,
+                "zulip.max_agent_handoffs",
+            )
+            if "max_agent_handoffs" in data
+            else None
+        ),
+        agent_handoff_window_minutes=(
+            _int_range(
+                data["agent_handoff_window_minutes"],
+                MIN_AGENT_HANDOFF_WINDOW_MINUTES,
+                MAX_AGENT_HANDOFF_WINDOW_MINUTES,
+                "zulip.agent_handoff_window_minutes",
+            )
+            if "agent_handoff_window_minutes" in data
             else None
         ),
     )
@@ -231,6 +282,31 @@ def parse_profile_zulip(
             if "home_channel" in data
             else None
         ),
+        allow_agent_mentions=(
+            _bool_field(data["allow_agent_mentions"], f"{label}.allow_agent_mentions")
+            if "allow_agent_mentions" in data
+            else None
+        ),
+        max_agent_handoffs=(
+            _int_range(
+                data["max_agent_handoffs"],
+                MIN_MAX_AGENT_HANDOFFS,
+                MAX_MAX_AGENT_HANDOFFS,
+                f"{label}.max_agent_handoffs",
+            )
+            if "max_agent_handoffs" in data
+            else None
+        ),
+        agent_handoff_window_minutes=(
+            _int_range(
+                data["agent_handoff_window_minutes"],
+                MIN_AGENT_HANDOFF_WINDOW_MINUTES,
+                MAX_AGENT_HANDOFF_WINDOW_MINUTES,
+                f"{label}.agent_handoff_window_minutes",
+            )
+            if "agent_handoff_window_minutes" in data
+            else None
+        ),
     )
 
 
@@ -247,15 +323,67 @@ def _validate_paperclip_host_fields(zulip: ZulipConfig) -> None:
             "under 'paperclip', link allowed human operators to Paperclip accounts "
             "in the Paperclip UI"
         )
-    if zulip.allow_agent_mentions is not None:
-        raise ValueError(
-            "zulip.allow_agent_mentions is only supported with zulip.ingress: 'hermes'; "
-            "Paperclip ignores bot-authored Zulip messages by default"
-        )
     if zulip.home_channel is not None:
         raise ValueError(
             "zulip.home_channel is only supported with zulip.ingress: 'hermes'"
         )
+
+
+def _validate_hermes_host_fields(zulip: ZulipConfig) -> None:
+    if zulip.max_agent_handoffs is not None:
+        raise ValueError(
+            "zulip.max_agent_handoffs is only supported with zulip.ingress: 'paperclip'"
+        )
+    if zulip.agent_handoff_window_minutes is not None:
+        raise ValueError(
+            "zulip.agent_handoff_window_minutes is only supported with zulip.ingress: 'paperclip'"
+        )
+
+
+def resolve_paperclip_agent_mentions(
+    zulip: ZulipConfig, pz: ProfileZulipConfig
+) -> tuple[bool, int, int]:
+    """Return `(allow_agent_mentions, max_handoffs, window_seconds)` for Paperclip ingress."""
+    allow = (
+        pz.allow_agent_mentions
+        if pz.allow_agent_mentions is not None
+        else zulip.allow_agent_mentions
+    )
+    max_handoffs = (
+        pz.max_agent_handoffs
+        if pz.max_agent_handoffs is not None
+        else zulip.max_agent_handoffs
+    )
+    window_minutes = (
+        pz.agent_handoff_window_minutes
+        if pz.agent_handoff_window_minutes is not None
+        else zulip.agent_handoff_window_minutes
+    )
+    return (
+        True if allow is None else allow,
+        DEFAULT_MAX_AGENT_HANDOFFS if max_handoffs is None else max_handoffs,
+        (
+            DEFAULT_AGENT_HANDOFF_WINDOW_MINUTES
+            if window_minutes is None
+            else window_minutes
+        )
+        * 60,
+    )
+
+
+def _validate_hermes_profile_fields(profile: Any, pz: ProfileZulipConfig) -> None:
+    if pz.env_file is not None:
+        raise ValueError(
+            f"hermes profile {profile.id!r} zulip.env_file is only supported "
+            "with zulip.ingress: 'paperclip'; under 'hermes', place ZULIP_API_KEY "
+            "in profile.env_file"
+        )
+    for field_name in ("max_agent_handoffs", "agent_handoff_window_minutes"):
+        if getattr(pz, field_name) is not None:
+            raise ValueError(
+                f"hermes profile {profile.id!r} zulip.{field_name} is only supported "
+                "with zulip.ingress: 'paperclip'"
+            )
 
 
 def _validate_paperclip_profile_fields(
@@ -303,6 +431,8 @@ def validate_host_zulip(
     }
     if zulip.enabled and zulip.ingress == "paperclip":
         _validate_paperclip_host_fields(zulip)
+    elif zulip.enabled and zulip.ingress == "hermes":
+        _validate_hermes_host_fields(zulip)
     for profile in profiles:
         pz = profile.zulip
         if pz is None or not pz.enabled:
@@ -319,12 +449,8 @@ def validate_host_zulip(
             _validate_paperclip_profile_fields(
                 profile, pz, default_company, runtime_env_files
             )
-        elif pz.env_file is not None:
-            raise ValueError(
-                f"hermes profile {profile.id!r} zulip.env_file is only supported "
-                "with zulip.ingress: 'paperclip'; under 'hermes', place ZULIP_API_KEY "
-                "in profile.env_file"
-            )
+        else:
+            _validate_hermes_profile_fields(profile, pz)
 
 
 def profile_zulip_env(
@@ -341,7 +467,12 @@ def profile_zulip_env(
     )
     group_allow: list[str] = list(allowed_users)
     seen = {email.lower() for email in group_allow}
-    if zulip.allow_agent_mentions is not False:
+    effective_allow = (
+        pz.allow_agent_mentions
+        if pz.allow_agent_mentions is not None
+        else zulip.allow_agent_mentions
+    )
+    if effective_allow is not False:
         for peer in all_profiles:
             peer_zulip = peer.zulip
             if (
