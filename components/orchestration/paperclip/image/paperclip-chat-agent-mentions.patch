@@ -28,13 +28,20 @@ index 715e33a..ed25805 100644
  }
 \ No newline at end of file
 diff --git a/packages/db/src/schema/chat_channels.ts b/packages/db/src/schema/chat_channels.ts
-index 9d13399..fcb7f3a 100644
+index 9d13399..866238a 100644
 --- a/packages/db/src/schema/chat_channels.ts
 +++ b/packages/db/src/schema/chat_channels.ts
-@@ -70,6 +70,11 @@ export const chatEndpoints = pgTable(
+@@ -70,6 +70,18 @@ export const chatEndpoints = pgTable(
        .default(true),
      requireAtMention: boolean("require_at_mention").notNull().default(false),
      allowGroupChats: boolean("allow_group_chats").notNull().default(false),
++    // Default 12 agent-to-agent handoffs per 900s (15-minute) rolling window gives
++    // a multi-role team (lead, engineer, reviewer) room for back-and-forth work and
++    // review in one topic while stopping runaway ping-pong loops within minutes.
++    // Because the window rolls and resets whenever a linked human posts, autonomous
++    // topics recover without manual resets. Keep these defaults aligned with
++    // packages/shared/src/validators/chat-channels.ts and server/src/routes/openapi.ts,
++    // and re-run the multi-agent handoff and rate-limit acceptance test before changing them.
 +    allowAgentMentions: boolean("allow_agent_mentions").notNull().default(false),
 +    maxAgentHandoffs: integer("max_agent_handoffs").notNull().default(12),
 +    agentHandoffWindowSeconds: integer("agent_handoff_window_seconds")
@@ -78,13 +85,19 @@ index a34f55b..2f10f38 100644
  }
  
 diff --git a/packages/shared/src/validators/chat-channels.ts b/packages/shared/src/validators/chat-channels.ts
-index f255358..6c5bb2f 100644
+index f255358..14a8030 100644
 --- a/packages/shared/src/validators/chat-channels.ts
 +++ b/packages/shared/src/validators/chat-channels.ts
-@@ -94,6 +94,9 @@ export const updateChatEndpointSchema = z
+@@ -94,6 +94,15 @@ export const updateChatEndpointSchema = z
      allowDirectMessages: z.boolean().optional(),
      requireAtMention: z.boolean().optional(),
      allowGroupChats: z.boolean().optional(),
++    // Bound maxAgentHandoffs to 1..100 so operators cannot disable loop protection
++    // or allow costly runaway bursts before the guard triggers. Bound the rolling
++    // window to 60..86400s: below 60s lets rapid loops reset too quickly, while
++    // above 24h stalls autonomous multi-day topics until a human intervenes.
++    // Keep server/src/routes/openapi.ts and packages/db/src/schema/chat_channels.ts
++    // aligned, and re-run the rolling-window rate-limit test before widening bounds.
 +    allowAgentMentions: z.boolean().optional(),
 +    maxAgentHandoffs: z.number().int().min(1).max(100).optional(),
 +    agentHandoffWindowSeconds: z.number().int().min(60).max(86400).optional(),
@@ -92,13 +105,14 @@ index f255358..6c5bb2f 100644
    })
    .strict()
 diff --git a/server/src/routes/openapi.ts b/server/src/routes/openapi.ts
-index f39cd53..5458121 100644
+index f39cd53..be55c81 100644
 --- a/server/src/routes/openapi.ts
 +++ b/server/src/routes/openapi.ts
-@@ -865,6 +865,9 @@ const chatEndpointResponseSchema = z
+@@ -865,6 +865,10 @@ const chatEndpointResponseSchema = z
      botAvatarUrl: z.string().nullable(),
      allowDirectMessages: z.boolean(),
      allowGroupChats: z.boolean(),
++    // Mirror bounds from packages/shared/src/validators/chat-channels.ts.
 +    allowAgentMentions: z.boolean(),
 +    maxAgentHandoffs: z.number().int().min(1).max(100),
 +    agentHandoffWindowSeconds: z.number().int().min(60).max(86400),
