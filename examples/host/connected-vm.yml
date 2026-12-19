@@ -107,10 +107,13 @@ zulip:
   # url: https://zulip.example.internal
   # chatmode: oncall
   # dm_policy: allowlist
+  # allow_agent_mentions: true  # enabled by default for both ingress modes
+  # Only supported with `ingress: paperclip` (defaults shown; profiles may override):
+  # max_agent_handoffs: 12
+  # agent_handoff_window_minutes: 15
   # Only supported with `ingress: hermes` (rejected under `ingress: paperclip`):
   # streams: [engineering, architecture]
   # allowed_users: [you@example.com]
-  # allow_agent_mentions: true
 
 # Connect to an external Git host instead of self-hosting Forgejo.
 git_provider:

@@ -12,6 +12,7 @@ from control_plane.clients.paperclip import Call, paperclip_owner
 from control_plane.common.constants import CheckResult
 from control_plane.host.config import HermesProfile, HostConfig
 from control_plane.host.paperclip_tools import check_env_file_key, read_env_file_value
+from control_plane.host.zulip import resolve_paperclip_agent_mentions
 
 
 def _zulip_profiles(config: HostConfig) -> list[HermesProfile]:
@@ -154,15 +155,24 @@ def sync_zulip_endpoints(config: HostConfig, call: Call) -> list[dict[str, Any]]
         endpoint_id = str(existing["id"])
         chatmode = pz.chatmode if pz.chatmode is not None else config.zulip.chatmode
         dm_policy = pz.dm_policy if pz.dm_policy is not None else config.zulip.dm_policy
+        allow_mentions, max_handoffs, window_seconds = resolve_paperclip_agent_mentions(
+            config.zulip, pz
+        )
         # Paperclip Zulip endpoints default allowUnlinkedPeople and allowGroupChats to
         # false (closed by default). dm_policy: allowlist keeps 1:1 DMs restricted to
         # Paperclip-linked accounts; omitting allowGroupChats preserves the closed
         # default and any operator choice made in the Paperclip UI.
+        # Upstream Paperclip defaults allowAgentMentions to false, so Campo explicitly
+        # enables it by default under `ingress: paperclip` so autonomous agent teams
+        # collaborate out of the box, bounded by the rolling per-topic handoff limit.
         patched = call(
             f"/api/chat-endpoints/{quote(endpoint_id, safe='')}",
             {
                 "requireAtMention": chatmode == "oncall",
                 "allowDirectMessages": dm_policy != "disabled",
+                "allowAgentMentions": allow_mentions,
+                "maxAgentHandoffs": max_handoffs,
+                "agentHandoffWindowSeconds": window_seconds,
             },
             method="PATCH",
         )
@@ -291,6 +301,68 @@ def _check_profile_zulip_env(profile: HermesProfile) -> list[CheckResult]:
     return checks
 
 
+def _evaluate_endpoint_check(
+    config: HostConfig,
+    profile: HermesProfile,
+    agent_id: str,
+    endpoint: dict[str, Any],
+) -> CheckResult:
+    status = str(endpoint.get("status") or "unknown")
+    label = f"paperclip endpoint ({endpoint.get('botUsername') or agent_id})"
+    if status != "active":
+        fix = (
+            "Confirm your Zulip identity link and complete the setup test in the Paperclip UI."
+            if status == "verifying"
+            else "Inspect endpoint health in Paperclip and re-run `campo host apply`."
+        )
+        return CheckResult(f"zulip:{profile.id}", label, False, f"status={status}", fix)
+    if profile.zulip is None:
+        return CheckResult(f"zulip:{profile.id}", label, True, f"status={status}", "")
+    expected_mentions, expected_handoffs, expected_window_s = (
+        resolve_paperclip_agent_mentions(config.zulip, profile.zulip)
+    )
+    actual_mentions = endpoint.get("allowAgentMentions")
+    actual_handoffs = endpoint.get("maxAgentHandoffs")
+    actual_window_s = endpoint.get("agentHandoffWindowSeconds")
+    if actual_mentions is None:
+        if expected_mentions:
+            return CheckResult(
+                f"zulip:{profile.id}",
+                label,
+                False,
+                f"status={status}, endpoint does not expose allowAgentMentions",
+                "Upgrade the Paperclip image and re-run `campo host apply`.",
+            )
+        return CheckResult(f"zulip:{profile.id}", label, True, f"status={status}", "")
+    drift: list[str] = []
+    if actual_mentions != expected_mentions:
+        drift.append(
+            f"allowAgentMentions={actual_mentions} (expected {expected_mentions})"
+        )
+    if actual_handoffs is not None and actual_handoffs != expected_handoffs:
+        drift.append(
+            f"maxAgentHandoffs={actual_handoffs} (expected {expected_handoffs})"
+        )
+    if actual_window_s is not None and actual_window_s != expected_window_s:
+        drift.append(
+            f"agentHandoffWindowSeconds={actual_window_s} (expected {expected_window_s})"
+        )
+    if drift:
+        return CheckResult(
+            f"zulip:{profile.id}",
+            label,
+            False,
+            f"status={status}, policy drift: {', '.join(drift)}",
+            "Run `campo host apply` to sync Zulip endpoint settings.",
+        )
+    state = "on" if expected_mentions else "off"
+    detail = (
+        f"status={status}, agent_mentions={state} "
+        f"({expected_handoffs}/{expected_window_s // 60}m)"
+    )
+    return CheckResult(f"zulip:{profile.id}", label, True, detail, "")
+
+
 def doctor_paperclip_zulip(config: HostConfig) -> list[CheckResult]:
     """Verify bot env files and Paperclip Zulip endpoints for `ingress: paperclip`."""
     checks: list[CheckResult] = []
@@ -350,24 +422,7 @@ def doctor_paperclip_zulip(config: HostConfig) -> list[CheckResult]:
                     )
                 )
                 continue
-            status = str(endpoint.get("status") or "unknown")
-            ok = status == "active"
-            fix = (
-                "Confirm your Zulip identity link and complete the setup test in the Paperclip UI."
-                if status == "verifying"
-                else ""
-                if ok
-                else "Inspect endpoint health in Paperclip and re-run `campo host apply`."
-            )
-            checks.append(
-                CheckResult(
-                    f"zulip:{profile.id}",
-                    f"paperclip endpoint ({endpoint.get('botUsername') or agent_id})",
-                    ok,
-                    f"status={status}",
-                    fix,
-                )
-            )
+            checks.append(_evaluate_endpoint_check(config, profile, agent_id, endpoint))
     except (ClientError, OSError, ValueError) as exc:
         checks.append(
             CheckResult(

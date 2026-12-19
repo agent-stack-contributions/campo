@@ -10,7 +10,7 @@ import pytest
 import yaml
 
 from control_plane.chat.zulip import QUIET_ZULIP_DISPLAY, apply_zulip_config
-from control_plane.host import cli, config, render
+from control_plane.host import cli, config, render, zulip
 from control_plane.sandbox import board_chat
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -147,6 +147,27 @@ def test_host_zulip_renders_host_systemd_and_container_compose(
     rev_env = compose["services"]["hermes-reviewer"]["environment"]
     assert rev_env["ZULIP_STREAMS"] == "architecture"
     assert rev_env["ZULIP_GROUP_ALLOW_FROM"] == "stefan@example.com"
+
+    # Per-profile allow_agent_mentions: false under `ingress: hermes` omits peer bots.
+    raw_override = _host_with_zulip(
+        tmp_path, runtime="container", allow_agent_mentions=True
+    )
+    raw_override["hermes"]["profiles"][1]["zulip"]["allow_agent_mentions"] = False
+    cfg_override = config.load(_write_yaml(tmp_path / "override.yml", raw_override))
+    rendered_o = render.render_all(cfg_override, repo_root=REPO_ROOT)
+    compose_o = yaml.safe_load(
+        Path(rendered_o["hermes_compose"]).read_text(encoding="utf-8")
+    )
+    assert (
+        compose_o["services"]["hermes-reviewer"]["environment"][
+            "ZULIP_GROUP_ALLOW_FROM"
+        ]
+        == "stefan@example.com"
+    )
+    assert (
+        "reviewer-bot@zulip.example.internal"
+        in compose_o["services"]["hermes-lead"]["environment"]["ZULIP_GROUP_ALLOW_FROM"]
+    )
 
 
 @pytest.mark.parametrize(
@@ -299,14 +320,6 @@ def test_host_zulip_paperclip_ingress_requires_agent_and_company_ids(
             r"zulip\.allowed_users is only supported with zulip\.ingress: 'hermes'",
         ),
         (
-            lambda d: d["zulip"].update(allow_agent_mentions=True),
-            r"zulip\.allow_agent_mentions is only supported with zulip\.ingress: 'hermes'",
-        ),
-        (
-            lambda d: d["zulip"].update(allow_agent_mentions=False),
-            r"zulip\.allow_agent_mentions is only supported with zulip\.ingress: 'hermes'",
-        ),
-        (
             lambda d: d["zulip"].update(home_channel="engineering"),
             r"zulip\.home_channel is only supported with zulip\.ingress: 'hermes'",
         ),
@@ -384,3 +397,89 @@ def test_host_zulip_env_file_credential_boundary_validation(tmp_path: Path) -> N
         match=r"zulip\.env_file is only supported with zulip\.ingress: 'paperclip'",
     ):
         config.load(_write_yaml(tmp_path / "hermes-zulip-env.yml", hermes_raw))
+
+
+def test_host_zulip_paperclip_agent_mentions_defaults_overrides_and_bounds(
+    tmp_path: Path,
+) -> None:
+    def _paperclip_raw() -> dict[str, Any]:
+        raw = _host_with_zulip(tmp_path, ingress="paperclip")
+        for key in ("streams", "allowed_users", "allow_agent_mentions", "home_channel"):
+            raw["zulip"].pop(key, None)
+        for prof in raw["hermes"]["profiles"]:
+            pz = prof.get("zulip")
+            if isinstance(pz, dict):
+                for key in ("streams", "allowed_users", "home_channel"):
+                    pz.pop(key, None)
+        raw["paperclip"] = {"port": 3100, "company_id": "company-1"}
+        raw["hermes"]["profiles"][0]["paperclip"] = {"agent_id": "agent-lead"}
+        raw["hermes"]["profiles"][1]["paperclip"] = {"agent_id": "agent-rev"}
+        return raw
+
+    # Default when omitted under `ingress: paperclip` is True, 12, 900s (15m).
+    default_cfg = config.load(
+        _write_yaml(tmp_path / "pc-default.yml", _paperclip_raw())
+    )
+    lead_pz = default_cfg.hermes.profiles[0].zulip
+    assert lead_pz is not None
+    assert zulip.resolve_paperclip_agent_mentions(default_cfg.zulip, lead_pz) == (
+        True,
+        12,
+        900,
+    )
+
+    # Host values apply and profile overrides take precedence.
+    custom = _paperclip_raw()
+    custom["zulip"]["allow_agent_mentions"] = False
+    custom["zulip"]["max_agent_handoffs"] = 6
+    custom["zulip"]["agent_handoff_window_minutes"] = 30
+    custom["hermes"]["profiles"][1]["zulip"]["allow_agent_mentions"] = True
+    custom["hermes"]["profiles"][1]["zulip"]["max_agent_handoffs"] = 20
+    custom["hermes"]["profiles"][1]["zulip"]["agent_handoff_window_minutes"] = 60
+    custom_cfg = config.load(_write_yaml(tmp_path / "pc-custom.yml", custom))
+    c_lead = custom_cfg.hermes.profiles[0].zulip
+    c_rev = custom_cfg.hermes.profiles[1].zulip
+    assert c_lead is not None
+    assert c_rev is not None
+    assert zulip.resolve_paperclip_agent_mentions(custom_cfg.zulip, c_lead) == (
+        False,
+        6,
+        1800,
+    )
+    assert zulip.resolve_paperclip_agent_mentions(custom_cfg.zulip, c_rev) == (
+        True,
+        20,
+        3600,
+    )
+
+    # Invalid handoff limits and windows raise ValueError (including bools and strings).
+    for field_name, bad_val in [
+        ("max_agent_handoffs", 0),
+        ("max_agent_handoffs", 101),
+        ("max_agent_handoffs", True),
+        ("max_agent_handoffs", "12"),
+        ("agent_handoff_window_minutes", 0),
+        ("agent_handoff_window_minutes", 1441),
+        ("agent_handoff_window_minutes", False),
+    ]:
+        bad = _paperclip_raw()
+        bad["zulip"][field_name] = bad_val
+        with pytest.raises(ValueError, match="integer between"):
+            config.load(_write_yaml(tmp_path / "pc-bad-bound.yml", bad))
+
+    # Rolling-window knobs are rejected under legacy `ingress: hermes`.
+    for scope, field_name in [
+        ("host", "max_agent_handoffs"),
+        ("host", "agent_handoff_window_minutes"),
+        ("profile", "max_agent_handoffs"),
+        ("profile", "agent_handoff_window_minutes"),
+    ]:
+        h_bad = _host_with_zulip(tmp_path, ingress="hermes")
+        if scope == "host":
+            h_bad["zulip"][field_name] = 5
+        else:
+            h_bad["hermes"]["profiles"][0]["zulip"][field_name] = 5
+        with pytest.raises(
+            ValueError, match="only supported with zulip\\.ingress: 'paperclip'"
+        ):
+            config.load(_write_yaml(tmp_path / "hermes-bad-handoff.yml", h_bad))
