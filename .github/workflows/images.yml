@@ -12,6 +12,8 @@ name: Runtime images
   push:
     branches: [main]
     paths: *runtime_inputs
+  # Pull requests merged via github-actions[bot] do not fire `on: push` workflows;
+  # removing workflow_dispatch would strand newly merged runtime image pins off GHCR.
   workflow_dispatch: {}
 
 permissions: {}
@@ -131,6 +133,8 @@ jobs:
         run: limactl delete --force paperclip-image
 
   publish:
+    # Keep packages: write strictly on refs/heads/main in henss/campo so manual
+    # workflow_dispatch runs cannot publish from unmerged branches or forks.
     if: >-
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
       github.ref == 'refs/heads/main' && github.repository == 'henss/campo'
