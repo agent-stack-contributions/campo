@@ -17,7 +17,11 @@ def compose(state: Path, uid: int, *args: str) -> None:
         cwd=project,
         check=True,
         stdout=sys.stderr,
-        # Allow the same slow Docker response as a cold start, plus CLI overhead.
+        # Allow the same slow Docker response as a cold start, plus command overhead.
+        # TimeoutExpired aborts the upgrade before deploy. During first rotation
+        # the marker stays unwritten, so a retry rotates earlier slots again.
+        # Before changing this, test removal on a busy host and retry after
+        # a timeout partway through a multi-slot upgrade.
         timeout=install_time.current().dashboard + install_time.OVERHEAD,
     )
 
@@ -36,6 +40,13 @@ def maintenance(private: Path, state: Path) -> Iterator[None]:
     # apply_sandbox already holds this re-entrant lock during upgrades.
     with team.deployment_lock(private):
         uids = sorted({uid for uid, _, _ in team.slots(private)})
+        # Compose reads the deployed file, not the private overlay prepared
+        # for the next deploy. New registry slots may not exist there yet.
+        site = state / "paperclip/site.compose.yaml"
+        dashboards = capacity.defined_services(
+            site.read_text() if site.is_file() else "",
+            [f"slot-{uid}-dashboard" for uid in uids],
+        )
         for uid in uids:
             key = private / "team/secrets" / f"dashboard-{uid}"
             copy = key.with_suffix(".dashboard")
@@ -47,7 +58,8 @@ def maintenance(private: Path, state: Path) -> Iterator[None]:
             ):
                 continue
             # A restart can keep the old file mounted after atomic replacement.
-            compose(state, uid, "rm", "-f", "-s")
+            if f"slot-{uid}-dashboard" in dashboards:
+                compose(state, uid, "rm", "-f", "-s")
             rotate(key)
         if uids:
             # This records file replacement only. A failed deploy retries with this pair.

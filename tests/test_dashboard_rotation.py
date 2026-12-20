@@ -1,15 +1,33 @@
 """Exercise upgrade locks and replacement of both private token files."""
 
 import hashlib
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import Mock
 
 import pytest
 
-from control_plane.sandbox import dashboard_lease, settings, team
+from control_plane.sandbox import (
+    capacity,
+    dashboard_lease,
+    install_time,
+    settings,
+    team,
+)
 
 
-def test_upgrade_rotates_once_and_repairs_split_pair(tmp_path, monkeypatch):
+@pytest.fixture
+def saved_dashboard(tmp_path):
+    project = tmp_path / "paperclip"
+    settings.atomic_json(
+        project / "site.compose.yaml", {"services": {"slot-11001-dashboard": {}}}
+    )
+    return project
+
+
+def test_upgrade_rotates_once_and_repairs_split_pair(
+    tmp_path, monkeypatch, saved_dashboard
+):
     root = tmp_path / "team"
     settings.atomic_json(root / team.REGISTRY, [team.slot_entry((11001, 18642, 18643))])
     key = root / "secrets/dashboard-11001"
@@ -48,7 +66,9 @@ def test_upgrade_excludes_other_deployments(tmp_path):
 
 
 @pytest.mark.parametrize("missing", ["key", "copy", "both"])
-def test_upgrade_repairs_missing_files_once_per_slot(tmp_path, monkeypatch, missing):
+def test_upgrade_repairs_missing_files_once_per_slot(
+    tmp_path, monkeypatch, missing, saved_dashboard
+):
     root = tmp_path / "team"
     entry = team.slot_entry((11001, 18642, 18643))
     settings.atomic_json(root / team.POLICY, {"slots": [entry]})
@@ -67,3 +87,34 @@ def test_upgrade_repairs_missing_files_once_per_slot(tmp_path, monkeypatch, miss
             hashlib.sha256(key.read_bytes()).digest()
             == hashlib.sha256(copy.read_bytes()).digest()
         )
+
+
+def test_upgrade_removes_only_deployed_dashboards(
+    tmp_path, monkeypatch, saved_dashboard
+):
+    slots = [(11001, 18642, 18643), (11002, 18644, 18645)]
+    settings.atomic_json(
+        tmp_path / "team" / team.REGISTRY, [team.slot_entry(slot) for slot in slots]
+    )
+    settings.atomic_json(
+        tmp_path / "paperclip.compose.json",
+        {"services": {f"slot-{uid}-dashboard": {} for uid, _, _ in slots}},
+    )
+    run = Mock()
+    monkeypatch.setattr(dashboard_lease.subprocess, "run", run)
+    with dashboard_lease.maintenance(tmp_path, tmp_path):
+        run.assert_called_once_with(
+            [
+                *capacity.compose_command(saved_dashboard),
+                "rm",
+                "-f",
+                "-s",
+                "slot-11001-dashboard",
+            ],
+            cwd=saved_dashboard,
+            check=True,
+            stdout=sys.stderr,
+            timeout=install_time.current().dashboard + install_time.OVERHEAD,
+        )
+        assert (tmp_path / "team/secrets/dashboard-11002.dashboard").is_file()
+        assert (tmp_path / "team/dashboard-tokens-rotated").is_file()
