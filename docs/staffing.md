@@ -221,11 +221,10 @@ registry in step, and a failed step restores the saved files.
 The `slot-<uid>-store` volume stays in place: it holds the retired Hermes profile with
 `active/` and `retired/` for audit. An operator who no longer needs that archive can
 export it first and then run
-`docker volume rm campo-sandbox-paperclip_slot-<uid>-store`. The UID is never reused,
-while its ports may go to a later hire. `hermes-retired-slots.json` records each
-identity's UID and profile as `pending` before termination and marks it `done` after
-teardown, so a repeated `staff remove` resumes or finishes without touching any other
-slot.
+`docker volume rm campo-sandbox-paperclip_slot-<uid>-store`. A later hire can reuse the
+ports, but never the UID. `hermes-retired-slots.json` records each identity's UID and
+profile as `pending` before termination and marks it `done` after teardown, so a
+repeated `staff remove` resumes or finishes without touching any other slot.
 
 ## Fields that never change
 

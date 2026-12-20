@@ -123,12 +123,19 @@ def test_remove_tears_down_the_retired_worker_slot_once_and_is_idempotent(  # no
         "slot-11001-dashboard",
         "slot-11001-store",
     }
-    assert ran[1] == [
-        "docker",
-        "volume",
-        "rm",
-        "campo-sandbox-paperclip_slot-11001-supervisor",
-        "campo-sandbox-paperclip_slot-11001-relay-sockets",
+    assert ran[1:] == [
+        [
+            "docker",
+            "volume",
+            "rm",
+            "campo-sandbox-paperclip_slot-11001-supervisor",
+        ],
+        [
+            "docker",
+            "volume",
+            "rm",
+            "campo-sandbox-paperclip_slot-11001-relay-sockets",
+        ],
     ]
     saved = json.loads((private / "paperclip.compose.json").read_text())
     assert set(saved["services"]) == {"slot-11002", "shared"}
@@ -149,13 +156,13 @@ def test_remove_tears_down_the_retired_worker_slot_once_and_is_idempotent(  # no
     again = staff.run(directory, {"action": "remove", "identity": "worker"})
     assert "Removed slot-11001" in again
     assert retired == ["worker"]
-    assert len(ran) == 2
+    assert len(ran) == 3
     assert "Removed slot-11001" in result
 
     # A repeated remove retires nothing again and runs no Docker command.
     result = staff.run(directory, {"action": "remove", "identity": "worker"})
     assert retired == ["worker"]
-    assert len(ran) == 2
+    assert len(ran) == 3
     assert capacity.retired_slot(private, "worker") == 11001
     assert "Removed slot-11001" in result
 
@@ -214,8 +221,13 @@ def test_remove_refreshes_the_hire_policy_for_the_retired_slot(tmp_path, monkeyp
             "volume",
             "rm",
             "campo-sandbox-paperclip_slot-11001-supervisor",
+        ],
+        [
+            "docker",
+            "volume",
+            "rm",
             "campo-sandbox-paperclip_slot-11001-relay-sockets",
-        ]
+        ],
     ]
     assert team.entries(directory, team.REGISTRY) == []
     assert team.entries(directory, team.POLICY) == []

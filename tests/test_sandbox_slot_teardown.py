@@ -1,6 +1,7 @@
 """Teardown safety, lock scope and policy consistency for retired slots."""
 
 import json
+import os
 import subprocess
 import threading
 
@@ -10,6 +11,7 @@ from control_plane.sandbox import (
     capacity,
     relay,
     team,
+    teardown,
     zone_placement,
 )
 
@@ -118,8 +120,73 @@ def test_remove_tolerates_a_volume_that_is_already_gone(tmp_path, monkeypatch):
 
     monkeypatch.setattr(subprocess, "run", run)
     assert capacity.forget_slot(private, state, 11001) == "removed"
-    assert len(commands) == 1
+    assert [command[-1] for command in commands] == [
+        "campo-sandbox-paperclip_slot-11001-supervisor",
+        "campo-sandbox-paperclip_slot-11001-relay-sockets",
+    ]
     assert commands[0][:3] == ["docker", "volume", "rm"]
+
+
+def test_remove_volumes_does_not_let_a_missing_name_hide_a_failure(monkeypatch):
+    calls = []
+
+    def run(command, **kwargs):
+        name = command[-1]
+        calls.append(name)
+        if name.endswith("supervisor"):
+            return subprocess.CompletedProcess(command, 1, stderr="no such volume")
+        return subprocess.CompletedProcess(command, 1, stderr="volume is in use")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(RuntimeError, match="relay-sockets: volume is in use"):
+        teardown.remove_volumes(["slot-1-supervisor", "slot-1-relay-sockets"])
+    # Each name gets its own call, so the missing volume did not stop checking
+    # the next one.
+    assert calls == ["slot-1-supervisor", "slot-1-relay-sockets"]
+
+
+def test_remove_volumes_stops_on_a_real_failure(monkeypatch):
+    calls = []
+
+    def run(command, **kwargs):
+        name = command[-1]
+        calls.append(name)
+        if name.endswith("supervisor"):
+            return subprocess.CompletedProcess(command, 1, stderr="volume is in use")
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(RuntimeError, match="slot-1-supervisor"):
+        teardown.remove_volumes(["slot-1-supervisor", "slot-1-relay-sockets"])
+    assert calls == ["slot-1-supervisor"]
+
+
+def test_restore_starts_every_temporary_file_at_0600(tmp_path, monkeypatch):
+    secret = tmp_path / "dashboard-11001"
+    public = tmp_path / "hermes-slot-zones.json"
+    secret.write_text("old secret\n")
+    secret.chmod(0o600)
+    public.write_text('{"11001": "research"}\n')
+    public.chmod(0o644)
+    saved = teardown.snapshot([secret, public])
+    secret.write_text("new")
+    public.write_text("{}")
+    seen = []
+    original = os.fchmod
+
+    def record(descriptor, mode):
+        seen.append(mode)
+        original(descriptor, mode)
+
+    monkeypatch.setattr(os, "fchmod", record)
+    teardown.restore(saved)
+    assert secret.read_text() == "old secret\n"
+    assert public.read_text() == '{"11001": "research"}\n'
+    assert secret.stat().st_mode & 0o777 == 0o600
+    assert public.stat().st_mode & 0o777 == 0o644
+    # The mode is 0600 first and only widened after the write for the 0644 file.
+    assert seen == [0o600, 0o600, 0o600, 0o644]
+    assert not list(tmp_path.glob(".*.restore"))
 
 
 def test_next_slot_skips_a_retired_uid_even_with_an_empty_registry():
