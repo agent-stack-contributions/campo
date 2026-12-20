@@ -14,8 +14,8 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
+from control_plane.common.model_routes import HOST as MODEL_HOST
 from control_plane.sandbox import models as model_routes
-from control_plane.sandbox.addresses import MODEL_HOST
 from control_plane.sandbox.services import (
     CHAT,
     FORGEJO_HEALTH_PATH,
