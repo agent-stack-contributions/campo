@@ -36,6 +36,7 @@ from control_plane.sandbox import (
     vault,
     worker_limits,
 )
+from control_plane.sandbox.dashboard_lease import apply_slot_settings
 from control_plane.sandbox.health import (
     check_hermes_model,
     check_hermes_route,
@@ -193,26 +194,6 @@ def configure_models(
         )
         updating.unlink(missing_ok=True)
         approvals.apply_team(directory, policy, api, approvals.mode(install.PRIVATE))
-
-
-def apply_slot_settings(vars_: dict[str, Any], tools: Path) -> None:
-    services = team.workers(install.PRIVATE)
-    mode = approvals.mode(install.PRIVATE)
-    if services:
-        path = install.PRIVATE / "paperclip.compose.json"
-        overlay = json.loads(path.read_text())
-        for worker in services.copy():
-            name = worker + "-dashboard"
-            dashboard = overlay["services"][name]
-            dashboard.pop("profiles", None)
-            dashboard.update(team.dashboard_settings(mode))
-            if mode != "off":
-                services.append(name)
-        settings.atomic_json(path, overlay)
-    services.extend(compute.active_services(install.PRIVATE))
-    services.extend(experiments.active_services(install.PRIVATE))
-    with dashboard_lease.maintenance(install.PRIVATE, install.STATE, upgrade=False):
-        team.apply_slot_settings(install.PRIVATE, vars_, tools, services)
 
 
 def model_only(request: dict[str, Any]) -> None:

@@ -49,22 +49,9 @@ NoNewPrivileges=true
 # removing this silently falls back to the default wait on slow hosts.
 Environment={install_time.ENV}={install_time.current().total}
 """
-    sweep = f"""[Service]
-Type=oneshot
-User={getpass.getuser()}
-WorkingDirectory={root}
-ExecStart=/usr/bin/python3 -m control_plane.sandbox.capacity {private} {state} sweep
-UMask=0077
-NoNewPrivileges=true
-"""
-    # Catch a process killed between starting a Dashboard and its idle stop.
-    timer = """[Timer]
-OnBootSec=15min
-OnUnitActiveSec=15min
+    from control_plane.sandbox import dashboard_lease
 
-[Install]
-WantedBy=timers.target
-"""
+    sweep, timer = dashboard_lease.sweep_units(root, private, state)
     changed = False
     for name, content in (
         (f"{UNIT}.socket", socket),

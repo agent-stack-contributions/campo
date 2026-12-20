@@ -1,6 +1,8 @@
 """Start slot Dashboards for admin calls and drain them before upgrades."""
 
 import fcntl
+import getpass
+import json
 import os
 import secrets
 import socket
@@ -10,6 +12,7 @@ import time
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
+from typing import Any
 
 from control_plane.sandbox import approvals, capacity, install_time, settings, team
 
@@ -218,3 +221,51 @@ def client(private: Path, port: int) -> Iterator[None]:
             if reply.readline(24) != b"ready\n":
                 raise RuntimeError("Dashboard did not start")
             yield
+
+
+def apply_services(private: Path) -> list[str]:
+    services = team.workers(private)
+    mode = approvals.mode(private)
+    if services:
+        path = private / "paperclip.compose.json"
+        overlay = json.loads(path.read_text())
+        for worker in services.copy():
+            name = worker + "-dashboard"
+            dashboard = overlay["services"][name]
+            dashboard.pop("profiles", None)
+            dashboard.update(team.dashboard_settings(mode))
+            if mode != "off":
+                services.append(name)
+        settings.atomic_json(path, overlay)
+    return services
+
+
+def apply_slot_settings(vars_: dict[str, Any], tools: Path) -> None:
+    from control_plane.sandbox import compute, experiments, install
+
+    private = install.PRIVATE
+    with maintenance(private, install.STATE, upgrade=False):
+        services = apply_services(private)
+        services.extend(compute.active_services(private))
+        services.extend(experiments.active_services(private))
+        team.apply_slot_settings(private, vars_, tools, services)
+
+
+def sweep_units(root: Path, private: Path, state: Path) -> tuple[str, str]:
+    sweep = f"""[Service]
+Type=oneshot
+User={getpass.getuser()}
+WorkingDirectory={root}
+ExecStart=/usr/bin/python3 -m control_plane.sandbox.capacity {private} {state} sweep
+UMask=0077
+NoNewPrivileges=true
+"""
+    # Catch a process killed between starting a Dashboard and its idle stop.
+    timer = """[Timer]
+OnBootSec=15min
+OnUnitActiveSec=15min
+
+[Install]
+WantedBy=timers.target
+"""
+    return sweep, timer
