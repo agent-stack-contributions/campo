@@ -1,6 +1,6 @@
 """Verify provider encapsulation in components/ and dispatch from roles/component/."""
 
-import subprocess
+import os
 import sys
 from pathlib import Path
 
@@ -45,7 +45,7 @@ def test_component_role_holds_no_provider_specific_files():
     ],
 )
 def test_component_role_renders_relocated_templates_and_files(
-    tmp_path, name, expected_files
+    tmp_path, hermetic, name, expected_files
 ):
     stack_root = tmp_path / "stack"
     prom_conf = tmp_path / "prometheus.yml"
@@ -91,7 +91,7 @@ def test_component_role_renders_relocated_templates_and_files(
             ]
         )
     )
-    result = subprocess.run(  # noqa: S603 -- fixed Ansible render invocation in temp test dir
+    result = hermetic.run(
         [
             sys.executable,
             "-m",
@@ -102,11 +102,14 @@ def test_component_role_renders_relocated_templates_and_files(
             "local",
             str(playbook),
         ],
-        cwd=str(ROOT),
-        text=True,
-        capture_output=True,
+        cwd=ROOT,
+        env={
+            "ANSIBLE_COLLECTIONS_PATH": os.environ.get(
+                "ANSIBLE_COLLECTIONS_PATH", str(ROOT / ".ansible/collections")
+            ),
+            "ANSIBLE_PYTHON_INTERPRETER": sys.executable,
+        },
         timeout=45,
-        check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
     for rel in expected_files:
