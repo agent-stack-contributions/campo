@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from control_plane.sandbox import settings
-from control_plane.sandbox.health import MODEL_HOST
+from control_plane.sandbox.addresses import MODEL_HOST
 
 CERTIFICATES = re.compile(
     r"(?:\s*-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----)+\s*"

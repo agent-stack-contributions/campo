@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from control_plane.sandbox import models as model_routes
+from control_plane.sandbox.addresses import MODEL_HOST
 from control_plane.sandbox.services import (
     CHAT,
     FORGEJO_HEALTH_PATH,
@@ -26,7 +27,6 @@ from control_plane.sandbox.services import (
     wait,
 )
 
-MODEL_HOST = "192.168.5.2"
 HOST_PORT_SECONDS = 90
 ENDPOINTS = {
     "paperclip": ("/api/health", "status", "ok"),

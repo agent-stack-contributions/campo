@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from control_plane.sandbox import models, network_zones, packages, team, testenv_network
-from control_plane.sandbox.health import MODEL_HOST
+from control_plane.sandbox.addresses import MODEL_HOST
 from control_plane.sandbox.release import PACKAGE_DIR
 from control_plane.sandbox.services import CHAT
 
