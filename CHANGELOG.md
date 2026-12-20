@@ -4,6 +4,10 @@
 
 The owner must approve the first public release.
 
+- Check every sandbox model catalog key against the same slug rule used when staffing
+  a teammate. Preflight and apply name an invalid key and suggest a valid one before
+  any changes. Provider model names such as `qwen3:8b` stay unchanged.
+
 - Add `forge.access` rules for teams that work in more than one Forgejo repository. Give
   agents developer or reviewer access by staffing role or identity. Campo checks and
   saves one credential for the approved repositories before it removes the old one.

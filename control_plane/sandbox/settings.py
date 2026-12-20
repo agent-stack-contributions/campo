@@ -194,7 +194,7 @@ def load(
         project_tools,
         routines,
     )
-    from control_plane.sandbox.models import model_plan
+    from control_plane.sandbox.models import model_plan, validate_catalog_aliases
     from control_plane.sandbox.vault import files_settings
     from control_plane.sandbox.vault import settings as vault_settings
 
@@ -226,6 +226,9 @@ def load(
         },
         "sandbox",
     )
+    # Validate before routing resolves aliases, so preflight can show this error.
+    if isinstance(conf.get("models"), dict):
+        validate_catalog_aliases(conf["models"])
     from control_plane.sandbox import forge_access_config
 
     seed = organization_seed(conf["organization"]) if "organization" in conf else None

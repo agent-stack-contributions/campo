@@ -75,6 +75,38 @@ CLAUDE_PROVIDER = "claude-subscription-directsdk-experimental"
 OAUTH_TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"  # noqa: S105 -- a variable name
 
 
+class CatalogAliasError(ValueError):
+    """A model catalog key cannot be used by the staffing command."""
+
+    def __init__(self, alias: object) -> None:
+        self.alias = alias
+        self.suggestion = _suggest_catalog_alias(alias)
+        super().__init__(
+            f"Model catalog key {alias!r} must use lowercase letters, digits or "
+            f"hyphens (1 to 63 characters); use {self.suggestion!r} instead."
+        )
+
+
+def _suggest_catalog_alias(alias: object) -> str:
+    """Suggest a valid key without introducing a second validation rule."""
+    candidate = "".join(
+        char if char.isascii() and (char.isalnum() or char == "-") else "-"
+        for char in str(alias).lower()
+    )
+    candidate = "-".join(part for part in candidate.split("-") if part)
+    candidate = candidate[:63].rstrip("-")
+    return candidate if SLUG.fullmatch(candidate) else "model"
+
+
+def validate_catalog_aliases(catalog: dict[Any, Any]) -> None:
+    """Check catalog keys with the same rule that staffing uses for model slugs."""
+    for alias in catalog:
+        try:
+            staffing.slug(alias, "model catalog key")
+        except ValueError:
+            raise CatalogAliasError(alias) from None
+
+
 def host_connection(value: object, directory: Path) -> dict[str, Any]:
     from control_plane.sandbox.tool_probe import POLICY, ProbeError, release
 
@@ -186,6 +218,7 @@ def model_plan(conf: dict[str, Any], directory: Path) -> dict[str, Any]:
     catalog = conf["models"]
     if not isinstance(catalog, dict) or not catalog:
         raise ValueError("models must be a non-empty mapping.")
+    validate_catalog_aliases(catalog)
     choices = conf.get("agent_models", {})
     peer_ids = {peer["id"] for peer in conf.get("organization", {}).get("peers", [])}
     pools = staffing.role_pools(conf)

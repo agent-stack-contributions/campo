@@ -202,6 +202,25 @@ def test_preflight_command_prints_every_check(tmp_path, monkeypatch, capsys):
     assert "fix: Log in again." in out
 
 
+def test_preflight_reports_a_bad_catalog_alias_as_a_result(tmp_path, capsys):
+    lab = cli.Sandbox("unused-lima", tmp_path, "campo-test")
+    path = tmp_path / "work.yml"
+    path.write_text(
+        f"revision: {'a' * 40}\n"
+        "models:\n"
+        "  gpt-6.3-astra:\n"
+        "    name: qwen3:8b\n"
+        "    port: 11434\n"
+        "default_model: gpt-6.3-astra\n"
+    )
+    with pytest.raises(SystemExit):
+        preflight.run(lab, path)
+    out = capsys.readouterr().out
+    assert "FAIL model catalog aliases" in out
+    assert "gpt-6.3-astra" in out
+    assert "gpt-6-3-astra" in out
+
+
 def test_preflight_runs_without_lima_or_the_host_lock(tmp_path, monkeypatch):
     seen = []
     monkeypatch.setattr(preflight, "run", lambda lab, file: seen.append((lab, file)))
