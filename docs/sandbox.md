@@ -433,9 +433,8 @@ The review diff never reads keys. Omitting `revision` keeps the applied commit. 
 first apply stops partway through, retrying uses the commit it saved for that install.
 On a slow host, add `--install-timeout 3600` when you apply or retry. The option takes
 300 to 7200 seconds and defaults to 1800. It sets the time limit for each long setup
-command, not for the whole apply. A larger value also gives the VM, Paperclip, Hermes,
-and worker Dashboards more time to start. You can change the flag on retry without
-editing the YAML.
+command, not for the whole apply. A larger value also gives the VM, Paperclip and Hermes
+more time to start. You can change the flag on retry without editing the YAML.
 
 ```sh
 ./campo sandbox review work "$HOME/.config/campo/sandboxes/work.yml"
@@ -474,9 +473,9 @@ worker memory at the expense of shared services like Paperclip. To opt in, set
 
 Run `campo sandbox apply` while workers are idle. The first apply after the upgrade
 recreates each worker once. Later applies leave unchanged workers alone. Later hires get
-the same settings. Remove the section and apply again to restore the defaults. The lead,
-stores and dashboards have no such limits. Busy workers together can still exhaust the
-VM.
+the same settings. Remove the section and apply again to restore the defaults. These
+settings do not change limits for the lead, stores or Dashboards. Busy workers together
+can still exhaust the VM.
 
 ### Choose how agents approve commands
 
@@ -487,8 +486,12 @@ agent's own container and its scoped credentials limit what an agent can change.
 still refuses its most destructive commands at once.
 
 To bring approvals back, set `agent_approvals` to `manual`. To let a helper model
-approve commands it judges safe, set `smart`. It still asks a person when unsure.
-Someone then needs to answer requests in the Hermes Dashboard while agents work.
+approve commands it judges safe, set `smart`. It still asks a person when unsure. With
+the default `off`, Campo starts a worker Dashboard only for profile changes. It stops
+two minutes after the last caller disconnects, so a hire can reuse it. Each Dashboard
+has a 512 MiB memory limit and a limit of 256 tasks. With `manual` or `smart`,
+Dashboards stay on. Someone then needs to answer requests in the Hermes Dashboard while
+agents work.
 
 ```yaml
 agent_approvals: manual

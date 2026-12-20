@@ -62,11 +62,13 @@ def test_existing_workers_and_later_hires(tmp_path):
     assert worker["mem_limit"] == worker["memswap_limit"] == "2048m"
     assert worker["mem_reservation"] == "1228m"
     assert worker["pids_limit"] == 768
-    for suffix in ("-store", "-dashboard"):
-        assert (
-            not worker_limits.compose(overlay).keys()
-            & overlay["services"]["slot-11001" + suffix].keys()
-        )
+    assert (
+        not worker_limits.compose(overlay).keys()
+        & overlay["services"]["slot-11001-store"].keys()
+    )
+    dashboard = overlay["services"]["slot-11001-dashboard"]
+    assert dashboard["mem_limit"] == "512m"
+    assert dashboard["pids_limit"] == 256
     (directory / team.REGISTRY).write_text(json.dumps([team.slot_entry(slot)]))
     path.write_text(json.dumps(overlay))
     assert not worker_limits.reconcile(tmp_path, request, retry=True)

@@ -5,7 +5,10 @@ import argparse
 import fcntl
 import json
 import os
+import socket
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from importlib import import_module
 from pathlib import Path
@@ -190,6 +193,25 @@ def reconcile_event(policy: dict[str, Any], event: Event, path: Path) -> str:
     return apply_event(policy, event, path, saved)
 
 
+@contextmanager
+def dashboard_lease(grant: Grant) -> Iterator[None]:
+    # The plugin subprocess has a clean environment. Use the same private mount
+    # as the runtime registry, never a socket path from a lifecycle payload.
+    path = Path("/etc/paperclip/hermes-capacity.sock")
+    if not path.exists():
+        yield
+        return
+    port = urlsplit(grant.dashboard).port
+    with socket.socket(socket.AF_UNIX) as connection:
+        connection.settimeout(25)  # Match the lifecycle deadline; retry cold starts.
+        connection.connect(str(path))
+        connection.sendall(f"admin {port}\n".encode())
+        with connection.makefile("rb") as reply:
+            # Older capacity services return unavailable and run every Dashboard.
+            reply.readline(24)
+            yield
+
+
 def apply_event(
     policy: dict[str, Any], event: Event, path: Path, saved: Grant | None
 ) -> str:
@@ -214,11 +236,12 @@ def apply_event(
     }
     save(path, row)
     if grant is not None:
-        reconciler = grant.reconciler()
-        if event.phase == "terminating":
-            reconciler.retire()
-        else:
-            reconciler.enroll()
+        with dashboard_lease(grant):
+            reconciler = grant.reconciler()
+            if event.phase == "terminating":
+                reconciler.retire()
+            else:
+                reconciler.enroll()
     save(path, {**row, "complete": True})
     return "complete"
 
@@ -263,7 +286,8 @@ def refresh(policy: dict[str, Any]) -> None:
                 grant, enrollment=Enrollment.for_agent(policy, company, project, agent)
             )
             save(path, {**row, "grant": asdict(grant)})
-            grant.reconciler().enroll()
+            with dashboard_lease(grant):
+                grant.reconciler().enroll()
 
 
 def check_setup(path: Path, company: str, paperclip_role: str) -> str | None:

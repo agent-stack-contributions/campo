@@ -212,6 +212,15 @@ def compose(  # noqa: PLR0913 -- the slot, its mounts and its zone all shape it.
     return {**overlay, "networks": networks}
 
 
+def dashboard_settings(mode: str) -> dict[str, Any]:
+    # About 206 MiB measured at startup. Leave room for short admin bursts.
+    limits = {"mem_limit": "512m", "pids_limit": 256}
+    if mode != "off":
+        # People must be able to answer approval prompts while agents run.
+        return {**limits, "restart": "unless-stopped"}
+    return {**limits, "profiles": ["admin"], "restart": "no"}
+
+
 def register_services(  # noqa: PLR0913 -- deployment inputs plus shared-folder policy
     overlay: dict[str, Any],
     base: Path,
@@ -311,10 +320,12 @@ def register_services(  # noqa: PLR0913 -- deployment inputs plus shared-folder 
             SSL_CERT_FILE=target, REQUESTS_CA_BUNDLE=target
         )
         services[prefix]["volumes"].append(f"{trust}:{target}:ro")
+    from control_plane.sandbox import approvals
+
     services[prefix + "-dashboard"] = {
+        **dashboard_settings(approvals.mode(team.parent)),
         "extends": {"file": str(base), "service": "dashboard"},
         "network_mode": f"service:{prefix}",
-        "restart": "unless-stopped",
         "depends_on": {prefix: {"condition": "service_healthy"}},
         "user": f"{uid}:{uid}",
         "command": [

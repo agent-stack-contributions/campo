@@ -1,13 +1,45 @@
-"""Replace slot Dashboard tokens before an upgrade starts the services."""
+"""Start slot Dashboards for admin calls and drain them before upgrades."""
 
+import fcntl
+import os
 import secrets
+import socket
 import subprocess
 import sys
+import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
-from control_plane.sandbox import capacity, install_time, settings, team
+from control_plane.sandbox import approvals, capacity, install_time, settings, team
+
+
+class Busy(RuntimeError):
+    """The Dashboard still has a user."""
+
+
+def directory(private: Path, uid: int) -> Path:
+    path = private / "team" / f"dashboard-{uid}"
+    path.mkdir(mode=0o700, exist_ok=True)
+    return path
+
+
+@contextmanager
+def exclusive(path: Path, deadline: float) -> Iterator[None]:
+    # Never wait on a reader while holding start: it may need start itself.
+    while True:
+        with (path / "start").open("a") as start, (path / "lease").open("a") as lease:
+            try:
+                for handle in (start, lease):
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                pass
+            else:
+                yield
+                return
+        if time.monotonic() >= deadline:
+            raise Busy(f"{path.name} is busy. Retry after profile changes finish.")
+        time.sleep(0.2)
 
 
 def compose(state: Path, uid: int, *args: str) -> None:
@@ -34,12 +66,15 @@ def rotate(key: Path) -> None:
 
 
 @contextmanager
-def maintenance(private: Path, state: Path) -> Iterator[None]:
-    """Exclude hires and removals during token replacement and deployment."""
+def maintenance(private: Path, state: Path, *, upgrade: bool = True) -> Iterator[None]:
+    """Drain admin calls before Compose can replace a worker network namespace."""
     marker = private / "team/dashboard-tokens-rotated"
     # apply_sandbox already holds this re-entrant lock during upgrades.
-    with team.deployment_lock(private):
+    with team.deployment_lock(private), ExitStack() as stack:
         uids = sorted({uid for uid, _, _ in team.slots(private)})
+        deadline = time.monotonic() + install_time.current().capacity
+        for uid in uids:
+            stack.enter_context(exclusive(directory(private, uid), deadline))
         # Compose reads the deployed file, not the private overlay prepared
         # for the next deploy. New registry slots may not exist there yet.
         site = state / "paperclip/site.compose.yaml"
@@ -50,18 +85,118 @@ def maintenance(private: Path, state: Path) -> Iterator[None]:
         for uid in uids:
             key = private / "team/secrets" / f"dashboard-{uid}"
             copy = key.with_suffix(".dashboard")
-            if (
+            deployed = f"slot-{uid}-dashboard" in dashboards
+            if not upgrade or (
                 marker.is_file()
                 and key.is_file()
                 and copy.is_file()
                 and key.read_bytes() == copy.read_bytes()
             ):
+                if deployed:
+                    compose(state, uid, "stop")
                 continue
             # A restart can keep the old file mounted after atomic replacement.
-            if f"slot-{uid}-dashboard" in dashboards:
+            if deployed:
                 compose(state, uid, "rm", "-f", "-s")
             rotate(key)
-        if uids:
+        if uids and upgrade:
             # This records file replacement only. A failed deploy retries with this pair.
             marker.touch(mode=0o600, exist_ok=True)
         yield
+
+
+# A hire makes several requests. Avoid a 7-12 second cold start between them.
+GRACE = 120
+
+
+def start_dashboard(state: Path, uid: int) -> None:
+    # Explicit service selection enables the admin profile. Dependencies
+    # are already running; never recreate a worker for an admin call.
+    compose(
+        state,
+        uid,
+        "up",
+        "-d",
+        "--wait",
+        "--wait-timeout",
+        str(install_time.current().dashboard),
+        "--no-deps",
+        "--no-build",
+        "--pull",
+        "never",
+    )
+
+
+@contextmanager
+def held(private: Path, state: Path, uid: int) -> Iterator[None]:
+    path = directory(private, uid)
+    with (path / "lease").open("a") as lease:
+        fcntl.flock(lease, fcntl.LOCK_SH)
+        try:
+            with (path / "start").open("a") as start:
+                fcntl.flock(start, fcntl.LOCK_EX)
+                start_dashboard(state, uid)
+            yield
+        finally:
+            os.utime(lease.fileno())
+
+
+@contextmanager
+def replacing(
+    private: Path, state: Path, uid: int, *, existing: bool
+) -> Iterator[None]:
+    """A zone change can replace the worker even outside an apply."""
+    with exclusive(
+        directory(private, uid), time.monotonic() + install_time.current().capacity
+    ):
+        if existing:
+            compose(state, uid, "stop")
+        yield
+        if approvals.mode(private) != "off":
+            start_dashboard(state, uid)
+
+
+def stop_idle(private: Path, state: Path, uid: int) -> None:
+    path = directory(private, uid)
+    try:
+        with exclusive(path, 0):
+            if (
+                approvals.mode(private) == "off"
+                and time.time() - (path / "lease").stat().st_mtime >= GRACE
+            ):
+                compose(state, uid, "stop")
+    except Busy:
+        return
+
+
+def serve(private: Path, state: Path, port: int) -> None:
+    uid = next((uid for uid, _, admin in team.slots(private) if admin == port), None)
+    if uid is None:
+        raise ValueError("Unknown Dashboard port")
+    with held(private, state, uid):
+        try:
+            print("ready", flush=True)
+            sys.stdin.read(1)  # EOF releases the lease even if the client crashed.
+        except (BrokenPipeError, ConnectionResetError):
+            # A cold start can outlast the plugin deadline. Keep the retry warm.
+            pass
+    if approvals.mode(private) == "off":
+        time.sleep(GRACE)
+        stop_idle(private, state, uid)
+
+
+@contextmanager
+def client(private: Path, port: int) -> Iterator[None]:
+    # Let the per-connection service wait out the grace period, not the caller.
+    path = private / "team" / team.CAPACITY_SOCKET
+    if not path.exists():
+        yield  # Older installs have no socket and always run the Dashboard.
+        return
+    with socket.socket(socket.AF_UNIX) as connection:
+        connection.settimeout(install_time.current().capacity)
+        connection.connect(str(path))
+        connection.sendall(f"admin {port}\n".encode())
+        with connection.makefile("rb") as reply:
+            if reply.readline(24) != b"ready\n":
+                raise RuntimeError("Dashboard did not start")
+            yield

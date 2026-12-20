@@ -69,12 +69,17 @@
       ]
     },
     "slot-11002-dashboard": {
+      "mem_limit": "512m",
+      "pids_limit": 256,
+      "profiles": [
+        "admin"
+      ],
+      "restart": "no",
       "extends": {
         "file": "/campo/components/agent-runtime/hermes/hire/profile.compose.yml",
         "service": "dashboard"
       },
       "network_mode": "service:slot-11002",
-      "restart": "unless-stopped",
       "depends_on": {
         "slot-11002": {
           "condition": "service_healthy"
