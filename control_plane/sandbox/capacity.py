@@ -220,16 +220,15 @@ def forget_slot(private: Path, state: Path, uid: int) -> str:  # noqa: C901, PLR
     Containers and their Compose entries go first, then the per-slot
     supervisor volume and Dashboard token files. The `slot-N-store` volume is
     kept: it holds the Hermes profile with `active/` and `retired/` for audit.
-    The UID stays in the retirement ledger so it is never assigned again, and
-    every command names only this UID's resources so a re-run is safe and no
-    other slot is touched.
+    Paperclip's hire policy is refreshed without the retired slot. The UID
+    stays in the retirement ledger so it is never assigned again, and every
+    command names only this UID's resources so a re-run is safe and no other
+    slot is touched.
     """
     if uid < team.FIRST_UID:
         raise ValueError(f"Refusing to remove unowned slot user ID {uid}.")
     directory = private / "team"
     with team.deployment_lock(private):
-        if any(slot_uid(row) == uid for row in team.entries(directory, team.POLICY)):
-            return "kept"
         rows = retired_slots(private)
         entry = next((item for item in rows if int(item["uid"]) == uid), None)
         if entry is None:
@@ -293,6 +292,14 @@ def forget_slot(private: Path, state: Path, uid: int) -> str:  # noqa: C901, PLR
         kept = [row for row in registered if slot_uid(row) != uid]
         if len(kept) != len(registered):
             settings.atomic_json(directory / team.REGISTRY, kept)
+        # Refresh the hire policy so Paperclip stops offering the retired slot.
+        policy_path = directory / team.POLICY
+        if policy_path.is_file():
+            policy = json.loads(policy_path.read_text())
+            policy["slots"] = [
+                row for row in policy.get("slots", []) if slot_uid(row) != uid
+            ]
+            settings.atomic_json(policy_path, policy)
         # A removed UID must not keep a research-zone placement that a later
         # worker reusing its ports would inherit.
         from control_plane.sandbox import zone_placement

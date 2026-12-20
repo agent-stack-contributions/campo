@@ -326,7 +326,7 @@ def test_remove_tears_down_the_retired_worker_slot_once_and_is_idempotent(  # no
     assert "Removed slot-11001" in result
 
 
-def test_remove_reports_a_policy_reserved_slot_as_kept(tmp_path, monkeypatch):
+def test_remove_refreshes_the_hire_policy_for_the_retired_slot(tmp_path, monkeypatch):
     private = tmp_path / "private"
     directory = private / "team"
     directory.mkdir(parents=True)
@@ -369,9 +369,12 @@ def test_remove_reports_a_policy_reserved_slot_as_kept(tmp_path, monkeypatch):
 
     result = staff.run(directory, {"action": "remove", "identity": "worker"})
 
-    assert "Slot 11001 stays reserved by the hire policy." in result
-    assert ran == []
-    assert len(team.entries(directory, team.REGISTRY)) == 1
+    assert "Removed slot-11001 containers and compose entries." in result
+    assert ran == [
+        ["docker", "volume", "rm", "campo-sandbox-paperclip_slot-11001-supervisor"]
+    ]
+    assert team.entries(directory, team.REGISTRY) == []
+    assert team.entries(directory, team.POLICY) == []
 
 
 def test_a_command_the_cli_does_not_know_is_refused(tmp_path, paperclip):

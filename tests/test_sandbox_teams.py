@@ -274,6 +274,10 @@ def test_capacity_forgets_only_the_retired_slot_and_keeps_its_profile_volume(
     assert command[12:15] == ["rm", "--stop", "--force"]
     assert set(command[15:]) == removed_names
     assert set(team.slots(private)) == {policy_slot, live_slot}
+    assert team.workers(private) == [
+        f"slot-{policy_slot[0]}",
+        f"slot-{live_slot[0]}",
+    ]
     for path in (overlay, site):
         saved = json.loads(path.read_text())
         # The archived profile volume is kept; only the retired slot's socket
@@ -287,24 +291,44 @@ def test_capacity_forgets_only_the_retired_slot_and_keeps_its_profile_volume(
     assert json.loads((directory / "hermes-slot-zones.json").read_text()) == {
         "11003": "research"
     }
+    policy = json.loads((directory / team.POLICY).read_text())
+    assert [
+        int(Path(row["adminTokenFile"]).name.removeprefix("dashboard-"))
+        for row in policy["slots"]
+    ] == [policy_slot[0]]
+    assert [
+        row["adminTokenFile"] for row in team.entries(directory, team.REGISTRY)
+    ] == [team.slot_entry(live_slot)["adminTokenFile"]]
     # A repeated call finds nothing left to remove and does not touch another slot.
     assert capacity.forget_slot(private, state, retired_slot[0]) == "removed"
     assert len([item for item in runs if item[:2] == ["docker", "compose"]]) == 1
 
 
-def test_capacity_does_not_touch_a_slot_the_hire_policy_reserves(tmp_path, monkeypatch):
+def test_capacity_refreshes_the_hire_policy_after_forgetting_a_slot(
+    tmp_path, monkeypatch
+):
     private = tmp_path / "private"
-    (private / "team").mkdir(parents=True)
+    directory = private / "team"
+    directory.mkdir(parents=True)
     slot = (11001, 18642, 18643)
-    (private / "team" / team.POLICY).write_text(
-        json.dumps({"slots": [team.slot_entry(slot)]})
+    (directory / team.POLICY).write_text(
+        json.dumps(
+            {
+                "companyId": "company",
+                "slots": [team.slot_entry(slot)],
+                "staffing": {"models": {"fixture": "route"}},
+            }
+        )
     )
-    (private / "team" / team.REGISTRY).write_text(json.dumps([team.slot_entry(slot)]))
-    run = Mock()
-    monkeypatch.setattr(subprocess, "run", run)
-    assert capacity.forget_slot(private, tmp_path, slot[0]) == "kept"
-    run.assert_not_called()
-    assert team.slots(private) == [slot, slot]
+    (directory / team.REGISTRY).write_text(json.dumps([team.slot_entry(slot)]))
+    capacity.note_retiring(private, slot, "identity")
+    monkeypatch.setattr(subprocess, "run", Mock())
+    assert capacity.forget_slot(private, tmp_path, slot[0]) == "removed"
+    policy = json.loads((directory / team.POLICY).read_text())
+    assert policy["slots"] == []
+    assert policy["companyId"] == "company"
+    assert policy["staffing"] == {"models": {"fixture": "route"}}
+    assert team.slots(private) == []
 
 
 def test_capacity_removes_the_relays_of_a_slot_leaving_research(tmp_path, monkeypatch):
