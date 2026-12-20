@@ -156,17 +156,37 @@ def replacing(
             start_dashboard(state, uid)
 
 
-def stop_idle(private: Path, state: Path, uid: int) -> None:
+def stop_idle(private: Path, state: Path, uid: int, *, wait: bool = False) -> None:
     path = directory(private, uid)
-    try:
-        with exclusive(path, 0):
-            if (
-                approvals.mode(private) == "off"
-                and time.time() - (path / "lease").stat().st_mtime >= GRACE
-            ):
-                compose(state, uid, "stop")
-    except Busy:
-        return
+    lease = path / "lease"
+    with (path / "stopper").open("a") as stopper:
+        if wait:
+            # systemd accepts 64 connections by default. Keep only one sleeper
+            # per slot so a burst of admin calls leaves room for hires.
+            try:
+                fcntl.flock(stopper, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return
+        while approvals.mode(private) == "off":
+            if wait:
+                time.sleep(max(0, lease.stat().st_mtime + GRACE - time.time()))
+            try:
+                with exclusive(path, 0):
+                    if approvals.mode(private) != "off":
+                        return
+                    if time.time() >= lease.stat().st_mtime + GRACE:
+                        compose(state, uid, "stop")
+                        # A user waiting on lease must be able to become the
+                        # next waiter, even if its call finishes at once.
+                        stopper.close()
+                        return
+            except Busy:
+                if wait:
+                    # A long call can outlive the grace. Avoid a tight loop
+                    # until it updates the timestamp on release.
+                    time.sleep(1)
+            if not wait:
+                return
 
 
 def serve(private: Path, state: Path, port: int) -> None:
@@ -180,9 +200,7 @@ def serve(private: Path, state: Path, port: int) -> None:
         except (BrokenPipeError, ConnectionResetError):
             # A cold start can outlast the plugin deadline. Keep the retry warm.
             pass
-    if approvals.mode(private) == "off":
-        time.sleep(GRACE)
-        stop_idle(private, state, uid)
+    stop_idle(private, state, uid, wait=True)
 
 
 @contextmanager

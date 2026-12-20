@@ -71,3 +71,32 @@ def test_unregistered_port_is_refused(tmp_path):
     )
     with pytest.raises(ValueError, match="Unknown Dashboard"):
         dashboard_lease.serve(tmp_path, tmp_path, 18642)
+
+
+def test_one_waiter_tracks_the_last_release(tmp_path, monkeypatch):
+    (tmp_path / "team").mkdir()
+    run = Mock()
+    monkeypatch.setattr(dashboard_lease, "compose", run)
+    path = dashboard_lease.directory(tmp_path, 11001)
+    clock = Mock()
+    monkeypatch.setattr(dashboard_lease, "time", clock)
+    clock.time.return_value = 1000
+    lease = path / "lease"
+    lease.touch()
+    os.utime(lease, (1000, 1000))
+    sleeps = []
+
+    def sleep(seconds):
+        sleeps.append(seconds)
+        assert len(sleeps) <= 2
+        if len(sleeps) == 1:
+            # Another client left halfway through the original grace.
+            os.utime(lease, (1060, 1060))
+            dashboard_lease.stop_idle(tmp_path, tmp_path, 11001, wait=True)
+            run.assert_not_called()
+        clock.time.return_value += seconds
+
+    clock.sleep.side_effect = sleep
+    dashboard_lease.stop_idle(tmp_path, tmp_path, 11001, wait=True)
+    assert sleeps == [120, 60]
+    run.assert_called_once_with(tmp_path, 11001, "stop")
