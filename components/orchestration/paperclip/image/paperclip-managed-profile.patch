@@ -281,7 +281,7 @@ new file mode 100644
 index 00000000..d91e1b51
 --- /dev/null
 +++ b/server/src/services/hermes-gateway-lifecycle.ts
-@@ -0,0 +1,360 @@
+@@ -0,0 +1,395 @@
 +import { randomBytes } from "node:crypto";
 +import { createConnection } from "node:net";
 +import { readFile } from "node:fs/promises";
@@ -599,6 +599,29 @@ index 00000000..d91e1b51
 +  return "complete" as const;
 +}
 +
++// A legacy capacity service answers unavailable. In that case the Dashboard
++// already runs, so try the normal authenticated request without a lease.
++function dashboardLease(port: number): Promise<ReturnType<typeof createConnection> | undefined> {
++  const path = process.env.PAPERCLIP_HERMES_CAPACITY_SOCKET;
++  if (!path) return Promise.resolve(undefined);
++  return new Promise(resolve => {
++    const socket = createConnection(path);
++    let reply = "";
++    socket.setEncoding("utf8");
++    socket.setTimeout(capacityTimeoutMs(), () => socket.destroy());
++    socket.on("error", () => socket.destroy());
++    socket.once("close", () => resolve(undefined));
++    socket.once("connect", () => socket.write(`admin ${port}\n`));
++    socket.on("data", (part: string) => {
++      reply += part;
++      if (reply === "ready\n") {
++        socket.setTimeout(0);
++        resolve(socket);
++      } else if (!"ready\n".startsWith(reply)) socket.destroy();
++    });
++  });
++}
++
 +async function adminForBinding(agent: AgentRow, policy: Policy): Promise<HermesAdmin | null> {
 +  const { apiBaseUrl, managedProfileAdminOrigin } = agent.adapterConfig;
 +  if (apiBaseUrl === undefined) return null;
@@ -630,17 +653,29 @@ index 00000000..d91e1b51
 +    ({ policy } = await loadManagedHermesPolicy(snapshot.companyId));
 +  }
 +
-+  return db.transaction(async transaction => {
-+    const tx = transaction as unknown as Db;
-+    // Serialize local writes across phases. Hermes orders supervisor commands
-+    // separately because an HTTP timeout does not cancel the remote work.
-+    const agent = await lockedAgent(tx, snapshot);
-+    if (!agent) return "pending" as const;
-+    const admin = await adminForBinding(agent, policy);
-+    if (snapshot.lifecycleState !== "preparing") return retireProfile(tx, agent, admin);
-+    if (!admin) throw new Error("Managed Hermes profile has no reserved slot");
-+    return prepareProfile(tx, agent, policy, admin);
-+  });
++  // Reservation may have changed the binding. Wait for Docker before locking
++  // the agent, then check the binding again under the lock.
++  const [binding] = await db.select({ config: agents.adapterConfig }).from(agents)
++    .where(and(eq(agents.companyId, snapshot.companyId), eq(agents.id, snapshot.id)));
++  const endpoint = binding?.config.apiBaseUrl;
++  const port = endpoint === undefined ? undefined : Number(new URL(String(endpoint)).port);
++  const slot = policy.slots.find(candidate => candidate.port === port);
++  const lease = slot ? await dashboardLease(Number(origin(slot.adminUrl).port)) : undefined;
++  try {
++    return await db.transaction(async transaction => {
++      const tx = transaction as unknown as Db;
++      // Serialize local writes across phases. Hermes orders supervisor commands
++      // separately because an HTTP timeout does not cancel the remote work.
++      const agent = await lockedAgent(tx, snapshot);
++      if (!agent || agent.adapterConfig.apiBaseUrl !== endpoint) return "pending" as const;
++      const admin = await adminForBinding(agent, policy);
++      if (snapshot.lifecycleState !== "preparing") return retireProfile(tx, agent, admin);
++      if (!admin) throw new Error("Managed Hermes profile has no reserved slot");
++      return prepareProfile(tx, agent, policy, admin);
++    });
++  } finally {
++    lease?.destroy();
++  }
 +}
 diff --git a/server/src/services/hermes-gateway-policy.ts b/server/src/services/hermes-gateway-policy.ts
 new file mode 100644

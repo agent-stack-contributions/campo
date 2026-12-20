@@ -271,6 +271,8 @@ def test_paperclip_reserve_connection_retries_and_errors(tmp_path):
 import assert from "node:assert/strict";
 import { stripTypeScriptTypes } from "node:module";
 
+import { createConnection, createServer } from "node:net";
+import { once } from "node:events";
 const ts = process.env.LIFECYCLE_TS;
 const js = stripTypeScriptTypes(ts, { mode: "transform" });
 const timeoutSlice = js.slice(
@@ -281,6 +283,27 @@ const capacityTimeoutMs = new Function(
   "process",
   timeoutSlice + "; return capacityTimeoutMs;",
 );
+const lease = new Function("process", "createConnection", "capacityTimeoutMs",
+  js.slice(js.indexOf("function dashboardLease"), js.indexOf("async function adminForBinding")) +
+  "; return dashboardLease;");
+const server = createServer();
+const path = `\\0campo-test-${process.pid}`;
+server.listen(path);
+await once(server, "listening");
+for (const reply of ["ready", "unavailable"]) {
+  const connected = once(server, "connection");
+  const pending = lease({env:{PAPERCLIP_HERMES_CAPACITY_SOCKET:path}}, createConnection, () => 5000)(18643);
+  const [peer] = await connected;
+  const [request] = await once(peer, "data");
+  assert.equal(String(request), "admin 18643\\n");
+  const closed = once(peer, "close");
+  peer.write(reply + "\\n");
+  const socket = await pending;
+  assert.equal(Boolean(socket), reply === "ready");
+  socket?.destroy();
+  await closed;
+}
+server.close();
 assert.equal(capacityTimeoutMs({ env: {} })(), 300000);
 assert.equal(
   capacityTimeoutMs({ env: { PAPERCLIP_HERMES_CAPACITY_TIMEOUT_MS: "480000" } })(),
