@@ -1,6 +1,7 @@
 """Exercise upgrade locks and replacement of both private token files."""
 
 import hashlib
+import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import Mock
@@ -101,7 +102,7 @@ def test_upgrade_removes_only_deployed_dashboards(
         {"services": {f"slot-{uid}-dashboard": {} for uid, _, _ in slots}},
     )
     run = Mock()
-    monkeypatch.setattr(dashboard_lease.subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "run", run)
     with dashboard_lease.maintenance(tmp_path, tmp_path):
         run.assert_called_once_with(
             [
@@ -118,3 +119,39 @@ def test_upgrade_removes_only_deployed_dashboards(
         )
         assert (tmp_path / "team/secrets/dashboard-11002.dashboard").is_file()
         assert (tmp_path / "team/dashboard-tokens-rotated").is_file()
+
+
+def test_upgrade_retries_all_slots_after_removal_timeout(
+    tmp_path, monkeypatch, saved_dashboard
+):
+    root = tmp_path / "team"
+    slots = [(11001, 18642, 18643), (11002, 18644, 18645)]
+    settings.atomic_json(
+        root / team.REGISTRY, [team.slot_entry(slot) for slot in slots]
+    )
+    settings.atomic_json(
+        saved_dashboard / "site.compose.yaml",
+        {"services": {f"slot-{uid}-dashboard": {} for uid, _, _ in slots}},
+    )
+    remove = Mock(
+        side_effect=[None, subprocess.TimeoutExpired("compose", 1), None, None]
+    )
+    monkeypatch.setattr(dashboard_lease, "compose", remove)
+    marker = root / "dashboard-tokens-rotated"
+    with (
+        pytest.raises(subprocess.TimeoutExpired),
+        dashboard_lease.maintenance(tmp_path, tmp_path),
+    ):
+        pytest.fail("Deployment must not start after a removal timeout")
+    assert not marker.exists()
+    first = root / "secrets/dashboard-11001"
+    before = hashlib.sha256(first.read_bytes()).digest()
+    with dashboard_lease.maintenance(tmp_path, tmp_path):
+        assert marker.is_file()
+        assert before != hashlib.sha256(first.read_bytes()).digest()
+        assert [call.args[1] for call in remove.call_args_list] == [
+            11001,
+            11002,
+            11001,
+            11002,
+        ]
