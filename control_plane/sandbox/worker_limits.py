@@ -7,6 +7,8 @@ from typing import Any
 from control_plane.common.yaml_io import integer, mapping
 from control_plane.sandbox.settings import atomic_json
 
+# Before changing DEFAULTS or MINIMUMS, run a worker task with a git clone on a
+# disposable sandbox. Compare memory.peak and pids.peak with the proposed limits.
 DEFAULTS = {
     # A run plus git clone peaked at 857 MiB. Leave room for tests on a swapless VM.
     "mem_limit_mib": 1536,
@@ -15,8 +17,9 @@ DEFAULTS = {
 }
 # Idle workers need about 306 MiB and 66 tasks. Leave room to start.
 MINIMUMS = {"mem_limit_mib": 512, "pids_limit": 128, "mem_reservation_mib": 6}
-# Compose ignores extension fields. Keep overrides even when no slots exist yet.
+# Mark interrupted applies so the next run retries Compose.
 PENDING = "worker-limits-pending"
+# Compose ignores extension fields. Keep overrides even when no slots exist yet.
 EXTENSION = "x-campo-worker-limits"
 
 
