@@ -29,7 +29,7 @@ def test_remove_refuses_and_rolls_back_when_a_volume_cannot_be_removed(
     )
     (directory / team.REGISTRY).write_text(json.dumps([team.slot_entry(slot)]))
     capacity.note_retiring(private, slot, "worker", profile="paperclip-1")
-    services = {
+    services: dict[str, dict[str, object]] = {
         name: {} for name in ("slot-11001", "slot-11001-dashboard", "slot-11001-store")
     }
     services[relay.slot_service(11001)] = {}
@@ -85,7 +85,7 @@ def test_remove_refuses_and_rolls_back_when_a_volume_cannot_be_removed(
     rows = capacity.retired_slots(private)
     assert rows[0]["teardown"] == "pending"
     assert rows[0]["profile"] == "paperclip-1"
-    assert rows[0]["retiredAt"].endswith("Z")
+    assert str(rows[0]["retiredAt"]).endswith("Z")
     # The retry finishes once Docker can remove the volumes.
     fail = False
     assert capacity.forget_slot(private, state, 11001) == "removed"
@@ -169,7 +169,7 @@ def test_removed_slot_leaves_registry_overlay_and_reconcile_in_step(
     (directory / team.REGISTRY).write_text(
         json.dumps([team.slot_entry(gone), team.slot_entry(kept)])
     )
-    services = {
+    services: dict[str, dict[str, object]] = {
         name: {}
         for slot in (gone, kept)
         for name in (
