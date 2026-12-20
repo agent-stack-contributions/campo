@@ -5,6 +5,8 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Iterable
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -15,6 +17,7 @@ from control_plane.sandbox import (
     relay,
     settings,
     team,
+    teardown,
     vault,
 )
 
@@ -57,7 +60,12 @@ Environment={install_time.ENV}={install_time.current().total}
     run("sudo", "systemctl", "enable", "--now", f"{UNIT}.socket")
 
 
-def next_slot(registered: list[team.Slot], server_port: int | None) -> team.Slot:
+def next_slot(
+    registered: list[team.Slot],
+    server_port: int | None,
+    *,
+    retired: Iterable[int] = (),
+) -> team.Slot:
     used = {
         port for _, gateway, dashboard in registered for port in (gateway, dashboard)
     }
@@ -69,7 +77,8 @@ def next_slot(registered: list[team.Slot], server_port: int | None) -> team.Slot
         raise RuntimeError(
             "The sandbox has run out of Hermes gateway and Dashboard ports."
         )
-    uid = max((slot[0] for slot in registered), default=team.FIRST_UID - 1) + 1
+    reserved = [slot[0] for slot in registered] + list(retired)
+    uid = max(reserved, default=team.FIRST_UID - 1) + 1
     return uid, gateway, dashboard
 
 
@@ -86,7 +95,7 @@ def forget_relay(command: list[str], paperclip: Path, names: list[str]) -> None:
 
 
 def compose_command(paperclip: Path) -> list[str]:
-    # Compose reads JSON overlays as YAML. Use the same files and project as Ansible.
+    """The native Compose command for the sandbox's saved stack."""
     return [
         "docker",
         "compose",
@@ -101,6 +110,223 @@ def compose_command(paperclip: Path) -> list[str]:
         "-f",
         "site.compose.yaml",
     ]
+
+
+def slot_service_names(uid: int) -> list[str]:
+    """Every Compose service one worker slot can own."""
+    worker = f"slot-{uid}"
+    return [
+        worker,
+        f"{worker}-dashboard",
+        f"{worker}-store",
+        relay.slot_service(uid),
+        relay.server_service(uid),
+    ]
+
+
+def slot_uid(row: dict[str, object]) -> int | None:
+    """The user ID a saved runtime or hire-policy slot entry reserves."""
+    name = Path(str(row.get("adminTokenFile", ""))).name
+    suffix = name.removeprefix("dashboard-")
+    return int(suffix) if suffix.isdecimal() else None
+
+
+def defined_services(text: str, names: list[str]) -> list[str]:
+    """The names a saved Compose document still defines, in stable order."""
+    if not text.strip():
+        return []
+    services = json.loads(text).get("services") or {}
+    return [name for name in names if name in services]
+
+
+# The slots whose worker identity has been retired, and which step of their
+# teardown has finished. The file stays after teardown so a slot user ID is
+# never handed out twice, even when its ports are reused.
+RETIRED = "hermes-retired-slots.json"
+VOLUME_PROJECT = "campo-sandbox-paperclip"
+
+
+def retired_slots(private: Path) -> list[dict[str, object]]:
+    """The retirement teardown ledger, oldest entry first."""
+    path = private / "team" / RETIRED
+    if not path.is_file():
+        return []
+    return list(json.loads(path.read_text()))
+
+
+def retired_uids(private: Path) -> list[int]:
+    """Every slot user ID a retirement has reserved for good."""
+    return [int(str(item["uid"])) for item in retired_slots(private)]
+
+
+def retired_slot(private: Path, identity: str) -> int | None:
+    """The slot user ID a retired staffing identity recorded, if any."""
+    for item in retired_slots(private):
+        if item.get("identity") == identity:
+            return int(str(item["uid"]))
+    return None
+
+
+def note_retiring(
+    private: Path, slot: team.Slot, identity: str, *, profile: str | None = None
+) -> None:
+    """Record the slot before Paperclip clears the agent's profile binding.
+
+    The caller holds the deployment lock. A repeated removal of the same
+    identity keeps the first entry, so an interrupted teardown resumes.
+    """
+    rows = retired_slots(private)
+    if any(int(str(item["uid"])) == slot[0] for item in rows):
+        return
+    rows.append(
+        {
+            "uid": slot[0],
+            "identity": identity,
+            "profile": profile,
+            "slot": team.slot_entry(slot),
+            "retiredAt": datetime.now(UTC)
+            .isoformat(timespec="seconds")
+            .replace("+00:00", "Z"),
+            "teardown": "pending",
+        }
+    )
+    settings.atomic_json(private / "team" / RETIRED, rows)
+
+
+def prune_stack(path: Path, names: list[str], volumes: list[str]) -> bool:
+    """Drop only the named service and volume entries from a Compose file."""
+    if not path.is_file():
+        return False
+    values = json.loads(path.read_text())
+    changed = False
+    services = values.get("services") or {}
+    for name in names:
+        if name in services:
+            del services[name]
+            changed = True
+    declared = values.get("volumes") or {}
+    for name in volumes:
+        if name in declared:
+            del declared[name]
+            changed = True
+    if changed:
+        settings.atomic_json(path, values)
+    return changed
+
+
+def forget_slot(private: Path, state: Path, uid: int) -> str:  # noqa: C901, PLR0912, PLR0915 -- one ordered rollback-safe teardown
+    """Stop and remove one retired worker's slot through the saved stack.
+
+    Containers and their Compose entries go first, then the per-slot
+    supervisor and relay socket volumes, the token files and the relay
+    configs. The `slot-N-store` volume is kept: it holds the Hermes profile
+    with `active/` and `retired/` for audit. Paperclip's hire policy and the
+    slot registries are refreshed in the same locked step. The UID stays in
+    the retirement ledger so it is never assigned again, and every command
+    names only this UID's resources so a re-run is safe and no other slot is
+    touched.
+    """
+    if uid < team.FIRST_UID:
+        raise ValueError(f"Refusing to remove unowned slot user ID {uid}.")
+    directory = private / "team"
+    from control_plane.sandbox import zone_placement
+
+    with team.deployment_lock(private):
+        rows = retired_slots(private)
+        entry = next((item for item in rows if int(str(item["uid"])) == uid), None)
+        if entry is None:
+            raise RuntimeError(f"Slot {uid} was not recorded before retirement.")
+        if entry.get("teardown") == "done":
+            return "removed"
+        overlay = private / "paperclip.compose.json"
+        paperclip = state / "paperclip"
+        compose = paperclip / "site.compose.yaml"
+        candidates = slot_service_names(uid)
+        names: list[str] = []
+        for path in (overlay, compose):
+            if path.is_file():
+                text = path.read_text()
+                for name in defined_services(text, candidates):
+                    if name not in names:
+                        names.append(name)
+        names = [name for name in candidates if name in names]
+        volumes = [
+            f"slot-{uid}-supervisor",
+            f"slot-{uid}-relay-sockets",
+        ]
+        secret_paths = [
+            directory / "secrets" / f"dashboard-{uid}",
+            directory / "secrets" / f"dashboard-{uid}.dashboard",
+        ]
+        configs = [
+            directory / f"{relay.slot_service(uid)}.cfg",
+            directory / f"{relay.server_service(uid)}.cfg",
+        ]
+        policy_path = directory / team.POLICY
+        mutable = [
+            overlay,
+            compose,
+            directory / team.REGISTRY,
+            policy_path,
+            directory / zone_placement.LEDGER,
+            *secret_paths,
+            *configs,
+        ]
+        saved = teardown.snapshot(mutable)
+        try:
+            if names and compose.is_file():
+                subprocess.run(  # noqa: S603 -- only the sandbox operator's fixed Compose files
+                    [*compose_command(paperclip), "rm", "--stop", "--force", *names],
+                    cwd=paperclip,
+                    check=True,
+                    stdout=sys.stderr,
+                    stderr=sys.stderr,
+                    timeout=teardown.TEARDOWN_SECONDS,
+                )
+            for path in (overlay, compose):
+                prune_stack(path, names, volumes)
+            # Compose removes containers without touching named volumes, and
+            # `down --volumes` would hit every slot. Remove only this slot's
+            # supervisor and relay socket volumes; the store volume is kept.
+            volume_names = [
+                f"{VOLUME_PROJECT}_slot-{uid}-supervisor",
+                f"{VOLUME_PROJECT}_slot-{uid}-relay-sockets",
+                # relay.attach declares the socket volume in Compose.
+            ]
+            teardown.remove_volumes(volume_names)
+            for path in (*secret_paths, *configs):
+                path.unlink(missing_ok=True)
+            registered = team.entries(directory, team.REGISTRY)
+            kept = [row for row in registered if slot_uid(row) != uid]
+            if len(kept) != len(registered):
+                settings.atomic_json(directory / team.REGISTRY, kept)
+            # Refresh the hire policy so Paperclip stops offering the retired
+            # slot and drops its dashboard secret reference.
+            if policy_path.is_file():
+                policy = json.loads(policy_path.read_text())
+                policy["slots"] = [
+                    row for row in policy.get("slots", []) if slot_uid(row) != uid
+                ]
+                settings.atomic_json(policy_path, policy)
+            # A removed UID must not keep a research-zone placement that a
+            # later worker reusing its ports would inherit.
+            placed = zone_placement.zones(directory)
+            if uid in placed:
+                del placed[uid]
+                settings.atomic_json(
+                    directory / zone_placement.LEDGER,
+                    {str(key): placed[key] for key in sorted(placed)},
+                )
+        except Exception:
+            teardown.restore(saved)
+            raise
+        entry["teardown"] = "done"
+        settings.atomic_json(directory / RETIRED, rows)
+    return "removed"
+
+
+# The older internal name stays an alias for callers outside staff remove.
+retire = forget_slot
 
 
 def deploy(  # noqa: PLR0913 -- the slot plus the placement it deploys
@@ -145,6 +371,7 @@ def deploy(  # noqa: PLR0913 -- the slot plus the placement it deploys
     names = [worker, f"{worker}-dashboard"]
     if zone == team.ZONE_RESEARCH:
         names += [relay.slot_service(uid), relay.server_service(uid)]
+    # Compose reads JSON overlays as YAML. Use the same files and project as Ansible.
     command = compose_command(paperclip)
     waits = install_time.current()
     # The saved stack is only replaced below, so a relay the new private
@@ -215,7 +442,11 @@ def grow(private: Path, state: Path, source: Path, requested: int) -> None:
             raise ValueError("Hermes capacity requests add one worker at a time.")
         directory = private / "team"
         policy = json.loads((directory / team.POLICY).read_text())
-        slot = next_slot(registered, urlsplit(policy["paperclipApiUrl"]).port)
+        slot = next_slot(
+            registered,
+            urlsplit(policy["paperclipApiUrl"]).port,
+            retired=retired_uids(private),
+        )
         deploy(private, state, source, slot)
         settings.atomic_json(
             directory / team.REGISTRY,

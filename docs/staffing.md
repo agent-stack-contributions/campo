@@ -209,6 +209,23 @@ in the guest's private team directory, and `staff add`, the YAML seed and
 `staff list --all` read it. A returning teammate gets a new identity, so two track
 records never mix.
 
+After the agent reaches `terminated`, `staff remove` calls `capacity.retire(uid)` in
+process under the deployment lock. That removes the worker's `slot-<uid>`,
+`slot-<uid>-dashboard` and `slot-<uid>-store` containers, plus its relay halves when
+present, with `docker compose rm --stop --force`. It then drops those services from both
+Compose files, removes the `slot-<uid>-supervisor` and `slot-<uid>-relay-sockets`
+volumes, deletes both token files and the relay configs, and refreshes the registry,
+hire policy and research-zone entries. The locked step keeps the Compose files and the
+registry in step, and a failed step restores the saved files.
+
+The `slot-<uid>-store` volume stays in place: it holds the retired Hermes profile with
+`active/` and `retired/` for audit. An operator who no longer needs that archive can
+export it first and then run
+`docker volume rm campo-sandbox-paperclip_slot-<uid>-store`. A later hire can reuse the
+ports, but never the UID. `hermes-retired-slots.json` records each identity's UID and
+profile as `pending` before termination and marks it `done` after teardown, so a
+repeated `staff remove` resumes or finishes without touching any other slot.
+
 ## Fields that never change
 
 Paperclip refuses any change to `campoIdentity` or `campoModel` after the hire.
@@ -233,17 +250,17 @@ Pause hires, removals and model changes before upgrading. An older Dashboard pag
 include its session token. The first upgrade stops each Dashboard and replaces both
 token files before starting the new services. Campo records completion in
 `private/team/dashboard-tokens-rotated`. A retry repairs mismatched copies. To force a
-fresh rotation, remove only that marker and upgrade again. Do not delete worker data or
-either token file.
+fresh rotation, remove that marker and upgrade again. Keep the worker data and both
+token files.
 
 Check each running Dashboard from the trusted Paperclip container. Use the slot's admin
 port and send `GET /api/profiles` without following redirects. Expect HTTP 401 without a
 token and with the old token, then 200 with the new token. Use a private test client
 that reads the old token into memory before the upgrade and reads the new one from
 `/etc/paperclip/secrets/dashboard-<uid>` afterward. Send the token in
-`X-Hermes-Session-Token`. Never put it in command arguments or logs. Record only slot
-numbers and status codes. `/api/status` is public by design. A refused connection does
-not prove that the login gate works.
+`X-Hermes-Session-Token`. Never put it in command arguments or logs. Record the slot
+number and status code. `/api/status` is public by design. If the connection fails,
+you still need to test the login gate.
 
 If a check fails, keep profile changes paused and stop the affected Dashboard. A
 restored snapshot can bring back exposed tokens. Repeat the upgrade and checks before
