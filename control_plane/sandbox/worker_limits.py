@@ -10,11 +10,11 @@ from control_plane.sandbox.settings import atomic_json
 DEFAULTS = {
     # A run plus git clone peaked at 857 MiB. Leave room for tests on a swapless VM.
     "mem_limit_mib": 1536,
-    # Protect a normal run under contention without reserving the full ceiling.
-    "mem_reservation_mib": 1228,
     # Linux counts threads too. Leave room above 89 tasks for CLI, git and test jobs.
     "pids_limit": 512,
 }
+# Idle workers need about 306 MiB and 66 tasks. Leave room to start.
+MINIMUMS = {"mem_limit_mib": 512, "pids_limit": 128, "mem_reservation_mib": 6}
 # Compose ignores extension fields. Keep overrides even when no slots exist yet.
 PENDING = "worker-limits-pending"
 EXTENSION = "x-campo-worker-limits"
@@ -25,29 +25,35 @@ def parse(conf: dict[str, Any], *, managed: bool) -> dict[str, Any]:
         return {}
     if not managed:
         raise ValueError("worker_limits requires managed Hermes")
-    values = mapping(conf["worker_limits"], set(DEFAULTS), "worker_limits")
+    values = mapping(conf["worker_limits"], set(MINIMUMS), "worker_limits")
     for key, value in values.items():
         # Docker requires at least 6 MiB and stores byte counts as signed int64.
         memory = key.endswith("_mib")
         integer(
             value,
-            6 if memory else 1,
+            MINIMUMS[key],
             (2**43 if memory else 2**63) - 1,
             f"worker_limits.{key}",
         )
     limits = DEFAULTS | values
-    if limits["mem_reservation_mib"] > limits["mem_limit_mib"]:
+    if limits.get("mem_reservation_mib", 0) > limits["mem_limit_mib"]:
         raise ValueError("worker_limits.mem_reservation_mib exceeds mem_limit_mib")
     return {"worker_limits": values}
 
 
 def compose(overlay: dict[str, Any]) -> dict[str, str | int]:
     limits = DEFAULTS | overlay.get(EXTENSION, {})
-    return {
-        "mem_limit": f"{limits['mem_limit_mib']}m",
-        "mem_reservation": f"{limits['mem_reservation_mib']}m",
+    memory = str(limits["mem_limit_mib"]) + "m"
+    fields: dict[str, str | int] = {
+        "mem_limit": memory,
+        # Docker counts RAM plus swap here. Keep the cap if the guest gains swap.
+        "memswap_limit": memory,
         "pids_limit": limits["pids_limit"],
     }
+    # On cgroup v2, memory.low favors workers over shared services during reclaim.
+    if "mem_reservation_mib" in limits:
+        fields["mem_reservation"] = str(limits["mem_reservation_mib"]) + "m"
+    return fields
 
 
 def reconcile(private: Path, request: dict[str, Any], *, retry: bool = False) -> bool:
@@ -67,6 +73,9 @@ def reconcile(private: Path, request: dict[str, Any], *, retry: bool = False) ->
         worker = overlay["services"].get(name)
         if worker is None:
             continue
+        if "mem_reservation" not in limits and "mem_reservation" in worker:
+            del worker["mem_reservation"]
+            changed = True
         if any(worker.get(k) != v for k, v in limits.items()):
             worker.update(limits)
             changed = True
