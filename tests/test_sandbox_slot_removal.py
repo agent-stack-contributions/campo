@@ -46,7 +46,7 @@ def test_remove_tears_down_the_retired_worker_slot_once_and_is_idempotent(  # no
     token = secrets / "dashboard-11001"
     token.write_text("secret\n")
     (secrets / "dashboard-11001.dashboard").write_text("secret\n")
-    compose = {
+    compose: dict[str, object] = {
         "services": {
             "slot-11001": {},
             "slot-11001-dashboard": {},
@@ -86,7 +86,7 @@ def test_remove_tears_down_the_retired_worker_slot_once_and_is_idempotent(  # no
             return agents
         return {"id": REVIEWER, "lifecycleState": "terminated"}
 
-    api.call = call
+    monkeypatch.setattr(api, "call", call)
     monkeypatch.setattr(team, "paperclip_owner", lambda directory, managed: api)
     retired = []
 
@@ -104,9 +104,9 @@ def test_remove_tears_down_the_retired_worker_slot_once_and_is_idempotent(  # no
 
     def run(command, **kwargs):
         ran.append(command)
-        return capacity.subprocess.CompletedProcess(command, 0)
+        return subprocess.CompletedProcess(command, 0)
 
-    monkeypatch.setattr(capacity.subprocess, "run", run)
+    monkeypatch.setattr("control_plane.sandbox.capacity.subprocess.run", run)
 
     result = staff.run(directory, {"action": "remove", "identity": "worker"})
     assert retired == ["worker"]
@@ -175,10 +175,14 @@ def test_remove_refreshes_the_hire_policy_for_the_retired_slot(tmp_path, monkeyp
         "metadata": {"campoIdentity": "worker"},
     }
     api = FakePaperclip()
-    api.call = lambda path, body=None, **kwargs: (
-        [worker]
-        if path == "/api/companies/c/agents"
-        else {"id": REVIEWER, "lifecycleState": "terminated"}
+    monkeypatch.setattr(
+        api,
+        "call",
+        lambda path, body=None, **kwargs: (
+            [worker]
+            if path == "/api/companies/c/agents"
+            else {"id": REVIEWER, "lifecycleState": "terminated"}
+        ),
     )
     monkeypatch.setattr(team, "paperclip_owner", lambda directory, managed: api)
     monkeypatch.setattr(
@@ -187,12 +191,12 @@ def test_remove_refreshes_the_hire_policy_for_the_retired_slot(tmp_path, monkeyp
         lambda *args, **kwargs: {"agent": {"id": REVIEWER}, "revoked": 0},
     )
     ran = []
-    monkeypatch.setattr(
-        capacity.subprocess,
-        "run",
-        lambda command, **kwargs: ran.append(command)
-        or capacity.subprocess.CompletedProcess(command, 0),
-    )
+
+    def run(command, **kwargs):
+        ran.append(command)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr("control_plane.sandbox.capacity.subprocess.run", run)
 
     result = staff.run(directory, {"action": "remove", "identity": "worker"})
 

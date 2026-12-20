@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Iterable
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -61,7 +62,7 @@ def next_slot(
     registered: list[team.Slot],
     server_port: int | None,
     *,
-    retired: object = (),
+    retired: Iterable[int] = (),
 ) -> team.Slot:
     used = {
         port for _, gateway, dashboard in registered for port in (gateway, dashboard)
@@ -74,7 +75,7 @@ def next_slot(
         raise RuntimeError(
             "The sandbox has run out of Hermes gateway and Dashboard ports."
         )
-    reserved = [slot[0] for slot in registered] + [int(item) for item in retired]
+    reserved = [slot[0] for slot in registered] + list(retired)
     uid = max(reserved, default=team.FIRST_UID - 1) + 1
     return uid, gateway, dashboard
 
@@ -153,14 +154,14 @@ def retired_slots(private: Path) -> list[dict[str, object]]:
 
 def retired_uids(private: Path) -> list[int]:
     """Every slot user ID a retirement has reserved for good."""
-    return [int(item["uid"]) for item in retired_slots(private)]
+    return [int(str(item["uid"])) for item in retired_slots(private)]
 
 
 def retired_slot(private: Path, identity: str) -> int | None:
     """The slot user ID a retired staffing identity recorded, if any."""
     for item in retired_slots(private):
         if item.get("identity") == identity:
-            return int(item["uid"])
+            return int(str(item["uid"]))
     return None
 
 
@@ -171,7 +172,7 @@ def note_retiring(private: Path, slot: team.Slot, identity: str) -> None:
     identity keeps the first entry, so an interrupted teardown resumes.
     """
     rows = retired_slots(private)
-    if any(int(item["uid"]) == slot[0] for item in rows):
+    if any(int(str(item["uid"])) == slot[0] for item in rows):
         return
     rows.append(
         {
@@ -230,7 +231,7 @@ def forget_slot(private: Path, state: Path, uid: int) -> str:  # noqa: C901, PLR
     directory = private / "team"
     with team.deployment_lock(private):
         rows = retired_slots(private)
-        entry = next((item for item in rows if int(item["uid"]) == uid), None)
+        entry = next((item for item in rows if int(str(item["uid"])) == uid), None)
         if entry is None:
             raise RuntimeError(f"Slot {uid} was not recorded before retirement.")
         if entry.get("teardown") == "done":

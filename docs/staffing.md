@@ -213,10 +213,10 @@ After the agent reaches `terminated`, `staff remove` asks the capacity service t
 and remove that worker's `slot-<uid>` and `slot-<uid>-dashboard` containers, its relay
 halves when present, and their Compose entries. It also frees the slot's registry row
 and any research-zone placement, while keeping the Hermes profile volume so retired
-conversations remain available for audit. A slot the hire policy still reserves stays
-in place and the output reports it as kept. `retired-slots.json` remembers each
-identity's UID after Paperclip strips the slot address, so running `staff remove` again
-is safe and touches no other slot.
+conversations remain available for audit. A slot the hire policy still reserves stays in
+place and the output reports it as kept. `retired-slots.json` remembers each identity's
+UID after Paperclip strips the slot address, so running `staff remove` again is safe and
+touches no other slot.
 
 ## Fields that never change
 
