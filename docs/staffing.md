@@ -212,8 +212,8 @@ records never mix.
 After the agent reaches `terminated`, `staff remove` calls `capacity.retire(uid)` in
 process under the deployment lock. That removes the worker's `slot-<uid>`,
 `slot-<uid>-dashboard` and `slot-<uid>-store` containers, plus its relay halves when
-present, with `docker compose rm --stop --force`. It then drops those services from
-both Compose files, removes the `slot-<uid>-supervisor` and `slot-<uid>-relay-sockets`
+present, with `docker compose rm --stop --force`. It then drops those services from both
+Compose files, removes the `slot-<uid>-supervisor` and `slot-<uid>-relay-sockets`
 volumes, deletes both token files and the relay configs, and refreshes the registry,
 hire policy and research-zone entries. The locked step keeps the Compose files and the
 registry in step, and a failed step restores the saved files.
