@@ -63,3 +63,14 @@ def test_existing_workers_and_later_hires(tmp_path):
     assert (
         worker_limits.compose({}).items() <= updated["services"]["slot-11001"].items()
     )
+
+
+def test_missing_worker_service(tmp_path):
+    directory = tmp_path / "team"
+    directory.mkdir()
+    slot = (11001, 18642, 18643)
+    (directory / team.REGISTRY).write_text(json.dumps([team.slot_entry(slot)]))
+    path = tmp_path / "paperclip.compose.json"
+    path.write_text(json.dumps({"services": {}}))
+    assert not worker_limits.reconcile(tmp_path, {}, retry=True)
+    assert json.loads(path.read_text())["services"] == {}

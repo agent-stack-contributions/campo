@@ -471,8 +471,8 @@ swap, Docker can use up to the memory limit again in swap.
 
 Run `campo sandbox apply` while workers are idle. Compose can recreate workers
 whose limits changed. Later hires get the same settings. Remove the section and
-apply again to restore the defaults. These limits do not cover the lead, stores
-or dashboards. Several busy workers together can still exhaust the VM.
+apply again to restore the defaults. The lead, stores and dashboards have
+no such limits. Busy workers together can still exhaust the VM.
 
 ### Choose how agents approve commands
 

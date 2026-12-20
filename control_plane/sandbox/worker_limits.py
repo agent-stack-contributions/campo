@@ -64,7 +64,9 @@ def reconcile(private: Path, request: dict[str, Any], *, retry: bool = False) ->
     changed = previous != desired
     limits = compose(overlay)
     for name in team.workers(private):
-        worker = overlay["services"][name]
+        worker = overlay["services"].get(name)
+        if worker is None:
+            continue
         if any(worker.get(k) != v for k, v in limits.items()):
             worker.update(limits)
             changed = True
