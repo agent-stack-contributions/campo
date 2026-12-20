@@ -247,11 +247,11 @@ model through `agent_models` until the owner confirms their seniority and catalo
 ### Rotate managed slot Dashboard tokens
 
 Pause hires, removals and model changes before upgrading. An older Dashboard page could
-include its session token. The first upgrade stops each Dashboard and replaces both
-token files before starting the new services. Campo records completion in
-`private/team/dashboard-tokens-rotated`. A retry repairs mismatched copies. To force a
-fresh rotation, remove that marker and upgrade again. Keep the worker data and both
-token files.
+include its session token. The first upgrade stops and removes each Dashboard container
+and replaces both token files before starting the new services. Campo records completion
+in `private/team/dashboard-tokens-rotated`. A retry repairs missing or mismatched
+copies. To force a fresh rotation, remove that marker and upgrade again. Keep the worker
+data and both token files.
 
 Check each running Dashboard from the trusted Paperclip container. Use the slot's admin
 port and send `GET /api/profiles` without following redirects. Expect HTTP 401 without a
