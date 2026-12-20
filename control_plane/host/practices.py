@@ -20,6 +20,11 @@ ROLE_BRIEFS: dict[str, str] = {
         "mutating `paperclip` MCP tool call and `X-Paperclip-Run-Id` on Paperclip REST "
         "writes, including during Paperclip-routed Zulip turns; Paperclip rejects "
         "unattributed issue writes with HTTP 403.\n"
+        "- When awakened by a blocked child task (`issue_child_blocked`), an unblock "
+        "request (`issue_unblock_requested`), or a human blocker-triage message on a "
+        "dependency-blocked parent task, inspect the blocker evidence and either "
+        "resolve or reassign the task (moving it back to `todo` once unblocked) or "
+        "escalate plainly to the human in the originating chat topic.\n"
         "- Escalate consequential trade-offs or missing authority to the operator."
     ),
     "reviewer": (
@@ -42,7 +47,11 @@ ROLE_BRIEFS: dict[str, str] = {
         "- Work on a dedicated feature branch and keep commits focused and verifiable.\n"
         "- Run the repository's lint, type, doc, and test checks before opening a pull "
         "request.\n"
-        "- Report task progress and blockers clearly on the assigned Paperclip issue."
+        "- Report task progress and blockers clearly on the assigned Paperclip issue.\n"
+        "- On a real execution or permission blocker you cannot resolve, mark the "
+        "assigned issue `blocked` with an `unblockDescriptor` naming your manager or "
+        "parent coordinator and stating the concrete unblock action (do not rely only "
+        "on a plain comment)."
     ),
     "secretary": (
         "## Coordinator and secretary workflow\n\n"
@@ -95,6 +104,7 @@ Prefer your role-scoped `paperclip` MCP tools when enabled; otherwise call the n
   - Read an issue: `GET $PAPERCLIP_API_URL/api/issues/{issueId}`
   - Post a status comment: `POST $PAPERCLIP_API_URL/api/issues/{issueId}/comments` with `{"body": "..."}`
   - Update issue status (`in_progress`, `in_review`, `done`, `blocked`): `PATCH $PAPERCLIP_API_URL/api/issues/{issueId}` with `{"status": "..."}`
+  - Report a non-dependency blocker for escalation: `PATCH $PAPERCLIP_API_URL/api/issues/{issueId}` with `{"status": "blocked", "unblockDescriptor": {"owner": {"agentId": "<manager-or-coordinator-id>"}, "action": "<concrete blocker and needed action>"}}`
   - Create a subtask (leads): `POST $PAPERCLIP_API_URL/api/companies/{companyId}/issues` with `projectId`, `parentId`, and `assigneeAgentId`
 """
 
