@@ -465,9 +465,11 @@ worker_limits:
 ```
 
 Use whole numbers. The memory reservation is a soft setting under pressure,
-not a cap or a guarantee. Keep it at or below the hard limit. Docker counts
-threads as well as processes. The sandbox has no swap by default. If you add
-swap, Docker can use up to the memory limit again in swap.
+not a cap or a guarantee. Keep it at or below the hard limit. If you lower
+`mem_limit_mib` below 1228, lower `mem_reservation_mib` too.
+
+Docker counts threads as well as processes. The sandbox has no swap by default.
+If you add swap, Docker can use up to the memory limit again in swap.
 
 Run `campo sandbox apply` while workers are idle. Compose can recreate workers
 whose limits changed. Later hires get the same settings. Remove the section and
