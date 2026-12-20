@@ -3,6 +3,7 @@
 import json
 import socket
 import threading
+import time
 from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
@@ -14,6 +15,16 @@ from qualification.probes import dashboard_loopback as probe
 # Looks like a real token but is a fixed test value. The probe must never echo it.
 FAKE_TOKEN = "fixture-token-" + "x" * 32
 GATED, UNGATED, LEAKY_API, GATEWAY = "gated", "ungated", "leaky-api", "gateway"
+# Hard to classify from "/": "/" is slower than the timeout, or the Dashboard is
+# headless (HERMES_SERVE_HEADLESS) or unbuilt and answers 404 JSON on every page.
+SLOW_ROOT, HEADLESS, BIG_PAGE = "slow-root", "headless", "big-page"
+# Gated, but the token leaks in a response header or on the /login page.
+HEADER_LEAK, LOGIN_LEAK = "header-leak", "login-leak"
+# Listens but answers like neither a gateway nor a Dashboard.
+STRANGER = "stranger"
+# Short limits keep the failure tests fast. They scale with each other, not with
+# the real values.
+TEST_TIMEOUT_S, TEST_MAX_BODY = 0.3, 4096
 UNAUTHORIZED = 401
 Serve = Callable[[str], int]
 Capture = pytest.CaptureFixture[str]
@@ -21,23 +32,43 @@ Capture = pytest.CaptureFixture[str]
 
 Answer = tuple[int, str, dict[str, str]]
 PAGE = "<script>{}window.__HERMES_AUTH_REQUIRED__={};</script>"
+TOKEN_JS = f'window.__HERMES_SESSION_TOKEN__="{FAKE_TOKEN}";'
 
 
 def dashboard(mode: str, path: str) -> Answer:
-    """A gated, ungated or leaky stand-in for one slot Dashboard."""
+    """A stand-in for one slot Dashboard in the given mode."""
+    if mode == SLOW_ROOT and path == "/":
+        time.sleep(TEST_TIMEOUT_S * 2)
+    if mode == STRANGER:
+        return (200 if path == "/" else 404), "<html>something else</html>", {}
+    if mode == HEADLESS and not path.startswith("/api/"):
+        return 404, json.dumps({"detail": "Not Found"}), {}
+    if mode == BIG_PAGE:
+        # The marker is early, as on a real page; the token sits past MAX_BODY.
+        big = PAGE.format("", "false") + " " * TEST_MAX_BODY + PAGE.format(TOKEN_JS, "")
+        if path.startswith("/api/") or path == "/health":
+            return UNAUTHORIZED, "{}", {}
+        return 200, big, {}
     if path == "/api/status":
-        return 200, json.dumps({"auth_required": mode == GATED}), {}
+        return 200, json.dumps({"auth_required": mode != UNGATED}), {}
     if path.startswith("/api/"):
         return (200, "{}", {}) if mode == LEAKY_API else (UNAUTHORIZED, "{}", {})
-    if mode == GATED:
+    return page(mode, path)
+
+
+def page(mode: str, path: str) -> Answer:
+    """A page (not an API) from a gated or ungated stand-in Dashboard."""
+    if mode in (GATED, SLOW_ROOT, HEADER_LEAK, LOGIN_LEAK):
         if path == "/login":
-            return 200, PAGE.format("", "true"), {}
-        return 302, "", {"Location": "/login?next=/"}
+            return 200, PAGE.format(TOKEN_JS if mode == LOGIN_LEAK else "", "true"), {}
+        headers = {"Location": "/login?next=/"}
+        if mode == HEADER_LEAK:
+            headers["X-Debug-Auth"] = f"Bearer {FAKE_TOKEN}"
+        return 302, "", headers
     # Only a deep SPA route carries the token, so the probe must look past "/".
-    token = f'window.__HERMES_SESSION_TOKEN__="{FAKE_TOKEN}";'
     return (
         200,
-        PAGE.format(token if mode == UNGATED and path == "/config" else "", "false"),
+        PAGE.format(TOKEN_JS if mode == UNGATED and path == "/config" else "", "false"),
         {},
     )
 
@@ -64,6 +95,12 @@ def handler(mode: str) -> type[BaseHTTPRequestHandler]:
             self.wfile.write(body.encode())
 
     return Handler
+
+
+@pytest.fixture(autouse=True)
+def short_limits(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(probe, "TIMEOUT_S", TEST_TIMEOUT_S)
+    monkeypatch.setattr(probe, "MAX_BODY", TEST_MAX_BODY)
 
 
 @pytest.fixture
@@ -130,7 +167,8 @@ def test_expect_idle_fails_on_a_listening_dashboard_only(
     code, report = run(capsys, gateway, "--expect-idle")
     assert code == 0
     assert report["gateways"] == 1
-    assert report["ports"][0]["api"] == {}
+    # A gateway has no /api/status, and its other APIs are not asked.
+    assert report["ports"][0]["api"] == {"/api/status": 404}
 
 
 def test_nothing_listening(capsys: Capture) -> None:
@@ -155,3 +193,111 @@ def test_nothing_listening(capsys: Capture) -> None:
 )
 def test_token_shapes(text: str, found: bool) -> None:
     assert bool(probe.token_shapes(text)) is found
+
+
+@pytest.mark.parametrize("mode", [HEADLESS, SLOW_ROOT])
+def test_dashboard_found_by_api_status_when_root_does_not_show_it(
+    serve: Serve, capsys: Capture, mode: str
+) -> None:
+    # The review's reproductions: a headless or unbuilt Dashboard answers 404 JSON on
+    # "/", and a slow one times out there. Both must still fail --expect-idle.
+    port = serve(mode)
+    code, report = run(capsys, port, "--expect-idle")
+    assert code == probe.EXIT_EXPOSED
+    assert report["dashboards"] == 1
+    (row,) = report["ports"]
+    assert row["kind"] == "dashboard"
+    assert row["api"]["/api/status"] == 200
+    assert row["api"]["/api/config"] == UNAUTHORIZED
+    # Without --expect-idle the headless one passes; the slow one could not be read
+    # in full, so it is inconclusive, not a pass.
+    code, report = run(capsys, port)
+    if mode == HEADLESS:
+        assert code == 0
+        assert report["inconclusive"] == []
+    else:
+        assert code == probe.EXIT_INCONCLUSIVE
+        assert report["ports"][0]["failed"] == {"/": "TimeoutError"}
+
+
+@pytest.mark.parametrize("extra", [(), ("--expect-idle",)])
+def test_unclassified_listener_is_inconclusive_not_a_pass(
+    serve: Serve, capsys: Capture, extra: tuple[str, ...]
+) -> None:
+    port = serve(STRANGER)
+    code, report = run(capsys, port, *extra)
+    assert code == probe.EXIT_INCONCLUSIVE
+    assert report["inconclusive"] == [port]
+    assert report["dashboards"] == report["gateways"] == 0
+    (row,) = report["ports"]
+    assert row["kind"] == "unknown"
+    # An unknown port still gets the full Dashboard checks, in case it is one.
+    assert set(row["api"]) == {"/api/status", *probe.PRIVATE}
+
+
+@pytest.mark.parametrize(
+    ("mode", "shape"),
+    [(HEADER_LEAK, "bearer-value"), (LOGIN_LEAK, "session-token-in-page")],
+)
+def test_token_in_header_or_on_redirect_target_is_found(
+    serve: Serve, capsys: Capture, mode: str, shape: str
+) -> None:
+    port = serve(mode)
+    code, report = run(capsys, port)
+    assert code == probe.EXIT_EXPOSED
+    (row,) = report["ports"]
+    assert row["redirect"] == "/login"
+    assert row["token_shaped"] == [shape]
+
+
+@pytest.fixture
+def mute() -> Iterator[int]:
+    """A port that accepts and then drops every connection without answering."""
+    listener = socket.create_server((probe.HOST, 0))
+    stop = threading.Event()
+
+    def drop() -> None:
+        while not stop.is_set():
+            try:
+                connection, _ = listener.accept()
+            except OSError:
+                return
+            connection.close()
+
+    thread = threading.Thread(target=drop, daemon=True)
+    thread.start()
+    yield int(listener.getsockname()[1])
+    stop.set()
+    listener.close()
+
+
+@pytest.mark.parametrize("extra", [(), ("--expect-idle",)])
+def test_port_where_every_request_fails_is_inconclusive(
+    mute: int, capsys: Capture, extra: tuple[str, ...]
+) -> None:
+    code, report = run(capsys, mute, *extra)
+    assert code == probe.EXIT_INCONCLUSIVE
+    (row,) = report["ports"]
+    assert row["kind"] == "unknown"
+    assert set(row["failed"]) >= {"/", "/health", *probe.PRIVATE}
+
+
+def test_body_past_max_body_is_reported_not_passed(
+    serve: Serve, capsys: Capture
+) -> None:
+    port = serve(BIG_PAGE)
+    code, report = run(capsys, port)
+    assert code == probe.EXIT_INCONCLUSIVE
+    (row,) = report["ports"]
+    assert row["kind"] == "dashboard"
+    assert row["token_shaped"] == []
+    assert "/" in row["truncated"]
+
+
+def test_exposure_outranks_inconclusive() -> None:
+    leak = probe.Port(1, kind="dashboard", token_shaped=["bearer-value"])
+    unknown = probe.Port(2, failed={"/": "TimeoutError"})
+    assert probe.verdict([leak, unknown], expect_idle=False) == probe.EXIT_EXPOSED
+    listening = probe.Port(3, kind="dashboard")
+    assert probe.verdict([listening, unknown], expect_idle=True) == probe.EXIT_EXPOSED
+    assert probe.verdict([unknown], expect_idle=True) == probe.EXIT_INCONCLUSIVE

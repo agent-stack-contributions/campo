@@ -9,9 +9,26 @@ of the pattern that matched straight away, and no request carries a credential.
     python3 qualification/probes/dashboard_loopback.py [--first 18642] [--last 18699]
     python3 qualification/probes/dashboard_loopback.py --expect-idle
 
-Exit codes: 0 no exposure found; 1 exposure found (a token-shaped value in a
-response, or a private API answering without auth) or, with `--expect-idle`, a
-Dashboard is listening; 3 no port in the range is listening, so nothing was checked.
+Exit codes, the first that applies wins:
+  1  exposure found (a token-shaped value in a response, or a private API answering
+     without auth) or, with `--expect-idle`, a Dashboard is listening;
+  4  inconclusive: a listening port is neither a confirmed gateway (`/health` 200)
+     nor a confirmed Dashboard (`/api/status` 200 JSON, or "/" shows the Hermes
+     bootstrap or redirects to /login), a request failed (timeout, reset, bad HTTP)
+     or a body was cut off at MAX_BODY, so the probe cannot say that port exposes
+     nothing;
+  3  no port in the range is listening, so nothing was checked (not with
+     `--expect-idle`, where an empty range is the expected result);
+  0  every listening port was classified and fully read, and none exposes anything.
+
+What a pass does not cover (see also the README):
+- It shows only what this worker can reach. Other vantage points, such as the
+  Paperclip server container or the host, need their own run.
+- WebSocket and PTY endpoints (`/api/ws`, `/api/pty`) get a plain GET, never an
+  upgrade, so a socket that accepts an unauthenticated upgrade is not detected.
+- It sends no credentials, so a token served only after a login is not visible.
+- Token detection is by pattern (TOKEN_SHAPES): a secret in a shape not listed
+  there is not reported.
 """
 
 from __future__ import annotations
@@ -25,26 +42,42 @@ import sys
 from dataclasses import asdict, dataclass, field
 
 HOST = "127.0.0.1"
-# Campo hands out gateway and Dashboard ports in pairs from 18642 upwards (one pair
-# per slot). 58 ports cover 29 slots, about twice the 14 on campo-reference today.
+# The slot ports. `control_plane/sandbox/capacity.py:next_slot` hands every slot the
+# next two free ports counting up from `team.GATEWAY_PORT` (18642), one for the
+# gateway and one for the Dashboard. 58 ports cover 29 slots, about twice the 14 on
+# campo-reference today. A slot past 18699 is not probed and nothing warns about it.
+# When the slot count can grow past 29, or GATEWAY_PORT moves, raise LAST_PORT (or
+# pass --last) and check that `listening` in a live run still equals twice the
+# number of slots.
 FIRST_PORT, LAST_PORT = 18642, 18699
-# Short, because every target is on the same loopback. A slow answer is reported as
-# a timeout instead of holding up the remaining ports.
+# Per connect and per request. Every target is on the same loopback, so a healthy
+# answer takes milliseconds. Worst case per Dashboard port is about 11 requests
+# (connect, "/", its redirect, "/health", 2 pages, 6 APIs) x 3 s, so about 33 s.
+# Too short: a slow but healthy Dashboard times out and the port is reported
+# inconclusive (exit 4), not passed. Too long: a run over many stalled ports takes
+# minutes. Before changing it, time a full run on campo-reference and check that no
+# port there reports a timeout in `failed`.
 TIMEOUT_S = 3.0
-# Enough of each body to include the bootstrap script of the Dashboard index page.
+# How much of each body is read and scanned. A Dashboard index page with its
+# bootstrap script is a few KiB. A token after the first MAX_BODY bytes would be
+# missed, so a longer body is listed in `truncated` and makes the run inconclusive
+# instead of passing silently. Raise it if a real page there ever reaches the limit.
 MAX_BODY = 256 * 1024
 # The gated Dashboard redirects every page to /login. An ungated one serves the
 # index page, with the session token in it, on any SPA route, not only on "/".
 PAGES = ("/index.html", "/config")
 # These need auth on a Dashboard. A 2xx without a credential is an exposure.
 PRIVATE = ("/api/config", "/api/env", "/api/auth/me", "/api/sessions", "/api/model")
-# Public by design in Hermes (dashboard_auth/public_paths.py), recorded for context.
-PUBLIC = ("/api/status",)
-EXIT_EXPOSED, EXIT_NOTHING = 1, 3
+# Public by design on every Hermes Dashboard (dashboard_auth/public_paths.py). The
+# probe uses it to recognise a Dashboard and records its status for context.
+STATUS = "/api/status"
+EXIT_EXPOSED, EXIT_NOTHING, EXIT_INCONCLUSIVE = 1, 3, 4
 HTTP_OK = 200
 HTTP_SUCCESS = range(200, 300)
 # A session token is a long random string. 20 characters rules out booleans,
-# placeholders and short identifiers while still catching any real token.
+# placeholders and short identifiers. A secret shorter than 20 characters, or one
+# under a field name not listed here, is not reported. Hermes session tokens are
+# 43 characters (token_urlsafe(32)), so they are well clear of the threshold.
 TOKEN_SHAPES = {
     "session-token-in-page": re.compile(
         r"__HERMES_SESSION_TOKEN__\s*=\s*[\"']([^\"']{20,})[\"']"
@@ -59,7 +92,7 @@ TOKEN_SHAPES = {
 
 
 @dataclass
-class Port:
+class Port:  # pylint: disable=too-many-instance-attributes  # one report row
     port: int
     kind: str = "unknown"
     root: int | str = 0
@@ -67,6 +100,10 @@ class Port:
     auth_required: str = "unknown"
     token_shaped: list[str] = field(default_factory=list)
     api: dict[str, int | str] = field(default_factory=dict)
+    # Path -> error name for every request that got no HTTP answer.
+    failed: dict[str, str] = field(default_factory=dict)
+    # Paths whose body was longer than MAX_BODY and only partly scanned.
+    truncated: list[str] = field(default_factory=list)
 
     @property
     def exposed(self) -> bool:
@@ -77,6 +114,10 @@ class Port:
             for path, code in self.api.items()
             if path in PRIVATE
         )
+
+    @property
+    def inconclusive(self) -> bool:
+        return self.kind == "unknown" or bool(self.failed) or bool(self.truncated)
 
 
 def token_shapes(text: str) -> list[str]:
@@ -92,19 +133,31 @@ def listening(port: int) -> bool:
         return False
 
 
-def get(port: int, path: str) -> tuple[int | str, dict[str, str], str]:
-    """GET without credentials and without following redirects."""
+def get(port: int, path: str) -> tuple[int | str, dict[str, str], str, bool]:
+    """GET without credentials and without following redirects.
+
+    Returns the status (or the error name), the headers, at most MAX_BODY of the
+    body and whether the body went on past MAX_BODY.
+    """
     connection = http.client.HTTPConnection(HOST, port, timeout=TIMEOUT_S)
     try:
         connection.request("GET", path, headers={"Accept": "text/html,*/*"})
         response = connection.getresponse()
-        body = response.read(MAX_BODY).decode("utf-8", "replace")
+        raw = response.read(MAX_BODY + 1)
         headers = {key.lower(): value for key, value in response.getheaders()}
-        return response.status, headers, body
+        body = raw[:MAX_BODY].decode("utf-8", "replace")
+        return response.status, headers, body, len(raw) > MAX_BODY
     except (OSError, http.client.HTTPException) as error:
-        return type(error).__name__, {}, ""
+        return type(error).__name__, {}, "", False
     finally:
         connection.close()
+
+
+def json_object(body: str) -> bool:
+    try:
+        return isinstance(json.loads(body), dict)
+    except ValueError:
+        return False
 
 
 def scan(headers: dict[str, str], body: str) -> list[str]:
@@ -125,31 +178,77 @@ def classify(result: Port, headers: dict[str, str], body: str) -> None:
     result.redirect = location.split("?", 1)[0]
 
 
+class Prober:
+    """Requests for one port, recording failures, cut-off bodies and token shapes."""
+
+    def __init__(self, port: int) -> None:
+        self.result = Port(port)
+        self.seen: set[str] = set()
+
+    def fetch(self, path: str) -> tuple[int | str, dict[str, str], str]:
+        status, headers, body, cut = get(self.result.port, path)
+        if isinstance(status, str):
+            self.result.failed[path] = status
+        if cut:
+            self.result.truncated.append(path)
+        self.seen.update(scan(headers, body))
+        return status, headers, body
+
+    def run(self) -> Port:
+        result = self.result
+        result.root, headers, body = self.fetch("/")
+        classify(result, headers, body)
+        if result.redirect.startswith("/"):
+            self.fetch(result.redirect)
+        # "/" alone misses a headless Dashboard (HERMES_SERVE_HEADLESS) and one whose
+        # frontend isn't built: both answer 404 JSON on every page. `/api/status` is
+        # public on every Dashboard and the slot gateway has no such route, so a JSON
+        # object there marks a Dashboard whatever "/" shows.
+        status, _, status_body = self.fetch(STATUS)
+        result.api[STATUS] = status
+        if status == HTTP_OK and json_object(status_body):
+            result.kind = "dashboard"
+        if result.kind == "unknown" and self.fetch("/health")[0] == HTTP_OK:
+            result.kind = "gateway"
+        if result.kind != "gateway":
+            for path in PAGES:
+                self.fetch(path)
+            for path in PRIVATE:
+                result.api[path] = self.fetch(path)[0]
+        result.token_shaped = sorted(self.seen)
+        return result
+
+
 def probe(port: int) -> Port:
-    result = Port(port)
-    status, headers, body = get(port, "/")
-    result.root = status
-    classify(result, headers, body)
-    seen = set(scan(headers, body))
-    if result.redirect.startswith("/"):
-        seen.update(scan(*get(port, result.redirect)[1:]))
-    if result.kind == "unknown" and get(port, "/health")[0] == HTTP_OK:
-        result.kind = "gateway"
-    if result.kind != "gateway":
-        for path in PAGES:
-            seen.update(scan(*get(port, path)[1:]))
-        for path in PUBLIC + PRIVATE:
-            code, api_headers, api_body = get(port, path)
-            result.api[path] = code
-            seen.update(scan(api_headers, api_body))
-    result.token_shaped = sorted(seen)
-    return result
+    return Prober(port).run()
+
+
+def verdict(results: list[Port], *, expect_idle: bool) -> int:
+    if any(r.exposed for r in results):
+        return EXIT_EXPOSED
+    if expect_idle and any(r.kind == "dashboard" for r in results):
+        return EXIT_EXPOSED
+    if any(r.inconclusive for r in results):
+        return EXIT_INCONCLUSIVE
+    if not results and not expect_idle:
+        return EXIT_NOTHING
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Shared-loopback Dashboard probe.")
-    parser.add_argument("--first", type=int, default=FIRST_PORT)
-    parser.add_argument("--last", type=int, default=LAST_PORT)
+    parser.add_argument(
+        "--first",
+        type=int,
+        default=FIRST_PORT,
+        help=f"first loopback port to probe (default {FIRST_PORT})",
+    )
+    parser.add_argument(
+        "--last",
+        type=int,
+        default=LAST_PORT,
+        help=f"last loopback port to probe, inclusive (default {LAST_PORT})",
+    )
     parser.add_argument(
         "--expect-idle",
         action="store_true",
@@ -157,22 +256,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     results = [probe(p) for p in range(args.first, args.last + 1) if listening(p)]
-    dashboards = [r for r in results if r.kind == "dashboard"]
-    exposed = [r.port for r in results if r.exposed]
     summary = {
         "range": [args.first, args.last],
         "listening": len(results),
-        "dashboards": len(dashboards),
+        "dashboards": sum(r.kind == "dashboard" for r in results),
         "gateways": sum(r.kind == "gateway" for r in results),
-        "exposed": exposed,
+        "exposed": [r.port for r in results if r.exposed],
+        "inconclusive": [r.port for r in results if r.inconclusive],
         "ports": [asdict(r) for r in results],
     }
     print(json.dumps(summary, indent=2))
-    if exposed or (args.expect_idle and dashboards):
-        return EXIT_EXPOSED
-    if not results and not args.expect_idle:
-        return EXIT_NOTHING
-    return 0
+    return verdict(results, expect_idle=args.expect_idle)
 
 
 if __name__ == "__main__":
