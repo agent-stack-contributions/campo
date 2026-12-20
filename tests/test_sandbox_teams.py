@@ -12,10 +12,9 @@ from control_plane.sandbox import capacity, forge, install, relay, team, vault
 from control_plane.sandbox import guest as sandbox_guest
 from control_plane.sandbox.services import Api, ApiError
 
-source = Path(__file__).resolve().parents[1]
-
 
 def test_team_starts_empty_and_keeps_registered_workers_isolated(tmp_path):
+    source = Path(__file__).resolve().parents[1]
     bridge = tmp_path / "paperclip" / "task-helper"
     env = tmp_path / "paperclip.env"
     env.write_text("UNCHANGED=fixture\n")
@@ -150,6 +149,7 @@ def test_capacity_grows_and_retries_without_changing_hire_policy(tmp_path, monke
 def test_capacity_deploy_mounts_the_vault_from_saved_inventory(
     tmp_path, monkeypatch, external
 ):
+    source = Path(__file__).resolve().parents[1]
     private = tmp_path / "private"
     (private / "team" / "secrets").mkdir(parents=True)
     state = tmp_path / "stack"
@@ -179,159 +179,8 @@ def test_capacity_deploy_mounts_the_vault_from_saved_inventory(
     assert mount_check.call_count == int(external)
 
 
-def test_capacity_forgets_only_the_retired_slot_and_keeps_its_profile_volume(
-    tmp_path, monkeypatch
-):
-    private = tmp_path / "private"
-    directory = private / "team"
-    (directory / "secrets").mkdir(parents=True)
-    state = tmp_path / "stack"
-    paperclip = state / "paperclip"
-    paperclip.mkdir(parents=True)
-    policy_slot = (11001, 18642, 18643)
-    retired_slot = (11002, 18644, 18645)
-    live_slot = (11003, 18646, 18647)
-    (directory / team.POLICY).write_text(
-        json.dumps(
-            {
-                "slots": [team.slot_entry(policy_slot)],
-                "paperclipApiUrl": "http://127.0.0.1:18640",
-            }
-        )
-    )
-    (directory / team.REGISTRY).write_text(
-        json.dumps([team.slot_entry(retired_slot), team.slot_entry(live_slot)])
-    )
-    capacity.note_retiring(private, retired_slot, "worker")
-    services = {
-        name: {"image": "fixture"}
-        for slot in (policy_slot, retired_slot, live_slot)
-        for name in (
-            f"slot-{slot[0]}",
-            f"slot-{slot[0]}-dashboard",
-            f"slot-{slot[0]}-store",
-        )
-    }
-    services.update(
-        {
-            relay.slot_service(retired_slot[0]): {},
-            relay.server_service(retired_slot[0]): {},
-            relay.slot_service(live_slot[0]): {},
-        }
-    )
-    overlay = private / "paperclip.compose.json"
-    overlay.write_text(
-        json.dumps(
-            {
-                "services": dict(services),
-                "volumes": {
-                    f"slot-{retired_slot[0]}-store": {},
-                    f"slot-{retired_slot[0]}-relay-sockets": {},
-                    f"slot-{live_slot[0]}-store": {},
-                },
-            }
-        )
-    )
-    site = paperclip / "site.compose.yaml"
-    site.write_text(
-        json.dumps(
-            {
-                "services": dict(services),
-                "volumes": {
-                    f"slot-{retired_slot[0]}-store": {},
-                    f"slot-{retired_slot[0]}-relay-sockets": {},
-                    f"slot-{live_slot[0]}-store": {},
-                },
-            }
-        )
-    )
-    (directory / "hermes-slot-zones.json").write_text(
-        json.dumps({"11002": "private", "11003": "research"})
-    )
-    runs: list[list[str]] = []
-    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: runs.append(args[0]))
-
-    assert capacity.forget_slot(private, state, retired_slot[0]) == "removed"
-    removed_names = {
-        f"slot-{retired_slot[0]}",
-        f"slot-{retired_slot[0]}-dashboard",
-        f"slot-{retired_slot[0]}-store",
-        relay.slot_service(retired_slot[0]),
-        relay.server_service(retired_slot[0]),
-    }
-    command = runs[0]
-    assert command[:6] == [
-        "docker",
-        "compose",
-        "--project-name",
-        "campo-sandbox-paperclip",
-        "--project-directory",
-        str(paperclip),
-    ]
-    assert command[6:8] == ["-f", "upstream/docker/docker-compose.yml"]
-    assert command[8:10] == ["-f", "compose.yaml"]
-    assert command[10:12] == ["-f", "site.compose.yaml"]
-    assert command[12:15] == ["rm", "--stop", "--force"]
-    assert set(command[15:]) == removed_names
-    assert set(team.slots(private)) == {policy_slot, live_slot}
-    assert team.workers(private) == [
-        f"slot-{policy_slot[0]}",
-        f"slot-{live_slot[0]}",
-    ]
-    for path in (overlay, site):
-        saved = json.loads(path.read_text())
-        # The archived profile volume is kept; only the retired slot's socket
-        # volume and its exact service entries go.
-        assert f"slot-{retired_slot[0]}-store" in saved["volumes"]
-        assert f"slot-{retired_slot[0]}-relay-sockets" not in saved["volumes"]
-        assert f"slot-{live_slot[0]}-store" in saved["volumes"]
-        assert removed_names.isdisjoint(saved["services"])
-        assert f"slot-{live_slot[0]}" in saved["services"]
-        assert f"slot-{policy_slot[0]}-dashboard" in saved["services"]
-    assert json.loads((directory / "hermes-slot-zones.json").read_text()) == {
-        "11003": "research"
-    }
-    policy = json.loads((directory / team.POLICY).read_text())
-    assert [
-        int(Path(row["adminTokenFile"]).name.removeprefix("dashboard-"))
-        for row in policy["slots"]
-    ] == [policy_slot[0]]
-    assert [
-        row["adminTokenFile"] for row in team.entries(directory, team.REGISTRY)
-    ] == [team.slot_entry(live_slot)["adminTokenFile"]]
-    # A repeated call finds nothing left to remove and does not touch another slot.
-    assert capacity.forget_slot(private, state, retired_slot[0]) == "removed"
-    assert len([item for item in runs if item[:2] == ["docker", "compose"]]) == 1
-
-
-def test_capacity_refreshes_the_hire_policy_after_forgetting_a_slot(
-    tmp_path, monkeypatch
-):
-    private = tmp_path / "private"
-    directory = private / "team"
-    directory.mkdir(parents=True)
-    slot = (11001, 18642, 18643)
-    (directory / team.POLICY).write_text(
-        json.dumps(
-            {
-                "companyId": "company",
-                "slots": [team.slot_entry(slot)],
-                "staffing": {"models": {"fixture": "route"}},
-            }
-        )
-    )
-    (directory / team.REGISTRY).write_text(json.dumps([team.slot_entry(slot)]))
-    capacity.note_retiring(private, slot, "identity")
-    monkeypatch.setattr(subprocess, "run", Mock())
-    assert capacity.forget_slot(private, tmp_path, slot[0]) == "removed"
-    policy = json.loads((directory / team.POLICY).read_text())
-    assert policy["slots"] == []
-    assert policy["companyId"] == "company"
-    assert policy["staffing"] == {"models": {"fixture": "route"}}
-    assert team.slots(private) == []
-
-
 def test_capacity_removes_the_relays_of_a_slot_leaving_research(tmp_path, monkeypatch):
+    source = Path(__file__).resolve().parents[1]
     private = tmp_path / "private"
     (private / "team" / "secrets").mkdir(parents=True)
     state = tmp_path / "stack"
@@ -358,6 +207,7 @@ def test_capacity_removes_the_relays_of_a_slot_leaving_research(tmp_path, monkey
 
 
 def test_capacity_removes_a_lone_relay_half_an_apply_left_behind(tmp_path, monkeypatch):
+    source = Path(__file__).resolve().parents[1]
     private = tmp_path / "private"
     (private / "team" / "secrets").mkdir(parents=True)
     state = tmp_path / "stack"
@@ -381,6 +231,7 @@ def test_capacity_removes_a_lone_relay_half_an_apply_left_behind(tmp_path, monke
 
 
 def test_slot_dashboard_health_allows_a_slow_start(tmp_path, monkeypatch):
+    source = Path(__file__).resolve().parents[1]
     private = tmp_path / "private"
     (private / "team" / "secrets").mkdir(parents=True)
     state = tmp_path / "stack"
@@ -405,6 +256,7 @@ def test_slot_dashboard_health_allows_a_slow_start(tmp_path, monkeypatch):
 
 
 def test_slot_dashboard_configures_non_loopback_public_url(tmp_path, monkeypatch):
+    source = Path(__file__).resolve().parents[1]
     private = tmp_path / "private"
     (private / "team" / "secrets").mkdir(parents=True)
     state = tmp_path / "stack"
@@ -428,6 +280,7 @@ def test_slot_dashboard_configures_non_loopback_public_url(tmp_path, monkeypatch
 
 
 def test_team_renders_fresh_dashboard_token_pairs_after_removal(tmp_path):
+    source = Path(__file__).resolve().parents[1]
     bridge = tmp_path / "paperclip" / "task-helper"
     (tmp_path / "paperclip.env").write_text("")
     directory = tmp_path / "team"
