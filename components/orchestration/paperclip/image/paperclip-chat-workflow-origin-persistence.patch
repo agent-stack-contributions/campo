@@ -1,0 +1,1295 @@
+diff --git a/server/src/services/chat-run-publications.ts b/server/src/services/chat-run-publications.ts
+index 53a2754c..b255b927 100644
+--- a/server/src/services/chat-run-publications.ts
++++ b/server/src/services/chat-run-publications.ts
+@@ -34,7 +34,11 @@ import { projectSafeChatPublication } from "./chat-publication-projection.js";
+ import { safeChatTaskUrl } from "./chat-task-url.js";
+ import { hasChatRunOwnedProviderInteraction } from "./chat-interaction-arbitration.js";
+ import { CHAT_RUN_PRESENTATION_AUTHORIZATION_REASON } from "./heartbeat-run-summary.js";
+-import { resolveChatOriginPublicationBindings } from "./issues.js";
++import {
++  resolveChatOriginPublicationBindings,
++  resolveChatOriginPublicationBindingsDetailed,
++  type ChatPublicationDenial,
++} from "./issues.js";
+ import { authorizeNativeChatReviewPresentation } from "./native-runtime/native-chat-review-presentation.js";
+ import {
+   SAFE_NATIVE_CHAT_PROGRESS_EVENT_TYPES,
+@@ -67,12 +71,15 @@ function allowsAutomaticRunPublication() {
+  * Keeping this decision beside milestone lineage makes the publication and
+  * generic-completion paths share the same origin proof.
+  */
+-export async function resolveChatRunPresentationAuthorizationReason(
++export type ChatRunPresentationAuthorization = {
++  reason: typeof CHAT_RUN_PRESENTATION_AUTHORIZATION_REASON | "internal_agent_write";
++  denials: ChatPublicationDenial[];
++};
++
++export async function resolveChatRunPresentationAuthorization(
+   db: Db,
+   input: { companyId: string; issueId: string; runId: string },
+-): Promise<
+-  typeof CHAT_RUN_PRESENTATION_AUTHORIZATION_REASON | "internal_agent_write"
+-> {
++): Promise<ChatRunPresentationAuthorization> {
+   const [run] = await db
+     .select({ resultJson: heartbeatRuns.resultJson })
+     .from(heartbeatRuns)
+@@ -90,22 +97,24 @@ export async function resolveChatRunPresentationAuthorizationReason(
+       resultJson: run.resultJson,
+     }))
+   ) {
+-    return "internal_agent_write";
++    return { reason: "internal_agent_write", denials: [] };
+   }
+-  const bindings = await resolveChatOriginPublicationBindings(
++  const resolution = await resolveChatOriginPublicationBindingsDetailed(
+     db,
+     input.companyId,
+     input.issueId,
+     input.runId,
+   );
+-  if (bindings.length === 0) return "internal_agent_write";
++  if (resolution.bindings.length === 0) {
++    return { reason: "internal_agent_write", denials: resolution.denials };
++  }
+   // A native question/confirmation is the provider-visible result of its
+   // originating run. Keep the runner's final presentation as an internal
+   // Paperclip comment even if a fast provider answer resolves the interaction
+   // before this check; otherwise model metadata can appear as a noisy sibling
+   // beside the card or its continuation response.
+   if (await hasChatRunOwnedProviderInteraction(db, input)) {
+-    return "internal_agent_write";
++    return { reason: "internal_agent_write", denials: [] };
+   }
+   // GitHub replies are authored through task-scoped tools. Runner-selected
+   // final prose stays local even when no tool reply has been sent yet.
+@@ -119,12 +128,21 @@ export async function resolveChatRunPresentationAuthorizationReason(
+     .where(and(
+       eq(chatEndpoints.companyId, input.companyId),
+       eq(chatEndpoints.provider, "github"),
+-      inArray(chatEndpoints.id, bindings.map(binding => binding.endpointId)),
++      inArray(chatEndpoints.id, resolution.bindings.map(binding => binding.endpointId)),
+     ));
+-  if (bindings.every(binding => githubEndpoints.some(endpoint => endpoint.id === binding.endpointId))) {
+-    return "internal_agent_write";
++  if (resolution.bindings.every(binding => githubEndpoints.some(endpoint => endpoint.id === binding.endpointId))) {
++    return { reason: "internal_agent_write", denials: [] };
+   }
+-  return CHAT_RUN_PRESENTATION_AUTHORIZATION_REASON;
++  return { reason: CHAT_RUN_PRESENTATION_AUTHORIZATION_REASON, denials: [] };
++}
++
++export async function resolveChatRunPresentationAuthorizationReason(
++  db: Db,
++  input: { companyId: string; issueId: string; runId: string },
++): Promise<
++  typeof CHAT_RUN_PRESENTATION_AUTHORIZATION_REASON | "internal_agent_write"
++> {
++  return (await resolveChatRunPresentationAuthorization(db, input)).reason;
+ }
+ 
+ /** A missing receipt is not proof that a provider write never arrived. */
+diff --git a/server/src/services/heartbeat/run-completion.ts b/server/src/services/heartbeat/run-completion.ts
+index 1b91f7fc..bfad5f30 100644
+--- a/server/src/services/heartbeat/run-completion.ts
++++ b/server/src/services/heartbeat/run-completion.ts
+@@ -23,7 +23,10 @@ import { CHAT_CONTROL_RECOVERY_UNRESOLVED_CODE } from "../chat-control-recovery-
+ import { logActivity } from "../activity-log.js";
+ import { isUnresolvedWorkspaceBaseRefError, readUnresolvedWorkspaceBaseRefDiagnostic, type UnresolvedWorkspaceBaseRefError } from "../workspace-runtime.js";
+ import { runnerGoalService } from "../runner-goals.js";
+-import { resolveChatRunPresentationAuthorizationReason } from "../chat-run-publications.js";
++import {
++  resolveChatRunPresentationAuthorization,
++  resolveChatRunPresentationAuthorizationReason,
++} from "../chat-run-publications.js";
+ import { SANDBOX_PROVIDER_PLUGIN_NOT_READY_REASON } from "../recovery/stranded-notice.js";
+ import { MAX_TURN_CONTINUATION_RETRY_REASON } from "../../modules/run-dispatch/index.js";
+ import { redactCurrentUserText } from "../../log-redaction.js";
+@@ -758,26 +761,60 @@ export function createHeartbeatRunCompletion(db: Db, dependencies: HeartbeatRunC
+           // semantic results. For an exactly bound external-chat run,
+           // authorize that narrow presentation as the provider reply;
+           // ordinary internal runs retain the private default.
+-          const presentationAuthorizationReason =
+-            await resolveChatRunPresentationAuthorizationReason(db, {
++          const presentationAuthorization =
++            await resolveChatRunPresentationAuthorization(db, {
+               companyId: livenessRun.companyId,
+               issueId,
+               runId: livenessRun.id,
+             });
++          const presentationAuthorizationReason =
++            presentationAuthorization.reason;
+           const comment = await issuesSvc.addComment(
+             issueId,
+             resolved.text,
+             { agentId: agent.id, runId: livenessRun.id },
+             { authorizationReason: presentationAuthorizationReason, completionReply: true },
+           );
++          const denialReasonCodes =
++            presentationAuthorizationReason === "internal_agent_write" &&
++            presentationAuthorization.denials.length > 0
++              ? [
++                  "chat_publication_authorization_denied",
++                  ...new Set(
++                    presentationAuthorization.denials.map(
++                      (denial) => denial.reason,
++                    ),
++                  ),
++                ]
++              : [];
+           presentationDecision = {
+             ...presentationDecision,
+             commentId: comment.id,
+             reasonCodes: [
+               ...presentationDecision.reasonCodes,
+               "resolved_response_materialized",
++              ...denialReasonCodes,
+             ],
+           };
++          if (denialReasonCodes.length > 0) {
++            await logActivity(db, {
++              companyId: livenessRun.companyId,
++              actorType: "agent",
++              actorId: agent.id,
++              agentId: agent.id,
++              runId: livenessRun.id,
++              issueId,
++              action: "chat.publication_suppressed",
++              entityType: "issue",
++              entityId: issueId,
++              details: {
++                commentId: comment.id,
++                identifier: issueRef?.identifier ?? null,
++                source: "run_presentation_resolver",
++                denials: presentationAuthorization.denials,
++              },
++            });
++          }
+           await logActivity(db, {
+             companyId: livenessRun.companyId,
+             actorType: "agent",
+diff --git a/server/src/services/issues.ts b/server/src/services/issues.ts
+index 16167158..98a34725 100644
+--- a/server/src/services/issues.ts
++++ b/server/src/services/issues.ts
+@@ -41,6 +41,7 @@ import {
+   chatActions,
+   chatConversations,
+   chatDeliveries,
++  chatEndpointResources,
+   chatEndpoints,
+   chatMessageLinks,
+   chatPublications,
+@@ -134,7 +135,12 @@ import {
+ import { mergeExecutionWorkspaceConfig } from "./execution-workspaces.js";
+ import { hasChatRunOwnedProviderInteraction } from "./chat-interaction-arbitration.js";
+ import { readChatControlChronology } from "./chat-control-chronology.js";
+-import { authorizeChatConversationForBoundRun } from "./native-runtime/chat-attachment-reuse.js";
++import {
++  authorizeChatConversationForBoundRun,
++  currentSetupTestAcceptsBoundDeliveries,
++  destinationAllowed,
++  principalAuthorizationDenialReason,
++} from "./native-runtime/chat-attachment-reuse.js";
+ import {
+   assertDurableChatWakeupReceipt,
+   createDurableChatWakeupRequest,
+@@ -1032,7 +1038,7 @@ async function freshChatSourceAfterPublishedControl(
+         conversation.externalConversationId ||
+       sourceConversation.externalThreadId !== conversation.externalThreadId ||
+       message.providerMessageId !== row.link.providerMessageId ||
+-      !["user", "system"].includes(String(payload.requestedByActorType)) ||
++      !["user", "agent", "system"].includes(String(payload.requestedByActorType)) ||
+       typeof payload.requestedByActorId !== "string" ||
+       receipt.payload?.issueId !== issueId ||
+       receipt.payload?.wakeCommentId !== comment.id ||
+@@ -1041,8 +1047,11 @@ async function freshChatSourceAfterPublishedControl(
+           receipt.payload?.coalescedIntoWakeupRequestId !== owner.id)) ||
+       (payload.requestedByActorType === "user"
+         ? comment.authorUserId !== payload.requestedByActorId
+-        : comment.authorUserId !== null ||
+-          payload.requestedByActorId !== action.principalId)
++        : payload.requestedByActorType === "agent"
++          ? comment.authorUserId !== null ||
++            comment.authorAgentId !== payload.requestedByActorId
++          : comment.authorUserId !== null ||
++            payload.requestedByActorId !== action.principalId)
+     )
+       return false;
+     // The SQL above independently requires admission after every published
+@@ -1072,7 +1081,7 @@ async function freshChatSourceAfterPublishedControl(
+           issueId,
+           commentId: comment.id,
+           requestedByActorType: payload.requestedByActorType as
+-            "user" | "system",
++            "user" | "agent" | "system",
+           requestedByActorId: payload.requestedByActorId,
+           requestedAt: action.createdAt,
+           authorize: async () => {},
+@@ -1125,24 +1134,92 @@ async function freshChatSourceAfterPublishedControl(
+   }
+ }
+ 
+-export async function resolveChatOriginPublicationBindings(
++export type ChatPublicationDenialReason =
++  | "chat_destination_endpoint_reassigned"
++  | "chat_destination_endpoint_inactive"
++  | "chat_destination_endpoint_explicit_mode"
++  | "chat_destination_connection_disabled"
++  | "chat_destination_conversation_closed"
++  | "chat_destination_conversation_superseded"
++  | "chat_destination_control_boundary_closed"
++  | "chat_destination_resource_disabled"
++  | "chat_destination_principal_revoked"
++  | "chat_destination_peer_agent_revoked";
++
++export type ChatPublicationDenial = {
++  companyId: string;
++  endpointId: string;
++  conversationId: string;
++  reason: ChatPublicationDenialReason;
++};
++
++export type ChatOriginPublicationResolution = {
++  bindings: ChatPublicationBinding[];
++  denials: ChatPublicationDenial[];
++};
++
++function parseChatChannelOriginId(originId: string | null | undefined): {
++  endpointId: string;
++  externalThreadId: string;
++  sessionGeneration: number;
++} | null {
++  if (typeof originId !== "string") return null;
++  const trimmed = originId.trim();
++  const firstColon = trimmed.indexOf(":");
++  const lastColon = trimmed.lastIndexOf(":");
++  if (
++    firstColon <= 0 ||
++    lastColon <= firstColon + 1 ||
++    lastColon === trimmed.length - 1
++  ) {
++    return null;
++  }
++  const endpointId = trimmed.slice(0, firstColon);
++  const externalThreadId = trimmed.slice(firstColon + 1, lastColon);
++  const generationText = trimmed.slice(lastColon + 1);
++  if (
++    !isUuidLike(endpointId) ||
++    !externalThreadId ||
++    !/^[1-9]\d*$/u.test(generationText)
++  ) {
++    return null;
++  }
++  const sessionGeneration = Number(generationText);
++  if (!Number.isSafeInteger(sessionGeneration) || sessionGeneration <= 0) {
++    return null;
++  }
++  return { endpointId, externalThreadId, sessionGeneration };
++}
++
++function emptyChatResolution(): ChatOriginPublicationResolution {
++  return { bindings: [], denials: [] };
++}
++
++function bindingsOnly(
++  bindings: ChatPublicationBinding[],
++): ChatOriginPublicationResolution {
++  return { bindings, denials: [] };
++}
++
++async function resolveChatOriginPublicationBindingsDetailedInternal(
+   dbOrTx: any,
+   companyId: string,
+   issueId: string,
+   runId: string | null,
+-): Promise<ChatPublicationBinding[]> {
+-  if (!runId) return [];
++  visitedRunIds: Set<string>,
++  startDepth: number,
++): Promise<ChatOriginPublicationResolution> {
++  if (!runId) return emptyChatResolution();
+   const explicitEmail = await dbOrTx.select({ id: chatEndpoints.id }).from(chatEndpoints)
+     .innerJoin(chatConversations, eq(chatConversations.endpointId, chatEndpoints.id))
+     .where(and(eq(chatConversations.companyId, companyId), eq(chatConversations.issueId, issueId), eq(chatEndpoints.publicationMode, "explicit"))).limit(1);
+-  if (explicitEmail.length) return [];
++  if (explicitEmail.length) return emptyChatResolution();
+ 
+   let originRunId = runId;
+   let contextSnapshot: Record<string, unknown> | null = null;
+   let lineageAgentId: string | null = null;
+-  const visitedRunIds = new Set<string>();
+-  for (let depth = 0; depth < 16; depth += 1) {
+-    if (visitedRunIds.has(originRunId)) return [];
++  for (let depth = startDepth; depth < 16; depth += 1) {
++    if (visitedRunIds.has(originRunId)) return emptyChatResolution();
+     visitedRunIds.add(originRunId);
+     const run = await dbOrTx
+       .select({
+@@ -1168,21 +1245,21 @@ export async function resolveChatOriginPublicationBindings(
+           }>,
+         ) => rows[0] ?? null,
+       );
+-    if (!run?.agentId) return [];
++    if (!run?.agentId) return emptyChatResolution();
+     if (lineageAgentId === null) lineageAgentId = run.agentId;
+-    else if (run.agentId !== lineageAgentId) return [];
++    else if (run.agentId !== lineageAgentId) return emptyChatResolution();
+     const snapshot = run?.contextSnapshot;
+-    if (!snapshot) return [];
++    if (!snapshot) return emptyChatResolution();
+     const snapshotIssueId =
+       readStringFromRecord(snapshot, "issueId") ??
+       readStringFromRecord(snapshot, "taskId");
+-    if (snapshotIssueId && snapshotIssueId !== issueId) return [];
++    if (snapshotIssueId && snapshotIssueId !== issueId) return emptyChatResolution();
+ 
+     const boardBindings = await slackBoardReplyBindings(dbOrTx, {
+       companyId, issueId, agentId: lineageAgentId!,
+       commentIds: readChatWakeCommentIds(snapshot), userId: run.responsibleUserId,
+     });
+-    if (boardBindings.length) return boardBindings;
++    if (boardBindings.length) return bindingsOnly(boardBindings);
+ 
+     // A native runner can emit its continuation immediately after the durable
+     // `request.resolve` command is queued, before the delivery worker records
+@@ -1229,7 +1306,7 @@ export async function resolveChatOriginPublicationBindings(
+         candidate.interactionId,
+         lineageAgentId!,
+       );
+-      if (promptBindings.length > 0) return promptBindings;
++      if (promptBindings.length > 0) return bindingsOnly(promptBindings);
+     }
+ 
+     // A question response can be delivered directly into an already-running
+@@ -1292,7 +1369,9 @@ export async function resolveChatOriginPublicationBindings(
+       // Multiple responses may coalesce into one target only when they share
+       // the same verified origin. Incompatible origins are intentionally
+       // internal rather than guessing a provider destination.
+-      if (parentRunIds.length !== 1 || !isUuidLike(parentRunIds[0])) return [];
++      if (parentRunIds.length !== 1 || !isUuidLike(parentRunIds[0])) {
++        return emptyChatResolution();
++      }
+       const promptBindings = (
+         await Promise.all(
+           [
+@@ -1313,11 +1392,11 @@ export async function resolveChatOriginPublicationBindings(
+         )
+       ).flat();
+       if (promptBindings.length > 0) {
+-        return [
++        return bindingsOnly([
+           ...new Map(
+             promptBindings.map((binding) => [binding.conversationId, binding]),
+           ).values(),
+-        ];
++        ]);
+       }
+       // Native delivery resumes the source run in place and records that same
+       // run as its target. That is already the chat root, not a lineage hop.
+@@ -1346,7 +1425,9 @@ export async function resolveChatOriginPublicationBindings(
+         requestIds.some((id: unknown) => typeof id !== "string" || !isUuidLike(id)) ||
+         !sourceRunId || !isUuidLike(sourceRunId) || sourceRunId !== wake.payload.sourceRunId ||
+         wake.idempotencyKey !== `tool-action-response:${requestIds[0]}` ||
+-        snapshot.interactionId !== wake.payload.interactionId) return [];
++        snapshot.interactionId !== wake.payload.interactionId) {
++        return emptyChatResolution();
++      }
+       const receipts = await dbOrTx.select({ id: toolActionRequests.id })
+         .from(toolActionRequests)
+         .innerJoin(toolInvocations, and(
+@@ -1369,7 +1450,7 @@ export async function resolveChatOriginPublicationBindings(
+           inArray(toolActionRequests.id, requestIds),
+           inArray(toolActionRequests.status, ["executed", "failed", "rejected", "expired", "cancelled"]),
+         ));
+-      if (receipts.length !== requestIds.length) return [];
++      if (receipts.length !== requestIds.length) return emptyChatResolution();
+       originRunId = sourceRunId;
+       continue;
+     }
+@@ -1377,19 +1458,40 @@ export async function resolveChatOriginPublicationBindings(
+       contextSnapshot = snapshot;
+       break;
+     }
+-    if (isChildCompletionWakeContext(snapshot)) {
+-      // Deferred child-completion runs inherit the parent issue's external chat
+-      // destination only when backed by a server-generated automation wake, a
+-      // terminal direct child of this exact parent issue, and an immediately
+-      // preceding run on the same issue (strictly earlier by createdAt, then
+-      // id) that itself resolves to an external chat run through this loop.
+-      const completedChildIssueId = readStringFromRecord(
+-        snapshot,
+-        "completedChildIssueId",
++
++    // Unified causal origin lookup for server-generated child lifecycle wakes
++    // (`issue_children_completed` and `issue_child_blocked`). Internal Paperclip
++    // turns (for example human recovery comments) do not enter this branch and
++    // stay strictly private.
++    const childWakeKind = isChildCompletionWakeContext(snapshot)
++      ? "completed"
++      : isChildBlockedWakeContext(snapshot)
++        ? "blocked"
++        : null;
++    if (childWakeKind) {
++      const childField =
++        childWakeKind === "completed"
++          ? "completedChildIssueId"
++          : "blockedChildIssueId";
++      const childIssueId = readStringFromRecord(snapshot, childField);
++      if (!childIssueId || !isUuidLike(childIssueId)) {
++        return emptyChatResolution();
++      }
++      const expectedWakeReason =
++        childWakeKind === "completed"
++          ? "issue_children_completed"
++          : "issue_child_blocked";
++      const wakeReasonFilter = or(
++        eq(agentWakeupRequests.reason, expectedWakeReason),
++        and(
++          inArray(agentWakeupRequests.reason, [
++            "issue_execution_deferred",
++            "issue_execution_promoted",
++          ]),
++          sql`${agentWakeupRequests.payload}->'_paperclipWakeContext'->>'wakeReason' = ${expectedWakeReason}`,
++        ),
++        eq(agentWakeupRequests.reason, "issue_execution_same_name"),
+       );
+-      if (!completedChildIssueId || !isUuidLike(completedChildIssueId)) {
+-        return [];
+-      }
+       const [childWake] = await dbOrTx
+         .select({ id: agentWakeupRequests.id })
+         .from(agentWakeupRequests)
+@@ -1400,132 +1502,181 @@ export async function resolveChatOriginPublicationBindings(
+             eq(agentWakeupRequests.runId, originRunId),
+             eq(agentWakeupRequests.source, "automation"),
+             eq(agentWakeupRequests.triggerDetail, "system"),
+-            eq(agentWakeupRequests.reason, "issue_children_completed"),
++            wakeReasonFilter,
+             ne(agentWakeupRequests.status, "skipped"),
+             sql`${agentWakeupRequests.payload}->>'issueId' = ${issueId}`,
+-            sql`${agentWakeupRequests.payload}->>'completedChildIssueId' = ${completedChildIssueId}`,
++            sql`${agentWakeupRequests.payload}->>${childField} = ${childIssueId}`,
+           ),
+         )
+         .limit(1);
+-      if (!childWake) return [];
+-      const [completedChild] = await dbOrTx
+-        .select({ id: issues.id })
++      if (!childWake) return emptyChatResolution();
++      // For blocked escalations, accept `blockedTransitionAt IS NOT NULL` even
++      // if status already changed back to `todo`/`in_progress` so the coordinator
++      // can unblock the child mid-turn and still publish its escalation update.
++      const childStateFilter =
++        childWakeKind === "completed"
++          ? inArray(issues.status, ["done", "cancelled"])
++          : or(
++              eq(issues.status, "blocked"),
++              isNotNull(issues.blockedTransitionAt),
++            );
++      const [childIssue] = await dbOrTx
++        .select({ id: issues.id, originRunId: issues.originRunId })
+         .from(issues)
+         .where(
+           and(
+-            eq(issues.id, completedChildIssueId),
++            eq(issues.id, childIssueId),
+             eq(issues.companyId, companyId),
+             eq(issues.parentId, issueId),
+-            inArray(issues.status, ["done", "cancelled"]),
++            childStateFilter,
+           ),
+         )
+         .limit(1);
+-      if (!completedChild) return [];
+-      // Select only the latest run strictly before (run.createdAt, originRunId)
+-      // so intervening internal turns break chat inheritance and later chat
+-      // runs can never retroactively authorize an earlier child-completion run.
+-      const [previousRun] = await dbOrTx
+-        .select({ id: heartbeatRuns.id })
+-        .from(heartbeatRuns)
+-        .where(
++      if (!childIssue) return emptyChatResolution();
++
++      const strictlyEarlierOnIssue = and(
++        eq(heartbeatRuns.companyId, companyId),
++        eq(heartbeatRuns.agentId, lineageAgentId!),
++        or(
++          lt(heartbeatRuns.createdAt, run.createdAt),
+           and(
+-            eq(heartbeatRuns.companyId, companyId),
+-            eq(heartbeatRuns.agentId, lineageAgentId!),
+-            or(
+-              lt(heartbeatRuns.createdAt, run.createdAt),
+-              and(
+-                eq(heartbeatRuns.createdAt, run.createdAt),
+-                lt(heartbeatRuns.id, originRunId),
+-              ),
+-            ),
+-            sql`coalesce(${heartbeatRuns.contextSnapshot}->>'issueId', ${heartbeatRuns.contextSnapshot}->>'taskId') = ${issueId}`,
++            eq(heartbeatRuns.createdAt, run.createdAt),
++            lt(heartbeatRuns.id, originRunId),
+           ),
+-        )
+-        .orderBy(desc(heartbeatRuns.createdAt), desc(heartbeatRuns.id))
+-        .limit(1);
+-      if (!previousRun) return [];
+-      originRunId = previousRun.id;
+-      continue;
+-    }
+-    if (isChildBlockedWakeContext(snapshot)) {
+-      // Blocked-child escalation runs inherit the parent issue's external chat
+-      // destination only when backed by a server-generated automation wake, a
+-      // direct child that genuinely entered `blocked`, and an immediately
+-      // preceding run on the same issue strictly earlier by (createdAt, id).
+-      const blockedChildIssueId = readStringFromRecord(
+-        snapshot,
+-        "blockedChildIssueId",
++        ),
++        sql`coalesce(${heartbeatRuns.contextSnapshot}->>'issueId', ${heartbeatRuns.contextSnapshot}->>'taskId') = ${issueId}`,
+       );
+-      if (!blockedChildIssueId || !isUuidLike(blockedChildIssueId)) {
+-        return [];
++
++      // Priority 1: Follow the child's durable delegation run (`issues.originRunId`)
++      // so intervening internal Paperclip comments do not sever delivery.
++      if (childIssue.originRunId && isUuidLike(childIssue.originRunId)) {
++        const [delegationRun] = await dbOrTx
++          .select({ id: heartbeatRuns.id })
++          .from(heartbeatRuns)
++          .where(
++            and(
++              eq(heartbeatRuns.id, childIssue.originRunId),
++              strictlyEarlierOnIssue,
++            ),
++          )
++          .limit(1);
++        if (delegationRun) {
++          const directResult =
++            await resolveChatOriginPublicationBindingsDetailedInternal(
++              dbOrTx,
++              companyId,
++              issueId,
++              delegationRun.id,
++              visitedRunIds,
++              depth + 1,
++            );
++          if (
++            directResult.bindings.length > 0 ||
++            directResult.denials.length > 0
++          ) {
++            return directResult;
++          }
++        }
+       }
+-      const [childWake] = await dbOrTx
+-        .select({ id: agentWakeupRequests.id })
+-        .from(agentWakeupRequests)
+-        .where(
+-          and(
+-            eq(agentWakeupRequests.companyId, companyId),
+-            eq(agentWakeupRequests.agentId, lineageAgentId!),
+-            eq(agentWakeupRequests.runId, originRunId),
+-            eq(agentWakeupRequests.source, "automation"),
+-            eq(agentWakeupRequests.triggerDetail, "system"),
+-            or(
+-              eq(agentWakeupRequests.reason, "issue_child_blocked"),
+-              and(
+-                inArray(agentWakeupRequests.reason, [
+-                  "issue_execution_deferred",
+-                  "issue_execution_promoted",
+-                ]),
+-                sql`${agentWakeupRequests.payload}->'_paperclipWakeContext'->>'wakeReason' = 'issue_child_blocked'`,
++
++      // Priority 2: If the child was created during an internal recovery turn
++      // (or without originRunId) under a chat-originated parent issue, follow
++      // the parent's durable `originKind = 'chat_channel'` conversation binding
++      // back to the latest strictly earlier inbound `chat:*` run on that exact
++      // conversation. Never scan across unrelated conversations.
++      const [parentIssue] = await dbOrTx
++        .select({ originKind: issues.originKind, originId: issues.originId })
++        .from(issues)
++        .where(and(eq(issues.id, issueId), eq(issues.companyId, companyId)))
++        .limit(1);
++      if (parentIssue?.originKind === "chat_channel") {
++        const parsedOrigin = parseChatChannelOriginId(parentIssue.originId);
++        if (!parsedOrigin) return emptyChatResolution();
++        const [originConversation] = await dbOrTx
++          .select({ id: chatConversations.id })
++          .from(chatConversations)
++          .where(
++            and(
++              eq(chatConversations.companyId, companyId),
++              eq(chatConversations.issueId, issueId),
++              eq(chatConversations.endpointId, parsedOrigin.endpointId),
++              eq(
++                chatConversations.externalThreadId,
++                parsedOrigin.externalThreadId,
++              ),
++              eq(
++                chatConversations.sessionGeneration,
++                parsedOrigin.sessionGeneration,
+               ),
+-              eq(agentWakeupRequests.reason, "issue_execution_same_name"),
+             ),
+-            ne(agentWakeupRequests.status, "skipped"),
+-            sql`${agentWakeupRequests.payload}->>'issueId' = ${issueId}`,
+-            sql`${agentWakeupRequests.payload}->>'blockedChildIssueId' = ${blockedChildIssueId}`,
+-          ),
+-        )
+-        .limit(1);
+-      if (!childWake) return [];
+-      // Accept `blockedTransitionAt IS NOT NULL` even if status already changed
+-      // back to `todo`/`in_progress` so the coordinator can unblock the child
+-      // mid-turn and still publish its update to the originating chat topic.
+-      const [blockedChild] = await dbOrTx
+-        .select({ id: issues.id })
+-        .from(issues)
+-        .where(
+-          and(
+-            eq(issues.id, blockedChildIssueId),
+-            eq(issues.companyId, companyId),
+-            eq(issues.parentId, issueId),
+-            or(
+-              eq(issues.status, "blocked"),
+-              isNotNull(issues.blockedTransitionAt),
++          )
++          .limit(1);
++        if (!originConversation) return emptyChatResolution();
++        const [workflowOriginRun] = await dbOrTx
++          .select({ id: heartbeatRuns.id })
++          .from(heartbeatRuns)
++          .where(
++            and(
++              strictlyEarlierOnIssue,
++              sql`${heartbeatRuns.contextSnapshot}->>'source' like 'chat:%'`,
++              sql`exists (
++                select 1
++                from ${chatMessageLinks}
++                where ${chatMessageLinks.companyId} = ${companyId}
++                  and ${chatMessageLinks.endpointId} = ${parsedOrigin.endpointId}
++                  and ${chatMessageLinks.conversationId} = ${originConversation.id}
++                  and ${chatMessageLinks.direction} = 'inbound'
++                  and (
++                    ${chatMessageLinks.commentId}::text = ${heartbeatRuns.contextSnapshot}->>'wakeCommentId'
++                    or ${chatMessageLinks.commentId}::text = ${heartbeatRuns.contextSnapshot}->>'commentId'
++                    or coalesce(${heartbeatRuns.contextSnapshot}->'wakeCommentIds', '[]'::jsonb) ? ${chatMessageLinks.commentId}::text
++                  )
++              )`,
+             ),
+-          ),
+-        )
+-        .limit(1);
+-      if (!blockedChild) return [];
++          )
++          .orderBy(desc(heartbeatRuns.createdAt), desc(heartbeatRuns.id))
++          .limit(1);
++        if (workflowOriginRun) {
++          originRunId = workflowOriginRun.id;
++          continue;
++        }
++        const [originEndpoint] = await dbOrTx
++          .select({ assignedAgentId: chatEndpoints.assignedAgentId })
++          .from(chatEndpoints)
++          .where(
++            and(
++              eq(chatEndpoints.id, parsedOrigin.endpointId),
++              eq(chatEndpoints.companyId, companyId),
++            ),
++          )
++          .limit(1);
++        if (originEndpoint && originEndpoint.assignedAgentId !== lineageAgentId) {
++          return {
++            bindings: [],
++            denials: [
++              {
++                companyId,
++                endpointId: parsedOrigin.endpointId,
++                conversationId: originConversation.id,
++                reason: "chat_destination_endpoint_reassigned",
++              },
++            ],
++          };
++        }
++        return emptyChatResolution();
++      }
++
++      // Priority 3: Narrow legacy fallback for non-`chat_channel` parents whose
++      // child lacks `originRunId`. Checks only the single immediately preceding
++      // run so internal turns never bridge unrelated chat origins.
++      if (childIssue.originRunId) return emptyChatResolution();
+       const [previousRun] = await dbOrTx
+         .select({ id: heartbeatRuns.id })
+         .from(heartbeatRuns)
+-        .where(
+-          and(
+-            eq(heartbeatRuns.companyId, companyId),
+-            eq(heartbeatRuns.agentId, lineageAgentId!),
+-            or(
+-              lt(heartbeatRuns.createdAt, run.createdAt),
+-              and(
+-                eq(heartbeatRuns.createdAt, run.createdAt),
+-                lt(heartbeatRuns.id, originRunId),
+-              ),
+-            ),
+-            sql`coalesce(${heartbeatRuns.contextSnapshot}->>'issueId', ${heartbeatRuns.contextSnapshot}->>'taskId') = ${issueId}`,
+-          ),
+-        )
++        .where(strictlyEarlierOnIssue)
+         .orderBy(desc(heartbeatRuns.createdAt), desc(heartbeatRuns.id))
+         .limit(1);
+-      if (!previousRun) return [];
++      if (!previousRun) return emptyChatResolution();
+       originRunId = previousRun.id;
+       continue;
+     }
+@@ -1537,7 +1688,7 @@ export async function resolveChatOriginPublicationBindings(
+       contextSource !== "issue.interaction.withdraw" &&
+       contextSource !== "external_chat.interaction.resolve"
+     )
+-      return [];
++      return emptyChatResolution();
+ 
+     const interactionId = readStringFromRecord(snapshot, "interactionId");
+     const sourceRunId = readStringFromRecord(snapshot, "sourceRunId");
+@@ -1547,7 +1698,7 @@ export async function resolveChatOriginPublicationBindings(
+       !sourceRunId ||
+       !isUuidLike(sourceRunId)
+     )
+-      return [];
++      return emptyChatResolution();
+     const interaction = await dbOrTx
+       .select({
+         kind: issueThreadInteractions.kind,
+@@ -1572,7 +1723,7 @@ export async function resolveChatOriginPublicationBindings(
+           }>,
+         ) => rows[0] ?? null,
+       );
+-    if (!interaction?.sourceRunId) return [];
++    if (!interaction?.sourceRunId) return emptyChatResolution();
+     const isAnsweredQuestion =
+       interaction.kind === "ask_user_questions" &&
+       interaction.status === "answered";
+@@ -1588,7 +1739,7 @@ export async function resolveChatOriginPublicationBindings(
+       !isResolvedConfirmation &&
+       !isCancelledSupportedInteraction
+     )
+-      return [];
++      return emptyChatResolution();
+     const responseDelivery = isAnsweredQuestion
+       ? await dbOrTx
+           .select({
+@@ -1616,7 +1767,9 @@ export async function resolveChatOriginPublicationBindings(
+         responseDelivery.status === "fallback_queued")
+         ? responseDelivery.targetRunId
+         : null;
+-    if (recordedTarget && recordedTarget !== originRunId) return [];
++    if (recordedTarget && recordedTarget !== originRunId) {
++      return emptyChatResolution();
++    }
+     const continuationIdempotencyKey = isAnsweredQuestion
+       ? `question-response:${interactionId}`
+       : `interaction:${interactionId}:${interaction.status}`;
+@@ -1650,7 +1803,9 @@ export async function resolveChatOriginPublicationBindings(
+             ),
+           )
+           .then((rows: Array<{ id: string }>) => rows[0] ?? null);
+-    if (recordedTarget !== originRunId && !durableWakeTarget) return [];
++    if (recordedTarget !== originRunId && !durableWakeTarget) {
++      return emptyChatResolution();
++    }
+     const promptBindings = await resolvePublishedInteractionPromptBindings(
+       dbOrTx,
+       companyId,
+@@ -1658,71 +1813,260 @@ export async function resolveChatOriginPublicationBindings(
+       interactionId,
+       lineageAgentId!,
+     );
+-    if (promptBindings.length > 0) return promptBindings;
++    if (promptBindings.length > 0) return bindingsOnly(promptBindings);
+     originRunId = interaction.sourceRunId;
+   }
+-  if (!contextSnapshot || !lineageAgentId) return [];
++  if (!contextSnapshot || !lineageAgentId) return emptyChatResolution();
+ 
+   const wakeCommentIds = readChatWakeCommentIds(contextSnapshot);
+-  if (wakeCommentIds.length === 0) return [];
++  if (wakeCommentIds.length === 0) return emptyChatResolution();
+   const originEndpointId = readStringFromRecord(contextSnapshot, "endpointId");
+ 
+-  const bindings: Array<ChatPublicationBinding & { hasControl: boolean }> =
+-    await dbOrTx
++  const candidateRows: Array<{
++    companyId: string;
++    conversationId: string;
++    endpointId: string;
++    hasControl: boolean;
++    conversation: typeof chatConversations.$inferSelect;
++    endpoint: typeof chatEndpoints.$inferSelect;
++  }> = await dbOrTx
++    .select({
++      companyId: chatConversations.companyId,
++      conversationId: chatConversations.id,
++      endpointId: chatConversations.endpointId,
++      hasControl: sql<boolean>`exists (select 1 from chat_publications control where control.company_id = ${chatConversations.companyId} and control.endpoint_id = ${chatConversations.endpointId} and control.conversation_id = ${chatConversations.id} and control.state = 'published' and (control.idempotency_key like 'control:new:%' or control.idempotency_key like 'control:close:%'))`,
++      conversation: chatConversations,
++      endpoint: chatEndpoints,
++    })
++    .from(chatMessageLinks)
++    .innerJoin(
++      chatConversations,
++      and(
++        eq(chatConversations.companyId, chatMessageLinks.companyId),
++        eq(chatConversations.endpointId, chatMessageLinks.endpointId),
++        eq(chatConversations.id, chatMessageLinks.conversationId),
++      ),
++    )
++    .innerJoin(
++      chatEndpoints,
++      and(
++        eq(chatEndpoints.companyId, chatConversations.companyId),
++        eq(chatEndpoints.id, chatConversations.endpointId),
++      ),
++    )
++    .where(
++      and(
++        eq(chatMessageLinks.companyId, companyId),
++        eq(chatMessageLinks.direction, "inbound"),
++        inArray(chatMessageLinks.commentId, wakeCommentIds),
++        eq(chatConversations.issueId, issueId),
++        ...(originEndpointId
++          ? [eq(chatConversations.endpointId, originEndpointId)]
++          : []),
++      ),
++    );
++  const authorized: ChatPublicationBinding[] = [];
++  const denials: ChatPublicationDenial[] = [];
++  // A coalesced batch has one inbound link per comment. Prove each destination
++  // once, not once per link (the proof itself still checks the complete batch).
++  const candidates = new Map(
++    candidateRows.map((row) => [row.conversationId, row]),
++  );
++  for (const row of candidates.values()) {
++    const { hasControl, conversation, endpoint } = row;
++    const binding: ChatPublicationBinding = {
++      companyId: row.companyId,
++      conversationId: row.conversationId,
++      endpointId: row.endpointId,
++    };
++    const deny = (reason: ChatPublicationDenialReason) => {
++      denials.push({
++        companyId: binding.companyId,
++        endpointId: binding.endpointId,
++        conversationId: binding.conversationId,
++        reason,
++      });
++    };
++    if (endpoint.assignedAgentId !== lineageAgentId) {
++      deny("chat_destination_endpoint_reassigned");
++      continue;
++    }
++    if (endpoint.publicationMode !== "automatic") {
++      deny("chat_destination_endpoint_explicit_mode");
++      continue;
++    }
++    if (!["active", "waiting"].includes(conversation.state)) {
++      deny("chat_destination_conversation_closed");
++      continue;
++    }
++    const [superseded] = await dbOrTx
++      .select({ id: chatConversations.id })
++      .from(chatConversations)
++      .where(
++        and(
++          eq(chatConversations.companyId, companyId),
++          eq(chatConversations.endpointId, binding.endpointId),
++          eq(
++            chatConversations.externalThreadId,
++            conversation.externalThreadId,
++          ),
++          gt(
++            chatConversations.sessionGeneration,
++            conversation.sessionGeneration,
++          ),
++        ),
++      )
++      .limit(1);
++    if (superseded) {
++      deny("chat_destination_conversation_superseded");
++      continue;
++    }
++    const [connection] = await dbOrTx
+       .select({
+-        companyId: chatConversations.companyId,
+-        conversationId: chatConversations.id,
+-        endpointId: chatConversations.endpointId,
+-        hasControl: sql<boolean>`exists (select 1 from chat_publications control where control.company_id = ${chatConversations.companyId} and control.endpoint_id = ${chatConversations.endpointId} and control.conversation_id = ${chatConversations.id} and control.state = 'published' and (control.idempotency_key like 'control:new:%' or control.idempotency_key like 'control:close:%'))`,
++        enabled: toolConnections.enabled,
++        status: toolConnections.status,
+       })
+-      .from(chatMessageLinks)
+-      .innerJoin(
+-        chatConversations,
++      .from(toolConnections)
++      .where(
+         and(
+-          eq(chatConversations.companyId, chatMessageLinks.companyId),
+-          eq(chatConversations.endpointId, chatMessageLinks.endpointId),
+-          eq(chatConversations.id, chatMessageLinks.conversationId),
++          eq(toolConnections.id, endpoint.connectionId),
++          eq(toolConnections.companyId, companyId),
+         ),
+       )
++      .limit(1);
++    if (!connection || !connection.enabled || connection.status !== "active") {
++      deny("chat_destination_connection_disabled");
++      continue;
++    }
++    const deliveryRows: Array<{
++      principalId: string | null;
++      normalizedEvent: unknown;
++      processedAt: Date | null;
++      receivedAt: Date;
++    }> = await dbOrTx
++      .select({
++        principalId: chatDeliveries.principalId,
++        normalizedEvent: chatDeliveries.normalizedEvent,
++        processedAt: chatDeliveries.processedAt,
++        receivedAt: chatDeliveries.receivedAt,
++      })
++      .from(chatMessageLinks)
+       .innerJoin(
+-        chatEndpoints,
++        chatDeliveries,
+         and(
+-          eq(chatEndpoints.companyId, chatConversations.companyId),
+-          eq(chatEndpoints.id, chatConversations.endpointId),
++          eq(chatDeliveries.id, chatMessageLinks.deliveryId),
++          eq(chatDeliveries.companyId, companyId),
++          eq(chatDeliveries.endpointId, binding.endpointId),
++          eq(chatDeliveries.conversationId, binding.conversationId),
+         ),
+       )
+       .where(
+         and(
+           eq(chatMessageLinks.companyId, companyId),
++          eq(chatMessageLinks.endpointId, binding.endpointId),
++          eq(chatMessageLinks.conversationId, binding.conversationId),
+           eq(chatMessageLinks.direction, "inbound"),
+           inArray(chatMessageLinks.commentId, wakeCommentIds),
+-          eq(chatConversations.issueId, issueId),
+-          eq(chatEndpoints.assignedAgentId, lineageAgentId),
+-          ...(originEndpointId
+-            ? [eq(chatConversations.endpointId, originEndpointId)]
+-            : []),
+         ),
+       );
+-  const authorized: ChatPublicationBinding[] = [];
+-  // A coalesced batch has one inbound link per comment. Prove each destination
+-  // once, not once per link (the proof itself still checks the complete batch).
+-  const candidates = new Map(
+-    bindings.map((binding) => [binding.conversationId, binding]),
+-  );
+-  for (const { hasControl, ...binding } of candidates.values()) {
+     if (
+-      !hasControl ||
+-      (await freshChatSourceAfterPublishedControl(
++      endpoint.status !== "active" &&
++      (endpoint.status !== "verifying" ||
++        !currentSetupTestAcceptsBoundDeliveries(endpoint, deliveryRows))
++    ) {
++      deny("chat_destination_endpoint_inactive");
++      continue;
++    }
++    const resource =
++      conversation.resourceId !== null
++        ? await dbOrTx
++            .select()
++            .from(chatEndpointResources)
++            .where(
++              and(
++                eq(chatEndpointResources.id, conversation.resourceId),
++                eq(chatEndpointResources.companyId, companyId),
++                eq(chatEndpointResources.endpointId, binding.endpointId),
++              ),
++            )
++            .limit(1)
++            .then(
++              (rows: Array<typeof chatEndpointResources.$inferSelect>) =>
++                rows[0] ?? null,
++            )
++        : null;
++    if (!destinationAllowed(endpoint, conversation, resource)) {
++      deny("chat_destination_resource_disabled");
++      continue;
++    }
++    if (
++      hasControl &&
++      !(await freshChatSourceAfterPublishedControl(
+         dbOrTx,
+         companyId,
+         issueId,
+         originRunId,
+         binding,
+       ))
+-    )
+-      authorized.push(binding);
++    ) {
++      deny("chat_destination_control_boundary_closed");
++      continue;
++    }
++    const principalIds = [
++      ...new Set(
++        deliveryRows
++          .map((delivery) => delivery.principalId)
++          .filter((id): id is string => Boolean(id)),
++      ),
++    ];
++    let principalDenial: ChatPublicationDenialReason | null = null;
++    for (const principalId of principalIds) {
++      principalDenial = await principalAuthorizationDenialReason(
++        dbOrTx as Db,
++        endpoint,
++        principalId,
++        "read",
++      );
++      if (principalDenial) break;
++    }
++    if (principalDenial) {
++      deny(principalDenial);
++      continue;
++    }
++    authorized.push(binding);
+   }
+-  return authorized;
++  return { bindings: authorized, denials };
++}
++
++export async function resolveChatOriginPublicationBindingsDetailed(
++  dbOrTx: any,
++  companyId: string,
++  issueId: string,
++  runId: string | null,
++): Promise<ChatOriginPublicationResolution> {
++  return resolveChatOriginPublicationBindingsDetailedInternal(
++    dbOrTx,
++    companyId,
++    issueId,
++    runId,
++    new Set<string>(),
++    0,
++  );
++}
++
++export async function resolveChatOriginPublicationBindings(
++  dbOrTx: any,
++  companyId: string,
++  issueId: string,
++  runId: string | null,
++): Promise<ChatPublicationBinding[]> {
++  const result = await resolveChatOriginPublicationBindingsDetailed(
++    dbOrTx,
++    companyId,
++    issueId,
++    runId,
++  );
++  return result.bindings;
+ }
+ 
+ async function resolveCommentResponsibleUserId(
+@@ -13306,15 +13650,40 @@ export function issueService(db: Db) {
+               runId: createdByRunId,
+             })
+           : false;
+-        const bindings =
++        const resolution =
+           interactionOwnsProviderReply || chatFinalOwnsProviderReply
+-            ? []
+-            : await resolveChatOriginPublicationBindings(
++            ? emptyChatResolution()
++            : await resolveChatOriginPublicationBindingsDetailed(
+                 dbOrTx,
+                 issue.companyId,
+                 issueId,
+                 createdByRunId,
+               );
++        const bindings = resolution.bindings;
++        if (
++          !interactionOwnsProviderReply &&
++          !chatFinalOwnsProviderReply &&
++          bindings.length === 0 &&
++          resolution.denials.length > 0
++        ) {
++          await logActivity(dbOrTx as Db, {
++            companyId: issue.companyId,
++            actorType: "agent",
++            actorId: actor.agentId ?? "issue_service",
++            agentId: actor.agentId ?? null,
++            runId: createdByRunId,
++            issueId,
++            action: "chat.publication_suppressed",
++            entityType: "issue",
++            entityId: issueId,
++            details: {
++              commentId: comment.id,
++              identifier: issue.identifier ?? null,
++              source: "add_comment",
++              denials: resolution.denials,
++            },
++          });
++        }
+         const publicationCreatedAt = new Date();
+         for (const binding of bindings) {
+           await dbOrTx.transaction(async (tx: DbTransaction) => {
+diff --git a/server/src/services/native-runtime/chat-attachment-reuse.ts b/server/src/services/native-runtime/chat-attachment-reuse.ts
+index db3ca63d..816016e1 100644
+--- a/server/src/services/native-runtime/chat-attachment-reuse.ts
++++ b/server/src/services/native-runtime/chat-attachment-reuse.ts
+@@ -1,6 +1,6 @@
+ import { createHash } from "node:crypto";
+ 
+-import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
++import { and, desc, eq, inArray, isNull, ne, notInArray, sql } from "drizzle-orm";
+ import type { Db } from "@paperclipai/db";
+ import {
+   assets,
+@@ -266,7 +266,7 @@ function decodeListCursor(
+   }
+ }
+ 
+-function destinationAllowed(
++export function destinationAllowed(
+   endpoint: typeof chatEndpoints.$inferSelect,
+   conversation: typeof chatConversations.$inferSelect,
+   resource: typeof chatEndpointResources.$inferSelect | null,
+@@ -282,7 +282,7 @@ function destinationAllowed(
+   return resource.enabled;
+ }
+ 
+-function currentSetupTestAcceptsBoundDeliveries(
++export function currentSetupTestAcceptsBoundDeliveries(
+   endpoint: typeof chatEndpoints.$inferSelect,
+   deliveries: Array<{
+     normalizedEvent: unknown;
+@@ -324,12 +324,16 @@ function currentSetupTestAcceptsBoundDeliveries(
+   });
+ }
+ 
+-async function principalAuthorized(
++export type ChatPrincipalAuthorizationDenialReason =
++  | "chat_destination_principal_revoked"
++  | "chat_destination_peer_agent_revoked";
++
++export async function principalAuthorizationDenialReason(
+   tx: Db,
+   endpoint: typeof chatEndpoints.$inferSelect,
+   principalId: string,
+   lockMode: AuthorizationLockMode = "blocking",
+-): Promise<boolean> {
++): Promise<ChatPrincipalAuthorizationDenialReason | null> {
+   if (lockMode === "blocking") {
+     await tx.execute(
+       sql`select pg_advisory_xact_lock(hashtextextended(${`chat-identity:${endpoint.companyId}:${principalId}`}, 0))`,
+@@ -343,7 +347,12 @@ async function principalAuthorized(
+     }
+   }
+   const principalQuery = tx
+-    .select({ id: chatExternalPrincipals.id, externalId: chatExternalPrincipals.externalId })
++    .select({
++      id: chatExternalPrincipals.id,
++      externalId: chatExternalPrincipals.externalId,
++      kind: chatExternalPrincipals.kind,
++      isBot: chatExternalPrincipals.isBot,
++    })
+     .from(chatExternalPrincipals)
+     .where(
+       and(
+@@ -361,14 +370,49 @@ async function principalAuthorized(
+     : lockMode === "nonblocking"
+       ? principalQuery.for("update", { noWait: true }).limit(1)
+       : principalQuery.for("update").limit(1));
+-  if (!principal) return false;
++  if (!principal) return "chat_destination_principal_revoked";
++  // Match chat-channels.ts lockCurrentPrincipalAuthorization so registered
++  // peer-agent mentions remain valid across live revalidation and control
++  // boundaries, while revoked or paused peers are explicitly denied.
++  if (principal.isBot || principal.kind === "bot") {
++    if (
++      endpoint.status !== "active" ||
++      !endpoint.allowAgentMentions ||
++      !endpoint.providerAccountId
++    ) {
++      return "chat_destination_peer_agent_revoked";
++    }
++    const peerQuery = tx
++      .select({ id: chatEndpoints.id })
++      .from(chatEndpoints)
++      .innerJoin(agents, eq(agents.id, chatEndpoints.assignedAgentId))
++      .where(
++        and(
++          eq(chatEndpoints.companyId, endpoint.companyId),
++          eq(chatEndpoints.provider, endpoint.provider),
++          eq(chatEndpoints.providerAccountId, endpoint.providerAccountId),
++          eq(chatEndpoints.botExternalId, principal.externalId),
++          eq(chatEndpoints.status, "active"),
++          ne(chatEndpoints.id, endpoint.id),
++          eq(agents.companyId, endpoint.companyId),
++          notInArray(agents.status, ["paused", "terminated"]),
++        ),
++      )
++      .limit(1);
++    const [peer] = await (lockMode === "read"
++      ? peerQuery
++      : lockMode === "nonblocking"
++        ? peerQuery.for("share", { noWait: true })
++        : peerQuery.for("share"));
++    return peer ? null : "chat_destination_peer_agent_revoked";
++  }
+   if (endpoint.provider === "speko") {
+     try {
+       await voiceSessionStore(tx, { allowLocalBoard: loadConfig().deploymentMode === "local_trusted", nonblockingAuthority: lockMode === "nonblocking" })
+         .authorizePrincipal(tx as unknown as VoiceTransaction, endpoint.companyId, endpoint.id, principal.externalId);
+-      return true;
++      return null;
+     } catch (error) {
+-      if (error instanceof HttpError && [403, 404].includes(error.status)) return false;
++      if (error instanceof HttpError && [403, 404].includes(error.status)) return "chat_destination_principal_revoked";
+       throw error;
+     }
+   }
+@@ -412,10 +456,31 @@ async function principalAuthorized(
+     return membership?.status === "active" && membership.role !== "viewer";
+   };
+   if (link?.status === "linked") {
+-    return Boolean(link.userId && (await activeMember(link.userId)));
++    return link.userId && (await activeMember(link.userId))
++      ? null
++      : "chat_destination_principal_revoked";
+   }
+-  if (!endpoint.allowUnlinkedPeople) return false;
+-  return endpoint.sponsorUserId ? activeMember(endpoint.sponsorUserId) : true;
++  if (!endpoint.allowUnlinkedPeople) return "chat_destination_principal_revoked";
++  if (!endpoint.sponsorUserId) return null;
++  return (await activeMember(endpoint.sponsorUserId))
++    ? null
++    : "chat_destination_principal_revoked";
++}
++
++async function principalAuthorized(
++  tx: Db,
++  endpoint: typeof chatEndpoints.$inferSelect,
++  principalId: string,
++  lockMode: AuthorizationLockMode = "blocking",
++): Promise<boolean> {
++  return (
++    (await principalAuthorizationDenialReason(
++      tx,
++      endpoint,
++      principalId,
++      lockMode,
++    )) === null
++  );
+ }
+ 
+ /** Caller must independently verify the current run/issue execution owner. */
