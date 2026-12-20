@@ -36,7 +36,7 @@ def test_upgrade_reenrolls_after_deploy_only_for_admitted_repo(
     private = guest / "private"
     directory = private / "team"
     directory.mkdir(parents=True)
-    (directory / team.POLICY).touch()
+    settings.atomic_json(directory / team.POLICY, {})
     if admitted:
         settings.atomic_json(
             directory / repository_access.FILE,
