@@ -135,10 +135,10 @@ def test_remove_volumes_does_not_let_a_missing_name_hide_a_failure(monkeypatch):
         calls.append(name)
         if name.endswith("supervisor"):
             return subprocess.CompletedProcess(command, 1, stderr="no such volume")
-        return subprocess.CompletedProcess(command, 1, stderr="volume is in use")
+        return subprocess.CompletedProcess(command, 1, stderr="permission denied")
 
     monkeypatch.setattr(subprocess, "run", run)
-    with pytest.raises(RuntimeError, match="relay-sockets: volume is in use"):
+    with pytest.raises(RuntimeError, match="relay-sockets: permission denied"):
         teardown.remove_volumes(["slot-1-supervisor", "slot-1-relay-sockets"])
     # Each name gets its own call, so the missing volume did not stop checking
     # the next one.
