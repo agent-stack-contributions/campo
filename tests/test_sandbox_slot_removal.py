@@ -3,9 +3,15 @@
 import json
 import subprocess
 from pathlib import Path
-from unittest.mock import Mock
 
-from control_plane.sandbox import capacity, relay, services, staff, staffing, team
+from control_plane.sandbox import (
+    capacity,
+    relay,
+    services,
+    staff,
+    staffing,
+    team,
+)
 
 REVIEWER = "1f0a3890-969d-34a2-0595-0d3cac28b2fd"
 
@@ -122,6 +128,7 @@ def test_remove_tears_down_the_retired_worker_slot_once_and_is_idempotent(  # no
         "volume",
         "rm",
         "campo-sandbox-paperclip_slot-11001-supervisor",
+        "campo-sandbox-paperclip_slot-11001-relay-sockets",
     ]
     saved = json.loads((private / "paperclip.compose.json").read_text())
     assert set(saved["services"]) == {"slot-11002", "shared"}
@@ -202,7 +209,13 @@ def test_remove_refreshes_the_hire_policy_for_the_retired_slot(tmp_path, monkeyp
 
     assert "Removed slot-11001 containers and compose entries." in result
     assert ran == [
-        ["docker", "volume", "rm", "campo-sandbox-paperclip_slot-11001-supervisor"]
+        [
+            "docker",
+            "volume",
+            "rm",
+            "campo-sandbox-paperclip_slot-11001-supervisor",
+            "campo-sandbox-paperclip_slot-11001-relay-sockets",
+        ]
     ]
     assert team.entries(directory, team.REGISTRY) == []
     assert team.entries(directory, team.POLICY) == []
@@ -278,7 +291,12 @@ def test_capacity_forgets_only_the_retired_slot_and_keeps_its_profile_volume(
         json.dumps({"11002": "private", "11003": "research"})
     )
     runs: list[list[str]] = []
-    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: runs.append(args[0]))
+
+    def run(command, **kwargs):
+        runs.append(command)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(subprocess, "run", run)
 
     assert capacity.forget_slot(private, state, retired_slot[0]) == "removed"
     removed_names = {
@@ -351,7 +369,11 @@ def test_capacity_refreshes_the_hire_policy_after_forgetting_a_slot(
     )
     (directory / team.REGISTRY).write_text(json.dumps([team.slot_entry(slot)]))
     capacity.note_retiring(private, slot, "identity")
-    monkeypatch.setattr(subprocess, "run", Mock())
+
+    def run(command, **kwargs):
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(subprocess, "run", run)
     assert capacity.forget_slot(private, tmp_path, slot[0]) == "removed"
     policy = json.loads((directory / team.POLICY).read_text())
     assert policy["slots"] == []

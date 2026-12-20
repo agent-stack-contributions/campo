@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 from collections.abc import Iterable
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -16,6 +17,7 @@ from control_plane.sandbox import (
     relay,
     settings,
     team,
+    teardown,
     vault,
 )
 
@@ -165,7 +167,9 @@ def retired_slot(private: Path, identity: str) -> int | None:
     return None
 
 
-def note_retiring(private: Path, slot: team.Slot, identity: str) -> None:
+def note_retiring(
+    private: Path, slot: team.Slot, identity: str, *, profile: str | None = None
+) -> None:
     """Record the slot before Paperclip clears the agent's profile binding.
 
     The caller holds the deployment lock. A repeated removal of the same
@@ -178,7 +182,11 @@ def note_retiring(private: Path, slot: team.Slot, identity: str) -> None:
         {
             "uid": slot[0],
             "identity": identity,
+            "profile": profile,
             "slot": team.slot_entry(slot),
+            "retiredAt": datetime.now(UTC)
+            .isoformat(timespec="seconds")
+            .replace("+00:00", "Z"),
             "teardown": "pending",
         }
     )
@@ -206,29 +214,23 @@ def prune_stack(path: Path, names: list[str], volumes: list[str]) -> bool:
     return changed
 
 
-def restore(saved: dict[Path, bytes | None]) -> None:
-    """Put saved Compose documents back after a failed teardown step."""
-    for path, text in saved.items():
-        if text is None:
-            path.unlink(missing_ok=True)
-        else:
-            path.write_bytes(text)
-
-
-def forget_slot(private: Path, state: Path, uid: int) -> str:  # noqa: C901, PLR0912 -- one ordered rollback-safe teardown
+def forget_slot(private: Path, state: Path, uid: int) -> str:  # noqa: C901, PLR0912, PLR0915 -- one ordered rollback-safe teardown
     """Stop and remove one retired worker's slot through the saved stack.
 
     Containers and their Compose entries go first, then the per-slot
-    supervisor volume and Dashboard token files. The `slot-N-store` volume is
-    kept: it holds the Hermes profile with `active/` and `retired/` for audit.
-    Paperclip's hire policy is refreshed without the retired slot. The UID
-    stays in the retirement ledger so it is never assigned again, and every
-    command names only this UID's resources so a re-run is safe and no other
-    slot is touched.
+    supervisor and relay socket volumes, the token files and the relay
+    configs. The `slot-N-store` volume is kept: it holds the Hermes profile
+    with `active/` and `retired/` for audit. Paperclip's hire policy and the
+    slot registries are refreshed in the same locked step. The UID stays in
+    the retirement ledger so it is never assigned again, and every command
+    names only this UID's resources so a re-run is safe and no other slot is
+    touched.
     """
     if uid < team.FIRST_UID:
         raise ValueError(f"Refusing to remove unowned slot user ID {uid}.")
     directory = private / "team"
+    from control_plane.sandbox import zone_placement
+
     with team.deployment_lock(private):
         rows = retired_slots(private)
         entry = next((item for item in rows if int(str(item["uid"])) == uid), None)
@@ -252,10 +254,25 @@ def forget_slot(private: Path, state: Path, uid: int) -> str:  # noqa: C901, PLR
             f"slot-{uid}-supervisor",
             f"slot-{uid}-relay-sockets",
         ]
-        saved = {
-            path: path.read_bytes() if path.is_file() else None
-            for path in (overlay, compose)
-        }
+        secret_paths = [
+            directory / "secrets" / f"dashboard-{uid}",
+            directory / "secrets" / f"dashboard-{uid}.dashboard",
+        ]
+        configs = [
+            directory / f"{relay.slot_service(uid)}.cfg",
+            directory / f"{relay.server_service(uid)}.cfg",
+        ]
+        policy_path = directory / team.POLICY
+        mutable = [
+            overlay,
+            compose,
+            directory / team.REGISTRY,
+            policy_path,
+            directory / zone_placement.LEDGER,
+            *secret_paths,
+            *configs,
+        ]
+        saved = teardown.snapshot(mutable)
         try:
             if names and compose.is_file():
                 subprocess.run(  # noqa: S603 -- only the sandbox operator's fixed Compose files
@@ -264,54 +281,45 @@ def forget_slot(private: Path, state: Path, uid: int) -> str:  # noqa: C901, PLR
                     check=True,
                     stdout=sys.stderr,
                     stderr=sys.stderr,
-                    timeout=install_time.OVERHEAD,
+                    timeout=teardown.TEARDOWN_SECONDS,
                 )
             for path in (overlay, compose):
                 prune_stack(path, names, volumes)
             # Compose removes containers without touching named volumes, and
-            # `down --volumes` would hit every slot. Remove only the retired
-            # supervisor volume; the store volume is kept for audit.
-            volume_rm = [
-                "docker",
-                "volume",
-                "rm",
+            # `down --volumes` would hit every slot. Remove only this slot's
+            # supervisor and relay socket volumes; the store volume is kept.
+            volume_names = [
                 f"{VOLUME_PROJECT}_slot-{uid}-supervisor",
+                f"{VOLUME_PROJECT}_slot-{uid}-relay-sockets",
+                # relay.attach declares the socket volume in Compose.
             ]
-            subprocess.run(  # noqa: S603 -- fixed Docker subcommand and slot name
-                volume_rm,
-                check=False,
-                stdout=sys.stderr,
-                stderr=sys.stderr,
-                timeout=install_time.OVERHEAD,
-            )
-        except BaseException:
-            restore(saved)
+            teardown.remove_volumes(volume_names)
+            for path in (*secret_paths, *configs):
+                path.unlink(missing_ok=True)
+            registered = team.entries(directory, team.REGISTRY)
+            kept = [row for row in registered if slot_uid(row) != uid]
+            if len(kept) != len(registered):
+                settings.atomic_json(directory / team.REGISTRY, kept)
+            # Refresh the hire policy so Paperclip stops offering the retired
+            # slot and drops its dashboard secret reference.
+            if policy_path.is_file():
+                policy = json.loads(policy_path.read_text())
+                policy["slots"] = [
+                    row for row in policy.get("slots", []) if slot_uid(row) != uid
+                ]
+                settings.atomic_json(policy_path, policy)
+            # A removed UID must not keep a research-zone placement that a
+            # later worker reusing its ports would inherit.
+            placed = zone_placement.zones(directory)
+            if uid in placed:
+                del placed[uid]
+                settings.atomic_json(
+                    directory / zone_placement.LEDGER,
+                    {str(key): placed[key] for key in sorted(placed)},
+                )
+        except Exception:
+            teardown.restore(saved)
             raise
-        for name in (f"dashboard-{uid}", f"dashboard-{uid}.dashboard"):
-            (directory / "secrets" / name).unlink(missing_ok=True)
-        registered = team.entries(directory, team.REGISTRY)
-        kept = [row for row in registered if slot_uid(row) != uid]
-        if len(kept) != len(registered):
-            settings.atomic_json(directory / team.REGISTRY, kept)
-        # Refresh the hire policy so Paperclip stops offering the retired slot.
-        policy_path = directory / team.POLICY
-        if policy_path.is_file():
-            policy = json.loads(policy_path.read_text())
-            policy["slots"] = [
-                row for row in policy.get("slots", []) if slot_uid(row) != uid
-            ]
-            settings.atomic_json(policy_path, policy)
-        # A removed UID must not keep a research-zone placement that a later
-        # worker reusing its ports would inherit.
-        from control_plane.sandbox import zone_placement
-
-        placed = zone_placement.zones(directory)
-        if uid in placed:
-            del placed[uid]
-            settings.atomic_json(
-                directory / zone_placement.LEDGER,
-                {str(key): placed[key] for key in sorted(placed)},
-            )
         entry["teardown"] = "done"
         settings.atomic_json(directory / RETIRED, rows)
     return "removed"
