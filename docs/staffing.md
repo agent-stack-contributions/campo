@@ -259,8 +259,8 @@ token and with the old token, then 200 with the new token. Use a private test cl
 that reads the old token into memory before the upgrade and reads the new one from
 `/etc/paperclip/secrets/dashboard-<uid>` afterward. Send the token in
 `X-Hermes-Session-Token`. Never put it in command arguments or logs. Record the slot
-number and status code. `/api/status` is public by design. If the connection fails,
-you still need to test the login gate.
+number and status code. `/api/status` is public by design. If the connection fails, you
+still need to test the login gate.
 
 If a check fails, keep profile changes paused and stop the affected Dashboard. A
 restored snapshot can bring back exposed tokens. Repeat the upgrade and checks before
