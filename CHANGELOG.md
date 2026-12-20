@@ -4,6 +4,9 @@
 
 The owner must approve the first public release.
 
+- Treat exit code 255 from `campo sandbox apply`'s guest power-off as the expected SSH
+  disconnect when the guest stops, so the snapshot step no longer fails after systemd
+  drops the SSH service. Other exit codes and a stop that times out still fail.
 - Add `forge.access` rules for teams that work in more than one Forgejo repository. Give
   agents developer or reviewer access by staffing role or identity. Campo checks and
   saves one credential for the approved repositories before it removes the old one.
