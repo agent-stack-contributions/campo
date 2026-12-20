@@ -209,6 +209,15 @@ in the guest's private team directory, and `staff add`, the YAML seed and
 `staff list --all` read it. A returning teammate gets a new identity, so two track
 records never mix.
 
+After the agent reaches `terminated`, `staff remove` asks the capacity service to stop
+and remove that worker's `slot-<uid>` and `slot-<uid>-dashboard` containers, its relay
+halves when present, and their Compose entries. It also frees the slot's registry row
+and any research-zone placement, while keeping the Hermes profile volume so retired
+conversations remain available for audit. A slot the hire policy still reserves is left
+in place and reported as kept. `retired-slots.json` remembers each identity's UID after
+Paperclip strips the slot address, so running `staff remove` again is safe and touches
+only that same slot.
+
 ## Fields that never change
 
 Paperclip refuses any change to `campoIdentity` or `campoModel` after the hire.

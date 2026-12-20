@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from control_plane.sandbox import cli, services, staff, staffing, team
+from control_plane.sandbox import capacity, cli, services, staff, staffing, team
 
 LEAD = "8c3e0b3c-1b1f-4a2b-9d5e-1f2a3b4c5d6e"
 REVIEWER = "1f0a3890-969d-34a2-0595-0d3cac28b2fd"
@@ -197,6 +197,181 @@ def test_remove_retires_the_identity_and_reports_the_revoked_keys(
     assert "revoked 2" in result
     # The CLI waited for the retirement to settle before reporting it.
     assert ("/api/agents/" + REVIEWER, None) in paperclip.sent
+
+
+def test_remove_tears_down_the_retired_worker_slot_once_and_is_idempotent(  # noqa: PLR0915
+    tmp_path, monkeypatch
+):
+    private = tmp_path / "private"
+    directory = private / "team"
+    paperclip = tmp_path / "stack" / "paperclip"
+    secrets = directory / "secrets"
+    paperclip.mkdir(parents=True)
+    secrets.mkdir(parents=True)
+    (directory / team.POLICY).write_text(
+        json.dumps({"companyId": "c", "projectId": "p"})
+    )
+    slot = (11001, 18642, 18643)
+    other = (11002, 18644, 18645)
+    (directory / team.REGISTRY).write_text(
+        json.dumps([team.slot_entry(slot), team.slot_entry(other)])
+    )
+    token = secrets / "dashboard-11001"
+    token.write_text("secret\n")
+    (secrets / "dashboard-11001.dashboard").write_text("secret\n")
+    compose = {
+        "services": {
+            "slot-11001": {},
+            "slot-11001-dashboard": {},
+            "slot-11001-store": {},
+            "slot-11002": {},
+            "shared": {},
+        },
+        "volumes": {
+            "slot-11001-store": {},
+            "slot-11001-supervisor": {},
+            "slot-11002-store": {},
+        },
+    }
+    (paperclip / "site.compose.yaml").write_text(json.dumps(compose))
+    (private / "paperclip.compose.json").write_text(json.dumps(compose))
+    worker = {
+        "id": REVIEWER,
+        "name": "Worker",
+        "lifecycleState": "ready",
+        "adapterConfig": {
+            "managedProfile": True,
+            "apiBaseUrl": "http://127.0.0.1:18642",
+        },
+        "metadata": {
+            "campoIdentity": "worker",
+            "campoRole": "product",
+            "campoSeniority": "senior",
+            "campoModel": "frontier",
+        },
+    }
+    api = FakePaperclip()
+    agents = [worker]
+
+    def call(path, body=None, *, method=None, form=False):
+        api.sent.append((path, body))
+        if path == "/api/companies/c/agents":
+            return agents
+        return {"id": REVIEWER, "lifecycleState": "terminated"}
+
+    api.call = call
+    monkeypatch.setattr(team, "paperclip_owner", lambda directory, managed: api)
+    retired = []
+
+    def retire(api, company, identity, *, reassign_to=None, directory=None):
+        retired.append(identity)
+        agents.clear()
+        agents.append({**worker, "lifecycleState": "terminated"})
+        (directory / staffing.RETIRED_LEDGER).write_text(
+            json.dumps({"worker": REVIEWER})
+        )
+        return {"agent": {"id": REVIEWER}, "revoked": 1}
+
+    monkeypatch.setattr(staffing, "retire", retire)
+    ran = []
+
+    def run(command, **kwargs):
+        ran.append(command)
+        return capacity.subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(capacity.subprocess, "run", run)
+
+    result = staff.run(directory, {"action": "remove", "identity": "worker"})
+    assert retired == ["worker"]
+    assert ran[0][1:6] == [*capacity.compose_command(paperclip)[1:6]]
+    assert ran[0][-6:-3] == ["rm", "--stop", "--force"]
+    assert set(ran[0][-3:]) == {
+        "slot-11001",
+        "slot-11001-dashboard",
+        "slot-11001-store",
+    }
+    assert ran[1] == [
+        "docker",
+        "volume",
+        "rm",
+        "campo-sandbox-paperclip_slot-11001-supervisor",
+    ]
+    saved = json.loads((private / "paperclip.compose.json").read_text())
+    assert set(saved["services"]) == {"slot-11002", "shared"}
+    assert set(saved["volumes"]) == {"slot-11001-store", "slot-11002-store"}
+    assert json.loads((paperclip / "site.compose.yaml").read_text()) == saved
+    assert not token.exists()
+    assert not (secrets / "dashboard-11001.dashboard").exists()
+    assert capacity.retired_slot(private, "worker") == 11001
+    assert [
+        capacity.slot_uid(row) for row in team.entries(directory, team.REGISTRY)
+    ] == [11002]
+    assert (
+        capacity.next_slot(
+            team.slots(private), 18642, retired=capacity.retired_uids(private)
+        )[0]
+        == 11003
+    )
+    again = staff.run(directory, {"action": "remove", "identity": "worker"})
+    assert "Removed slot-11001" in again
+    assert retired == ["worker"]
+    assert len(ran) == 2
+    assert "Removed slot-11001" in result
+
+    # A repeated remove retires nothing again and runs no Docker command.
+    result = staff.run(directory, {"action": "remove", "identity": "worker"})
+    assert retired == ["worker"]
+    assert len(ran) == 2
+    assert capacity.retired_slot(private, "worker") == 11001
+    assert "Removed slot-11001" in result
+
+
+def test_remove_reports_a_policy_reserved_slot_as_kept(tmp_path, monkeypatch):
+    private = tmp_path / "private"
+    directory = private / "team"
+    directory.mkdir(parents=True)
+    slot = (11001, 18642, 18643)
+    (directory / team.POLICY).write_text(
+        json.dumps(
+            {"companyId": "c", "projectId": "p", "slots": [team.slot_entry(slot)]}
+        )
+    )
+    (directory / team.REGISTRY).write_text(json.dumps([team.slot_entry(slot)]))
+    worker = {
+        "id": REVIEWER,
+        "name": "Worker",
+        "lifecycleState": "ready",
+        "adapterConfig": {
+            "managedProfile": True,
+            "apiBaseUrl": "http://127.0.0.1:18642",
+        },
+        "metadata": {"campoIdentity": "worker"},
+    }
+    api = FakePaperclip()
+    api.call = lambda path, body=None, **kwargs: (
+        [worker]
+        if path == "/api/companies/c/agents"
+        else {"id": REVIEWER, "lifecycleState": "terminated"}
+    )
+    monkeypatch.setattr(team, "paperclip_owner", lambda directory, managed: api)
+    monkeypatch.setattr(
+        staffing,
+        "retire",
+        lambda *args, **kwargs: {"agent": {"id": REVIEWER}, "revoked": 0},
+    )
+    ran = []
+    monkeypatch.setattr(
+        capacity.subprocess,
+        "run",
+        lambda command, **kwargs: ran.append(command)
+        or capacity.subprocess.CompletedProcess(command, 0),
+    )
+
+    result = staff.run(directory, {"action": "remove", "identity": "worker"})
+
+    assert "Slot 11001 stays reserved by the hire policy." in result
+    assert ran == []
+    assert len(team.entries(directory, team.REGISTRY)) == 1
 
 
 def test_a_command_the_cli_does_not_know_is_refused(tmp_path, paperclip):
