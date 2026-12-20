@@ -1,0 +1,827 @@
+diff --git a/server/src/routes/issues.ts b/server/src/routes/issues.ts
+index 82ab3f09e..83945cb07 100644
+--- a/server/src/routes/issues.ts
++++ b/server/src/routes/issues.ts
+@@ -14068,9 +14068,47 @@ export function issueRoutes(
+             req.actor.type === "agent" &&
+             req.actor.agentId !== owner.agentId
+           ) {
+-            throw forbidden(
+-              "Agents may only name themselves as an unblock owner",
+-            );
++            // Allow an agent entering `blocked` to escalate to its direct
++            // reporting-line manager or the parent issue's coordinating agent
++            // in the same company. Arbitrary cross-agent, board, and user
++            // unblock owners remain forbidden so agents cannot page unrelated
++            // teammates or bypass board routing.
++            const actorAgent = req.actor.agentId
++              ? await db
++                  .select({ reportsTo: agents.reportsTo })
++                  .from(agents)
++                  .where(
++                    and(
++                      eq(agents.id, req.actor.agentId),
++                      eq(agents.companyId, existing.companyId),
++                    ),
++                  )
++                  .limit(1)
++                  .then((rows) => rows[0] ?? null)
++              : null;
++            const effectiveParentId =
++              updateFields.parentId ?? existing.parentId;
++            const parentIssue = effectiveParentId
++              ? await db
++                  .select({ assigneeAgentId: issueRows.assigneeAgentId })
++                  .from(issueRows)
++                  .where(
++                    and(
++                      eq(issueRows.id, effectiveParentId),
++                      eq(issueRows.companyId, existing.companyId),
++                    ),
++                  )
++                  .limit(1)
++                  .then((rows) => rows[0] ?? null)
++              : null;
++            const isDirectManager = actorAgent?.reportsTo === owner.agentId;
++            const isParentCoordinator =
++              parentIssue?.assigneeAgentId === owner.agentId;
++            if (!isDirectManager && !isParentCoordinator) {
++              throw forbidden(
++                "Agents may only name themselves, their direct manager, or their parent coordinator as an unblock owner",
++              );
++            }
+           }
+         } else if (owner !== "board" && "userId" in owner) {
+           const member = await db
+@@ -14094,6 +14132,7 @@ export function issueRoutes(
+       }
+       const enteringBlocked =
+         existing.status !== "blocked" && updateFields.status === "blocked";
++      let enteredBlockedWithUnresolvedDependency = false;
+       if (enteringBlocked) {
+         const requestedBlockerIds = Array.isArray(req.body.blockedByIssueIds)
+           ? [...new Set(req.body.blockedByIssueIds as string[])]
+@@ -14114,6 +14153,7 @@ export function issueRoutes(
+               .then((rows) => rows.length > 0))
+           : (await svc.getDependencyReadiness(existing.id))
+               .unresolvedBlockerCount > 0;
++        enteredBlockedWithUnresolvedDependency = hasUnresolvedBlocker;
+         const [pendingInteraction, pendingApproval] = await Promise.all([
+           db
+             .select({ id: issueThreadInteractions.id })
+@@ -14613,28 +14653,60 @@ export function issueRoutes(
+         publishActivity(publication);
+       await flushIssuePostCommitActions(postCommitIssueActions);
+ 
++      let wakeableBlockedParent: Awaited<
++        ReturnType<typeof svc.getWakeableParentAfterChildBlocked>
++      > = null;
+       if (enteringBlocked) {
+         const blockedIssue = issue;
+-        let ownerNotifiedAt: Date | null = null;
+-        await deliverAgentUnblockNotification({
+-          issue: blockedIssue,
+-          actorAgentId: actor.agentId,
+-          wakeup: heartbeat.wakeup,
+-          markNotified: async (blockedOwnerNotifiedAt) => {
+-            ownerNotifiedAt = blockedOwnerNotifiedAt;
+-          },
+-        });
+-        if (ownerNotifiedAt) {
+-          await db
+-            .update(issueRows)
+-            .set({ blockedOwnerNotifiedAt: ownerNotifiedAt })
+-            .where(
+-              and(
+-                eq(issueRows.id, blockedIssue.id),
+-                eq(issueRows.companyId, blockedIssue.companyId),
+-              ),
+-            );
+-          issue = { ...blockedIssue, blockedOwnerNotifiedAt: ownerNotifiedAt };
++        const unblockAction =
++          blockedIssue.unblockDescriptor &&
++          typeof blockedIssue.unblockDescriptor === "object"
++            ? blockedIssue.unblockDescriptor.action
++            : null;
++        if (blockedIssue.parentId && !enteredBlockedWithUnresolvedDependency) {
++          wakeableBlockedParent = await svc.getWakeableParentAfterChildBlocked(
++            blockedIssue.parentId,
++            blockedIssue.id,
++            { unblockAction },
++          );
++        }
++        const unblockOwnerTargetsParentCoordinator =
++          wakeableBlockedParent !== null &&
++          wakeableBlockedParent.assigneeAgentId !== actor.agentId &&
++          blockedIssue.unblockDescriptor?.owner !== "board" &&
++          Boolean(
++            blockedIssue.unblockDescriptor?.owner &&
++              "agentId" in blockedIssue.unblockDescriptor.owner &&
++              blockedIssue.unblockDescriptor.owner.agentId ===
++                wakeableBlockedParent.assigneeAgentId,
++          );
++        // When a non-dependency child block targets the parent coordinator,
++        // `issue_child_blocked` below wakes that coordinator on the parent
++        // issue with full child context and verified chat lineage. Skip the
++        // child-level `issue_unblock_requested` wake to avoid waking the same
++        // coordinator twice across two different issues.
++        if (!unblockOwnerTargetsParentCoordinator) {
++          let ownerNotifiedAt: Date | null = null;
++          await deliverAgentUnblockNotification({
++            issue: blockedIssue,
++            actorAgentId: actor.agentId,
++            wakeup: heartbeat.wakeup,
++            markNotified: async (blockedOwnerNotifiedAt) => {
++              ownerNotifiedAt = blockedOwnerNotifiedAt;
++            },
++          });
++          if (ownerNotifiedAt) {
++            await db
++              .update(issueRows)
++              .set({ blockedOwnerNotifiedAt: ownerNotifiedAt })
++              .where(
++                and(
++                  eq(issueRows.id, blockedIssue.id),
++                  eq(issueRows.companyId, blockedIssue.companyId),
++                ),
++              );
++            issue = { ...blockedIssue, blockedOwnerNotifiedAt: ownerNotifiedAt };
++          }
+         }
+       }
+ 
+@@ -15741,6 +15813,54 @@ export function issueRoutes(
+             });
+           }
+         }
++        if (
++          enteringBlocked &&
++          issue.parentId &&
++          !enteredBlockedWithUnresolvedDependency &&
++          wakeableBlockedParent &&
++          wakeableBlockedParent.assigneeAgentId !== actor.agentId
++        ) {
++          const blockedAction =
++            issue.unblockDescriptor &&
++            typeof issue.unblockDescriptor === "object"
++              ? issue.unblockDescriptor.action
++              : null;
++          addWakeup(wakeableBlockedParent.assigneeAgentId, {
++            source: "automation",
++            triggerDetail: "system",
++            reason: "issue_child_blocked",
++            idempotencyKey: issue.blockedTransitionAt
++              ? `issue-child-blocked:${wakeableBlockedParent.id}:${issue.id}:${issue.blockedTransitionAt.toISOString()}`
++              : undefined,
++            payload: {
++              issueId: wakeableBlockedParent.id,
++              blockedChildIssueId: issue.id,
++              blockedChildIdentifier: issue.identifier ?? null,
++              blockedChildTitle: issue.title,
++              blockedAction,
++              childIssueIds: wakeableBlockedParent.childIssueIds,
++              childIssueSummaries: wakeableBlockedParent.childIssueSummaries,
++              childIssueSummaryTruncated:
++                wakeableBlockedParent.childIssueSummaryTruncated,
++            },
++            requestedByActorType: actor.actorType,
++            requestedByActorId: actor.actorId,
++            contextSnapshot: {
++              issueId: wakeableBlockedParent.id,
++              taskId: wakeableBlockedParent.id,
++              wakeReason: "issue_child_blocked",
++              source: "issue.child_blocked",
++              blockedChildIssueId: issue.id,
++              blockedChildIdentifier: issue.identifier ?? null,
++              blockedChildTitle: issue.title,
++              blockedAction,
++              childIssueIds: wakeableBlockedParent.childIssueIds,
++              childIssueSummaries: wakeableBlockedParent.childIssueSummaries,
++              childIssueSummaryTruncated:
++                wakeableBlockedParent.childIssueSummaryTruncated,
++            },
++          });
++        }
+ 
+         for (const { agentId, wakeup } of wakeups.values()) {
+           heartbeat
+diff --git a/server/src/services/chat-run-publications.ts b/server/src/services/chat-run-publications.ts
+index 2bc9fab65..53a2754c2 100644
+--- a/server/src/services/chat-run-publications.ts
++++ b/server/src/services/chat-run-publications.ts
+@@ -775,6 +775,17 @@ export async function enqueueChatRunMilestones(
+       )
+     )
+   )`;
++  const isChildBlockedRunContext = sql<boolean>`(
++    ${heartbeatRuns.contextSnapshot} ->> 'wakeReason' = 'issue_child_blocked'
++    and ${heartbeatRuns.contextSnapshot} ->> 'blockedChildIssueId' is not null
++    and (
++      ${heartbeatRuns.contextSnapshot} ->> 'source' = 'issue.child_blocked'
++      or (
++        ${heartbeatRuns.contextSnapshot} ->> 'source' = 'native_status_decision'
++        and ${heartbeatRuns.contextSnapshot} ->> 'statusDecisionSource' = 'native_status_decision'
++      )
++    )
++  )`;
+   let inserted = 0;
+   let cursor: {
+     updatedAt: Date;
+@@ -863,6 +874,7 @@ export async function enqueueChatRunMilestones(
+             ),
+             hasQuestionContinuationTarget,
+             isChildCompletionRunContext,
++            isChildBlockedRunContext,
+             and(
+               inArray(heartbeatRuns.status, [
+                 "succeeded",
+@@ -953,7 +965,7 @@ export async function enqueueChatRunMilestones(
+                 and target_delivery.status in ('delivered', 'fallback_queued')
+             )`,
+             and(
+-              isChildCompletionRunContext,
++              or(isChildCompletionRunContext, isChildBlockedRunContext),
+               sql`exists (
+                 select 1
+                 from ${chatMessageLinks}
+diff --git a/server/src/services/durable-chat-wakeup.ts b/server/src/services/durable-chat-wakeup.ts
+index c7e3a2d98..6e09a8d52 100644
+--- a/server/src/services/durable-chat-wakeup.ts
++++ b/server/src/services/durable-chat-wakeup.ts
+@@ -161,7 +161,10 @@ export async function authorizeFailedChatRunRetryWake(
+ 
+ /** Prevent automatic recovery from treating committed-but-unadmitted input as
+  * an ordinary stranded task. A receipt is historical admission evidence even
+- * if its run subsequently fails or is cancelled; skipped was never admitted. */
++ * if its run subsequently fails or is cancelled; skipped was never admitted,
++ * except when a `failed` `inbound_wakeup` already passed authorization and was
++ * skipped solely for `issue_dependencies_blocked` on the same issue. Keep
++ * unauthorized or in-flight inputs (which have no such receipt) held. */
+ export function unadmittedChatWakeupCondition(
+   issueId: SQLWrapper,
+   companyId: SQLWrapper,
+@@ -177,7 +180,14 @@ export function unadmittedChatWakeupCondition(
+         where chat_admission.id = chat_unadmitted.id
+           and chat_admission.company_id = chat_unadmitted.company_id
+           and chat_admission.agent_id::text = chat_unadmitted.payload->>'agentId'
+-          and chat_admission.status <> 'skipped'
++          and (
++            chat_admission.status <> 'skipped'
++            or (
++              chat_unadmitted.status = 'failed'
++              and chat_admission.reason = 'issue_dependencies_blocked'
++              and chat_admission.payload->>'issueId' = chat_unadmitted.payload->>'issueId'
++            )
++          )
+       )
+       and (chat_unadmitted.status <> 'failed' or not exists (
+         select 1 from chat_actions chat_later
+diff --git a/server/src/services/heartbeat-run-summary.ts b/server/src/services/heartbeat-run-summary.ts
+index ee9b3d2b3..544772b32 100644
+--- a/server/src/services/heartbeat-run-summary.ts
++++ b/server/src/services/heartbeat-run-summary.ts
+@@ -219,6 +219,33 @@ export function isChildCompletionWakeContext(
+   );
+ }
+ 
++/**
++ * Identify context snapshots belonging to a child-blocked wake so callers
++ * can require durable server-side provenance before authorizing external chat
++ * publication. Never trust this shape on its own as authorization.
++ */
++export function isChildBlockedWakeContext(
++  contextSnapshot: unknown,
++): boolean {
++  const context = record(contextSnapshot);
++  const source =
++    typeof context.source === "string" ? context.source.trim() : "";
++  const wakeReason =
++    typeof context.wakeReason === "string" ? context.wakeReason.trim() : "";
++  const blockedChildIssueId =
++    typeof context.blockedChildIssueId === "string"
++      ? context.blockedChildIssueId.trim()
++      : "";
++  if (wakeReason !== "issue_child_blocked" || !blockedChildIssueId) {
++    return false;
++  }
++  return (
++    source === "issue.child_blocked" ||
++    (source === "native_status_decision" &&
++      context.statusDecisionSource === "native_status_decision")
++  );
++}
++
+ export function isExternalChatPresentationContext(
+   contextSnapshot: unknown,
+   verifiedToolReviewChatOrigin = false,
+@@ -227,14 +254,15 @@ export function isExternalChatPresentationContext(
+   const wake = record(context.paperclipWake);
+   const source =
+     typeof context.source === "string" ? context.source.trim() : "";
+-  // Approvals, Board comments, and child-completion wakes also resume ordinary
+-  // internal tasks. Only durable source-run or mirrored-comment proof
+-  // authorizes an external reply.
++  // Approvals, Board comments, and child-completion / child-blocked wakes also
++  // resume ordinary internal tasks. Only durable source-run or mirrored-comment
++  // proof authorizes an external reply.
+   if (
+     source === "tool_action_review" ||
+     source.startsWith("issue.comment") ||
+     source === "issue.update" ||
+-    isChildCompletionWakeContext(context)
++    isChildCompletionWakeContext(context) ||
++    isChildBlockedWakeContext(context)
+   )
+     return verifiedToolReviewChatOrigin;
+   return (
+diff --git a/server/src/services/heartbeat/queue.ts b/server/src/services/heartbeat/queue.ts
+index 018a3b0e3..c4b635b81 100644
+--- a/server/src/services/heartbeat/queue.ts
++++ b/server/src/services/heartbeat/queue.ts
+@@ -76,6 +76,7 @@ import {
+   activityLog,
+   chatConversations,
+   chatEndpoints,
++  chatMessageLinks,
+   companies,
+   costEvents,
+   environmentLeases,
+@@ -143,7 +144,7 @@ import {
+   WORKSPACE_WORKTREE_REQUIRES_PROJECT_REMEDIATION,
+ } from "../execution-workspace-policy.js";
+ import { readContinuationAttempt } from "../recovery/index.js";
+-import { allowsIssueInteractionWake } from "../../modules/run-dispatch/index.js";
++import { allowsIssueInteractionWake, deriveCommentId } from "../../modules/run-dispatch/index.js";
+ import { withAgentStartLock } from "../agent-start-lock.js";
+ import {
+   evaluateAgentInvokability,
+@@ -367,6 +368,164 @@ function readNonEmptyString(value: unknown): string | null {
+ }
+ 
+ /** Queue admission and dispatch share the service lifecycle callbacks and execution ownership. */
++/**
++ * Preserves dependency blocking on ordinary task execution and leaves operator
++ * subtree pause holds enforced separately. Allows a bounded triage turn only
++ * for (a) existing comment/mention interaction wakes, (b) DB-verified inbound
++ * external-chat instructions (`chat_message_received`), or (c) server-generated
++ * `issue_child_blocked` / `issue_unblock_requested` escalations so blocked
++ * parent workflows cannot deadlock.
++ */
++async function allowsDependencyBlockedTriageWake(
++  dbOrTx: Pick<Db, "select">,
++  input:
++    | {
++        mode: "enqueue";
++        companyId: string;
++        issueId: string;
++        source: string;
++        triggerDetail: string | null;
++        reason: string | null;
++        contextSnapshot: Record<string, unknown> | null | undefined;
++      }
++    | {
++        mode: "claim";
++        companyId: string;
++        issueId: string;
++        agentId: string;
++        runId: string;
++        wakeupRequestId: string | null;
++        contextSnapshot: Record<string, unknown> | null | undefined;
++      },
++): Promise<boolean> {
++  const context = input.contextSnapshot ?? null;
++  if (
++    allowsIssueInteractionWake(
++      context,
++      ISSUE_TREE_CONTROL_INTERACTION_WAKE_REASONS,
++    )
++  ) {
++    return true;
++  }
++  const sourceStr =
++    typeof context?.source === "string" ? context.source.trim() : "";
++  const mutationStr =
++    typeof context?.mutation === "string" ? context.mutation.trim() : "";
++  if (sourceStr.startsWith("chat:") || mutationStr === "chat_message_received") {
++    const commentId = deriveCommentId(context);
++    if (!commentId || !isUuidLike(commentId)) return false;
++    const [inboundLink] = await dbOrTx
++      .select({ id: chatMessageLinks.id })
++      .from(chatMessageLinks)
++      .innerJoin(
++        chatConversations,
++        and(
++          eq(chatConversations.companyId, chatMessageLinks.companyId),
++          eq(chatConversations.id, chatMessageLinks.conversationId),
++        ),
++      )
++      .where(
++        and(
++          eq(chatMessageLinks.companyId, input.companyId),
++          eq(chatMessageLinks.commentId, commentId),
++          eq(chatMessageLinks.direction, "inbound"),
++          eq(chatConversations.issueId, input.issueId),
++        ),
++      )
++      .limit(1);
++    return Boolean(inboundLink);
++  }
++  if (input.mode === "enqueue") {
++    if (input.source !== "automation" || input.triggerDetail !== "system") {
++      return false;
++    }
++    if (input.reason === "issue_unblock_requested") return true;
++    if (input.reason === "issue_child_blocked") {
++      const blockedChildIssueId =
++        typeof context?.blockedChildIssueId === "string"
++          ? context.blockedChildIssueId.trim()
++          : "";
++      if (!blockedChildIssueId || !isUuidLike(blockedChildIssueId)) return false;
++      const [child] = await dbOrTx
++        .select({ id: issues.id })
++        .from(issues)
++        .where(
++          and(
++            eq(issues.id, blockedChildIssueId),
++            eq(issues.companyId, input.companyId),
++            eq(issues.parentId, input.issueId),
++          ),
++        )
++        .limit(1);
++      return Boolean(child);
++    }
++    return false;
++  }
++  const wakeReason =
++    typeof context?.wakeReason === "string" ? context.wakeReason.trim() : "";
++  if (
++    wakeReason !== "issue_child_blocked" &&
++    wakeReason !== "issue_unblock_requested"
++  ) {
++    return false;
++  }
++  const [wakeRow] = await dbOrTx
++    .select({
++      id: agentWakeupRequests.id,
++      payload: agentWakeupRequests.payload,
++    })
++    .from(agentWakeupRequests)
++    .where(
++      and(
++        eq(agentWakeupRequests.companyId, input.companyId),
++        eq(agentWakeupRequests.agentId, input.agentId),
++        input.wakeupRequestId
++          ? eq(agentWakeupRequests.id, input.wakeupRequestId)
++          : eq(agentWakeupRequests.runId, input.runId),
++        eq(agentWakeupRequests.source, "automation"),
++        eq(agentWakeupRequests.triggerDetail, "system"),
++        or(
++          eq(agentWakeupRequests.reason, wakeReason),
++          and(
++            inArray(agentWakeupRequests.reason, [
++              "issue_execution_deferred",
++              "issue_execution_promoted",
++            ]),
++            sql`${agentWakeupRequests.payload}->'_paperclipWakeContext'->>'wakeReason' = ${wakeReason}`,
++          ),
++        ),
++        ne(agentWakeupRequests.status, "skipped"),
++        sql`${agentWakeupRequests.payload}->>'issueId' = ${input.issueId}`,
++      ),
++    )
++    .limit(1);
++  if (!wakeRow) return false;
++  if (wakeReason === "issue_unblock_requested") return true;
++  const blockedChildIssueId =
++    typeof context?.blockedChildIssueId === "string"
++      ? context.blockedChildIssueId.trim()
++      : "";
++  if (
++    !blockedChildIssueId ||
++    !isUuidLike(blockedChildIssueId) ||
++    wakeRow.payload?.blockedChildIssueId !== blockedChildIssueId
++  ) {
++    return false;
++  }
++  const [child] = await dbOrTx
++    .select({ id: issues.id })
++    .from(issues)
++    .where(
++      and(
++        eq(issues.id, blockedChildIssueId),
++        eq(issues.companyId, input.companyId),
++        eq(issues.parentId, input.issueId),
++      ),
++    )
++    .limit(1);
++  return Boolean(child);
++}
++
+ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDependencies) {
+   const {
+     setRunStatus,
+@@ -1112,10 +1271,15 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
+       const unresolvedBlockerCount = readiness?.unresolvedBlockerCount ?? 0;
+       if (
+         unresolvedBlockerCount > 0 &&
+-        !allowsIssueInteractionWake(
+-          context,
+-          ISSUE_TREE_CONTROL_INTERACTION_WAKE_REASONS,
+-        )
++        !(await allowsDependencyBlockedTriageWake(db, {
++          mode: "claim",
++          companyId: run.companyId,
++          issueId,
++          agentId: run.agentId,
++          runId: run.id,
++          wakeupRequestId: run.wakeupRequestId,
++          contextSnapshot: context,
++        }))
+       ) {
+         await cancelQueuedRunForBlockedDependencies(
+           run,
+@@ -3522,10 +3686,15 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
+           const blockedInteractionWake =
+             dependencyReadiness &&
+             !dependencyReadiness.isDependencyReady &&
+-            allowsIssueInteractionWake(
+-              enrichedContextSnapshot,
+-              ISSUE_TREE_CONTROL_INTERACTION_WAKE_REASONS,
+-            );
++            (await allowsDependencyBlockedTriageWake(tx, {
++              mode: "enqueue",
++              companyId: issue.companyId,
++              issueId: issue.id,
++              source,
++              triggerDetail,
++              reason,
++              contextSnapshot: enrichedContextSnapshot,
++            }));
+ 
+           if (blockedInteractionWake) {
+             enrichedContextSnapshot.dependencyBlockedInteraction = true;
+diff --git a/server/src/services/heartbeat/run-completion.ts b/server/src/services/heartbeat/run-completion.ts
+index 781f4f9f3..1b91f7fce 100644
+--- a/server/src/services/heartbeat/run-completion.ts
++++ b/server/src/services/heartbeat/run-completion.ts
+@@ -17,7 +17,7 @@ import { HttpError } from "../../errors.js";
+ import { logger } from "../../middleware/logger.js";
+ import { normalizeResponsibleUserDenialCode } from "../responsible-user-denial-run-outcomes.js";
+ import { parseObject } from "../../adapters/utils.js";
+-import { CHAT_RUN_PRESENTATION_AUTHORIZATION_REASON, isChildCompletionWakeContext, isExternalChatPresentationContext, mergeHeartbeatRunResultJson, resolveHeartbeatRunResponse, type RunPresentationDecision } from "../heartbeat-run-summary.js";
++import { CHAT_RUN_PRESENTATION_AUTHORIZATION_REASON, isChildBlockedWakeContext, isChildCompletionWakeContext, isExternalChatPresentationContext, mergeHeartbeatRunResultJson, resolveHeartbeatRunResponse, type RunPresentationDecision } from "../heartbeat-run-summary.js";
+ import { normalizeMaxTurnStopReason } from "../heartbeat-stop-metadata.js";
+ import { CHAT_CONTROL_RECOVERY_UNRESOLVED_CODE } from "../chat-control-recovery-stop.js";
+ import { logActivity } from "../activity-log.js";
+@@ -712,7 +712,8 @@ export function createHeartbeatRunCompletion(db: Db, dependencies: HeartbeatRunC
+           parseObject(livenessRun.contextSnapshot).source === "tool_action_review" ||
+           String(parseObject(livenessRun.contextSnapshot).source ?? "").startsWith("issue.comment") ||
+           parseObject(livenessRun.contextSnapshot).source === "issue.update" ||
+-          isChildCompletionWakeContext(livenessRun.contextSnapshot);
++          isChildCompletionWakeContext(livenessRun.contextSnapshot) ||
++          isChildBlockedWakeContext(livenessRun.contextSnapshot);
+         const externalChatPresentationAuthorization =
+           issueId && externalChatPresentationCandidate
+             ? await resolveChatRunPresentationAuthorizationReason(db, {
+diff --git a/server/src/services/heartbeat/run-preparation.ts b/server/src/services/heartbeat/run-preparation.ts
+index 3a10bcb08..2ad93e8b9 100644
+--- a/server/src/services/heartbeat/run-preparation.ts
++++ b/server/src/services/heartbeat/run-preparation.ts
+@@ -162,6 +162,7 @@ const ISSUE_RESPONSIBLE_USER_WAKE_REASONS = new Set([
+   "issue_reopened_via_comment",
+   "issue_blockers_resolved",
+   "issue_children_completed",
++  "issue_child_blocked",
+   "issue_status_changed",
+   "issue_tree_restored",
+   "issue_recovery_action_restored",
+@@ -1872,6 +1873,9 @@ export function mergeCoalescedContextSnapshot(
+       (incomingSource === "issue.children_completed" &&
+         readNonEmptyString(incoming.wakeReason) === "issue_children_completed" &&
+         readNonEmptyString(incoming.completedChildIssueId) !== null) ||
++      (incomingSource === "issue.child_blocked" &&
++        readNonEmptyString(incoming.wakeReason) === "issue_child_blocked" &&
++        readNonEmptyString(incoming.blockedChildIssueId) !== null) ||
+       ((incomingSource === "issue.update" ||
+         incomingSource === "issue.blockers_resolved") &&
+         readNonEmptyString(incoming.wakeReason) === "issue_blockers_resolved" &&
+diff --git a/server/src/services/issues.ts b/server/src/services/issues.ts
+index 5bab46892..7a5adb91d 100644
+--- a/server/src/services/issues.ts
++++ b/server/src/services/issues.ts
+@@ -159,6 +159,7 @@ import { getDefaultCompanyGoal } from "./goals.js";
+ import { assertAssignableAgent } from "./agent-assignability.js";
+ import {
+   CHAT_RUN_PRESENTATION_AUTHORIZATION_REASON,
++  isChildBlockedWakeContext,
+   isChildCompletionWakeContext,
+   isExternalChatPresentationContext,
+   LEGACY_WITHHELD_RUN_COMMENT,
+@@ -1446,6 +1447,87 @@ export async function resolveChatOriginPublicationBindings(
+       originRunId = previousRun.id;
+       continue;
+     }
++    if (isChildBlockedWakeContext(snapshot)) {
++      // Blocked-child escalation runs inherit the parent issue's external chat
++      // destination only when backed by a server-generated automation wake, a
++      // direct child that genuinely entered `blocked`, and an immediately
++      // preceding run on the same issue strictly earlier by (createdAt, id).
++      const blockedChildIssueId = readStringFromRecord(
++        snapshot,
++        "blockedChildIssueId",
++      );
++      if (!blockedChildIssueId || !isUuidLike(blockedChildIssueId)) {
++        return [];
++      }
++      const [childWake] = await dbOrTx
++        .select({ id: agentWakeupRequests.id })
++        .from(agentWakeupRequests)
++        .where(
++          and(
++            eq(agentWakeupRequests.companyId, companyId),
++            eq(agentWakeupRequests.agentId, lineageAgentId!),
++            eq(agentWakeupRequests.runId, originRunId),
++            eq(agentWakeupRequests.source, "automation"),
++            eq(agentWakeupRequests.triggerDetail, "system"),
++            or(
++              eq(agentWakeupRequests.reason, "issue_child_blocked"),
++              and(
++                inArray(agentWakeupRequests.reason, [
++                  "issue_execution_deferred",
++                  "issue_execution_promoted",
++                ]),
++                sql`${agentWakeupRequests.payload}->'_paperclipWakeContext'->>'wakeReason' = 'issue_child_blocked'`,
++              ),
++            ),
++            ne(agentWakeupRequests.status, "skipped"),
++            sql`${agentWakeupRequests.payload}->>'issueId' = ${issueId}`,
++            sql`${agentWakeupRequests.payload}->>'blockedChildIssueId' = ${blockedChildIssueId}`,
++          ),
++        )
++        .limit(1);
++      if (!childWake) return [];
++      // Accept `blockedTransitionAt IS NOT NULL` even if status already changed
++      // back to `todo`/`in_progress` so the coordinator can unblock the child
++      // mid-turn and still publish its update to the originating chat topic.
++      const [blockedChild] = await dbOrTx
++        .select({ id: issues.id })
++        .from(issues)
++        .where(
++          and(
++            eq(issues.id, blockedChildIssueId),
++            eq(issues.companyId, companyId),
++            eq(issues.parentId, issueId),
++            or(
++              eq(issues.status, "blocked"),
++              isNotNull(issues.blockedTransitionAt),
++            ),
++          ),
++        )
++        .limit(1);
++      if (!blockedChild) return [];
++      const [previousRun] = await dbOrTx
++        .select({ id: heartbeatRuns.id })
++        .from(heartbeatRuns)
++        .where(
++          and(
++            eq(heartbeatRuns.companyId, companyId),
++            eq(heartbeatRuns.agentId, lineageAgentId!),
++            or(
++              lt(heartbeatRuns.createdAt, run.createdAt),
++              and(
++                eq(heartbeatRuns.createdAt, run.createdAt),
++                lt(heartbeatRuns.id, originRunId),
++              ),
++            ),
++            sql`coalesce(${heartbeatRuns.contextSnapshot}->>'issueId', ${heartbeatRuns.contextSnapshot}->>'taskId') = ${issueId}`,
++          ),
++        )
++        .orderBy(desc(heartbeatRuns.createdAt), desc(heartbeatRuns.id))
++        .limit(1);
++      if (!previousRun) return [];
++      originRunId = previousRun.id;
++      continue;
++    }
+     if (
+       contextSource !== "issue.interaction.respond" &&
+       contextSource !== "issue.interaction.accept" &&
+@@ -9466,6 +9548,119 @@ export function issueService(db: Db) {
+       };
+     },
+ 
++    getWakeableParentAfterChildBlocked: async (
++      parentIssueId: string,
++      blockedChildIssueId: string,
++      options?: { unblockAction?: string | null },
++    ) => {
++      const parent = await db
++        .select({
++          id: issues.id,
++          conversationAgentId: issues.conversationAgentId,
++          assigneeAgentId: issues.assigneeAgentId,
++          status: issues.status,
++          companyId: issues.companyId,
++        })
++        .from(issues)
++        .where(eq(issues.id, parentIssueId))
++        .then((rows) => rows[0] ?? null);
++      // Intentionally wake even when the parent is `in_progress`, `in_review`,
++      // or `blocked` on dependencies so blocked child tasks never stall silently.
++      if (
++        !parent ||
++        parent.conversationAgentId ||
++        !parent.assigneeAgentId ||
++        ["backlog", "done", "cancelled"].includes(parent.status)
++      ) {
++        return null;
++      }
++
++      const children = await db
++        .select({
++          id: issues.id,
++          identifier: issues.identifier,
++          title: issues.title,
++          status: issues.status,
++          priority: issues.priority,
++          assigneeAgentId: issues.assigneeAgentId,
++          assigneeUserId: issues.assigneeUserId,
++          updatedAt: issues.updatedAt,
++        })
++        .from(issues)
++        .where(
++          and(
++            eq(issues.companyId, parent.companyId),
++            eq(issues.parentId, parentIssueId),
++          ),
++        )
++        .orderBy(asc(issues.issueNumber), asc(issues.createdAt));
++      if (children.length === 0) return null;
++
++      // Keep the blocked child inside the summary cap even when the parent has
++      // more than MAX_CHILD_COMPLETION_SUMMARIES direct children.
++      const selectedChildren = children.slice(0, MAX_CHILD_COMPLETION_SUMMARIES);
++      if (!selectedChildren.some((child) => child.id === blockedChildIssueId)) {
++        const blockedChild = children.find(
++          (child) => child.id === blockedChildIssueId,
++        );
++        if (blockedChild) {
++          selectedChildren.pop();
++          selectedChildren.push(blockedChild);
++        }
++      }
++      const childIdsForSummaries = selectedChildren.map((child) => child.id);
++      const commentRows =
++        childIdsForSummaries.length > 0
++          ? await db
++              .select({
++                issueId: issueComments.issueId,
++                body: issueComments.body,
++                createdAt: issueComments.createdAt,
++              })
++              .from(issueComments)
++              .where(
++                and(
++                  eq(issueComments.companyId, parent.companyId),
++                  inArray(issueComments.issueId, childIdsForSummaries),
++                  isNull(issueComments.deletedAt),
++                ),
++              )
++              .orderBy(desc(issueComments.createdAt), desc(issueComments.id))
++          : [];
++      const latestCommentByIssueId = new Map<string, string>();
++      for (const comment of commentRows) {
++        if (!latestCommentByIssueId.has(comment.issueId)) {
++          latestCommentByIssueId.set(comment.issueId, comment.body);
++        }
++      }
++      const unblockAction = options?.unblockAction?.trim() || null;
++      const childIssueSummaries: ChildIssueCompletionSummary[] =
++        selectedChildren.map((child) => {
++          const latestComment = latestCommentByIssueId.get(child.id);
++          const summarySource =
++            child.id === blockedChildIssueId
++              ? unblockAction && latestComment
++                ? `[Unblock action: ${unblockAction}] ${latestComment}`
++                : unblockAction
++                  ? `[Unblock action: ${unblockAction}]`
++                  : latestComment
++              : latestComment;
++          return {
++            ...child,
++            summary: truncateInlineSummary(summarySource),
++          };
++        });
++
++      return {
++        id: parent.id,
++        assigneeAgentId: parent.assigneeAgentId,
++        childIssueIds: children.map((child) => child.id),
++        childIssueSummaries,
++        childIssueSummaryTruncated:
++          children.length > childIssueSummaries.length,
++      };
++    },
++
+     createChild: async (parentIssueId: string, data: IssueChildCreateInput) => {
+       const parent = await db
+         .select()

@@ -11,7 +11,7 @@ import pytest
 import yaml
 
 from control_plane.delivery import reconcile
-from control_plane.host import cli, config, render
+from control_plane.host import cli, config, practices, render
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -97,6 +97,24 @@ def test_render_injects_campo_rules_skills_and_delivery_timer(tmp_path: Path) ->
     assert "Use existing tools before writing custom code" in lead_soul
     assert "Write in plain English" in lead_soul
     assert "Lead responsibilities" in lead_soul
+    assert "issue_child_blocked" in lead_soul
+    assert "issue_unblock_requested" in lead_soul
+
+    paperclip_skill = (
+        cfg.state_dir / "skills" / "campo-paperclip" / "SKILL.md"
+    ).read_text(encoding="utf-8")
+    assert "unblockDescriptor" in paperclip_skill
+
+    eng_profile = config.HermesProfile(
+        id="eng",
+        name="Engineer",
+        role="engineer",
+        port=8644,
+        model=cfg.hermes.profiles[0].model,
+    )
+    eng_soul = practices.compose_soul(eng_profile, include_campo_rules=True)
+    assert "unblockDescriptor" in eng_soul
+    assert "parent coordinator" in eng_soul
 
     rev_soul = (cfg.state_dir / "hermes" / "reviewer" / "SOUL.md").read_text(
         encoding="utf-8"
