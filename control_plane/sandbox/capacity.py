@@ -85,6 +85,24 @@ def forget_relay(command: list[str], paperclip: Path, names: list[str]) -> None:
     )
 
 
+def compose_command(paperclip: Path) -> list[str]:
+    # Compose reads JSON overlays as YAML. Use the same files and project as Ansible.
+    return [
+        "docker",
+        "compose",
+        "--project-name",
+        "campo-sandbox-paperclip",
+        "--project-directory",
+        str(paperclip),
+        "-f",
+        "upstream/docker/docker-compose.yml",
+        "-f",
+        "compose.yaml",
+        "-f",
+        "site.compose.yaml",
+    ]
+
+
 def deploy(  # noqa: PLR0913 -- the slot plus the placement it deploys
     private: Path,
     state: Path,
@@ -127,21 +145,7 @@ def deploy(  # noqa: PLR0913 -- the slot plus the placement it deploys
     names = [worker, f"{worker}-dashboard"]
     if zone == team.ZONE_RESEARCH:
         names += [relay.slot_service(uid), relay.server_service(uid)]
-    # Compose reads JSON overlays as YAML. Use the same files and project as Ansible.
-    command = [
-        "docker",
-        "compose",
-        "--project-name",
-        "campo-sandbox-paperclip",
-        "--project-directory",
-        str(paperclip),
-        "-f",
-        "upstream/docker/docker-compose.yml",
-        "-f",
-        "compose.yaml",
-        "-f",
-        "site.compose.yaml",
-    ]
+    command = compose_command(paperclip)
     waits = install_time.current()
     # The saved stack is only replaced below, so a relay the new private
     # placement drops is still defined here and can be removed with its own
