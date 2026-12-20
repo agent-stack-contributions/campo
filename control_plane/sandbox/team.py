@@ -1,15 +1,13 @@
 """Connect the sandbox lead, managed Hermes workers and the project repository."""
 
-import fcntl
 import json
 import secrets
-from collections.abc import Iterator
-from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
 from control_plane.sandbox import compute, experiments, paperclip_cli, relay, vault
+from control_plane.sandbox.deployment_lock import deployment_lock as deployment_lock
 from control_plane.sandbox.install_time import current as install_waits
 from control_plane.sandbox.services import (
     Api,
@@ -31,13 +29,6 @@ GATEWAY_PORT = 18642
 ZONE_PRIVATE = "private"
 ZONE_RESEARCH = "research"
 Slot = tuple[int, int, int]
-
-
-@contextmanager
-def deployment_lock(private: Path, *, blocking: bool = True) -> Iterator[None]:
-    with (private / "team-deployment.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
-        yield
 
 
 def entries(directory: Path, name: str) -> list[dict[str, Any]]:
