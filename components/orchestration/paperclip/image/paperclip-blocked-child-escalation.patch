@@ -1,8 +1,8 @@
 diff --git a/server/src/routes/issues.ts b/server/src/routes/issues.ts
-index 82ab3f09e..83945cb07 100644
+index 82ab3f09e..b15bee33a 100644
 --- a/server/src/routes/issues.ts
 +++ b/server/src/routes/issues.ts
-@@ -14068,9 +14068,47 @@ export function issueRoutes(
+@@ -14068,9 +14068,49 @@ export function issueRoutes(
              req.actor.type === "agent" &&
              req.actor.agentId !== owner.agentId
            ) {
@@ -28,7 +28,9 @@ index 82ab3f09e..83945cb07 100644
 +                  .then((rows) => rows[0] ?? null)
 +              : null;
 +            const effectiveParentId =
-+              updateFields.parentId ?? existing.parentId;
++              updateFields.parentId !== undefined
++                ? updateFields.parentId
++                : existing.parentId;
 +            const parentIssue = effectiveParentId
 +              ? await db
 +                  .select({ assigneeAgentId: issueRows.assigneeAgentId })
@@ -53,7 +55,7 @@ index 82ab3f09e..83945cb07 100644
            }
          } else if (owner !== "board" && "userId" in owner) {
            const member = await db
-@@ -14094,6 +14132,7 @@ export function issueRoutes(
+@@ -14094,6 +14134,7 @@ export function issueRoutes(
        }
        const enteringBlocked =
          existing.status !== "blocked" && updateFields.status === "blocked";
@@ -61,7 +63,7 @@ index 82ab3f09e..83945cb07 100644
        if (enteringBlocked) {
          const requestedBlockerIds = Array.isArray(req.body.blockedByIssueIds)
            ? [...new Set(req.body.blockedByIssueIds as string[])]
-@@ -14114,6 +14153,7 @@ export function issueRoutes(
+@@ -14114,6 +14155,7 @@ export function issueRoutes(
                .then((rows) => rows.length > 0))
            : (await svc.getDependencyReadiness(existing.id))
                .unresolvedBlockerCount > 0;
@@ -69,7 +71,7 @@ index 82ab3f09e..83945cb07 100644
          const [pendingInteraction, pendingApproval] = await Promise.all([
            db
              .select({ id: issueThreadInteractions.id })
-@@ -14613,28 +14653,60 @@ export function issueRoutes(
+@@ -14613,28 +14655,60 @@ export function issueRoutes(
          publishActivity(publication);
        await flushIssuePostCommitActions(postCommitIssueActions);
  
@@ -150,7 +152,7 @@ index 82ab3f09e..83945cb07 100644
          }
        }
  
-@@ -15741,6 +15813,54 @@ export function issueRoutes(
+@@ -15741,6 +15815,54 @@ export function issueRoutes(
              });
            }
          }
@@ -335,18 +337,29 @@ index ee9b3d2b3..544772b32 100644
      return verifiedToolReviewChatOrigin;
    return (
 diff --git a/server/src/services/heartbeat/queue.ts b/server/src/services/heartbeat/queue.ts
-index 018a3b0e3..c4b635b81 100644
+index 018a3b0e3..5e95cd297 100644
 --- a/server/src/services/heartbeat/queue.ts
 +++ b/server/src/services/heartbeat/queue.ts
-@@ -76,6 +76,7 @@ import {
+@@ -48,6 +48,7 @@ import {
+   authorizeFailedChatRunRetryWake,
+   FailedChatRunRetryAuthorizationError,
+   unadmittedChatWakeupCondition,
++  type DurableChatWakeupRequest,
+ } from "../durable-chat-wakeup.js";
+ import { agentService } from "../agents.js";
+ import { normalizeLegacyRunnerProvider } from "@paperclipai/adapter-utils";
+@@ -74,8 +75,10 @@ import {
+   agents,
+   agentWakeupRequests,
    activityLog,
++  chatActions,
    chatConversations,
    chatEndpoints,
 +  chatMessageLinks,
    companies,
    costEvents,
    environmentLeases,
-@@ -143,7 +144,7 @@ import {
+@@ -143,7 +146,7 @@ import {
    WORKSPACE_WORKTREE_REQUIRES_PROJECT_REMEDIATION,
  } from "../execution-workspace-policy.js";
  import { readContinuationAttempt } from "../recovery/index.js";
@@ -355,7 +368,7 @@ index 018a3b0e3..c4b635b81 100644
  import { withAgentStartLock } from "../agent-start-lock.js";
  import {
    evaluateAgentInvokability,
-@@ -367,6 +368,164 @@ function readNonEmptyString(value: unknown): string | null {
+@@ -367,6 +370,231 @@ function readNonEmptyString(value: unknown): string | null {
  }
  
  /** Queue admission and dispatch share the service lifecycle callbacks and execution ownership. */
@@ -374,9 +387,11 @@ index 018a3b0e3..c4b635b81 100644
 +        mode: "enqueue";
 +        companyId: string;
 +        issueId: string;
++        agentId: string;
 +        source: string;
 +        triggerDetail: string | null;
 +        reason: string | null;
++        durableChatRequest: DurableChatWakeupRequest | null;
 +        contextSnapshot: Record<string, unknown> | null | undefined;
 +      }
 +    | {
@@ -398,6 +413,16 @@ index 018a3b0e3..c4b635b81 100644
 +  ) {
 +    return true;
 +  }
++  const runMatch =
++    input.mode === "claim"
++      ? input.wakeupRequestId
++        ? or(
++            eq(agentWakeupRequests.id, input.wakeupRequestId),
++            eq(agentWakeupRequests.runId, input.runId),
++            sql`${agentWakeupRequests.payload}->>'coalescedIntoWakeupRequestId' = ${input.wakeupRequestId}`,
++          )
++        : eq(agentWakeupRequests.runId, input.runId)
++      : null;
 +  const sourceStr =
 +    typeof context?.source === "string" ? context.source.trim() : "";
 +  const mutationStr =
@@ -405,6 +430,44 @@ index 018a3b0e3..c4b635b81 100644
 +  if (sourceStr.startsWith("chat:") || mutationStr === "chat_message_received") {
 +    const commentId = deriveCommentId(context);
 +    if (!commentId || !isUuidLike(commentId)) return false;
++    if (input.mode === "enqueue") {
++      // Require the server-only durable chat wakeup capability (already bound
++      // and authorized before this check) so a manual wakeup cannot bypass
++      // dependency blocking by replaying an older inbound commentId.
++      if (
++        !input.durableChatRequest ||
++        input.durableChatRequest.issueId !== input.issueId ||
++        input.durableChatRequest.commentId !== commentId ||
++        input.durableChatRequest.agentId !== input.agentId
++      ) {
++        return false;
++      }
++    } else {
++      const [chatWake] = await dbOrTx
++        .select({ id: agentWakeupRequests.id })
++        .from(agentWakeupRequests)
++        .innerJoin(
++          chatActions,
++          and(
++            eq(chatActions.id, agentWakeupRequests.id),
++            eq(chatActions.companyId, input.companyId),
++            eq(chatActions.kind, "inbound_wakeup"),
++            sql`${chatActions.payload}->>'issueId' = ${input.issueId}`,
++            sql`${chatActions.payload}->>'commentId' = ${commentId}`,
++            sql`${chatActions.payload}->>'agentId' = ${input.agentId}`,
++          ),
++        )
++        .where(
++          and(
++            eq(agentWakeupRequests.companyId, input.companyId),
++            eq(agentWakeupRequests.agentId, input.agentId),
++            runMatch!,
++            ne(agentWakeupRequests.status, "skipped"),
++          ),
++        )
++        .limit(1);
++      if (!chatWake) return false;
++    }
 +    const [inboundLink] = await dbOrTx
 +      .select({ id: chatMessageLinks.id })
 +      .from(chatMessageLinks)
@@ -460,49 +523,66 @@ index 018a3b0e3..c4b635b81 100644
 +  ) {
 +    return false;
 +  }
-+  const [wakeRow] = await dbOrTx
-+    .select({
-+      id: agentWakeupRequests.id,
-+      payload: agentWakeupRequests.payload,
-+    })
-+    .from(agentWakeupRequests)
-+    .where(
-+      and(
-+        eq(agentWakeupRequests.companyId, input.companyId),
-+        eq(agentWakeupRequests.agentId, input.agentId),
-+        input.wakeupRequestId
-+          ? eq(agentWakeupRequests.id, input.wakeupRequestId)
-+          : eq(agentWakeupRequests.runId, input.runId),
-+        eq(agentWakeupRequests.source, "automation"),
-+        eq(agentWakeupRequests.triggerDetail, "system"),
-+        or(
-+          eq(agentWakeupRequests.reason, wakeReason),
++  const blockedChildIssueId =
++    wakeReason === "issue_child_blocked"
++      ? typeof context?.blockedChildIssueId === "string"
++        ? context.blockedChildIssueId.trim()
++        : ""
++      : "";
++  if (
++    wakeReason === "issue_child_blocked" &&
++    (!blockedChildIssueId || !isUuidLike(blockedChildIssueId))
++  ) {
++    return false;
++  }
++  const reasonMatch =
++    wakeReason === "issue_child_blocked"
++      ? or(
++          eq(agentWakeupRequests.reason, "issue_child_blocked"),
 +          and(
 +            inArray(agentWakeupRequests.reason, [
 +              "issue_execution_deferred",
 +              "issue_execution_promoted",
 +            ]),
-+            sql`${agentWakeupRequests.payload}->'_paperclipWakeContext'->>'wakeReason' = ${wakeReason}`,
++            sql`${agentWakeupRequests.payload}->'_paperclipWakeContext'->>'wakeReason' = 'issue_child_blocked'`,
 +          ),
-+        ),
++          eq(agentWakeupRequests.reason, "issue_execution_same_name"),
++        )
++      : or(
++          eq(agentWakeupRequests.reason, "issue_unblock_requested"),
++          and(
++            inArray(agentWakeupRequests.reason, [
++              "issue_execution_deferred",
++              "issue_execution_promoted",
++            ]),
++            sql`${agentWakeupRequests.payload}->'_paperclipWakeContext'->>'wakeReason' = 'issue_unblock_requested'`,
++          ),
++          and(
++            eq(agentWakeupRequests.reason, "issue_execution_same_name"),
++            sql`${agentWakeupRequests.idempotencyKey} like ${`issue-unblock:${input.issueId}:%`}`,
++          ),
++        );
++  const [wakeRow] = await dbOrTx
++    .select({ id: agentWakeupRequests.id })
++    .from(agentWakeupRequests)
++    .where(
++      and(
++        eq(agentWakeupRequests.companyId, input.companyId),
++        eq(agentWakeupRequests.agentId, input.agentId),
++        runMatch!,
++        eq(agentWakeupRequests.source, "automation"),
++        eq(agentWakeupRequests.triggerDetail, "system"),
++        reasonMatch,
 +        ne(agentWakeupRequests.status, "skipped"),
 +        sql`${agentWakeupRequests.payload}->>'issueId' = ${input.issueId}`,
++        wakeReason === "issue_child_blocked"
++          ? sql`${agentWakeupRequests.payload}->>'blockedChildIssueId' = ${blockedChildIssueId}`
++          : undefined,
 +      ),
 +    )
 +    .limit(1);
 +  if (!wakeRow) return false;
 +  if (wakeReason === "issue_unblock_requested") return true;
-+  const blockedChildIssueId =
-+    typeof context?.blockedChildIssueId === "string"
-+      ? context.blockedChildIssueId.trim()
-+      : "";
-+  if (
-+    !blockedChildIssueId ||
-+    !isUuidLike(blockedChildIssueId) ||
-+    wakeRow.payload?.blockedChildIssueId !== blockedChildIssueId
-+  ) {
-+    return false;
-+  }
 +  const [child] = await dbOrTx
 +    .select({ id: issues.id })
 +    .from(issues)
@@ -520,7 +600,7 @@ index 018a3b0e3..c4b635b81 100644
  export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDependencies) {
    const {
      setRunStatus,
-@@ -1112,10 +1271,15 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
+@@ -1112,10 +1340,15 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
        const unresolvedBlockerCount = readiness?.unresolvedBlockerCount ?? 0;
        if (
          unresolvedBlockerCount > 0 &&
@@ -540,7 +620,7 @@ index 018a3b0e3..c4b635b81 100644
        ) {
          await cancelQueuedRunForBlockedDependencies(
            run,
-@@ -3522,10 +3686,15 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
+@@ -3522,10 +3755,17 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
            const blockedInteractionWake =
              dependencyReadiness &&
              !dependencyReadiness.isDependencyReady &&
@@ -552,9 +632,11 @@ index 018a3b0e3..c4b635b81 100644
 +              mode: "enqueue",
 +              companyId: issue.companyId,
 +              issueId: issue.id,
++              agentId,
 +              source,
 +              triggerDetail,
 +              reason,
++              durableChatRequest: durableRequest ?? null,
 +              contextSnapshot: enrichedContextSnapshot,
 +            }));
  
@@ -606,7 +688,7 @@ index 3a10bcb08..2ad93e8b9 100644
          incomingSource === "issue.blockers_resolved") &&
          readNonEmptyString(incoming.wakeReason) === "issue_blockers_resolved" &&
 diff --git a/server/src/services/issues.ts b/server/src/services/issues.ts
-index 5bab46892..7a5adb91d 100644
+index 5bab46892..161671585 100644
 --- a/server/src/services/issues.ts
 +++ b/server/src/services/issues.ts
 @@ -159,6 +159,7 @@ import { getDefaultCompanyGoal } from "./goals.js";
@@ -617,7 +699,7 @@ index 5bab46892..7a5adb91d 100644
    isChildCompletionWakeContext,
    isExternalChatPresentationContext,
    LEGACY_WITHHELD_RUN_COMMENT,
-@@ -1446,6 +1447,87 @@ export async function resolveChatOriginPublicationBindings(
+@@ -1446,6 +1447,88 @@ export async function resolveChatOriginPublicationBindings(
        originRunId = previousRun.id;
        continue;
      }
@@ -652,6 +734,7 @@ index 5bab46892..7a5adb91d 100644
 +                ]),
 +                sql`${agentWakeupRequests.payload}->'_paperclipWakeContext'->>'wakeReason' = 'issue_child_blocked'`,
 +              ),
++              eq(agentWakeupRequests.reason, "issue_execution_same_name"),
 +            ),
 +            ne(agentWakeupRequests.status, "skipped"),
 +            sql`${agentWakeupRequests.payload}->>'issueId' = ${issueId}`,
@@ -705,7 +788,7 @@ index 5bab46892..7a5adb91d 100644
      if (
        contextSource !== "issue.interaction.respond" &&
        contextSource !== "issue.interaction.accept" &&
-@@ -9466,6 +9548,119 @@ export function issueService(db: Db) {
+@@ -9466,6 +9549,119 @@ export function issueService(db: Db) {
        };
      },
  
