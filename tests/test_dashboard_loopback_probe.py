@@ -20,6 +20,9 @@ GATED, UNGATED, LEAKY_API, GATEWAY = "gated", "ungated", "leaky-api", "gateway"
 SLOW_ROOT, HEADLESS, BIG_PAGE = "slow-root", "headless", "big-page"
 # Gated, but the token leaks in a response header or on the /login page.
 HEADER_LEAK, LOGIN_LEAK = "header-leak", "login-leak"
+# Gated, but the /login redirect carries the token in its query string, or "/"
+# hands an unauthenticated caller a session cookie.
+QUERY_LEAK, COOKIE_LEAK = "query-leak", "cookie-leak"
 # Listens but answers like neither a gateway nor a Dashboard.
 STRANGER = "stranger"
 # Short limits keep the failure tests fast. They scale with each other, not with
@@ -58,10 +61,14 @@ def dashboard(mode: str, path: str) -> Answer:
 
 def page(mode: str, path: str) -> Answer:
     """A page (not an API) from a gated or ungated stand-in Dashboard."""
-    if mode in (GATED, SLOW_ROOT, HEADER_LEAK, LOGIN_LEAK):
+    if mode in (GATED, SLOW_ROOT, HEADER_LEAK, LOGIN_LEAK, QUERY_LEAK, COOKIE_LEAK):
         if path == "/login":
             return 200, PAGE.format(TOKEN_JS if mode == LOGIN_LEAK else "", "true"), {}
         headers = {"Location": "/login?next=/"}
+        if mode == QUERY_LEAK:
+            headers["Location"] = f"/login?token={FAKE_TOKEN}"
+        if mode == COOKIE_LEAK:
+            headers["Set-Cookie"] = f"hermes_session={FAKE_TOKEN}; HttpOnly"
         if mode == HEADER_LEAK:
             headers["X-Debug-Auth"] = f"Bearer {FAKE_TOKEN}"
         return 302, "", headers
@@ -177,7 +184,18 @@ def test_nothing_listening(capsys: Capture) -> None:
         sock.bind((probe.HOST, 0))
         closed = sock.getsockname()[1]
     assert run(capsys, closed)[0] == probe.EXIT_NOTHING
-    assert run(capsys, closed, "--expect-idle")[0] == 0
+    # An idle sandbox still has slot gateways, so an empty range under --expect-idle
+    # means the probe can't see the slot loopback. It must not pass.
+    assert run(capsys, closed, "--expect-idle")[0] == probe.EXIT_NOTHING
+
+
+@pytest.mark.parametrize(
+    ("first", "last"), [("18699", "18642"), ("0", "0"), ("70000", "70001")]
+)
+def test_empty_or_invalid_range_is_rejected(first: str, last: str) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        probe.main(["--first", first, "--last", last, "--expect-idle"])
+    assert exit_info.value.code == 2  # argparse usage error
 
 
 @pytest.mark.parametrize(
@@ -187,6 +205,9 @@ def test_nothing_listening(capsys: Capture) -> None:
         ('window.__HERMES_SESSION_TOKEN__="";', False),
         ('{"token": "' + "b" * 32 + '"}', True),
         ("Authorization: Bearer " + "c" * 40, True),
+        ("Location: /login?token=" + "d" * 43, True),
+        ("token=" + "e" * 43, True),
+        ("token=short&next=/", False),
         ('{"token": "short"}', False),
         ("window.__HERMES_AUTH_REQUIRED__=true;", False),
     ],
@@ -237,7 +258,12 @@ def test_unclassified_listener_is_inconclusive_not_a_pass(
 
 @pytest.mark.parametrize(
     ("mode", "shape"),
-    [(HEADER_LEAK, "bearer-value"), (LOGIN_LEAK, "session-token-in-page")],
+    [
+        (HEADER_LEAK, "bearer-value"),
+        (LOGIN_LEAK, "session-token-in-page"),
+        (QUERY_LEAK, "token-field"),
+        (COOKIE_LEAK, "set-cookie"),
+    ],
 )
 def test_token_in_header_or_on_redirect_target_is_found(
     serve: Serve, capsys: Capture, mode: str, shape: str

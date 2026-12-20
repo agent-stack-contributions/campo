@@ -10,15 +10,18 @@ of the pattern that matched straight away, and no request carries a credential.
     python3 qualification/probes/dashboard_loopback.py --expect-idle
 
 Exit codes, the first that applies wins:
-  1  exposure found (a token-shaped value in a response, or a private API answering
-     without auth) or, with `--expect-idle`, a Dashboard is listening;
+  1  exposure found (a token-shaped value in a response, a Set-Cookie given to a
+     caller without credentials, or a private API answering without auth) or, with `--expect-idle`, a Dashboard is listening;
   4  inconclusive: a listening port is neither a confirmed gateway (`/health` 200)
      nor a confirmed Dashboard (`/api/status` 200 JSON, or "/" shows the Hermes
      bootstrap or redirects to /login), a request failed (timeout, reset, bad HTTP)
      or a body was cut off at MAX_BODY, so the probe cannot say that port exposes
      nothing;
-  3  no port in the range is listening, so nothing was checked (not with
-     `--expect-idle`, where an empty range is the expected result);
+  3  nothing was checked: no port in the range is listening or, with
+     `--expect-idle`, no slot gateway answered either. An idle sandbox still has its
+     slot gateways listening, so an empty range there means the probe ran somewhere
+     that can't see the slot loopback (the host, another network namespace), not
+     that no Dashboard is listening;
   0  every listening port was classified and fully read, and none exposes anything.
 
 What a pass does not cover (see also the README):
@@ -72,10 +75,17 @@ PRIVATE = ("/api/config", "/api/env", "/api/auth/me", "/api/sessions", "/api/mod
 # probe uses it to recognise a Dashboard and records its status for context.
 STATUS = "/api/status"
 EXIT_EXPOSED, EXIT_NOTHING, EXIT_INCONCLUSIVE = 1, 3, 4
+# The probe sends no credentials, so a session cookie handed to it is a credential
+# given to anyone on the loopback, whatever the cookie is called. The value is never
+# read; the header name alone is reported.
+SET_COOKIE = "set-cookie"
+MAX_PORT = 65535
 HTTP_OK = 200
 HTTP_SUCCESS = range(200, 300)
 # A session token is a long random string. 20 characters rules out booleans,
-# placeholders and short identifiers. A secret shorter than 20 characters, or one
+# placeholders and short identifiers. Quotes around the value are optional, so a
+# `token=...` in a redirect query string or a header is found as well as a JSON or
+# JS field. A secret shorter than 20 characters, or one
 # under a field name not listed here, is not reported. Hermes session tokens are
 # 43 characters (token_urlsafe(32)), so they are well clear of the threshold.
 TOKEN_SHAPES = {
@@ -84,7 +94,7 @@ TOKEN_SHAPES = {
     ),
     "token-field": re.compile(
         r"[\"']?(?:token|session_token|access_token|admin_token)[\"']?\s*[:=]\s*"
-        r"[\"']([A-Za-z0-9_\-.~+/=]{20,})[\"']",
+        r"[\"']?([A-Za-z0-9_\-.~+/=]{20,})",
         re.IGNORECASE,
     ),
     "bearer-value": re.compile(r"Bearer\s+([A-Za-z0-9_\-.~+/=]{20,})"),
@@ -161,7 +171,10 @@ def json_object(body: str) -> bool:
 
 
 def scan(headers: dict[str, str], body: str) -> list[str]:
-    return token_shapes(body + "\n" + "\n".join(headers.values()))
+    found = token_shapes(body + "\n" + "\n".join(headers.values()))
+    if SET_COOKIE in headers:
+        found.append(SET_COOKIE)
+    return found
 
 
 def classify(result: Port, headers: dict[str, str], body: str) -> None:
@@ -230,7 +243,10 @@ def verdict(results: list[Port], *, expect_idle: bool) -> int:
         return EXIT_EXPOSED
     if any(r.inconclusive for r in results):
         return EXIT_INCONCLUSIVE
-    if not results and not expect_idle:
+    # Also under --expect-idle: an idle sandbox still has its slot gateways, so an
+    # empty range means this ran where the slot loopback can't be seen. Any other
+    # listener without a gateway is a Dashboard (1) or unclassified (4) above.
+    if not results:
         return EXIT_NOTHING
     return 0
 
@@ -255,6 +271,9 @@ def main(argv: list[str] | None = None) -> int:
         help="fail if any Dashboard listens (on-demand Dashboards, CAM-523)",
     )
     args = parser.parse_args(argv)
+    # A reversed or out-of-range span would check no port and pass --expect-idle.
+    if not 1 <= args.first <= args.last <= MAX_PORT:
+        parser.error(f"need 1 <= --first <= --last <= {MAX_PORT}")
     results = [probe(p) for p in range(args.first, args.last + 1) if listening(p)]
     summary = {
         "range": [args.first, args.last],

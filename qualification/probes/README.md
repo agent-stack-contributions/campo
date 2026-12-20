@@ -34,14 +34,16 @@ answers like a Dashboard. Slot gateways still listen and don't count.
 
 Exit codes, the first that applies wins:
 
-- 1: exposure found (a token-shaped value, or a private API answering without
-  auth), or with `--expect-idle` a Dashboard is listening.
+- 1: exposure found (a token-shaped value, a `Set-Cookie` given to the caller
+  without credentials, or a private API answering without auth), or with
+  `--expect-idle` a Dashboard is listening.
 - 4: inconclusive. A listening port is neither a confirmed gateway nor a confirmed
   Dashboard, a request failed (timeout, reset, bad HTTP), or a body was longer than
   the scanned limit. The probe can't say that port exposes nothing, so it doesn't
   pass it.
-- 3: nothing listens in the range (only without `--expect-idle`, where an empty
-  range is the expected result).
+- 3: nothing was checked. No port in the range listens or, with `--expect-idle`,
+  no slot gateway answers either. An idle sandbox still has its gateways, so this
+  means the probe ran somewhere that can't see the slot loopback.
 - 0: every listening port was classified and read in full, and none exposes
   anything.
 
