@@ -16,6 +16,7 @@ from control_plane.sandbox.services import (
     sign_in_paperclip,
 )
 from control_plane.sandbox.settings import atomic_json
+from control_plane.sandbox.worker_limits import compose as worker_limits
 
 ORGANIZATION = "campo-team"
 FORGE_ORIGIN = "http://127.0.0.1:3300"
@@ -267,6 +268,7 @@ def register_services(  # noqa: PLR0913 -- deployment inputs plus shared-folder 
         "volumes": [f"{store}:/var/lib/hermes-slot"],
     }
     services[prefix] = {
+        **worker_limits(overlay),
         "extends": {
             "file": str(base.with_name("worker.compose.yml")),
             "service": "hermes",

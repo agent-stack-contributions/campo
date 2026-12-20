@@ -193,6 +193,7 @@ def load(
         network_zones,
         project_tools,
         routines,
+        worker_limits,
     )
     from control_plane.sandbox.models import model_plan
     from control_plane.sandbox.vault import files_settings
@@ -216,6 +217,7 @@ def load(
             "network_zones",
             "compute",
             "experiments",
+            "worker_limits",
             "vault",
             "files",
             "actions",
@@ -292,6 +294,7 @@ def load(
         **strict_flag(conf, "internet_access"),
         **zones,
         **compute.parse(conf, vm["cpus"], managed=bool(plan.get("model"))),
+        **worker_limits.parse(conf, managed=bool(plan.get("model"))),
         **experiments.parse(conf, managed=bool(plan.get("model"))),
         **(
             {"actions": actions.require_runner_host(actions.parse(conf["actions"]))}
@@ -352,7 +355,13 @@ def strict_flag(state: dict[str, Any], name: str) -> dict[str, Any]:
 
 def applied(state: dict[str, Any]) -> dict[str, Any]:
     """Return the canonical resolved configuration used to diff and apply state."""
-    from control_plane.sandbox import compute, experiments, network_zones, project_tools
+    from control_plane.sandbox import (
+        compute,
+        experiments,
+        network_zones,
+        project_tools,
+        worker_limits,
+    )
     from control_plane.sandbox.models import saved_route
     from control_plane.sandbox.vault import files_settings
     from control_plane.sandbox.vault import settings as vault_settings
@@ -388,6 +397,7 @@ def applied(state: dict[str, Any]) -> dict[str, Any]:
             managed=bool(config.get("model")),
         )
     )
+    config.update(worker_limits.parse(state, managed=bool(model)))
     config.update(experiments.parse(state, managed=bool(config.get("model"))))
     for field in ("agent_approvals", "actions", "delivery", "routing", "routines"):
         if field in state:

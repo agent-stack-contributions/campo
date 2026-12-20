@@ -12,6 +12,9 @@ The owner must approve the first public release.
   (remove it manually with `docker volume rm campo-sandbox-paperclip_slot-<uid>-store`
   after exporting if no longer needed). Later hires can reuse the freed ports, never the
   slot UID, and re-running `staff remove` is safe.
+- Limit each sandbox worker to 1536 MiB and 512 tasks by default. Wait for workers to
+  finish their runs before you run `campo sandbox apply`. The first apply after this
+  upgrade recreates every worker once. Later applies leave unchanged workers alone.
 - Add `forge.access` rules for teams that work in more than one Forgejo repository. Give
   agents developer or reviewer access by staffing role or identity. Campo checks and
   saves one credential for the approved repositories before it removes the old one.
