@@ -35,13 +35,19 @@ restarts for the update, capture container events in the guest:
 docker events --since 10m --filter type=container --format "{{.TimeNano}} {{.ID}} {{.Action}}"
 ```
 
-Stop the capture after apply finishes. Docker keeps only a short event history. If the
-trace misses the new Zulip container starting or any worker being recreated, repeat the
-run with an earlier capture. Match events to the full container IDs. Check that Zulip
-reports `health_status: healthy` before the first replacement worker is created. Record
-both timestamps, the apply result and the final service health. Check all 16 workers
-against the configured CPU and memory limits with `docker inspect`. Share only the
-relevant fields, not the full inspection output, which can include credentials.
+Stop the capture when apply ends. Docker keeps a short event history. If the trace
+lacks the Zulip start event or any worker creation event, start the capture sooner
+on the next run. Match events to the full container IDs. Check that Zulip reports
+`health_status: healthy` before Docker creates the first new worker. Record both
+timestamps, the apply result, and the final health of each service.
+
+For each of the 16 new workers, set `id` to its container ID. Check the memory
+limit in bytes and the task limit against `worker_limits` in the sandbox settings.
+Share these fields, not the full output. It can include credentials.
+
+```sh
+docker inspect --format "{{.Id}} {{.HostConfig.Memory}} {{.HostConfig.PidsLimit}}" "$id"
+```
 
 For the managed team path, the
 [managed-profile recipe](../components/agent-runtime/hermes/hire/README.md) has its own
