@@ -18,3 +18,4 @@ paperclip-chat-child-completion-origin.patch reporting-line
 paperclip-legacy-chat-completion.patch reporting-line
 paperclip-blocked-child-escalation.patch reporting-line
 paperclip-chat-workflow-origin-persistence.patch reporting-line
+paperclip-chat-workflow-publication-reliability.patch reporting-line
