@@ -308,7 +308,11 @@ def test_get_issue_document_normalizes_key_and_truncates_large_body(
     [
         "",
         "   ",
+        ".",
+        "..",
         "../secret",
+        "a.b",
+        "CAM-0",
         "CAM-1/docs",
         "CAM-1\\docs",
         "CAM-1?x=1",
@@ -321,6 +325,20 @@ def test_document_tools_reject_invalid_issue_refs(report_module, bad_issue):
         report_module["list_issue_documents"](bad_issue)
     with pytest.raises(ToolError, match="Invalid issue identifier"):
         report_module["get_issue_document"](bad_issue, "plan")
+
+
+def test_document_tools_accept_canonical_uuid_issue_ref(report_module, monkeypatch):
+    issue_uuid = "00000000-0000-4000-8000-000000000042"
+    seen: list[str] = []
+
+    def fake_urlopen(request, timeout):
+        seen.append(request.full_url)
+        return io.BytesIO(json.dumps([]).encode())
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    result = report_module["list_issue_documents"](issue_uuid)
+    assert seen == [f"http://paperclip.example.test/api/issues/{issue_uuid}/documents"]
+    assert result == {"issue": issue_uuid, "documents": []}
 
 
 @pytest.mark.parametrize(

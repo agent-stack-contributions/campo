@@ -17,6 +17,12 @@ server = MCPServer("Paperclip reporting", log_level="WARNING")
 
 # Matches Paperclip's `issueDocumentKeySchema` in packages/shared/src/validators/issue.ts.
 _DOCUMENT_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+# Allow only canonical Paperclip issue keys (`CAM-42`) or hyphenated UUIDs so
+# dot segments (`.` / `..`), paths, and query characters never reach request URLs.
+_ISSUE_KEY_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]*-[1-9][0-9]*$")
+_UUID_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
 # Cap returned document bodies at 256 KiB so a large artifact cannot exhaust a
 # reviewer's context window while keeping normal evidence reports intact. Allow
 # extra wire headroom so valid JSON envelopes around a large body parse cleanly
@@ -155,16 +161,12 @@ def report_error(output: str, requested_status: str) -> str:
 def _validate_issue_ref(issue: str) -> str:
     if not isinstance(issue, str) or any(ch in issue for ch in ("\n", "\r", "\x00")):
         raise ToolError(
-            "Invalid issue identifier. Supply a Paperclip issue ID or UUID without paths or whitespace."
+            "Invalid issue identifier. Supply a Paperclip issue key (for example CAM-42) or UUID."
         )
     cleaned = issue.strip()
-    if (
-        not cleaned
-        or ".." in cleaned
-        or any(ch.isspace() or ch in ("/", "\\", "?", "#") for ch in cleaned)
-    ):
+    if not (_ISSUE_KEY_RE.fullmatch(cleaned) or _UUID_RE.fullmatch(cleaned)):
         raise ToolError(
-            "Invalid issue identifier. Supply a Paperclip issue ID or UUID without paths or whitespace."
+            "Invalid issue identifier. Supply a Paperclip issue key (for example CAM-42) or UUID."
         )
     return cleaned
 
@@ -224,7 +226,11 @@ def _truncate_utf8(text: str, limit: int) -> tuple[str, bool]:
 
 @server.tool()  # type: ignore[untyped-decorator]
 def list_issue_documents(issue: str) -> dict[str, object]:
-    """List documents attached to a Paperclip issue you are permitted to read."""
+    """List documents attached to an issue readable by this profile's task_bridge key.
+
+    Paperclip scopes `task_bridge` credentials (`PAPERCLIP_BRIDGE_API_KEY`) to
+    issues assigned to or created by this profile.
+    """
     issue_ref = _validate_issue_ref(issue)
     encoded_issue = urllib.parse.quote(issue_ref, safe="")
     payload = _read_paperclip_json(
@@ -249,7 +255,11 @@ def list_issue_documents(issue: str) -> dict[str, object]:
 
 @server.tool()  # type: ignore[untyped-decorator]
 def get_issue_document(issue: str, key: str) -> dict[str, object]:
-    """Read one document from a Paperclip issue you are permitted to read."""
+    """Read one document from an issue readable by this profile's task_bridge key.
+
+    Paperclip scopes `task_bridge` credentials (`PAPERCLIP_BRIDGE_API_KEY`) to
+    issues assigned to or created by this profile.
+    """
     issue_ref = _validate_issue_ref(issue)
     doc_key = _validate_document_key(key)
     encoded_issue = urllib.parse.quote(issue_ref, safe="")
