@@ -17,6 +17,7 @@ from control_plane.sandbox import (
     bundle,
     cache,
     compute,
+    dashboard_lease,
     delivery,
     experiments,
     file_checks,
@@ -356,12 +357,13 @@ def stage_upgrade(request: dict[str, Any]) -> None:  # noqa: PLR0915 -- ordered 
     configure_packages(request)
     compute.reconcile(install.ROOT, install.PRIVATE, install.STATE, vars_, request)
     experiments.apply_and_provision(install.PRIVATE, install.STATE, request)
-    install.play(
-        vars_,
-        "deploy",
-        tools=tools,
-        inventory=install.PRIVATE / "upgrade.json",
-    )
+    with dashboard_lease.maintenance(install.PRIVATE, install.STATE):
+        install.play(
+            vars_,
+            "deploy",
+            tools=tools,
+            inventory=install.PRIVATE / "upgrade.json",
+        )
     compute.pending(install.PRIVATE).unlink(missing_ok=True)
     experiments.finish_apply(install.PRIVATE)
     if model:

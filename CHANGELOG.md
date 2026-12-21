@@ -8,6 +8,17 @@ The owner must approve the first public release.
   a teammate. Preflight and apply name an invalid key and suggest a valid one before
   any changes. Provider model names such as `qwen3:8b` stay unchanged.
 
+- Treat exit code 255 from `campo sandbox apply`'s guest power-off as the expected SSH
+  disconnect when the guest stops, so the snapshot step no longer fails after systemd
+  drops the SSH service. Other exit codes and a stop that times out still fail.
+- Make `campo sandbox staff remove` tear down a retired worker slot instead of leaving
+  its containers idle. After the teammate reaches `terminated`, Campo removes the
+  `slot-<uid>`, `slot-<uid>-dashboard`, `slot-<uid>-store` and relay containers, drops
+  their Compose entries, deletes their `supervisor` and `relay-sockets` volumes, token
+  files and relay configs, and keeps the `slot-<uid>-store` profile archive for audit
+  (remove it manually with `docker volume rm campo-sandbox-paperclip_slot-<uid>-store`
+  after exporting if no longer needed). Later hires can reuse the freed ports, never the
+  slot UID, and re-running `staff remove` is safe.
 - Add `forge.access` rules for teams that work in more than one Forgejo repository. Give
   agents developer or reviewer access by staffing role or identity. Campo checks and
   saves one credential for the approved repositories before it removes the old one.
