@@ -304,7 +304,9 @@ def reconcile(
     default = directory.parent / "model-key"
     default_key = default.read_text().strip() if default.is_file() else None
     for agent in api.call(f"/api/companies/{policy['companyId']}/agents"):
-        if not is_managed(agent) or agent["lifecycleState"] == "terminated":
+        # Paused identities stay paused (1-identity-1-model evaluation history),
+        # so skip them on apply instead of failing the upgrade waiting for ready.
+        if not is_managed(agent) or agent["lifecycleState"] in ("terminated", "paused"):
             continue
         identity = seeded_identity(agent, seeds)
         role = declared.get(identity, staffing.PEER_ROLE) if identity else None

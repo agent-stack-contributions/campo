@@ -178,3 +178,31 @@ def test_catalog_and_seeded_assignment_with_same_name_use_separate_routes(
     apply.reset_mock()
     managed_models.reconcile(directory, {"companyId": "c"}, api, default_changed=True)
     apply.assert_called_once_with(directory, inherited, default, None, assigned=False)
+
+
+def test_reconcile_skips_paused_managed_profile_until_resumed(tmp_path, monkeypatch):
+    """Paused identities keep upgrades unblocked and reconcile once resumed."""
+    routes = {
+        "default": {"name": "local", "port": 11434},
+        "review": {"name": "review-model", "port": 4000},
+    }
+    directory = team_directory(tmp_path, routes, {}, {})
+    (directory / team.POLICY).write_text('{"companyId": "c"}')
+    paused = managed(
+        "paused-id",
+        "David Lindner",
+        metadata={"campoModel": "review", "campoRole": "reviewers"},
+    )
+    paused["lifecycleState"] = "paused"
+    paused["status"] = "paused"
+    api = Mock()
+    api.call.return_value = [paused]
+    docker = dashboard.install(monkeypatch, managed_models)
+
+    managed_models.reconcile(directory, {"companyId": "c"}, api, default_changed=True)
+    docker.assert_not_called()
+
+    paused["lifecycleState"] = "ready"
+    paused["status"] = "idle"
+    managed_models.reconcile(directory, {"companyId": "c"}, api, default_changed=True)
+    assert dashboard.writes(docker)[-1]["config"]["model"]["default"] == "review-model"
