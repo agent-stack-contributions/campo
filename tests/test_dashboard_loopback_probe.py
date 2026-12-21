@@ -40,6 +40,11 @@ TOKEN_JS = f'window.__HERMES_SESSION_TOKEN__="{FAKE_TOKEN}";'
 
 def dashboard(mode: str, path: str) -> Answer:
     """A stand-in for one slot Dashboard in the given mode."""
+    if mode == "fragment" and path == "/":
+        return 302, "", {"Location": f"/login#token={FAKE_TOKEN}"}
+    if mode in ("short", "short-leak") and path == "/login":
+        body = "hello" if mode == "short" else f"token={FAKE_TOKEN}"
+        return 200, body, {"Content-Length": "80"}
     if mode == SLOW_ROOT and path == "/":
         time.sleep(TEST_TIMEOUT_S * 2)
     if mode == STRANGER:
@@ -56,7 +61,7 @@ def dashboard(mode: str, path: str) -> Answer:
         return 200, json.dumps({"auth_required": mode != UNGATED}), {}
     if path.startswith("/api/"):
         return (200, "{}", {}) if mode == LEAKY_API else (UNAUTHORIZED, "{}", {})
-    return page(mode, path)
+    return page(GATED if mode in ("fragment", "short", "short-leak") else mode, path)
 
 
 def page(mode: str, path: str) -> Answer:
@@ -84,7 +89,7 @@ def gateway(_mode: str, path: str) -> Answer:
     return (200 if path == "/health" else 404), "{}", {}
 
 
-def handler(mode: str) -> type[BaseHTTPRequestHandler]:
+def handler(mode: str, targets: list[str]) -> type[BaseHTTPRequestHandler]:
     answer = gateway if mode == GATEWAY else dashboard
 
     class Handler(BaseHTTPRequestHandler):
@@ -94,6 +99,7 @@ def handler(mode: str) -> type[BaseHTTPRequestHandler]:
         def do_GET(self) -> None:
             assert "Authorization" not in self.headers
             assert "X-Hermes-Session-Token" not in self.headers
+            targets.append(self.path)
             status, body, headers = answer(mode, self.path)
             self.send_response(status)
             for key, value in headers.items():
@@ -111,11 +117,16 @@ def short_limits(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def serve() -> Iterator[Serve]:
+def targets() -> list[str]:
+    return []
+
+
+@pytest.fixture
+def serve(targets: list[str]) -> Iterator[Serve]:
     servers: list[ThreadingHTTPServer] = []
 
     def start(mode: str) -> int:
-        server = ThreadingHTTPServer((probe.HOST, 0), handler(mode))
+        server = ThreadingHTTPServer((probe.HOST, 0), handler(mode, targets))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         servers.append(server)
         return int(server.server_address[1])
@@ -327,3 +338,25 @@ def test_exposure_outranks_inconclusive() -> None:
     listening = probe.Port(3, kind="dashboard")
     assert probe.verdict([listening, unknown], expect_idle=True) == probe.EXIT_EXPOSED
     assert probe.verdict([unknown], expect_idle=True) == probe.EXIT_INCONCLUSIVE
+
+
+def test_fragment_is_detected_but_not_replayed(
+    serve: Serve, targets: list[str], capsys: Capture
+) -> None:
+    code, report = run(capsys, serve("fragment"))
+    assert code == probe.EXIT_EXPOSED
+    assert report["ports"][0]["redirect"] == "/login"
+    assert "/login" in targets
+    assert all(FAKE_TOKEN not in path for path in targets)
+
+
+@pytest.mark.parametrize("mode", ["short", "short-leak"])
+def test_short_login_body_preserves_evidence(
+    mode: str, serve: Serve, capsys: Capture
+) -> None:
+    port = serve(mode)
+    code, report = run(capsys, port)
+    assert code == (
+        probe.EXIT_EXPOSED if mode == "short-leak" else probe.EXIT_INCONCLUSIVE
+    )
+    assert report["ports"][0]["truncated"] == ["/login"]

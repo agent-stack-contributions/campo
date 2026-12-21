@@ -38,8 +38,9 @@ Exit codes, the first that applies wins:
   without credentials, or a private API answering without auth), or with
   `--expect-idle` a Dashboard is listening.
 - 4: inconclusive. A listening port is neither a confirmed gateway nor a confirmed
-  Dashboard, a request failed (timeout, reset, bad HTTP), or a body was longer than
-  the scanned limit. The probe can't say that port exposes nothing, so it doesn't
+  Dashboard, a request failed, the root redirected somewhere other than `/login`,
+  or a body exceeded the scan limit or ended before its declared length.
+  The probe can't say that port exposes nothing, so it doesn't
   pass it.
 - 3: nothing was checked. No port in the range listens or, with `--expect-idle`,
   no slot gateway answers either. An idle sandbox still has its gateways, so this

@@ -15,8 +15,8 @@ Exit codes, the first that applies wins:
   4  inconclusive: a listening port is neither a confirmed gateway (`/health` 200)
      nor a confirmed Dashboard (`/api/status` 200 JSON, or "/" shows the Hermes
      bootstrap or redirects to /login), a request failed (timeout, reset, bad HTTP)
-     or a body was cut off at MAX_BODY, so the probe cannot say that port exposes
-     nothing;
+     or the probe skipped an unsupported redirect or saw an incomplete body
+     (MAX_BODY limit or premature EOF);
   3  nothing was checked: no port in the range is listening or, with
      `--expect-idle`, no slot gateway answered either. An idle sandbox still has its
      slot gateways listening, so an empty range there means the probe ran somewhere
@@ -110,9 +110,9 @@ class Port:  # pylint: disable=too-many-instance-attributes  # one report row
     auth_required: str = "unknown"
     token_shaped: list[str] = field(default_factory=list)
     api: dict[str, int | str] = field(default_factory=dict)
-    # Path -> error name for every request that got no HTTP answer.
+    # Path -> error name for failed requests or unsupported redirects.
     failed: dict[str, str] = field(default_factory=dict)
-    # Paths whose body was longer than MAX_BODY and only partly scanned.
+    # Bodies cut short by MAX_BODY or premature EOF.
     truncated: list[str] = field(default_factory=list)
 
     @property
@@ -147,7 +147,7 @@ def get(port: int, path: str) -> tuple[int | str, dict[str, str], str, bool]:
     """GET without credentials and without following redirects.
 
     Returns the status (or the error name), the headers, at most MAX_BODY of the
-    body and whether the body went on past MAX_BODY.
+    body and whether the body was incomplete.
     """
     connection = http.client.HTTPConnection(HOST, port, timeout=TIMEOUT_S)
     try:
@@ -156,7 +156,10 @@ def get(port: int, path: str) -> tuple[int | str, dict[str, str], str, bool]:
         raw = response.read(MAX_BODY + 1)
         headers = {key.lower(): value for key, value in response.getheaders()}
         body = raw[:MAX_BODY].decode("utf-8", "replace")
-        return response.status, headers, body, len(raw) > MAX_BODY
+        # A bounded read can return early at EOF without raising IncompleteRead.
+        # http.client tracks remaining bytes for fixed-length bodies only.
+        cut = len(raw) > MAX_BODY or bool(response.length)
+        return response.status, headers, body, cut
     except (OSError, http.client.HTTPException) as error:
         return type(error).__name__, {}, "", False
     finally:
@@ -180,15 +183,20 @@ def scan(headers: dict[str, str], body: str) -> list[str]:
 def classify(result: Port, headers: dict[str, str], body: str) -> None:
     """Tell a slot gateway from a Dashboard by what it answers, not by port number."""
     location = headers.get("location", "")
-    if "__HERMES_" in body or "/login" in location:
+    # Scan the full header, but never report or request server-supplied text.
+    # Only Hermes login is known safe; other redirects leave a gap in coverage.
+    if location.partition("?")[0].partition("#")[0] == "/login":
+        result.redirect = "/login"
+    elif location:
+        result.redirect = "other"
+        result.failed["/"] = "UnsupportedRedirect"
+    if "__HERMES_" in body or result.redirect == "/login":
         result.kind = "dashboard"
     match = re.search(r"__HERMES_AUTH_REQUIRED__\s*=\s*(true|false)", body)
     if match:
         result.auth_required = match.group(1)
-    elif "/login" in location:
+    elif result.redirect == "/login":
         result.auth_required = "true"
-    # Only the path, so a query string can never carry anything sensitive out.
-    result.redirect = location.split("?", 1)[0]
 
 
 class Prober:
@@ -211,8 +219,8 @@ class Prober:
         result = self.result
         result.root, headers, body = self.fetch("/")
         classify(result, headers, body)
-        if result.redirect.startswith("/"):
-            self.fetch(result.redirect)
+        if result.redirect == "/login":
+            self.fetch("/login")
         # "/" alone misses a headless Dashboard (HERMES_SERVE_HEADLESS) and one whose
         # frontend isn't built: both answer 404 JSON on every page. `/api/status` is
         # public on every Dashboard and the slot gateway has no such route, so a JSON
