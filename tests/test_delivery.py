@@ -92,6 +92,8 @@ class Paperclip:
             self.find(path).update(body)
             return self.find(path)
         if body is None:
+            if route.endswith(("/agents", "/live-runs")):
+                return []
             if route.endswith("/comments"):
                 issue_id = route.split("/")[3]
                 return [{"body": text} for text in self.comments.get(issue_id, [])]

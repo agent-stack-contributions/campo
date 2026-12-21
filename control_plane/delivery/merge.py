@@ -28,14 +28,11 @@ run closes it. Setting `delivery.autonomous_merge: false` removes the timer.
 """
 
 import argparse
-import fnmatch
 import json
 import os
-import re
 import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
@@ -43,82 +40,23 @@ from control_plane.clients.forgejo import ForgejoClient, paginate
 from control_plane.clients.http import ClientError
 from control_plane.clients.paperclip import Call, paperclip_from_env
 from control_plane.delivery import board, states
+from control_plane.delivery.policy import OWNER_GATED as OWNER_GATED
+from control_plane.delivery.policy import gated as gated
+from control_plane.delivery.policy import glob_regex as glob_regex
+from control_plane.delivery.policy import owner_gated_from as owner_gated_from
+from control_plane.delivery.policy import touched as touched
 
 LIMIT = 100
 
 # The Forgejo account that lands pull requests. It never approves.
 MERGER = "campo-merge"
 BRANCH = "main"
-# ADR-001 decision 2: only the owner may land a change to these paths.
-OWNER_GATED = (
-    ".forgejo/**",
-    "config/catalog/**",
-    "qualification/quality/**",
-    "mise.toml",
-    "pyproject.toml",
-    "deploy/**",
-)
 # Minutes a head of `main` may go without a `campo/check` before merging pauses.
 MAIN_CHECK_TIMEOUT = 30.0
 PAUSE_PREFIX = "main-red@"
 # `campo sandbox repo sync` proposes `campo-sync/<sha>` and lands it itself with a
 # fast-forward (`sandbox.forge.advance`). A merge commit here would break that sync.
 SYNC_PREFIX = "campo-sync/"
-
-
-def glob_regex(glob: str) -> str:
-    """The anchored regular expression Forgejo's CODEOWNERS reads for one glob.
-
-    Forgejo matches CODEOWNERS patterns as regular expressions, not gitignore
-    globs, so `docs/**` has to be written `^docs/.*`.
-    """
-    if glob.endswith("/**"):
-        return "^" + re.escape(glob[:-3]) + "/.*"
-    return "^" + re.escape(glob) + "$"
-
-
-def gated(path: str, globs: tuple[str, ...] = OWNER_GATED) -> bool:
-    """Whether a repository path is owner-gated. `dir/**` covers everything below."""
-    clean = path.lstrip("/")
-    for glob in globs:
-        if glob.endswith("/**"):
-            if clean.startswith(glob[:-2]):
-                return True
-        elif fnmatch.fnmatchcase(clean, glob):
-            return True
-    return False
-
-
-def touched(
-    files: list[dict[str, Any]], globs: tuple[str, ...] = OWNER_GATED
-) -> list[str]:
-    """The owner-gated paths a pull request changes: new and old path of a rename."""
-    found: list[str] = []
-    for row in files:
-        for name in (row.get("filename"), row.get("previous_filename")):
-            if name and gated(str(name), globs) and str(name) not in found:
-                found.append(str(name))
-    return found
-
-
-def owner_gated_from(path: str) -> tuple[str, ...]:
-    """The operator's owner-gated globs, read from the sandbox's mode-600 file.
-
-    `delivery.owner_gated` names the paths only the owner may merge, so a project
-    can gate its own lock file. The list can be long and `_argument` rejects `*`,
-    so it arrives as JSON rather than on the command line. A missing or malformed
-    file is an error: silently falling back to Campo's own list would stop gating
-    the project's dependency lock. `.forgejo/**` is always gated, whatever the
-    file says, because it holds the workflow that chooses the check command.
-    """
-    globs = json.loads(Path(path).read_text())
-    if not isinstance(globs, list) or not all(
-        isinstance(glob, str) and glob for glob in globs
-    ):
-        raise ValueError(f"{path} must be a JSON list of path globs")
-    if OWNER_GATED[0] not in globs:
-        return (OWNER_GATED[0], *globs)
-    return tuple(globs)
 
 
 @dataclass(frozen=True)
@@ -134,15 +72,26 @@ def _login(row: dict[str, Any]) -> str:
 
 
 def _verdicts(reviews: list[dict[str, Any]], head: str) -> list[dict[str, Any]]:
-    """Reviews that record a live verdict on exactly this head, any author."""
-    return [
-        row
-        for row in reviews
-        if row.get("state") in states.VERDICTS
-        and not row.get("dismissed")
-        and not row.get("stale")
-        and row.get("commit_id") == head
-    ]
+    """Latest live verdict per reviewer on this head (CAM-603).
+
+    Forgejo 15 leaves a reviewer's earlier `REQUEST_CHANGES` row undismissed
+    even after the same reviewer submits `APPROVED` on the same commit, so
+    delivery collapses per reviewer by `states.verdict_key`.
+    """
+    latest: dict[str, dict[str, Any]] = {}
+    for row in reviews:
+        if (
+            row.get("state") not in states.VERDICTS
+            or row.get("dismissed")
+            or row.get("stale")
+            or row.get("commit_id") != head
+        ):
+            continue
+        who = _login(row)
+        prev = latest.get(who)
+        if prev is None or states.verdict_key(row) > states.verdict_key(prev):
+            latest[who] = row
+    return list(latest.values())
 
 
 def _shape(pull: dict[str, Any], repository: str, merger: str, branch: str) -> str:
@@ -172,36 +121,43 @@ def _judged(
     merger: str,
     *,
     owner_pending: bool,
+    inactive_reviewers: frozenset[str] | None = frozenset(),
 ) -> str:
     """Why the reviews on the head do not allow a merge; else ''."""
+    if inactive_reviewers is None:
+        return "cannot verify reviewer status in Paperclip"
     head, author = states.head_of(pull), states.author(pull)
     verdicts = _verdicts(reviews, head)
     if any(row.get("state") == "REQUEST_CHANGES" for row in verdicts):
         return "a live review asks for changes"
     # Forgejo 15 keeps a reviewer in `requested_reviewers` even after they post
     # an APPROVED review on the head; only unfulfilled requests block merging.
+    # Require an active independent approval before waiving paused reviewers (CAM-601).
     approved_logins = {
         _login(row) for row in verdicts if row.get("state") == "APPROVED"
     }
+    active_approvers = {
+        login
+        for login in approved_logins
+        if login not in inactive_reviewers and states.independent(login, author, merger)
+    }
+    # Sandbox autonomous-merge policy (docs/forgejo-delivery.md): non-owner-gated
+    # PRs on the sandbox Forgejo land on one active independent peer approval
+    # plus green `campo/check`; owner-gated paths still require `@owner` via
+    # `.forgejo/CODEOWNERS` + `block_on_official_review_requests`. Public GitHub
+    # keeps its own separate maintainer + automated-reviewer gate.
+    if not active_approvers:
+        return f"no independent approval stands on {head}"
     pending_reviewers = [
         row
         for row in (pull.get("requested_reviewers") or [])
         if str(row.get("login") or "") not in approved_logins
+        and str(row.get("login") or "") not in inactive_reviewers
         and not (owner_pending and row.get("login") == "owner")
     ]
     if pending_reviewers or pull.get("requested_reviewers_teams"):
         return "an official review request is still open"
-    # Sandbox autonomous-merge policy (docs/forgejo-delivery.md): non-owner-gated
-    # PRs on the sandbox Forgejo intentionally land on one independent peer
-    # approval plus green `campo/check`; owner-gated paths additionally require
-    # `@owner` via `.forgejo/CODEOWNERS` + `block_on_official_review_requests`.
-    # Public GitHub keeps its own separate maintainer + automated-reviewer gate.
-    for row in verdicts:
-        if row.get("state") == "APPROVED" and states.independent(
-            _login(row), author, merger
-        ):
-            return ""
-    return f"no independent approval stands on {head}"
+    return ""
 
 
 @dataclass(frozen=True)
@@ -213,6 +169,7 @@ class Facts:
     statuses: list[dict[str, Any]]
     files: list[dict[str, Any]]
     owner_globs: tuple[str, ...] = OWNER_GATED
+    inactive_reviewers: frozenset[str] | None = frozenset()
 
 
 def ready(
@@ -227,7 +184,11 @@ def ready(
     pull, head = facts.pull, states.head_of(facts.pull)
     owned = touched(facts.files, facts.owner_globs)
     why = _shape(pull, repository, merger, branch) or _judged(
-        pull, facts.reviews, merger, owner_pending=for_export and bool(owned)
+        pull,
+        facts.reviews,
+        merger,
+        owner_pending=for_export and bool(owned),
+        inactive_reviewers=facts.inactive_reviewers,
     )
     if why:
         return Decision(False, why)
@@ -368,7 +329,13 @@ def guard_main(forge: ForgejoClient, paperclip: Call, conf: Conf, now: datetime)
     return f"paused: {BRANCH} at {head} is not green yet" if rows else ""
 
 
-def land(forge: ForgejoClient, conf: Conf, pull: dict[str, Any]) -> tuple[str, str]:
+def land(
+    forge: ForgejoClient,
+    conf: Conf,
+    pull: dict[str, Any],
+    *,
+    inactive_reviewers: frozenset[str] | None = frozenset(),
+) -> tuple[str, str]:
     """Evaluate one pull request and merge it on its evaluated head, or say why not."""
     base = f"/repos/{conf.slug}/pulls/{pull['number']}"
     # The list view's `mergeable` can be stale: judge the pull request itself.
@@ -380,10 +347,35 @@ def land(forge: ForgejoClient, conf: Conf, pull: dict[str, Any]) -> tuple[str, s
         paginate(forge, f"/repos/{conf.slug}/commits/{head}/statuses"),
         paginate(forge, f"{base}/files"),
         owner_globs=conf.owner_gated,
+        inactive_reviewers=inactive_reviewers,
     )
     verdict = eligible(facts, repository=conf.slug, enabled=conf.enabled)
     if not verdict.ok:
         return head, f"held: {verdict.reason}"
+    stale_requested = (
+        [
+            str(row.get("login") or "")
+            for row in (fresh.get("requested_reviewers") or [])
+            if str(row.get("login") or "") in inactive_reviewers
+        ]
+        if inactive_reviewers
+        else []
+    )
+    if stale_requested:
+        # Best-effort cleanup so Forgejo's branch protection stops holding a PR
+        # on a paused or retired reviewer (CAM-601). DELETE may raise ClientError,
+        # RuntimeError, OSError, or ValueError (for example 403/404/422 or a
+        # transient transport failure). Falling through to POST /merge is safe
+        # because Forgejo's `block_on_official_review_requests` still enforces
+        # branch protection and refuses the merge if the request remains open.
+        try:
+            forge.request(
+                "DELETE",
+                f"{base}/requested_reviewers",
+                {"reviewers": stale_requested},
+            )
+        except (ClientError, RuntimeError, OSError, ValueError):
+            pass
     response = forge.request(
         "POST", f"{base}/merge", {"Do": "merge", "head_commit_id": head}
     )
@@ -401,11 +393,12 @@ def run(
     paused = guard_main(forge, paperclip, conf, now or datetime.now(UTC))
     if paused:
         return {"autonomous_merge": paused}
+    inactive = board.inactive_logins(paperclip, conf.company_id)
     done: dict[str, str] = {}
     for pull in paginate(forge, f"/repos/{conf.slug}/pulls?state=open"):
         key = f"PR-{pull['number']}@{states.head_of(pull)}"
         try:
-            head, result = land(forge, conf, pull)
+            head, result = land(forge, conf, pull, inactive_reviewers=inactive)
         except (ClientError, RuntimeError, OSError, ValueError) as error:
             done[key] = f"failed: {error}"
             continue

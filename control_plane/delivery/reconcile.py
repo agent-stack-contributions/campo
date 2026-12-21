@@ -60,6 +60,8 @@ from control_plane.routing import router
 FAILED = "failed"
 # The action reported when the agent that must act is cooling: nothing was woken.
 WAITING = "waiting"
+# The action reported when a routine reassignment waits for a running turn to end.
+DEFERRED = "deferred"
 # The longest a head may wait for its next action before the loop chases it.
 SLA_HOURS = 24.0
 
@@ -76,6 +78,8 @@ class Target:  # pylint: disable=too-many-instance-attributes
     sla_hours: float = SLA_HOURS
     # Built once per pass from Paperclip (`pool.build`); never configured.
     roster: pool.Roster | None = field(default=None, compare=False)
+    # Issue IDs with a running turn, or None when `/live-runs` failed (defer).
+    busy_issues: frozenset[str] | None = field(default_factory=frozenset, compare=False)
     landing: LandingMode = field(default_factory=LandingMode)
 
     @property
@@ -112,7 +116,9 @@ def _review(paperclip: Call, target: Target, task: board.Head) -> str:
     """Open the head's review task for an available pool member, or wait for one."""
     choice = routing.choose(task.pull, target.roster)
     if choice.agent:
-        action, _ = board.provide(paperclip, target, task, choice.agent)
+        action, _ = board.provide(
+            paperclip, target, task, choice.agent, busy=target.busy_issues
+        )
         return action
     if not choice.waiting:
         raise RuntimeError(
@@ -156,6 +162,7 @@ def _changes_requested(
     task: board.Head,
     verdict: states.Verdict,
     roster: pool.Roster | None = None,
+    busy: frozenset[str] | None = frozenset(),
 ) -> str:
     """Wake the author, pinned to the review that asked for the changes."""
     head = task.head
@@ -173,7 +180,9 @@ def _changes_requested(
         return states.CHANGES_REQUESTED
     if _author_cooling(paperclip, roster, task, author, note, "changes-wait"):
         return WAITING
-    board.assign(paperclip, task.where, author)
+    updated = board.assign(paperclip, task.where, author, busy=busy)
+    if updated.get("assigneeAgentId") != author:
+        return DEFERRED
     board.comment_once(paperclip, task.where["id"], note, task.stamp("changes"))
     return states.CHANGES_REQUESTED
 
@@ -183,6 +192,7 @@ def _check_failed(
     task: board.Head,
     verdict: states.Verdict,
     roster: pool.Roster | None = None,
+    busy: frozenset[str] | None = frozenset(),
 ) -> str:
     """An approved head cannot land until `campo/check` is green: wake the author."""
     author = board.author_agent(task.pull)
@@ -198,7 +208,9 @@ def _check_failed(
         return states.CHECK_FAILED
     if _author_cooling(paperclip, roster, task, author, note, "check-failed-wait"):
         return WAITING
-    board.assign(paperclip, task.where, author)
+    updated = board.assign(paperclip, task.where, author, busy=busy)
+    if updated.get("assigneeAgentId") != author:
+        return DEFERRED
     board.comment_once(paperclip, task.where["id"], note, task.stamp("check-failed"))
     return states.CHECK_FAILED
 
@@ -217,7 +229,10 @@ def _chase(paperclip: Call, target: Target, task: board.Head, quiet: float) -> s
     number, head = task.number, task.head
     chased = _head_task(paperclip, target, task)
     if quiet >= states.ESCALATE:
-        board.assign(paperclip, task.where, _lead(target))
+        lead = _lead(target)
+        updated = board.assign(paperclip, task.where, lead, busy=target.busy_issues)
+        if lead and updated.get("assigneeAgentId") != lead:
+            return DEFERRED
         board.comment_once(
             paperclip,
             chased,
@@ -278,9 +293,13 @@ def route_pull(
     if state in (states.NEEDS_REVIEW, states.STALE_APPROVAL):
         action = _review(paperclip, target, task)
     elif state == states.CHANGES_REQUESTED:
-        action = _changes_requested(paperclip, task, verdict, target.roster)
+        action = _changes_requested(
+            paperclip, task, verdict, target.roster, target.busy_issues
+        )
     elif state == states.CHECK_FAILED:
-        action = _check_failed(paperclip, task, verdict, target.roster)
+        action = _check_failed(
+            paperclip, task, verdict, target.roster, target.busy_issues
+        )
     _supersede(paperclip, target, task)
     quiet = states.waited(pull, now, target.sla_hours)
     if state in states.QUIET and quiet >= 1:
@@ -314,6 +333,11 @@ def reconcile(
 ) -> dict[str, str]:
     """Map every open pull request to the delivery action taken for its head."""
     moment = now or datetime.now(UTC)
+    if target.busy_issues == frozenset():
+        target = replace(
+            target, busy_issues=board.busy_issues(paperclip, target.company_id)
+        )
+    inactive = board.inactive_logins(paperclip, target.company_id)
     # Paperclip has no default review stage, so every project issue without one
     # is patched before the pulls are routed. A board that refuses the list must
     # not cost the pulls their run, so the backfill reports and stands down.
@@ -330,7 +354,9 @@ def reconcile(
             rows = provider.list_reviews(target.owner, target.repo, pull["number"])
             checks = provider.list_statuses(target.owner, target.repo, head)
             verdict = states.classify(pull, rows, checks, _policy(target), moment)
-            facts = merge.Facts(pull, rows, checks, [], target.landing.owner_globs)
+            facts = merge.Facts(
+                pull, rows, checks, [], target.landing.owner_globs, inactive
+            )
             if (
                 verdict.state == states.APPROVED
                 and states.check(checks, head) == "success"
