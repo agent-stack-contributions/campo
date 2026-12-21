@@ -331,12 +331,17 @@ def host_results(lab: "Sandbox", config: dict[str, Any]) -> list[Result]:
 
 def catalog_alias_result(error: ValueError) -> Result:
     """Show the shared model-plan validation error as a preflight result."""
+    fix = (
+        "Rename the model catalog key to the suggested slug."
+        if getattr(error, "suggestion", None)
+        else "Quote the model catalog key so YAML reads it as text."
+    )
     return Result(
         "model catalog",
         "aliases",
         False,
         str(error),
-        "Rename the model catalog key to the suggested slug.",
+        fix,
     )
 
 

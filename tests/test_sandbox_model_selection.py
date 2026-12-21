@@ -87,6 +87,7 @@ def test_valid_catalog_alias_allows_a_dotted_provider_name(tmp_path):
 def test_every_shipped_sandbox_example_passes_the_catalog_alias_check():
     for path in (ROOT / "examples/sandbox").glob("*.yml"):
         conf = settings.read_yaml(path)
+        assert isinstance(conf, dict)
         if isinstance(conf.get("models"), dict):
             models.validate_catalog_aliases(conf["models"])
 

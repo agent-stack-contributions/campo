@@ -3,7 +3,7 @@
 from pathlib import Path
 from typing import Any
 
-from control_plane.common.constants import SLUG
+from control_plane.common.constants import SLUG, SLUG_MAX_LENGTH
 from control_plane.common.model_routes import (
     BEHAVIOR as BEHAVIOR,
 )
@@ -78,24 +78,34 @@ OAUTH_TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"  # noqa: S105 -- a variable name
 class CatalogAliasError(ValueError):
     """A model catalog key cannot be used by the staffing command."""
 
-    def __init__(self, alias: object) -> None:
+    def __init__(self, alias: object, known: dict[Any, Any] | None = None) -> None:
         self.alias = alias
-        self.suggestion = _suggest_catalog_alias(alias)
-        super().__init__(
-            f"Model catalog key {alias!r} must use lowercase letters, digits or "
-            f"hyphens (1 to 63 characters); use {self.suggestion!r} instead."
-        )
+        self.suggestion: str | None = None
+        if isinstance(alias, str):
+            suggestion = _suggest_catalog_alias(alias, known)
+            self.suggestion = suggestion
+            message = (
+                f"Model catalog key {alias!r} must use lowercase letters, digits or "
+                f"hyphens (1 to {SLUG_MAX_LENGTH} characters); use {suggestion!r} instead."
+            )
+        else:
+            message = (
+                f"Model catalog key {alias!r} is not a string. Quote the key as "
+                f"{str(alias)!r} so YAML reads it as text, then apply the slug rule."
+            )
+        super().__init__(message)
 
 
-def _suggest_catalog_alias(alias: object) -> str:
-    """Suggest a valid key without introducing a second validation rule."""
+def _suggest_catalog_alias(alias: str, known: dict[Any, Any] | None = None) -> str:
+    """Suggest a valid, unused key without introducing a second validation rule."""
     candidate = "".join(
         char if char.isascii() and (char.isalnum() or char == "-") else "-"
-        for char in str(alias).lower()
+        for char in alias.lower()
     )
     candidate = "-".join(part for part in candidate.split("-") if part)
-    candidate = candidate[:63].rstrip("-")
-    return candidate if SLUG.fullmatch(candidate) else "model"
+    candidate = candidate[:SLUG_MAX_LENGTH].rstrip("-")
+    preferred = candidate if SLUG.fullmatch(candidate) else "model"
+    return _unique_alias(preferred, known or {})
 
 
 def validate_catalog_aliases(catalog: dict[Any, Any]) -> None:
@@ -104,7 +114,7 @@ def validate_catalog_aliases(catalog: dict[Any, Any]) -> None:
         try:
             staffing.slug(alias, "model catalog key")
         except ValueError:
-            raise CatalogAliasError(alias) from None
+            raise CatalogAliasError(alias, catalog) from None
 
 
 def host_connection(value: object, directory: Path) -> dict[str, Any]:
@@ -412,11 +422,13 @@ def delivery_request(
     return {"model": public_model, **model_request}
 
 
-def _unique_alias(preferred: str, known: dict[str, Any]) -> str:
+def _unique_alias(preferred: str, known: dict[Any, Any]) -> str:
     base = preferred if SLUG.fullmatch(preferred) else "model"
     candidate, suffix = base, 2
     while candidate in known:
-        candidate = f"{base}-{suffix}"
+        ending = f"-{suffix}"
+        stem = base[: SLUG_MAX_LENGTH - len(ending)].rstrip("-")
+        candidate = f"{stem}{ending}"
         suffix += 1
     return candidate
 

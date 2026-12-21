@@ -6,7 +6,15 @@ from typing import Any
 
 import pytest
 
-from control_plane.sandbox import cli, lifecycle, preflight, team, vault, worker_files
+from control_plane.sandbox import (
+    cli,
+    lifecycle,
+    models,
+    preflight,
+    team,
+    vault,
+    worker_files,
+)
 from control_plane.sandbox.doctor_result import Result
 
 GIB = 1024**3
@@ -219,6 +227,12 @@ def test_preflight_reports_a_bad_catalog_alias_as_a_result(tmp_path, capsys):
     assert "FAIL model catalog aliases" in out
     assert "gpt-6.3-astra" in out
     assert "gpt-6-3-astra" in out
+
+
+def test_non_string_catalog_alias_result_asks_for_quoting():
+    result = preflight.catalog_alias_result(models.CatalogAliasError(1))
+    assert "quote" in result.detail.lower()
+    assert "quote" in result.fix.lower()
 
 
 def test_preflight_runs_without_lima_or_the_host_lock(tmp_path, monkeypatch):
