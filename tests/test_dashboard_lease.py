@@ -119,3 +119,28 @@ def test_sweep_continues_after_failed_stop(tmp_path, monkeypatch, capsys):
     assert "slot-11001" in capsys.readouterr().err
     run.side_effect = None
     assert dashboard_lease.sweep(tmp_path, tmp_path) == 0
+
+
+@pytest.mark.parametrize(
+    ("mode", "existing", "restart"),
+    [
+        ("manual", True, True),
+        ("smart", True, True),
+        ("off", True, False),
+        ("manual", False, False),
+    ],
+)
+def test_failed_replacement(tmp_path, monkeypatch, mode, existing, restart):
+    (tmp_path / "team").mkdir()
+    run = Mock()
+    monkeypatch.setattr(approvals, "mode", lambda _: mode)
+    monkeypatch.setattr(dashboard_lease, "compose", run)
+    with (
+        pytest.raises(RuntimeError, match="deploy failed"),
+        dashboard_lease.replacing(tmp_path, tmp_path, 11001, existing=existing),
+    ):
+        raise RuntimeError("deploy failed")
+    expected = ["stop"] if existing else []
+    if restart:
+        expected.append("up")
+    assert [item.args[2] for item in run.call_args_list] == expected

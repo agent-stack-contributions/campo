@@ -155,9 +155,14 @@ def replacing(
     ):
         if existing:
             compose(state, uid, "stop")
-        yield
-        if approvals.mode(private) != "off":
-            start_dashboard(state, uid)
+        deployed = False
+        try:
+            yield
+            deployed = True
+        finally:
+            # Keep approval prompts available after a failed replacement.
+            if (existing or deployed) and approvals.mode(private) != "off":
+                start_dashboard(state, uid)
 
 
 def stop_idle(private: Path, state: Path, uid: int, *, wait: bool = False) -> None:

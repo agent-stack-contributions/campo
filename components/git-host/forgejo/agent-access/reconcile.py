@@ -207,7 +207,15 @@ def dashboard_lease(grant: Grant) -> Iterator[None]:
         # cold start leaves enrollment pending. Test a cold hire and its retry
         # before changing either timeout.
         connection.settimeout(25)
-        connection.connect(str(path))
+        try:
+            connection.connect(str(path))
+        except (ConnectionRefusedError, FileNotFoundError):
+            # A stopped capacity service can leave its socket behind.
+            print(
+                "Dashboard not confirmed ready; trying direct access", file=sys.stderr
+            )
+            yield
+            return
         connection.sendall(f"admin {port}\n".encode())
         with connection.makefile("rb") as reply:
             # Older capacity services return unavailable and run every Dashboard.
