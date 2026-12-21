@@ -11,7 +11,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from control_plane.sandbox import cli, drain_guest
+from control_plane.sandbox import cli, drain_guest, vm
 from control_plane.sandbox.vm import DrainOptions
 
 
@@ -197,6 +197,65 @@ def test_fresh_guest_without_docker_or_password_skips_drain(tmp_path, monkeypatc
     password_file.write_text("fixture-password\n")
     with pytest.raises(SystemExit, match="Could not verify"):
         drain_guest.main("quiesce", password_file, 15)
+
+
+def test_poweroff_accepts_ssh_disconnect_after_guest_stops(tmp_path, monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(
+        vm,
+        "time",
+        SimpleNamespace(
+            monotonic=lambda: now[0],
+            sleep=lambda seconds: now.__setitem__(0, now[0] + seconds),
+        ),
+    )
+    lab = cli.Sandbox("limactl", tmp_path, "campo-work")
+
+    def guest(*args):
+        assert args == ("sudo", "-n", "systemctl", "poweroff", "--no-block")
+        raise subprocess.CalledProcessError(255, args)
+
+    statuses = iter(["Running", "Stopped"])
+    monkeypatch.setattr(lab, "guest", guest)
+    monkeypatch.setattr(lab, "instance_status", lambda: next(statuses))
+    lab.poweroff()
+    assert now[0] == 2
+
+
+def test_poweroff_fails_when_guest_stays_running_after_ssh_disconnect(
+    tmp_path, monkeypatch
+):
+    now = [0.0]
+    monkeypatch.setattr(
+        vm,
+        "time",
+        SimpleNamespace(
+            monotonic=lambda: now[0],
+            sleep=lambda seconds: now.__setitem__(0, now[0] + seconds),
+        ),
+    )
+    lab = cli.Sandbox("limactl", tmp_path, "campo-work")
+
+    def guest(*args):
+        raise subprocess.CalledProcessError(255, args)
+
+    monkeypatch.setattr(lab, "guest", guest)
+    monkeypatch.setattr(lab, "instance_status", lambda: "Running")
+    with pytest.raises(RuntimeError, match="still shutting down"):
+        lab.poweroff()
+    assert now[0] >= 180
+
+
+def test_poweroff_fails_on_other_guest_errors(tmp_path, monkeypatch):
+    lab = cli.Sandbox("limactl", tmp_path, "campo-work")
+    monkeypatch.setattr(
+        lab, "guest", Mock(side_effect=subprocess.CalledProcessError(1, ["ssh"]))
+    )
+    status = Mock(return_value="Running")
+    monkeypatch.setattr(lab, "instance_status", status)
+    with pytest.raises(subprocess.CalledProcessError):
+        lab.poweroff()
+    status.assert_not_called()
 
 
 def test_drain_retries_http_429_within_deadline(tmp_path, monkeypatch):

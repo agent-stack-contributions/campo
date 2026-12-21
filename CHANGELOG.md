@@ -4,6 +4,9 @@
 
 The owner must approve the first public release.
 
+- Treat exit code 255 from `campo sandbox apply`'s guest power-off as the expected SSH
+  disconnect when the guest stops, so the snapshot step no longer fails after systemd
+  drops the SSH service. Other exit codes and a stop that times out still fail.
 - Make `campo sandbox staff remove` tear down a retired worker slot instead of leaving
   its containers idle. After the teammate reaches `terminated`, Campo removes the
   `slot-<uid>`, `slot-<uid>-dashboard`, `slot-<uid>-store` and relay containers, drops
