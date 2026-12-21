@@ -102,6 +102,14 @@ def workers(private: Path) -> list[str]:
     return [f"slot-{uid}" for uid, _, _ in slots(private)]
 
 
+def slot_services(private: Path) -> list[str]:
+    return [
+        f"{worker}{suffix}"
+        for worker in workers(private)
+        for suffix in ("", "-dashboard")
+    ]
+
+
 def compose(  # noqa: PLR0913 -- the slot, its mounts and its zone all shape it.
     root: Path,
     private: Path,

@@ -196,11 +196,7 @@ def configure_models(
 
 
 def apply_slot_settings(vars_: dict[str, Any], tools: Path) -> None:
-    services = [
-        f"{worker}{suffix}"
-        for worker in team.workers(install.PRIVATE)
-        for suffix in ("", "-dashboard")
-    ]
+    services = team.slot_services(install.PRIVATE)
     services.extend(compute.active_services(install.PRIVATE))
     services.extend(experiments.active_services(install.PRIVATE))
     team.apply_slot_settings(install.PRIVATE, vars_, tools, services)
