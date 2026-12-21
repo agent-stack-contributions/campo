@@ -308,41 +308,118 @@ index 3d020bbc..1a8f64d5 100644
 +  });
 +}
 diff --git a/server/src/services/chat-run-publications.ts b/server/src/services/chat-run-publications.ts
-index b255b927..3e7ae6c8 100644
+index b255b927..a30d7c8c 100644
 --- a/server/src/services/chat-run-publications.ts
 +++ b/server/src/services/chat-run-publications.ts
-@@ -33,7 +33,10 @@ import {
+@@ -33,8 +33,13 @@ import {
  import { projectSafeChatPublication } from "./chat-publication-projection.js";
  import { safeChatTaskUrl } from "./chat-task-url.js";
  import { hasChatRunOwnedProviderInteraction } from "./chat-interaction-arbitration.js";
 -import { CHAT_RUN_PRESENTATION_AUTHORIZATION_REASON } from "./heartbeat-run-summary.js";
-+import {
+ import {
 +  CHAT_RUN_PRESENTATION_AUTHORIZATION_REASON,
++  isDispositionRepairWakeContext,
 +  isScheduledMonitorWakeContext,
 +} from "./heartbeat-run-summary.js";
- import {
++import {
++  resolveAttestedDispositionRepairPriorRunId,
    resolveChatOriginPublicationBindings,
    resolveChatOriginPublicationBindingsDetailed,
-@@ -81,7 +84,10 @@ export async function resolveChatRunPresentationAuthorization(
+   type ChatPublicationDenial,
+@@ -76,12 +81,78 @@ export type ChatRunPresentationAuthorization = {
+   denials: ChatPublicationDenial[];
+ };
+ 
++const MAX_MONITOR_REPAIR_LINEAGE_DEPTH = 8;
++
++type MonitorLineageRun = {
++  id: string;
++  agentId: string;
++  contextSnapshot: unknown;
++  retryOfRunId: string | null;
++  createdAt: Date;
++};
++
++/**
++ * Return true when a run is a scheduled issue-monitor wake or an attested
++ * disposition repair retrying one (including chained repairs).
++ */
++export async function isScheduledMonitorWakeOrRepairRun(
++  db: Db,
++  input: {
++    companyId: string;
++    issueId: string;
++    run: MonitorLineageRun | null | undefined;
++  },
++): Promise<boolean> {
++  let current: MonitorLineageRun | null | undefined = input.run;
++  const visited = new Set<string>();
++  for (let depth = 0; depth < MAX_MONITOR_REPAIR_LINEAGE_DEPTH; depth += 1) {
++    if (!current || visited.has(current.id)) return false;
++    visited.add(current.id);
++    if (isScheduledMonitorWakeContext(current.contextSnapshot)) return true;
++    if (!isDispositionRepairWakeContext(current.contextSnapshot)) return false;
++    const priorRunId = await resolveAttestedDispositionRepairPriorRunId(db, {
++      companyId: input.companyId,
++      issueId: input.issueId,
++      agentId: current.agentId,
++      runId: current.id,
++      runCreatedAt: current.createdAt,
++      runRetryOfRunId: current.retryOfRunId,
++    });
++    if (!priorRunId) return false;
++    const [priorRun] = await db
++      .select({
++        id: heartbeatRuns.id,
++        agentId: heartbeatRuns.agentId,
++        contextSnapshot: heartbeatRuns.contextSnapshot,
++        retryOfRunId: heartbeatRuns.retryOfRunId,
++        createdAt: heartbeatRuns.createdAt,
++      })
++      .from(heartbeatRuns)
++      .where(
++        and(
++          eq(heartbeatRuns.id, priorRunId),
++          eq(heartbeatRuns.companyId, input.companyId),
++        ),
++      )
++      .limit(1);
++    current = priorRun;
++  }
++  return false;
++}
++
+ export async function resolveChatRunPresentationAuthorization(
+   db: Db,
    input: { companyId: string; issueId: string; runId: string },
  ): Promise<ChatRunPresentationAuthorization> {
    const [run] = await db
 -    .select({ resultJson: heartbeatRuns.resultJson })
 +    .select({
++      id: heartbeatRuns.id,
++      agentId: heartbeatRuns.agentId,
 +      resultJson: heartbeatRuns.resultJson,
 +      contextSnapshot: heartbeatRuns.contextSnapshot,
++      retryOfRunId: heartbeatRuns.retryOfRunId,
++      createdAt: heartbeatRuns.createdAt,
 +    })
      .from(heartbeatRuns)
      .where(
        and(
-@@ -90,6 +96,28 @@ export async function resolveChatRunPresentationAuthorization(
+@@ -90,6 +161,34 @@ export async function resolveChatRunPresentationAuthorization(
        ),
      )
      .limit(1);
-+  // Keep intermediate scheduled-monitor polls silent in external chat; only
-+  // publish when the monitor turn reaches a terminal or blocked state with no
-+  // follow-up check still scheduled.
-+  if (isScheduledMonitorWakeContext(run?.contextSnapshot)) {
++  // Keep intermediate scheduled-monitor polls (and disposition repairs that
++  // retry them) silent in external chat; only publish when the turn reaches a
++  // terminal or blocked state with no follow-up check still scheduled.
++  if (
++    await isScheduledMonitorWakeOrRepairRun(db, {
++      companyId: input.companyId,
++      issueId: input.issueId,
++      run,
++    })
++  ) {
 +    const [issueRow] = await db
 +      .select({
 +        status: issues.status,
@@ -364,7 +441,7 @@ index b255b927..3e7ae6c8 100644
    if (
      run?.resultJson?.finalizationReasonCode === "governed_response_waiting" &&
      !(await authorizeNativeChatReviewPresentation(db, {
-@@ -891,8 +919,6 @@ export async function enqueueChatRunMilestones(
+@@ -891,8 +990,6 @@ export async function enqueueChatRunMilestones(
                hasDirectInteractionContinuation,
              ),
              hasQuestionContinuationTarget,
@@ -477,7 +554,7 @@ index bfad5f30..e54629a3 100644
            issueId && externalChatPresentationCandidate
              ? await resolveChatRunPresentationAuthorizationReason(db, {
 diff --git a/server/src/services/issues.ts b/server/src/services/issues.ts
-index e2480407..65e9ca02 100644
+index e2480407..65561cfd 100644
 --- a/server/src/services/issues.ts
 +++ b/server/src/services/issues.ts
 @@ -167,7 +167,9 @@ import {
@@ -490,7 +567,7 @@ index e2480407..65e9ca02 100644
    LEGACY_WITHHELD_RUN_COMMENT,
    projectHistoricalHeartbeatRunComment,
  } from "./heartbeat-run-summary.js";
-@@ -1206,6 +1208,96 @@ function bindingsOnly(
+@@ -1206,6 +1208,182 @@ function bindingsOnly(
    return { bindings, denials: [] };
  }
  
@@ -584,10 +661,96 @@ index e2480407..65e9ca02 100644
 +  return { kind: "none" };
 +}
 +
++/**
++ * Resolve the single attested prior run retried by a server-generated
++ * `issue_disposition_repair` wake. Fails closed whenever `retryOfRunId` is
++ * absent or invalid: `scheduleDispositionRepairAttempt` always records
++ * `retryOfRunId` on both immediate and delayed repair wakeups, and falling
++ * back to `resolveWorkflowChatOriginRun` would scan past private internal
++ * turns to an older chat run.
++ */
++export async function resolveAttestedDispositionRepairPriorRunId(
++  dbOrTx: any,
++  input: {
++    companyId: string;
++    issueId: string;
++    agentId: string;
++    runId: string;
++    runCreatedAt: Date;
++    runRetryOfRunId: string | null;
++  },
++): Promise<string | null> {
++  const {
++    companyId,
++    issueId,
++    agentId,
++    runId,
++    runCreatedAt,
++    runRetryOfRunId,
++  } = input;
++  const repairWakeReasonFilter = or(
++    eq(agentWakeupRequests.reason, "issue_disposition_repair"),
++    and(
++      inArray(agentWakeupRequests.reason, [
++        "issue_execution_deferred",
++        "issue_execution_promoted",
++      ]),
++      sql`${agentWakeupRequests.payload}->'_paperclipWakeContext'->>'wakeReason' = 'issue_disposition_repair'`,
++    ),
++    eq(agentWakeupRequests.reason, "issue_execution_same_name"),
++  );
++  const [repairWake] = await dbOrTx
++    .select({ payload: agentWakeupRequests.payload })
++    .from(agentWakeupRequests)
++    .where(
++      and(
++        eq(agentWakeupRequests.companyId, companyId),
++        eq(agentWakeupRequests.agentId, agentId),
++        eq(agentWakeupRequests.runId, runId),
++        eq(agentWakeupRequests.source, "automation"),
++        eq(agentWakeupRequests.triggerDetail, "system"),
++        repairWakeReasonFilter,
++        ne(agentWakeupRequests.status, "skipped"),
++        like(
++          agentWakeupRequests.idempotencyKey,
++          `issue_disposition_repair:${issueId}:%`,
++        ),
++        sql`${agentWakeupRequests.payload}->>'issueId' = ${issueId}`,
++      ),
++    )
++    .limit(1);
++  if (!repairWake) return null;
++  const attestedRetryOfRunId =
++    readStringFromRecord(repairWake.payload, "retryOfRunId") ?? runRetryOfRunId;
++  // Fail closed when retryOfRunId is absent or malformed so private internal
++  // turns are never bridged to an older chat run.
++  if (!attestedRetryOfRunId || !isUuidLike(attestedRetryOfRunId)) return null;
++  const strictlyEarlierOnIssue = and(
++    eq(heartbeatRuns.companyId, companyId),
++    eq(heartbeatRuns.agentId, agentId),
++    or(
++      lt(heartbeatRuns.createdAt, runCreatedAt),
++      and(
++        eq(heartbeatRuns.createdAt, runCreatedAt),
++        lt(heartbeatRuns.id, runId),
++      ),
++    ),
++    sql`coalesce(${heartbeatRuns.contextSnapshot}->>'issueId', ${heartbeatRuns.contextSnapshot}->>'taskId') = ${issueId}`,
++  );
++  const [priorRun] = await dbOrTx
++    .select({ id: heartbeatRuns.id })
++    .from(heartbeatRuns)
++    .where(
++      and(eq(heartbeatRuns.id, attestedRetryOfRunId), strictlyEarlierOnIssue),
++    )
++    .limit(1);
++  return priorRun?.id ?? null;
++}
++
  async function resolveChatOriginPublicationBindingsDetailedInternal(
    dbOrTx: any,
    companyId: string,
-@@ -1231,6 +1323,7 @@ async function resolveChatOriginPublicationBindingsDetailedInternal(
+@@ -1231,6 +1409,7 @@ async function resolveChatOriginPublicationBindingsDetailedInternal(
          agentId: heartbeatRuns.agentId,
          responsibleUserId: heartbeatRuns.responsibleUserId,
          contextSnapshot: heartbeatRuns.contextSnapshot,
@@ -595,7 +758,7 @@ index e2480407..65e9ca02 100644
          createdAt: heartbeatRuns.createdAt,
        })
        .from(heartbeatRuns)
-@@ -1246,6 +1339,7 @@ async function resolveChatOriginPublicationBindingsDetailedInternal(
+@@ -1246,6 +1425,7 @@ async function resolveChatOriginPublicationBindingsDetailedInternal(
              agentId: string;
              responsibleUserId: string | null;
              contextSnapshot: Record<string, unknown> | null;
@@ -603,7 +766,7 @@ index e2480407..65e9ca02 100644
              createdAt: Date;
            }>,
          ) => rows[0] ?? null,
-@@ -1515,16 +1609,11 @@ async function resolveChatOriginPublicationBindingsDetailedInternal(
+@@ -1515,16 +1695,11 @@ async function resolveChatOriginPublicationBindingsDetailedInternal(
          )
          .limit(1);
        if (!childWake) return emptyChatResolution();
@@ -625,7 +788,7 @@ index e2480407..65e9ca02 100644
        const [childIssue] = await dbOrTx
          .select({ id: issues.id, originRunId: issues.originRunId })
          .from(issues)
-@@ -1533,7 +1622,6 @@ async function resolveChatOriginPublicationBindingsDetailedInternal(
+@@ -1533,7 +1708,6 @@ async function resolveChatOriginPublicationBindingsDetailedInternal(
              eq(issues.id, childIssueId),
              eq(issues.companyId, companyId),
              eq(issues.parentId, issueId),
@@ -633,7 +796,7 @@ index e2480407..65e9ca02 100644
            ),
          )
          .limit(1);
-@@ -1589,101 +1677,195 @@ async function resolveChatOriginPublicationBindingsDetailedInternal(
+@@ -1589,92 +1763,31 @@ async function resolveChatOriginPublicationBindingsDetailedInternal(
        // the parent's durable `originKind = 'chat_channel'` conversation binding
        // back to the latest strictly earlier inbound `chat:*` run on that exact
        // conversation. Never scan across unrelated conversations.
@@ -679,86 +842,16 @@ index e2480407..65e9ca02 100644
 -                chatConversations.sessionGeneration,
 -                parsedOrigin.sessionGeneration,
 -              ),
-+      if (parentIssue?.originKind === "chat_channel" || childIssue.originRunId) {
-+        return emptyChatResolution();
-+      }
-+      const [previousRun] = await dbOrTx
-+        .select({ id: heartbeatRuns.id })
-+        .from(heartbeatRuns)
-+        .where(strictlyEarlierOnIssue)
-+        .orderBy(desc(heartbeatRuns.createdAt), desc(heartbeatRuns.id))
-+        .limit(1);
-+      if (!previousRun) return emptyChatResolution();
-+      originRunId = previousRun.id;
-+      continue;
-+    }
-+
-+    // Preserve chat origin across server-generated deliberate-wait disposition
-+    // repair wakes (`issue_disposition_repair`). Require a matching durable
-+    // `agent_wakeup_requests` row, then follow its recorded `retryOfRunId`
-+    // (never trusting `contextSnapshot.retryOfRunId` alone) or the parent
-+    // issue's durable `chat_channel` origin.
-+    if (isDispositionRepairWakeContext(snapshot)) {
-+      const repairWakeReasonFilter = or(
-+        eq(agentWakeupRequests.reason, "issue_disposition_repair"),
-+        and(
-+          inArray(agentWakeupRequests.reason, [
-+            "issue_execution_deferred",
-+            "issue_execution_promoted",
-+          ]),
-+          sql`${agentWakeupRequests.payload}->'_paperclipWakeContext'->>'wakeReason' = 'issue_disposition_repair'`,
-+        ),
-+        eq(agentWakeupRequests.reason, "issue_execution_same_name"),
-+      );
-+      const [repairWake] = await dbOrTx
-+        .select({ payload: agentWakeupRequests.payload })
-+        .from(agentWakeupRequests)
-+        .where(
-+          and(
-+            eq(agentWakeupRequests.companyId, companyId),
-+            eq(agentWakeupRequests.agentId, lineageAgentId!),
-+            eq(agentWakeupRequests.runId, originRunId),
-+            eq(agentWakeupRequests.source, "automation"),
-+            eq(agentWakeupRequests.triggerDetail, "system"),
-+            repairWakeReasonFilter,
-+            ne(agentWakeupRequests.status, "skipped"),
-+            like(
-+              agentWakeupRequests.idempotencyKey,
-+              `issue_disposition_repair:${issueId}:%`,
-             ),
+-            ),
 -          )
 -          .limit(1);
 -        if (!originConversation) return emptyChatResolution();
 -        const [workflowOriginRun] = await dbOrTx
-+            sql`${agentWakeupRequests.payload}->>'issueId' = ${issueId}`,
-+          ),
-+        )
-+        .limit(1);
-+      if (!repairWake) return emptyChatResolution();
-+      const strictlyEarlierOnIssue = and(
-+        eq(heartbeatRuns.companyId, companyId),
-+        eq(heartbeatRuns.agentId, lineageAgentId!),
-+        or(
-+          lt(heartbeatRuns.createdAt, run.createdAt),
-+          and(
-+            eq(heartbeatRuns.createdAt, run.createdAt),
-+            lt(heartbeatRuns.id, originRunId),
-+          ),
-+        ),
-+        sql`coalesce(${heartbeatRuns.contextSnapshot}->>'issueId', ${heartbeatRuns.contextSnapshot}->>'taskId') = ${issueId}`,
-+      );
-+      const attestedRetryOfRunId =
-+        readStringFromRecord(repairWake.payload, "retryOfRunId") ??
-+        run.retryOfRunId;
-+      if (attestedRetryOfRunId) {
-+        if (!isUuidLike(attestedRetryOfRunId)) return emptyChatResolution();
-+        const [priorRun] = await dbOrTx
-           .select({ id: heartbeatRuns.id })
-           .from(heartbeatRuns)
-           .where(
-             and(
-+              eq(heartbeatRuns.id, attestedRetryOfRunId),
-               strictlyEarlierOnIssue,
+-          .select({ id: heartbeatRuns.id })
+-          .from(heartbeatRuns)
+-          .where(
+-            and(
+-              strictlyEarlierOnIssue,
 -              sql`${heartbeatRuns.contextSnapshot}->>'source' like 'chat:%'`,
 -              sql`exists (
 -                select 1
@@ -788,9 +881,9 @@ index e2480407..65e9ca02 100644
 -            and(
 -              eq(chatEndpoints.id, parsedOrigin.endpointId),
 -              eq(chatEndpoints.companyId, companyId),
-             ),
-           )
-           .limit(1);
+-            ),
+-          )
+-          .limit(1);
 -        if (originEndpoint && originEndpoint.assignedAgentId !== lineageAgentId) {
 -          return {
 -            bindings: [],
@@ -804,45 +897,53 @@ index e2480407..65e9ca02 100644
 -            ],
 -          };
 -        }
--        return emptyChatResolution();
-+        if (!priorRun) return emptyChatResolution();
-+        // Return the attested retry origin directly (including empty for a
-+        // private internal run) so a disposition repair of an internal comment
-+        // turn on a `chat_channel` issue never bridges back into external chat.
-+        return resolveChatOriginPublicationBindingsDetailedInternal(
-+          dbOrTx,
-+          companyId,
-+          issueId,
-+          priorRun.id,
-+          visitedRunIds,
-+          depth + 1,
-+        );
-+      }
-+      const workflowOrigin = await resolveWorkflowChatOriginRun(dbOrTx, {
-+        companyId,
-+        issueId,
-+        lineageAgentId: lineageAgentId!,
-+        strictlyEarlierOnIssue,
-+      });
-+      if (workflowOrigin.kind === "run") {
-+        originRunId = workflowOrigin.runId;
-+        continue;
-+      }
-+      if (workflowOrigin.kind === "denied") {
-+        return { bindings: [], denials: [workflowOrigin.denial] };
++      if (parentIssue?.originKind === "chat_channel" || childIssue.originRunId) {
+         return emptyChatResolution();
        }
-+      return emptyChatResolution();
-+    }
- 
+-
 -      // Priority 3: Narrow legacy fallback for non-`chat_channel` parents whose
 -      // child lacks `originRunId`. Checks only the single immediately preceding
 -      // run so internal turns never bridge unrelated chat origins.
 -      if (childIssue.originRunId) return emptyChatResolution();
--      const [previousRun] = await dbOrTx
--        .select({ id: heartbeatRuns.id })
--        .from(heartbeatRuns)
--        .where(strictlyEarlierOnIssue)
--        .orderBy(desc(heartbeatRuns.createdAt), desc(heartbeatRuns.id))
+       const [previousRun] = await dbOrTx
+         .select({ id: heartbeatRuns.id })
+         .from(heartbeatRuns)
+@@ -1685,6 +1798,98 @@ async function resolveChatOriginPublicationBindingsDetailedInternal(
+       originRunId = previousRun.id;
+       continue;
+     }
++
++    // Preserve chat origin across server-generated deliberate-wait disposition
++    // repair wakes (`issue_disposition_repair`). Require a matching durable
++    // `agent_wakeup_requests` row and follow only its attested `retryOfRunId`
++    // (never trusting `contextSnapshot.retryOfRunId` alone and never scanning
++    // earlier runs via `resolveWorkflowChatOriginRun`).
++    if (isDispositionRepairWakeContext(snapshot)) {
++      const priorRunId = await resolveAttestedDispositionRepairPriorRunId(
++        dbOrTx,
++        {
++          companyId,
++          issueId,
++          agentId: lineageAgentId!,
++          runId: originRunId,
++          runCreatedAt: run.createdAt,
++          runRetryOfRunId: run.retryOfRunId,
++        },
++      );
++      if (!priorRunId) return emptyChatResolution();
++      // Return the attested retry origin directly (including empty for a
++      // private internal run) so a disposition repair of an internal comment
++      // turn on a `chat_channel` issue never bridges back into external chat.
++      return resolveChatOriginPublicationBindingsDetailedInternal(
++        dbOrTx,
++        companyId,
++        issueId,
++        priorRunId,
++        visitedRunIds,
++        depth + 1,
++      );
++    }
++
 +    // Preserve chat origin across scheduled issue-monitor wakes
 +    // (`issue_monitor_due`). Require a matching durable automation wakeup row
 +    // and resolve strictly through the issue's durable `chat_channel` binding.
@@ -874,10 +975,7 @@ index e2480407..65e9ca02 100644
 +            sql`${agentWakeupRequests.payload}->>'issueId' = ${issueId}`,
 +          ),
 +        )
-         .limit(1);
--      if (!previousRun) return emptyChatResolution();
--      originRunId = previousRun.id;
--      continue;
++        .limit(1);
 +      if (!monitorWake) return emptyChatResolution();
 +      const strictlyEarlierOnIssue = and(
 +        eq(heartbeatRuns.companyId, companyId),
@@ -905,10 +1003,11 @@ index e2480407..65e9ca02 100644
 +        return { bindings: [], denials: [workflowOrigin.denial] };
 +      }
 +      return emptyChatResolution();
-     }
++    }
      if (
        contextSource !== "issue.interaction.respond" &&
-@@ -13665,17 +13847,27 @@ export function issueService(db: Db) {
+       contextSource !== "issue.interaction.accept" &&
+@@ -13665,17 +13870,27 @@ export function issueService(db: Db) {
          // writes remain internal: only heartbeat's selected final presentation
          // may consume this provider response slot. Explicit board "Send to
          // channel" publications use the separate publication path.
@@ -943,7 +1042,7 @@ index e2480407..65e9ca02 100644
          const interactionOwnsProviderReply = createdByRunId
            ? await hasChatRunOwnedProviderInteraction(dbOrTx, {
                companyId: issue.companyId,
-@@ -13686,12 +13878,13 @@ export function issueService(db: Db) {
+@@ -13686,12 +13901,13 @@ export function issueService(db: Db) {
          const resolution =
            interactionOwnsProviderReply || chatFinalOwnsProviderReply
              ? emptyChatResolution()
@@ -959,7 +1058,7 @@ index e2480407..65e9ca02 100644
          const bindings = resolution.bindings;
          if (
            !interactionOwnsProviderReply &&
-@@ -13729,7 +13922,10 @@ export function issueService(db: Db) {
+@@ -13729,7 +13945,10 @@ export function issueService(db: Db) {
                  conversationId: binding.conversationId,
                  issueId,
                  commentId: comment.id,
