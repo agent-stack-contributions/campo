@@ -38,7 +38,7 @@ def test_approval_dashboard_stays_up(tmp_path, monkeypatch, mode):
     monkeypatch.setattr(dashboard_lease, "GRACE", 0)
     dashboard_lease.stop_idle(tmp_path, tmp_path, 11001)
     run.assert_not_called()
-    config = team.dashboard_settings(mode)
+    config = dashboard_lease.dashboard_settings(mode)
     assert "profiles" not in config
     assert config["restart"] == "unless-stopped"
 
@@ -144,3 +144,29 @@ def test_failed_replacement(tmp_path, monkeypatch, mode, existing, restart):
     if restart:
         expected.append("up")
     assert [item.args[2] for item in run.call_args_list] == expected
+
+
+def test_restart_timeout_preserves_deploy_failure(tmp_path, monkeypatch, capsys):
+    (tmp_path / "team").mkdir()
+    approvals.save(tmp_path, "manual")
+    run = Mock(side_effect=[None, subprocess.TimeoutExpired("up", 10)])
+    monkeypatch.setattr(dashboard_lease, "compose", run)
+    failure = subprocess.CalledProcessError(1, "deploy")
+    with (
+        pytest.raises(subprocess.CalledProcessError) as caught,
+        dashboard_lease.replacing(tmp_path, tmp_path, 11001, existing=True),
+    ):
+        raise failure
+    assert caught.value is failure
+    assert "Could not restart Dashboard for slot-11001" in capsys.readouterr().err
+
+
+def test_apply_skips_missing_dashboard(tmp_path):
+    approvals.save(tmp_path, "manual")
+    settings.atomic_json(
+        tmp_path / "team" / team.REGISTRY, [team.slot_entry((11001, 18642, 18643))]
+    )
+    settings.atomic_json(
+        tmp_path / "paperclip.compose.json", {"services": {"slot-11001": {}}}
+    )
+    assert dashboard_lease.apply_services(tmp_path) == ["slot-11001"]

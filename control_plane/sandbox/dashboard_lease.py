@@ -155,14 +155,26 @@ def replacing(
     ):
         if existing:
             compose(state, uid, "stop")
-        deployed = False
         try:
             yield
-            deployed = True
-        finally:
-            # Keep approval prompts available after a failed replacement.
-            if (existing or deployed) and approvals.mode(private) != "off":
-                start_dashboard(state, uid)
+        except BaseException:
+            # Report the deploy failure even if restoring approval prompts fails.
+            try:
+                if existing and approvals.mode(private) != "off":
+                    start_dashboard(state, uid)
+            except (
+                OSError,
+                ValueError,
+                RuntimeError,
+                subprocess.SubprocessError,
+            ) as error:
+                print(
+                    f"Could not restart Dashboard for slot-{uid}: {error}",
+                    file=sys.stderr,
+                )
+            raise
+        if approvals.mode(private) != "off":
+            start_dashboard(state, uid)
 
 
 def stop_idle(private: Path, state: Path, uid: int, *, wait: bool = False) -> None:
@@ -191,8 +203,8 @@ def stop_idle(private: Path, state: Path, uid: int, *, wait: bool = False) -> No
                         return
             except Busy:
                 if wait:
-                    # A long call can outlive the grace. Avoid a tight loop
-                    # until it updates the timestamp on release.
+                    # After grace, one waiter per slot retries at most 60 times
+                    # per minute until release. A stuck call has no fixed bound.
                     time.sleep(1)
             if not wait:
                 return
@@ -229,6 +241,17 @@ def client(private: Path, port: int) -> Iterator[None]:
             yield
 
 
+def dashboard_settings(mode: str) -> dict[str, Any]:
+    # About 206 MiB measured at startup. Leave room for short admin bursts.
+    # Hitting these caps can kill the Dashboard or prevent a fork mid-call.
+    # Before tuning, sample peak memory and process counts with docker stats during a hire.
+    limits = {"mem_limit": "512m", "pids_limit": 256}
+    if mode != "off":
+        # People must be able to answer approval prompts while agents run.
+        return {**limits, "restart": "unless-stopped"}
+    return {**limits, "profiles": ["admin"], "restart": "no"}
+
+
 def apply_services(private: Path) -> list[str]:
     services = team.workers(private)
     mode = approvals.mode(private)
@@ -237,9 +260,11 @@ def apply_services(private: Path) -> list[str]:
         overlay = json.loads(path.read_text())
         for worker in services.copy():
             name = worker + "-dashboard"
-            dashboard = overlay["services"][name]
+            dashboard = overlay["services"].get(name)
+            if dashboard is None:
+                continue
             dashboard.pop("profiles", None)
-            dashboard.update(team.dashboard_settings(mode))
+            dashboard.update(dashboard_settings(mode))
             if mode != "off":
                 services.append(name)
         settings.atomic_json(path, overlay)
