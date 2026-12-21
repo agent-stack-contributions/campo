@@ -5,7 +5,7 @@ from typing import Any
 import pytest
 
 from control_plane.common.constants import SLUG, SLUG_MAX_LENGTH
-from control_plane.sandbox import models
+from control_plane.sandbox import models, settings
 
 
 def test_catalog_alias_suggestion_avoids_existing_keys():
@@ -38,4 +38,26 @@ def test_non_string_catalog_alias_asks_for_a_quoted_key():
     message = str(error.value)
     assert "quote" in message.lower()
     assert "'1'" in message
-    assert error.value.suggestion is None
+    assert error.value.suggestion == "1"
+
+
+@pytest.mark.parametrize(
+    ("raw", "existing", "expected", "existing_yaml"),
+    [
+        (1, {"1": {}}, "1-2", "  '1': {}\n"),
+        (True, {}, "true", ""),
+    ],
+)
+def test_non_string_suggestion_reloads_as_valid_yaml(
+    tmp_path, raw, existing, expected, existing_yaml
+):
+    catalog = {raw: {}, **existing}
+    with pytest.raises(models.CatalogAliasError) as error:
+        models.validate_catalog_aliases(catalog)
+    suggestion = error.value.suggestion
+    assert suggestion == expected
+    path = tmp_path / "work.yml"
+    path.write_text("models:\n" + existing_yaml + f"  '{suggestion}': {{}}\n")
+    loaded = settings.read_yaml(path)
+    assert isinstance(loaded, dict)
+    models.validate_catalog_aliases(loaded["models"])

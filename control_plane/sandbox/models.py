@@ -80,7 +80,6 @@ class CatalogAliasError(ValueError):
 
     def __init__(self, alias: object, known: dict[Any, Any] | None = None) -> None:
         self.alias = alias
-        self.suggestion: str | None = None
         if isinstance(alias, str):
             suggestion = _suggest_catalog_alias(alias, known)
             self.suggestion = suggestion
@@ -89,9 +88,10 @@ class CatalogAliasError(ValueError):
                 f"hyphens (1 to {SLUG_MAX_LENGTH} characters); use {suggestion!r} instead."
             )
         else:
+            self.suggestion = _suggest_catalog_alias(str(alias).lower(), known)
             message = (
                 f"Model catalog key {alias!r} is not a string. Quote the key as "
-                f"{str(alias)!r} so YAML reads it as text, then apply the slug rule."
+                f"{self.suggestion!r} so YAML reads it as text, then apply the slug rule."
             )
         super().__init__(message)
 

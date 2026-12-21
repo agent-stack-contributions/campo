@@ -333,8 +333,8 @@ def catalog_alias_result(error: ValueError) -> Result:
     """Show the shared model-plan validation error as a preflight result."""
     fix = (
         "Rename the model catalog key to the suggested slug."
-        if getattr(error, "suggestion", None)
-        else "Quote the model catalog key so YAML reads it as text."
+        if isinstance(getattr(error, "alias", None), str)
+        else "Quote the model catalog key and use the suggested valid slug."
     )
     return Result(
         "model catalog",
