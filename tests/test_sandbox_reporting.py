@@ -5,7 +5,9 @@ import json
 import runpy
 import subprocess
 import sys
+import urllib.error
 import urllib.request
+from email.message import Message
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from uuid import UUID
@@ -16,6 +18,10 @@ REPORT_TOOL = (
     Path(__file__).resolve().parents[1]
     / "components/agent-runtime/hermes/hire/report.py"
 )
+POLICY_EXAMPLE = (
+    Path(__file__).resolve().parents[1]
+    / "components/agent-runtime/hermes/hire/policy.example.json"
+)
 
 
 class ToolError(Exception):
@@ -23,7 +29,7 @@ class ToolError(Exception):
 
 
 @pytest.fixture
-def report_tool(monkeypatch):
+def report_module(monkeypatch):
     mcpserver = ModuleType("mcp.server.mcpserver")
     monkeypatch.setattr(
         mcpserver,
@@ -42,7 +48,12 @@ def report_tool(monkeypatch):
     monkeypatch.setattr(urllib.request, "urlopen", unreachable)
     monkeypatch.setenv("PAPERCLIP_API_URL", "http://paperclip.example.test")
     monkeypatch.setenv("PAPERCLIP_BRIDGE_API_KEY", "sample-not-a-credential")
-    return runpy.run_path(str(REPORT_TOOL))["report_task"]
+    return runpy.run_path(str(REPORT_TOOL))
+
+
+@pytest.fixture
+def report_tool(report_module):
+    return report_module["report_task"]
 
 
 @pytest.mark.parametrize(
@@ -212,3 +223,176 @@ def test_stage_helper_is_idempotent_and_preserves_output_on_source_drift(tmp_pat
     )
     assert drift.returncode != 0
     assert staged.read_bytes() == b"after\n"
+
+
+def test_list_issue_documents_returns_bounded_metadata(report_module, monkeypatch):
+    seen: list[tuple[str, str, str | None]] = []
+
+    def fake_urlopen(request, timeout):
+        assert timeout == 10
+        seen.append(
+            (
+                request.get_method(),
+                request.full_url,
+                request.get_header("Authorization"),
+            )
+        )
+        payload = [
+            {
+                "key": "evidence-log",
+                "title": "Evidence Log",
+                "format": "markdown",
+                "latestRevisionNumber": 3,
+                "updatedAt": "2026-12-21T10:00:00Z",
+                "body": "omitted from listing",
+                "companyId": "hidden",
+            }
+        ]
+        return io.BytesIO(json.dumps(payload).encode())
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    result = report_module["list_issue_documents"]("CAM-42")
+    assert seen == [
+        (
+            "GET",
+            "http://paperclip.example.test/api/issues/CAM-42/documents",
+            "Bearer sample-not-a-credential",
+        )
+    ]
+    assert result == {
+        "issue": "CAM-42",
+        "documents": [
+            {
+                "key": "evidence-log",
+                "title": "Evidence Log",
+                "format": "markdown",
+                "latestRevisionNumber": 3,
+                "updatedAt": "2026-12-21T10:00:00Z",
+            }
+        ],
+    }
+
+
+def test_get_issue_document_normalizes_key_and_truncates_large_body(
+    report_module, monkeypatch
+):
+    seen: list[str] = []
+    oversized = "a" * (report_module["MAX_DOCUMENT_BODY_BYTES"] + 128)
+
+    def fake_urlopen(request, timeout):
+        seen.append(request.full_url)
+        payload = {
+            "key": "test_report",
+            "title": "Test Report",
+            "format": "markdown",
+            "body": oversized,
+            "latestRevisionNumber": 2,
+            "updatedAt": "2026-12-21T10:05:00Z",
+        }
+        return io.BytesIO(json.dumps(payload).encode())
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    result = report_module["get_issue_document"]("CAM-42", "  Test_Report  ")
+    assert seen == [
+        "http://paperclip.example.test/api/issues/CAM-42/documents/test_report"
+    ]
+    assert result["key"] == "test_report"
+    assert result["truncated"] is True
+    assert (
+        len(result["body"].encode("utf-8")) == report_module["MAX_DOCUMENT_BODY_BYTES"]
+    )
+
+
+@pytest.mark.parametrize(
+    "bad_issue",
+    [
+        "",
+        "   ",
+        ".",
+        "..",
+        "../secret",
+        "a.b",
+        "CAM-0",
+        "CAM-1/docs",
+        "CAM-1\\docs",
+        "CAM-1?x=1",
+        "CAM-1\n",
+        "CAM-1 Task title",
+    ],
+)
+def test_document_tools_reject_invalid_issue_refs(report_module, bad_issue):
+    with pytest.raises(ToolError, match="Invalid issue identifier"):
+        report_module["list_issue_documents"](bad_issue)
+    with pytest.raises(ToolError, match="Invalid issue identifier"):
+        report_module["get_issue_document"](bad_issue, "plan")
+
+
+def test_document_tools_accept_canonical_uuid_issue_ref(report_module, monkeypatch):
+    issue_uuid = "00000000-0000-4000-8000-000000000042"
+    seen: list[str] = []
+
+    def fake_urlopen(request, timeout):
+        seen.append(request.full_url)
+        return io.BytesIO(json.dumps([]).encode())
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    result = report_module["list_issue_documents"](issue_uuid)
+    assert seen == [f"http://paperclip.example.test/api/issues/{issue_uuid}/documents"]
+    assert result == {"issue": issue_uuid, "documents": []}
+
+
+@pytest.mark.parametrize(
+    "bad_key",
+    ["", "   ", "../plan", "-leading", "_leading", "has space", "a.b", "x" * 65],
+)
+def test_get_issue_document_rejects_invalid_keys(report_module, bad_key):
+    with pytest.raises(ToolError, match="Invalid document key"):
+        report_module["get_issue_document"]("CAM-42", bad_key)
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [
+        (401, "HTTP 401"),
+        (403, "denied read access"),
+        (404, "could not find"),
+        (500, "HTTP 500"),
+    ],
+)
+def test_document_tools_sanitize_http_errors(
+    report_module, monkeypatch, status, expected
+):
+    def fake_urlopen(request, timeout):
+        raise urllib.error.HTTPError(
+            request.full_url,
+            status,
+            "secret server error text",
+            hdrs=Message(),
+            fp=io.BytesIO(b"secret response body"),
+        )
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    with pytest.raises(ToolError, match=expected) as error:
+        report_module["get_issue_document"]("CAM-42", "evidence")
+    assert "secret server error text" not in str(error.value)
+    assert "secret response body" not in str(error.value)
+
+
+def test_document_tools_sanitize_network_errors(report_module, monkeypatch):
+    def fake_urlopen(*_args, **_kwargs):
+        raise OSError("internal socket path")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    with pytest.raises(ToolError, match="Could not read") as error:
+        report_module["list_issue_documents"]("CAM-42")
+    assert "internal socket path" not in str(error.value)
+
+
+def test_policy_example_allowlists_only_report_and_readonly_document_tools():
+    policy = json.loads(POLICY_EXAMPLE.read_text(encoding="utf-8"))
+    include = policy["profileConfig"]["mcp_servers"]["paperclip"]["tools"]["include"]
+    assert include == [
+        "report_task",
+        "list_issue_documents",
+        "get_issue_document",
+    ]
