@@ -308,7 +308,7 @@ index 3d020bbc..1a8f64d5 100644
 +  });
 +}
 diff --git a/server/src/services/chat-run-publications.ts b/server/src/services/chat-run-publications.ts
-index b255b927..a30d7c8c 100644
+index b255b927..c2812597 100644
 --- a/server/src/services/chat-run-publications.ts
 +++ b/server/src/services/chat-run-publications.ts
 @@ -33,8 +33,13 @@ import {
@@ -326,11 +326,20 @@ index b255b927..a30d7c8c 100644
    resolveChatOriginPublicationBindings,
    resolveChatOriginPublicationBindingsDetailed,
    type ChatPublicationDenial,
-@@ -76,12 +81,78 @@ export type ChatRunPresentationAuthorization = {
+@@ -76,12 +81,88 @@ export type ChatRunPresentationAuthorization = {
    denials: ChatPublicationDenial[];
  };
  
-+const MAX_MONITOR_REPAIR_LINEAGE_DEPTH = 8;
++// Match the 16-hop traversal cap in
++// `resolveChatOriginPublicationBindingsDetailedInternal` (`server/src/services/issues.ts`),
++// which exceeds Paperclip's `DISPOSITION_REPAIR_MAX_ATTEMPTS` (5) and
++// `LEGACY_DISPOSITION_REPAIR_MAX_ATTEMPTS` (2) limits. Exhausting this loop
++// returns `true` (fail closed into the monitor-silence gate) so a long
++// disposition-repair chain can never fail open to external chat. Before
++// changing this constant, update and re-run
++// `tests/test_paperclip_chat_publication_reliability.py` and keep it aligned
++// with `resolveChatOriginPublicationBindingsDetailedInternal`.
++const MAX_MONITOR_REPAIR_LINEAGE_DEPTH = 16;
 +
 +type MonitorLineageRun = {
 +  id: string;
@@ -342,7 +351,8 @@ index b255b927..a30d7c8c 100644
 +
 +/**
 + * Return true when a run is a scheduled issue-monitor wake or an attested
-+ * disposition repair retrying one (including chained repairs).
++ * disposition repair retrying one (including chained repairs). Fails closed
++ * (`true`) if the repair chain reaches `MAX_MONITOR_REPAIR_LINEAGE_DEPTH`.
 + */
 +export async function isScheduledMonitorWakeOrRepairRun(
 +  db: Db,
@@ -386,7 +396,7 @@ index b255b927..a30d7c8c 100644
 +      .limit(1);
 +    current = priorRun;
 +  }
-+  return false;
++  return true;
 +}
 +
  export async function resolveChatRunPresentationAuthorization(
@@ -406,7 +416,7 @@ index b255b927..a30d7c8c 100644
      .from(heartbeatRuns)
      .where(
        and(
-@@ -90,6 +161,34 @@ export async function resolveChatRunPresentationAuthorization(
+@@ -90,6 +171,34 @@ export async function resolveChatRunPresentationAuthorization(
        ),
      )
      .limit(1);
@@ -441,7 +451,7 @@ index b255b927..a30d7c8c 100644
    if (
      run?.resultJson?.finalizationReasonCode === "governed_response_waiting" &&
      !(await authorizeNativeChatReviewPresentation(db, {
-@@ -891,8 +990,6 @@ export async function enqueueChatRunMilestones(
+@@ -891,8 +1000,6 @@ export async function enqueueChatRunMilestones(
                hasDirectInteractionContinuation,
              ),
              hasQuestionContinuationTarget,

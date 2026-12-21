@@ -201,7 +201,7 @@ def test_monitor_presentation_gate_silences_repaired_intermediate_polls(
     pub_section = _patch_section("server/src/services/chat-run-publications.ts")
     lineage_ts = _reconstruct_hunk(
         pub_section,
-        "const MAX_MONITOR_REPAIR_LINEAGE_DEPTH = 8;",
+        "const MAX_MONITOR_REPAIR_LINEAGE_DEPTH = 16;",
         "export async function resolveChatRunPresentationAuthorization(",
     )
     gate_ts = _reconstruct_hunk(
@@ -346,6 +346,26 @@ assert.deepEqual(
 assert.deepEqual(
   await evaluate(makeDb({ status: "in_progress", monitorNextCheckAt: null }), base, repairOfChat),
   { reason: CHAT_RUN_PRESENTATION_AUTHORIZATION_REASON, denials: [] },
+);
+// Depth-cap exhaustion (17-hop chain) fails closed into the monitor-silence gate.
+let prevId = null;
+let deepHead = null;
+for (let i = 1; i <= 17; i += 1) {
+  const id = `99999999-9999-4999-8999-${String(i).padStart(12, "0")}`;
+  const row = {
+    id,
+    agentId: "ag-1",
+    contextSnapshot: i === 1 ? chatSnap : repairSnap,
+    retryOfRunId: prevId,
+    createdAt: new Date(Date.UTC(2026, 11, 21, 10, i, 0)),
+  };
+  runsById.set(id, row);
+  prevId = id;
+  deepHead = row;
+}
+assert.deepEqual(
+  await evaluate(makeDb({ status: "in_progress", monitorNextCheckAt: null }), base, deepHead),
+  { reason: "internal_agent_write", denials: [] },
 );
 """
     _run_node_probe(
