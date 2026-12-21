@@ -4,9 +4,9 @@
 
 The owner must approve the first public release.
 
-- Check every sandbox model catalog key against the same slug rule used when staffing
-  a teammate. Preflight and apply name an invalid key and suggest a valid one before
-  any changes. Provider model names such as `qwen3:8b` stay unchanged.
+- Check every sandbox model catalog key against the same slug rule used when staffing a
+  teammate. Preflight and apply name an invalid key and suggest a valid one before any
+  changes. Provider model names such as `qwen3:8b` stay unchanged.
 
 - Treat exit code 255 from `campo sandbox apply`'s guest power-off as the expected SSH
   disconnect when the guest stops, so the snapshot step no longer fails after systemd
