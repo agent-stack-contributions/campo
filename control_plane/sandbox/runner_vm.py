@@ -14,8 +14,8 @@ from pathlib import Path
 from secrets import token_hex
 from typing import TYPE_CHECKING, Any
 
+from control_plane.common.model_routes import HOST as MODEL_HOST
 from control_plane.sandbox import actions, packages, runner_pins, settings, testenv
-from control_plane.sandbox.health import MODEL_HOST
 from control_plane.sandbox.release import entrypoint
 from control_plane.sandbox.runner_pins import (
     CHECK_PIN as CHECK_PIN,
