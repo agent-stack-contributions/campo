@@ -228,8 +228,9 @@ def _truncate_utf8(text: str, limit: int) -> tuple[str, bool]:
 def list_issue_documents(issue: str) -> dict[str, object]:
     """List documents attached to an issue readable by this profile's task_bridge key.
 
-    Paperclip scopes `task_bridge` credentials (`PAPERCLIP_BRIDGE_API_KEY`) to
-    issues assigned to or created by this profile.
+    Paperclip scopes `task_bridge` document reads (`PAPERCLIP_BRIDGE_API_KEY`) to
+    assigned issues, bridge-created issues, and directly linked blocker, sibling,
+    or parent issues (respecting project, parent, and privacy boundaries).
     """
     issue_ref = _validate_issue_ref(issue)
     encoded_issue = urllib.parse.quote(issue_ref, safe="")
@@ -257,8 +258,9 @@ def list_issue_documents(issue: str) -> dict[str, object]:
 def get_issue_document(issue: str, key: str) -> dict[str, object]:
     """Read one document from an issue readable by this profile's task_bridge key.
 
-    Paperclip scopes `task_bridge` credentials (`PAPERCLIP_BRIDGE_API_KEY`) to
-    issues assigned to or created by this profile.
+    Paperclip scopes `task_bridge` document reads (`PAPERCLIP_BRIDGE_API_KEY`) to
+    assigned issues, bridge-created issues, and directly linked blocker, sibling,
+    or parent issues (respecting project, parent, and privacy boundaries).
     """
     issue_ref = _validate_issue_ref(issue)
     doc_key = _validate_document_key(key)
