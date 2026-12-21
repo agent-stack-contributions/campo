@@ -2,8 +2,9 @@
 
 import os
 import socket
+import subprocess
 from concurrent.futures import ThreadPoolExecutor
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 
@@ -100,3 +101,21 @@ def test_one_waiter_tracks_the_last_release(tmp_path, monkeypatch):
     dashboard_lease.stop_idle(tmp_path, tmp_path, 11001, wait=True)
     assert sleeps == [120, 60]
     run.assert_called_once_with(tmp_path, 11001, "stop")
+
+
+def test_sweep_continues_after_failed_stop(tmp_path, monkeypatch, capsys):
+    slots = [(11001, 18642, 18643), (11002, 18644, 18645)]
+    settings.atomic_json(
+        tmp_path / "team" / team.REGISTRY, [team.slot_entry(s) for s in slots]
+    )
+    for uid, _, _ in slots:
+        lease = dashboard_lease.directory(tmp_path, uid) / "lease"
+        lease.touch()
+        os.utime(lease, (0, 0))
+    run = Mock(side_effect=[subprocess.CalledProcessError(1, "stop"), None])
+    monkeypatch.setattr(dashboard_lease, "compose", run)
+    assert dashboard_lease.sweep(tmp_path, tmp_path) == 1
+    assert run.call_args_list == [call(tmp_path, uid, "stop") for uid, _, _ in slots]
+    assert "slot-11001" in capsys.readouterr().err
+    run.side_effect = None
+    assert dashboard_lease.sweep(tmp_path, tmp_path) == 0

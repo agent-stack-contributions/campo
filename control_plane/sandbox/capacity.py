@@ -472,19 +472,19 @@ if __name__ == "__main__":
 
     private_arg, state_arg = map(Path, sys.argv[1:3])
     if sys.argv[3:] == ["sweep"]:
-        for uid_arg, _, _ in team.slots(private_arg):
-            dashboard_lease.stop_idle(private_arg, state_arg, uid_arg)
-        sys.exit(0)
+        sys.exit(dashboard_lease.sweep(private_arg, state_arg))
+    action = "add Hermes capacity"
     try:
         request = sys.stdin.readline(24)
         if request.startswith("admin "):
+            action = "serve Dashboard request"
             dashboard_lease.serve(
                 private_arg, state_arg, int(request.removeprefix("admin "))
             )
             sys.exit(0)
         grow(private_arg, state_arg, Path.cwd(), int(request))
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-        print(f"Could not add Hermes capacity: {error}", file=sys.stderr)
+        print(f"Could not {action}: {error}", file=sys.stderr)
         print("unavailable")
     else:
         print("ready")

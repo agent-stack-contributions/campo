@@ -214,6 +214,8 @@ def compose(  # noqa: PLR0913 -- the slot, its mounts and its zone all shape it.
 
 def dashboard_settings(mode: str) -> dict[str, Any]:
     # About 206 MiB measured at startup. Leave room for short admin bursts.
+    # Hitting these caps can kill the Dashboard or prevent a fork mid-call.
+    # Before tuning, sample peak memory and process counts with docker stats during a hire.
     limits = {"mem_limit": "512m", "pids_limit": 256}
     if mode != "off":
         # People must be able to answer approval prompts while agents run.

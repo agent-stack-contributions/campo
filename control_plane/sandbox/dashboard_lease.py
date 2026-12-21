@@ -109,6 +109,7 @@ def maintenance(private: Path, state: Path, *, upgrade: bool = True) -> Iterator
 
 
 # A hire makes several requests. Avoid a 7-12 second cold start between them.
+# Longer waits retain idle memory. Before tuning, time back-to-back calls in a hire.
 GRACE = 120
 
 
@@ -251,6 +252,17 @@ def apply_slot_settings(vars_: dict[str, Any], tools: Path) -> None:
         team.apply_slot_settings(private, vars_, tools, services)
 
 
+def sweep(private: Path, state: Path) -> int:
+    status = 0
+    for uid, _, _ in team.slots(private):
+        try:
+            stop_idle(private, state, uid)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+            print(f"Could not stop Dashboard for slot-{uid}: {error}", file=sys.stderr)
+            status = 1
+    return status
+
+
 def sweep_units(root: Path, private: Path, state: Path) -> tuple[str, str]:
     sweep = f"""[Service]
 Type=oneshot
@@ -260,7 +272,9 @@ ExecStart=/usr/bin/python3 -m control_plane.sandbox.capacity {private} {state} s
 UMask=0077
 NoNewPrivileges=true
 """
-    # Catch a process killed between starting a Dashboard and its idle stop.
+    # A failed start or killed waiter can leave a Dashboard behind. Allow about
+    # 15 minutes after it becomes idle to avoid frequent Compose calls per slot.
+    # Before shortening this, check that a sweep skips every active lease.
     timer = """[Timer]
 OnBootSec=15min
 OnUnitActiveSec=15min

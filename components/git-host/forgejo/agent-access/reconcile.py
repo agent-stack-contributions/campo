@@ -203,12 +203,19 @@ def dashboard_lease(grant: Grant) -> Iterator[None]:
         return
     port = urlsplit(grant.dashboard).port
     with socket.socket(socket.AF_UNIX) as connection:
-        connection.settimeout(25)  # Match the lifecycle deadline; retry cold starts.
+        # lifecycle.mjs gives the whole reconciliation 25 seconds. A slower
+        # cold start leaves enrollment pending. Test a cold hire and its retry
+        # before changing either timeout.
+        connection.settimeout(25)
         connection.connect(str(path))
         connection.sendall(f"admin {port}\n".encode())
         with connection.makefile("rb") as reply:
             # Older capacity services return unavailable and run every Dashboard.
-            reply.readline(24)
+            if reply.readline(24) != b"ready\n":
+                print(
+                    "Dashboard not confirmed ready; trying direct access",
+                    file=sys.stderr,
+                )
             yield
 
 
