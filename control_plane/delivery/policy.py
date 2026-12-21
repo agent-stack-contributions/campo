@@ -16,7 +16,21 @@ on the issue *before* it moves:
 Both live here so the reconciler, the docs and the tests agree on one shape.
 """
 
+import fnmatch
+import json
+import re
+from pathlib import Path
 from typing import Any
+
+# ADR-001 decision 2: only the owner may land a change to these paths.
+OWNER_GATED = (
+    ".forgejo/**",
+    "config/catalog/**",
+    "qualification/quality/**",
+    "mise.toml",
+    "pyproject.toml",
+    "deploy/**",
+)
 
 # The rule that keeps the author out of their own review.
 NOT_CREATOR = "not_creator"
@@ -65,3 +79,58 @@ def default_policy(reviewer_agent_id: str) -> dict[str, Any]:
         "reviewPolicy": NOT_CREATOR,
         "executionPolicy": stages(reviewer_agent_id),
     }
+
+
+def glob_regex(glob: str) -> str:
+    """The anchored regular expression Forgejo's CODEOWNERS reads for one glob.
+
+    Forgejo matches CODEOWNERS patterns as regular expressions, not gitignore
+    globs, so `docs/**` has to be written `^docs/.*`.
+    """
+    if glob.endswith("/**"):
+        return "^" + re.escape(glob[:-3]) + "/.*"
+    return "^" + re.escape(glob) + "$"
+
+
+def gated(path: str, globs: tuple[str, ...] = OWNER_GATED) -> bool:
+    """Whether a repository path is owner-gated. `dir/**` covers everything below."""
+    clean = path.lstrip("/")
+    for glob in globs:
+        if glob.endswith("/**"):
+            if clean.startswith(glob[:-2]):
+                return True
+        elif fnmatch.fnmatchcase(clean, glob):
+            return True
+    return False
+
+
+def touched(
+    files: list[dict[str, Any]], globs: tuple[str, ...] = OWNER_GATED
+) -> list[str]:
+    """The owner-gated paths a pull request changes: new and old path of a rename."""
+    found: list[str] = []
+    for row in files:
+        for name in (row.get("filename"), row.get("previous_filename")):
+            if name and gated(str(name), globs) and str(name) not in found:
+                found.append(str(name))
+    return found
+
+
+def owner_gated_from(path: str) -> tuple[str, ...]:
+    """The operator's owner-gated globs, read from the sandbox's mode-600 file.
+
+    `delivery.owner_gated` names the paths only the owner may merge, so a project
+    can gate its own lock file. The list can be long and `_argument` rejects `*`,
+    so it arrives as JSON rather than on the command line. A missing or malformed
+    file is an error: silently falling back to Campo's own list would stop gating
+    the project's dependency lock. `.forgejo/**` is always gated, whatever the
+    file says, because it holds the workflow that chooses the check command.
+    """
+    globs = json.loads(Path(path).read_text())
+    if not isinstance(globs, list) or not all(
+        isinstance(glob, str) and glob for glob in globs
+    ):
+        raise ValueError(f"{path} must be a JSON list of path globs")
+    if OWNER_GATED[0] not in globs:
+        return (OWNER_GATED[0], *globs)
+    return tuple(globs)

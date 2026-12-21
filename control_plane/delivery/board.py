@@ -112,16 +112,100 @@ REVIEW_CHECKLIST = (
 )
 
 
+# Paperclip agent `status` and `lifecycleState` values (from
+# GET /api/companies/{id}/agents) that cannot respond to review requests.
+# Transitional lifecycle states (`pausing`, `terminating`, `cleaning_up`) are
+# treated as inactive because Paperclip does not wake agents leaving `ready`.
+# If Paperclip renames these fields or values, merges can stall on retired
+# reviewers or count paused ones as active; check Paperclip's agent schema
+# before changing.
+INACTIVE_AGENT_STATUSES = ("paused", "terminated")
+INACTIVE_LIFECYCLE_STATES = (
+    "paused",
+    "pausing",
+    "terminated",
+    "terminating",
+    "cleaning_up",
+)
+
+
+def inactive_logins(api: Call, company_id: str) -> frozenset[str] | None:
+    """Forgejo logins for paused/terminated agents, or `None` if unknown (CAM-601).
+
+    Returns `None` on transport errors, non-list responses, or any row that is
+    not a dict with an `id`, so malformed payloads fail closed instead of
+    treating an unidentified paused reviewer as active.
+    """
+    try:
+        rows = api(f"/api/companies/{company_id}/agents")
+    except (KeyError, RuntimeError, OSError, ValueError):
+        return None
+    if not isinstance(rows, list):
+        return None
+    found: set[str] = set()
+    for row in rows:
+        if not isinstance(row, dict) or not row.get("id"):
+            return None
+        if (
+            row.get("status") in INACTIVE_AGENT_STATUSES
+            or row.get("lifecycleState") in INACTIVE_LIFECYCLE_STATES
+        ):
+            found.add("pc-" + str(row["id"]).replace("-", "").lower())
+    return frozenset(found)
+
+
+def busy_issues(api: Call, company_id: str) -> frozenset[str] | None:
+    """Issue IDs with a `running` Paperclip execution, or `None` if unknown.
+
+    Only `status == "running"` blocks reassignment: queued runs have not spent
+    tokens yet and deferring on them would stall handoffs. Paperclip records
+    the target issue across `issueId`, `nativeIssueId`, or
+    `contextSnapshot.issueId` depending on wake source; verify Paperclip's
+    `/live-runs` schema before changing those keys or status value. Returns
+    `None` on errors, non-list responses, or non-dict rows so delivery defers
+    instead of cancelling an in-flight turn (CAM-587).
+    """
+    try:
+        rows = api(f"/api/companies/{company_id}/live-runs")
+    except (KeyError, RuntimeError, OSError, ValueError):
+        return None
+    if not isinstance(rows, list):
+        return None
+    found: set[str] = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            return None
+        if row.get("status") != "running":
+            continue
+        ctx = row.get("contextSnapshot")
+        ctx_issue = ctx.get("issueId") if isinstance(ctx, dict) else None
+        for candidate in (row.get("issueId"), row.get("nativeIssueId"), ctx_issue):
+            if candidate:
+                found.add(str(candidate))
+    return frozenset(found)
+
+
+def is_busy(issue: dict[str, Any], busy: frozenset[str] | None = frozenset()) -> bool:
+    """Whether reassigning this issue now could interrupt an active turn."""
+    if busy is None:
+        return True
+    issue_id = str(issue.get("id") or "")
+    return bool(issue.get("activeRun")) or (bool(issue_id) and issue_id in busy)
+
+
 def provide(
     api: Call,
     target: Any,
     task: Head,
     assignee: str,
+    *,
+    busy: frozenset[str] | None = frozenset(),
 ) -> tuple[str, dict[str, Any]]:
     """Ensure a head's task exists, open and assigned; report what changed.
 
-    Returns the action a wake took -- `open` or `reopened` -- and the task, so the
-    caller can report the same thing whether the task is new or already there.
+    Returns the action a wake took -- `open`, `reopened`, or `deferred` -- and
+    the task, so the caller can report the same thing whether the task is new
+    or already there.
     """
     number, head, where = task.number, task.head, task.where
     payload: dict[str, Any] = {
@@ -142,6 +226,8 @@ def provide(
     payload.update(policy.review_policy(assignee, author_agent(task.pull)))
     issue = _create(api, target, payload)
     if issue.get("status") in states.DONE:
+        if issue.get("assigneeAgentId") != assignee and is_busy(issue, busy):
+            return "deferred", issue
         api(
             f"/api/issues/{issue['id']}",
             {"status": "todo", "assigneeAgentId": assignee},
@@ -155,6 +241,10 @@ def provide(
         )
         return "reopened", issue
     if issue.get("assigneeAgentId") != assignee:
+        # Defer reassignment while a turn is running so Paperclip does not cancel
+        # work in flight and waste tokens on a restart (CAM-587).
+        if is_busy(issue, busy):
+            return "deferred", issue
         api(f"/api/issues/{issue['id']}", {"assigneeAgentId": assignee}, "PATCH")
     return "open", issue
 
@@ -165,9 +255,19 @@ def ensure(api: Call, target: Any, task: Head, assignee: str) -> str:
     return action
 
 
-def assign(api: Call, issue: dict[str, Any], agent: str) -> dict[str, Any]:
-    """Point an issue at an agent, unless it already points there."""
+def assign(
+    api: Call,
+    issue: dict[str, Any],
+    agent: str,
+    *,
+    busy: frozenset[str] | None = frozenset(),
+) -> dict[str, Any]:
+    """Point an issue at an agent unless it already points there or is busy."""
     if not agent or issue.get("assigneeAgentId") == agent:
+        return issue
+    # Defer reassignment while a turn is running so Paperclip does not cancel
+    # work in flight and waste tokens on a restart (CAM-587).
+    if is_busy(issue, busy):
         return issue
     return dict(api(f"/api/issues/{issue['id']}", {"assigneeAgentId": agent}, "PATCH"))
 

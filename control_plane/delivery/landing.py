@@ -31,7 +31,14 @@ def facts_for(
     latest = provider.get_pull(owner, repo, number)
     if latest.get("state") != "open" or states.head_of(latest) != head:
         raise ValueError("pull request changed while reading its files")
-    return merge.Facts(latest, facts.reviews, facts.statuses, files, facts.owner_globs)
+    return merge.Facts(
+        latest,
+        facts.reviews,
+        facts.statuses,
+        files,
+        facts.owner_globs,
+        facts.inactive_reviewers,
+    )
 
 
 def _export_note(mode: Mode, slug: str, facts: merge.Facts) -> str:

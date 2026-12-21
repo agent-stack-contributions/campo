@@ -116,6 +116,11 @@ def live(
     ]
 
 
+def verdict_key(row: dict[str, Any]) -> tuple[str, int]:
+    """Sort key placing newer review verdicts after older ones."""
+    return (str(row.get("submitted_at") or ""), int(row.get("id") or 0))
+
+
 def newest(
     reviews: list[dict[str, Any]], head: str, author: str = ""
 ) -> dict[str, Any]:
@@ -123,10 +128,7 @@ def newest(
     rows = live(reviews, head, author)
     if not rows:
         return {}
-    return max(
-        rows,
-        key=lambda row: (str(row.get("submitted_at") or ""), int(row.get("id") or 0)),
-    )
+    return max(rows, key=verdict_key)
 
 
 def state(reviews: list[dict[str, Any]], head: str, author: str = "") -> str:
