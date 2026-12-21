@@ -9,7 +9,7 @@ of reviewers: no agent-ID list and no default agent.
 
 from typing import Any
 
-from control_plane.delivery import pool, states
+from control_plane.delivery import board, pool, states
 
 
 def choose(pull: dict[str, Any], roster: pool.Roster | None) -> pool.Choice:
@@ -21,3 +21,53 @@ def choose(pull: dict[str, Any], roster: pool.Roster | None) -> pool.Choice:
         for person in (pull.get("requested_reviewers") or [])
     )
     return roster.choose(states.author_agent(pull), asked)
+
+
+def wake_pending(
+    paperclip: board.Call,
+    target: Any,
+    task: board.Head,
+    pending: tuple[str, ...],
+) -> str:
+    """Wake an active requested reviewer whose open request still blocks landing."""
+    waiting: list[str] = []
+    for agent in pending:
+        why = target.roster.cooling(agent) if target.roster else ""
+        if why:
+            waiting.append(why)
+            continue
+        action, _ = board.provide_requested(
+            paperclip, target, task, agent, busy=target.busy_issues
+        )
+        return action
+    board.comment_once(
+        paperclip,
+        task.where["id"],
+        f"Pull request approval stands on `{task.head}`, but an official review "
+        "request is still open and blocks merge. Waiting until a requested "
+        "reviewer is available: " + "; ".join(waiting),
+        task.stamp("pending-review-wait"),
+    )
+    return "waiting"
+
+
+def head_task(paperclip: board.Call, target: Any, task: board.Head) -> str:
+    """The head's active review task, preferring an open `:req:` task when present."""
+    want = board.key(task.number, task.head)
+    req_prefix = f"{want}:req:"
+    rows = board.for_head(paperclip, target, task.where, task.head)
+    primary = next((row for row in rows if row.get("idempotencyKey") == want), None)
+    if primary and primary.get("status") not in states.DONE:
+        return str(primary["id"])
+    open_req = next(
+        (
+            row
+            for row in rows
+            if str(row.get("idempotencyKey") or "").startswith(req_prefix)
+            and row.get("status") not in states.DONE
+        ),
+        None,
+    )
+    if open_req:
+        return str(open_req["id"])
+    return str(primary["id"]) if primary else str(task.where["id"])

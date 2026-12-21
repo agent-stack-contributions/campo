@@ -215,19 +215,10 @@ def _check_failed(
     return states.CHECK_FAILED
 
 
-def _head_task(paperclip: Call, target: Target, task: board.Head) -> str:
-    """The head's own task, so a chase lands where the work is, not on the tracker."""
-    want = board.key(task.number, task.head)
-    for row in board.for_head(paperclip, target, task.where, task.head):
-        if row.get("idempotencyKey") == want:
-            return str(row["id"])
-    return str(task.where["id"])
-
-
 def _chase(paperclip: Call, target: Target, task: board.Head, quiet: float) -> str:
     """Chase a head that has been waiting, once per level."""
     number, head = task.number, task.head
-    chased = _head_task(paperclip, target, task)
+    chased = routing.head_task(paperclip, target, task)
     if quiet >= states.ESCALATE:
         lead = _lead(target)
         updated = board.assign(paperclip, task.where, lead, busy=target.busy_issues)
@@ -290,8 +281,18 @@ def route_pull(
         landing.update(paperclip, target, task, facts)
     else:
         landing.clear(paperclip, target.company_id, task)
+    pending: tuple[str, ...] = ()
     if state in (states.NEEDS_REVIEW, states.STALE_APPROVAL):
         action = _review(paperclip, target, task)
+    elif state == states.APPROVED:
+        pending = states.pending_requested_agents(
+            pull,
+            facts.reviews,
+            head=task.head,
+            inactive_reviewers=facts.inactive_reviewers,
+        )
+        if pending:
+            action = routing.wake_pending(paperclip, target, task, pending)
     elif state == states.CHANGES_REQUESTED:
         action = _changes_requested(
             paperclip, task, verdict, target.roster, target.busy_issues
@@ -302,7 +303,7 @@ def route_pull(
         )
     _supersede(paperclip, target, task)
     quiet = states.waited(pull, now, target.sla_hours)
-    if state in states.QUIET and quiet >= 1:
+    if (state in states.QUIET or pending) and quiet >= 1:
         # Silence past the window is the more urgent news than the state itself:
         # the head stopped being "waiting for a review" and became a stall.
         action = _chase(paperclip, target, task, quiet)
