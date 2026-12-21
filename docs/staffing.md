@@ -44,10 +44,12 @@ refusal names what to change, and a hire waiting on an approval names the approv
 confirm.
 
 `./campo sandbox staff remove <sandbox> <identity> [--reassign-to IDENTITY]` retires the
-identity through `staffing.retire`, waits for `terminated` and prints the count of
-Paperclip keys it revoked. Paperclip's `terminating` phase then removes the Forgejo team
-membership and retires the Hermes profile. `--reassign-to` hands the agent's direct
-reports to another identity first.
+identity through `staffing.retire`, waits for `terminated`, tears down the retired
+worker slot's containers, Compose entries, runtime volumes and secrets, and prints the
+count of Paperclip keys it revoked. Paperclip's `terminating` phase removes the Forgejo
+team membership and retires the Hermes profile; the `slot-<uid>-store` archive volume
+stays on disk for audit. `--reassign-to` hands the agent's direct reports to another
+identity first.
 
 The three commands change no host state and hold no staffing rules of their own.
 
@@ -208,6 +210,23 @@ omits terminated agents, so Campo records each retirement in `retired-identities
 in the guest's private team directory, and `staff add`, the YAML seed and
 `staff list --all` read it. A returning teammate gets a new identity, so two track
 records never mix.
+
+After the agent reaches `terminated`, `staff remove` calls `capacity.retire(uid)` in
+process under the deployment lock. That removes the worker's `slot-<uid>`,
+`slot-<uid>-dashboard` and `slot-<uid>-store` containers, plus its relay halves when
+present, with `docker compose rm --stop --force`. It then drops those services from both
+Compose files, removes the `slot-<uid>-supervisor` and `slot-<uid>-relay-sockets`
+volumes, deletes both token files and the relay configs, and refreshes the registry,
+hire policy and research-zone entries. The locked step keeps the Compose files and the
+registry in step, and a failed step restores the saved files.
+
+The `slot-<uid>-store` volume stays in place: it holds the retired Hermes profile with
+`active/` and `retired/` for audit. An operator who no longer needs that archive can
+export it first and then run
+`docker volume rm campo-sandbox-paperclip_slot-<uid>-store`. A later hire can reuse the
+ports, but never the UID. `hermes-retired-slots.json` records each identity's UID and
+profile as `pending` before termination and marks it `done` after teardown, so a
+repeated `staff remove` resumes or finishes without touching any other slot.
 
 ## Fields that never change
 

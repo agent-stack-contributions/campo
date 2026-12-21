@@ -85,9 +85,10 @@ Paperclip starts with the **Campo Sandbox** company and an empty task list. With
 configured, a new sandbox creates the **Sandbox** project and its lead, **Campo Agent**.
 Managers can hire within their own reporting line. Paperclip's company settings control
 reporting depth and direct reports. Campo starts an isolated Hermes worker when a hire
-needs one and reuses freed workers after retirement. Each worker has its own profile
-store and credentials. To talk to the lead, send **Campo Agent** a direct message in
-Zulip.
+needs one and tears down the worker slot's containers when a teammate retires, freeing
+its ports for later hires while keeping its profile archive for audit. Each worker has
+its own profile store and credentials. To talk to the lead, send **Campo Agent** a
+direct message in Zulip.
 
 Import your [project repository](#import-and-export-repositories-with-forgejo) before
 hiring teammates who need access to it. Create a task in the **Sandbox** project, assign
@@ -1436,15 +1437,19 @@ Paperclip is waiting for an approval, Campo names the approval to confirm and st
 
 ```console
 $ ./campo sandbox staff remove reference reviewer
-Retired reviewer (1f0a3890-969d-34a2-0595-0d3cac28b2fd): revoked 2 Paperclip key(s).
+Retired reviewer (1f0a3890-969d-34a2-0595-0d3cac28b2fd): revoked 2 Paperclip key(s). Removed slot-10002 containers and compose entries.
 ```
 
 `remove` retires the identity through `staffing.retire`: it revokes the agent's
 Paperclip API keys, terminates the profile and tombstones the identity, so you can't
 hire the same identity again. `--reassign-to <identity>` hands its direct reports to
-another teammate first. Campo waits for the agent to reach `terminated` and prints the
-count of revoked keys; Paperclip's `terminating` phase revokes the Forgejo token and
-retires the Hermes profile. See [Staffing contract](staffing.md) for the full rules.
+another teammate first. Campo waits for the agent to reach `terminated`, then stops and
+removes the retired slot's containers, Compose entries, runtime volumes (`supervisor`
+and `relay-sockets`), token files and relay configs while keeping the `slot-<uid>-store`
+profile archive for audit. A later hire can reuse the freed ports, never the slot UID,
+and running `staff remove` again finishes cleanly without touching other slots.
+Paperclip's `terminating` phase revokes the Forgejo token and retires the Hermes
+profile. See [Staffing contract](staffing.md) for the full rules.
 
 ## Staffing and saved state
 
