@@ -1,5 +1,7 @@
 """Real Forgejo 15 integration tests for delivery autonomy fixes."""
 
+import time
+
 from control_plane.clients.forgejo import ForgejoClient
 from control_plane.delivery import merge
 from control_plane.sandbox import organization, team
@@ -19,20 +21,20 @@ def _prepare_repo(forge, tmp_path, monkeypatch):
         "owner",
         "POST",
         "/orgs/sample-studio/repos",
-        {"name": REPO, "private": True, "auto_init": False},
+        {
+            "name": REPO,
+            "private": True,
+            "auto_init": True,
+            "default_branch": "main",
+        },
     )
     assert status == 201, body
+    assert body["empty"] is False, body
+    repo_url = f"{forge.origin}/{SLUG}.git"
     source = tmp_path / "source"
-    source.mkdir()
-    git(source, "init", "--initial-branch=main")
+    forge.git("owner", "clone", repo_url, str(source))
     git(source, "config", "user.name", "Fixture")
     git(source, "config", "user.email", "fixture@example.test")
-    (source / "README.md").write_text("base\n")
-    git(source, "add", "README.md")
-    git(source, "commit", "-m", "Base")
-    repo_url = f"{forge.origin}/{SLUG}.git"
-    forge.git("owner", "remote", "add", "origin", repo_url, cwd=source)
-    forge.git("owner", "push", "origin", "main", cwd=source)
     for role in ("author", "reviewer", "verifier", "merger"):
         status, body = forge.api(
             "owner",
@@ -82,7 +84,15 @@ def _open_pr(forge, source, branch, content):
         {"state": "success", "context": "campo/check"},
     )
     assert status == 201, body
-    return pr, head
+    for _ in range(60):
+        status, current = forge.api("owner", "GET", f"{ROUTE}/pulls/{pr['number']}")
+        assert status == 200, current
+        if current["mergeable"]:
+            return current, head
+        time.sleep(0.5)
+    raise AssertionError(
+        {"reason": "Forgejo mergeability did not settle", "pr": current}
+    )
 
 
 def test_land_clears_inactive_requested_reviewer_on_real_forgejo(
