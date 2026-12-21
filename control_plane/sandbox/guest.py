@@ -34,6 +34,7 @@ from control_plane.sandbox import (
     team,
     tool_delivery,
     vault,
+    worker_limits,
 )
 from control_plane.sandbox.health import (
     check_hermes_model,
@@ -195,15 +196,9 @@ def configure_models(
 
 
 def apply_slot_settings(vars_: dict[str, Any], tools: Path) -> None:
-    services = [
-        f"slot-{uid}{suffix}"
-        for uid, _, _ in team.slots(install.PRIVATE)
-        for suffix in ("", "-dashboard")
-    ]
-    services.extend(
-        compute.active_services(install.PRIVATE)
-        + experiments.active_services(install.PRIVATE)
-    )
+    services = team.slot_services(install.PRIVATE)
+    services.extend(compute.active_services(install.PRIVATE))
+    services.extend(experiments.active_services(install.PRIVATE))
     team.apply_slot_settings(install.PRIVATE, vars_, tools, services)
 
 
@@ -211,6 +206,7 @@ def model_only(request: dict[str, Any]) -> None:
     vars_ = inventory()
     compute.stop_disabled(install.PRIVATE, install.STATE, request)
     packages_changed = configure_packages(request)
+    packages_changed |= worker_limits.reconcile(install.PRIVATE, request, retry=True)
     compute.reconcile(install.ROOT, install.PRIVATE, install.STATE, vars_, request)
     exp_pending = experiments.apply_and_provision(
         install.PRIVATE, install.STATE, request
@@ -248,6 +244,7 @@ def model_only(request: dict[str, Any]) -> None:
     tools = tools_for(install.ROOT)
     configure_models(scoped, tools, request, packages_changed=packages_changed)
     compute.pending(install.PRIVATE).unlink(missing_ok=True)
+    (install.PRIVATE / worker_limits.PENDING).unlink(missing_ok=True)
     experiments.finish_apply(install.PRIVATE)
     install.play(
         scoped, tools=tools, inventory=install.PRIVATE / "model-inventory.json"
@@ -265,6 +262,7 @@ def model_only(request: dict[str, Any]) -> None:
 def vault_only(request: dict[str, Any]) -> None:
     vars_ = inventory()
     compute.stop_disabled(install.PRIVATE, install.STATE, request)
+    worker_limits.reconcile(install.PRIVATE, request)
     vault.set_requested_inventory(vars_, request)
     components, sensitive = {}, {}
     if request["model"]:
@@ -355,6 +353,7 @@ def stage_upgrade(request: dict[str, Any]) -> None:  # noqa: PLR0915 -- ordered 
             mounts=vault.worker_paths(install.STATE, vars_),
         )
     configure_packages(request)
+    worker_limits.reconcile(install.PRIVATE, request)
     compute.reconcile(install.ROOT, install.PRIVATE, install.STATE, vars_, request)
     experiments.apply_and_provision(install.PRIVATE, install.STATE, request)
     with dashboard_lease.maintenance(install.PRIVATE, install.STATE):

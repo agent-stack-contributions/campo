@@ -452,6 +452,32 @@ mkdir -p "$HOME/.config/campo/sandboxes"
 ./campo sandbox apply work "$HOME/.config/campo/sandboxes/work.yml"
 ```
 
+### Limit each worker's memory and processes
+
+Each sandbox worker has its own limits. These defaults leave room above the 857 MiB peak
+measured during a run with a Git clone and the 89 tasks seen on a busy worker. To change
+them, set any of these fields in your sandbox YAML:
+
+```yaml
+worker_limits:
+  mem_limit_mib: 1536
+  pids_limit: 512
+```
+
+Use whole numbers of at least 512 MiB and 128 tasks. An idle worker uses about 306 MiB
+and 66 tasks. Docker counts threads as well as processes. Campo sets `memswap_limit`
+equal to `mem_limit` so workers can't use extra space in swap.
+
+By default, workers have no memory reservation. On cgroup v2, a reservation protects
+worker memory at the expense of shared services like Paperclip. To opt in, set
+`worker_limits.mem_reservation_mib` to a whole number from 6 MiB up to the memory limit.
+
+Run `campo sandbox apply` while workers are idle. The first apply after the upgrade
+recreates each worker once. Later applies leave unchanged workers alone. Later hires get
+the same settings. Remove the section and apply again to restore the defaults. The lead,
+stores and dashboards have no such limits. Busy workers together can still exhaust the
+VM.
+
 ### Choose how agents approve commands
 
 Hermes asks a person to approve commands it flags as risky. Paperclip runs have no way

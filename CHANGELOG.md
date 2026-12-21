@@ -4,6 +4,9 @@
 
 The owner must approve the first public release.
 
+- Limit each sandbox worker to 1536 MiB and 512 tasks by default. Wait for workers to
+  finish their runs before you run `campo sandbox apply`. The first apply after this
+  upgrade recreates every worker once. Later applies leave unchanged workers alone.
 - Treat exit code 255 from `campo sandbox apply`'s guest power-off as the expected SSH
   disconnect when the guest stops, so the snapshot step no longer fails after systemd
   drops the SSH service. Other exit codes and a stop that times out still fail.
