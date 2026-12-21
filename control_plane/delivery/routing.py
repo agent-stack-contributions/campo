@@ -30,12 +30,21 @@ def wake_pending(
     pending: tuple[str, ...],
 ) -> str:
     """Wake an active requested reviewer whose open request still blocks landing."""
+    want = board.key(task.number, task.head)
+    rows = board.for_head(paperclip, target, task.where, task.head)
+    primary = next((row for row in rows if row.get("idempotencyKey") == want), None)
     waiting: list[str] = []
     for agent in pending:
         why = target.roster.cooling(agent) if target.roster else ""
         if why:
             waiting.append(why)
             continue
+        if (
+            primary
+            and primary.get("status") not in states.DONE
+            and primary.get("assigneeAgentId") == agent
+        ):
+            return "deferred" if board.is_busy(primary, target.busy_issues) else "open"
         action, _ = board.provide_requested(
             paperclip, target, task, agent, busy=target.busy_issues
         )
@@ -56,9 +65,6 @@ def head_task(paperclip: board.Call, target: Any, task: board.Head) -> str:
     want = board.key(task.number, task.head)
     req_prefix = f"{want}:req:"
     rows = board.for_head(paperclip, target, task.where, task.head)
-    primary = next((row for row in rows if row.get("idempotencyKey") == want), None)
-    if primary and primary.get("status") not in states.DONE:
-        return str(primary["id"])
     open_req = next(
         (
             row
@@ -70,4 +76,7 @@ def head_task(paperclip: board.Call, target: Any, task: board.Head) -> str:
     )
     if open_req:
         return str(open_req["id"])
-    return str(primary["id"]) if primary else str(task.where["id"])
+    primary = next((row for row in rows if row.get("idempotencyKey") == want), None)
+    if primary and primary.get("status") not in states.DONE:
+        return str(primary["id"])
+    return str(task.where["id"])

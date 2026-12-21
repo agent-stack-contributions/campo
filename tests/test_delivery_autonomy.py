@@ -361,3 +361,155 @@ def test_new_head_supersedes_old_pending_request_task():
     )
     reconcile.reconcile(FakeGitProvider([new_pr], []), desk, target, DEL_NOW)
     assert old_req["status"] == "done"
+
+
+def test_pending_request_sla_nudges_req_task_when_primary_still_open():
+    """With primary still open for the approver, SLA nudge lands on the :req: task."""
+    from datetime import UTC, datetime
+
+    from control_plane.delivery import pool
+    from tests.test_delivery import FakeGitProvider, mk
+
+    rev_a_id = "aaaaaaaa-1111-4222-8333-444444444444"
+    rev_b_id = "bbbbbbbb-1111-4222-8333-444444444444"
+    rev_a_login = f"pc-{rev_a_id.replace('-', '')}"
+    rev_b_login = f"pc-{rev_b_id.replace('-', '')}"
+    desk = Paperclip()
+    pr_initial = pull(
+        user={"login": "human"},
+        requested_reviewers=[],
+        updated_at="2026-12-20T00:00:00Z",
+    )
+    pr = pull(
+        user={"login": "human"},
+        requested_reviewers=[{"login": rev_a_login}],
+        updated_at="2026-12-20T00:00:00Z",
+    )
+    target = mk(
+        roster=pool.Roster(
+            pool="qa", members=(rev_a_id, rev_b_id), ranked=(rev_b_id, rev_a_id)
+        )
+    )
+    # First pass opens the primary review task for rev_b (still todo).
+    assert reconcile.reconcile(
+        FakeGitProvider([pr_initial], []),
+        desk,
+        target,
+        datetime(2026, 12, 20, 0, 5, tzinfo=UTC),
+    ) == {f"PR-6@{DEL_HEAD}": "open"}
+    primary = desk.one(f"PR-6@{DEL_HEAD}")
+    assert primary["status"] == "todo"
+    assert primary["assigneeAgentId"] == rev_b_id
+
+    # rev_b approves while primary is still open; past SLA, nudge targets :req: only.
+    rows = [review("APPROVED", id=50, user={"login": rev_b_login})]
+    late = datetime(2026, 12, 21, 12, 0, tzinfo=UTC)
+    assert reconcile.reconcile(FakeGitProvider([pr], rows), desk, target, late) == {
+        f"PR-6@{DEL_HEAD}": "nudge"
+    }
+    req_task = desk.one(f"PR-6@{DEL_HEAD}:req:{rev_a_id}")
+    assert any("nudge" in text for text in desk.bodies(req_task["id"]))
+    assert not any("nudge" in text for text in desk.bodies(primary["id"]))
+
+
+def test_cooling_pending_reviewer_past_sla_nudges_tracker_when_primary_done():
+    """With primary done and no :req: task, SLA nudge lands on the PR tracker."""
+    from datetime import UTC, datetime
+
+    from control_plane.delivery import pool
+    from tests.test_delivery import FakeGitProvider, mk
+
+    rev_a_id = "aaaaaaaa-1111-4222-8333-444444444444"
+    rev_b_id = "bbbbbbbb-1111-4222-8333-444444444444"
+    rev_a_login = f"pc-{rev_a_id.replace('-', '')}"
+    rev_b_login = f"pc-{rev_b_id.replace('-', '')}"
+    desk = Paperclip()
+    pr = pull(
+        user={"login": "human"},
+        requested_reviewers=[{"login": rev_a_login}],
+        updated_at="2026-12-20T00:00:00Z",
+    )
+    free_target = mk(
+        roster=pool.Roster(
+            pool="qa", members=(rev_a_id, rev_b_id), ranked=(rev_b_id, rev_a_id)
+        )
+    )
+    assert reconcile.reconcile(
+        FakeGitProvider([pr], []),
+        desk,
+        free_target,
+        datetime(2026, 12, 20, 0, 5, tzinfo=UTC),
+    ) == {f"PR-6@{DEL_HEAD}": "open"}
+    primary = desk.one(f"PR-6@{DEL_HEAD}")
+    primary["status"] = "done"
+
+    cooling_target = mk(
+        roster=pool.Roster(
+            pool="qa",
+            members=(rev_a_id, rev_b_id),
+            ranked=(rev_b_id,),
+            out={rev_a_id: "rev-a: rate limited"},
+        )
+    )
+    rows = [review("APPROVED", id=51, user={"login": rev_b_login})]
+    late = datetime(2026, 12, 21, 12, 0, tzinfo=UTC)
+    assert reconcile.reconcile(
+        FakeGitProvider([pr], rows), desk, cooling_target, late
+    ) == {f"PR-6@{DEL_HEAD}": "nudge"}
+    tracker = desk.one("PR-6")
+    assert any("nudge" in text for text in desk.bodies(tracker["id"]))
+    assert not any("nudge" in text for text in desk.bodies(primary["id"]))
+
+
+def test_wake_pending_reuses_open_primary_assigned_to_requested_reviewer():
+    """An open primary already assigned to rev_a is reused and respects busy state."""
+    from datetime import UTC, datetime
+
+    from control_plane.delivery import pool
+    from tests.test_delivery import FakeGitProvider, mk
+
+    rev_a_id = "aaaaaaaa-1111-4222-8333-444444444444"
+    rev_b_id = "bbbbbbbb-1111-4222-8333-444444444444"
+    rev_a_login = f"pc-{rev_a_id.replace('-', '')}"
+    rev_b_login = f"pc-{rev_b_id.replace('-', '')}"
+    desk = Paperclip()
+    pr = pull(
+        user={"login": "human"},
+        requested_reviewers=[{"login": rev_a_login}],
+        updated_at="2026-12-20T00:00:00Z",
+    )
+    target = mk(
+        roster=pool.Roster(
+            pool="qa", members=(rev_a_id, rev_b_id), ranked=(rev_a_id, rev_b_id)
+        )
+    )
+    now = datetime(2026, 12, 20, 0, 5, tzinfo=UTC)
+    assert reconcile.reconcile(FakeGitProvider([pr], []), desk, target, now) == {
+        f"PR-6@{DEL_HEAD}": "open"
+    }
+    primary = desk.one(f"PR-6@{DEL_HEAD}")
+    assert primary["assigneeAgentId"] == rev_a_id
+    req_key = f"PR-6@{DEL_HEAD}:req:{rev_a_id}"
+    rows = [review("APPROVED", id=52, user={"login": rev_b_login})]
+
+    busy_target = mk(
+        roster=pool.Roster(
+            pool="qa", members=(rev_a_id, rev_b_id), ranked=(rev_a_id, rev_b_id)
+        ),
+        busy_issues=frozenset({primary["id"]}),
+    )
+    assert reconcile.reconcile(FakeGitProvider([pr], rows), desk, busy_target, now) == {
+        f"PR-6@{DEL_HEAD}": "deferred"
+    }
+    assert req_key not in desk.issues
+
+    idle_target = mk(
+        roster=pool.Roster(
+            pool="qa", members=(rev_a_id, rev_b_id), ranked=(rev_a_id, rev_b_id)
+        ),
+        busy_issues=frozenset({"unrelated-issue"}),
+    )
+    assert reconcile.reconcile(FakeGitProvider([pr], rows), desk, idle_target, now) == {
+        f"PR-6@{DEL_HEAD}": "open"
+    }
+    assert req_key not in desk.issues

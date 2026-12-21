@@ -153,6 +153,9 @@ def pending_requested_agents(
     inactive_reviewers: frozenset[str] | None = frozenset(),
 ) -> tuple[str, ...]:
     """Active independent requested reviewers who have not yet approved this head."""
+    # None means the Paperclip /agents lookup failed. Fail closed so paused or
+    # inactive reviewers are never woken while availability is unknown; check
+    # test_pending_requested_agents_skips_paused_and_fails_closed before changing.
     if inactive_reviewers is None:
         return ()
     pr_author = author(pull)
