@@ -5,18 +5,32 @@ import { createConnection, createServer } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 
 const ts = process.env.LIFECYCLE_TS;
-const source = stripTypeScriptTypes([
-  ts.slice(ts.indexOf("const DEFAULT_CAPACITY_TIMEOUT_MS"), ts.indexOf("function addRuntime")),
-  ts.slice(ts.indexOf("function dashboardLease"), ts.indexOf("async function adminForBinding")),
-  ts.slice(ts.indexOf("export async function reconcileManagedHermesGateway") + "export ".length),
-].join("\n"));
+const source = stripTypeScriptTypes(
+  [
+    ts.slice(
+      ts.indexOf("const DEFAULT_CAPACITY_TIMEOUT_MS"),
+      ts.indexOf("function addRuntime"),
+    ),
+    ts.slice(
+      ts.indexOf("function dashboardLease"),
+      ts.indexOf("async function adminForBinding"),
+    ),
+    ts.slice(
+      ts.indexOf("export async function reconcileManagedHermesGateway") +
+        "export ".length,
+    ),
+  ].join("\n"),
+);
 const policy = { slots: [{ port: 18642, adminUrl: "http://localhost:18643" }] };
 const config = { managedProfile: true, apiBaseUrl: "http://localhost:18642/p/example" };
 const server = createServer();
 const path = `\0campo-test-${process.pid}`;
 server.listen(path);
 await once(server, "listening");
-const env = { PAPERCLIP_HERMES_CAPACITY_SOCKET: path, PAPERCLIP_HERMES_CAPACITY_TIMEOUT_MS: "30000" };
+const env = {
+  PAPERCLIP_HERMES_CAPACITY_SOCKET: path,
+  PAPERCLIP_HERMES_CAPACITY_TIMEOUT_MS: "30000",
+};
 
 for (const scenario of ["success", "rollback", "changed", "legacy"]) {
   const legacy = scenario === "legacy";
@@ -34,7 +48,9 @@ for (const scenario of ["success", "rollback", "changed", "legacy"]) {
     }
   }
   const db = {
-    select: () => ({ from: () => ({ where: () => [{ type: "hermes_gateway", config }] }) }),
+    select: () => ({
+      from: () => ({ where: () => [{ type: "hermes_gateway", config }] }),
+    }),
     async transaction(work) {
       checkLease();
       const result = await work(this);
@@ -45,12 +61,19 @@ for (const scenario of ["success", "rollback", "changed", "legacy"]) {
     },
   };
   const dependencies = {
-    process: { env }, agents: {}, eq() {}, and() {}, origin: value => new URL(value),
-    createConnection: path => (client = createConnection(path)),
+    process: { env },
+    agents: {},
+    eq() {},
+    and() {},
+    origin: (value) => new URL(value),
+    createConnection: (path) => (client = createConnection(path)),
     loadManagedHermesPolicy: async () => ({ policy }),
     reserveConnection: async () => true,
     lockedAgent: async () => ({ adapterConfig: changed ? {} : config }),
-    adminForBinding: async () => { calls.push("admin"); return {}; },
+    adminForBinding: async () => {
+      calls.push("admin");
+      return {};
+    },
     async prepareProfile() {
       calls.push("prepare");
       await delay(10);
@@ -58,8 +81,10 @@ for (const scenario of ["success", "rollback", "changed", "legacy"]) {
       return "complete";
     },
   };
-  const reconcile = new Function(...Object.keys(dependencies),
-    source + "; return reconcileManagedHermesGateway;")(...Object.values(dependencies));
+  const reconcile = new Function(
+    ...Object.keys(dependencies),
+    source + "; return reconcileManagedHermesGateway;",
+  )(...Object.values(dependencies));
   const connected = once(server, "connection");
   const result = reconcile(db, { lifecycleState: "preparing" });
   [peer] = await connected;
