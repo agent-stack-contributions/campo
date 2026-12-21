@@ -1,0 +1,190 @@
+"""Unit tests for the Paperclip Hermes cancellation settlement patch."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+PATCH_PATH = (
+    Path(__file__).resolve().parents[1]
+    / "components/orchestration/paperclip/image/paperclip-hermes-cancellation-settlement.patch"
+)
+
+
+def _patch_section(file_path: str) -> str:
+    patch = PATCH_PATH.read_text(encoding="utf-8")
+    return patch.split(f"+++ b/{file_path}\n", 1)[1].split("diff --git ", 1)[0]
+
+
+def _reconstruct_hunk(section: str, start_marker: str, end_marker: str) -> str:
+    lines = [
+        line[1:]
+        for line in section.splitlines()
+        if not line.startswith(("-", "@@", "---", "+++"))
+        and line.startswith((" ", "+"))
+    ]
+    text = "\n".join(lines)
+    start = text.index(start_marker)
+    end = text.index(end_marker, start)
+    return text[start:end]
+
+
+def _run_node_probe(tmp_path: Path, script: str, env: dict[str, str]) -> None:
+    node = shutil.which("node")
+    assert node, "node binary required on PATH"
+    probe = tmp_path / "probe.mjs"
+    probe.write_text(script, encoding="utf-8")
+    subprocess.run(  # noqa: S603 -- runs local unit probe against patched TypeScript slice
+        [node, str(probe)],
+        env={**os.environ, **env},
+        check=True,
+        timeout=20,
+    )
+
+
+def test_expired_prior_boot_legacy_stop_proof(tmp_path: Path) -> None:
+    stop_section = _patch_section("server/src/services/agent-execution-stop.ts")
+    active = "\n".join(
+        line
+        for line in stop_section.splitlines()
+        if line.startswith(("+", " ")) and not line.lstrip("+ ").startswith("//")
+    )
+    assert "hasExpiredPriorBootLegacyStopProof(run, legacyControllerBootId, now)" in (
+        active
+    )
+    assert "!await runUsedConversationAdapter(db, run)" in active
+
+    helper_ts = _reconstruct_hunk(
+        stop_section,
+        "type PriorBootLegacyRun = {",
+        "/** Cancellation changes admission.",
+    )
+    probe = """
+import assert from "node:assert/strict";
+import { stripTypeScriptTypes } from "node:module";
+const js = stripTypeScriptTypes(process.env.HELPER_TS, { mode: "strip" })
+  .replace("export function hasExpiredPriorBootLegacyStopProof", "function hasExpiredPriorBootLegacyStopProof");
+const fn = new Function(js + "; return hasExpiredPriorBootLegacyStopProof;")();
+
+const now = new Date("2026-12-21T14:00:00Z");
+const expired = new Date("2026-12-11T03:25:00Z");
+const future = new Date("2026-12-21T14:05:00Z");
+const base = {
+  runtimeMode: "legacy",
+  status: "cancelled",
+  finishedAt: new Date("2026-12-11T03:24:48Z"),
+  processPid: null,
+  processGroupId: null,
+  controllerBootId: "old-boot",
+  controllerLeaseExpiresAt: expired,
+  resultJson: { reassignmentStopConfirmed: true },
+};
+
+// Positive cases.
+assert.equal(fn(base, "current-boot", now), true);
+assert.equal(
+  fn(
+    {
+      ...base,
+      resultJson: { cancellation: { source: "control_plane", expected: true } },
+    },
+    "current-boot",
+    now,
+  ),
+  true,
+);
+
+// Negative cases (fail closed).
+assert.equal(fn(base, "old-boot", now), false, "same boot must fail closed");
+assert.equal(fn({ ...base, controllerLeaseExpiresAt: future }, "current-boot", now), false);
+assert.equal(fn({ ...base, controllerBootId: null }, "current-boot", now), false);
+assert.equal(fn({ ...base, controllerLeaseExpiresAt: null }, "current-boot", now), false);
+assert.equal(fn({ ...base, finishedAt: null }, "current-boot", now), false);
+assert.equal(fn({ ...base, processPid: 1234 }, "current-boot", now), false);
+assert.equal(fn({ ...base, processGroupId: 1234 }, "current-boot", now), false);
+assert.equal(fn({ ...base, resultJson: {} }, "current-boot", now), false);
+assert.equal(
+  fn({ ...base, resultJson: { cancellation: { source: "control_plane", expected: false } } }, "current-boot", now),
+  false,
+);
+assert.equal(fn({ ...base, runtimeMode: "native" }, "current-boot", now), false);
+assert.equal(fn({ ...base, status: "running" }, "current-boot", now), false);
+"""
+    _run_node_probe(tmp_path, probe, {"HELPER_TS": helper_ts})
+
+
+def test_hermes_gateway_cancel_helper_and_opt_in(tmp_path: Path) -> None:
+    exec_section = _patch_section(
+        "packages/adapters/hermes/src/gateway/server/execute.ts"
+    )
+    active = "\n".join(
+        line
+        for line in exec_section.splitlines()
+        if line.startswith(("+", " ")) and not line.lstrip("+ ").startswith("//")
+    )
+    assert active.index("await ctx.onCancellationReady?.();") < active.index(
+        "let runId: string | null = null;"
+    )
+    assert "if (ctx.signal.aborted)" in active
+    assert 'if (outcome === "aborted")' in active
+    assert 'ctx.signal.removeEventListener("abort", onAbort)' in active
+
+    helper_ts = _reconstruct_hunk(
+        exec_section,
+        "async function cancelRemoteHermesRun(",
+        "function redactErrorMessage(",
+    )
+    probe = """
+import assert from "node:assert/strict";
+import { stripTypeScriptTypes } from "node:module";
+
+const js = stripTypeScriptTypes(process.env.HELPER_TS, { mode: "strip" });
+const TERMINAL_STATUSES = new Set(["completed", "failed", "error", "cancelled", "canceled", "stopped", "interrupted"]);
+const makeHelper = (stopResponse, finalStatus) =>
+  new Function(
+    "stopRun",
+    "extractStatus",
+    "TERMINAL_STATUSES",
+    "fetchFinalStatus",
+    "STOP_GRACE_MS",
+    "redactForLog",
+    "sanitizeSensitiveText",
+    js + "; return cancelRemoteHermesRun;",
+  )(
+    async () => stopResponse,
+    (v) => v?.status ?? null,
+    TERMINAL_STATUSES,
+    async () => finalStatus,
+    500,
+    (v) => v,
+    (s) => s,
+  );
+
+const args = {
+  ctx: {},
+  baseUrl: new URL("http://127.0.0.1:9999"),
+  headers: {},
+  runId: "r-1",
+  state: { lastEventName: "running" },
+  strategy: "run",
+  sessionKey: "sk-1",
+  redactText: (s) => s,
+};
+
+// Confirmed terminal status from /stop acknowledges cancellation.
+const ack1 = await makeHelper({ status: "cancelled" }, null)(args);
+assert.equal(ack1.errorCode, "hermes_gateway_cancelled");
+assert.equal(ack1.resultJson.executionCancellation.state, "acknowledged");
+
+// Confirmed terminal status from follow-up poll acknowledges cancellation.
+const ack2 = await makeHelper({ status: "stopping" }, { status: "cancelled" })(args);
+assert.equal(ack2.resultJson.executionCancellation.state, "acknowledged");
+
+// Unconfirmed stop (null final status) fails closed without acknowledgement.
+const unconfirmed = await makeHelper({ status: "stopping" }, null)(args);
+assert.equal(unconfirmed.errorCode, "hermes_gateway_cancelled");
+assert.equal(unconfirmed.resultJson.executionCancellation, undefined);
+"""
+    _run_node_probe(tmp_path, probe, {"HELPER_TS": helper_ts})
