@@ -26,6 +26,23 @@ Apply the same settings again and check that the task and profile are still ther
 an upgrade change, select the new commit in YAML and apply it to the same sandbox. Check
 that you can still open the existing task and continue the work.
 
+To check startup order, use a disposable 3-vCPU VM with 16 idle workers. Choose a
+release upgrade that recreates both Zulip and the workers. Record the old and new
+commit IDs and the worker container IDs before and after the update. After the VM
+restarts for the update, capture container events in the guest:
+
+```sh
+docker events --since 10m --filter type=container --format "{{.TimeNano}} {{.ID}} {{.Action}}"
+```
+
+Stop the capture after apply finishes. Docker keeps only a short event history. If the
+trace misses the new Zulip container starting or any worker being recreated, repeat the
+run with an earlier capture. Match events to the full container IDs. Check that Zulip
+reports `health_status: healthy` before the first replacement worker is created. Record
+both timestamps, the apply result and the final service health. Check all 16 workers
+against the configured CPU and memory limits with `docker inspect`. Share only the
+relevant fields, not the full inspection output, which can include credentials.
+
 For the managed team path, the
 [managed-profile recipe](../components/agent-runtime/hermes/hire/README.md) has its own
 tests. Before promoting team development to the quickstart, rehearse the full path in a
