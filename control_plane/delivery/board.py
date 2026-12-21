@@ -193,34 +193,25 @@ def is_busy(issue: dict[str, Any], busy: frozenset[str] | None = frozenset()) ->
     return bool(issue.get("activeRun")) or (bool(issue_id) and issue_id in busy)
 
 
-def provide(
+def _ensure_review_task(  # noqa: PLR0913 -- shared helper for review task creation
     api: Call,
     target: Any,
     task: Head,
     assignee: str,
     *,
+    idempotency_key: str,
+    description: str,
     busy: frozenset[str] | None = frozenset(),
 ) -> tuple[str, dict[str, Any]]:
-    """Ensure a head's task exists, open and assigned; report what changed.
-
-    Returns the action a wake took -- `open`, `reopened`, or `deferred` -- and
-    the task, so the caller can report the same thing whether the task is new
-    or already there.
-    """
     number, head, where = task.number, task.head, task.where
     payload: dict[str, Any] = {
         "title": f"Review PR #{number} at {head[:12]}",
-        "description": (
-            f"Pull request #{number} of `{target.owner}/{target.repo}` is at commit "
-            f"`{head}` and needs an independent review. Approve it, or request "
-            "changes with the exact reason -- the author is woken with your review ID."
-            f"{REVIEW_CHECKLIST}"
-        ),
+        "description": description,
         "projectId": target.project_id,
         "parentId": where["id"],
         "assigneeAgentId": assignee,
         "status": "todo",
-        "idempotencyKey": key(number, head),
+        "idempotencyKey": idempotency_key,
         "allowDuplicate": True,
     }
     payload.update(policy.review_policy(assignee, author_agent(task.pull)))
@@ -247,6 +238,68 @@ def provide(
             return "deferred", issue
         api(f"/api/issues/{issue['id']}", {"assigneeAgentId": assignee}, "PATCH")
     return "open", issue
+
+
+def provide(
+    api: Call,
+    target: Any,
+    task: Head,
+    assignee: str,
+    *,
+    busy: frozenset[str] | None = frozenset(),
+) -> tuple[str, dict[str, Any]]:
+    """Ensure a head's task exists, open and assigned; report what changed.
+
+    Returns the action a wake took -- `open`, `reopened`, or `deferred` -- and
+    the task, so the caller can report the same thing whether the task is new
+    or already there.
+    """
+    number, head = task.number, task.head
+    return _ensure_review_task(
+        api,
+        target,
+        task,
+        assignee,
+        idempotency_key=key(number, head),
+        description=(
+            f"Pull request #{number} of `{target.owner}/{target.repo}` is at commit "
+            f"`{head}` and needs an independent review. Approve it, or request "
+            "changes with the exact reason -- the author is woken with your review ID."
+            f"{REVIEW_CHECKLIST}"
+        ),
+        busy=busy,
+    )
+
+
+def provide_requested(
+    api: Call,
+    target: Any,
+    task: Head,
+    assignee: str,
+    *,
+    busy: frozenset[str] | None = frozenset(),
+) -> tuple[str, dict[str, Any]]:
+    """Ensure a dedicated review task for a still-requested reviewer on an approved head.
+
+    Uses a per-reviewer idempotency key so the approving reviewer's completed
+    task stays untouched while the open Forgejo review request still blocks merge.
+    """
+    number, head = task.number, task.head
+    return _ensure_review_task(
+        api,
+        target,
+        task,
+        assignee,
+        idempotency_key=f"{key(number, head)}:req:{assignee}",
+        description=(
+            f"Pull request #{number} of `{target.owner}/{target.repo}` is at commit "
+            f"`{head}` and already has an independent approval, but your official "
+            "Forgejo review request is still open and blocks merge. Approve this "
+            "exact commit, or request changes with the exact reason."
+            f"{REVIEW_CHECKLIST}"
+        ),
+        busy=busy,
+    )
 
 
 def ensure(api: Call, target: Any, task: Head, assignee: str) -> str:

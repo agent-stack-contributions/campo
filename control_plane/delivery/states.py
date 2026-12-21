@@ -121,6 +121,19 @@ def verdict_key(row: dict[str, Any]) -> tuple[str, int]:
     return (str(row.get("submitted_at") or ""), int(row.get("id") or 0))
 
 
+def latest_per_reviewer(
+    reviews: list[dict[str, Any]], head: str, author: str = ""
+) -> list[dict[str, Any]]:
+    """Collapse live verdicts on this head to each reviewer's newest verdict."""
+    latest: dict[str, dict[str, Any]] = {}
+    for row in live(reviews, head, author):
+        who = str((row.get("user") or {}).get("login") or "")
+        prev = latest.get(who)
+        if prev is None or verdict_key(row) > verdict_key(prev):
+            latest[who] = row
+    return list(latest.values())
+
+
 def newest(
     reviews: list[dict[str, Any]], head: str, author: str = ""
 ) -> dict[str, Any]:
@@ -131,13 +144,51 @@ def newest(
     return max(rows, key=verdict_key)
 
 
+def pending_requested_agents(
+    pull: dict[str, Any],
+    reviews: list[dict[str, Any]],
+    *,
+    head: str,
+    merger: str = "campo-merge",
+    inactive_reviewers: frozenset[str] | None = frozenset(),
+) -> tuple[str, ...]:
+    """Active independent requested reviewers who have not yet approved this head."""
+    # None means the Paperclip /agents lookup failed. Fail closed so paused or
+    # inactive reviewers are never woken while availability is unknown; check
+    # test_pending_requested_agents_skips_paused_and_fails_closed before changing.
+    if inactive_reviewers is None:
+        return ()
+    pr_author = author(pull)
+    approved_logins = {
+        str((row.get("user") or {}).get("login") or "")
+        for row in latest_per_reviewer(reviews, head, pr_author)
+        if row.get("state") == "APPROVED"
+    }
+    found: list[str] = []
+    seen: set[str] = set()
+    for row in pull.get("requested_reviewers") or []:
+        login = str((row or {}).get("login") or "")
+        agent_id = agent_of(login)
+        if (
+            not agent_id
+            or agent_id in seen
+            or login in approved_logins
+            or login in inactive_reviewers
+            or not independent(login, pr_author, merger)
+        ):
+            continue
+        seen.add(agent_id)
+        found.append(agent_id)
+    return tuple(found)
+
+
 def state(reviews: list[dict[str, Any]], head: str, author: str = "") -> str:
     """The delivery state of one commit, before the check is consulted."""
-    verdict = newest(reviews, head, author)
-    if verdict:
-        return (
-            CHANGES_REQUESTED if verdict.get("state") == "REQUEST_CHANGES" else APPROVED
-        )
+    per_reviewer = latest_per_reviewer(reviews, head, author)
+    if any(row.get("state") == "REQUEST_CHANGES" for row in per_reviewer):
+        return CHANGES_REQUESTED
+    if any(row.get("state") == "APPROVED" for row in per_reviewer):
+        return APPROVED
     # An approval that is no longer attached to this commit: the head moved after
     # the review, so the reviewer has to look again. Only an independent approval
     # counts: the author's own review and a dismissed one are no verdict at all, so
@@ -211,9 +262,11 @@ def classify(
         return Verdict(DRAFT, reason="A draft pull request is not offered for review.")
     head = head_of(pull)
     login = author(pull)
-    verdict = newest(reviews, head, login)
+    per_reviewer = latest_per_reviewer(reviews, head, login)
+    changes = [row for row in per_reviewer if row.get("state") == "REQUEST_CHANGES"]
     where = state(reviews, head, login)
-    if where == CHANGES_REQUESTED:
+    if where == CHANGES_REQUESTED and changes:
+        verdict = max(changes, key=verdict_key)
         who = (verdict.get("user") or {}).get("login", "")
         return Verdict(
             CHANGES_REQUESTED,
