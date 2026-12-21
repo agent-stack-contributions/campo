@@ -472,7 +472,9 @@ By default, workers have no memory reservation. On cgroup v2, a reservation prot
 worker memory at the expense of shared services like Paperclip. To opt in, set
 `worker_limits.mem_reservation_mib` to a whole number from 6 MiB up to the memory limit.
 
-Run `campo sandbox apply` while workers are idle. The first apply after the upgrade
+Run `campo sandbox apply` while workers are idle. During a release upgrade, apply waits
+for Zulip to become healthy before Paperclip recreates workers. This keeps worker startup
+from competing with Zulip on small VMs. The first apply after the upgrade
 recreates each worker once. Later applies leave unchanged workers alone. Later hires get
 the same settings. Remove the section and apply again to restore the defaults. The lead,
 stores and dashboards have no such limits. Busy workers together can still exhaust the
