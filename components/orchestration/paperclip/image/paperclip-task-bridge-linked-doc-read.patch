@@ -1,0 +1,221 @@
+diff --git a/server/src/routes/issues.ts b/server/src/routes/issues.ts
+index b15bee33..2cada5e4 100644
+--- a/server/src/routes/issues.ts
++++ b/server/src/routes/issues.ts
+@@ -4993,7 +4993,7 @@ export function issueRoutes(
+       assigneeUserId: string | null;
+       status: string;
+     },
+-    action: "issue:comment" | "issue:read" | "issue:mutate",
++    action: "issue:comment" | "issue:read" | "issue_document:read" | "issue:mutate",
+   ) {
+     return access.decide({
+       actor: req.actor,
+@@ -5077,6 +5077,17 @@ export function issueRoutes(
+     });
+   }
+ 
++  async function assertIssueDocumentReadAllowed(
++    req: Request,
++    res: Response,
++    issue: Parameters<typeof decideIssueAccess>[1] & { identifier?: string | null },
++  ) {
++    const decision = await decideIssueAccess(req, issue, "issue_document:read");
++    if (decision.allowed) return true;
++    res.status(404).json({ error: "Issue not found" });
++    return false;
++  }
++
+   async function assertIssueReadAllowed(
+     req: Request,
+     res: Response,
+@@ -10306,7 +10317,7 @@ export function issueRoutes(
+       "Issue not found",
+     );
+     if (!issue) return;
+-    if (!(await assertIssueReadAllowed(req, res, issue))) return;
++    if (!(await assertIssueDocumentReadAllowed(req, res, issue))) return;
+     const docs = await documentsSvc.listIssueDocuments(issue.id, {
+       includeSystem: req.query.includeSystem === "true",
+     });
+@@ -10322,7 +10333,7 @@ export function issueRoutes(
+       "Issue not found",
+     );
+     if (!issue) return;
+-    if (!(await assertIssueReadAllowed(req, res, issue))) return;
++    if (!(await assertIssueDocumentReadAllowed(req, res, issue))) return;
+     const keyParsed = issueDocumentKeySchema.safeParse(
+       String(req.params.key ?? "")
+         .trim()
+diff --git a/server/src/services/authorization.ts b/server/src/services/authorization.ts
+index 20aa11ed..8626a3f1 100644
+--- a/server/src/services/authorization.ts
++++ b/server/src/services/authorization.ts
+@@ -1,4 +1,4 @@
+-import { and, eq, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
++import { and, eq, inArray, isNull, ne, or, sql, type SQL } from "drizzle-orm";
+ import type { Db } from "@paperclipai/db";
+ import { withHumanDirectedWork } from "./human-directed-work.js";
+ import { hasOwnerChatInstructionAuthority } from "./owner-chat-instruction-authority.js";
+@@ -16,6 +16,7 @@ import {
+   instanceUserRoles,
+   issueComments,
+   issueAccessGrants,
++  issueRelations,
+   issues,
+   principalPermissionGrants,
+   projectAccessMembers,
+@@ -91,6 +92,7 @@ export type AuthorizationAction =
+   | "issue:comment"
+   | "issue:mutate"
+   | "issue:read"
++  | "issue_document:read"
+   | "project:read"
+   | "runtime:manage"
+   | "secrets:read"
+@@ -180,6 +182,7 @@ function permissionForAction(action: AuthorizationAction): PermissionKey | null
+     action === "decision_queue:read" ||
+     action === "decision_triage:manage" ||
+     action === "issue:read" ||
++    action === "issue_document:read" ||
+     action === "project:read" ||
+     action === "runtime:manage" ||
+     action === "secrets:read" ||
+@@ -1354,6 +1357,68 @@ export function authorizationService(db: Db | DbTransaction) {
+     return originKind === "task_bridge" && originId === input.keyId;
+   }
+ 
++  async function issueMatchesTaskBridgeLinkedDocumentReadBoundary(input: {
++    actorAgentId: string;
++    keyId: string;
++    scope: TaskBridgeAgentKeyScope;
++    resource: Extract<AuthorizationResource, { type: "issue" }>;
++  }) {
++    // Allow read-only document lookups one hop away from an actor's own
++    // non-cancelled issue (direct blocker, direct sibling, or direct parent)
++    // so reviewers can inspect evidence documents without widening write,
++    // comment, or metadata access beyond issueMatchesTaskBridgeWriteBoundary.
++    if (!input.resource.issueId) return false;
++    const target = await loadIssue(input.resource.issueId);
++    if (!target || target.companyId !== input.resource.companyId) return false;
++
++    const allowedProjectIds = taskBridgeScopeIds(input.scope, "projectId", "projectIds");
++    if (allowedProjectIds.length > 0 && (!target.projectId || !allowedProjectIds.includes(target.projectId))) {
++      return false;
++    }
++    const allowedParentIssueIds = taskBridgeScopeIds(input.scope, "parentIssueId", "parentIssueIds");
++    if (
++      allowedParentIssueIds.length > 0 &&
++      !(await parentIssueMatchesTaskBridgeBoundary(target.id, target.companyId, allowedParentIssueIds))
++    ) {
++      return false;
++    }
++
++    const ownIssuePredicate = and(
++      eq(issues.companyId, target.companyId),
++      ne(issues.status, "cancelled"),
++      or(
++        eq(issues.assigneeAgentId, input.actorAgentId),
++        and(eq(issues.originKind, "task_bridge"), eq(issues.originId, input.keyId)),
++      ),
++    );
++    const parentOrSiblingPredicate = target.parentId
++      ? or(eq(issues.parentId, target.id), eq(issues.parentId, target.parentId))
++      : eq(issues.parentId, target.id);
++    const directParentOrSibling = await db
++      .select({ id: issues.id })
++      .from(issues)
++      .where(and(ownIssuePredicate, parentOrSiblingPredicate))
++      .limit(1)
++      .then((rows) => rows.length > 0);
++    if (directParentOrSibling) return true;
++
++    const directBlocker = await db
++      .select({ id: issues.id })
++      .from(issueRelations)
++      .innerJoin(issues, eq(issues.id, issueRelations.relatedIssueId))
++      .where(
++        and(
++          eq(issueRelations.companyId, target.companyId),
++          eq(issueRelations.type, "blocks"),
++          eq(issueRelations.issueId, target.id),
++          ownIssuePredicate,
++        ),
++      )
++      .limit(1)
++      .then((rows) => rows.length > 0);
++    return directBlocker;
++  }
++
+   async function decideTaskBridgeAccess(input: {
+     actorAgentId: string;
+     action: AuthorizationAction;
+@@ -1423,6 +1488,25 @@ export function authorizationService(db: Db | DbTransaction) {
+         : denyBridge("Task bridge key can only access assigned or bridge-created issues.");
+     }
+ 
++    if (input.action === "issue_document:read") {
++      if (input.resource.type !== "issue") {
++        return denyBridge("Task bridge document read requires an issue resource.");
++      }
++      return (await issueMatchesTaskBridgeWriteBoundary({
++        actorAgentId: input.actorAgentId,
++        keyId: input.keyId,
++        resource: input.resource,
++      })) ||
++        (await issueMatchesTaskBridgeLinkedDocumentReadBoundary({
++          actorAgentId: input.actorAgentId,
++          keyId: input.keyId,
++          scope: input.scope,
++          resource: input.resource,
++        }))
++        ? allowBridge("Allowed read-only document access for assigned, bridge-created, or directly linked issue.")
++        : denyBridge("Task bridge key can only read documents on assigned, bridge-created, or directly linked blocker/sibling/parent issues.");
++    }
++
+     return denyBridge("Task bridge key cannot use this API action.");
+   }
+ 
+@@ -2568,6 +2652,7 @@ export function authorizationService(db: Db | DbTransaction) {
+     const userDecision = snapshot.userExists && snapshot.activeMembership
+       ? await decideBase({
+           ...input,
++          action: input.action === "issue_document:read" ? "issue:read" : input.action,
+           actor: {
+             type: "board",
+             userId: responsibleUserId,
+@@ -2625,12 +2710,16 @@ export function authorizationService(db: Db | DbTransaction) {
+     resource: AuthorizationResource;
+     scope?: Record<string, unknown> | null;
+   }): Promise<AuthorizationDecision> {
+-    const agentDecision = await decideBase(input);
+-    const intersectedDecision = await applyResponsibleUserIntersection(input, agentDecision);
++    const effectiveInput =
++      input.action === "issue_document:read" && input.actor.keyScope?.kind !== "task_bridge"
++        ? { ...input, action: "issue:read" as const }
++        : input;
++    const agentDecision = await decideBase(effectiveInput);
++    const intersectedDecision = await applyResponsibleUserIntersection(effectiveInput, agentDecision);
+     if (
+-      input.action === "project:read"
+-      && input.resource.type === "project"
+-      && input.resource.projectId
++      effectiveInput.action === "project:read"
++      && effectiveInput.resource.type === "project"
++      && effectiveInput.resource.projectId
+       && intersectedDecision.allowed
+       && intersectedDecision.reason !== "allow_instance_admin"
+       && intersectedDecision.reason !== "allow_local_board"
+@@ -2661,9 +2750,9 @@ export function authorizationService(db: Db | DbTransaction) {
+       }
+     }
+     if (
+-      input.action !== "issue:read"
+-      || input.resource.type !== "issue"
+-      || !input.resource.issueId
++      (effectiveInput.action !== "issue:read" && effectiveInput.action !== "issue_document:read")
++      || effectiveInput.resource.type !== "issue"
++      || !effectiveInput.resource.issueId
+       || !intersectedDecision.allowed
+       || intersectedDecision.reason === "allow_instance_admin"
+       || intersectedDecision.reason === "allow_local_board"
