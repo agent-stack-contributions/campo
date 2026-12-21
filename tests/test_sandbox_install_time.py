@@ -268,7 +268,7 @@ def lifecycle_source():
 
 
 def test_paperclip_reconciliation_lease():
-    run_lifecycle_probe(Path(__file__).with_name("reconciliation_lease.mjs"))
+    run_lifecycle_probe(Path(__file__).with_name("reconciliation-lease.mjs"))
 
 
 def test_paperclip_reserve_connection_retries_and_errors(tmp_path):
