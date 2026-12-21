@@ -474,8 +474,8 @@ worker memory at the expense of shared services like Paperclip. To opt in, set
 Run `campo sandbox apply` while workers are idle. The first apply after the upgrade
 recreates each worker once. Later applies leave unchanged workers alone. Later hires get
 the same settings. Remove the section and apply again to restore the defaults. These
-settings do not change limits for the lead, stores or Dashboards. Busy workers together
-can still exhaust the VM.
+settings leave the limits for the lead, stores and Dashboards unchanged. Busy workers
+together can still exhaust the VM.
 
 ### Choose how agents approve commands
 
@@ -487,9 +487,9 @@ still refuses its most destructive commands at once.
 
 To bring approvals back, set `agent_approvals` to `manual`. To let a helper model
 approve commands it judges safe, set `smart`. It still asks a person when unsure. With
-the default `off`, Campo starts a worker Dashboard only for profile changes. It stops
-two minutes after the last caller disconnects, so a hire can reuse it. Each Dashboard
-has a 512 MiB memory limit and a limit of 256 tasks. With `manual` or `smart`,
+the default `off`, Campo starts a worker Dashboard when it needs to change a profile. It
+stops two minutes after the last caller disconnects, so a hire can reuse it. Each
+Dashboard has a 512 MiB memory limit and a limit of 256 tasks. With `manual` or `smart`,
 Dashboards stay on. Someone then needs to answer requests in the Hermes Dashboard while
 agents work.
 
