@@ -401,7 +401,14 @@ class SandboxVM:
 
     def poweroff(self) -> None:
         """Let the guest stop Docker and its services before the VM halts."""
-        self.guest("sudo", "-n", "systemctl", "poweroff", "--no-block")
+        try:
+            self.guest("sudo", "-n", "systemctl", "poweroff", "--no-block")
+        except subprocess.CalledProcessError as error:
+            # systemd stops sshd before Lima's multiplexed SSH session returns, so
+            # this call exits 255 even when the guest powers off cleanly. Only
+            # accept that exit code; the stop wait below still decides the outcome.
+            if error.returncode != 255:
+                raise
         # Leave time for Docker and the guest OS to flush after services stop.
         deadline = time.monotonic() + 180
         while time.monotonic() < deadline:

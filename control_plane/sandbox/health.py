@@ -14,6 +14,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
+from control_plane.common.model_routes import HOST as MODEL_HOST
 from control_plane.sandbox import models as model_routes
 from control_plane.sandbox.services import (
     CHAT,
@@ -26,7 +27,6 @@ from control_plane.sandbox.services import (
     wait,
 )
 
-MODEL_HOST = "192.168.5.2"
 HOST_PORT_SECONDS = 90
 ENDPOINTS = {
     "paperclip": ("/api/health", "status", "ok"),
