@@ -44,10 +44,12 @@ refusal names what to change, and a hire waiting on an approval names the approv
 confirm.
 
 `./campo sandbox staff remove <sandbox> <identity> [--reassign-to IDENTITY]` retires the
-identity through `staffing.retire`, waits for `terminated` and prints the count of
-Paperclip keys it revoked. Paperclip's `terminating` phase then removes the Forgejo team
-membership and retires the Hermes profile. `--reassign-to` hands the agent's direct
-reports to another identity first.
+identity through `staffing.retire`, waits for `terminated`, tears down the retired
+worker slot's containers, Compose entries, runtime volumes and secrets, and prints the
+count of Paperclip keys it revoked. Paperclip's `terminating` phase removes the Forgejo
+team membership and retires the Hermes profile; the `slot-<uid>-store` archive volume
+stays on disk for audit. `--reassign-to` hands the agent's direct reports to another
+identity first.
 
 The three commands change no host state and hold no staffing rules of their own.
 
