@@ -14,6 +14,8 @@ from control_plane.sandbox import (
     zone_placement,
 )
 
+# Four warm workers and 15 idle minutes trade memory for fewer cold starts.
+# Recheck guest memory and first-turn latency under burst load before tuning.
 DEFAULTS = {"enabled": False, "warm": 4, "idle_minutes": 15}
 PINS = "board-pins.json"
 PROFILES = "board-profiles.json"
@@ -29,6 +31,8 @@ def parse(conf: dict[str, Any], *, managed: bool) -> dict[str, Any]:
     )
     if type(policy["enabled"]) is not bool:
         raise ValueError("worker_parking.enabled must be true or false")
+    # Match both B3 readers: beyond 1024 workers or seven days they ignore
+    # the policy. Retest both boundaries and the Paperclip sweep together.
     settings.integer(policy["warm"], 0, 1024, "worker_parking.warm")
     settings.integer(policy["idle_minutes"], 1, 10080, "worker_parking.idle_minutes")
     return {"worker_parking": policy}

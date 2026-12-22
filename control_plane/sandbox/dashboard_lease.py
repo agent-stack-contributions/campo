@@ -30,6 +30,8 @@ class Busy(RuntimeError):
 
 
 # Observed cold start on a busy 3-vCPU guest. Starts run in pairs.
+# Too low eats into apply time; too high rejects feasible wakes. Remeasure
+# cold pairs under load and rerun test_wake_budget before changing this.
 COLD_SECONDS = 95
 
 
