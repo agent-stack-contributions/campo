@@ -60,10 +60,10 @@ index 73cf364..17eccf7 100644
 +}
 diff --git a/packages/adapters/hermes/src/gateway/server/worker-parking.ts b/packages/adapters/hermes/src/gateway/server/worker-parking.ts
 new file mode 100644
-index 0000000..3081317
+index 0000000..f9ea77a
 --- /dev/null
 +++ b/packages/adapters/hermes/src/gateway/server/worker-parking.ts
-@@ -0,0 +1,80 @@
+@@ -0,0 +1,118 @@
 +import { createConnection } from "node:net";
 +import { readFile } from "node:fs/promises";
 +
@@ -84,19 +84,50 @@ index 0000000..3081317
 +
 +const PARKING_FILE = () => process.env.PAPERCLIP_HERMES_PARKING_FILE || "/etc/paperclip/hermes-parking.json";
 +
++// Accept exactly the same policy shapes as loadWorkerParkingPolicy() in the
++// Paperclip server. If the adapter accepted a superset, a malformed file could
++// disable the sweep while still making every dispatch wait on the capacity
++// socket. Constraints: at most 1024 unique ports in 1..65535, an integer warm
++// pool of 0..1024, and a finite idle timeout above 0 up to 7 days.
 +async function parkingEnabled(): Promise<boolean> {
 +  try {
-+    const policy = JSON.parse(await readFile(PARKING_FILE(), "utf8")) as Record<string, unknown>;
-+    return Boolean(policy) && policy.enabled === true && Array.isArray(policy.pinned_ports);
++    const raw: unknown = JSON.parse(await readFile(PARKING_FILE(), "utf8"));
++    if (!raw || typeof raw !== "object") return false;
++    const value = raw as Record<string, unknown>;
++    const pins = value.pinned_ports;
++    if (value.enabled !== true || !Array.isArray(pins) || pins.length > 1024) return false;
++    if (!pins.every(pin => Number.isInteger(pin) && pin >= 1 && pin <= 65535)) return false;
++    if (new Set(pins).size !== pins.length) return false;
++    const warm = value.warm === undefined ? 4 : value.warm;
++    const idleMinutes = value.idle_minutes === undefined ? 15 : value.idle_minutes;
++    return Number.isInteger(warm) && warm >= 0 && warm <= 1024
++      && typeof idleMinutes === "number" && Number.isFinite(idleMinutes)
++      && idleMinutes > 0 && idleMinutes <= 10_080;
 +  } catch { return false; }
 +}
 +
++const DEFAULT_CAPACITY_TIMEOUT_MS = 300_000;
++const MIN_CAPACITY_TIMEOUT_MS = 30_000;
++const MAX_CAPACITY_TIMEOUT_MS = 1_800_000;
++// The sandbox answers one short word ("ready\n" or "unavailable\n", at most 12
++// bytes). 32 bytes matches addRuntime's former bound and rejects runaway replies.
++const MAX_CAPACITY_RESPONSE = 32;
++
 +function capacityTimeoutMs(): number {
++  // Match the managed lifecycle's bounds. Below 30 s a healthy cold start can be
++  // cut off; above 30 min we would outlive the sandbox capacity request budget.
 +  const raw = process.env.PAPERCLIP_HERMES_CAPACITY_TIMEOUT_MS;
-+  const parsed = raw && /^\d+$/.test(raw) ? Number(raw) : 0;
-+  return parsed > 0 ? parsed : 300_000;
++  if (!raw || !/^\d+$/.test(raw)) return DEFAULT_CAPACITY_TIMEOUT_MS;
++  const parsed = Number(raw);
++  return parsed >= MIN_CAPACITY_TIMEOUT_MS && parsed <= MAX_CAPACITY_TIMEOUT_MS
++    ? parsed
++    : DEFAULT_CAPACITY_TIMEOUT_MS;
 +}
 +
++// Mirrors requestHermesCapacity() in server/src/services/hermes-capacity.ts.
++// The gateway adapter is a separate package that cannot import server source,
++// so the one-line request/one-word reply protocol and reply cap are kept in
++// step here by hand. The sender waits for "ready" like the server helper.
 +function ensurePort(socketPath: string, port: number, timeoutMs: number): Promise<void> {
 +  return new Promise((resolve, reject) => {
 +    const socket = createConnection(socketPath);
@@ -108,7 +139,7 @@ index 0000000..3081317
 +    socket.on("connect", () => socket.end(`ensure ${port}\n`));
 +    socket.on("data", (chunk: string) => {
 +      response += chunk;
-+      if (response.length > 64) socket.destroy(new Error("Invalid Hermes capacity response"));
++      if (response.length > MAX_CAPACITY_RESPONSE) socket.destroy(new Error("Invalid Hermes capacity response"));
 +    });
 +    socket.on("end", () => {
 +      if (response.trim() === "ready") resolve();
@@ -120,11 +151,16 @@ index 0000000..3081317
 +export async function beginHermesWorkerDispatch(port: number): Promise<boolean> {
 +  if (!(await parkingEnabled())) return false;
 +  const state = parkingState();
++  // Count this dispatch before waiting on an in-flight park. The sweep sees
++  // active > 0 immediately and cannot start another park for this port, while
++  // the wait makes ensure run after the pending park has settled.
 +  state.active[port] = (state.active[port] ?? 0) + 1;
 +  state.lastSeen[port] = Date.now();
 +  delete state.idleSince[port];
 +  try {
 +    const pending = state.parking[port];
++    // A failed park leaves the worker absent or half-stopped; ensure below is
++    // authoritative and will start it, so there is nothing to propagate here.
 +    if (pending) await pending.catch(() => undefined);
 +    const socketPath = process.env.PAPERCLIP_HERMES_CAPACITY_SOCKET;
 +    if (!socketPath || !socketPath.trim()) throw new Error("Hermes worker capacity socket is not configured");
@@ -132,6 +168,8 @@ index 0000000..3081317
 +    delete state.parked[port];
 +    return true;
 +  } catch (error) {
++    // Release the in-flight count and record idleness again so a failed ensure
++    // does not leave the port looking busy forever or instantly parkable.
 +    state.active[port] = Math.max(0, (state.active[port] ?? 1) - 1);
 +    if (state.active[port] === 0) state.idleSince[port] = Date.now();
 +    throw error;
@@ -145,7 +183,7 @@ index 0000000..3081317
 +  if (state.active[port] === 0) state.idleSince[port] = Date.now();
 +}
 diff --git a/server/src/modules/agent-lifecycle/index.ts b/server/src/modules/agent-lifecycle/index.ts
-index ba8abce..22e0959 100644
+index ba8abce..7745d44 100644
 --- a/server/src/modules/agent-lifecycle/index.ts
 +++ b/server/src/modules/agent-lifecycle/index.ts
 @@ -10,6 +10,7 @@ import { purgeAgent } from "./adapters/deletion.js";
@@ -156,23 +194,41 @@ index ba8abce..22e0959 100644
  import type { LifecycleDriver } from "./application/ports.js";
  
  export { AgentLifecycleConflict, canConfigureAgentConnection, isAgentAwaitingSetup } from "./domain/policy.js";
-@@ -128,6 +129,7 @@ export function startAgentLifecycle(db: Db, effects: LifecycleEffects, driver: L
-         nextPolicySweep = Date.now() + 60_000;
-       }
-       await worker.sweep();
-+      try { await sweepHermesWorkerParking(db); } catch { /* parking never blocks lifecycle work */ }
-     })().finally(() => { running = undefined; });
-   }
-   const timer = setInterval(() => { void sweep().catch(() => {}); }, 5_000);
+@@ -105,12 +106,23 @@ export function createAgentLifecycle(db: Db, effects: LifecycleEffects) {
+ export function startAgentLifecycle(db: Db, effects: LifecycleEffects, driver: LifecycleDriver, canRun: () => boolean) {
+   const worker = configureAgentLifecycle(db, effects, driver, canRun);
+   let running: Promise<void> | undefined;
++  let parking: Promise<void> | undefined;
+   let stopped = false;
+   let nextPolicySweep = 0;
+   let policyCursor: string | undefined;
+   const store = createLifecycleStore(db, effects);
++  function startParking() {
++    if (parking) return;
++    // Parking has its own overlap guard and runs outside the lifecycle sweep
++    // promise: park requests may wait up to 180 s on the capacity socket and
++    // must not hold `running` open or delay the next lifecycle pass.
++    parking = sweepHermesWorkerParking(db)
++      .catch(() => { /* a parking failure must never break lifecycle sweeps */ })
++      .finally(() => { parking = undefined; });
++  }
+   function sweep() {
+     if (stopped || !canRun()) return Promise.resolve();
++    startParking();
+     return running ??= (async () => {
+       if (Date.now() >= nextPolicySweep) {
+         try {
 diff --git a/server/src/services/hermes-capacity.ts b/server/src/services/hermes-capacity.ts
 new file mode 100644
-index 0000000..543d6ff
+index 0000000..96e9d49
 --- /dev/null
 +++ b/server/src/services/hermes-capacity.ts
-@@ -0,0 +1,27 @@
+@@ -0,0 +1,32 @@
 +import { createConnection } from "node:net";
 +
 +// The sandbox capacity socket takes one line and answers one line.
++const MAX_RESPONSE_LENGTH = 32;
++
 +export function requestHermesCapacity(
 +  socketPath: string,
 +  command: string,
@@ -189,7 +245,10 @@ index 0000000..543d6ff
 +    socket.on("connect", () => socket.end(`${command}\n`));
 +    socket.on("data", (chunk: string) => {
 +      response += chunk;
-+      if (response.length > 64) socket.destroy(new Error("Invalid Hermes capacity response"));
++      // The sandbox answers one word ("ready" or "unavailable", at most 12
++      // bytes). Keep addRuntime's previous 32-byte cap so a faulty peer cannot
++      // make Paperclip buffer an unbounded reply.
++      if (response.length > MAX_RESPONSE_LENGTH) socket.destroy(new Error("Invalid Hermes capacity response"));
 +    });
 +    socket.on("end", () => {
 +      if (response.trim() === "ready") resolve();
@@ -236,10 +295,10 @@ index 9b7768d..6532d32 100644
  type ReserveAttempt =
 diff --git a/server/src/services/hermes-worker-parking.ts b/server/src/services/hermes-worker-parking.ts
 new file mode 100644
-index 0000000..4068c6e
+index 0000000..afe7a9f
 --- /dev/null
 +++ b/server/src/services/hermes-worker-parking.ts
-@@ -0,0 +1,155 @@
+@@ -0,0 +1,176 @@
 +import { readFile } from "node:fs/promises";
 +import { and, eq, isNull, sql } from "drizzle-orm";
 +import { agents, agentWakeupRequests, heartbeatRuns, type Db } from "@paperclipai/db";
@@ -247,6 +306,8 @@ index 0000000..4068c6e
 +import { requestHermesCapacity } from "./hermes-capacity.js";
 +
 +// Keep this shape in step with worker-parking.ts in the Hermes gateway adapter.
++// Both modules are loaded into the same Paperclip server process and share
++// dispatch activity (active/lastSeen/idleSince) through this globalThis key.
 +export interface HermesWorkerParkingState {
 +  active: Record<number, number>;
 +  lastSeen: Record<number, number>;
@@ -269,8 +330,19 @@ index 0000000..4068c6e
 +}
 +
 +const PARKING_FILE = () => process.env.PAPERCLIP_HERMES_PARKING_FILE || "/etc/paperclip/hermes-parking.json";
++// Worker stop timeout is 90 s in worker_runtime.py plus 30 s install overhead;
++// the sandbox capacity reply budget defaults to 300 s. Keep park below that
++// budget but above a worst-case stop so a live park is not retried while it is
++// still stopping, and an unanswered request does not wedge state.parking past
++// the sandbox's own deadline.
 +const PARK_TIMEOUT_MS = 180_000;
 +
++// Keep this validation in step with parkingEnabled() in the adapter's
++// worker-parking.ts. Bounds: at most 1024 unique ports in 1..65535, an integer
++// warm pool of 0..1024, and a finite idle timeout above 0 up to 7 days. The
++// bounds reject out-of-range ports and typos such as idle_minutes 0 (park every
++// turn) or 1e9 (disable parking) while still allowing an explicit warm 0 and a
++// long week-long idle window. Unknown fields are ignored.
 +export async function loadWorkerParkingPolicy(): Promise<HermesWorkerParkingPolicy | null> {
 +  let raw: unknown;
 +  try {
@@ -281,10 +353,13 @@ index 0000000..4068c6e
 +  if (!raw || typeof raw !== "object") return null;
 +  const value = raw as Record<string, unknown>;
 +  const pins = value.pinned_ports;
-+  if (value.enabled !== true || !Array.isArray(pins) || !pins.every(pin => Number.isInteger(pin))) return null;
++  if (value.enabled !== true || !Array.isArray(pins) || pins.length > 1024) return null;
++  if (!pins.every(pin => Number.isInteger(pin) && pin >= 1 && pin <= 65535)) return null;
++  if (new Set(pins).size !== pins.length) return null;
 +  const warm = value.warm === undefined ? 4 : value.warm;
 +  const idleMinutes = value.idle_minutes === undefined ? 15 : value.idle_minutes;
-+  if (!Number.isInteger(warm) || warm < 0 || typeof idleMinutes !== "number" || !Number.isFinite(idleMinutes) || idleMinutes < 0) return null;
++  if (!Number.isInteger(warm) || warm < 0 || warm > 1024) return null;
++  if (typeof idleMinutes !== "number" || !Number.isFinite(idleMinutes) || idleMinutes <= 0 || idleMinutes > 10_080) return null;
 +  return { enabled: true, pinnedPorts: pins as number[], warm: warm as number, idleMs: idleMinutes * 60_000 };
 +}
 +
@@ -387,11 +462,16 @@ index 0000000..4068c6e
 +    const { worker, idle } = entry;
 +    if (!idle || keep.has(worker.port) || state.parked[worker.port] || state.parking[worker.port]) continue;
 +    if ((state.active[worker.port] ?? 0) > 0) continue;
++    // Start one park per port without awaiting it here, so a slow port cannot
++    // delay the other ports or hold the lifecycle sweep open. The per-port
++    // promise in state.parking is the overlap guard. On failure parked stays
++    // unset and idleSince stays in place so the next sweep retries; finally
++    // always drops the in-flight promise, including after a partial failure,
++    // so the port cannot wedge.
 +    const task = requestHermesCapacity(socket, `park ${worker.port}`, PARK_TIMEOUT_MS)
 +      .then(() => { state.parked[worker.port] = true; delete state.idleSince[worker.port]; })
 +      .catch(error => { logger.warn({ err: error, port: worker.port }, "Hermes worker parking: park request was unavailable"); })
 +      .finally(() => { delete state.parking[worker.port]; });
 +    state.parking[worker.port] = task;
-+    await task;
 +  }
 +}

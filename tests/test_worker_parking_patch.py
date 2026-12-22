@@ -23,6 +23,10 @@ def test_worker_parking_patch_has_ensure_disabled_gate_and_idle_sweep():
     assert "hermes-parking.json" in text
     assert 'errorFamily: "transient_upstream"' in text
     assert "PAYLOAD" not in text
+    # Review 533: parking runs in its own guarded promise, outside the
+    # lifecycle sweep promise, so a slow park cannot delay lifecycle work.
+    assert "let parking: Promise<void> | undefined;" in text
+    assert "function startParking()" in text
 
 
 def test_worker_parking_patch_does_not_touch_deploy_or_compose():
