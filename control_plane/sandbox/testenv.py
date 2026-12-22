@@ -15,8 +15,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
+from control_plane.common.model_routes import HOST as MODEL_HOST
 from control_plane.sandbox import packages, settings
-from control_plane.sandbox.health import MODEL_HOST
 from control_plane.sandbox.release import entrypoint
 from control_plane.sandbox.testenv_network import test_ports
 

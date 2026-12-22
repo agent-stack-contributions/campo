@@ -49,15 +49,23 @@ NoNewPrivileges=true
 # removing this silently falls back to the default wait on slow hosts.
 Environment={install_time.ENV}={install_time.current().total}
 """
+    from control_plane.sandbox import dashboard_lease
+
+    sweep, timer = dashboard_lease.sweep_units(root, private, state)
     changed = False
-    for name, content in ((f"{UNIT}.socket", socket), (f"{UNIT}@.service", service)):
+    for name, content in (
+        (f"{UNIT}.socket", socket),
+        (f"{UNIT}@.service", service),
+        (f"{UNIT}-sweep.service", sweep),
+        (f"{UNIT}-sweep.timer", timer),
+    ):
         path = Path("/etc/systemd/system") / name
         if not path.is_file() or path.read_text() != content:
             run("sudo", "tee", str(path), data=content, capture=True)
             changed = True
     if changed:
         run("sudo", "systemctl", "daemon-reload")
-    run("sudo", "systemctl", "enable", "--now", f"{UNIT}.socket")
+    run("sudo", "systemctl", "enable", "--now", f"{UNIT}.socket", f"{UNIT}-sweep.timer")
 
 
 def next_slot(
@@ -338,6 +346,7 @@ def deploy(  # noqa: PLR0913 -- the slot plus the placement it deploys
     zone: str = team.ZONE_PRIVATE,
     research_vault: str = "none",
 ) -> None:
+    from control_plane.sandbox import dashboard_lease
     from control_plane.sandbox.install import read_inventory
 
     overlay = private / "paperclip.compose.json"
@@ -368,7 +377,7 @@ def deploy(  # noqa: PLR0913 -- the slot plus the placement it deploys
     worker = f"slot-{uid}"
     # A research slot starts its two relay halves with the worker, so the slot
     # never runs with half of its only route to Paperclip.
-    names = [worker, f"{worker}-dashboard"]
+    names = [worker]
     if zone == team.ZONE_RESEARCH:
         names += [relay.slot_service(uid), relay.server_service(uid)]
     # Compose reads JSON overlays as YAML. Use the same files and project as Ansible.
@@ -384,53 +393,56 @@ def deploy(  # noqa: PLR0913 -- the slot plus the placement it deploys
         for name in (relay.slot_service(uid), relay.server_service(uid))
         if f'"{name}"' in previous
     ]
-    if zone != team.ZONE_RESEARCH and stale:
-        forget_relay(command, paperclip, stale)
-    try:
-        settings.atomic_json(compose, values)
-        packages.update_overlay(compose, [worker], private)
-        subprocess.run(  # noqa: S603 -- only the sandbox operator's fixed Compose files
-            [
-                *command,
-                "run",
-                "--rm",
-                "--no-deps",
-                "--pull",
-                "never",
-                f"{worker}-store",
-            ],
-            cwd=paperclip,
-            check=True,
-            stdout=sys.stderr,
-            # Initializing the named volume on disk/CPU contention can exceed 20s;
-            # keep this inside Waits.capacity's 2 * OVERHEAD allowance.
-            timeout=install_time.OVERHEAD * 2,
-        )
-        subprocess.run(  # noqa: S603 -- start precisely the new worker and Dashboard
-            [
-                *command,
-                "up",
-                "--wait",
-                "--wait-timeout",
-                str(waits.dashboard),
-                "--no-deps",
-                "--no-build",
-                "--pull",
-                "never",
-                *names,
-            ],
-            cwd=paperclip,
-            check=True,
-            stdout=sys.stderr,
-            timeout=waits.dashboard + install_time.OVERHEAD,
-        )
-        settings.atomic_json(overlay, json.loads(compose.read_text()))
-        experiments.ensure_worker_users(private)
-    except (OSError, ValueError, subprocess.SubprocessError):
-        temporary = compose.with_suffix(".restore")
-        temporary.write_text(previous)
-        temporary.replace(compose)
-        raise
+    with dashboard_lease.replacing(
+        private, state, uid, existing=f'"{worker}-dashboard"' in previous
+    ):
+        if zone != team.ZONE_RESEARCH and stale:
+            forget_relay(command, paperclip, stale)
+        try:
+            settings.atomic_json(compose, values)
+            packages.update_overlay(compose, [worker], private)
+            subprocess.run(  # noqa: S603 -- only the sandbox operator's fixed Compose files
+                [
+                    *command,
+                    "run",
+                    "--rm",
+                    "--no-deps",
+                    "--pull",
+                    "never",
+                    f"{worker}-store",
+                ],
+                cwd=paperclip,
+                check=True,
+                stdout=sys.stderr,
+                # Initializing the named volume on disk/CPU contention can exceed 20s;
+                # keep this inside Waits.capacity's 2 * OVERHEAD allowance.
+                timeout=install_time.OVERHEAD * 2,
+            )
+            subprocess.run(  # noqa: S603 -- start only the new worker and its relays
+                [
+                    *command,
+                    "up",
+                    "--wait",
+                    "--wait-timeout",
+                    str(waits.dashboard),
+                    "--no-deps",
+                    "--no-build",
+                    "--pull",
+                    "never",
+                    *names,
+                ],
+                cwd=paperclip,
+                check=True,
+                stdout=sys.stderr,
+                timeout=waits.dashboard + install_time.OVERHEAD,
+            )
+            settings.atomic_json(overlay, json.loads(compose.read_text()))
+            experiments.ensure_worker_users(private)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            temporary = compose.with_suffix(".restore")
+            temporary.write_text(previous)
+            temporary.replace(compose)
+            raise
 
 
 def grow(private: Path, state: Path, source: Path, requested: int) -> None:
@@ -456,11 +468,23 @@ def grow(private: Path, state: Path, source: Path, requested: int) -> None:
 
 if __name__ == "__main__":
     os.umask(0o077)
-    private_arg, state_arg = map(Path, sys.argv[1:])
+    from control_plane.sandbox import dashboard_lease
+
+    private_arg, state_arg = map(Path, sys.argv[1:3])
+    if sys.argv[3:] == ["sweep"]:
+        sys.exit(dashboard_lease.sweep(private_arg, state_arg))
+    action = "add Hermes capacity"
     try:
-        grow(private_arg, state_arg, Path.cwd(), int(sys.stdin.readline(24)))
+        request = sys.stdin.readline(24)
+        if request.startswith("admin "):
+            action = "serve Dashboard request"
+            dashboard_lease.serve(
+                private_arg, state_arg, int(request.removeprefix("admin "))
+            )
+            sys.exit(0)
+        grow(private_arg, state_arg, Path.cwd(), int(request))
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-        print(f"Could not add Hermes capacity: {error}", file=sys.stderr)
+        print(f"Could not {action}: {error}", file=sys.stderr)
         print("unavailable")
     else:
         print("ready")

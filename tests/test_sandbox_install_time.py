@@ -254,7 +254,7 @@ def test_team_compose_and_staffing_settle_align_capacity_timeouts(
     assert "async function reserveConnection" in lifecycle_section
 
 
-def test_paperclip_reserve_connection_retries_and_errors(tmp_path):
+def lifecycle_source():
     patch = (
         Path(__file__).resolve().parents[1]
         / "components/orchestration/paperclip/image/paperclip-managed-profile.patch"
@@ -262,9 +262,16 @@ def test_paperclip_reserve_connection_retries_and_errors(tmp_path):
     section = patch.split("+++ b/server/src/services/hermes-gateway-lifecycle.ts")[
         1
     ].split("diff --git ")[0]
-    source_ts = "\n".join(
+    return "\n".join(
         line[1:] for line in section.splitlines()[1:] if line.startswith("+")
     )
+
+
+def test_paperclip_reconciliation_lease():
+    run_lifecycle_probe(Path(__file__).with_name("reconciliation-lease.mjs"))
+
+
+def test_paperclip_reserve_connection_retries_and_errors(tmp_path):
     probe_mjs = tmp_path / "probe.mjs"
     probe_mjs.write_text(
         """
@@ -272,11 +279,9 @@ import assert from "node:assert/strict";
 import { stripTypeScriptTypes } from "node:module";
 
 const ts = process.env.LIFECYCLE_TS;
-const js = stripTypeScriptTypes(ts, { mode: "transform" });
-const timeoutSlice = js.slice(
-  js.indexOf("const DEFAULT_CAPACITY_TIMEOUT_MS"),
-  js.indexOf("function addRuntime"),
-);
+// Node 26 strips types but cannot transform class parameter properties.
+const js = stripTypeScriptTypes(ts.slice(ts.indexOf("const DEFAULT_CAPACITY_TIMEOUT_MS")));
+const timeoutSlice = js.slice(0, js.indexOf("function addRuntime"));
 const capacityTimeoutMs = new Function(
   "process",
   timeoutSlice + "; return capacityTimeoutMs;",
@@ -342,11 +347,15 @@ assert.equal(lost, false);
 assert.deepEqual(lostCalls, []);
 """
     )
+    run_lifecycle_probe(probe_mjs)
+
+
+def run_lifecycle_probe(probe_mjs):
     node = shutil.which("node")
     assert node, "node binary required on PATH"
     subprocess.run(  # noqa: S603 -- runs local unit probe against patched TypeScript slice
         [node, str(probe_mjs)],
-        env={**os.environ, "LIFECYCLE_TS": source_ts},
+        env={**os.environ, "LIFECYCLE_TS": lifecycle_source()},
         check=True,
         timeout=20,
     )

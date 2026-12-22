@@ -16,6 +16,7 @@ from control_plane.sandbox.services import (
     sign_in_paperclip,
 )
 from control_plane.sandbox.settings import atomic_json
+from control_plane.sandbox.worker_limits import compose as worker_limits
 
 ORGANIZATION = "campo-team"
 FORGE_ORIGIN = "http://127.0.0.1:3300"
@@ -267,6 +268,7 @@ def register_services(  # noqa: PLR0913 -- deployment inputs plus shared-folder 
         "volumes": [f"{store}:/var/lib/hermes-slot"],
     }
     services[prefix] = {
+        **worker_limits(overlay),
         "extends": {
             "file": str(base.with_name("worker.compose.yml")),
             "service": "hermes",
@@ -309,10 +311,12 @@ def register_services(  # noqa: PLR0913 -- deployment inputs plus shared-folder 
             SSL_CERT_FILE=target, REQUESTS_CA_BUNDLE=target
         )
         services[prefix]["volumes"].append(f"{trust}:{target}:ro")
+    from control_plane.sandbox import approvals, dashboard_lease
+
     services[prefix + "-dashboard"] = {
+        **dashboard_lease.dashboard_settings(approvals.mode(team.parent)),
         "extends": {"file": str(base), "service": "dashboard"},
         "network_mode": f"service:{prefix}",
-        "restart": "unless-stopped",
         "depends_on": {prefix: {"condition": "service_healthy"}},
         "user": f"{uid}:{uid}",
         "command": [
