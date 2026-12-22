@@ -4,6 +4,8 @@
 
 The owner must approve the first public release.
 
+- Back up the sandbox Paperclip database every 12 hours instead of hourly to leave
+  room for upgrades.
 - Add `worker_parking` to stop idle sandbox workers. Parking defaults to off. Turn it
   off and run `campo sandbox apply` before you downgrade Campo or Paperclip.
 - Start a sandbox worker's Dashboard when Campo needs it to change a profile, and stop

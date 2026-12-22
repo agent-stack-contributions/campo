@@ -1063,6 +1063,12 @@ snapshot and checks the previous revision. After an interruption,
 `./campo sandbox recover work` retries recovery. The snapshot is on the same disk as the
 VM. Keep separate backups of work you need to recover after a disk failure.
 
+Paperclip backs up its database every 12 hours while the sandbox runs. Restarting
+Paperclip resets the timer, so shorter sessions may not produce a backup. By default,
+Paperclip keeps every backup for seven days, then keeps selected weekly and monthly
+copies. The longer interval leaves more room for upgrades but does not cap disk use
+or immediately remove existing hourly backups.
+
 After a successful apply, Campo removes what the update no longer needs: the host bundle
 it uploaded, older releases in the VM that no container uses, untagged images and the
 Docker build cache. The snapshot keeps the previous release until the next update. A
