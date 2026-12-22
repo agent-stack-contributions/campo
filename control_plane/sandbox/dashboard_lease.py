@@ -14,7 +14,14 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any
 
-from control_plane.sandbox import approvals, capacity, install_time, settings, team
+from control_plane.sandbox import (
+    approvals,
+    capacity,
+    deployment_lock,
+    install_time,
+    settings,
+    team,
+)
 
 
 class Busy(RuntimeError):
@@ -42,7 +49,7 @@ def exclusive(path: Path, deadline: float) -> Iterator[None]:
                 return
         if time.monotonic() >= deadline:
             raise Busy(f"{path.name} is busy. Retry after profile changes finish.")
-        time.sleep(0.2)
+        time.sleep(install_time.remaining(0.2))
 
 
 def compose(state: Path, uid: int, *args: str) -> None:
@@ -57,7 +64,9 @@ def compose(state: Path, uid: int, *args: str) -> None:
         # the marker stays unwritten, so a retry rotates earlier slots again.
         # Before changing this, test removal on a busy host and retry after
         # a timeout partway through a multi-slot upgrade.
-        timeout=install_time.current().dashboard + install_time.OVERHEAD,
+        timeout=install_time.remaining(
+            install_time.current().dashboard + install_time.OVERHEAD
+        ),
     )
 
 
@@ -139,15 +148,15 @@ def held(
 
     path = directory(private, uid)
     with (path / "lease").open("a") as lease:
-        fcntl.flock(lease, fcntl.LOCK_SH)
+        deployment_lock.acquire(lease.fileno(), fcntl.LOCK_SH)
         try:
             with (path / "start").open("a") as start:
-                fcntl.flock(start, fcntl.LOCK_EX)
+                deployment_lock.acquire(start.fileno(), fcntl.LOCK_EX)
                 # Paperclip still needs admin access to finish retirement.
                 if not dashboard and uid in capacity.retired_uids(private):
                     raise ValueError("Retired worker")
-                worker_runtime.ensure_locked(private, state, uid)
-                if dashboard:
+                worker_runtime.ensure_locked(private, state, uid, admin=dashboard)
+                if dashboard or approvals.mode(private) != "off":
                     start_dashboard(state, uid)
             yield
         finally:
@@ -161,7 +170,8 @@ def replacing(
 ) -> Iterator[None]:
     """A zone change can replace the worker even outside an apply."""
     with exclusive(
-        directory(private, uid), time.monotonic() + install_time.current().capacity
+        directory(private, uid),
+        time.monotonic() + install_time.remaining(install_time.current().capacity),
     ):
         if existing:
             compose(state, uid, "stop")
@@ -231,6 +241,8 @@ def serve(private: Path, state: Path, port: int) -> None:
         except (BrokenPipeError, ConnectionResetError):
             # A cold start can outlast the plugin deadline. Keep the retry warm.
             pass
+    # The caller has released its lease. Idle cleanup has its own timeout.
+    install_time.request_deadline.set(None)
     stop_idle(private, state, uid, wait=True)
 
 

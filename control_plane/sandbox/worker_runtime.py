@@ -1,4 +1,10 @@
-"""Start Hermes workers and stop idle ones without changing the saved stack."""
+"""Start Hermes workers and stop them on Paperclip's idle decision.
+
+The single Paperclip server must check queued, running and retry work, then
+recheck active ports and mark the port parking without yielding. Dispatch
+marks it active and waits for that park before ensure. The slot lock alone
+protects Dashboard calls and starts, not the lifetime of a run.
+"""
 
 import fcntl
 import json
@@ -13,6 +19,7 @@ from control_plane.sandbox import (
     approvals,
     capacity,
     dashboard_lease,
+    deployment_lock,
     install_time,
     settings,
     team,
@@ -28,13 +35,19 @@ STOP_SECONDS = 90
 
 def parked(private: Path) -> set[int]:
     path = private / "team" / STATE
-    return set(json.loads(path.read_text())["parked"]) if path.exists() else set()
+    if not path.exists():
+        return set()
+    data = json.loads(path.read_text())
+    entries = data.get("parked") if isinstance(data, dict) else None
+    if not isinstance(entries, list) or not all(type(uid) is int for uid in entries):
+        raise ValueError("Invalid parked worker list")
+    return set(entries)
 
 
 def mark(private: Path, uid: int, *, stopped: bool) -> None:
     directory = private / "team"
     with (directory / f"{STATE}.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        deployment_lock.acquire(lock.fileno(), fcntl.LOCK_EX)
         current = parked(private)
         if (uid in current) == stopped:
             return
@@ -49,7 +62,9 @@ def mark(private: Path, uid: int, *, stopped: bool) -> None:
 def start_limit(private: Path) -> Iterator[None]:
     # Each socket connection runs in its own process. Two starts leave room
     # for Zulip. Check chat latency during a burst before raising this limit.
-    deadline = time.monotonic() + install_time.current().service
+    # Direct calls allow a full burst of 16 workers in pairs (~760 s).
+    # Socket calls also count this wait against the caller's deadline.
+    deadline = time.monotonic() + install_time.remaining(install_time.current().service)
     while time.monotonic() < deadline:
         for index in range(2):
             with (private / "team" / f"worker-start-{index}").open("a") as lock:
@@ -59,7 +74,7 @@ def start_limit(private: Path) -> Iterator[None]:
                     continue
                 yield
                 return
-        time.sleep(0.2)
+        time.sleep(install_time.remaining(0.2))
     raise TimeoutError("Timed out waiting to start a worker")
 
 
@@ -84,18 +99,14 @@ def start(private: Path, state: Path, names: list[str]) -> None:
             cwd=project,
             check=True,
             stdout=sys.stderr,
-            timeout=wait + install_time.OVERHEAD,
+            timeout=install_time.remaining(wait + install_time.OVERHEAD),
         )
 
 
-def ensure_locked(private: Path, state: Path, uid: int) -> None:
-    if uid not in {slot[0] for slot in team.slots(private)}:
-        raise ValueError("Unknown or retired worker")
-    # Leave failed starts marked running so the next apply can repair them.
-    mark(private, uid, stopped=False)
+def worker_status(state: Path, uid: int) -> str:
     project = state / "paperclip"
     worker = f"slot-{uid}"
-    status = subprocess.run(  # noqa: S603 -- fixed query for a registered worker
+    return subprocess.run(  # noqa: S603 -- fixed query for a registered worker
         [
             *capacity.compose_command(project),
             "ps",
@@ -108,12 +119,31 @@ def ensure_locked(private: Path, state: Path, uid: int) -> None:
         check=True,
         stdout=subprocess.PIPE,
         text=True,
-        timeout=install_time.OVERHEAD,
+        timeout=install_time.remaining(install_time.OVERHEAD),
     ).stdout.strip()
+
+
+def ensure_locked(private: Path, state: Path, uid: int, *, admin: bool) -> None:
+    if uid not in {slot[0] for slot in team.slots(private)}:
+        raise ValueError("Unknown or retired worker")
+    # Leave failed starts marked running so the next apply can repair them.
+    mark(private, uid, stopped=False)
+    status = worker_status(state, uid)
+    deadline = time.monotonic() + install_time.current().dashboard
+    while status == "running starting" and time.monotonic() < deadline:
+        time.sleep(install_time.remaining(1))
+        status = worker_status(state, uid)
     if status.partition(" ")[0] in {"", "exited", "created", "dead"}:
-        start(private, state, [worker])
-    elif status != "running healthy":
-        raise RuntimeError(f"{worker} is not healthy")
+        # Only a full deploy can restore both halves of a research relay.
+        if zone_placement.zones(private / "team").get(uid) == team.ZONE_RESEARCH:
+            raise RuntimeError("Redeploy the research worker and its relay together")
+        # A surviving Dashboard may still use the old worker's network.
+        # Remove it first so even a retry after a failed up gets a fresh one.
+        dashboard_lease.compose(state, uid, "rm", "-f", "-s")
+        start(private, state, [f"slot-{uid}"])
+    elif not admin and status != "running healthy":
+        # Repair and retirement still need admin access to unhealthy workers.
+        raise RuntimeError(f"slot-{uid} is not healthy")
 
 
 def can_park(private: Path, uid: int, port: int) -> bool:
@@ -147,6 +177,7 @@ def request(private: Path, state: Path, verb: str, port: int) -> None:
     with dashboard_lease.exclusive(dashboard_lease.directory(private, uid), 0):
         if verb != "park" or not can_park(private, uid, port):
             raise RuntimeError("Worker cannot be parked")
+        parked(private)  # Reject corrupt state before stopping anything.
         project = state / "paperclip"
         for name in (f"slot-{uid}-dashboard", f"slot-{uid}"):
             subprocess.run(  # noqa: S603 -- stop only this registered slot

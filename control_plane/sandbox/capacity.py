@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -98,7 +99,7 @@ def forget_relay(command: list[str], paperclip: Path, names: list[str]) -> None:
         check=False,
         stdout=sys.stderr,
         stderr=sys.stderr,
-        timeout=install_time.OVERHEAD,
+        timeout=install_time.remaining(install_time.OVERHEAD),
     )
 
 
@@ -415,8 +416,9 @@ def deploy(  # noqa: PLR0913 -- the slot plus the placement it deploys
                 stdout=sys.stderr,
                 # Initializing the named volume on disk/CPU contention can exceed 20s;
                 # keep this inside Waits.capacity's 2 * OVERHEAD allowance.
-                timeout=install_time.OVERHEAD * 2,
+                timeout=install_time.remaining(install_time.OVERHEAD * 2),
             )
+            worker_runtime.mark(private, uid, stopped=False)
             worker_runtime.start(private, state, names)
             settings.atomic_json(overlay, json.loads(compose.read_text()))
             experiments.ensure_worker_users(private)
@@ -451,6 +453,11 @@ def grow(private: Path, state: Path, source: Path, requested: int) -> None:
 def respond(private: Path, state: Path, request: str) -> None:
     from control_plane.sandbox import dashboard_lease, worker_runtime
 
+    waits = install_time.current()
+    # A full burst of 16 wakes at two per 95 seconds can take 760 s.
+    # Only ensure has the longer dispatch wait. Leave time to send the reply.
+    budget = waits.service if request.startswith("ensure ") else waits.capacity
+    token = install_time.request_deadline.set(time.monotonic() + budget - 1)
     action = "add Hermes capacity"
     try:
         if request.startswith("admin "):
@@ -470,6 +477,8 @@ def respond(private: Path, state: Path, request: str) -> None:
         print("unavailable")
     else:
         print("ready")
+    finally:
+        install_time.request_deadline.reset(token)
 
 
 if __name__ == "__main__":
