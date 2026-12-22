@@ -4,7 +4,7 @@
 
 The owner must approve the first public release.
 
-- Start a sandbox worker's Dashboard only when Campo needs it to change a profile, and
+- Start a sandbox worker's Dashboard when Campo needs it to change a profile, and
   stop it after two idle minutes, when `agent_approvals` is `off`. With `manual` or
   `smart`, Dashboards stay on. The first upgrade replaces the Dashboard tokens of
   existing workers.
