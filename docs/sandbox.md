@@ -479,6 +479,34 @@ the same settings. Remove the section and apply again to restore the defaults. T
 settings leave the limits for the lead, stores and Dashboards unchanged. Busy workers
 together can still exhaust the VM.
 
+### Stop idle workers to save memory
+
+Worker parking is off by default. It needs managed Hermes, `agent_approvals: off` and a
+running Paperclip image that matches the published build for this release. Campo checks
+the image before it turns parking on.
+
+```yaml
+worker_parking:
+  enabled: false
+  warm: 4
+  idle_minutes: 15
+```
+
+Set `enabled` to `true` and run `campo sandbox apply`. The default `warm` value keeps
+the last four workers active. Set `warm` to zero to park every eligible idle worker.
+Board heads, the Secretary and research workers stay on outside this pool. Even after
+you turn the board off, connected workers stay on until you retire them.
+
+Paperclip skips workers with queued or running turns. Campo also skips workers while
+someone uses their Dashboard. A new turn may take longer while the worker starts.
+Parking can stop background jobs left behind after a turn and timers inside Hermes.
+
+Before you downgrade Campo or Paperclip, set `enabled` to `false` and apply. Switching
+to `manual` or `smart` approvals also turns parking off. Campo clears the parked
+profiles and wakes workers two at a time before it changes approvals. If a wake fails,
+fix the named worker and apply again. Allow about 95 seconds per pair plus time for the
+apply. Raise `CAMPO_INSTALL_TIMEOUT` if the wakes need more than half the time limit.
+
 ### Choose how agents approve commands
 
 Hermes asks a person to approve commands it flags as risky. Paperclip runs have no way

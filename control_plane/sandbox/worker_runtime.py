@@ -45,10 +45,17 @@ def parked(private: Path) -> set[int]:
     return set(entries)
 
 
-def mark(private: Path, uid: int, *, stopped: bool) -> None:
+@contextmanager
+def state_lock(private: Path) -> Iterator[None]:
     directory = private / "team"
     with (directory / f"{STATE}.lock").open("a") as lock:
         deployment_lock.acquire(lock.fileno(), fcntl.LOCK_EX)
+        yield
+
+
+def mark(private: Path, uid: int, *, stopped: bool) -> None:
+    directory = private / "team"
+    with state_lock(private):
         current = parked(private)
         if (uid in current) == stopped:
             return

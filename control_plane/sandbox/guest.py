@@ -35,7 +35,9 @@ from control_plane.sandbox import (
     tool_delivery,
     vault,
     worker_limits,
+    worker_parking,
 )
+from control_plane.sandbox.bundle import tools_for as tools_for
 from control_plane.sandbox.dashboard_lease import apply_slot_settings
 from control_plane.sandbox.health import (
     check_hermes_model,
@@ -51,11 +53,6 @@ def inventory() -> dict[str, Any]:
     if forgejo and forgejo.get("health_url") == forgejo["endpoint"] + "/api/v1/version":
         forgejo["health_url"] = forgejo["endpoint"] + FORGEJO_HEALTH_PATH
     return host
-
-
-def tools_for(source: Path) -> Path:
-    staged = source.parent / "inputs"
-    return staged if (staged / "venv/bin/ansible-playbook").is_file() else install.HOME
 
 
 def apply_model(
@@ -421,6 +418,7 @@ def install_sandbox(request: dict[str, Any], image: str | None) -> None:
 
 def save_policies(request: dict[str, Any]) -> None:
     install.save_network_access(request)
+    worker_parking.prepare(install.PRIVATE, install.STATE, request)
     if "agent_approvals" in request:
         approvals.save(install.PRIVATE, request["agent_approvals"])
     if "actions" in request:
@@ -441,6 +439,7 @@ def main(mode: str, request: dict[str, Any]) -> None:
                 install.require_installed()
             save_policies(request)
             apply_sandbox(mode, request, image=image)
+            worker_parking.finish(install.PRIVATE, request)
         case "resume":
             verify_model(request.get("model"))
         case "packages":

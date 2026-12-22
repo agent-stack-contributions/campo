@@ -29,6 +29,12 @@ class Busy(RuntimeError):
     """The Dashboard still has a user."""
 
 
+# Observed cold start on a busy 3-vCPU guest. Starts run in pairs.
+# Too low eats into apply time; too high rejects feasible wakes. Remeasure
+# cold pairs under load and rerun test_wake_budget before changing this.
+COLD_SECONDS = 95
+
+
 def directory(private: Path, uid: int) -> Path:
     path = private / "team" / f"dashboard-{uid}"
     path.mkdir(mode=0o700, exist_ok=True)
@@ -322,22 +328,37 @@ def apply_services(private: Path) -> list[str]:
 
 def clear_profiles_and_wake(private: Path, state: Path) -> None:
     """Call after disabling parking and before saving the new approval mode."""
-    from control_plane.sandbox import worker_runtime
+    from control_plane.sandbox import worker_runtime, zone_placement
 
     with team.deployment_lock(private):
         with locked_slots(private) as uids:
             workers = team.workers(private)
-            for path in (
-                private / "paperclip.compose.json",
-                state / "paperclip/site.compose.yaml",
-            ):
+            site = state / "paperclip/site.compose.yaml"
+            deployed: set[str] = set()
+            for path in (private / "paperclip.compose.json", site):
                 if path.is_file():
-                    settings.atomic_json(path, render_profiles(path, workers, set()))
+                    overlay = render_profiles(path, workers, set())
+                    settings.atomic_json(path, overlay)
+                    if path == site:
+                        deployed.update(overlay["services"])
 
-            # Apply still checks registered slots after an interrupted removal.
+            # Only deployed private workers can have been parked. Leave
+            # research relays and incomplete hires for the normal deploy.
+            zones = zone_placement.zones(private / "team")
             retired = set(capacity.retired_uids(private))
-            for uid in retired.intersection(uids):
-                worker_runtime.mark(private, uid, stopped=False)
+            cold = []
+            for uid in uids:
+                if (
+                    uid not in retired
+                    and f"slot-{uid}" in deployed
+                    and zones.get(uid) != team.ZONE_RESEARCH
+                    and not worker_runtime.worker_status(state, uid).startswith(
+                        "running"
+                    )
+                ):
+                    cold.append(uid)
+                else:
+                    worker_runtime.mark(private, uid, stopped=False)
 
         # Ensure inspects containers even if a previous attempt cleared the marker.
         def wake(uid: int) -> None:
@@ -352,9 +373,15 @@ def clear_profiles_and_wake(private: Path, state: Path) -> None:
             ) as error:
                 raise RuntimeError(f"Could not wake slot-{uid}") from error
 
+        waits = install_time.current()
+        if ((len(cold) + 1) // 2) * COLD_SECONDS > waits.total - waits.service:
+            raise RuntimeError(
+                f"Raise {install_time.ENV} to allow worker wakes and apply"
+            )
+
         # Match the guest-wide start limit so a full pool fits the apply budget.
         with ThreadPoolExecutor(max_workers=2) as pool:
-            list(pool.map(wake, (uid for uid in uids if uid not in retired)))
+            list(pool.map(wake, cold))
 
 
 def apply_slot_settings(vars_: dict[str, Any], tools: Path) -> None:

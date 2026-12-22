@@ -17,6 +17,7 @@ from control_plane.sandbox import (
     settings,
     staffing,
     team,
+    worker_parking,
     worker_runtime,
 )
 from control_plane.sandbox.services import (
@@ -204,8 +205,9 @@ def connect_worker(
     agent: dict[str, Any],
     environment: dict[str, str],
 ) -> None:
+    worker_parking.pin(directory, agent)
     agent_id = agent["id"]
-    state = directory.parent / "board-profiles.json"
+    state = directory.parent / worker_parking.PROFILES
     applied = managed_models.read(state)
     fingerprint = hashlib.sha256(
         json.dumps(

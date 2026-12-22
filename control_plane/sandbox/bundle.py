@@ -18,6 +18,11 @@ from control_plane.sandbox.cache import image_id
 UNPACK_SPACE_MULTIPLIER = 3
 
 
+def tools_for(source: Path) -> Path:
+    staged = source.parent / "inputs"
+    return staged if (staged / "venv/bin/ansible-playbook").is_file() else install.HOME
+
+
 def image_refs(specs: dict[str, Any], proxy: str) -> set[str]:
     return {
         specs["paperclip"]["database_image"],

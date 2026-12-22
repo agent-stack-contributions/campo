@@ -12,6 +12,7 @@ from control_plane.sandbox import (
     relay,
     team,
     teardown,
+    worker_parking,
     zone_placement,
 )
 
@@ -248,6 +249,7 @@ def test_removed_slot_leaves_registry_overlay_and_reconcile_in_step(
     services["shared"] = {}
     for path in (private / "paperclip.compose.json", paperclip / "site.compose.yaml"):
         path.write_text(json.dumps({"services": services}))
+    worker_parking.refresh(private, add={"head": gone[1], "secretary": kept[1]})
     capacity.note_retiring(private, gone, "worker")
     zone_placement.record(directory, gone[0], "private")
     monkeypatch.setattr(
@@ -256,6 +258,9 @@ def test_removed_slot_leaves_registry_overlay_and_reconcile_in_step(
         lambda command, **kwargs: subprocess.CompletedProcess(command, 0),
     )
     assert capacity.forget_slot(private, state, gone[0]) == "removed"
+    assert json.loads((private / worker_parking.PINS).read_text()) == {
+        "secretary": kept[1]
+    }
     assert set(team.slots(private)) == {kept}
     for path in (private / "paperclip.compose.json", paperclip / "site.compose.yaml"):
         saved = json.loads(path.read_text())
