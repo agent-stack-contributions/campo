@@ -8,6 +8,8 @@ The owner must approve the first public release.
   room for upgrades.
 - Keep merge checks running when Forgejo counts a hidden draft and the pull request
   timeline confirms that Campo received every published review.
+- Keep paused peers on the board during `campo sandbox apply`. Board setup skips their
+  worker connections until you run the command again after they resume.
 - Park idle managed Hermes workers by default when approvals are off. Keep 2, 4 or 6
   workers warm based on VM memory. Set `worker_parking.enabled` to `false` and run
   `campo sandbox apply` before you downgrade Campo or Paperclip.
