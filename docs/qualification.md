@@ -32,7 +32,7 @@ IDs and the worker container IDs before and after the update. After the VM resta
 the update, capture container events in the guest:
 
 ```sh
-docker events --since 10m --filter type=container --format "{{.TimeNano}} {{.ID}} {{.Action}}"
+docker events --since 10m --filter type=container --format "{{.TimeNano}} {{.Actor.ID}} {{.Action}}"
 ```
 
 Stop the capture when apply ends. Docker keeps a short event history. If the trace lacks
