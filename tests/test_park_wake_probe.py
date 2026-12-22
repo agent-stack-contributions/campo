@@ -52,6 +52,8 @@ def fail(command):
 
 if args[0] == "ps":
     if json.loads((ROOT / "container.json").read_text()).get("_running") or "-aq" in args:
+        if "-q" not in args and "-aq" not in args:
+            print("CONTAINER ID   IMAGE   COMMAND   CREATED   STATUS   PORTS   NAMES")
         print("{{FAKE_CONTAINER}}")
     raise SystemExit(0)
 if args[0] == "inspect":
@@ -343,6 +345,33 @@ def test_happy_path_stops_wakes_and_passes(runner: Runner, port: int) -> None:
     assert health_requests(runner)
     assert set(health_requests(runner)) == {f"http://127.0.0.1:{port}/health"}
     assert FAKE_TOKEN not in json.dumps(report)
+
+
+def test_running_container_lookup_ignores_the_docker_ps_header(
+    runner: Runner,
+) -> None:
+    options = probe.Options(
+        docker=str(runner.exe),
+        paths=probe.Paths(
+            project_dir=runner.root / "paperclip",
+            runtimes_file=runner.registry,
+            meminfo=runner.meminfo,
+        ),
+        worker=SERVICE,
+        uid=UID,
+        gateway_port=GATEWAY_PORT,
+        hermes_home=str(runner.root),
+        limits=probe.Limits(
+            stop_timeout=1,
+            wait_timeout=1,
+            watch_seconds=0.05,
+            poll_seconds=0.01,
+            health_wait=0.1,
+        ),
+    )
+    container_id, row = probe._find_container(options, running_only=True)
+    assert container_id == CONTAINER_ID
+    assert row["State"]["Status"] == "running"
 
 
 def test_killed_stop_marks_probe_failed_without_recovery_error(

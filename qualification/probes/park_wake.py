@@ -361,7 +361,7 @@ def _row_dict(row: dict[str, object], key: str) -> dict[str, object]:
 def _find_container(
     options: Options, *, running_only: bool
 ) -> tuple[str, dict[str, object]]:
-    flag = "ps" if running_only else "ps -aq"
+    flag = "ps -q" if running_only else "ps -aq"
     args = [
         *flag.split(),
         "--filter",
