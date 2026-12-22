@@ -170,6 +170,23 @@ def test_hidden_draft_requires_all_published_reviews():
     )
 
 
+def test_hidden_draft_with_open_review_request():
+    client = Mock(spec=ForgejoClient)
+    rows = [{"id": 1, "state": "APPROVED"}, {"id": 2, "state": "REQUEST_REVIEW"}]
+    events = [
+        {"type": "review", "review_id": 1},
+        {"type": "review_request", "review_id": 2},
+    ]
+    total = {"x-total-count": "3"}
+    client.request.side_effect = [
+        Response(200, rows, total),
+        Response(200, [], total),
+        Response(200, events, {"x-total-count": "2"}),
+        Response(200, [], {"x-total-count": "0"}),
+    ]
+    assert paginate(client, REVIEWS) == rows
+
+
 def test_missing_published_review_still_blocks_merge():
     client = Mock(spec=ForgejoClient)
     total = {"x-total-count": "2"}

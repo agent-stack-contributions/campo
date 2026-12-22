@@ -129,5 +129,9 @@ def _matches_review_timeline(
         max_pages=max_pages,
     )
     published = {event["review_id"] for event in timeline if event["type"] == "review"}
-    visible = [row["id"] for row in items if row["state"] != "PENDING"]
+    # Drafts are unpublished. Open requests have a review_request event,
+    # not a review event, so neither belongs in the comparison.
+    visible = [
+        row["id"] for row in items if row["state"] not in ("PENDING", "REQUEST_REVIEW")
+    ]
     return len(visible) == len(published) and set(visible) == published
