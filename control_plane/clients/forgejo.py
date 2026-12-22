@@ -52,7 +52,8 @@ def paginate(
     """Return every item of a Forgejo list endpoint.
 
     The end of the data comes from, in order: `X-Total-Count`, then the absence of a
-    `Link: rel="next"` when the server sends `Link`, then an empty page. Reaching
+    `Link: rel="next"` when the server sends `Link`, then an empty page.
+    Issue timelines use page counts and end on an empty page. Reaching
     `max_pages` first raises PageCapExceeded instead of returning a partial list.
     """
     if not 1 <= limit <= MAX_LIMIT:
@@ -65,26 +66,68 @@ def paginate(
     items: list[Any] = []
     for page in range(1, max_pages + 1):
         response = client.request("GET", f"{path}{joiner}page={page}&limit={limit}")
-        if response.status != 200 or not isinstance(response.data, list):
-            raise ClientError("GET", path, response.status)
-        items += response.data
+        rows = _page(response, path)
+        items += rows
         if _finished(response, len(items), path):
             return items
+        if not rows:
+            if _matches_review_timeline(client, path, items, limit, max_pages):
+                return items
+            total = response.headers["x-total-count"]
+            raise RuntimeError(
+                f"GET {path.split('?')[0]} ended at {len(items)} of {total} items."
+            )
     raise PageCapExceeded(
         f"GET {path.split('?')[0]} needs more than {max_pages} pages."
     )
 
 
+TIMELINE = re.compile(r"/repos/[^/]+/[^/]+/issues/[0-9]+/timeline")
+
+
+def _page(response: Response, path: str) -> list[Any]:
+    if response.status != 200:
+        raise ClientError("GET", path, response.status)
+    rows = response.data
+    # Forgejo 15 counts just this page on timelines and returns null at the end.
+    if TIMELINE.fullmatch(path):
+        if rows is None:
+            rows = []
+        if not isinstance(rows, list) or response.headers.get("x-total-count") != str(
+            len(rows)
+        ):
+            raise RuntimeError(f"GET {path} returned an inconsistent timeline count.")
+    if not isinstance(rows, list):
+        raise ClientError("GET", path, response.status)
+    return rows
+
+
 def _finished(response: Response, collected: int, path: str) -> bool:
+    if TIMELINE.fullmatch(path):
+        return not response.data
     total = response.headers.get("x-total-count", "")
     if total.isdigit():
-        if collected >= int(total):
-            return True
-        if not response.data:
-            raise RuntimeError(
-                f"GET {path.split('?')[0]} ended at {collected} of {total} items."
-            )
-        return False
+        return collected >= int(total)
     if "link" in response.headers:
         return not NEXT.search(response.headers["link"]) or not response.data
     return not response.data
+
+
+def _matches_review_timeline(
+    client: JsonClient, path: str, items: list[Any], limit: int, max_pages: int
+) -> bool:
+    # Forgejo counts other users' drafts but hides them from the review list.
+    # Check published reviews independently: a missing request for changes
+    # must still block a merge. One review can produce several timeline events.
+    match = re.fullmatch(r"(/repos/[^/]+/[^/]+)/pulls/([0-9]+)/reviews", path)
+    if not match:
+        return False
+    timeline = paginate(
+        client,
+        f"{match[1]}/issues/{match[2]}/timeline",
+        limit=limit,
+        max_pages=max_pages,
+    )
+    published = {event["review_id"] for event in timeline if event["type"] == "review"}
+    visible = [row["id"] for row in items if row["state"] != "PENDING"]
+    return len(visible) == len(published) and set(visible) == published
