@@ -6,6 +6,7 @@ import stat
 import subprocess
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import Mock
@@ -226,7 +227,7 @@ def test_invalid_state_replies(tmp_path, docker, capsys, data):
 def test_admin_can_repair(tmp_path, docker, monkeypatch, capsys, status):
     monkeypatch.setattr(sys, "stdin", io.StringIO())
     monkeypatch.setattr(dashboard_lease, "stop_idle", Mock())
-    monkeypatch.setattr(worker_runtime.time, "sleep", Mock())
+    monkeypatch.setattr(time, "sleep", Mock())
     docker.side_effect = [
         subprocess.CompletedProcess([], 0, stdout=status),
         subprocess.CompletedProcess([], 0, stdout="running healthy"),
@@ -263,7 +264,7 @@ def test_queue_and_both_starts_share_socket_wait(tmp_path, docker, monkeypatch, 
     monkeypatch.setattr(dashboard_lease, "stop_idle", Mock())
     monkeypatch.delenv(install_time.ENV, raising=False)
     clock = Mock(return_value=0)
-    monkeypatch.setattr(install_time.time, "monotonic", clock)
+    monkeypatch.setattr(time, "monotonic", clock)
     original = worker_runtime.start_limit
 
     def queued(private):
@@ -289,7 +290,7 @@ def test_queued_hire_cannot_start_after_timeout(tmp_path, docker, monkeypatch, c
         tmp_path / "team" / team.POLICY, {"paperclipApiUrl": "http://localhost:9000"}
     )
     clock = Mock(return_value=0)
-    monkeypatch.setattr(install_time.time, "monotonic", clock)
+    monkeypatch.setattr(time, "monotonic", clock)
 
     def deploy(private, state, source, slot):
         clock.return_value = install_time.current().capacity
