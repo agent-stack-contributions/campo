@@ -132,6 +132,15 @@ settled-cost half of the same cache-token pull request.
   [NousResearch/hermes-agent#143762](https://github.com/NousResearch/hermes-agent/pull/143762)
   and cache reads and writes in
   [NousResearch/hermes-agent#166097](https://github.com/NousResearch/hermes-agent/pull/166097)
+- Paperclip worker parking: `paperclip-worker-parking.patch` adds the pre-dispatch
+  `ensure <port>` hook in the Hermes gateway adapter and the idle `park <port>` sweep in
+  the server. Both do nothing without `hermes-parking.json` in the Paperclip state.
+
+  A patch-only pull request changes the image inputs before the owner publishes a
+  rebuilt image. Leave `CAMPO_PAPERCLIP_REPORTING_LINE_IMAGE`, `_INPUTS` and
+  `_PUBLISHED=1` at the last published pair: the old image then stays pinned to the
+  old inputs, `cache.paperclip_pin()` returns `None` for the new inputs, and the
+  sandbox builds locally until the owner publishes and updates the pin.
 - [Hermes s6 retirement](https://github.com/henss/hermes-agent/commit/a26a9f11e9e3d0ea087f5928abfe84696eeeb94d)
 
 The Hermes managed patch also lets a separate Dashboard process reach the worker's s6
