@@ -144,6 +144,8 @@ def roster(api: Api, managed: dict[str, Any], peers: dict[str, str]) -> dict[str
     }
     for role, agent_id in peers.items():
         agent = api.object(f"/api/agents/{agent_id}")
+        if agent["lifecycleState"] == "paused":
+            continue
         if agent["lifecycleState"] != "ready":
             raise RuntimeError(
                 f"{agent['name']} must be ready before joining the board."

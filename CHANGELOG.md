@@ -4,6 +4,8 @@
 
 The owner must approve the first public release.
 
+- Skip paused board members during `campo sandbox apply` instead of rolling back the
+  upgrade. Run the command again after they resume to add them back to the board.
 - Add `worker_parking` to stop idle sandbox workers. Parking defaults to off. Turn it
   off and run `campo sandbox apply` before you downgrade Campo or Paperclip.
 - Start a sandbox worker's Dashboard when Campo needs it to change a profile, and stop

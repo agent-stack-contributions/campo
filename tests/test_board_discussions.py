@@ -22,6 +22,32 @@ OPEN = (
 )
 
 
+def test_board_skips_only_paused_peers_until_ready(monkeypatch):
+    api = Api("https://paperclip.example.test")
+    peer = {"name": "Alex", "lifecycleState": "paused"}
+    records = {
+        "/api/agents/sec": {"id": "sec", "lifecycleState": "ready"},
+        "/api/projects/project": {"leadAgentId": "lead"},
+        "/api/agents/alex": peer,
+        "/api/agents/sam": {"name": "Sam", "lifecycleState": "ready"},
+    }
+    monkeypatch.setattr(api, "object", records.__getitem__)
+    monkeypatch.setattr(board.staffing, "hire", lambda *_: {"id": "sec"})
+    managed = {"companyId": "company", "projectId": "project"}
+    peers = {"design": "alex", "engineering": "sam"}
+
+    actors = board.roster(api, managed, peers)
+    assert "design" not in actors
+    assert actors["engineering"]["paperclip_agent_id"] == "sam"
+
+    peer["lifecycleState"] = "ready"
+    assert board.roster(api, managed, peers)["design"]["paperclip_agent_id"] == "alex"
+
+    peer["lifecycleState"] = "terminated"
+    with pytest.raises(RuntimeError, match="Alex must be ready"):
+        board.roster(api, managed, peers)
+
+
 @pytest.mark.parametrize(
     ("origin", "expected_port"),
     [("https://chat.example.test", 443), ("https://chat.example.test:50443", 50443)],
