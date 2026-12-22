@@ -4,7 +4,8 @@ from unittest.mock import Mock, call
 
 import pytest
 
-from control_plane.sandbox import forge, services
+from control_plane.clients.http import Response
+from control_plane.sandbox import forge, forge_repo, services
 from control_plane.sandbox.handoff import BASE_REF
 
 BASE = "a" * 40
@@ -430,3 +431,41 @@ def test_admission_reads_the_opt_in_from_the_saved_policy(monkeypatch, tmp_path)
     actions.save(tmp_path, {"repositories": ["example"]})
     assert forge.admission(api, "example", "op", importing=False).actions is True
     assert forge.admission(api, "other", "op", importing=False).actions is False
+
+
+def test_approval_survives_hidden_draft_and_open_request(repo, monkeypatch):
+    # Repository.pages builds a plain JsonClient and calls paginate with
+    # the full /api/v1-prefixed route. X-Total-Count 3 includes a hidden
+    # PENDING draft (no row), a published approval, and an open
+    # REQUEST_REVIEW request; approval() must still read the timeline.
+    head = "a" * 40
+    rows = [
+        {
+            "id": 1,
+            "state": "APPROVED",
+            "official": True,
+            "stale": False,
+            "commit_id": head,
+            "submitted_at": "2026-12-22T15:00:00Z",
+            "user": {"login": "reviewer"},
+        },
+        {"id": 2, "state": "REQUEST_REVIEW"},
+    ]
+    events = [
+        {"type": "review", "review_id": 1},
+        {"type": "review_request", "review_id": 2},
+    ]
+    total = {"x-total-count": "3"}
+    client = Mock()
+    client.request.side_effect = [
+        Response(200, rows, total),
+        Response(200, [], total),
+        Response(200, events, {"x-total-count": "2"}),
+        Response(200, None, {"x-total-count": "0"}),
+    ]
+    monkeypatch.setattr(forge_repo, "JsonClient", lambda *args, **kwargs: client)
+    assert forge.approval(repo, {"number": 11}, head) == "approved"
+    assert client.request.call_args_list[-1].args == (
+        "GET",
+        "/api/v1/repos/owner/example/issues/11/timeline?page=2&limit=50",
+    )

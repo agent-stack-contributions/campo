@@ -488,7 +488,12 @@ def apply_sandbox(
         access_check.apply(install.PRIVATE, request["ports"]["forgejo"])
     current = inventory()
     if request.get("board") or (install.PRIVATE / board.ENABLED).is_file():
-        board.configure(request.get("board", False), current, tools_for(install.ROOT))
+        board.apply(
+            request.get("board", False),
+            current,
+            tools_for(install.ROOT),
+            request["ports"]["forgejo"],
+        )
     tool_delivery.reconcile(install.PRIVATE, request)
     delivery.apply_guest(request, install.PRIVATE, current)
 

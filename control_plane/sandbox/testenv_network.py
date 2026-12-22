@@ -5,7 +5,7 @@ import os
 import sys
 from pathlib import Path
 
-from control_plane.sandbox.health import MODEL_HOST
+from control_plane.common.model_routes import HOST as MODEL_HOST
 
 ROUTES = "test-ports.json"
 
