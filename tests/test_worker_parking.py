@@ -7,10 +7,13 @@ from unittest.mock import Mock
 import pytest
 
 from control_plane.sandbox import (
+    approvals,
     board,
     board_chat,
     cache,
+    cli,
     dashboard_lease,
+    guest,
     install,
     install_time,
     services,
@@ -27,7 +30,7 @@ SLOT = (11001, 18642, 18643)
 ON = worker_parking.DEFAULTS | {"enabled": True}
 
 
-def test_settings(tmp_path):
+def test_settings(tmp_path, monkeypatch):
     path = tmp_path / "sandbox.yml"
     path.write_text(
         (ROOT / "examples/sandbox/local-model.yml").read_text()
@@ -40,6 +43,14 @@ def test_settings(tmp_path):
         "idle_minutes": 15,
     }
     assert not worker_parking.parse({}, managed=True)
+    lab = cli.Sandbox("limactl", tmp_path, "campo-test")
+    sent = Mock()
+    monkeypatch.setattr(lab, "guest", sent)
+    lab.manage(desired | {"ports": {"paperclip": 3100}}, "model")
+    assert (
+        json.loads(sent.call_args.kwargs["data"])["worker_parking"]
+        == desired["worker_parking"]
+    )
 
 
 @pytest.mark.parametrize(
@@ -140,10 +151,51 @@ def test_zone_and_corrupt_pins(tmp_path, marker):
 def test_wake_budget(tmp_path, marker, monkeypatch):
     monkeypatch.setenv(install_time.ENV, "300")
     settings.atomic_json(
+        tmp_path / "paperclip/site.compose.yaml",
+        {"services": {f"slot-{11001 + i}": {} for i in range(3)}},
+    )
+    settings.atomic_json(
         marker.parent / team.REGISTRY,
         [team.slot_entry((11001 + i, 18642 + i * 2, 18643 + i * 2)) for i in range(3)],
     )
     monkeypatch.setattr(worker_runtime, "worker_status", Mock(return_value="exited"))
     with pytest.raises(RuntimeError, match=install_time.ENV):
         worker_parking.prepare(tmp_path, tmp_path, {})
+    assert not json.loads(marker.read_text())["enabled"]
+
+
+@pytest.mark.parametrize("mode", ["manual", "smart", "off"])
+def test_guest_enables_only_after_apply_and_image_check(
+    tmp_path, marker, monkeypatch, mode
+):
+    monkeypatch.setattr(install, "PRIVATE", tmp_path)
+    monkeypatch.setattr(install, "STATE", tmp_path)
+    monkeypatch.setattr(install, "require_guest", Mock())
+    monkeypatch.setattr(install, "require_installed", Mock())
+    monkeypatch.setattr(guest, "apply_sandbox", Mock())
+    gate = Mock(side_effect=RuntimeError("wrong image"))
+    monkeypatch.setattr(worker_parking, "require_image", gate)
+    request = {"worker_parking": ON, "agent_approvals": mode}
+    if mode == "off":
+        with pytest.raises(RuntimeError, match="wrong image"):
+            guest.main("model", request)
+        assert not json.loads(marker.read_text())["enabled"]
+        gate.side_effect = None
+    guest.main("model", request)
+    assert json.loads(marker.read_text())["enabled"] is (mode == "off")
+    assert approvals.mode(tmp_path) == mode
+
+
+@pytest.mark.parametrize("case", ["research", "unhealthy", "undeployed"])
+def test_turn_off_leaves_repairs_for_deploy(tmp_path, marker, monkeypatch, case):
+    if case != "undeployed":
+        settings.atomic_json(
+            tmp_path / "paperclip/site.compose.yaml", {"services": {"slot-11001": {}}}
+        )
+    if case == "research":
+        zone_placement.record(marker.parent, SLOT[0], team.ZONE_RESEARCH)
+    status = Mock(return_value="running unhealthy")
+    monkeypatch.setattr(worker_runtime, "worker_status", status)
+    worker_parking.prepare(tmp_path, tmp_path, {})
+    assert status.call_count == int(case == "unhealthy")
     assert not json.loads(marker.read_text())["enabled"]

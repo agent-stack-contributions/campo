@@ -37,6 +37,7 @@ from control_plane.sandbox import (
     worker_limits,
     worker_parking,
 )
+from control_plane.sandbox.bundle import tools_for as tools_for
 from control_plane.sandbox.dashboard_lease import apply_slot_settings
 from control_plane.sandbox.health import (
     check_hermes_model,
@@ -52,11 +53,6 @@ def inventory() -> dict[str, Any]:
     if forgejo and forgejo.get("health_url") == forgejo["endpoint"] + "/api/v1/version":
         forgejo["health_url"] = forgejo["endpoint"] + FORGEJO_HEALTH_PATH
     return host
-
-
-def tools_for(source: Path) -> Path:
-    staged = source.parent / "inputs"
-    return staged if (staged / "venv/bin/ansible-playbook").is_file() else install.HOME
 
 
 def apply_model(

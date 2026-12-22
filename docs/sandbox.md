@@ -492,11 +492,10 @@ worker_parking:
   idle_minutes: 15
 ```
 
-Set `enabled` to `true` and run `campo sandbox apply`. `warm` sets how many workers stay
-on after a turn. Campo favors the last workers used. Set it to zero to park every
-eligible idle worker. Board heads, the Secretary and research workers stay on and do not
-count toward `warm`. Even after you turn the board off, connected workers stay on until
-you retire them.
+Set `enabled` to `true` and run `campo sandbox apply`. The default `warm` value keeps
+the last four workers active. Set `warm` to zero to park every eligible idle worker.
+Board heads, the Secretary and research workers stay on outside this pool. Even after
+you turn the board off, connected workers stay on until you retire them.
 
 Paperclip skips workers with queued or running turns. Campo also skips workers while
 someone uses their Dashboard. A new turn may take longer while the worker starts.
