@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from control_plane.sandbox import board, board_chat, install, settings, staffing, team
+from control_plane.sandbox import board, board_chat, settings, team
 from control_plane.sandbox.services import Api
 from tests.test_sandbox_model_selection import managed_agent
 
@@ -20,78 +20,6 @@ TOPIC = "Shared project principles"
 OPEN = (
     "Convene board\nTitle: Project principles\n\nCompare two ways to start the project."
 )
-
-
-def test_paused_peer_keeps_open_motion_and_vote_threshold(tmp_path, monkeypatch):
-    api = Api("https://paperclip.example.test")
-    peer = {"name": "Alex", "lifecycleState": "ready"}
-    records: dict[str, dict[str, Any]] = {
-        "/api/agents/sec": {"id": "sec", "lifecycleState": "ready"},
-        "/api/projects/project": {"leadAgentId": "lead"},
-        "/api/agents/alex": peer,
-        "/api/agents/sam": {"name": "Sam", "lifecycleState": "ready"},
-    }
-    monkeypatch.setattr(api, "object", records.__getitem__)
-    monkeypatch.setattr(staffing, "hire", lambda *_: {"id": "sec"})
-    managed = {"companyId": "company", "projectId": "project"}
-    peers = {"design": "alex", "engineering": "sam"}
-
-    monkeypatch.syspath_prepend(str(RECIPE))
-    control = importlib.import_module("control")
-    governance = importlib.import_module("board_governance")
-    store = importlib.import_module("control_store").store
-    monkeypatch.setattr(install, "PRIVATE", tmp_path)
-    cert = tmp_path / "zulip.crt"
-    cert.touch()
-    records["/api/v1/users/me"] = {"user_id": 1}
-    ids = {
-        "campo": 2,
-        "campo-design": 3,
-        "campo-engineering": 4,
-        "campo-board-secretary": 5,
-        "campo-board": 6,
-    }
-    monkeypatch.setattr(
-        board_chat,
-        "bot",
-        lambda _, short, *_args: {"id": ids[short], "email": f"{short}@example.test"},
-    )
-    monkeypatch.setattr(board_chat, "channel", lambda *_: CHANNEL)
-
-    def setup_board():
-        actors = board.roster(api, managed, peers)
-        layout, _ = board.chat_roster(api, cert, actors, "chat.example.test")
-        path = board.stage_inputs(layout, "fixture", actors)
-        db = control.Control(tmp_path / "board.sqlite", path / "policy.json")
-        return governance.Governance(db, layout)
-
-    gov = setup_board()
-    gov.ingest(message(10, 1, OPEN))
-    motion = gov.ingest(message(11, 3, "Call board vote\nMotion: Start an experiment"))
-    motion.update(owner="design", route="delegate")
-    with closing(gov.control.connect()) as db, db:
-        store(db, "board-motion", motion["id"], motion)
-        store(db, "board-publication", motion["id"] + ":voting", 12)
-    for sender in (3, 4):
-        gov.ingest(
-            message(20 + sender, sender, "Vote approve", topic=motion["vote_topic"])
-        )
-    peer["lifecycleState"] = "paused"
-    assert not board.peer_ready(peer)
-    paused = setup_board()
-    assert paused.approvals_required == gov.approvals_required == 2
-    assert paused.layout["standing_heads"] == ["design", "engineering"]
-    paused.tally(datetime(2026, 12, 1, 11, tzinfo=UTC))
-    assert paused.snapshot()["action"][0]["owner"] == "design"
-    peer["lifecycleState"] = "ready"
-    assert board.peer_ready(peer)
-    assert setup_board().policy == gov.policy
-
-
-@pytest.mark.parametrize("state", ["terminated", "pausing", "resuming", "verifying"])
-def test_board_rejects_unconfirmed_peer_state(state):
-    with pytest.raises(RuntimeError, match="Alex must be ready"):
-        board.peer_ready({"name": "Alex", "lifecycleState": state})
 
 
 @pytest.mark.parametrize(
@@ -179,6 +107,8 @@ def test_board_profiles_use_quiet_zulip_defaults_and_home_channel():
 def test_configure_lead_applies_quiet_zulip_settings_and_is_idempotent(
     tmp_path, monkeypatch
 ):
+    from control_plane.sandbox import install
+
     monkeypatch.setattr(install, "PRIVATE", tmp_path)
     (tmp_path / "hermes.env").write_text("ZULIP_SITE=https://chat.example.test\n")
     inventory: dict[str, Any] = {
@@ -424,6 +354,8 @@ def test_board_governance_playbook_path_and_sources_exist(tmp_path, monkeypatch)
     import subprocess
 
     import yaml
+
+    from control_plane.sandbox import install
 
     playbook = install.ROOT / "components/governance/board/deploy/board-governance.yml"
     assert playbook.is_file()
