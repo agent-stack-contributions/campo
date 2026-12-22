@@ -297,3 +297,15 @@ def test_default_never_turned_on_by_an_old_release():
     release.check_optional_features(
         supports, "/old", default, default | {"source": "/old"}, {}
     )
+
+
+def test_left_off_default_wakes_parked_workers(tmp_path, monkeypatch):
+    (tmp_path / "team").mkdir()
+    worker_runtime.mark(tmp_path, SLOT[0], stopped=True)
+    monkeypatch.setattr(
+        worker_parking, "require_image", Mock(side_effect=RuntimeError("no build"))
+    )
+    wake = Mock()
+    monkeypatch.setattr(dashboard_lease, "clear_profiles_and_wake", wake)
+    worker_parking.finish(tmp_path, worker_parking.parse({}, 16, managed=True))
+    wake.assert_called_once_with(tmp_path, install.STATE)
