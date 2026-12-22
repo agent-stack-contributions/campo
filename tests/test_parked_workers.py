@@ -29,9 +29,10 @@ SLOT = (11001, 18642, 18643)
 NAME = "slot-11001"
 
 
-@pytest.fixture
-def overlay(tmp_path):
-    settings.atomic_json(tmp_path / "team" / team.REGISTRY, [team.slot_entry(SLOT)])
+def make_overlay(tmp_path, slots):
+    settings.atomic_json(
+        tmp_path / "team" / team.REGISTRY, [team.slot_entry(slot) for slot in slots]
+    )
     (tmp_path / "paperclip.env").touch()
     data = team.compose(ROOT, tmp_path, "hermes:test", tmp_path)
     data["services"]["server"]["image"] = "paperclip:test"
@@ -42,15 +43,20 @@ def overlay(tmp_path):
     return path
 
 
-def test_mixed_workers(tmp_path, overlay):
-    slots = [SLOT, (11002, 18644, 18645)]
-    settings.atomic_json(
-        tmp_path / "team" / team.REGISTRY, [team.slot_entry(slot) for slot in slots]
-    )
-    settings.atomic_json(overlay, team.compose(ROOT, tmp_path, "hermes:test", tmp_path))
+@pytest.fixture
+def overlay(tmp_path):
+    return make_overlay(tmp_path, [SLOT])
+
+
+@pytest.fixture
+def mixed_overlay(tmp_path):
+    return make_overlay(tmp_path, [SLOT, (11002, 18644, 18645)])
+
+
+def test_mixed_workers(tmp_path, mixed_overlay):
     with dashboard_lease.maintenance(tmp_path, tmp_path, upgrade=False) as services:
         assert services == ["slot-11002"]
-        data = json.loads(overlay.read_text())["services"]
+        data = json.loads(mixed_overlay.read_text())["services"]
         assert {
             name for name, spec in data.items() if spec.get("profiles") == ["parked"]
         } == {NAME}
@@ -161,7 +167,8 @@ def test_readers_and_writers(tmp_path, overlay, monkeypatch):
             pytest.fail("park acquired the lock")
 
 
-def test_compose_profiles(tmp_path, overlay):
+def test_compose_profiles(tmp_path, mixed_overlay):
+    overlay = mixed_overlay
     standalone = shutil.which("docker-compose")
     docker = shutil.which("docker")
     if standalone:
@@ -179,8 +186,8 @@ def test_compose_profiles(tmp_path, overlay):
     if version.stdout.strip().removeprefix("v") != pin:
         pytest.skip(f"Needs Docker Compose {pin}")
 
-    def render(*args):
-        return subprocess.run(  # noqa: S603 -- static local Compose fixture
+    def render(case, *args):
+        result = subprocess.run(  # noqa: S603 -- static local Compose fixture
             [
                 *command,
                 "--env-file",
@@ -195,19 +202,26 @@ def test_compose_profiles(tmp_path, overlay):
             check=False,
         )
 
-    dashboard_lease.apply_services(tmp_path)
-    render("config", "--quiet").check_returncode()
+        print(f"Compose {pin} {case}: exit {result.returncode}: {result.stderr}")
+        return result
+
+    assert dashboard_lease.apply_services(tmp_path) == ["slot-11002"]
+    render("one parked worker", "config", "--quiet").check_returncode()
     worker_runtime.mark(tmp_path, SLOT[0], stopped=False)
     render(
-        "--profile", "parked", "config", "--quiet", NAME + "-dashboard"
+        "woken worker with profile",
+        "--profile",
+        "parked",
+        "config",
+        "--quiet",
+        NAME + "-dashboard",
     ).check_returncode()
     approvals.save(tmp_path, "manual")
     dashboard_lease.apply_services(tmp_path)
-    render("config", "--quiet").check_returncode()
+    render(
+        "manual approvals after clearing profile", "config", "--quiet"
+    ).check_returncode()
     settings.atomic_json(
         overlay, dashboard_lease.render_profiles(overlay, [NAME], {NAME})
     )
-    unsafe = render("config", "--quiet")
-    print(
-        f"Manual approvals with parked profile: exit {unsafe.returncode}: {unsafe.stderr}"
-    )
+    render("manual approvals with parked profile", "config", "--quiet")
