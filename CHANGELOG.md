@@ -6,6 +6,8 @@ The owner must approve the first public release.
 
 - Fix the park/wake probe to use `ps -q` for running containers. The probe counts the
   container ID and ignores Docker's header.
+- Back up the sandbox Paperclip database every 12 hours instead of every hour to leave
+  room for upgrades.
 - Keep merge checks running when Forgejo counts a hidden draft and the pull request
   timeline confirms that Campo received every published review.
 - Add `worker_parking` to stop idle sandbox workers. Parking defaults to off. Turn it
