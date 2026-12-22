@@ -54,6 +54,66 @@ Exit codes, the first that applies wins:
 - 0: every listening port was classified and read in full, and none exposes
   anything.
 
+## Worker park and wake probe (CAM-521 slice B0)
+
+`park_wake.py` runs the live B0 check from the parking design note on one idle,
+unpinned worker. It records what the worker was, stops it with a 90 second timeout,
+wakes it with the same `docker compose up` command that ensure will use, waits for
+the gateway health answer, and then watches for 10 minutes. Its report contains
+stop time, kill and exit status, start and health timings, the number of gateway
+starts and guest memory.
+
+Pause the worker's Paperclip agent first so no task is dispatched while the worker
+is stopped. Run this on the Lima host from the Campo checkout, replacing
+`slot-11001` only if the idle worker has another name. It runs in the
+`campo-reference` guest and writes the JSON report to the current directory on the
+host. The probe never prints tokens and redacts token-shaped values in its report.
+
+```sh
+LIMA_HOME="${XDG_STATE_HOME:-$HOME/.local/state}/campo/vm" \
+  limactl shell --workdir=/home/campo.guest campo-reference \
+  sudo python3 - --worker slot-11001 \
+  < qualification/probes/park_wake.py | tee park-wake-report.json
+```
+
+Run it three times with separate invocations. After each wake, resume the agent in
+Paperclip during the 10 minute watch and start a task that runs for more than four
+minutes; confirm the task completes. Do the same twice more with four other workers
+busy. Each run should show one new gateway start, no kill, a gateway that answers
+health without a Dashboard call, and the same profile and session.
+
+For B0 step 7 (Paperclip server recreated while the worker is stopped), record the
+stopped state first, recreate the server, then wake the worker from that saved
+state:
+
+```sh
+LIMA_HOME="${XDG_STATE_HOME:-$HOME/.local/state}/campo/vm" \
+  limactl shell --workdir=/home/campo.guest campo-reference \
+  sudo python3 - --worker slot-11001 --stop-only --state /tmp/park-wake-step7.json \
+  < qualification/probes/park_wake.py
+
+# Recreate the Paperclip server here.
+
+LIMA_HOME="${XDG_STATE_HOME:-$HOME/.local/state}/campo/vm" \
+  limactl shell --workdir=/home/campo.guest campo-reference \
+  sudo python3 - --worker slot-11001 --wake-only --state /tmp/park-wake-step7.json \
+  < qualification/probes/park_wake.py
+```
+
+If any step fails, the report includes a recovery record and the probe runs the
+same `compose up` command once more before exiting 1. Confirm `/health` answers
+and resume the agent before repeating the run.
+
+The report records the safe `active_work` field of the worker's `gateway_state.json`
+before the stop and after the watch, along with `active_agents`, `parked_profiles`
+and `served_profiles`. It cannot see background work that is not represented in
+that file (for example queued Paperclip callbacks or scheduled jobs in the task
+system). Record any such work you saw before stopping and check it after the wake;
+the probe does not measure its latency or whether it resumed.
+
+Exit codes: 0 pass, 1 failed check (recovery was attempted), 2 bad arguments or
+missing sandbox state. The report is also printed as JSON on standard output.
+
 ## What a pass doesn't cover
 
 - It shows only what the worker it runs in can reach. The Paperclip server
