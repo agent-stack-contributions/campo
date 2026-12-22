@@ -4,6 +4,10 @@
 
 The owner must approve the first public release.
 
+- Check every sandbox model catalog key against the same slug rule used when staffing a
+  teammate. Preflight and apply name an invalid key and suggest a valid one before any
+  changes. Provider model names such as `qwen3:8b` stay unchanged.
+
 - Wait for Zulip to become healthy before recreating workers during sandbox upgrades.
 - Limit each sandbox worker to 1536 MiB and 512 tasks by default. Wait for workers to
   finish their runs before you run `campo sandbox apply`. The first apply after this
