@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -98,7 +99,7 @@ def forget_relay(command: list[str], paperclip: Path, names: list[str]) -> None:
         check=False,
         stdout=sys.stderr,
         stderr=sys.stderr,
-        timeout=install_time.OVERHEAD,
+        timeout=install_time.remaining(install_time.OVERHEAD),
     )
 
 
@@ -346,7 +347,7 @@ def deploy(  # noqa: PLR0913 -- the slot plus the placement it deploys
     zone: str = team.ZONE_PRIVATE,
     research_vault: str = "none",
 ) -> None:
-    from control_plane.sandbox import dashboard_lease
+    from control_plane.sandbox import dashboard_lease, worker_runtime
     from control_plane.sandbox.install import read_inventory
 
     overlay = private / "paperclip.compose.json"
@@ -382,7 +383,6 @@ def deploy(  # noqa: PLR0913 -- the slot plus the placement it deploys
         names += [relay.slot_service(uid), relay.server_service(uid)]
     # Compose reads JSON overlays as YAML. Use the same files and project as Ansible.
     command = compose_command(paperclip)
-    waits = install_time.current()
     # The saved stack is only replaced below, so a relay the new private
     # placement drops is still defined here and can be removed with its own
     # containers instead of being orphaned by the write. Each half is dropped on
@@ -416,26 +416,10 @@ def deploy(  # noqa: PLR0913 -- the slot plus the placement it deploys
                 stdout=sys.stderr,
                 # Initializing the named volume on disk/CPU contention can exceed 20s;
                 # keep this inside Waits.capacity's 2 * OVERHEAD allowance.
-                timeout=install_time.OVERHEAD * 2,
+                timeout=install_time.remaining(install_time.OVERHEAD * 2),
             )
-            subprocess.run(  # noqa: S603 -- start only the new worker and its relays
-                [
-                    *command,
-                    "up",
-                    "--wait",
-                    "--wait-timeout",
-                    str(waits.dashboard),
-                    "--no-deps",
-                    "--no-build",
-                    "--pull",
-                    "never",
-                    *names,
-                ],
-                cwd=paperclip,
-                check=True,
-                stdout=sys.stderr,
-                timeout=waits.dashboard + install_time.OVERHEAD,
-            )
+            worker_runtime.mark(private, uid, stopped=False)
+            worker_runtime.start(private, state, names)
             settings.atomic_json(overlay, json.loads(compose.read_text()))
             experiments.ensure_worker_users(private)
         except (OSError, ValueError, subprocess.SubprocessError):
@@ -466,6 +450,37 @@ def grow(private: Path, state: Path, source: Path, requested: int) -> None:
         )
 
 
+def respond(private: Path, state: Path, request: str) -> None:
+    from control_plane.sandbox import dashboard_lease, worker_runtime
+
+    waits = install_time.current()
+    # A full burst of 16 wakes at two per 95 seconds can take 760 s.
+    # Only ensure has the longer dispatch wait. Leave time to send the reply.
+    budget = waits.service if request.startswith("ensure ") else waits.capacity
+    token = install_time.request_deadline.set(time.monotonic() + budget - 1)
+    action = "add Hermes capacity"
+    try:
+        if request.startswith("admin "):
+            action = "serve Dashboard request"
+            dashboard_lease.serve(private, state, int(request.removeprefix("admin ")))
+            return
+        if request.startswith(("ensure ", "park ")):
+            verb, _, port = request.removesuffix("\n").partition(" ")
+            action = f"{verb} Hermes worker"
+            if not request.endswith("\n") or not (port.isascii() and port.isdecimal()):
+                raise ValueError("Invalid gateway port")
+            worker_runtime.request(private, state, verb, int(port))
+        else:
+            grow(private, state, Path.cwd(), int(request))
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        print(f"Could not {action}: {error}", file=sys.stderr)
+        print("unavailable")
+    else:
+        print("ready")
+    finally:
+        install_time.request_deadline.reset(token)
+
+
 if __name__ == "__main__":
     os.umask(0o077)
     from control_plane.sandbox import dashboard_lease
@@ -473,18 +488,4 @@ if __name__ == "__main__":
     private_arg, state_arg = map(Path, sys.argv[1:3])
     if sys.argv[3:] == ["sweep"]:
         sys.exit(dashboard_lease.sweep(private_arg, state_arg))
-    action = "add Hermes capacity"
-    try:
-        request = sys.stdin.readline(24)
-        if request.startswith("admin "):
-            action = "serve Dashboard request"
-            dashboard_lease.serve(
-                private_arg, state_arg, int(request.removeprefix("admin "))
-            )
-            sys.exit(0)
-        grow(private_arg, state_arg, Path.cwd(), int(request))
-    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-        print(f"Could not {action}: {error}", file=sys.stderr)
-        print("unavailable")
-    else:
-        print("ready")
+    respond(private_arg, state_arg, sys.stdin.readline(24))

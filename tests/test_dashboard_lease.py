@@ -16,6 +16,7 @@ def test_stop_never_interrupts_reader_or_grace(tmp_path, monkeypatch):
     run = Mock()
     monkeypatch.setattr(dashboard_lease, "compose", run)
     path = dashboard_lease.directory(tmp_path, 11001) / "lease"
+    monkeypatch.setattr("control_plane.sandbox.worker_runtime.ensure_locked", Mock())
     with dashboard_lease.held(tmp_path, tmp_path, 11001):
         assert "--wait" in run.call_args.args
         run.reset_mock()

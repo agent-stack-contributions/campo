@@ -24,6 +24,7 @@ from control_plane.sandbox import (
     team,
     vault,
     vm,
+    worker_runtime,
     zone_placement,
 )
 
@@ -171,7 +172,9 @@ def test_capacity_unit_and_deploy_use_install_timeout_env(tmp_path, monkeypatch)
     monkeypatch.setattr(packages, "update_overlay", Mock())
     sub = Mock()
     monkeypatch.setattr(subprocess, "run", sub)
+    worker_runtime.mark(private, 1010, stopped=True)
     capacity.deploy(private, state, tmp_path / "source", (1010, 18810, 19110))
+    assert not worker_runtime.parked(private)
     store_call, up_call = sub.call_args_list
     assert store_call.kwargs["timeout"] == 60
     args = up_call.args[0]
