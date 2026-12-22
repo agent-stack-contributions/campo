@@ -4,10 +4,10 @@
 
 The owner must approve the first public release.
 
-- Start a sandbox worker's Dashboard when Campo needs it to change a profile, and
-  stop it after two idle minutes, when `agent_approvals` is `off`. With `manual` or
-  `smart`, Dashboards stay on. The first upgrade replaces the Dashboard tokens of
-  existing workers.
+- Start a sandbox worker's Dashboard when Campo needs it to change a profile, and stop
+  it after two idle minutes, when `agent_approvals` is `off`. With `manual` or `smart`,
+  Dashboards stay on. The first upgrade replaces the Dashboard tokens of existing
+  workers.
 - Keep the standing lead's Forgejo access when `campo sandbox apply` sets up the board.
   Before, the lead could stay without its credential until the next automatic repair.
 - Check every sandbox model catalog key against the same slug rule used when staffing a
