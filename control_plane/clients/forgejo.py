@@ -129,8 +129,13 @@ def _matches_review_timeline(
         max_pages=max_pages,
     )
     published = {event["review_id"] for event in timeline if event["type"] == "review"}
-    # Drafts are unpublished. Open requests have a review_request event,
-    # not a review event, so neither belongs in the comparison.
+    # PENDING rows are other users' unpublished drafts: Forgejo counts them in
+    # X-Total-Count but hides them from this list. REQUEST_REVIEW rows are
+    # likewise not published reviews: each is only a request marker with its
+    # own id, recorded as a "review_request" event rather than a "review"
+    # event, so it can never match `published`. Excluding both keeps a short
+    # list caused only by hidden drafts or open requests from failing closed,
+    # while a genuinely missing published review still raises.
     visible = [
         row["id"] for row in items if row["state"] not in ("PENDING", "REQUEST_REVIEW")
     ]

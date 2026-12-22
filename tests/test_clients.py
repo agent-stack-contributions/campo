@@ -182,9 +182,12 @@ def test_hidden_draft_with_open_review_request():
         Response(200, rows, total),
         Response(200, [], total),
         Response(200, events, {"x-total-count": "2"}),
-        Response(200, [], {"x-total-count": "0"}),
+        Response(200, None, {"x-total-count": "0"}),
     ]
-    assert paginate(client, REVIEWS) == rows
+    assert paginate(client, REVIEWS, limit=2) == rows
+    client.request.assert_called_with(
+        "GET", "/repos/o/r/issues/11/timeline?page=2&limit=2"
+    )
 
 
 def test_missing_published_review_still_blocks_merge():
