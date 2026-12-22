@@ -134,7 +134,7 @@ def model_result(
             directory.parent, int(hermes_dashboard.slot_uid(slot))
         ) as reason:
             if reason:
-                return doctor_worker.skipped("hermes", subject, reason)
+                return doctor_worker.unavailable("hermes", subject, reason)
             changed = config_differences(slot, agent, route)
     except (OSError, KeyError, RuntimeError, ValueError, subprocess.SubprocessError):
         return Result(

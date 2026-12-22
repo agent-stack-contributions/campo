@@ -84,7 +84,7 @@ def results(files: dict[str, object], private: Path) -> list[Result]:
         with doctor_worker.checking(private, uid) as reason:
             if reason:
                 found.append(
-                    doctor_worker.skipped("files outputs", f"as {name}", reason)
+                    doctor_worker.unavailable("files outputs", f"as {name}", reason)
                 )
                 continue
             problem = probe(project, service)

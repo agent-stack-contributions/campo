@@ -345,9 +345,11 @@ def clear_profiles_and_wake(private: Path, state: Path) -> None:
             ) as error:
                 raise RuntimeError(f"Could not wake slot-{uid}") from error
 
+        # An interrupted removal can leave a retired slot in the registry.
+        retired = set(capacity.retired_uids(private))
         # Match the guest-wide start limit so a full pool fits the apply budget.
         with ThreadPoolExecutor(max_workers=2) as pool:
-            list(pool.map(wake, uids))
+            list(pool.map(wake, (uid for uid in uids if uid not in retired)))
 
 
 def apply_slot_settings(vars_: dict[str, Any], tools: Path) -> None:

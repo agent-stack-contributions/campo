@@ -199,7 +199,12 @@ def request(private: Path, state: Path, verb: str, port: int) -> None:
 
 @contextmanager
 def worker_running(directory: Path, agent: dict[str, Any]) -> Iterator[None]:
-    """Keep one managed worker awake across all calls in a settings change."""
+    """Keep one managed worker awake across all calls in a settings change.
+
+    Once parking has been configured, require a healthy worker even when
+    parking is off. A previous wake may have failed. Use Dashboard admin
+    access for repairs; normal settings changes require a successful ensure.
+    """
     from control_plane.sandbox import hermes_dashboard, install, managed_models
 
     if not (directory / PARKING).exists() and not (directory / STATE).exists():

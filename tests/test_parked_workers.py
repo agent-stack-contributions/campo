@@ -10,6 +10,7 @@ import pytest
 
 from control_plane.sandbox import (
     approvals,
+    capacity,
     dashboard_lease,
     doctor,
     doctor_models,
@@ -104,6 +105,57 @@ def test_clear_before_wake_and_retry(tmp_path, overlay, monkeypatch):
     dashboard_lease.clear_profiles_and_wake(tmp_path, tmp_path)
     assert start.call_count == 2
     assert not worker_runtime.parked(tmp_path)
+
+
+def test_clear_during_interrupted_removal(tmp_path, mixed_overlay, monkeypatch):
+    dashboard_lease.apply_services(tmp_path)
+    site = tmp_path / "paperclip/site.compose.yaml"
+    settings.atomic_text(site, mixed_overlay.read_text())
+    capacity.note_retiring(tmp_path, SLOT, "peer")
+    status = Mock(return_value="running healthy")
+    monkeypatch.setattr(worker_runtime, "worker_status", status)
+    dashboard_lease.clear_profiles_and_wake(tmp_path, tmp_path)
+    status.assert_called_once_with(tmp_path, 11002)
+    for path in (site, mixed_overlay):
+        assert "profiles" not in json.loads(path.read_text())["services"][NAME]
+
+
+def test_settings_require_health_even_with_parking_off(tmp_path, overlay, monkeypatch):
+    directory = tmp_path / "team"
+    (directory / worker_runtime.STATE).unlink()
+    settings.atomic_json(directory / worker_runtime.PARKING, {"enabled": False})
+    monkeypatch.setattr(worker_runtime, "worker_status", lambda *_: "running unhealthy")
+    with (
+        pytest.raises(RuntimeError, match="slot-11001 is not healthy"),
+        worker_runtime.worker_running(directory, managed("peer", "Peer")),
+    ):
+        pytest.fail("settings change started")
+
+
+@pytest.mark.parametrize(
+    "error",
+    [subprocess.TimeoutExpired("ps", 1), subprocess.CalledProcessError(1, "ps")],
+)
+def test_doctor_status_failure(tmp_path, overlay, monkeypatch, error):
+    monkeypatch.setattr(
+        doctor_mounts, "read_inventory", lambda _: {"stack_components": {}}
+    )
+    monkeypatch.setattr(worker_runtime, "worker_status", Mock(side_effect=error))
+    monkeypatch.setattr(worker_files, "probe", Mock(return_value=None))
+    results = doctor_mounts.results(tmp_path) + worker_files.results(
+        {"outputs": True}, tmp_path
+    )
+    assert {item.service for item in results if not item.ok} == {
+        "worker mounts",
+        "worker zone",
+        "files outputs",
+    }
+    assert not any(item.skipped for item in results)
+    assert (
+        "FAIL files outputs as slot-11001: could not read worker status"
+        in doctor.render(results)
+    )
+    assert "parked" not in doctor.render(results)
 
 
 def test_doctor_does_not_wake(tmp_path, overlay, monkeypatch):

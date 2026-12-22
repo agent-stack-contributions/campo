@@ -138,7 +138,7 @@ def zone_result(
             failed.append(f"{service} does not share Paperclip's network")
         passed = "shares Paperclip's network"
     if skip and not failed:
-        return doctor_worker.skipped(
+        return doctor_worker.unavailable(
             "worker zone", f"{service} ({zone}, UID {uid})", skip
         )
     if not skip:
@@ -171,7 +171,7 @@ def results(private: Path) -> list[Result]:
                 if reason == doctor_worker.PARKED:
                     results_.append(Result("worker health", service, True, "parked"))
                 results_.append(
-                    doctor_worker.skipped(
+                    doctor_worker.unavailable(
                         "worker mounts", f"{service} ({zone}, UID {uid})", reason
                     )
                     if reason

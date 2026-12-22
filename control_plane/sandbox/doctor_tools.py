@@ -158,7 +158,7 @@ def worker_result(
         worker_id = int(hermes_dashboard.slot_uid(slot)) if slot is not None else None
         with doctor_worker.checking(directory.parent, worker_id) as reason:
             if reason:
-                return doctor_worker.skipped("hosted-tools", subject, reason)
+                return doctor_worker.unavailable("hosted-tools", subject, reason)
             if agent is None or slot is None:
                 cid, uid, profile = (
                     container("hermes", PROFILE),
