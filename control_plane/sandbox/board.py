@@ -101,7 +101,7 @@ def reconcile(inventory: dict[str, Any], tools: Path) -> None:
     for role, actor in actors.items():
         if role not in {"chair", LEAD}:
             agent = api.object(f"/api/agents/{actor['paperclip_agent_id']}")
-            if role in peers and agent["lifecycleState"] == "paused":
+            if role in peers and not peer_ready(agent):
                 continue
             environment = board_chat.profile_env(
                 accounts[role], origin, senders, home_channel
@@ -111,6 +111,16 @@ def reconcile(inventory: dict[str, Any], tools: Path) -> None:
     path = stage_inputs(layout, accounts["service"]["key"], actors)
     deploy(inventory, tools, api, managed, path)
     print("The private Campo Board channel is ready in Zulip.", flush=True)
+
+
+def peer_ready(agent: dict[str, Any]) -> bool:
+    # Keep paused seats for open motions and vote counts. Transitional states
+    # still fail: neither the pause nor a usable profile is confirmed yet.
+    if agent["lifecycleState"] == "paused":
+        return False
+    if agent["lifecycleState"] != "ready":
+        raise RuntimeError(f"{agent['name']} must be ready before joining the board.")
+    return True
 
 
 def roster(api: Api, managed: dict[str, Any], peers: dict[str, str]) -> dict[str, Any]:
@@ -146,12 +156,7 @@ def roster(api: Api, managed: dict[str, Any], peers: dict[str, str]) -> dict[str
     }
     for role, agent_id in peers.items():
         agent = api.object(f"/api/agents/{agent_id}")
-        # Keep paused seats for open motions and vote counts. Transitional states
-        # still fail: neither the pause nor a usable profile is confirmed yet.
-        if agent["lifecycleState"] not in {"ready", "paused"}:
-            raise RuntimeError(
-                f"{agent['name']} must be ready before joining the board."
-            )
+        peer_ready(agent)
         actors[role] = {
             "name": agent["name"],
             "kind": "head",

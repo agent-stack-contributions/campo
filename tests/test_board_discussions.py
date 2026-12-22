@@ -77,17 +77,21 @@ def test_paused_peer_keeps_open_motion_and_vote_threshold(tmp_path, monkeypatch)
             message(20 + sender, sender, "Vote approve", topic=motion["vote_topic"])
         )
     peer["lifecycleState"] = "paused"
+    assert not board.peer_ready(peer)
     paused = setup_board()
     assert paused.approvals_required == gov.approvals_required == 2
     assert paused.layout["standing_heads"] == ["design", "engineering"]
     paused.tally(datetime(2026, 12, 1, 11, tzinfo=UTC))
     assert paused.snapshot()["action"][0]["owner"] == "design"
     peer["lifecycleState"] = "ready"
+    assert board.peer_ready(peer)
     assert setup_board().policy == gov.policy
 
-    peer["lifecycleState"] = "terminated"
+
+@pytest.mark.parametrize("state", ["terminated", "pausing", "resuming", "verifying"])
+def test_board_rejects_unconfirmed_peer_state(state):
     with pytest.raises(RuntimeError, match="Alex must be ready"):
-        board.roster(api, managed, peers)
+        board.peer_ready({"name": "Alex", "lifecycleState": state})
 
 
 @pytest.mark.parametrize(
