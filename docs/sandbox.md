@@ -1064,10 +1064,10 @@ snapshot and checks the previous revision. After an interruption,
 VM. Keep separate backups of work you need to recover after a disk failure.
 
 Paperclip backs up its database every 12 hours while the sandbox runs. Each restart
-resets the timer. Short sessions can end before the first backup. By default,
-Paperclip keeps all backups for 7 days, then saves one per week for older dates
-within the last 4 weeks. The new schedule leaves more room for upgrades but sets no
-disk limit. Existing backups stay until Paperclip prunes them.
+resets the timer. Short sessions can end before the first backup. By default, Paperclip
+keeps all backups for 7 days, then saves one per week for older dates within the last 4
+weeks. The new schedule leaves more room for upgrades but sets no disk limit. Existing
+backups stay until Paperclip prunes them.
 
 After a successful apply, Campo removes what the update no longer needs: the host bundle
 it uploaded, older releases in the VM that no container uses, untagged images and the
