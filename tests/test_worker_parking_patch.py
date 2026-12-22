@@ -12,7 +12,7 @@ def test_worker_parking_patch_is_in_managed_and_reporting_series():
         if line.strip() and not line.startswith("#")
     ]
     variants = next(variants for patch, *variants in entries if patch == PATCH.name)
-    assert variants == ["managed", "reporting-line"]
+    assert variants == ["reporting-line"]
 
 
 def test_worker_parking_patch_has_ensure_disabled_gate_and_idle_sweep():

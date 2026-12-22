@@ -19,7 +19,7 @@ index 35f5f332..632f0022 100644
    const apiBaseUrlValue = asString(ctx.config.apiBaseUrl ?? ctx.config.url, "").trim();
    if (!apiBaseUrlValue) {
      return {
-@@ -1247,3 +1248,69 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
+@@ -1247,3 +1248,73 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
    }
    return finalResult;
  }
@@ -71,16 +71,20 @@ index 35f5f332..632f0022 100644
 +    try {
 +      await waitForHermesWorkerHealth(baseUrl.toString(), apiKey, line => ctx.onLog("stdout", line));
 +    } catch (error) {
-+      endHermesWorkerDispatch(port);
-+      const message = error instanceof Error ? error.message : "Hermes worker did not answer /health";
-+      return {
-+        exitCode: 1, signal: null, timedOut: false,
-+        errorCode: "hermes_gateway_worker_unavailable",
-+        errorFamily: "transient_upstream",
-+        retryNotBefore: null,
-+        errorMessage: message,
-+        errorMeta: { category: "worker_capacity_unavailable", phase: "health_wait" },
-+      };
++      // HTTP 401/403 means a bad credential, not an unavailable worker; let
++      // executeRun report the real auth failure instead of retrying capacity.
++      if (!(error instanceof Error && error.message.includes("rejected the API key"))) {
++        endHermesWorkerDispatch(port);
++        const message = error instanceof Error ? error.message : "Hermes worker did not answer /health";
++        return {
++          exitCode: 1, signal: null, timedOut: false,
++          errorCode: "hermes_gateway_worker_unavailable",
++          errorFamily: "transient_upstream",
++          retryNotBefore: null,
++          errorMessage: message,
++          errorMeta: { category: "worker_capacity_unavailable", phase: "health_wait" },
++        };
++      }
 +    }
 +  }
 +  try {

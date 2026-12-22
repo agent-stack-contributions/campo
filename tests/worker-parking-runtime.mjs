@@ -537,4 +537,89 @@ try {
   }
 }
 
+// execute() must fall through to executeRun on HTTP 401/403 from /health
+// instead of wrapping auth failures as transient_upstream worker unavailability.
+{
+  const executeFnMatch = executeSource.match(
+    /export async function execute\([\s\S]*\n}/,
+  );
+  assert(executeFnMatch, "execute not found in patched execute.ts");
+  for (const authStatus of [401, 403]) {
+    let executedRun = 0;
+    let ended = 0;
+    const executeFn = new Function(
+      "workerParkingPort",
+      "beginHermesWorkerDispatch",
+      "endHermesWorkerDispatch",
+      "waitForHermesWorkerHealth",
+      "executeRun",
+      `${stripTypeScriptTypes(executeFnMatch[0].replace(/^export /, ""))}\nreturn execute;`,
+    )(
+      () => 18642,
+      async () => true,
+      () => {
+        ended += 1;
+      },
+      async () => {
+        throw new Error(
+          `Hermes worker /health rejected the API key (HTTP ${authStatus})`,
+        );
+      },
+      async () => {
+        executedRun += 1;
+        return { exitCode: 1, errorFamily: "auth", errorCode: `http_${authStatus}` };
+      },
+    );
+    const result = await executeFn({
+      config: {
+        managedProfile: true,
+        apiBaseUrl: "http://127.0.0.1:18642",
+        apiKey: "bad-key",
+      },
+      onLog: () => {},
+    });
+    assert.equal(executedRun, 1, `HTTP ${authStatus} must fall through to executeRun`);
+    assert.equal(ended, 1, `HTTP ${authStatus} must release the dispatch hold once`);
+    assert.equal(result.errorFamily, "auth");
+    assert.equal(result.errorCode, `http_${authStatus}`);
+  }
+  let endedOnTransient = 0;
+  let ranOnTransient = 0;
+  const executeTransient = new Function(
+    "workerParkingPort",
+    "beginHermesWorkerDispatch",
+    "endHermesWorkerDispatch",
+    "waitForHermesWorkerHealth",
+    "executeRun",
+    `${stripTypeScriptTypes(executeFnMatch[0].replace(/^export /, ""))}\nreturn execute;`,
+  )(
+    () => 18642,
+    async () => true,
+    () => {
+      endedOnTransient += 1;
+    },
+    async () => {
+      throw new Error(
+        "Hermes worker /health did not answer within 900 s (ECONNREFUSED)",
+      );
+    },
+    async () => {
+      ranOnTransient += 1;
+      return { exitCode: 0 };
+    },
+  );
+  const transient = await executeTransient({
+    config: {
+      managedProfile: true,
+      apiBaseUrl: "http://127.0.0.1:18642",
+      apiKey: "ok-key",
+    },
+    onLog: () => {},
+  });
+  assert.equal(ranOnTransient, 0);
+  assert.equal(endedOnTransient, 1);
+  assert.equal(transient.errorFamily, "transient_upstream");
+  assert.equal(transient.errorCode, "hermes_gateway_worker_unavailable");
+}
+
 console.log("worker parking runtime probes passed");

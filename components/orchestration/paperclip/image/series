@@ -21,5 +21,5 @@ paperclip-chat-workflow-origin-persistence.patch reporting-line
 paperclip-chat-workflow-publication-reliability.patch reporting-line
 paperclip-hermes-cancellation-settlement.patch reporting-line
 paperclip-task-bridge-linked-doc-read.patch reporting-line
-paperclip-worker-parking.patch managed reporting-line
+paperclip-worker-parking.patch reporting-line
 paperclip-monitor-blocked-dependency-recovery.patch reporting-line
