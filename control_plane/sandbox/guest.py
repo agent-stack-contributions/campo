@@ -309,9 +309,10 @@ def stage_upgrade(request: dict[str, Any]) -> None:  # noqa: PLR0915 -- ordered 
     vault.set_requested_inventory(vars_, request)
     vars_["stack_local_images"] = {ref: bundle.alias(ref) for ref in metadata["images"]}
     vars_["ansible_python_interpreter"] = str(tools / "venv/bin/python")
-    vars_["stack_components"]["paperclip"]["runtime_image"] = metadata[
-        "paperclip_image"
-    ]
+    components = vars_["stack_components"]
+    components["paperclip"]["runtime_image"] = metadata["paperclip_image"]
+    # Deploy waits in inventory order. Let Zulip finish before Paperclip restarts workers.
+    vars_["stack_components"] = {"zulip": components["zulip"], **components}
     for name in ("paperclip", "zulip"):
         live = install.STATE / name / "upstream"
         if live.is_symlink():

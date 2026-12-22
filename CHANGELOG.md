@@ -4,6 +4,7 @@
 
 The owner must approve the first public release.
 
+- Wait for Zulip to become healthy before recreating workers during sandbox upgrades.
 - Limit each sandbox worker to 1536 MiB and 512 tasks by default. Wait for workers to
   finish their runs before you run `campo sandbox apply`. The first apply after this
   upgrade recreates every worker once. Later applies leave unchanged workers alone.
