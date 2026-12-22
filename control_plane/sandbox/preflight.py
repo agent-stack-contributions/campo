@@ -329,11 +329,32 @@ def host_results(lab: "Sandbox", config: dict[str, Any]) -> list[Result]:
     return results
 
 
+def catalog_alias_result(error: ValueError) -> Result:
+    """Show the shared model-plan validation error as a preflight result."""
+    fix = (
+        "Rename the model catalog key to the suggested slug."
+        if isinstance(getattr(error, "alias", None), str)
+        else "Quote the model catalog key and use the suggested valid slug."
+    )
+    return Result(
+        "model catalog",
+        "aliases",
+        False,
+        str(error),
+        fix,
+    )
+
+
 def run(lab: "Sandbox", file: Path) -> None:
     """Print every check for the sandbox file; exit 1 when one fails."""
+    from control_plane.sandbox import models
     from control_plane.sandbox.lifecycle import sandbox_settings
 
-    config = sandbox_settings(lab, file)
+    try:
+        config = sandbox_settings(lab, file)
+    except models.CatalogAliasError as error:
+        print(catalog_alias_result(error), flush=True)
+        raise SystemExit(1) from None
     results = (
         host_results(lab, config) + model_results(config) + hosted_tool_results(config)
     )

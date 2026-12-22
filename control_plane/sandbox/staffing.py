@@ -104,7 +104,9 @@ def declared_roles(seed: dict[str, Any]) -> dict[str, str]:
 
 def slug(value: object, what: str) -> str:
     if not isinstance(value, str) or not SLUG.fullmatch(value):
-        raise ValueError(f"{what} must be a lowercase slug of 1 to 63 characters.")
+        raise ValueError(
+            f"{what} must be a lowercase slug of 1 to {constants.SLUG_MAX_LENGTH} characters."
+        )
     return value
 
 
