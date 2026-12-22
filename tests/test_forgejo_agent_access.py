@@ -2,12 +2,14 @@
 
 import base64
 import json
+import socket
 import subprocess
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import import_module
 from pathlib import Path
 from threading import Thread
+from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
@@ -370,3 +372,14 @@ def test_rejects_unapproved_project_profile_collision_and_team_drift(service):
     assert not fixture.accounts
     assert not fixture.members
     assert not fixture.tokens
+
+
+def test_stale_capacity_socket_allows_direct_access(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    path = Path("capacity.sock")
+    with socket.socket(socket.AF_UNIX) as server:
+        server.bind(str(path))
+    monkeypatch.setitem(MODULE, "Path", lambda _: path)
+    grant = SimpleNamespace(dashboard="http://localhost:18643")
+    with MODULE["dashboard_lease"](grant):
+        assert "trying direct access" in capsys.readouterr().err

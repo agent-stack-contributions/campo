@@ -57,6 +57,41 @@ def test_shipped_mixed_model_example_resolves_and_saves(tmp_path, monkeypatch):
     assert resolved["agent_models"]["review"]["reasoning_effort"] == "medium"
 
 
+def test_catalog_alias_uses_the_staffing_slug_rule(tmp_path):
+    conf = {
+        "models": {
+            "gpt-6.3-astra": {"name": "qwen3:8b", "port": 11434},
+        },
+        "default_model": "gpt-6.3-astra",
+    }
+    with pytest.raises(models.CatalogAliasError) as error:
+        models.model_plan(conf, tmp_path)
+    message = str(error.value)
+    assert "gpt-6.3-astra" in message
+    assert "gpt-6-3-astra" in message
+
+
+def test_valid_catalog_alias_allows_a_dotted_provider_name(tmp_path):
+    plan = models.model_plan(
+        {
+            "models": {
+                "local": {"name": "gpt-6.2-sol", "port": 4000},
+            },
+            "default_model": "local",
+        },
+        tmp_path,
+    )
+    assert plan["model"]["name"] == "gpt-6.2-sol"
+
+
+def test_every_shipped_sandbox_example_passes_the_catalog_alias_check():
+    for path in (ROOT / "examples/sandbox").glob("*.yml"):
+        conf = settings.read_yaml(path)
+        assert isinstance(conf, dict)
+        if isinstance(conf.get("models"), dict):
+            models.validate_catalog_aliases(conf["models"])
+
+
 def test_replacing_the_port_keeps_the_host_and_needs_an_explicit_key(tmp_path):
     connections = {
         "gateway": {

@@ -85,9 +85,10 @@ Paperclip starts with the **Campo Sandbox** company and an empty task list. With
 configured, a new sandbox creates the **Sandbox** project and its lead, **Campo Agent**.
 Managers can hire within their own reporting line. Paperclip's company settings control
 reporting depth and direct reports. Campo starts an isolated Hermes worker when a hire
-needs one and reuses freed workers after retirement. Each worker has its own profile
-store and credentials. To talk to the lead, send **Campo Agent** a direct message in
-Zulip.
+needs one and tears down the worker slot's containers when a teammate retires, freeing
+its ports for later hires while keeping its profile archive for audit. Each worker has
+its own profile store and credentials. To talk to the lead, send **Campo Agent** a
+direct message in Zulip.
 
 Import your [project repository](#import-and-export-repositories-with-forgejo) before
 hiring teammates who need access to it. Create a task in the **Sandbox** project, assign
@@ -432,9 +433,8 @@ The review diff never reads keys. Omitting `revision` keeps the applied commit. 
 first apply stops partway through, retrying uses the commit it saved for that install.
 On a slow host, add `--install-timeout 3600` when you apply or retry. The option takes
 300 to 7200 seconds and defaults to 1800. It sets the time limit for each long setup
-command, not for the whole apply. A larger value also gives the VM, Paperclip, Hermes,
-and worker Dashboards more time to start. You can change the flag on retry without
-editing the YAML.
+command, not for the whole apply. A larger value also gives the VM, Paperclip and Hermes
+more time to start. You can change the flag on retry without editing the YAML.
 
 ```sh
 ./campo sandbox review work "$HOME/.config/campo/sandboxes/work.yml"
@@ -451,6 +451,72 @@ mkdir -p "$HOME/.config/campo/sandboxes"
 ./campo sandbox apply work "$HOME/.config/campo/sandboxes/work.yml"
 ```
 
+### Limit each worker's memory and processes
+
+Each sandbox worker has its own limits. These defaults leave room above the 857 MiB peak
+measured during a run with a Git clone and the 89 tasks seen on a busy worker. To change
+them, set any of these fields in your sandbox YAML:
+
+```yaml
+worker_limits:
+  mem_limit_mib: 1536
+  pids_limit: 512
+```
+
+Use whole numbers of at least 512 MiB and 128 tasks. An idle worker uses about 306 MiB
+and 66 tasks. Docker counts threads as well as processes. Campo sets `memswap_limit`
+equal to `mem_limit` so workers can't use extra space in swap.
+
+By default, workers have no memory reservation. On cgroup v2, a reservation protects
+worker memory at the expense of shared services like Paperclip. To opt in, set
+`worker_limits.mem_reservation_mib` to a whole number from 6 MiB up to the memory limit.
+
+Run `campo sandbox apply` while workers are idle. During a release upgrade, apply waits
+for Zulip to become healthy before Paperclip recreates workers. This keeps worker
+startup from competing with Zulip on small VMs. The first apply after the upgrade
+recreates each worker once. Later applies leave unchanged workers alone. Later hires get
+the same settings. Remove the section and apply again to restore the defaults. These
+settings leave the limits for the lead, stores and Dashboards unchanged. Busy workers
+together can still exhaust the VM.
+
+### Stop idle workers to save memory
+
+Managed Hermes sandboxes park idle workers by default when `agent_approvals` is `off`.
+Campo checks the running Paperclip image against the published build for this release.
+If the build is missing or the image doesn't match and you haven't set `enabled`, Campo
+warns you, leaves parking off and finishes the apply. Apply again with the matching
+image to turn it on.
+
+If you set `enabled: true`, the same problem stops the apply. Use the matching image and
+apply the same file again. A first install can't switch to a changed file. To change it,
+destroy the incomplete VM and install again.
+
+A release without worker parking still applies if you haven't turned parking on.
+
+After 15 idle minutes, Paperclip can stop workers outside the warm pool. This pool keeps
+the workers you used last running to avoid delays on their next turn. Its default size
+depends on `vm.memory_gib`: 2 workers up to 16 GiB, 4 from 17 through 24 GiB and 6 above
+24 GiB. To park every eligible idle worker, set `warm` to zero:
+
+```yaml
+worker_parking:
+  warm: 0
+```
+
+Set `idle_minutes` in the same section to change the idle time. Board heads, the
+Secretary and research workers stay on outside this pool. Even after you turn the board
+off, connected workers stay on until you retire them.
+
+Paperclip skips workers with queued or running turns. Campo also skips workers while
+someone uses their Dashboard. A new turn may take longer while the worker starts.
+Parking can stop background jobs left behind after a turn and timers inside Hermes.
+
+Before you downgrade Campo or Paperclip, set `enabled` to `false` and apply. Switching
+to `manual` or `smart` approvals also turns parking off. Campo clears the parked
+profiles and wakes workers two at a time before it changes approvals. If a wake fails,
+fix the named worker and apply again. Allow about 95 seconds per pair plus time for the
+apply. Raise `CAMPO_INSTALL_TIMEOUT` if the wakes need more than half the time limit.
+
 ### Choose how agents approve commands
 
 Hermes asks a person to approve commands it flags as risky. Paperclip runs have no way
@@ -460,8 +526,12 @@ agent's own container and its scoped credentials limit what an agent can change.
 still refuses its most destructive commands at once.
 
 To bring approvals back, set `agent_approvals` to `manual`. To let a helper model
-approve commands it judges safe, set `smart`. It still asks a person when unsure.
-Someone then needs to answer requests in the Hermes Dashboard while agents work.
+approve commands it judges safe, set `smart`. It still asks a person when unsure. With
+the default `off`, Campo starts a worker Dashboard when it needs to change a profile. It
+stops two minutes after the last caller disconnects, so a hire can reuse it. Each
+Dashboard has a 512 MiB memory limit and a limit of 256 tasks. With `manual` or `smart`,
+Dashboards stay on. Someone then needs to answer requests in the Hermes Dashboard while
+agents work.
 
 ```yaml
 agent_approvals: manual
@@ -1003,6 +1073,12 @@ snapshot and checks the previous revision. After an interruption,
 `./campo sandbox recover work` retries recovery. The snapshot is on the same disk as the
 VM. Keep separate backups of work you need to recover after a disk failure.
 
+Paperclip backs up its database every 12 hours while the sandbox runs. Each restart
+resets the timer. Short sessions can end before the first backup. By default, Paperclip
+keeps all backups for 7 days, then saves one per week for older dates within the last 4
+weeks. The new schedule leaves more room for upgrades but sets no disk limit. Existing
+backups stay until Paperclip prunes them.
+
 After a successful apply, Campo removes what the update no longer needs: the host bundle
 it uploaded, older releases in the VM that no container uses, untagged images and the
 Docker build cache. The snapshot keeps the previous release until the next update. A
@@ -1410,15 +1486,19 @@ Paperclip is waiting for an approval, Campo names the approval to confirm and st
 
 ```console
 $ ./campo sandbox staff remove reference reviewer
-Retired reviewer (1f0a3890-969d-34a2-0595-0d3cac28b2fd): revoked 2 Paperclip key(s).
+Retired reviewer (1f0a3890-969d-34a2-0595-0d3cac28b2fd): revoked 2 Paperclip key(s). Removed slot-10002 containers and compose entries.
 ```
 
 `remove` retires the identity through `staffing.retire`: it revokes the agent's
 Paperclip API keys, terminates the profile and tombstones the identity, so you can't
 hire the same identity again. `--reassign-to <identity>` hands its direct reports to
-another teammate first. Campo waits for the agent to reach `terminated` and prints the
-count of revoked keys; Paperclip's `terminating` phase revokes the Forgejo token and
-retires the Hermes profile. See [Staffing contract](staffing.md) for the full rules.
+another teammate first. Campo waits for the agent to reach `terminated`, then stops and
+removes the retired slot's containers, Compose entries, runtime volumes (`supervisor`
+and `relay-sockets`), token files and relay configs while keeping the `slot-<uid>-store`
+profile archive for audit. A later hire can reuse the freed ports, never the slot UID,
+and running `staff remove` again finishes cleanly without touching other slots.
+Paperclip's `terminating` phase revokes the Forgejo token and retires the Hermes
+profile. See [Staffing contract](staffing.md) for the full rules.
 
 ## Staffing and saved state
 

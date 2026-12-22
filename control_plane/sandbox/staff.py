@@ -9,11 +9,19 @@ calls, waits, and prints what they returned.
 
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
-from control_plane.sandbox import organization, staffing, sync_review, team
+from control_plane.sandbox import (
+    capacity,
+    organization,
+    staffing,
+    sync_review,
+    team,
+)
 from control_plane.sandbox.install import PRIVATE
 from control_plane.sandbox.services import Api, wait
 
@@ -100,27 +108,78 @@ def hiring(api: Api, directory: Path, company: str, request: dict[str, Any]) -> 
 
 
 def removing(api: Api, directory: Path, company: str, request: dict[str, Any]) -> str:
-    """`staff remove`: retire the identity, then wait for `terminated`."""
+    """`staff remove`: retire the identity, wait for `terminated`, tear down its slot."""
     identity = staffing.slug(request["identity"], "A staffing identity")
-    retirement = staffing.retire(
-        api,
-        company,
-        identity,
-        reassign_to=request.get("reassign_to"),
-        directory=directory,
-    )
-    agent = retirement["agent"]
-    path = f"/api/agents/{agent['id']}"
-    wait(
-        f"the retirement of {identity}",
-        lambda: api.object(path),
-        lambda row: row.get("lifecycleState") == "terminated",
-        timeout=WAIT_SECONDS,
-    )
-    return (
-        f"Retired {identity} ({agent['id']}): revoked {retirement['revoked']} "
-        "Paperclip key(s)."
-    )
+    # One locked step covers recording the slot, Paperclip retirement and the
+    # teardown so a concurrent hire cannot see the old registry without its
+    # containers, and the lock is re-entrant for capacity.retire.
+    with team.deployment_lock(directory.parent):
+        agents = api.call(f"/api/companies/{company}/agents")
+        live = [
+            row
+            for row in agents
+            if staffing.identity_of(row) == identity
+            and row.get("lifecycleState") != "terminated"
+        ]
+        if len(live) > 1:
+            raise RuntimeError("The sandbox peer marker matches more than one agent.")
+        retired = staffing.retired_identities(directory)
+        already = not live and identity in retired
+        uid = capacity.retired_slot(directory.parent, identity)
+        if already:
+            agent = api.object(f"/api/agents/{retired[identity]}")
+            revoked = 0
+        else:
+            if live:
+                address = (live[0].get("adapterConfig") or {}).get("apiBaseUrl")
+                gateway = urlparse(str(address or "")).port
+                slot = next(
+                    (row for row in team.slots(directory.parent) if row[1] == gateway),
+                    None,
+                )
+                if slot is not None:
+                    uid = slot[0]
+                    # Paperclip drops the slot's address when it terminates
+                    # the agent, so record the UID before that happens.
+                    capacity.note_retiring(
+                        directory.parent,
+                        slot,
+                        identity,
+                        profile="paperclip-" + str(live[0]["id"]),
+                    )
+            retirement = staffing.retire(
+                api,
+                company,
+                identity,
+                reassign_to=request.get("reassign_to"),
+                directory=directory,
+            )
+            agent = retirement["agent"]
+            revoked = retirement["revoked"]
+        wait(
+            f"the retirement of {identity}",
+            lambda: api.object(f"/api/agents/{agent['id']}"),
+            lambda row: row.get("lifecycleState") == "terminated",
+            timeout=WAIT_SECONDS,
+        )
+        answer = (
+            f"Retired {identity} ({agent['id']}): revoked {revoked} Paperclip key(s)."
+        )
+        if uid is None:
+            return answer
+        state = directory.parent.parent / "stack"
+        try:
+            capacity.retire(directory.parent, state, uid)
+        except (
+            OSError,
+            RuntimeError,
+            ValueError,
+            subprocess.SubprocessError,
+        ) as error:
+            raise RuntimeError(
+                f"{answer} Could not remove slot-{uid}: {error}"
+            ) from error
+    return f"{answer} Removed slot-{uid} containers and compose entries."
 
 
 def run(directory: Path, request: dict[str, Any]) -> str:
@@ -134,10 +193,10 @@ def run(directory: Path, request: dict[str, Any]) -> str:
     company = str(managed["companyId"])
     if action == "list":
         return listing(api, directory, company, request)
-    with team.deployment_lock(directory.parent):
-        if action == "add":
+    if action == "add":
+        with team.deployment_lock(directory.parent):
             return hiring(api, directory, company, request)
-        return removing(api, directory, company, request)
+    return removing(api, directory, company, request)
 
 
 def main() -> None:

@@ -28,6 +28,7 @@ from control_plane.sandbox import (
     paperclip_cli,
     team,
     vault,
+    worker_limits,
 )
 from control_plane.sandbox.health import check_hermes_model, check_hermes_route
 from control_plane.sandbox.release import ROOT as ROOT
@@ -338,6 +339,7 @@ def first_install(
                 deployment.get("organization"),
                 mounts=vault.worker_paths(STATE, inventory),
             )
+            worker_limits.reconcile(PRIVATE, deployment)
             compute.render_for_install(ROOT, PRIVATE, STATE, inventory, deployment)
             experiments.render_for_install(PRIVATE, deployment)
     with step("services", "Starting Paperclip, Forgejo and Zulip"):

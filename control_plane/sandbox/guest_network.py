@@ -4,8 +4,9 @@ import json
 from pathlib import Path
 from typing import Any
 
+from control_plane.common.model_routes import HOST as MODEL_HOST
+from control_plane.routing import config as routing_config
 from control_plane.sandbox import models, network_zones, packages, team, testenv_network
-from control_plane.sandbox.health import MODEL_HOST
 from control_plane.sandbox.release import PACKAGE_DIR
 from control_plane.sandbox.services import CHAT
 
@@ -207,19 +208,52 @@ def guarded_network(
         disable_offline_apt_timers()
 
 
+def local_model_probe_routes(private: Path) -> set[tuple[str, int]]:
+    """Return `(host, port)` pairs for keyless local model endpoints probed by delivery.
+
+    The pull-request sync timer (`campo-delivery-reconcile`) runs directly in the
+    guest OS namespace and checks `/v1/models` on each keyless local endpoint listed
+    in `delivery/routing.json`. Allow only those exact endpoints in `chain output` so
+    keyed or paid model gateways and container traffic remain scoped to `chain forward`.
+    """
+    path = private / "delivery" / routing_config.STAGED
+    if not path.is_file():
+        return set()
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError, ValueError):
+        return set()
+    if not isinstance(data, dict) or not data.get("enabled"):
+        return set()
+    local = data.get("local")
+    if not isinstance(local, dict):
+        return set()
+    routes: set[tuple[str, int]] = set()
+    for url in local.values():
+        if not isinstance(url, str):
+            continue
+        _, host, port = models.origin(url)
+        routes.add((host, port))
+    return routes
+
+
 def add_service_routes(rules: str, private: Path, policy: str) -> str:
     from control_plane.sandbox import tool_delivery
 
     package_port = packages.saved(private).get("port")
+    output_routes: set[tuple[str, int]] = set()
     if package_port is not None:
+        output_routes.add((MODEL_HOST, int(package_port)))
+    output_routes |= local_model_probe_routes(private)
+    if output_routes:
         output = "hook output priority -5; policy accept;\n"
         if rules.count(output) != 1:
             raise RuntimeError("Could not locate the sandbox output firewall hook.")
-        rules = rules.replace(
-            output,
-            output
-            + f"        oifname @uplinks ip daddr {MODEL_HOST} tcp dport {int(package_port)} return\n",
+        allow_output = "".join(
+            f"        oifname @uplinks ip daddr {host} tcp dport {port} return\n"
+            for host, port in sorted(output_routes)
         )
+        rules = rules.replace(output, output + allow_output)
     routes = model_ports(private, package_port)
     # Hosted project tools are always allowed for private workers (never for
     # the public research bridge under split networking) so private analysis

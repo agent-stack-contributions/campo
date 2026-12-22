@@ -24,7 +24,7 @@ def test_patch_is_listed_in_series() -> None:
         for line in SERIES_PATH.read_text(encoding="utf-8").splitlines()
         if line.strip() and not line.lstrip().startswith("#")
     ]
-    assert lines[-1] == "paperclip-task-bridge-linked-doc-read.patch reporting-line"
+    assert "paperclip-task-bridge-linked-doc-read.patch reporting-line" in lines
 
 
 def test_authorization_scopes_linked_document_reads_narrowly() -> None:

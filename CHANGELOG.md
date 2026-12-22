@@ -4,6 +4,50 @@
 
 The owner must approve the first public release.
 
+- Fix blocked-dependency recovery checks in the Paperclip image so scheduled follow-ups
+  and status-update recovery turns still wake when dependencies block normal work, alert
+  the board if Paperclip skips a wake request, and confirm recorded wake provenance
+  before posting a consolidated report to Zulip.
+- Allow the guest delivery service to probe enabled keyless local model endpoints
+  without opening other host ports.
+- Scale the Forgejo agent-access refresh timeout with the number of agents so upgrades
+  with on-demand Dashboards don't time out while starting them.
+- Fix the park/wake probe to use `ps -q` for running containers. The probe counts the
+  container ID and ignores Docker's header.
+- Back up the sandbox Paperclip database every 12 hours instead of every hour to leave
+  room for upgrades.
+- Keep merge checks running when Forgejo counts a hidden draft and the pull request
+  timeline confirms that Campo received every published review.
+- Keep paused peers on the board during `campo sandbox apply`. Board setup skips their
+  worker connections until you run the command again after they resume.
+- Park idle managed Hermes workers by default when approvals are off. Keep 2, 4 or 6
+  workers warm based on VM memory. Set `worker_parking.enabled` to `false` and run
+  `campo sandbox apply` before you downgrade Campo or Paperclip.
+- Start a sandbox worker's Dashboard when Campo needs it to change a profile, and stop
+  it after two idle minutes, when `agent_approvals` is `off`. With `manual` or `smart`,
+  Dashboards stay on. The first upgrade replaces the Dashboard tokens of existing
+  workers.
+- Keep the standing lead's Forgejo access when `campo sandbox apply` sets up the board.
+  Before, the lead could stay without its credential until the next automatic repair.
+- Check every sandbox model catalog key against the same slug rule used when staffing a
+  teammate. Preflight and apply name an invalid key and suggest a valid one before any
+  changes. Provider model names such as `qwen3:8b` stay unchanged.
+
+- Wait for Zulip to become healthy before recreating workers during sandbox upgrades.
+- Limit each sandbox worker to 1536 MiB and 512 tasks by default. Wait for workers to
+  finish their runs before you run `campo sandbox apply`. The first apply after this
+  upgrade recreates every worker once. Later applies leave unchanged workers alone.
+- Treat exit code 255 from `campo sandbox apply`'s guest power-off as the expected SSH
+  disconnect when the guest stops, so the snapshot step no longer fails after systemd
+  drops the SSH service. Other exit codes and a stop that times out still fail.
+- Make `campo sandbox staff remove` tear down a retired worker slot instead of leaving
+  its containers idle. After the teammate reaches `terminated`, Campo removes the
+  `slot-<uid>`, `slot-<uid>-dashboard`, `slot-<uid>-store` and relay containers, drops
+  their Compose entries, deletes their `supervisor` and `relay-sockets` volumes, token
+  files and relay configs, and keeps the `slot-<uid>-store` profile archive for audit
+  (remove it manually with `docker volume rm campo-sandbox-paperclip_slot-<uid>-store`
+  after exporting if no longer needed). Later hires can reuse the freed ports, never the
+  slot UID, and re-running `staff remove` is safe.
 - Add `forge.access` rules for teams that work in more than one Forgejo repository. Give
   agents developer or reviewer access by staffing role or identity. Campo checks and
   saves one credential for the approved repositories before it removes the old one.

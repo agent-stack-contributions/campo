@@ -5,7 +5,19 @@ from unittest.mock import Mock, call
 
 import pytest
 
-from control_plane.sandbox import lead_access, team
+from control_plane.sandbox import (
+    board,
+    board_chat,
+    delivery,
+    guest,
+    install,
+    lead_access,
+    managed_models,
+    organization,
+    repository_access,
+    team,
+    tool_delivery,
+)
 
 
 @pytest.mark.parametrize(
@@ -310,3 +322,119 @@ def test_api_call_parses_429_headers_through_sign_in_paperclip(monkeypatch):
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+def fake_board_services(monkeypatch, private):
+    """Stand in for the Paperclip, Zulip and deployment steps of board setup."""
+    monkeypatch.setattr(team, "paperclip_owner", lambda *_args: Mock())
+    monkeypatch.setattr(managed_models, "require_idle", lambda *_args: None)
+    monkeypatch.setattr(managed_models, "apply_peer", lambda *_args: None)
+    secretary = {board.SECRETARY: {"paperclip_agent_id": "secretary"}}
+    monkeypatch.setattr(board, "roster", lambda *_args: secretary)
+    monkeypatch.setattr(board, "Api", lambda *_args: Mock())
+    monkeypatch.setattr(board, "zulip_owner", lambda *_args: None)
+    accounts = {
+        name: {"email": f"{name}@zulip.test", "key": "fixture"}
+        for name in (board.SECRETARY, "service")
+    }
+    layout: tuple[dict[str, str], dict[str, dict[str, str]]] = ({}, accounts)
+    monkeypatch.setattr(board, "chat_roster", lambda *_args: layout)
+    monkeypatch.setattr(board, "connect_worker", lambda *_args: None)
+    monkeypatch.setattr(board_chat, "profile_env", lambda *_args: {})
+    monkeypatch.setattr(board, "stage_inputs", lambda *_args: private / "board")
+    monkeypatch.setattr(board, "deploy", lambda *_args: None)
+
+
+def board_apply_sandbox(tmp_path, monkeypatch):
+    """Run apply with real board setup and enrollment; fake only outside services."""
+    private = tmp_path / "private"
+    directory = private / "team"
+    directory.mkdir(parents=True)
+    for name, value in (
+        (team.POLICY, {"companyId": "company"}),
+        (organization.SEED, {"peers": []}),
+        ("organization-seeded.json", {}),
+    ):
+        (directory / name).write_text(json.dumps(value))
+    (private / "hermes.env").write_text("ZULIP_OWNER_EMAIL=owner@example.test\n")
+    (private / "zulip-password").write_text("fixture")
+    lead_env: dict[str, str] = {"CAMPO_FORGEJO_TOKEN": "before-apply"}
+    calls: list[str] = []
+    inventory = {
+        "stack_components": {
+            "hermes": {"roles": [{}]},
+            "zulip": {"endpoint": "https://zulip.test", "hostname": "zulip.test"},
+        },
+        "stack_sensitive": {"hermes": {}},
+    }
+
+    def play(*_args, **_kwargs):
+        # Ansible writes the lead .env again from hermes.env, without the token.
+        calls.append("play")
+        lead_env.clear()
+
+    def docker(*args, data=None):
+        if lead_access.PROFILE_ENV not in args:
+            return ""
+        value = json.loads(data)
+        if isinstance(value, str):
+            lead_env["CAMPO_FORGEJO_TOKEN"] = value
+        return json.dumps(lead_env.get("CAMPO_FORGEJO_TOKEN"))
+
+    def reconciler_for(_directory, origin, _enrollment):
+        calls.append(origin)
+        return Mock(
+            git_config="",
+            enroll_credential=lambda read, store: read() or store("restored"),
+        )
+
+    monkeypatch.setattr(install, "PRIVATE", private)
+    monkeypatch.setattr(install, "play", play)
+    monkeypatch.setattr(install, "save_inventory", lambda *_args: None)
+    monkeypatch.setattr(install, "run", lambda *args: calls.append(args[2]))
+    monkeypatch.setattr(guest, "model_only", lambda _request: None)
+    monkeypatch.setattr(guest, "inventory", lambda: inventory)
+    monkeypatch.setattr(repository_access, "aliases", lambda _directory: set())
+    monkeypatch.setattr(tool_delivery, "reconcile", lambda *_args: None)
+    monkeypatch.setattr(delivery, "apply_guest", lambda *_args: None)
+    monkeypatch.setattr(team, "admitted_repository", lambda _directory: "app")
+    fake_board_services(monkeypatch, private)
+    monkeypatch.setattr(lead_access, "grant", lambda *_a, **_k: Mock(version=1))
+    monkeypatch.setattr(lead_access, "reconciler_for", reconciler_for)
+    monkeypatch.setattr(lead_access, "container", lambda *_args: "lead")
+    monkeypatch.setattr(lead_access, "docker", docker)
+
+    def apply(requested):
+        request = {"ports": {"forgejo": 33689}, "board": requested}
+        guest.apply_sandbox("model", request)
+
+    return apply, private, lead_env, calls
+
+
+@pytest.mark.parametrize("deploy_fails", [False, True])
+def test_apply_restores_lead_access_after_board_setup(
+    tmp_path, monkeypatch, deploy_fails
+):
+    apply, _private, lead_env, calls = board_apply_sandbox(tmp_path, monkeypatch)
+
+    if deploy_fails:
+        monkeypatch.setattr(
+            board, "deploy", Mock(side_effect=RuntimeError("deploy failed"))
+        )
+        with pytest.raises(RuntimeError, match="deploy failed"):
+            apply(True)
+    else:
+        apply(True)
+
+    assert calls == ["play", "http://127.0.0.1:33689"]
+    assert lead_env == {"CAMPO_FORGEJO_TOKEN": "restored"}
+
+
+def test_apply_leaves_lead_access_alone_when_removing_the_board(tmp_path, monkeypatch):
+    apply, private, lead_env, calls = board_apply_sandbox(tmp_path, monkeypatch)
+    (private / board.ENABLED).touch()
+
+    apply(False)
+
+    assert calls == ["disable"]
+    assert lead_env == {"CAMPO_FORGEJO_TOKEN": "before-apply"}

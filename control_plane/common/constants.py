@@ -5,8 +5,12 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-# Canonical lowercase DNS-safe identifier shared across sandboxes, hosts, pools, and agents.
-SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
+# DNS labels allow at most 63 octets. These ASCII slugs can be used as DNS/host
+# labels; exceeding that limit breaks name resolution. Run
+# tests/test_sandbox_model_selection.py and tests/test_sandbox_preflight.py before
+# changing this shared rule.
+SLUG_MAX_LENGTH = 63
+SLUG = re.compile(rf"[a-z0-9][a-z0-9-]{{0,{SLUG_MAX_LENGTH - 1}}}")
 SENIORITIES = ("junior", "standard", "senior")
 
 # Canonical Paperclip agent metadata keys owned by Campo.
@@ -58,7 +62,9 @@ WRITING_RULES = (
 def validate_slug(value: object, label: str) -> str:
     """Validate that `value` matches Campo's canonical lowercase slug format."""
     if not isinstance(value, str) or not SLUG.fullmatch(value):
-        raise ValueError(f"{label} must match ^[a-z0-9][a-z0-9-]{{0,62}}$")
+        raise ValueError(
+            f"{label} must match ^[a-z0-9][a-z0-9-]{{0,{SLUG_MAX_LENGTH - 1}}}$"
+        )
     return value
 
 

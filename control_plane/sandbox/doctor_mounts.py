@@ -5,7 +5,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from control_plane.sandbox import relay, team, vault
+from control_plane.sandbox import doctor_worker, relay, team, vault
 from control_plane.sandbox.doctor_result import Result
 from control_plane.sandbox.install import PROFILE, read_inventory
 from control_plane.sandbox.services import container, docker
@@ -112,7 +112,12 @@ def live_failures(project: str, service: str, zone: str) -> list[str]:
 
 
 def zone_result(
-    project: str, service: str, uid: str, zone: str, worker: dict[str, Any]
+    service: str,
+    uid: str,
+    zone: str,
+    worker: dict[str, Any],
+    *,
+    skip: str = "",
 ) -> Result:
     """Compare one slot's placement with the bridge its zone asks for."""
     if zone == "research":
@@ -132,7 +137,12 @@ def zone_result(
         if worker.get("network_mode") != "service:server" or worker.get("dns"):
             failed.append(f"{service} does not share Paperclip's network")
         passed = "shares Paperclip's network"
-    failed.extend(live_failures(project, service, zone))
+    if skip and not failed:
+        return doctor_worker.unavailable(
+            "worker zone", f"{service} ({zone}, UID {uid})", skip
+        )
+    if not skip:
+        failed.extend(live_failures("paperclip", service, zone))
     return Result(
         "worker zone",
         f"{service} ({zone}, UID {uid})",
@@ -157,10 +167,23 @@ def results(private: Path) -> list[Result]:
             service = f"slot-{uid}"
             labels = overlay["services"][service].get("labels", {})
             zone = labels.get(vault.ZONE_LABEL, "private")
-            results_.append(worker_result("paperclip", service, str(uid), zone))
-            results_.append(
-                zone_result(
-                    "paperclip", service, str(uid), zone, overlay["services"][service]
+            with doctor_worker.checking(private, uid) as reason:
+                if reason == doctor_worker.PARKED:
+                    results_.append(Result("worker health", service, True, "parked"))
+                results_.append(
+                    doctor_worker.unavailable(
+                        "worker mounts", f"{service} ({zone}, UID {uid})", reason
+                    )
+                    if reason
+                    else worker_result("paperclip", service, str(uid), zone)
                 )
-            )
+                results_.append(
+                    zone_result(
+                        service,
+                        str(uid),
+                        zone,
+                        overlay["services"][service],
+                        skip=reason,
+                    )
+                )
     return results_

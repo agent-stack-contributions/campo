@@ -308,7 +308,11 @@ class Sandbox(SandboxVM):
                     "organization": config.get("organization"),
                     "board": config.get("board", False),
                     "internet_access": config.get("internet_access", False),
-                    **{key: config[key] for key in ("network_zones",) if key in config},
+                    **{
+                        key: config[key]
+                        for key in ("network_zones", "worker_limits", "worker_parking")
+                        if key in config
+                    },
                     "agent_approvals": config.get("agent_approvals", approvals.DEFAULT),
                     "actions": config.get("actions"),
                     "delivery": config.get("delivery"),

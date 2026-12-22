@@ -10,12 +10,15 @@ from urllib.parse import urlsplit
 from control_plane.sandbox import (
     board_chat,
     install,
+    lead_access,
     managed_models,
     models,
     organization,
     settings,
     staffing,
     team,
+    worker_parking,
+    worker_runtime,
 )
 from control_plane.sandbox.services import (
     BOT_NAME,
@@ -32,6 +35,20 @@ SECRETARY_RECORD = "board-secretary.json"
 SECRETARY_NAME = "Board Secretary"
 LEAD = "chief-of-staff"
 ENABLED = "board-enabled"
+
+
+def apply(
+    requested: bool, inventory: dict[str, Any], tools: Path, forge_port: int
+) -> None:
+    """Set up or remove the board, then restore the lead's Forgejo access."""
+    try:
+        configure(requested, inventory, tools)
+    finally:
+        # Setup can rewrite the lead .env and then fail, so restore it either way.
+        # Removing the board leaves that file alone.
+        if requested:
+            with team.deployment_lock(install.PRIVATE):
+                lead_access.re_enroll(install.PRIVATE, f"http://127.0.0.1:{forge_port}")
 
 
 def configure(requested: bool, inventory: dict[str, Any], tools: Path) -> None:
@@ -84,6 +101,8 @@ def reconcile(inventory: dict[str, Any], tools: Path) -> None:
     for role, actor in actors.items():
         if role not in {"chair", LEAD}:
             agent = api.object(f"/api/agents/{actor['paperclip_agent_id']}")
+            if role in peers and not peer_ready(agent):
+                continue
             environment = board_chat.profile_env(
                 accounts[role], origin, senders, home_channel
             )
@@ -92,6 +111,16 @@ def reconcile(inventory: dict[str, Any], tools: Path) -> None:
     path = stage_inputs(layout, accounts["service"]["key"], actors)
     deploy(inventory, tools, api, managed, path)
     print("The private Campo Board channel is ready in Zulip.", flush=True)
+
+
+def peer_ready(agent: dict[str, Any]) -> bool:
+    # Keep paused seats for open motions and vote counts. Transitional states
+    # still fail: neither the pause nor a usable profile is confirmed yet.
+    if agent["lifecycleState"] == "paused":
+        return False
+    if agent["lifecycleState"] != "ready":
+        raise RuntimeError(f"{agent['name']} must be ready before joining the board.")
+    return True
 
 
 def roster(api: Api, managed: dict[str, Any], peers: dict[str, str]) -> dict[str, Any]:
@@ -127,10 +156,7 @@ def roster(api: Api, managed: dict[str, Any], peers: dict[str, str]) -> dict[str
     }
     for role, agent_id in peers.items():
         agent = api.object(f"/api/agents/{agent_id}")
-        if agent["lifecycleState"] != "ready":
-            raise RuntimeError(
-                f"{agent['name']} must be ready before joining the board."
-            )
+        peer_ready(agent)
         actors[role] = {
             "name": agent["name"],
             "kind": "head",
@@ -188,8 +214,9 @@ def connect_worker(
     agent: dict[str, Any],
     environment: dict[str, str],
 ) -> None:
+    worker_parking.pin(directory, agent)
     agent_id = agent["id"]
-    state = directory.parent / "board-profiles.json"
+    state = directory.parent / worker_parking.PROFILES
     applied = managed_models.read(state)
     fingerprint = hashlib.sha256(
         json.dumps(
@@ -200,11 +227,12 @@ def connect_worker(
     unchanged = applied.get(agent_id) == fingerprint
     # A worker may have started before Zulip was ready during an upgrade.
     # Saved settings only let us skip the restart if the adapter connected.
-    if unchanged and board_chat.connected(directory, agent):
-        return
-    if not unchanged and staffing.identity_of(agent) == SECRETARY:
-        board_chat.install_secretary(directory, agent)
-    board_chat.worker(directory, agent, environment)
+    with worker_runtime.worker_running(directory, agent):
+        if unchanged and board_chat.connected(directory, agent):
+            return
+        if not unchanged and staffing.identity_of(agent) == SECRETARY:
+            board_chat.install_secretary(directory, agent)
+        board_chat.worker(directory, agent, environment)
     settings.atomic_json(state, applied | {agent_id: fingerprint})
 
 

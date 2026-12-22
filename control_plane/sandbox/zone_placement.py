@@ -50,8 +50,11 @@ def zones(directory: Path) -> dict[int, str]:
 
 def record(directory: Path, uid: int, zone: str) -> None:
     """Remember where one slot runs, so the next apply can compare."""
+    from control_plane.sandbox import worker_parking
+
     placed = zones(directory) | {uid: zone}
     atomic_json(directory / LEDGER, {str(key): placed[key] for key in sorted(placed)})
+    worker_parking.refresh(directory.parent)
 
 
 def slot_of(directory: Path, agent: dict[str, Any]) -> team.Slot | None:

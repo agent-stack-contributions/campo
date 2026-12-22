@@ -113,3 +113,22 @@ def build_bundle(lab: "Sandbox", revision: str, archive: Path) -> None:
                 f"Could not clean up the builder at {root}: {error}"
             ) from error
     temporary.replace(archive)
+
+
+def check_legacy(previous: dict[str, Any], desired: dict[str, Any]) -> None:
+    if (
+        previous.get("model") != desired.get("model")
+        or previous.get("packages") != desired.get("packages")
+        or previous.get("internet_access") != desired.get("internet_access")
+        or previous.get("network_zones") != desired.get("network_zones")
+        or previous.get("worker_parking") != desired.get("worker_parking")
+        or previous.get("worker_limits") != desired.get("worker_limits")
+        or previous.get("compute") != desired.get("compute")
+        or previous.get("experiments") != desired.get("experiments")
+        or previous.get("project_tools")
+        or desired.get("project_tools")
+    ):
+        raise RuntimeError(
+            "Upgrade this legacy VM before changing its model, package, hosted tool "
+            "or internet access settings."
+        )

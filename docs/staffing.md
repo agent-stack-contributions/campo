@@ -44,10 +44,12 @@ refusal names what to change, and a hire waiting on an approval names the approv
 confirm.
 
 `./campo sandbox staff remove <sandbox> <identity> [--reassign-to IDENTITY]` retires the
-identity through `staffing.retire`, waits for `terminated` and prints the count of
-Paperclip keys it revoked. Paperclip's `terminating` phase then removes the Forgejo team
-membership and retires the Hermes profile. `--reassign-to` hands the agent's direct
-reports to another identity first.
+identity through `staffing.retire`, waits for `terminated`, tears down the retired
+worker slot's containers, Compose entries, runtime volumes and secrets, and prints the
+count of Paperclip keys it revoked. Paperclip's `terminating` phase removes the Forgejo
+team membership and retires the Hermes profile; the `slot-<uid>-store` archive volume
+stays on disk for audit. `--reassign-to` hands the agent's direct reports to another
+identity first.
 
 The three commands change no host state and hold no staffing rules of their own.
 
@@ -209,6 +211,23 @@ in the guest's private team directory, and `staff add`, the YAML seed and
 `staff list --all` read it. A returning teammate gets a new identity, so two track
 records never mix.
 
+After the agent reaches `terminated`, `staff remove` calls `capacity.retire(uid)` in
+process under the deployment lock. That removes the worker's `slot-<uid>`,
+`slot-<uid>-dashboard` and `slot-<uid>-store` containers, plus its relay halves when
+present, with `docker compose rm --stop --force`. It then drops those services from both
+Compose files, removes the `slot-<uid>-supervisor` and `slot-<uid>-relay-sockets`
+volumes, deletes both token files and the relay configs, and refreshes the registry,
+hire policy and research-zone entries. The locked step keeps the Compose files and the
+registry in step, and a failed step restores the saved files.
+
+The `slot-<uid>-store` volume stays in place: it holds the retired Hermes profile with
+`active/` and `retired/` for audit. An operator who no longer needs that archive can
+export it first and then run
+`docker volume rm campo-sandbox-paperclip_slot-<uid>-store`. A later hire can reuse the
+ports, but never the UID. `hermes-retired-slots.json` records each identity's UID and
+profile as `pending` before termination and marks it `done` after teardown, so a
+repeated `staff remove` resumes or finishes without touching any other slot.
+
 ## Fields that never change
 
 Paperclip refuses any change to `campoIdentity` or `campoModel` after the hire.
@@ -229,72 +248,22 @@ model through `agent_models` until the owner confirms their seniority and catalo
 
 ### Rotate managed slot Dashboard tokens
 
-Rotate these tokens after upgrading from a revision that served them in the slot
-Dashboard page. First deploy a revision that sets `HERMES_DASHBOARD_PUBLIC_URL` on all
-slot Dashboards. The reserved `dashboard.invalid` address enables the Hermes login gate
-without exposing a new hostname or changing Paperclip's loopback admin address. Don't
-start a replacement token on a Dashboard that lacks the gate.
+Pause hires, removals and model changes before upgrading. An older Dashboard page could
+include its session token. The first upgrade stops and removes each Dashboard container
+and replaces both token files before starting the new services. Campo records completion
+in `private/team/dashboard-tokens-rotated`. A retry repairs missing or mismatched
+copies. To force a fresh rotation, remove that marker and upgrade again. Keep the worker
+data and both token files.
 
-Before deleting any files, stage an upgrade to a different revision that also has the
-login gate. For example, use the revision containing this runbook if the sandbox is
-running an earlier gated revision. Applying the same revision doesn't render the team
-again, so it won't regenerate the files.
+Check each running Dashboard from the trusted Paperclip container. Use the slot's admin
+port and send `GET /api/profiles` without following redirects. Expect HTTP 401 without a
+token and with the old token, then 200 with the new token. Use a private test client
+that reads the old token into memory before the upgrade and reads the new one from
+`/etc/paperclip/secrets/dashboard-<uid>` afterward. Send the token in
+`X-Hermes-Session-Token`. Never put it in command arguments or logs. Record the slot
+number and status code. `/api/status` is public by design. If the connection fails, you
+still need to test the login gate.
 
-During an operator maintenance window, pause managed profile changes and capacity
-growth. In the sandbox guest, use `/home/campo.guest/.local/share/campo` as the base
-directory. Read the slot UIDs and admin ports from `slots` in
-`private/team/hermes-profile-policy.json` and from `private/team/hermes-runtimes.json`.
-Include parked slots and UID 11001 if present (the first managed slot, referenced by
-`HERMES_ADMIN_TOKEN_FILE`.
-
-For each running Dashboard, confirm that `HERMES_DASHBOARD_PUBLIC_URL` is
-`https://dashboard.invalid` and run the unauthenticated status check below before
-removing any files. Don't dump the container environment. Note the container ID so you
-can check that the upgrade made a new one. From the guest, stop and remove the Dashboard
-containers. For example, for UID 11001 (replace the service with each service from your
-inventory):
-
-```sh
-cd /home/campo.guest/.local/share/campo/stack/paperclip
-docker compose --project-name campo-sandbox-paperclip \
-  -f upstream/docker/docker-compose.yml -f compose.yaml -f site.compose.yaml \
-  stop slot-11001-dashboard
-docker compose --project-name campo-sandbox-paperclip \
-  -f upstream/docker/docker-compose.yml -f compose.yaml -f site.compose.yaml \
-  rm -f slot-11001-dashboard
-```
-
-Don't remove volumes or worker containers. Removing the Dashboard containers makes the
-upgrade create new file mounts. A restart alone can keep the old file mounted.
-
-Still in the guest, remove both `private/team/secrets/dashboard-<uid>` (Paperclip's
-copy) and `private/team/secrets/dashboard-<uid>.dashboard` (the Dashboard's copy) for
-each UID, before starting the apply. Don't copy their contents into backups, terminal
-output, or logs. The render creates each missing file. If you remove the Paperclip copy
-alone, the Dashboard copy still holds the old token.
-
-From the host, deploy the staged revision by
-[applying the sandbox config](sandbox.md#update-an-existing-sandbox). The apply stops
-the VM to take a disk snapshot. After it succeeds, confirm each Dashboard has a new
-container ID with a creation time after its replacement token file.
-
-If the apply fails or restores a snapshot, verify that the login gate is still in place
-and stop any affected Dashboards. Restoring a snapshot replaces the guest disk: a
-snapshot taken before deletion can bring back retired tokens. Restrict access to all
-such snapshots until Campo prunes them. Campo keeps the previous release snapshot until
-the next update. Don't copy retired credentials back into use. Repeat the rotation
-before resuming work, or keep those Dashboards stopped.
-
-For each slot, verify that Paperclip can make an authenticated `GET /api/status` request
-using its configured token file. Expect HTTP 200; keep the token out of command
-arguments and discard the response body. Have Quality run the following from a worker on
-the shared loopback (replace `18643` with the slot's admin port):
-
-```sh
-curl --silent --show-error --output /dev/null --write-out '%{http_code}\n' \
-  http://127.0.0.1:18643/api/status
-```
-
-Expect HTTP 401 or 403, not HTTP 200 or a connection failure. Record slot IDs and
-pass/fail results. Return parked slots to their previous state and resume profile
-changes after all checks pass.
+If a check fails, keep profile changes paused and stop the affected Dashboard. A
+restored snapshot can bring back exposed tokens. Repeat the upgrade and checks before
+resuming work.
