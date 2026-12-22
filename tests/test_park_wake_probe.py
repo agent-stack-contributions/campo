@@ -371,7 +371,9 @@ def test_running_container_lookup_ignores_the_docker_ps_header(
     )
     container_id, row = probe._find_container(options, running_only=True)
     assert container_id == CONTAINER_ID
-    assert row["State"]["Status"] == "running"
+    state = row["State"]
+    assert isinstance(state, dict)
+    assert state["Status"] == "running"
 
 
 def test_killed_stop_marks_probe_failed_without_recovery_error(
