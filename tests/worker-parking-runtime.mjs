@@ -16,10 +16,11 @@ const writeModule = (name, source) => {
   return import(pathToFileURL(path).href);
 };
 
-const { beginHermesWorkerDispatch, endHermesWorkerDispatch, waitForHermesWorkerHealth } = await writeModule(
-  "adapter.mjs",
-  readFileSync(adapterTs, "utf8"),
-);
+const {
+  beginHermesWorkerDispatch,
+  endHermesWorkerDispatch,
+  waitForHermesWorkerHealth,
+} = await writeModule("adapter.mjs", readFileSync(adapterTs, "utf8"));
 const { requestHermesCapacity } = await writeModule(
   "capacity.mjs",
   readFileSync(capacityTs, "utf8"),
@@ -255,7 +256,8 @@ for (const bad of [
 ]) {
   policy(bad);
   assert.equal(await loadWorkerParkingPolicy(), null);
-  if (bad.enabled !== false) assert.equal(await beginHermesWorkerDispatch(18642), false);
+  if (bad.enabled !== false)
+    assert.equal(await beginHermesWorkerDispatch(18642), false);
 }
 
 // Sweep: warm pool, pinned ports, local and DB work, malformed workers and retries.
@@ -396,7 +398,10 @@ const realUptime = process.uptime;
 // The uptime guard is checked against the supplied `now` only through the
 // process clock; pin it to two hours so a fresh probe process can test sweeps.
 let probeUptime = 7200;
-Object.defineProperty(process, "uptime", { configurable: true, value: () => probeUptime });
+Object.defineProperty(process, "uptime", {
+  configurable: true,
+  value: () => probeUptime,
+});
 try {
   process.env.PAPERCLIP_HERMES_CAPACITY_SOCKET = parkPath;
   policy({ enabled: true, pinned_ports: [10001], warm: 4, idle_minutes: 15 });
@@ -516,7 +521,10 @@ try {
     await waitForHermesWorkerHealth(base, "test-key", (line) => logs.push(line));
     assert.equal(seenAuth, "Bearer test-key");
     assert.equal(logs.length, 1);
-    assert.match(logs[0], /waiting for worker \/health at http:\/\/127\.0\.0\.1:\d+\/api\/health/);
+    assert.match(
+      logs[0],
+      /waiting for worker \/health at http:\/\/127\.0\.0\.1:\d+\/api\/health/,
+    );
     status = 401;
     const started = Date.now();
     await assert.rejects(
