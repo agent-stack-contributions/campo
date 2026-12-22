@@ -28,6 +28,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
 
+# The probe is piped into the guest over standard input and run as `python3 -`
+# because the guest has no Campo checkout. Keep it one self-contained file: a
+# sibling import would fail there. pylint's 500-line limit is waived for that
+# reason; before growing it, check whether a helper can move into
+# dashboard_loopback.py or be dropped instead.
+# pylint: disable=too-many-lines
+
+# Guest layout written by `campo sandbox`. --home overrides it for a different
+# install location; the guest's campo.guest user owns the stack directory.
 DEFAULT_HOME = Path("/home/campo.guest/.local/share/campo")
 COMPOSE_PROJECT = "campo-sandbox-paperclip"
 COMPOSE_FILES = (
@@ -35,17 +44,45 @@ COMPOSE_FILES = (
     "compose.yaml",
     "site.compose.yaml",
 )
+# Design note (CAM-654) park step: `stop --timeout 90`. Docker's default 10 s is
+# too short because managed_models.py records a gateway taking about 40 s to
+# exit on a loaded guest, so Docker would kill it. If a live B0 run reports
+# killed=True, re-check that comment and the guest's stop time before raising
+# this: a shorter timeout kills the worker, a much longer one stalls park.
 STOP_TIMEOUT_S = 90
+# Upper bound for `compose up --wait`. A worker cold start on 6 vCPUs has never
+# been measured; an older 3-vCPU worker-plus-Dashboard start took about 95 s.
+# 180 s leaves room for that and gateway start while still failing a hung `up`
+# during a B0 run. Retune it from B0 start and health timings.
 UP_WAIT_TIMEOUT_S = 180
+# Design note B0 step 4 says watch for 10 minutes. That also spans the second
+# gateway start seen about 190 s after the first (CAM-529), so keep the watch
+# well past 190 s before shortening it; otherwise a late restart could pass.
 WATCH_SECONDS = 600.0
+# One loopback GET every 10 s gives about 60 samples in the watch. A shorter
+# poll adds traffic for little value; a longer one could miss a short restart.
 POLL_SECONDS = 10.0
+# How long to wait for /health after `up --wait` returns. The Compose health
+# check only opens the s6 control pipe, not the gateway listener (design note
+# correction 3), and a gateway has taken about 40 s to exit or start on a loaded
+# guest, so 60 s avoids a false failure while bounding a failed wake. Retune it
+# from B0's start and health timings.
 HEALTH_WAIT_SECONDS = 60.0
+# Added to a Docker or Compose subprocess timeout so the command's own limit
+# fires first and its stderr reaches the report; without it Python raises
+# TimeoutExpired and the useful Docker message is lost.
 OVERHEAD_SECONDS = 30.0
+# One GET to loopback /health. A healthy answer takes milliseconds; 5 s covers a
+# gateway that is up but busy without holding each poll for long.
 HTTP_TIMEOUT_SECONDS = 5.0
 REDACTED = "[REDACTED]"
 RECOVERY_ACTION = (
     "Confirm /health answers, then resume the paused agent in Paperclip. "
     "If it does not answer, run the same up command again and check the worker log."
+)
+STOP_FAILED_ACTION = (
+    "The stop step failed, so the worker may still be running. Confirm /health "
+    "answers, check `docker ps` for the worker, then resume the paused agent."
 )
 SECRET_MARKERS = (
     "token",
@@ -92,15 +129,7 @@ class ProbeError(RuntimeError):
 
 
 @dataclass(frozen=True)
-class Options:
-    docker: str
-    project_dir: Path
-    policy_file: Path
-    meminfo: Path
-    worker: str
-    uid: int
-    gateway_port: int
-    hermes_home: str
+class Limits:
     stop_timeout: int
     wait_timeout: int
     watch_seconds: float
@@ -109,9 +138,26 @@ class Options:
 
 
 @dataclass(frozen=True)
+class Paths:
+    project_dir: Path
+    policy_file: Path
+    meminfo: Path
+
+
+@dataclass(frozen=True)
+class Options:
+    docker: str
+    paths: Paths
+    worker: str
+    uid: int
+    gateway_port: int
+    hermes_home: str
+    limits: Limits
+
+
+@dataclass(frozen=True)
 class Baseline:
     recorded_at: str
-    worker: str
     container_id: str
     image: str
     image_id: str
@@ -169,18 +215,16 @@ class WatchRecord:
 
 @dataclass(frozen=True)
 class RecoveryRecord:
-    command: list[str]
     up_ok: bool
     compose_health_seconds: float | None
     health_status: int | None
     health_answered: bool
-    health_seconds: float | None
     error: str | None = None
     operator_action: str = RECOVERY_ACTION
 
 
 @dataclass
-class Report:
+class Report:  # pylint: disable=too-many-instance-attributes  # one JSON report row
     phase: str
     worker: str
     started_at: str
@@ -348,9 +392,11 @@ def _read_starts(options: Options, container_id: str) -> list[float]:
 
 def _read_memory(options: Options) -> dict[str, int]:
     try:
-        lines = options.meminfo.read_text(encoding="utf-8").splitlines()
+        lines = options.paths.meminfo.read_text(encoding="utf-8").splitlines()
     except OSError as exc:
-        raise ProbeError(f"could not read {options.meminfo}: {exc.strerror}") from exc
+        raise ProbeError(
+            f"could not read {options.paths.meminfo}: {exc.strerror}"
+        ) from exc
     memory: dict[str, int] = {}
     for line in lines:
         key, _, rest = line.partition(":")
@@ -375,7 +421,6 @@ def record_baseline(
     config = _row_dict(row, "Config")
     return Baseline(
         recorded_at=iso_now(),
-        worker=options.worker,
         container_id=container_id,
         image=str(config.get("Image", "")),
         image_id=str(row.get("Image", "")),
@@ -392,9 +437,9 @@ def stop_worker(options: Options, container_id: str) -> StopRecord:
         options,
         "stop",
         "--time",
-        str(options.stop_timeout),
+        str(options.limits.stop_timeout),
         container_id,
-        timeout=float(options.stop_timeout) + OVERHEAD_SECONDS,
+        timeout=float(options.limits.stop_timeout) + OVERHEAD_SECONDS,
     )
     elapsed = round(time.monotonic() - start, 3)
     if result.returncode != 0:
@@ -421,7 +466,7 @@ def _up_command(options: Options) -> list[str]:
         "--project-name",
         COMPOSE_PROJECT,
         "--project-directory",
-        str(options.project_dir),
+        str(options.paths.project_dir),
     ]
     for name in COMPOSE_FILES:
         command.extend(["-f", name])
@@ -430,7 +475,7 @@ def _up_command(options: Options) -> list[str]:
             "up",
             "--wait",
             "--wait-timeout",
-            str(options.wait_timeout),
+            str(options.limits.wait_timeout),
             "--no-deps",
             "--no-build",
             "--pull",
@@ -448,8 +493,8 @@ def _run_up(options: Options) -> tuple[list[str], str, str, float]:
     try:
         result = _run(
             command,
-            timeout=float(options.wait_timeout) + OVERHEAD_SECONDS,
-            cwd=options.project_dir,
+            timeout=float(options.limits.wait_timeout) + OVERHEAD_SECONDS,
+            cwd=options.paths.project_dir,
         )
     except subprocess.TimeoutExpired as exc:
         raise ProbeError("compose up timed out") from exc
@@ -509,12 +554,14 @@ def poll_health(
             last_error = error
         remaining = deadline - time.monotonic()
         if remaining <= 0:
+            # answered means a 200, not merely an HTTP reply: a 500 is recorded
+            # in status/first_status but is not a healthy gateway.
             return HealthResult(
                 url,
                 status,
                 first_status,
                 round(time.monotonic() - started, 3),
-                first_status is not None,
+                False,
                 last_error,
             )
         time.sleep(min(1.0, remaining))
@@ -536,7 +583,7 @@ def wake_worker(options: Options, container_id: str) -> tuple[WakeRecord, Health
         start_seconds = round(
             max(0.0, started_dt.timestamp() - started_epoch.timestamp()), 3
         )
-    health = poll_health(options, options.health_wait, origin=start)
+    health = poll_health(options, options.limits.health_wait, origin=start)
     wake = WakeRecord(
         command=command,
         started_at=started_at,
@@ -554,13 +601,13 @@ def watch_worker(options: Options) -> WatchRecord:
     failures = 0
     last_status: int | None = None
     last_error: str | None = None
-    total = max(0.0, options.watch_seconds)
+    total = max(0.0, options.limits.watch_seconds)
     deadline = time.monotonic() + total
     while total > 0:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
-        time.sleep(min(options.poll_seconds, remaining))
+        time.sleep(min(options.limits.poll_seconds, remaining))
         if deadline - time.monotonic() <= 0:
             break
         status, error = _http_status(_health_url(options))
@@ -572,21 +619,14 @@ def watch_worker(options: Options) -> WatchRecord:
     return WatchRecord(round(total, 3), polls, failures, last_status, last_error)
 
 
-def recover(options: Options) -> RecoveryRecord:
-    command = _up_command(options)
+def recover(options: Options, action: str = RECOVERY_ACTION) -> RecoveryRecord:
     try:
-        command, _, _, elapsed = _run_up(options)
+        _, _, _, elapsed = _run_up(options)
     except ProbeError as exc:
-        return RecoveryRecord(command, False, None, None, False, None, redact(str(exc)))
-    health = poll_health(options, options.health_wait)
+        return RecoveryRecord(False, None, None, False, redact(str(exc)), action)
+    health = poll_health(options, options.limits.health_wait)
     return RecoveryRecord(
-        command,
-        True,
-        elapsed,
-        health.status,
-        health.answered and health.status == 200,
-        health.elapsed_seconds,
-        health.error,
+        True, elapsed, health.status, health.answered, health.error, action
     )
 
 
@@ -607,7 +647,6 @@ def _load_stopped(path: Path) -> StoppedState:
         state = cast(dict[str, object], b["gateway_state"])
         baseline = Baseline(
             recorded_at=str(b["recorded_at"]),
-            worker=str(b["worker"]),
             container_id=str(b["container_id"]),
             image=str(b["image"]),
             image_id=str(b["image_id"]),
@@ -621,7 +660,11 @@ def _load_stopped(path: Path) -> StoppedState:
             },
         )
         raw_exit = s.get("exit_code")
-        exit_code = raw_exit if type(raw_exit) is int else None
+        exit_code = (
+            raw_exit
+            if isinstance(raw_exit, int) and not isinstance(raw_exit, bool)
+            else None
+        )
         stop_record = StopRecord(
             started_at=str(s["started_at"]),
             finished_at=str(s["finished_at"]),
@@ -666,9 +709,7 @@ def _finish_checks(report: Report, baseline: Baseline) -> None:
         "stop_recorded": report.stop is not None,
         "not_killed": report.stop is not None and not report.stop.killed,
         "compose_up_ok": report.wake is not None,
-        "health_answered": health is not None
-        and health.answered
-        and health.status == 200,
+        "health_answered": health is not None and health.answered,
         "watch_healthy": watch is not None and watch.health_failures == 0,
         "one_gateway_start": delta == 1,
         "profile_intact": not report.profile_mismatches and bool(report.after),
@@ -737,7 +778,14 @@ def execute(
     except ProbeError as exc:
         report.error = redact(str(exc))
         if not stop_only:
-            report.recovery = recover(options)
+            # A failed stop can leave the worker running; say so instead of
+            # giving the general wake-failure instruction.
+            action = (
+                STOP_FAILED_ACTION
+                if report.baseline is not None and report.stop is None
+                else RECOVERY_ACTION
+            )
+            report.recovery = recover(options, action)
         return report, 1
 
 
@@ -778,11 +826,36 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--state", type=Path, default=None)
     parser.add_argument("--stop-only", action="store_true")
     parser.add_argument("--wake-only", action="store_true")
-    parser.add_argument("--stop-timeout", type=int, default=STOP_TIMEOUT_S)
-    parser.add_argument("--wait-timeout", type=int, default=UP_WAIT_TIMEOUT_S)
-    parser.add_argument("--watch-seconds", type=float, default=WATCH_SECONDS)
-    parser.add_argument("--poll-seconds", type=float, default=POLL_SECONDS)
-    parser.add_argument("--health-wait", type=float, default=HEALTH_WAIT_SECONDS)
+    parser.add_argument(
+        "--stop-timeout",
+        type=int,
+        default=STOP_TIMEOUT_S,
+        help="docker stop timeout in seconds (park uses 90; see STOP_TIMEOUT_S)",
+    )
+    parser.add_argument(
+        "--wait-timeout",
+        type=int,
+        default=UP_WAIT_TIMEOUT_S,
+        help="compose up --wait timeout in seconds (see UP_WAIT_TIMEOUT_S)",
+    )
+    parser.add_argument(
+        "--watch-seconds",
+        type=float,
+        default=WATCH_SECONDS,
+        help="how long to watch /health after waking (B0 asks for 600; see WATCH_SECONDS)",
+    )
+    parser.add_argument(
+        "--poll-seconds",
+        type=float,
+        default=POLL_SECONDS,
+        help="seconds between watch polls (see POLL_SECONDS)",
+    )
+    parser.add_argument(
+        "--health-wait",
+        type=float,
+        default=HEALTH_WAIT_SECONDS,
+        help="how long to wait for /health after up returns (see HEALTH_WAIT_SECONDS)",
+    )
     parser.add_argument("--write-report", type=Path, default=None)
     return parser
 
@@ -805,18 +878,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         options = Options(
             docker=args.docker,
-            project_dir=args.project_dir or (args.home / "stack" / "paperclip"),
-            policy_file=policy,
-            meminfo=args.meminfo,
+            paths=Paths(
+                project_dir=args.project_dir or (args.home / "stack" / "paperclip"),
+                policy_file=policy,
+                meminfo=args.meminfo,
+            ),
             worker=args.worker,
             uid=uid,
             gateway_port=port,
             hermes_home=args.hermes_home,
-            stop_timeout=args.stop_timeout,
-            wait_timeout=args.wait_timeout,
-            watch_seconds=args.watch_seconds,
-            poll_seconds=args.poll_seconds,
-            health_wait=args.health_wait,
+            limits=Limits(
+                stop_timeout=args.stop_timeout,
+                wait_timeout=args.wait_timeout,
+                watch_seconds=args.watch_seconds,
+                poll_seconds=args.poll_seconds,
+                health_wait=args.health_wait,
+            ),
         )
         report, code = execute(
             options,

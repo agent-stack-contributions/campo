@@ -102,7 +102,9 @@ LIMA_HOME="${XDG_STATE_HOME:-$HOME/.local/state}/campo/vm" \
 
 If any step fails, the report includes a recovery record and the probe runs the
 same `compose up` command once more before exiting 1. Confirm `/health` answers
-and resume the agent before repeating the run.
+and resume the agent before repeating the run. If the stop step itself failed, the
+report's `operator_action` says the worker may still be running, so check it with
+`docker ps` before resuming the agent.
 
 The report records the safe `active_work` field of the worker's `gateway_state.json`
 before the stop and after the watch, along with `active_agents`, `parked_profiles`

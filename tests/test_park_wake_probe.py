@@ -307,6 +307,7 @@ def test_stop_failure_redacts_docker_output_and_runs_recovery(
     assert FAKE_TOKEN not in stderr
     assert report["recovery"]["up_ok"] is True
     assert report["recovery"]["health_answered"] is True
+    assert report["recovery"]["operator_action"] == probe.STOP_FAILED_ACTION
 
 
 def test_compose_up_failure_is_reported_without_secret(
@@ -329,6 +330,8 @@ def test_health_never_answers_fails_and_records_timings(runner: Runner) -> None:
     assert code == 1
     assert answers == [500]
     assert report["pass"] is not True
+    assert report["health"]["answered"] is False
+    assert report["health"]["status"] == 500
     assert (
         "health" in report["error"]
         or report.get("checks", {}).get("health_answered") is False
@@ -357,6 +360,21 @@ def test_stop_only_then_wake_only_uses_saved_state(runner: Runner, port: int) ->
     assert report["phase"] == "wake_only"
     assert report["gateway_starts_delta"] == 1
     assert report["pass"] is True
+
+
+def test_wake_only_ignores_boolean_exit_code_in_saved_state(
+    runner: Runner, port: int
+) -> None:
+    state_file = runner.root / "step7.json"
+    first = run_cli(runner.args("--stop-only", "--state", str(state_file)))
+    assert first.returncode == 0
+    saved = json.loads(state_file.read_text())
+    saved["stop"]["exit_code"] = True
+    state_file.write_text(json.dumps(saved))
+    second = run_cli(runner.args("--wake-only", "--state", str(state_file)))
+    assert second.returncode == 0, second.stderr
+    report = json.loads(second.stdout)
+    assert report["stop"]["exit_code"] is None
 
 
 def test_wake_only_requires_state_and_state_is_safe(runner: Runner, port: int) -> None:
