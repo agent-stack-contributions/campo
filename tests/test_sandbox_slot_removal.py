@@ -11,6 +11,7 @@ from control_plane.sandbox import (
     staff,
     staffing,
     team,
+    worker_limits,
 )
 
 REVIEWER = "1f0a3890-969d-34a2-0595-0d3cac28b2fd"
@@ -337,6 +338,10 @@ def test_capacity_forgets_only_the_retired_slot_and_keeps_its_profile_volume(
         f"slot-{policy_slot[0]}",
         f"slot-{live_slot[0]}",
     ]
+    assert worker_limits.reconcile(private, {}, retry=True)
+    updated = json.loads(overlay.read_text())["services"]
+    for name in team.workers(private):
+        assert worker_limits.compose({}).items() <= updated[name].items()
     for path in (overlay, site):
         saved = json.loads(path.read_text())
         # The archived profile volume is kept; only the retired slot's socket

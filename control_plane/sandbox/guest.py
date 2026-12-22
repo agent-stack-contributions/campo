@@ -34,7 +34,9 @@ from control_plane.sandbox import (
     team,
     tool_delivery,
     vault,
+    worker_limits,
 )
+from control_plane.sandbox.dashboard_lease import apply_slot_settings
 from control_plane.sandbox.health import (
     check_hermes_model,
     check_hermes_route,
@@ -194,23 +196,11 @@ def configure_models(
         approvals.apply_team(directory, policy, api, approvals.mode(install.PRIVATE))
 
 
-def apply_slot_settings(vars_: dict[str, Any], tools: Path) -> None:
-    services = [
-        f"slot-{uid}{suffix}"
-        for uid, _, _ in team.slots(install.PRIVATE)
-        for suffix in ("", "-dashboard")
-    ]
-    services.extend(
-        compute.active_services(install.PRIVATE)
-        + experiments.active_services(install.PRIVATE)
-    )
-    team.apply_slot_settings(install.PRIVATE, vars_, tools, services)
-
-
 def model_only(request: dict[str, Any]) -> None:
     vars_ = inventory()
     compute.stop_disabled(install.PRIVATE, install.STATE, request)
     packages_changed = configure_packages(request)
+    packages_changed |= worker_limits.reconcile(install.PRIVATE, request, retry=True)
     compute.reconcile(install.ROOT, install.PRIVATE, install.STATE, vars_, request)
     exp_pending = experiments.apply_and_provision(
         install.PRIVATE, install.STATE, request
@@ -246,8 +236,11 @@ def model_only(request: dict[str, Any]) -> None:
         "stack_sensitive": {"hermes": vars_["stack_sensitive"]["hermes"]},
     }
     tools = tools_for(install.ROOT)
-    configure_models(scoped, tools, request, packages_changed=packages_changed)
+    configure_models(
+        scoped, tools, request, packages_changed=packages_changed or approvals_changed
+    )
     compute.pending(install.PRIVATE).unlink(missing_ok=True)
+    (install.PRIVATE / worker_limits.PENDING).unlink(missing_ok=True)
     experiments.finish_apply(install.PRIVATE)
     install.play(
         scoped, tools=tools, inventory=install.PRIVATE / "model-inventory.json"
@@ -265,6 +258,7 @@ def model_only(request: dict[str, Any]) -> None:
 def vault_only(request: dict[str, Any]) -> None:
     vars_ = inventory()
     compute.stop_disabled(install.PRIVATE, install.STATE, request)
+    worker_limits.reconcile(install.PRIVATE, request)
     vault.set_requested_inventory(vars_, request)
     components, sensitive = {}, {}
     if request["model"]:
@@ -311,9 +305,10 @@ def stage_upgrade(request: dict[str, Any]) -> None:  # noqa: PLR0915 -- ordered 
     vault.set_requested_inventory(vars_, request)
     vars_["stack_local_images"] = {ref: bundle.alias(ref) for ref in metadata["images"]}
     vars_["ansible_python_interpreter"] = str(tools / "venv/bin/python")
-    vars_["stack_components"]["paperclip"]["runtime_image"] = metadata[
-        "paperclip_image"
-    ]
+    components = vars_["stack_components"]
+    components["paperclip"]["runtime_image"] = metadata["paperclip_image"]
+    # Deploy waits in inventory order. Let Zulip finish before Paperclip restarts workers.
+    vars_["stack_components"] = {"zulip": components["zulip"], **components}
     for name in ("paperclip", "zulip"):
         live = install.STATE / name / "upstream"
         if live.is_symlink():
@@ -355,6 +350,7 @@ def stage_upgrade(request: dict[str, Any]) -> None:  # noqa: PLR0915 -- ordered 
             mounts=vault.worker_paths(install.STATE, vars_),
         )
     configure_packages(request)
+    worker_limits.reconcile(install.PRIVATE, request)
     compute.reconcile(install.ROOT, install.PRIVATE, install.STATE, vars_, request)
     experiments.apply_and_provision(install.PRIVATE, install.STATE, request)
     with dashboard_lease.maintenance(install.PRIVATE, install.STATE):
