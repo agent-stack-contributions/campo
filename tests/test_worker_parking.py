@@ -19,6 +19,7 @@ from control_plane.sandbox import (
     services,
     settings,
     team,
+    upgrade,
     worker_parking,
     worker_runtime,
     zone_placement,
@@ -27,22 +28,25 @@ from tests.test_sandbox_model_selection import managed_agent
 
 ROOT = Path(__file__).resolve().parents[1]
 SLOT = (11001, 18642, 18643)
-ON = worker_parking.DEFAULTS | {"enabled": True}
+ON = worker_parking.parse({}, 24, managed=True)["worker_parking"]
 
 
-def test_settings(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("memory", "warm"), [(16, 2), (17, 4), (24, 4), (25, 6)])
+def test_settings(tmp_path, monkeypatch, memory, warm):
     path = tmp_path / "sandbox.yml"
     path.write_text(
         (ROOT / "examples/sandbox/local-model.yml").read_text()
-        + "\nworker_parking: {}\n"
+        + f"\nvm: {{memory_gib: {memory}}}\n"
     )
     desired = settings.load(path, default_revision=lambda: "a" * 40)
-    assert settings.applied(desired)["worker_parking"] == {
-        "enabled": False,
-        "warm": 4,
+    assert desired["worker_parking"] == {
+        "enabled": True,
+        "warm": warm,
         "idle_minutes": 15,
     }
-    assert not worker_parking.parse({}, managed=True)
+    legacy = desired.copy()
+    del legacy["worker_parking"]
+    upgrade.check_legacy(settings.applied(legacy), desired)
     lab = cli.Sandbox("limactl", tmp_path, "campo-test")
     sent = Mock()
     monkeypatch.setattr(lab, "guest", sent)
@@ -59,7 +63,7 @@ def test_settings(tmp_path, monkeypatch):
 )
 def test_invalid_policy(value):
     with pytest.raises(ValueError, match="worker_parking"):
-        worker_parking.parse({"worker_parking": value}, managed=True)
+        worker_parking.parse({"worker_parking": value}, 16, managed=True)
 
 
 @pytest.fixture
@@ -70,7 +74,21 @@ def marker(tmp_path):
     return directory / worker_runtime.PARKING
 
 
-def test_running_image_must_match_published_inputs(monkeypatch):
+def test_overrides():
+    assert worker_parking.parse({}, 8, managed=False) == {}
+    conf = {"worker_parking": {"enabled": False, "warm": 0}}
+    assert worker_parking.parse(conf, 25, managed=True)["worker_parking"] == {
+        "enabled": False,
+        "warm": 0,
+        "idle_minutes": 15,
+    }
+
+
+def test_running_image_must_match_published_inputs(tmp_path, monkeypatch):
+    directory = tmp_path / "team"
+    directory.mkdir()
+    request = worker_parking.parse({}, 8, managed=True)
+    marker = directory / worker_runtime.PARKING
     digest = "sha256:" + "a" * 64
     pins = {
         "CAMPO_PAPERCLIP_REPORTING_LINE_IMAGE": digest,
@@ -83,12 +101,15 @@ def test_running_image_must_match_published_inputs(monkeypatch):
     inspect = Mock(side_effect=["other", digest])
     monkeypatch.setattr(services, "docker", inspect)
     with pytest.raises(RuntimeError, match="published"):
-        worker_parking.require_image()
+        worker_parking.finish(tmp_path, request)
+    assert not json.loads(marker.read_text())["enabled"]
     inspect.assert_not_called()
     pins["CAMPO_PAPERCLIP_REPORTING_LINE_INPUTS"] = "current"
     with pytest.raises(RuntimeError, match="sandbox pin"):
-        worker_parking.require_image()
-    worker_parking.require_image()
+        worker_parking.finish(tmp_path, request)
+    assert not json.loads(marker.read_text())["enabled"]
+    worker_parking.finish(tmp_path, request)
+    assert json.loads(marker.read_text())["enabled"]
     inspect.assert_called_with("inspect", "--format", "{{.Image}}", "server-id")
 
 

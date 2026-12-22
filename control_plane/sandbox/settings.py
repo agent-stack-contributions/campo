@@ -299,7 +299,7 @@ def load(
         **strict_flag(conf, "internet_access"),
         **zones,
         **compute.parse(conf, vm["cpus"], managed=bool(plan.get("model"))),
-        **worker_parking.parse(conf, managed=bool(plan.get("model"))),
+        **worker_parking.parse(conf, vm["memory_gib"], managed=bool(plan.get("model"))),
         **worker_limits.parse(conf, managed=bool(plan.get("model"))),
         **experiments.parse(conf, managed=bool(plan.get("model"))),
         **(
@@ -404,7 +404,11 @@ def applied(state: dict[str, Any]) -> dict[str, Any]:
             managed=bool(config.get("model")),
         )
     )
-    config.update(worker_parking.parse(state, managed=bool(model)))
+    config.update(
+        worker_parking.parse(
+            state, vm.get("memory_gib", DEFAULT_VM["memory_gib"]), managed=bool(model)
+        )
+    )
     config.update(worker_limits.parse(state, managed=bool(model)))
     config.update(experiments.parse(state, managed=bool(config.get("model"))))
     for field in ("agent_approvals", "actions", "delivery", "routing", "routines"):

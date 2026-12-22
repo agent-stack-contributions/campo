@@ -8,8 +8,9 @@ The owner must approve the first public release.
   room for upgrades.
 - Keep merge checks running when Forgejo counts a hidden draft and the pull request
   timeline confirms that Campo received every published review.
-- Add `worker_parking` to stop idle sandbox workers. Parking defaults to off. Turn it
-  off and run `campo sandbox apply` before you downgrade Campo or Paperclip.
+- Park idle managed Hermes workers by default when approvals are off. Keep 2, 4 or 6
+  workers warm based on VM memory. Set `worker_parking.enabled` to `false` and run
+  `campo sandbox apply` before you downgrade Campo or Paperclip.
 - Start a sandbox worker's Dashboard when Campo needs it to change a profile, and stop
   it after two idle minutes, when `agent_approvals` is `off`. With `manual` or `smart`,
   Dashboards stay on. The first upgrade replaces the Dashboard tokens of existing

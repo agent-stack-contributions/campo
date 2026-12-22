@@ -14,23 +14,24 @@ from control_plane.sandbox import (
     zone_placement,
 )
 
-# Four warm workers and 15 idle minutes trade memory for fewer cold starts.
-# Recheck guest memory and first-turn latency under burst load before tuning.
-DEFAULTS = {"enabled": False, "warm": 4, "idle_minutes": 15}
+# Never enable parking from a missing guest request or a failed refresh.
+FAIL_SAFE = {"enabled": False, "warm": 0, "idle_minutes": 15}
 PINS = "board-pins.json"
 PROFILES = "board-profiles.json"
 
 
-def parse(conf: dict[str, Any], *, managed: bool) -> dict[str, Any]:
-    if "worker_parking" not in conf:
-        return {}
+def parse(conf: dict[str, Any], memory_gib: int, *, managed: bool) -> dict[str, Any]:
     if not managed:
-        raise ValueError("worker_parking requires managed Hermes")
-    policy = DEFAULTS | settings.mapping(
-        conf["worker_parking"], set(DEFAULTS), "worker_parking"
+        return {}
+    # Save memory on small VMs and avoid more cold starts on larger ones.
+    warm = 2 if memory_gib <= 16 else 4 if memory_gib <= 24 else 6
+    policy = {"enabled": True, "warm": warm, "idle_minutes": 15} | settings.mapping(
+        conf.get("worker_parking", {}), set(FAIL_SAFE), "worker_parking"
     )
     if type(policy["enabled"]) is not bool:
         raise ValueError("worker_parking.enabled must be true or false")
+    if approvals.parse(conf.get("agent_approvals", approvals.DEFAULT)) != "off":
+        policy["enabled"] = False
     # Match both B3 readers: beyond 1024 workers or seven days they ignore
     # the policy. Retest both boundaries and the Paperclip sweep together.
     settings.integer(policy["warm"], 0, 1024, "worker_parking.warm")
@@ -72,7 +73,7 @@ def refresh(
             }
             settings.atomic_json(path, policy | {"pinned_ports": sorted(ports)})
         except Exception:
-            settings.atomic_json(path, DEFAULTS | {"pinned_ports": []})
+            settings.atomic_json(path, FAIL_SAFE | {"pinned_ports": []})
             raise
 
 
@@ -122,7 +123,7 @@ def prepare(private: Path, state: Path, request: dict[str, Any]) -> None:
         for name in (worker_runtime.PARKING, worker_runtime.STATE)
     ):
         return
-    policy = request.get("worker_parking", DEFAULTS)
+    policy = request.get("worker_parking", FAIL_SAFE)
     refresh(private, policy=policy | {"enabled": False})
     mode = request.get("agent_approvals", approvals.mode(private))
     if not policy["enabled"] or mode != "off":
@@ -135,7 +136,7 @@ def finish(private: Path, request: dict[str, Any]) -> None:
         "worker_parking" in request or (directory / worker_runtime.PARKING).exists()
     ):
         return
-    policy = request.get("worker_parking", DEFAULTS)
+    policy = request.get("worker_parking", FAIL_SAFE)
     refresh(private, policy=policy | {"enabled": False})
     if policy["enabled"] and approvals.mode(private) == "off":
         require_image()
