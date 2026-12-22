@@ -108,6 +108,10 @@ def prepare_dispatch(*, with_agent: bool = True, proxy: str | None = None) -> No
             "environment": {
                 "PAPERCLIP_TELEMETRY_DISABLED": "1",
                 "PAPERCLIP_DB_MIGRATE": "1",
+                # Paperclip keeps every dump for a week by default. Hourly dumps
+                # left too little space for upgrades, so take two per day instead.
+                # Re-test with pytest tests/test_sandbox.py::test_sandbox_spaces_paperclip_backups_twelve_hours_apart
+                "PAPERCLIP_DB_BACKUP_INTERVAL_MINUTES": "720",
             },
         },
     }
