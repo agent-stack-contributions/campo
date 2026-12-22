@@ -1,8 +1,8 @@
 diff --git a/packages/adapters/hermes/src/gateway/server/execute.ts b/packages/adapters/hermes/src/gateway/server/execute.ts
-index 73cf364..17eccf7 100644
+index 6d057b3..2412df8 100644
 --- a/packages/adapters/hermes/src/gateway/server/execute.ts
 +++ b/packages/adapters/hermes/src/gateway/server/execute.ts
-@@ -28,6 +28,7 @@ import {
+@@ -27,6 +27,7 @@ import {
    isRemotePlainHttp,
    remotePlainHttpDeniedMessage,
  } from "./transport-security.js";
@@ -10,7 +10,7 @@ index 73cf364..17eccf7 100644
  
  type SessionKeyStrategy = "issue" | "agent" | "run" | "none";
  
-@@ -919,7 +920,7 @@ function errorResult(err: unknown, baseUrl: URL, redactText: TextRedactor = sani
+@@ -907,7 +908,7 @@ function errorResult(err: unknown, baseUrl: URL, redactText: TextRedactor = sani
    };
  }
  
@@ -19,12 +19,19 @@ index 73cf364..17eccf7 100644
    const apiBaseUrlValue = asString(ctx.config.apiBaseUrl ?? ctx.config.url, "").trim();
    if (!apiBaseUrlValue) {
      return {
-@@ -1109,3 +1110,38 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
+@@ -1097,3 +1098,45 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
      redactText,
    });
  }
 +
 +function workerParkingPort(config: Record<string, unknown>): number | null {
++  // Only managed Paperclip workers use the ensure gate: expectedProfile is
++  // paperclip-<agentId>, and the URL port must be 1..65535 for the ensure
++  // verb. A looser profile match could gate unrelated Hermes gateways (board
++  // heads, Secretary), while a stricter one would skip valid agents; a bad or
++  // missing port cannot address a worker. Re-test the workerParkingPort
++  // profile/URL boundaries in tests/worker_parking_runtime.mjs before changing
++  // the pattern or range.
 +  const profile = config.expectedProfile;
 +  if (typeof profile !== "string" || !/^paperclip-[A-Za-z0-9_-]+$/.test(profile)) return null;
 +  const raw = typeof config.apiBaseUrl === "string" ? config.apiBaseUrl : typeof config.url === "string" ? config.url : "";
@@ -60,10 +67,10 @@ index 73cf364..17eccf7 100644
 +}
 diff --git a/packages/adapters/hermes/src/gateway/server/worker-parking.ts b/packages/adapters/hermes/src/gateway/server/worker-parking.ts
 new file mode 100644
-index 0000000..f9ea77a
+index 0000000..907c834
 --- /dev/null
 +++ b/packages/adapters/hermes/src/gateway/server/worker-parking.ts
-@@ -0,0 +1,118 @@
+@@ -0,0 +1,135 @@
 +import { createConnection } from "node:net";
 +import { readFile } from "node:fs/promises";
 +
@@ -88,7 +95,10 @@ index 0000000..f9ea77a
 +// Paperclip server. If the adapter accepted a superset, a malformed file could
 +// disable the sweep while still making every dispatch wait on the capacity
 +// socket. Constraints: at most 1024 unique ports in 1..65535, an integer warm
-+// pool of 0..1024, and a finite idle timeout above 0 up to 7 days.
++// pool of 0..1024, and a finite idle timeout above 0 up to 7 days. The bounds
++// stop a typo such as idle_minutes 0 (park every turn) or 1e9 (disable parking);
++// re-test the malformed-policy cases in tests/worker_parking_runtime.mjs before
++// widening any bound.
 +async function parkingEnabled(): Promise<boolean> {
 +  try {
 +    const raw: unknown = JSON.parse(await readFile(PARKING_FILE(), "utf8"));
@@ -98,7 +108,14 @@ index 0000000..f9ea77a
 +    if (value.enabled !== true || !Array.isArray(pins) || pins.length > 1024) return false;
 +    if (!pins.every(pin => Number.isInteger(pin) && pin >= 1 && pin <= 65535)) return false;
 +    if (new Set(pins).size !== pins.length) return false;
++    // Owner decision (2026-12-22): keep four workers warm and park after 15
++    // idle minutes. Lower values park workers the board heads and Secretary
++    // need (cold ensure latency); higher values pin idle containers. Re-test the
++    // warm-pool and idle-boundary cases in tests/worker_parking_runtime.mjs.
 +    const warm = value.warm === undefined ? 4 : value.warm;
++    // 15 minutes keeps short gaps warm without pinning a whole day; zero would
++    // park between turns and huge values effectively disable parking while
++    // looking enabled. Re-test the idle-boundary case before changing it.
 +    const idleMinutes = value.idle_minutes === undefined ? 15 : value.idle_minutes;
 +    return Number.isInteger(warm) && warm >= 0 && warm <= 1024
 +      && typeof idleMinutes === "number" && Number.isFinite(idleMinutes)
@@ -110,12 +127,17 @@ index 0000000..f9ea77a
 +const MIN_CAPACITY_TIMEOUT_MS = 30_000;
 +const MAX_CAPACITY_TIMEOUT_MS = 1_800_000;
 +// The sandbox answers one short word ("ready\n" or "unavailable\n", at most 12
-+// bytes). 32 bytes matches addRuntime's former bound and rejects runaway replies.
++// bytes). 32 bytes matches addRuntime's former bound; a larger cap would let a
++// faulty peer make the adapter buffer an unbounded reply, while a smaller one
++// could reject a valid word plus newline. Re-test the oversized-reply case in
++// tests/worker_parking_runtime.mjs before changing this cap.
 +const MAX_CAPACITY_RESPONSE = 32;
 +
 +function capacityTimeoutMs(): number {
 +  // Match the managed lifecycle's bounds. Below 30 s a healthy cold start can be
-+  // cut off; above 30 min we would outlive the sandbox capacity request budget.
++  // cut off; above 30 min the ensure can outlive the sandbox capacity request
++  // budget. Re-test cold-start and timeout handling before changing either
++  // bound or the 300_000 fallback.
 +  const raw = process.env.PAPERCLIP_HERMES_CAPACITY_TIMEOUT_MS;
 +  if (!raw || !/^\d+$/.test(raw)) return DEFAULT_CAPACITY_TIMEOUT_MS;
 +  const parsed = Number(raw);
@@ -128,6 +150,8 @@ index 0000000..f9ea77a
 +// The gateway adapter is a separate package that cannot import server source,
 +// so the one-line request/one-word reply protocol and reply cap are kept in
 +// step here by hand. The sender waits for "ready" like the server helper.
++// Re-test both ensure and park over a real Unix socket in
++// tests/worker_parking_runtime.mjs before changing the framing or cap.
 +function ensurePort(socketPath: string, port: number, timeoutMs: number): Promise<void> {
 +  return new Promise((resolve, reject) => {
 +    const socket = createConnection(socketPath);
@@ -220,13 +244,17 @@ index ba8abce..7745d44 100644
          try {
 diff --git a/server/src/services/hermes-capacity.ts b/server/src/services/hermes-capacity.ts
 new file mode 100644
-index 0000000..96e9d49
+index 0000000..a9e4024
 --- /dev/null
 +++ b/server/src/services/hermes-capacity.ts
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,33 @@
 +import { createConnection } from "node:net";
 +
 +// The sandbox capacity socket takes one line and answers one line.
++// The sandbox answers one word ("ready" or "unavailable", at most 12 bytes).
++// 32 bytes matches addRuntime's previous cap; a larger cap would let a faulty
++// peer make Paperclip buffer an unbounded reply. Re-test the oversized-reply
++// case in tests/worker_parking_runtime.mjs before changing this cap.
 +const MAX_RESPONSE_LENGTH = 32;
 +
 +export function requestHermesCapacity(
@@ -245,9 +273,6 @@ index 0000000..96e9d49
 +    socket.on("connect", () => socket.end(`${command}\n`));
 +    socket.on("data", (chunk: string) => {
 +      response += chunk;
-+      // The sandbox answers one word ("ready" or "unavailable", at most 12
-+      // bytes). Keep addRuntime's previous 32-byte cap so a faulty peer cannot
-+      // make Paperclip buffer an unbounded reply.
 +      if (response.length > MAX_RESPONSE_LENGTH) socket.destroy(new Error("Invalid Hermes capacity response"));
 +    });
 +    socket.on("end", () => {
@@ -295,10 +320,10 @@ index 9b7768d..6532d32 100644
  type ReserveAttempt =
 diff --git a/server/src/services/hermes-worker-parking.ts b/server/src/services/hermes-worker-parking.ts
 new file mode 100644
-index 0000000..afe7a9f
+index 0000000..eec4eca
 --- /dev/null
 +++ b/server/src/services/hermes-worker-parking.ts
-@@ -0,0 +1,176 @@
+@@ -0,0 +1,186 @@
 +import { readFile } from "node:fs/promises";
 +import { and, eq, isNull, sql } from "drizzle-orm";
 +import { agents, agentWakeupRequests, heartbeatRuns, type Db } from "@paperclipai/db";
@@ -334,7 +359,9 @@ index 0000000..afe7a9f
 +// the sandbox capacity reply budget defaults to 300 s. Keep park below that
 +// budget but above a worst-case stop so a live park is not retried while it is
 +// still stopping, and an unanswered request does not wedge state.parking past
-+// the sandbox's own deadline.
++// the sandbox's own deadline. Exceeding it could retry an in-progress stop;
++// lowering it below 120 s could time out a healthy stop. Re-test park timeout
++// and retry behavior in tests/worker_parking_runtime.mjs before changing it.
 +const PARK_TIMEOUT_MS = 180_000;
 +
 +// Keep this validation in step with parkingEnabled() in the adapter's
@@ -342,7 +369,8 @@ index 0000000..afe7a9f
 +// warm pool of 0..1024, and a finite idle timeout above 0 up to 7 days. The
 +// bounds reject out-of-range ports and typos such as idle_minutes 0 (park every
 +// turn) or 1e9 (disable parking) while still allowing an explicit warm 0 and a
-+// long week-long idle window. Unknown fields are ignored.
++// long week-long idle window. Unknown fields are ignored. Re-test malformed
++// policy shapes in tests/worker_parking_runtime.mjs before widening any bound.
 +export async function loadWorkerParkingPolicy(): Promise<HermesWorkerParkingPolicy | null> {
 +  let raw: unknown;
 +  try {
@@ -356,7 +384,14 @@ index 0000000..afe7a9f
 +  if (value.enabled !== true || !Array.isArray(pins) || pins.length > 1024) return null;
 +  if (!pins.every(pin => Number.isInteger(pin) && pin >= 1 && pin <= 65535)) return null;
 +  if (new Set(pins).size !== pins.length) return null;
++  // Owner decision (2026-12-22): warm 4 and 15 idle minutes. Lower values park
++  // workers the board heads and Secretary need (cold ensure latency); higher
++  // values pin idle containers. Re-test the warm-pool and idle-boundary cases
++  // in tests/worker_parking_runtime.mjs before changing either default.
 +  const warm = value.warm === undefined ? 4 : value.warm;
++  // 15 minutes keeps short gaps warm without pinning a whole day; zero would
++  // park between turns and huge values effectively disable parking while
++  // looking enabled. Re-test the idle-boundary case before changing it.
 +  const idleMinutes = value.idle_minutes === undefined ? 15 : value.idle_minutes;
 +  if (!Number.isInteger(warm) || warm < 0 || warm > 1024) return null;
 +  if (typeof idleMinutes !== "number" || !Number.isFinite(idleMinutes) || idleMinutes <= 0 || idleMinutes > 10_080) return null;
