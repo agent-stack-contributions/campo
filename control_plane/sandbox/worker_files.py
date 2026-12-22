@@ -15,7 +15,7 @@ that worker's user without Campo knowing the user ID.
 import subprocess
 from pathlib import Path
 
-from control_plane.sandbox import team, vault
+from control_plane.sandbox import doctor_worker, team, vault
 from control_plane.sandbox.doctor_result import Result
 from control_plane.sandbox.services import container, docker
 
@@ -80,7 +80,14 @@ def results(files: dict[str, object], private: Path) -> list[Result]:
         return []
     found = []
     for name, project, service in workers(private):
-        problem = probe(project, service)
+        uid = int(service.removeprefix("slot-")) if project == "paperclip" else None
+        with doctor_worker.checking(private, uid) as reason:
+            if reason:
+                found.append(
+                    doctor_worker.unavailable("files outputs", f"as {name}", reason)
+                )
+                continue
+            problem = probe(project, service)
         found.append(
             Result(
                 "files outputs",

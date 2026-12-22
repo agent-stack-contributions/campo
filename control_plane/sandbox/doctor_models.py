@@ -6,7 +6,13 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from control_plane.sandbox import hermes_dashboard, managed_models, models, staffing
+from control_plane.sandbox import (
+    doctor_worker,
+    hermes_dashboard,
+    managed_models,
+    models,
+    staffing,
+)
 from control_plane.sandbox.doctor_result import Result
 from control_plane.sandbox.services import docker
 
@@ -62,9 +68,8 @@ def model_fields(route: dict[str, Any]) -> dict[str, Any]:
 
 
 def config_differences(
-    directory: Path, agent: dict[str, Any], route: dict[str, Any]
+    slot: dict[str, Any], agent: dict[str, Any], route: dict[str, Any]
 ) -> list[str]:
-    slot = managed_models.slot_for(directory, agent)
     fields = model_fields(route)
     output = docker(
         "exec",
@@ -124,7 +129,13 @@ def model_result(
             "Apply the sandbox configuration.",
         )
     try:
-        changed = config_differences(directory, agent, route)
+        slot = managed_models.slot_for(directory, agent)
+        with doctor_worker.checking(
+            directory.parent, int(hermes_dashboard.slot_uid(slot))
+        ) as reason:
+            if reason:
+                return doctor_worker.unavailable("hermes", subject, reason)
+            changed = config_differences(slot, agent, route)
     except (OSError, KeyError, RuntimeError, ValueError, subprocess.SubprocessError):
         return Result(
             "hermes",

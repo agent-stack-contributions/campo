@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any
@@ -78,15 +79,23 @@ def rotate(key: Path) -> None:
 
 
 @contextmanager
-def maintenance(private: Path, state: Path, *, upgrade: bool = True) -> Iterator[None]:
-    """Drain admin calls before Compose can replace a worker network namespace."""
-    marker = private / "team/dashboard-tokens-rotated"
-    # apply_sandbox already holds this re-entrant lock during upgrades.
+def locked_slots(private: Path) -> Iterator[list[int]]:
     with team.deployment_lock(private), ExitStack() as stack:
         uids = sorted({uid for uid, _, _ in team.slots(private)})
         deadline = time.monotonic() + install_time.current().capacity
         for uid in uids:
             stack.enter_context(exclusive(directory(private, uid), deadline))
+        yield uids
+
+
+@contextmanager
+def maintenance(
+    private: Path, state: Path, *, upgrade: bool = True
+) -> Iterator[list[str]]:
+    """Drain admin calls before Compose can replace a worker network namespace."""
+    marker = private / "team/dashboard-tokens-rotated"
+    # apply_sandbox already holds this re-entrant lock during upgrades.
+    with locked_slots(private) as uids:
         # Compose reads the deployed file, not the private overlay prepared
         # for the next deploy. New registry slots may not exist there yet.
         site = state / "paperclip/site.compose.yaml"
@@ -114,7 +123,7 @@ def maintenance(private: Path, state: Path, *, upgrade: bool = True) -> Iterator
         if uids and upgrade:
             # This records file replacement only. A failed deploy retries with this pair.
             marker.touch(mode=0o600, exist_ok=True)
-        yield
+        yield apply_services(private)
 
 
 # A hire makes several requests. Avoid a 7-12 second cold start between them.
@@ -274,33 +283,94 @@ def dashboard_settings(mode: str) -> dict[str, Any]:
     return {**limits, "profiles": ["admin"], "restart": "no"}
 
 
+def render_profiles(path: Path, workers: list[str], parked: set[str]) -> dict[str, Any]:
+    overlay: dict[str, Any] = json.loads(path.read_text())
+    for name in workers:
+        worker = overlay["services"].get(name)
+        if worker is not None:
+            if name in parked:
+                worker["profiles"] = ["parked"]
+            elif worker.get("profiles") == ["parked"]:
+                del worker["profiles"]
+    return overlay
+
+
 def apply_services(private: Path) -> list[str]:
-    services = team.workers(private)
+    from control_plane.sandbox import worker_runtime
+
+    path = private / "paperclip.compose.json"
+    workers = team.workers(private)
+    if not workers or not path.is_file():
+        return []
+    parked = {f"slot-{uid}" for uid in worker_runtime.parked(private)}
     mode = approvals.mode(private)
-    if services:
-        path = private / "paperclip.compose.json"
-        overlay = json.loads(path.read_text())
-        for worker in services.copy():
-            name = worker + "-dashboard"
-            dashboard = overlay["services"].get(name)
-            if dashboard is None:
-                continue
+    if mode != "off" and parked.intersection(workers):
+        raise RuntimeError("Wake parked workers before enabling approvals")
+    overlay = render_profiles(path, workers, parked)
+    services = [worker for worker in workers if worker not in parked]
+    for worker in workers:
+        name = worker + "-dashboard"
+        dashboard = overlay["services"].get(name)
+        if dashboard is not None:
             dashboard.pop("profiles", None)
             dashboard.update(dashboard_settings(mode))
             if mode != "off":
                 services.append(name)
-        settings.atomic_json(path, overlay)
+    settings.atomic_json(path, overlay)
     return services
+
+
+def clear_profiles_and_wake(private: Path, state: Path) -> None:
+    """Call after disabling parking and before saving the new approval mode."""
+    from control_plane.sandbox import worker_runtime
+
+    with team.deployment_lock(private):
+        with locked_slots(private) as uids:
+            workers = team.workers(private)
+            for path in (
+                private / "paperclip.compose.json",
+                state / "paperclip/site.compose.yaml",
+            ):
+                if path.is_file():
+                    settings.atomic_json(path, render_profiles(path, workers, set()))
+
+            # Apply still checks registered slots after an interrupted removal.
+            retired = set(capacity.retired_uids(private))
+            for uid in retired.intersection(uids):
+                worker_runtime.mark(private, uid, stopped=False)
+
+        # Ensure inspects containers even if a previous attempt cleared the marker.
+        def wake(uid: int) -> None:
+            try:
+                with held(private, state, uid, dashboard=False):
+                    pass
+            except (
+                OSError,
+                ValueError,
+                RuntimeError,
+                subprocess.SubprocessError,
+            ) as error:
+                raise RuntimeError(f"Could not wake slot-{uid}") from error
+
+        # Match the guest-wide start limit so a full pool fits the apply budget.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            list(pool.map(wake, (uid for uid in uids if uid not in retired)))
 
 
 def apply_slot_settings(vars_: dict[str, Any], tools: Path) -> None:
     from control_plane.sandbox import compute, experiments, install
 
     private = install.PRIVATE
-    with maintenance(private, install.STATE, upgrade=False):
-        services = apply_services(private)
+    with maintenance(private, install.STATE, upgrade=False) as services:
         services.extend(compute.active_services(private))
         services.extend(experiments.active_services(private))
+        if not services and team.workers(private):
+            # Never pass an empty selection to Compose. A later wake still needs
+            # the updated mounts, limits and image in the deployed overlay.
+            settings.atomic_text(
+                install.STATE / "paperclip/site.compose.yaml",
+                (private / "paperclip.compose.json").read_text(),
+            )
         team.apply_slot_settings(private, vars_, tools, services)
 
 

@@ -14,6 +14,7 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 from control_plane.sandbox import (
     approvals,
@@ -194,3 +195,21 @@ def request(private: Path, state: Path, verb: str, port: int) -> None:
                 timeout=STOP_SECONDS + install_time.OVERHEAD,
             )
         mark(private, uid, stopped=True)
+
+
+@contextmanager
+def worker_running(directory: Path, agent: dict[str, Any]) -> Iterator[None]:
+    """Keep one managed worker awake across all calls in a settings change.
+
+    Once parking has been configured, require a healthy worker even when
+    parking is off. A previous wake may have failed. Use Dashboard admin
+    access for repairs; normal settings changes require a successful ensure.
+    """
+    from control_plane.sandbox import hermes_dashboard, install, managed_models
+
+    if not (directory / PARKING).exists() and not (directory / STATE).exists():
+        yield  # Older installs cannot park a worker.
+        return
+    uid = int(hermes_dashboard.slot_uid(managed_models.slot_for(directory, agent)))
+    with dashboard_lease.held(directory.parent, install.STATE, uid, dashboard=False):
+        yield

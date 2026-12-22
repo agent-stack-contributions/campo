@@ -5,7 +5,14 @@ import json
 from pathlib import Path
 from typing import Any
 
-from control_plane.sandbox import hermes_dashboard, models, settings, staffing, team
+from control_plane.sandbox import (
+    hermes_dashboard,
+    models,
+    settings,
+    staffing,
+    team,
+    worker_runtime,
+)
 from control_plane.sandbox.services import Api, docker
 
 
@@ -81,10 +88,11 @@ def apply_agent(
     applied[agent["id"]] = None
     settings.atomic_json(marker, applied)
     slot = slot_for(directory, agent)
-    try:
-        reconfigure(agent, model, key, assigned=assigned, slot=slot)
-    except RuntimeError as error:
-        raise RuntimeError(f"{error}{gateway_errors(slot, agent)}") from None
+    with worker_runtime.worker_running(directory, agent):
+        try:
+            reconfigure(agent, model, key, assigned=assigned, slot=slot)
+        except RuntimeError as error:
+            raise RuntimeError(f"{error}{gateway_errors(slot, agent)}") from None
     applied[agent["id"]] = digest
     settings.atomic_json(marker, applied)
     print(f"{agent['name']} now uses {model['name']}.", flush=True)

@@ -13,6 +13,7 @@ from control_plane.sandbox import (
     settings,
     staffing,
     team,
+    worker_runtime,
 )
 from control_plane.sandbox.services import container, docker
 
@@ -129,22 +130,23 @@ def apply_worker(
     profile = "paperclip-" + agent_id
     applied[agent_id] = {"names": sorted(old_names | env.keys()), "cli": cli_managed}
     settings.atomic_json(marker, applied)
-    if cli_managed:
-        apply_cli(
-            hermes_dashboard.slot_container(slot),
-            hermes_dashboard.slot_uid(slot),
-            profile,
-            specs,
-        )
-    if env_changed:
-        managed_models.restart_with(
-            slot,
-            {
-                "profile": profile,
-                "environment": env,
-                "clearEnv": sorted(old_names - env.keys()),
-            },
-        )
+    with worker_runtime.worker_running(directory, agent):
+        if cli_managed:
+            apply_cli(
+                hermes_dashboard.slot_container(slot),
+                hermes_dashboard.slot_uid(slot),
+                profile,
+                specs,
+            )
+        if env_changed:
+            managed_models.restart_with(
+                slot,
+                {
+                    "profile": profile,
+                    "environment": env,
+                    "clearEnv": sorted(old_names - env.keys()),
+                },
+            )
     if env:
         applied[agent_id] = {"names": sorted(env), "digest": digest, "cli": bool(specs)}
     else:
