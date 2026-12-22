@@ -1,0 +1,194 @@
+"""Exercise worker parking through apply and read-only checks."""
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+
+from control_plane.sandbox import (
+    approvals,
+    dashboard_lease,
+    doctor,
+    doctor_models,
+    doctor_mounts,
+    doctor_tools,
+    doctor_worker,
+    install,
+    settings,
+    team,
+    worker_files,
+    worker_runtime,
+)
+from tests.test_sandbox_staffing import managed
+
+ROOT = Path(__file__).resolve().parents[1]
+SLOT = (11001, 18642, 18643)
+NAME = "slot-11001"
+
+
+@pytest.fixture
+def overlay(tmp_path):
+    settings.atomic_json(tmp_path / "team" / team.REGISTRY, [team.slot_entry(SLOT)])
+    (tmp_path / "paperclip.env").touch()
+    data = team.compose(ROOT, tmp_path, "hermes:test", tmp_path)
+    data["services"]["server"]["image"] = "paperclip:test"
+    data["networks"]["gateways"] = {}
+    path = tmp_path / "paperclip.compose.json"
+    settings.atomic_json(path, data)
+    worker_runtime.mark(tmp_path, SLOT[0], stopped=True)
+    return path
+
+
+def test_scoped_apply_then_upgrade(tmp_path, overlay, monkeypatch):
+    monkeypatch.setattr(install, "PRIVATE", tmp_path)
+    monkeypatch.setattr(install, "STATE", tmp_path)
+    play = Mock()
+    monkeypatch.setattr(install, "play", play)
+    dashboard_lease.apply_slot_settings({}, tmp_path)
+    play.assert_not_called()
+    site = tmp_path / "paperclip/site.compose.yaml"
+    assert site.read_bytes() == overlay.read_bytes()
+    assert json.loads(site.read_text())["services"][NAME]["profiles"] == ["parked"]
+    monkeypatch.setattr(dashboard_lease, "compose", Mock())
+    with dashboard_lease.maintenance(tmp_path, tmp_path) as services:
+        assert services == []
+        assert json.loads(overlay.read_text())["services"][NAME]["profiles"] == [
+            "parked"
+        ]
+    worker_runtime.mark(tmp_path, SLOT[0], stopped=False)
+    with dashboard_lease.maintenance(tmp_path, tmp_path) as services:
+        assert services == [NAME]
+        assert "profiles" not in json.loads(overlay.read_text())["services"][NAME]
+
+
+def test_clear_before_wake_and_retry(tmp_path, overlay, monkeypatch):
+    dashboard_lease.apply_services(tmp_path)
+    site = tmp_path / "paperclip/site.compose.yaml"
+    settings.atomic_text(site, overlay.read_text())
+
+    def status(*_):
+        for path in (site, overlay):
+            assert "profiles" not in json.loads(path.read_text())["services"][NAME]
+        return "exited"
+
+    monkeypatch.setattr(worker_runtime, "worker_status", status)
+    monkeypatch.setattr(dashboard_lease, "compose", Mock())
+    start = Mock(side_effect=[RuntimeError(), None])
+    monkeypatch.setattr(worker_runtime, "start", start)
+    with pytest.raises(RuntimeError, match=NAME):
+        dashboard_lease.clear_profiles_and_wake(tmp_path, tmp_path)
+    assert approvals.mode(tmp_path) == "off"
+    dashboard_lease.clear_profiles_and_wake(tmp_path, tmp_path)
+    assert start.call_count == 2
+    assert not worker_runtime.parked(tmp_path)
+
+
+def test_doctor_does_not_wake(tmp_path, overlay, monkeypatch):
+    directory = tmp_path / "team"
+    monkeypatch.setattr(
+        doctor_mounts, "read_inventory", lambda _: {"stack_components": {}}
+    )
+    monkeypatch.setattr(worker_runtime, "worker_status", lambda *_: "exited")
+    probe = Mock(return_value=None)
+    monkeypatch.setattr(worker_files, "probe", probe)
+    agent = managed("peer", "Peer")
+    results = doctor_mounts.results(tmp_path) + worker_files.results(
+        {"outputs": True}, tmp_path
+    )
+    results.append(doctor_tools.worker_result(directory, agent, {}))
+    results.append(
+        doctor_models.model_result(
+            directory, agent, {"default": {"name": "model"}}, {}, (None, None)
+        )
+    )
+    probe.assert_called_once_with("hermes", install.PROFILE)
+    assert all(item.ok for item in results)
+    assert {item.service for item in results if item.skipped} == {
+        "worker mounts",
+        "worker zone",
+        "files outputs",
+        "hermes",
+        "hosted-tools",
+    }
+    assert "PASS worker health slot-11001: parked" in doctor.render(results)
+    assert "SKIP files outputs as slot-11001: parked; not checked" in doctor.render(
+        results
+    )
+    data = json.loads(overlay.read_text())
+    data["services"][NAME]["network_mode"] = "none"
+    settings.atomic_json(overlay, data)
+    assert not doctor_mounts.results(tmp_path)[-1].ok
+    worker_runtime.mark(tmp_path, SLOT[0], stopped=False)
+    probe.return_value = "stopped"
+    assert not worker_files.results({"outputs": True}, tmp_path)[-1].ok
+
+
+def test_readers_and_writers(tmp_path, overlay, monkeypatch):
+    path = dashboard_lease.directory(tmp_path, SLOT[0])
+    with (
+        dashboard_lease.exclusive(path, 0),
+        doctor_worker.checking(tmp_path, SLOT[0]) as reason,
+    ):
+        assert reason == "worker is being changed; run doctor again"
+    lease = path / "lease"
+    before = lease.stat().st_mtime_ns
+    monkeypatch.setattr(worker_runtime, "worker_status", lambda *_: "running healthy")
+    with doctor_worker.checking(tmp_path, SLOT[0]) as reason:
+        assert not reason
+        with pytest.raises(dashboard_lease.Busy), dashboard_lease.exclusive(path, 0):
+            pytest.fail("park acquired the lock")
+    assert before == lease.stat().st_mtime_ns
+    with worker_runtime.worker_running(tmp_path / "team", managed("peer", "Peer")):
+        assert not worker_runtime.parked(tmp_path)
+        with pytest.raises(dashboard_lease.Busy), dashboard_lease.exclusive(path, 0):
+            pytest.fail("park acquired the lock")
+
+
+def test_compose_profiles(tmp_path, overlay):
+    docker = shutil.which("docker")
+    if not docker:
+        pytest.skip("Docker not installed")
+    command = [docker, "compose"]
+    version = subprocess.run(  # noqa: S603 -- static local Compose fixture
+        [*command, "version", "--short"], capture_output=True, text=True, check=False
+    )
+    pin = json.loads((ROOT / "qualification/ci/artifacts.json").read_text())[
+        "compose_version"
+    ]
+    if version.stdout.strip().removeprefix("v") != pin:
+        pytest.skip(f"Needs Docker Compose {pin}")
+
+    def render(*args):
+        return subprocess.run(  # noqa: S603 -- static local Compose fixture
+            [
+                *command,
+                "--env-file",
+                str(tmp_path / "paperclip.env"),
+                "-f",
+                str(overlay),
+                *args,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    dashboard_lease.apply_services(tmp_path)
+    render("config", "--quiet").check_returncode()
+    worker_runtime.mark(tmp_path, SLOT[0], stopped=False)
+    render(
+        "--profile", "parked", "config", "--quiet", NAME + "-dashboard"
+    ).check_returncode()
+    approvals.save(tmp_path, "manual")
+    dashboard_lease.apply_services(tmp_path)
+    render("config", "--quiet").check_returncode()
+    settings.atomic_json(
+        overlay, dashboard_lease.render_profiles(overlay, [NAME], {NAME})
+    )
+    unsafe = render("config", "--quiet")
+    print(
+        f"Manual approvals with parked profile: exit {unsafe.returncode}: {unsafe.stderr}"
+    )

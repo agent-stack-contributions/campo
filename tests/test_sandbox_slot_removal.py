@@ -12,6 +12,7 @@ from control_plane.sandbox import (
     staffing,
     team,
     worker_limits,
+    worker_runtime,
 )
 
 REVIEWER = "1f0a3890-969d-34a2-0595-0d3cac28b2fd"
@@ -258,6 +259,7 @@ def test_capacity_forgets_only_the_retired_slot_and_keeps_its_profile_volume(
         json.dumps([team.slot_entry(retired_slot), team.slot_entry(live_slot)])
     )
     capacity.note_retiring(private, retired_slot, "worker")
+    worker_runtime.mark(private, retired_slot[0], stopped=True)
     services = {
         name: {"image": "fixture"}
         for slot in (policy_slot, retired_slot, live_slot)
@@ -320,19 +322,27 @@ def test_capacity_forgets_only_the_retired_slot_and_keeps_its_profile_volume(
         relay.server_service(retired_slot[0]),
     }
     command = runs[0]
-    assert command[:6] == [
+    assert not worker_runtime.parked(private)
+    assert command[:17] == [
         "docker",
         "compose",
+        "--profile",
+        "parked",
         "--project-name",
         "campo-sandbox-paperclip",
         "--project-directory",
         str(paperclip),
+        "-f",
+        "upstream/docker/docker-compose.yml",
+        "-f",
+        "compose.yaml",
+        "-f",
+        "site.compose.yaml",
+        "rm",
+        "--stop",
+        "--force",
     ]
-    assert command[6:8] == ["-f", "upstream/docker/docker-compose.yml"]
-    assert command[8:10] == ["-f", "compose.yaml"]
-    assert command[10:12] == ["-f", "site.compose.yaml"]
-    assert command[12:15] == ["rm", "--stop", "--force"]
-    assert set(command[15:]) == removed_names
+    assert set(command[17:]) == removed_names
     assert set(team.slots(private)) == {policy_slot, live_slot}
     assert team.workers(private) == [
         f"slot-{policy_slot[0]}",

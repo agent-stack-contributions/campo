@@ -17,6 +17,7 @@ from control_plane.sandbox import (
     settings,
     staffing,
     team,
+    worker_runtime,
 )
 from control_plane.sandbox.services import (
     BOT_NAME,
@@ -215,11 +216,12 @@ def connect_worker(
     unchanged = applied.get(agent_id) == fingerprint
     # A worker may have started before Zulip was ready during an upgrade.
     # Saved settings only let us skip the restart if the adapter connected.
-    if unchanged and board_chat.connected(directory, agent):
-        return
-    if not unchanged and staffing.identity_of(agent) == SECRETARY:
-        board_chat.install_secretary(directory, agent)
-    board_chat.worker(directory, agent, environment)
+    with worker_runtime.worker_running(directory, agent):
+        if unchanged and board_chat.connected(directory, agent):
+            return
+        if not unchanged and staffing.identity_of(agent) == SECRETARY:
+            board_chat.install_secretary(directory, agent)
+        board_chat.worker(directory, agent, environment)
     settings.atomic_json(state, applied | {agent_id: fingerprint})
 
 
