@@ -30,7 +30,7 @@ index 6d057b3..2412df8 100644
 +  // verb. A looser profile match could gate unrelated Hermes gateways (board
 +  // heads, Secretary), while a stricter one would skip valid agents; a bad or
 +  // missing port cannot address a worker. Re-test the workerParkingPort
-+  // profile/URL boundaries in tests/worker_parking_runtime.mjs before changing
++  // profile/URL boundaries in tests/worker-parking-runtime.mjs before changing
 +  // the pattern or range.
 +  const profile = config.expectedProfile;
 +  if (typeof profile !== "string" || !/^paperclip-[A-Za-z0-9_-]+$/.test(profile)) return null;
@@ -97,7 +97,7 @@ index 0000000..907c834
 +// socket. Constraints: at most 1024 unique ports in 1..65535, an integer warm
 +// pool of 0..1024, and a finite idle timeout above 0 up to 7 days. The bounds
 +// stop a typo such as idle_minutes 0 (park every turn) or 1e9 (disable parking);
-+// re-test the malformed-policy cases in tests/worker_parking_runtime.mjs before
++// re-test the malformed-policy cases in tests/worker-parking-runtime.mjs before
 +// widening any bound.
 +async function parkingEnabled(): Promise<boolean> {
 +  try {
@@ -111,7 +111,7 @@ index 0000000..907c834
 +    // Owner decision (2026-12-22): keep four workers warm and park after 15
 +    // idle minutes. Lower values park workers the board heads and Secretary
 +    // need (cold ensure latency); higher values pin idle containers. Re-test the
-+    // warm-pool and idle-boundary cases in tests/worker_parking_runtime.mjs.
++    // warm-pool and idle-boundary cases in tests/worker-parking-runtime.mjs.
 +    const warm = value.warm === undefined ? 4 : value.warm;
 +    // 15 minutes keeps short gaps warm without pinning a whole day; zero would
 +    // park between turns and huge values effectively disable parking while
@@ -130,7 +130,7 @@ index 0000000..907c834
 +// bytes). 32 bytes matches addRuntime's former bound; a larger cap would let a
 +// faulty peer make the adapter buffer an unbounded reply, while a smaller one
 +// could reject a valid word plus newline. Re-test the oversized-reply case in
-+// tests/worker_parking_runtime.mjs before changing this cap.
++// tests/worker-parking-runtime.mjs before changing this cap.
 +const MAX_CAPACITY_RESPONSE = 32;
 +
 +function capacityTimeoutMs(): number {
@@ -151,7 +151,7 @@ index 0000000..907c834
 +// so the one-line request/one-word reply protocol and reply cap are kept in
 +// step here by hand. The sender waits for "ready" like the server helper.
 +// Re-test both ensure and park over a real Unix socket in
-+// tests/worker_parking_runtime.mjs before changing the framing or cap.
++// tests/worker-parking-runtime.mjs before changing the framing or cap.
 +function ensurePort(socketPath: string, port: number, timeoutMs: number): Promise<void> {
 +  return new Promise((resolve, reject) => {
 +    const socket = createConnection(socketPath);
@@ -254,7 +254,7 @@ index 0000000..a9e4024
 +// The sandbox answers one word ("ready" or "unavailable", at most 12 bytes).
 +// 32 bytes matches addRuntime's previous cap; a larger cap would let a faulty
 +// peer make Paperclip buffer an unbounded reply. Re-test the oversized-reply
-+// case in tests/worker_parking_runtime.mjs before changing this cap.
++// case in tests/worker-parking-runtime.mjs before changing this cap.
 +const MAX_RESPONSE_LENGTH = 32;
 +
 +export function requestHermesCapacity(
@@ -361,7 +361,7 @@ index 0000000..eec4eca
 +// still stopping, and an unanswered request does not wedge state.parking past
 +// the sandbox's own deadline. Exceeding it could retry an in-progress stop;
 +// lowering it below 120 s could time out a healthy stop. Re-test park timeout
-+// and retry behavior in tests/worker_parking_runtime.mjs before changing it.
++// and retry behavior in tests/worker-parking-runtime.mjs before changing it.
 +const PARK_TIMEOUT_MS = 180_000;
 +
 +// Keep this validation in step with parkingEnabled() in the adapter's
@@ -370,7 +370,7 @@ index 0000000..eec4eca
 +// bounds reject out-of-range ports and typos such as idle_minutes 0 (park every
 +// turn) or 1e9 (disable parking) while still allowing an explicit warm 0 and a
 +// long week-long idle window. Unknown fields are ignored. Re-test malformed
-+// policy shapes in tests/worker_parking_runtime.mjs before widening any bound.
++// policy shapes in tests/worker-parking-runtime.mjs before widening any bound.
 +export async function loadWorkerParkingPolicy(): Promise<HermesWorkerParkingPolicy | null> {
 +  let raw: unknown;
 +  try {
@@ -387,7 +387,7 @@ index 0000000..eec4eca
 +  // Owner decision (2026-12-22): warm 4 and 15 idle minutes. Lower values park
 +  // workers the board heads and Secretary need (cold ensure latency); higher
 +  // values pin idle containers. Re-test the warm-pool and idle-boundary cases
-+  // in tests/worker_parking_runtime.mjs before changing either default.
++  // in tests/worker-parking-runtime.mjs before changing either default.
 +  const warm = value.warm === undefined ? 4 : value.warm;
 +  // 15 minutes keeps short gaps warm without pinning a whole day; zero would
 +  // park between turns and huge values effectively disable parking while

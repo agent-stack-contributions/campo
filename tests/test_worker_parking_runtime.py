@@ -7,7 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 IMAGE = ROOT / "components/orchestration/paperclip/image"
 PATCH = IMAGE / "paperclip-worker-parking.patch"
-PROBE = Path(__file__).with_name("worker_parking_runtime.mjs")
+PROBE = Path(__file__).with_name("worker-parking-runtime.mjs")
 
 
 def added_source(patch_text, path):
