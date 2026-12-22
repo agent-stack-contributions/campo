@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from control_plane.sandbox import board, board_chat, settings, team
+from control_plane.sandbox import board, board_chat, settings, staffing, team
 from control_plane.sandbox.services import Api
 from tests.test_sandbox_model_selection import managed_agent
 
@@ -32,7 +32,7 @@ def test_board_skips_only_paused_peers_until_ready(monkeypatch):
         "/api/agents/sam": {"name": "Sam", "lifecycleState": "ready"},
     }
     monkeypatch.setattr(api, "object", records.__getitem__)
-    monkeypatch.setattr(board.staffing, "hire", lambda *_: {"id": "sec"})
+    monkeypatch.setattr(staffing, "hire", lambda *_: {"id": "sec"})
     managed = {"companyId": "company", "projectId": "project"}
     peers = {"design": "alex", "engineering": "sam"}
 
