@@ -47,15 +47,16 @@ from dataclasses import asdict, dataclass, field
 HOST = "127.0.0.1"
 # The slot ports. `control_plane/sandbox/capacity.py:next_slot` hands every slot the
 # next two free ports counting up from `team.GATEWAY_PORT` (18642), one for the
-# gateway and one for the Dashboard. 58 ports cover 29 slots, about twice the 14 on
-# campo-reference today. A slot past 18699 is not probed and nothing warns about it.
-# When the slot count can grow past 29, or GATEWAY_PORT moves, raise LAST_PORT (or
-# pass --last) and check that `listening` in a live run still equals twice the
-# number of slots.
+# gateway and one for the Dashboard. 58 ports cover 29 slots. A slot past 18699 is
+# not probed and nothing warns about it. When the slot count can grow past 29, or
+# GATEWAY_PORT moves, raise LAST_PORT (or pass --last) and check a live run:
+# `gateways` must equal the number of slots. `dashboards` is no guide to the range:
+# it is 0 when idle and counts only the Dashboards running at that moment.
 FIRST_PORT, LAST_PORT = 18642, 18699
-# Per connect and per request. Every target is on the same loopback, so a healthy
-# answer takes milliseconds. Worst case per Dashboard port is about 11 requests
-# (connect, "/", its redirect, "/health", 2 pages, 6 APIs) x 3 s, so about 33 s.
+# Socket timeout: the longest wait for a connect or for the next bytes, not a deadline
+# for a whole response. Every target is on the same loopback, so a healthy answer
+# takes milliseconds. A port that never answers costs one timeout for each of up to
+# 11 steps, but a server that keeps sending slowly has no fixed time bound.
 # Too short: a slow but healthy Dashboard times out and the port is reported
 # inconclusive (exit 4), not passed. Too long: a run over many stalled ports takes
 # minutes. Before changing it, time a full run on campo-reference and check that no
