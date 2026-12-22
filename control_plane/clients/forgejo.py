@@ -82,7 +82,7 @@ def paginate(
     )
 
 
-TIMELINE = re.compile(r"/repos/[^/]+/[^/]+/issues/[0-9]+/timeline")
+TIMELINE = re.compile(r"(?:/api/v1)?/repos/[^/]+/[^/]+/issues/[0-9]+/timeline")
 
 
 def _page(response: Response, path: str) -> list[Any]:
@@ -119,7 +119,9 @@ def _matches_review_timeline(
     # Forgejo counts other users' drafts but hides them from the review list.
     # Check published reviews independently: a missing request for changes
     # must still block a merge. One review can produce several timeline events.
-    match = re.fullmatch(r"(/repos/[^/]+/[^/]+)/pulls/([0-9]+)/reviews", path)
+    match = re.fullmatch(
+        r"((?:/api/v1)?/repos/[^/]+/[^/]+)/pulls/([0-9]+)/reviews", path
+    )
     if not match:
         return False
     timeline = paginate(
@@ -129,13 +131,16 @@ def _matches_review_timeline(
         max_pages=max_pages,
     )
     published = {event["review_id"] for event in timeline if event["type"] == "review"}
-    # PENDING rows are other users' unpublished drafts: Forgejo counts them in
-    # X-Total-Count but hides them from this list. REQUEST_REVIEW rows are
-    # likewise not published reviews: each is only a request marker with its
-    # own id, recorded as a "review_request" event rather than a "review"
-    # event, so it can never match `published`. Excluding both keeps a short
-    # list caused only by hidden drafts or open requests from failing closed,
-    # while a genuinely missing published review still raises.
+    # Two different shortfalls must not fail closed. A hidden draft is
+    # another user's unpublished review: Forgejo counts it in
+    # X-Total-Count but returns no row for it at all. A PENDING row that
+    # does appear is one the caller may see (usually their own draft);
+    # it is unpublished, so it is not a published review either. A
+    # REQUEST_REVIEW row is likewise only a request marker with its own
+    # id, recorded as a "review_request" event rather than a "review"
+    # event, so it can never match `published`. Excluding the latter two
+    # keeps a list shortened only by hidden drafts or open requests from
+    # raising, while a genuinely missing published review still raises.
     visible = [
         row["id"] for row in items if row["state"] not in ("PENDING", "REQUEST_REVIEW")
     ]
