@@ -505,6 +505,8 @@ try {
     response.end();
   });
   await new Promise((resolve) => healthServer.listen(0, "127.0.0.1", resolve));
+  // A base URL with a path and trailing slash must keep the path, matching
+  // apiUrl(baseUrl, "/health") in execute.ts.
   const base = `http://127.0.0.1:${healthServer.address().port}/api/`;
   try {
     const logs = [];

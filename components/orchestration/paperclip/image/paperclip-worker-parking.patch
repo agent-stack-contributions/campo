@@ -94,7 +94,7 @@ new file mode 100644
 index 0000000..8c42028
 --- /dev/null
 +++ b/packages/adapters/hermes/src/gateway/server/worker-parking.ts
-@@ -0,0 +1,192 @@
+@@ -0,0 +1,195 @@
 +import { createConnection } from "node:net";
 +import { readFile } from "node:fs/promises";
 +
@@ -252,6 +252,9 @@ index 0000000..8c42028
 +  apiKey: string,
 +  onLog?: (line: string) => Promise<void> | void,
 +): Promise<void> {
++  // Same join as apiUrl(baseUrl, "/health") in execute.ts: keep any base path
++  // and drop trailing slashes, so http://host:port/api/ waits on /api/health.
++  // new URL("/health", base) would drop the /api prefix and 404.
 +  const parsed = new URL(apiBaseUrl);
 +  const base = parsed.toString().replace(/\/+$/, "");
 +  const healthUrl = `${base}/health`;
