@@ -361,6 +361,10 @@ def _row_dict(row: dict[str, object], key: str) -> dict[str, object]:
 def _find_container(
     options: Options, *, running_only: bool
 ) -> tuple[str, dict[str, object]]:
+    # Each nonblank output line counts as a container ID, so without -q the
+    # header turns one match into two. Re-run
+    # test_running_container_lookup_ignores_the_docker_ps_header in
+    # tests/test_park_wake_probe.py.
     flag = "ps -q" if running_only else "ps -aq"
     args = [
         *flag.split(),
