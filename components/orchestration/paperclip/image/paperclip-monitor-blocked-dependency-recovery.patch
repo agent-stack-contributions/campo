@@ -1,0 +1,1150 @@
+diff --git a/server/src/__tests__/monitor-blocked-dependency-recovery.test.ts b/server/src/__tests__/monitor-blocked-dependency-recovery.test.ts
+new file mode 100644
+index 00000000..c4859802
+--- /dev/null
++++ b/server/src/__tests__/monitor-blocked-dependency-recovery.test.ts
+@@ -0,0 +1,742 @@
++import { randomUUID } from "node:crypto";
++import {
++  activityLog,
++  agents,
++  agentWakeupRequests,
++  authUsers,
++  chatConversations,
++  chatDeliveries,
++  chatEndpointResources,
++  chatEndpoints,
++  chatExternalPrincipals,
++  chatIdentityLinks,
++  chatMessageLinks,
++  companies,
++  companyMemberships,
++  createDb,
++  EMBEDDED_POSTGRES_TEST_TIMEOUT_MS,
++  heartbeatRuns,
++  issueComments,
++  issueRelations,
++  issues,
++  toolApplications,
++  toolConnections,
++  type Db,
++} from "@paperclipai/db";
++import { and, eq, sql } from "drizzle-orm";
++import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
++import {
++  getEmbeddedPostgresTestSupport,
++  startEmbeddedPostgresTestDatabase,
++} from "./helpers/embedded-postgres.js";
++import { recordExecutionWait } from "../services/execution-wait.js";
++import {
++  isExternalChatPresentationContext,
++  isMonitorRecoveryWakeContext,
++} from "../services/heartbeat-run-summary.js";
++import { heartbeatService } from "../services/heartbeat.js";
++import { createHeartbeatRunPreparation } from "../services/heartbeat/run-preparation.js";
++import { createHeartbeatRunState } from "../services/heartbeat/run-state.js";
++import { createHeartbeatScheduling } from "../services/heartbeat/scheduling.js";
++import { resolveChatOriginPublicationBindings } from "../services/issues.js";
++import { withRecoveryContext } from "../services/recovery/status-only-context.js";
++
++vi.mock("../services/live-events.js", () => ({ publishLiveEvent: vi.fn() }));
++
++describe("monitor recovery wake context authorization", () => {
++  it("recognizes only status-only monitor recovery wakes and still requires durable provenance", () => {
++    const recovery = withRecoveryContext(
++      {
++        source: "issue.monitor.recovery",
++        wakeReason: "issue_monitor_recovery",
++      },
++      "status_only",
++    );
++    expect(isMonitorRecoveryWakeContext(recovery)).toBe(true);
++    expect(isExternalChatPresentationContext(recovery, false)).toBe(false);
++    expect(isExternalChatPresentationContext(recovery, true)).toBe(true);
++
++    expect(
++      isMonitorRecoveryWakeContext({
++        source: "issue.monitor.recovery",
++        wakeReason: "issue_monitor_recovery",
++      }),
++    ).toBe(false);
++    expect(
++      isMonitorRecoveryWakeContext(
++        withRecoveryContext(
++          {
++            source: "issue.monitor",
++            wakeReason: "issue_monitor_recovery",
++          },
++          "status_only",
++        ),
++      ),
++    ).toBe(false);
++  });
++});
++
++const postgres = await getEmbeddedPostgresTestSupport();
++describe.skipIf(!postgres.supported)(
++  "blocked-child monitor and timeout recovery",
++  () => {
++    let database: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>>;
++    let db: Db;
++
++    beforeAll(async () => {
++      database = await startEmbeddedPostgresTestDatabase(
++        "paperclip-monitor-blocked-recovery",
++      );
++      db = createDb(database.connectionString);
++    }, EMBEDDED_POSTGRES_TEST_TIMEOUT_MS);
++
++    afterAll(async () => {
++      await db?.$client.end();
++      await database?.cleanup();
++    });
++
++    beforeEach(async () => {
++      await db.execute(sql`truncate table companies restart identity cascade`);
++    });
++
++    async function seedTwoChildBlockedParent() {
++      const dueAt = new Date("2026-12-22T12:32:24.000Z");
++      const timeoutAt = new Date("2026-12-22T14:20:24.000Z");
++      const [company] = await db
++        .insert(companies)
++        .values({ name: "Azure Monitor", issuePrefix: "AZM" })
++        .returning();
++      const [lead] = await db
++        .insert(agents)
++        .values({
++          companyId: company!.id,
++          name: "Lead",
++          adapterType: "paperclip_runner",
++          createdAt: dueAt,
++        })
++        .returning();
++      const [parent] = await db
++        .insert(issues)
++        .values({
++          companyId: company!.id,
++          title: "Parent waiting on release hold and review",
++          status: "in_progress",
++          assigneeAgentId: lead!.id,
++          monitorNextCheckAt: dueAt,
++          monitorAttemptCount: 0,
++          createdAt: dueAt,
++          executionPolicy: {
++            mode: "normal",
++            commentRequired: true,
++            stages: [],
++            monitor: {
++              nextCheckAt: dueAt.toISOString(),
++              timeoutAt: timeoutAt.toISOString(),
++              maxAttempts: 3,
++              recoveryPolicy: "wake_owner",
++            },
++          },
++        })
++        .returning();
++      const [releaseHold] = await db
++        .insert(issues)
++        .values({
++          companyId: company!.id,
++          parentId: parent!.id,
++          title: "Release hold child",
++          status: "blocked",
++          createdAt: dueAt,
++        })
++        .returning();
++      const [reviewDone] = await db
++        .insert(issues)
++        .values({
++          companyId: company!.id,
++          parentId: parent!.id,
++          title: "Completed acceptance review",
++          status: "done",
++          createdAt: dueAt,
++        })
++        .returning();
++      await db.insert(issueRelations).values([
++        {
++          companyId: company!.id,
++          issueId: releaseHold!.id,
++          relatedIssueId: parent!.id,
++          type: "blocks",
++        },
++        {
++          companyId: company!.id,
++          issueId: reviewDone!.id,
++          relatedIssueId: parent!.id,
++          type: "blocks",
++        },
++      ]);
++      return { company: company!, lead: lead!, parent: parent!, releaseHold: releaseHold!, timeoutAt };
++    }
++
++    it("keeps issue_monitor_due and issue_monitor_recovery wait rows distinct", async () => {
++      const f = await seedTwoChildBlockedParent();
++      const conditionBase = { unresolvedBlockerIssueIds: [f.releaseHold.id] };
++
++      const first = await recordExecutionWait(db, {
++        issueId: f.parent.id,
++        coalesce: true,
++        condition: { ...conditionBase, originalReason: "issue_monitor_due" },
++        request: {
++          companyId: f.company.id,
++          agentId: f.lead.id,
++          source: "automation",
++          triggerDetail: "system",
++          reason: "issue_dependencies_blocked",
++          idempotencyKey: "issue-monitor:due-1",
++          payload: { issueId: f.parent.id },
++        },
++      });
++      const dup = await recordExecutionWait(db, {
++        issueId: f.parent.id,
++        coalesce: true,
++        condition: { ...conditionBase, originalReason: "issue_monitor_due" },
++        request: {
++          companyId: f.company.id,
++          agentId: f.lead.id,
++          source: "automation",
++          triggerDetail: "system",
++          reason: "issue_dependencies_blocked",
++          idempotencyKey: "issue-monitor:due-2",
++          payload: { issueId: f.parent.id },
++        },
++      });
++      const recovery = await recordExecutionWait(db, {
++        issueId: f.parent.id,
++        coalesce: false,
++        condition: { ...conditionBase, originalReason: "issue_monitor_recovery" },
++        request: {
++          companyId: f.company.id,
++          agentId: f.lead.id,
++          source: "automation",
++          triggerDetail: "system",
++          reason: "issue_dependencies_blocked",
++          idempotencyKey: "issue-monitor-recovery:1",
++          payload: { issueId: f.parent.id },
++        },
++      });
++
++      expect(first.created).toBe(true);
++      expect(dup.created).toBe(false);
++      expect(recovery.created).toBe(true);
++
++      const rows = await db
++        .select()
++        .from(agentWakeupRequests)
++        .where(eq(agentWakeupRequests.companyId, f.company.id));
++      expect(rows).toHaveLength(2);
++    });
++
++    it("never logs monitor_recovery_wake_queued when timeout recovery wake is skipped", async () => {
++      const f = await seedTwoChildBlockedParent();
++      const state = createHeartbeatRunState(db);
++      const preparation = createHeartbeatRunPreparation(db);
++      const enqueueWakeup = vi.fn(async () => null);
++      const scheduler = createHeartbeatScheduling(db, {
++        getAgent: state.getAgent,
++        getRun: state.getRun,
++        toAgentOrgRow: preparation.toAgentOrgRow,
++        groupAgentOrgRowsByCompany: preparation.groupAgentOrgRowsByCompany,
++        issuesSvc: {
++          listReviewAttention: vi.fn(async () => new Map()),
++          create: vi.fn(),
++        },
++        enqueueWakeup,
++        scheduleBoundedRetryForRun: vi.fn(),
++        getSchedulingSuppression: vi.fn(async () => ({ suppressed: false })),
++        getWorktreeExecutionCutoff: vi.fn(async () => null),
++        parseHeartbeatPolicy: vi.fn(() => ({
++          enabled: false,
++          intervalSec: 60,
++          wakeOnDemand: true,
++          maxConcurrentRuns: 1,
++          skipTimerWhenNoActionableWork: false,
++          maxDailyRuns: null,
++          maxDailyCostCents: null,
++        })),
++        claimDueTimerHeartbeat: vi.fn(),
++      });
++
++      const afterTimeout = new Date(f.timeoutAt.getTime() + 12_000);
++      await scheduler.tickTimers(afterTimeout);
++
++      expect(enqueueWakeup).toHaveBeenCalledWith(
++        f.lead.id,
++        expect.objectContaining({
++          reason: "issue_monitor_recovery",
++          contextSnapshot: expect.objectContaining({
++            source: "issue.monitor.recovery",
++            wakeReason: "issue_monitor_recovery",
++            recoveryIntent: "status_only",
++          }),
++        }),
++      );
++
++      const events = await db
++        .select()
++        .from(activityLog)
++        .where(
++          and(
++            eq(activityLog.companyId, f.company.id),
++            eq(activityLog.entityId, f.parent.id),
++          ),
++        );
++      const actions = events.map((row) => row.action);
++      expect(actions).not.toContain("issue.monitor_recovery_wake_queued");
++      expect(actions).toContain("issue.monitor_recovery_wake_skipped");
++      expect(actions).toContain("issue.monitor_escalated_to_board");
++    });
++
++    it("logs monitor_recovery_wake_queued with run id when recovery wake is admitted", async () => {
++      const f = await seedTwoChildBlockedParent();
++      const state = createHeartbeatRunState(db);
++      const preparation = createHeartbeatRunPreparation(db);
++      const enqueueWakeup = vi.fn(async () => ({
++        id: "run-recovery-1",
++        wakeupRequestId: "wake-recovery-1",
++      })) as never;
++      const scheduler = createHeartbeatScheduling(db, {
++        getAgent: state.getAgent,
++        getRun: state.getRun,
++        toAgentOrgRow: preparation.toAgentOrgRow,
++        groupAgentOrgRowsByCompany: preparation.groupAgentOrgRowsByCompany,
++        issuesSvc: {
++          listReviewAttention: vi.fn(async () => new Map()),
++          create: vi.fn(),
++        },
++        enqueueWakeup,
++        scheduleBoundedRetryForRun: vi.fn(),
++        getSchedulingSuppression: vi.fn(async () => ({ suppressed: false })),
++        getWorktreeExecutionCutoff: vi.fn(async () => null),
++        parseHeartbeatPolicy: vi.fn(() => ({
++          enabled: false,
++          intervalSec: 60,
++          wakeOnDemand: true,
++          maxConcurrentRuns: 1,
++          skipTimerWhenNoActionableWork: false,
++          maxDailyRuns: null,
++          maxDailyCostCents: null,
++        })),
++        claimDueTimerHeartbeat: vi.fn(),
++      });
++
++      const afterTimeout = new Date(f.timeoutAt.getTime() + 12_000);
++      await scheduler.tickTimers(afterTimeout);
++
++      const events = await db
++        .select()
++        .from(activityLog)
++        .where(
++          and(
++            eq(activityLog.companyId, f.company.id),
++            eq(activityLog.action, "issue.monitor_recovery_wake_queued"),
++          ),
++        );
++      expect(events).toHaveLength(1);
++      expect(events[0]!.details).toMatchObject({
++        disposition: "queued",
++        recoveryRunId: "run-recovery-1",
++        recoveryWakeupRequestId: "wake-recovery-1",
++      });
++    });
++
++    it("admits verified issue_monitor_due and status-only issue_monitor_recovery wakes on blocked issues via real enqueueWakeup and rejects unverified ones", async () => {
++      const f = await seedTwoChildBlockedParent();
++      const userId = "owner-user";
++      const now = new Date("2026-12-22T12:32:24.000Z");
++      await db.insert(authUsers).values({
++        id: userId,
++        name: "Owner",
++        email: "owner@example.com",
++        createdAt: now,
++        updatedAt: now,
++      });
++      await db.insert(companyMemberships).values({
++        companyId: f.company.id,
++        principalType: "user",
++        principalId: userId,
++        status: "active",
++        membershipRole: "owner",
++      });
++      await db
++        .update(issues)
++        .set({ createdByUserId: userId })
++        .where(eq(issues.id, f.parent.id));
++      const hb = heartbeatService(db);
++
++      // 1. Admitted: issue_monitor_due with server-side monitorNextCheckAt set.
++      const dueAdmitted = await hb.wakeup(f.lead.id, {
++        source: "automation",
++        triggerDetail: "system",
++        reason: "issue_monitor_due",
++        idempotencyKey: `issue-monitor:${f.parent.id}:admitted-1`,
++        payload: { issueId: f.parent.id },
++        requestedByActorType: "system",
++        requestedByActorId: null,
++        contextSnapshot: {
++          issueId: f.parent.id,
++          source: "issue.monitor",
++          wakeReason: "issue_monitor_due",
++        },
++      });
++      expect(dueAdmitted).not.toBeNull();
++      expect(["queued", "running"]).toContain(dueAdmitted?.status);
++
++      // Cancel the admitted run so subsequent wakes aren't merged into an active run.
++      await db
++        .update(heartbeatRuns)
++        .set({ status: "cancelled", finishedAt: new Date() })
++        .where(eq(heartbeatRuns.id, dueAdmitted!.id));
++
++      // 2. Rejected: issue_monitor_recovery WITHOUT recoveryIntent: "status_only".
++      const recoveryRejected = await hb.wakeup(f.lead.id, {
++        source: "automation",
++        triggerDetail: "system",
++        reason: "issue_monitor_recovery",
++        idempotencyKey: `issue-monitor-recovery:${f.parent.id}:rejected-no-intent`,
++        payload: { issueId: f.parent.id },
++        requestedByActorType: "system",
++        requestedByActorId: null,
++        contextSnapshot: {
++          issueId: f.parent.id,
++          source: "issue.monitor.recovery",
++          wakeReason: "issue_monitor_recovery",
++        },
++      });
++      expect(recoveryRejected).toBeNull();
++      const [rejectedRecoveryWake] = await db
++        .select()
++        .from(agentWakeupRequests)
++        .where(
++          eq(
++            agentWakeupRequests.idempotencyKey,
++            `issue-monitor-recovery:${f.parent.id}:rejected-no-intent`,
++          ),
++        );
++      expect(rejectedRecoveryWake?.status).toBe("skipped");
++      expect(rejectedRecoveryWake?.reason).toBe("issue_dependencies_blocked");
++
++      // 3. Admitted (and NOT coalesced with the skipped wake above): status-only recovery.
++      const recoveryAdmitted = await hb.wakeup(f.lead.id, {
++        source: "automation",
++        triggerDetail: "system",
++        reason: "issue_monitor_recovery",
++        idempotencyKey: `issue-monitor-recovery:${f.parent.id}:admitted-status-only`,
++        payload: withRecoveryContext({ issueId: f.parent.id }, "status_only"),
++        requestedByActorType: "system",
++        requestedByActorId: null,
++        contextSnapshot: withRecoveryContext(
++          {
++            issueId: f.parent.id,
++            source: "issue.monitor.recovery",
++            wakeReason: "issue_monitor_recovery",
++          },
++          "status_only",
++        ),
++      });
++      expect(recoveryAdmitted).not.toBeNull();
++      expect(["queued", "running"]).toContain(recoveryAdmitted?.status);
++
++      const recoveryRows = await db
++        .select()
++        .from(agentWakeupRequests)
++        .where(
++          eq(
++            agentWakeupRequests.idempotencyKey,
++            `issue-monitor-recovery:${f.parent.id}:admitted-status-only`,
++          ),
++        );
++      expect(recoveryRows).toHaveLength(1);
++      expect(recoveryRows[0]?.status).not.toBe("skipped");
++
++      // Cancel recoveryAdmitted so Step 4 tests enqueue admission cleanly, not active-run merging.
++      await db
++        .update(heartbeatRuns)
++        .set({ status: "cancelled", finishedAt: new Date() })
++        .where(eq(heartbeatRuns.id, recoveryAdmitted!.id));
++
++      // 4. Rejected: issue_monitor_due when monitorNextCheckAt is null.
++      await db
++        .update(issues)
++        .set({ monitorNextCheckAt: null })
++        .where(eq(issues.id, f.parent.id));
++      const dueRejected = await hb.wakeup(f.lead.id, {
++        source: "automation",
++        triggerDetail: "system",
++        reason: "issue_monitor_due",
++        idempotencyKey: `issue-monitor:${f.parent.id}:rejected-no-next-check`,
++        payload: { issueId: f.parent.id },
++        requestedByActorType: "system",
++        requestedByActorId: null,
++        contextSnapshot: {
++          issueId: f.parent.id,
++          source: "issue.monitor",
++          wakeReason: "issue_monitor_due",
++        },
++      });
++      expect(dueRejected).toBeNull();
++      const allWakes = await db
++        .select({
++          reason: agentWakeupRequests.reason,
++          status: agentWakeupRequests.status,
++          key: agentWakeupRequests.idempotencyKey,
++        })
++        .from(agentWakeupRequests)
++        .where(eq(agentWakeupRequests.companyId, f.company.id));
++      const rejectedDueWake = allWakes.find((row) =>
++        row.key?.startsWith("execution-wait:"),
++      );
++      expect(rejectedDueWake?.status).toBe("skipped");
++      expect(rejectedDueWake?.reason).toBe("issue_dependencies_blocked");
++    });
++
++    it("resolves chat origin bindings for status-only monitor recovery only with durable automation wake provenance", async () => {
++      const f = await seedTwoChildBlockedParent();
++      const endpointId = randomUUID();
++      const connectionId = randomUUID();
++      const applicationId = randomUUID();
++      const resourceId = randomUUID();
++      const conversationId = randomUUID();
++      const principalId = randomUUID();
++      const deliveryId = randomUUID();
++      const commentId = randomUUID();
++      const originRunId = randomUUID();
++      const recoveryRunId = randomUUID();
++      const unbackedRunId = randomUUID();
++      const missingIntentRunId = randomUUID();
++      const userId = "owner-user";
++      const provider = "zulip";
++
++      await db.insert(toolApplications).values({
++        id: applicationId,
++        companyId: f.company.id,
++        applicationKey: `chat:${provider}:${endpointId}`,
++        name: "Zulip",
++        type: "chat",
++        status: "active",
++      });
++      await db.insert(toolConnections).values({
++        id: connectionId,
++        companyId: f.company.id,
++        applicationId,
++        name: "Zulip",
++        uid: `chat-${provider}-${endpointId}`,
++        connectionPurpose: "channel",
++        transport: "chat_sdk",
++        status: "active",
++        enabled: true,
++      });
++      await db.insert(chatEndpoints).values({
++        id: endpointId,
++        companyId: f.company.id,
++        connectionId,
++        provider,
++        publicId: randomUUID(),
++        assignedAgentId: f.lead.id,
++        status: "active",
++        providerAccountId: "realm-1",
++        allowUnlinkedPeople: false,
++      });
++      await db.insert(chatEndpointResources).values({
++        id: resourceId,
++        companyId: f.company.id,
++        endpointId,
++        type: "channel",
++        providerResourceId: "stream-1",
++        label: "#campo",
++        availability: "available",
++        enabled: true,
++      });
++      await db.insert(chatConversations).values({
++        id: conversationId,
++        companyId: f.company.id,
++        endpointId,
++        resourceId,
++        issueId: f.parent.id,
++        externalConversationId: "stream-1",
++        externalThreadId: "topic-1",
++        externalLabel: "Recovery topic",
++        sessionGeneration: 1,
++        state: "active",
++      });
++      await db.insert(chatExternalPrincipals).values({
++        id: principalId,
++        companyId: f.company.id,
++        provider,
++        providerAccountId: "realm-1",
++        externalId: "zulip-user-1",
++        kind: "user",
++      });
++      await db.insert(chatIdentityLinks).values({
++        companyId: f.company.id,
++        endpointId,
++        principalId,
++        paperclipUserId: userId,
++        status: "linked",
++      });
++      await db.insert(companyMemberships).values({
++        companyId: f.company.id,
++        principalType: "user",
++        principalId: userId,
++        status: "active",
++        membershipRole: "member",
++      });
++      await db.insert(issueComments).values({
++        id: commentId,
++        companyId: f.company.id,
++        issueId: f.parent.id,
++        authorType: "user",
++        authorUserId: userId,
++        body: "Please report status when done.",
++      });
++      await db.insert(chatDeliveries).values({
++        id: deliveryId,
++        companyId: f.company.id,
++        endpointId,
++        conversationId,
++        principalId,
++        providerEventId: "zulip-evt-1",
++        deduplicationKey: "zulip-evt-1",
++        eventKind: "message",
++        normalizedEvent: {},
++        state: "processed",
++        attempts: 1,
++        processedAt: new Date(),
++      });
++      await db.insert(chatMessageLinks).values({
++        companyId: f.company.id,
++        endpointId,
++        conversationId,
++        deliveryId,
++        commentId,
++        providerMessageId: "zulip-msg-1",
++        direction: "inbound",
++      });
++      await db
++        .update(issues)
++        .set({
++          originKind: "chat_channel",
++          originId: `${endpointId}:topic-1:1`,
++        })
++        .where(eq(issues.id, f.parent.id));
++
++      const earlier = new Date("2026-12-22T12:00:00.000Z");
++      const later = new Date("2026-12-22T14:25:00.000Z");
++      await db.insert(heartbeatRuns).values({
++        id: originRunId,
++        companyId: f.company.id,
++        agentId: f.lead.id,
++        status: "succeeded",
++        invocationSource: "automation",
++        triggerDetail: "system",
++        createdAt: earlier,
++        contextSnapshot: {
++          issueId: f.parent.id,
++          source: "chat:zulip",
++          wakeCommentId: commentId,
++        },
++      });
++
++      const statusOnlyContext = withRecoveryContext(
++        {
++          issueId: f.parent.id,
++          source: "issue.monitor.recovery",
++          wakeReason: "issue_monitor_recovery",
++        },
++        "status_only",
++      );
++
++      // Admitted: run backed by durable automation wakeup row with recoveryIntent: "status_only".
++      await db.insert(heartbeatRuns).values({
++        id: recoveryRunId,
++        companyId: f.company.id,
++        agentId: f.lead.id,
++        status: "succeeded",
++        invocationSource: "automation",
++        triggerDetail: "system",
++        createdAt: later,
++        contextSnapshot: statusOnlyContext,
++      });
++      await db.insert(agentWakeupRequests).values({
++        companyId: f.company.id,
++        agentId: f.lead.id,
++        runId: recoveryRunId,
++        source: "automation",
++        triggerDetail: "system",
++        reason: "issue_monitor_recovery",
++        status: "claimed",
++        idempotencyKey: `issue-monitor-recovery:${f.parent.id}:timeout`,
++        payload: withRecoveryContext({ issueId: f.parent.id }, "status_only"),
++      });
++
++      const admitted = await resolveChatOriginPublicationBindings(
++        db,
++        f.company.id,
++        f.parent.id,
++        recoveryRunId,
++      );
++      expect(admitted).toHaveLength(1);
++      expect(admitted[0]).toMatchObject({
++        endpointId,
++        conversationId,
++      });
++
++      // Rejected: identical contextSnapshot but no durable agent_wakeup_requests row.
++      await db.insert(heartbeatRuns).values({
++        id: unbackedRunId,
++        companyId: f.company.id,
++        agentId: f.lead.id,
++        status: "succeeded",
++        invocationSource: "automation",
++        triggerDetail: "system",
++        createdAt: later,
++        contextSnapshot: statusOnlyContext,
++      });
++      expect(
++        await resolveChatOriginPublicationBindings(
++          db,
++          f.company.id,
++          f.parent.id,
++          unbackedRunId,
++        ),
++      ).toEqual([]);
++
++      // Rejected: wakeup row exists but payload omits recoveryIntent: "status_only".
++      await db.insert(heartbeatRuns).values({
++        id: missingIntentRunId,
++        companyId: f.company.id,
++        agentId: f.lead.id,
++        status: "succeeded",
++        invocationSource: "automation",
++        triggerDetail: "system",
++        createdAt: later,
++        contextSnapshot: statusOnlyContext,
++      });
++      await db.insert(agentWakeupRequests).values({
++        companyId: f.company.id,
++        agentId: f.lead.id,
++        runId: missingIntentRunId,
++        source: "automation",
++        triggerDetail: "system",
++        reason: "issue_monitor_recovery",
++        status: "claimed",
++        idempotencyKey: `issue-monitor-recovery:${f.parent.id}:missing-intent`,
++        payload: { issueId: f.parent.id },
++      });
++      expect(
++        await resolveChatOriginPublicationBindings(
++          db,
++          f.company.id,
++          f.parent.id,
++          missingIntentRunId,
++        ),
++      ).toEqual([]);
++    });
++  },
++);
+diff --git a/server/src/services/execution-wait.ts b/server/src/services/execution-wait.ts
+index 0e749f7f..7ece9e34 100644
+--- a/server/src/services/execution-wait.ts
++++ b/server/src/services/execution-wait.ts
+@@ -21,8 +21,12 @@ export async function recordExecutionWait(
+   },
+ ): Promise<{ created: boolean }> {
+   const { request, issueId, condition } = input;
++  const originalReason =
++    typeof condition.originalReason === "string" && condition.originalReason.trim().length > 0
++      ? condition.originalReason.trim()
++      : null;
+   const digest = createHash("sha256")
+-    .update(JSON.stringify([request.companyId, request.agentId, issueId, request.reason, condition]))
++    .update(JSON.stringify([request.companyId, request.agentId, issueId, request.reason, originalReason, condition]))
+     .digest("hex");
+   const key = `execution-wait:${digest}`;
+   if (input.coalesce) {
+diff --git a/server/src/services/heartbeat-run-summary.ts b/server/src/services/heartbeat-run-summary.ts
+index 86af262d..6f699c5c 100644
+--- a/server/src/services/heartbeat-run-summary.ts
++++ b/server/src/services/heartbeat-run-summary.ts
+@@ -262,6 +262,26 @@ export function isScheduledMonitorWakeContext(
+   return source === "issue.monitor" && wakeReason === "issue_monitor_due";
+ }
+ 
++/**
++ * Identify context snapshots belonging to a status-only monitor recovery wake
++ * so callers can require durable server-side provenance before authorizing
++ * external chat publication. Never trust this shape on its own as authorization.
++ */
++export function isMonitorRecoveryWakeContext(
++  contextSnapshot: unknown,
++): boolean {
++  const context = record(contextSnapshot);
++  const source =
++    typeof context.source === "string" ? context.source.trim() : "";
++  const wakeReason =
++    typeof context.wakeReason === "string" ? context.wakeReason.trim() : "";
++  return (
++    source === "issue.monitor.recovery" &&
++    wakeReason === "issue_monitor_recovery" &&
++    context.recoveryIntent === "status_only"
++  );
++}
++
+ /**
+  * Identify context snapshots belonging to a deliberate-wait disposition repair
+  * wake so callers can require durable server-side provenance before authorizing
+@@ -300,6 +320,7 @@ export function isExternalChatPresentationContext(
+     isChildCompletionWakeContext(context) ||
+     isChildBlockedWakeContext(context) ||
+     isScheduledMonitorWakeContext(context) ||
++    isMonitorRecoveryWakeContext(context) ||
+     isDispositionRepairWakeContext(context)
+   )
+     return verifiedToolReviewChatOrigin;
+diff --git a/server/src/services/heartbeat/queue.ts b/server/src/services/heartbeat/queue.ts
+index 5e95cd29..b26e2fba 100644
+--- a/server/src/services/heartbeat/queue.ts
++++ b/server/src/services/heartbeat/queue.ts
+@@ -61,6 +61,7 @@ import {
+   gt,
+   gte,
+   inArray,
++  isNotNull,
+   isNull,
+   lt,
+   lte,
+@@ -374,9 +375,10 @@ function readNonEmptyString(value: unknown): string | null {
+  * Preserves dependency blocking on ordinary task execution and leaves operator
+  * subtree pause holds enforced separately. Allows a bounded triage turn only
+  * for (a) existing comment/mention interaction wakes, (b) DB-verified inbound
+- * external-chat instructions (`chat_message_received`), or (c) server-generated
+- * `issue_child_blocked` / `issue_unblock_requested` escalations so blocked
+- * parent workflows cannot deadlock.
++ * external-chat instructions (`chat_message_received`), (c) server-generated
++ * `issue_child_blocked` / `issue_unblock_requested` escalations, or (d)
++ * server-generated `issue_monitor_due` / status-only `issue_monitor_recovery`
++ * wakes so coordinators can report verdicts even while another dependency holds.
+  */
+ async function allowsDependencyBlockedTriageWake(
+   dbOrTx: Pick<Db, "select">,
+@@ -492,6 +494,30 @@ async function allowsDependencyBlockedTriageWake(
+       return false;
+     }
+     if (input.reason === "issue_unblock_requested") return true;
++    if (
++      input.reason === "issue_monitor_recovery" &&
++      context?.source === "issue.monitor.recovery" &&
++      context?.recoveryIntent === "status_only"
++    ) {
++      return true;
++    }
++    if (
++      input.reason === "issue_monitor_due" &&
++      context?.source === "issue.monitor"
++    ) {
++      const [monitored] = await dbOrTx
++        .select({ id: issues.id })
++        .from(issues)
++        .where(
++          and(
++            eq(issues.id, input.issueId),
++            eq(issues.companyId, input.companyId),
++            isNotNull(issues.monitorNextCheckAt),
++          ),
++        )
++        .limit(1);
++      return Boolean(monitored);
++    }
+     if (input.reason === "issue_child_blocked") {
+       const blockedChildIssueId =
+         typeof context?.blockedChildIssueId === "string"
+@@ -517,10 +543,22 @@ async function allowsDependencyBlockedTriageWake(
+     typeof context?.wakeReason === "string" ? context.wakeReason.trim() : "";
+   if (
+     wakeReason !== "issue_child_blocked" &&
+-    wakeReason !== "issue_unblock_requested"
++    wakeReason !== "issue_unblock_requested" &&
++    wakeReason !== "issue_monitor_due" &&
++    wakeReason !== "issue_monitor_recovery"
+   ) {
+     return false;
+   }
++  if (
++    wakeReason === "issue_monitor_recovery" &&
++    (context?.source !== "issue.monitor.recovery" ||
++      context?.recoveryIntent !== "status_only")
++  ) {
++    return false;
++  }
++  if (wakeReason === "issue_monitor_due" && context?.source !== "issue.monitor") {
++    return false;
++  }
+   const blockedChildIssueId =
+     wakeReason === "issue_child_blocked"
+       ? typeof context?.blockedChildIssueId === "string"
+@@ -546,20 +584,50 @@ async function allowsDependencyBlockedTriageWake(
+           ),
+           eq(agentWakeupRequests.reason, "issue_execution_same_name"),
+         )
+-      : or(
+-          eq(agentWakeupRequests.reason, "issue_unblock_requested"),
+-          and(
+-            inArray(agentWakeupRequests.reason, [
+-              "issue_execution_deferred",
+-              "issue_execution_promoted",
+-            ]),
+-            sql`${agentWakeupRequests.payload}->'_paperclipWakeContext'->>'wakeReason' = 'issue_unblock_requested'`,
+-          ),
+-          and(
+-            eq(agentWakeupRequests.reason, "issue_execution_same_name"),
+-            sql`${agentWakeupRequests.idempotencyKey} like ${`issue-unblock:${input.issueId}:%`}`,
+-          ),
+-        );
++      : wakeReason === "issue_monitor_due"
++        ? or(
++            eq(agentWakeupRequests.reason, "issue_monitor_due"),
++            and(
++              inArray(agentWakeupRequests.reason, [
++                "issue_execution_deferred",
++                "issue_execution_promoted",
++              ]),
++              sql`${agentWakeupRequests.payload}->'_paperclipWakeContext'->>'wakeReason' = 'issue_monitor_due'`,
++            ),
++            and(
++              eq(agentWakeupRequests.reason, "issue_execution_same_name"),
++              sql`${agentWakeupRequests.idempotencyKey} like ${`issue-monitor:${input.issueId}:%`}`,
++            ),
++          )
++        : wakeReason === "issue_monitor_recovery"
++          ? or(
++              eq(agentWakeupRequests.reason, "issue_monitor_recovery"),
++              and(
++                inArray(agentWakeupRequests.reason, [
++                  "issue_execution_deferred",
++                  "issue_execution_promoted",
++                ]),
++                sql`${agentWakeupRequests.payload}->'_paperclipWakeContext'->>'wakeReason' = 'issue_monitor_recovery'`,
++              ),
++              and(
++                eq(agentWakeupRequests.reason, "issue_execution_same_name"),
++                sql`${agentWakeupRequests.idempotencyKey} like ${`issue-monitor-recovery:${input.issueId}:%`}`,
++              ),
++            )
++          : or(
++              eq(agentWakeupRequests.reason, "issue_unblock_requested"),
++              and(
++                inArray(agentWakeupRequests.reason, [
++                  "issue_execution_deferred",
++                  "issue_execution_promoted",
++                ]),
++                sql`${agentWakeupRequests.payload}->'_paperclipWakeContext'->>'wakeReason' = 'issue_unblock_requested'`,
++              ),
++              and(
++                eq(agentWakeupRequests.reason, "issue_execution_same_name"),
++                sql`${agentWakeupRequests.idempotencyKey} like ${`issue-unblock:${input.issueId}:%`}`,
++              ),
++            );
+   const [wakeRow] = await dbOrTx
+     .select({ id: agentWakeupRequests.id })
+     .from(agentWakeupRequests)
+@@ -575,12 +643,20 @@ async function allowsDependencyBlockedTriageWake(
+         sql`${agentWakeupRequests.payload}->>'issueId' = ${input.issueId}`,
+         wakeReason === "issue_child_blocked"
+           ? sql`${agentWakeupRequests.payload}->>'blockedChildIssueId' = ${blockedChildIssueId}`
+-          : undefined,
++          : wakeReason === "issue_monitor_recovery"
++            ? sql`${agentWakeupRequests.payload}->>'recoveryIntent' = 'status_only'`
++            : undefined,
+       ),
+     )
+     .limit(1);
+   if (!wakeRow) return false;
+-  if (wakeReason === "issue_unblock_requested") return true;
++  if (
++    wakeReason === "issue_unblock_requested" ||
++    wakeReason === "issue_monitor_due" ||
++    wakeReason === "issue_monitor_recovery"
++  ) {
++    return true;
++  }
+   const [child] = await dbOrTx
+     .select({ id: issues.id })
+     .from(issues)
+@@ -2567,6 +2643,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
+       opts.requestedByActorType === "system" &&
+       !receiptRequest &&
+       !wakeCommentId &&
++      reason !== "issue_monitor_recovery" &&
+       queuedCommentIdsFromRunContext(enrichedContextSnapshot).length === 0 &&
+       !isInteractionResolutionWakePayload(payload ?? {}) &&
+       !hasInteractionContinuationWakeContext(enrichedContextSnapshot);
+@@ -3791,7 +3868,12 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
+             await recordExecutionWait(tx as unknown as Db, {
+               issueId: issue.id,
+               coalesce: coalesceExecutionWait,
+-              condition: { unresolvedBlockerIssueIds: [...dependencyReadiness.unresolvedBlockerIssueIds].sort() },
++              condition: {
++                unresolvedBlockerIssueIds: [...dependencyReadiness.unresolvedBlockerIssueIds].sort(),
++                ...(reason && reason !== "issue_dependencies_blocked"
++                  ? { originalReason: reason }
++                  : {}),
++              },
+               request: {
+                 ...durableReceiptFields,
+                 companyId: agent.companyId,
+diff --git a/server/src/services/heartbeat/run-completion.ts b/server/src/services/heartbeat/run-completion.ts
+index e54629a3..bb33a424 100644
+--- a/server/src/services/heartbeat/run-completion.ts
++++ b/server/src/services/heartbeat/run-completion.ts
+@@ -23,6 +23,7 @@ import {
+   isChildCompletionWakeContext,
+   isDispositionRepairWakeContext,
+   isExternalChatPresentationContext,
++  isMonitorRecoveryWakeContext,
+   isScheduledMonitorWakeContext,
+   mergeHeartbeatRunResultJson,
+   resolveHeartbeatRunResponse,
+@@ -728,6 +729,7 @@ export function createHeartbeatRunCompletion(db: Db, dependencies: HeartbeatRunC
+           isChildCompletionWakeContext(livenessRun.contextSnapshot) ||
+           isChildBlockedWakeContext(livenessRun.contextSnapshot) ||
+           isScheduledMonitorWakeContext(livenessRun.contextSnapshot) ||
++          isMonitorRecoveryWakeContext(livenessRun.contextSnapshot) ||
+           isDispositionRepairWakeContext(livenessRun.contextSnapshot);
+         const externalChatPresentationAuthorization =
+           issueId && externalChatPresentationCandidate
+diff --git a/server/src/services/heartbeat/scheduling.ts b/server/src/services/heartbeat/scheduling.ts
+index a0714e2d..3f39f847 100644
+--- a/server/src/services/heartbeat/scheduling.ts
++++ b/server/src/services/heartbeat/scheduling.ts
+@@ -405,7 +405,7 @@ export function createHeartbeatScheduling(
+       return;
+     }
+ 
+-    await enqueueWakeup(input.claimed.assigneeAgentId!, {
++    const wake = await enqueueWakeup(input.claimed.assigneeAgentId!, {
+       source: "automation",
+       triggerDetail: "system",
+       reason: "issue_monitor_recovery",
+@@ -442,6 +442,50 @@ export function createHeartbeatScheduling(
+       ),
+     });
+ 
++    if (!wake) {
++      await logActivity(db, {
++        companyId: input.claimed.companyId,
++        actorType: input.actorType,
++        actorId: input.actorId,
++        agentId: input.agentId,
++        runId: input.runId,
++        action: "issue.monitor_recovery_wake_skipped",
++        entityType: "issue",
++        entityId: input.claimed.id,
++        details: {
++          ...details,
++          disposition: "skipped",
++          reason: "recovery_wake_not_admitted",
++        },
++      });
++      await db.insert(issueComments).values({
++        companyId: input.claimed.companyId,
++        issueId: input.claimed.id,
++        body: `${monitorRecoveryComment({
++          issue: input.claimed,
++          clearReason: input.clearReason,
++          recoveryPolicy: "escalate_to_board",
++          nextAttemptCount: input.nextAttemptCount,
++        })}\n\nThe automatic owner wake was not admitted, so this issue is escalated to the board.`,
++      });
++      await logActivity(db, {
++        companyId: input.claimed.companyId,
++        actorType: input.actorType,
++        actorId: input.actorId,
++        agentId: input.agentId,
++        runId: input.runId,
++        action: "issue.monitor_escalated_to_board",
++        entityType: "issue",
++        entityId: input.claimed.id,
++        details: {
++          ...details,
++          fallbackFromRecoveryPolicy: input.recoveryPolicy,
++          reason: "recovery_wake_not_admitted",
++        },
++      });
++      return;
++    }
++
+     await logActivity(db, {
+       companyId: input.claimed.companyId,
+       actorType: input.actorType,
+@@ -451,7 +495,12 @@ export function createHeartbeatScheduling(
+       action: "issue.monitor_recovery_wake_queued",
+       entityType: "issue",
+       entityId: input.claimed.id,
+-      details,
++      details: {
++        ...details,
++        disposition: "queued",
++        recoveryRunId: wake.id,
++        recoveryWakeupRequestId: wake.wakeupRequestId ?? null,
++      },
+     });
+   }
+ 
+diff --git a/server/src/services/issues.ts b/server/src/services/issues.ts
+index 65561cfd..4056ff63 100644
+--- a/server/src/services/issues.ts
++++ b/server/src/services/issues.ts
+@@ -169,6 +169,7 @@ import {
+   isChildCompletionWakeContext,
+   isDispositionRepairWakeContext,
+   isExternalChatPresentationContext,
++  isMonitorRecoveryWakeContext,
+   isScheduledMonitorWakeContext,
+   LEGACY_WITHHELD_RUN_COMMENT,
+   projectHistoricalHeartbeatRunComment,
+@@ -1831,17 +1832,25 @@ async function resolveChatOriginPublicationBindingsDetailedInternal(
+     }
+ 
+     // Preserve chat origin across scheduled issue-monitor wakes
+-    // (`issue_monitor_due`). Require a matching durable automation wakeup row
+-    // and resolve strictly through the issue's durable `chat_channel` binding.
+-    if (isScheduledMonitorWakeContext(snapshot)) {
++    // (`issue_monitor_due`) and status-only monitor recovery wakes
++    // (`issue_monitor_recovery`). Require a matching durable automation wakeup
++    // row and resolve strictly through the issue's durable `chat_channel` binding.
++    const isMonitorRecoveryOrigin = isMonitorRecoveryWakeContext(snapshot);
++    if (isScheduledMonitorWakeContext(snapshot) || isMonitorRecoveryOrigin) {
++      const targetReason = isMonitorRecoveryOrigin
++        ? "issue_monitor_recovery"
++        : "issue_monitor_due";
++      const keyPrefix = isMonitorRecoveryOrigin
++        ? `issue-monitor-recovery:${issueId}:%`
++        : `issue-monitor:${issueId}:%`;
+       const monitorWakeReasonFilter = or(
+-        eq(agentWakeupRequests.reason, "issue_monitor_due"),
++        eq(agentWakeupRequests.reason, targetReason),
+         and(
+           inArray(agentWakeupRequests.reason, [
+             "issue_execution_deferred",
+             "issue_execution_promoted",
+           ]),
+-          sql`${agentWakeupRequests.payload}->'_paperclipWakeContext'->>'wakeReason' = 'issue_monitor_due'`,
++          sql`${agentWakeupRequests.payload}->'_paperclipWakeContext'->>'wakeReason' = ${targetReason}`,
+         ),
+         eq(agentWakeupRequests.reason, "issue_execution_same_name"),
+       );
+@@ -1857,8 +1866,11 @@ async function resolveChatOriginPublicationBindingsDetailedInternal(
+             eq(agentWakeupRequests.triggerDetail, "system"),
+             monitorWakeReasonFilter,
+             ne(agentWakeupRequests.status, "skipped"),
+-            like(agentWakeupRequests.idempotencyKey, `issue-monitor:${issueId}:%`),
++            like(agentWakeupRequests.idempotencyKey, keyPrefix),
+             sql`${agentWakeupRequests.payload}->>'issueId' = ${issueId}`,
++            isMonitorRecoveryOrigin
++              ? sql`${agentWakeupRequests.payload}->>'recoveryIntent' = 'status_only'`
++              : undefined,
+           ),
+         )
+         .limit(1);

@@ -4,6 +4,13 @@
 
 The owner must approve the first public release.
 
+- Bump `wcmatch` from `12.0.4` to `13.0` in `requirements.lock` for `CVE-2026-141598`
+  and refresh the pinned check image digests.
+- Update the Paperclip image with on-demand Dashboard leasing, worker parking hooks, and
+  blocked-dependency recovery checks so scheduled follow-ups and status-update recovery
+  turns still wake when dependencies block normal work, alert the board if Paperclip
+  skips a wake request, and confirm recorded wake provenance before posting a
+  consolidated report to Zulip.
 - Add `forge.access` rules for teams that work in more than one Forgejo repository. Give
   agents developer or reviewer access by staffing role or identity. Campo checks and
   saves one credential for the approved repositories before it removes the old one.
