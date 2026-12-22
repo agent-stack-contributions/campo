@@ -5,7 +5,16 @@ from unittest.mock import Mock, call
 
 import pytest
 
-from control_plane.sandbox import lead_access, team
+from control_plane.sandbox import (
+    board,
+    delivery,
+    guest,
+    install,
+    lead_access,
+    repository_access,
+    team,
+    tool_delivery,
+)
 
 
 @pytest.mark.parametrize(
@@ -310,3 +319,33 @@ def test_api_call_parses_429_headers_through_sign_in_paperclip(monkeypatch):
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+def test_apply_restores_lead_access_after_board_setup(tmp_path, monkeypatch):
+    private = tmp_path / "private"
+    (private / "team").mkdir(parents=True)
+    (private / "team" / team.POLICY).write_text("{}")
+    lead_env = {}
+    endpoints = []
+
+    def enroll(_directory, forge, _repository):
+        endpoints.append(forge.origin)
+        lead_env["forgejo"] = "restored"
+
+    monkeypatch.setattr(install, "PRIVATE", private)
+    monkeypatch.setattr(guest, "model_only", lambda _request: None)
+    monkeypatch.setattr(guest, "inventory", lambda: {})
+    monkeypatch.setattr(guest, "tools_for", lambda _root: tmp_path)
+    monkeypatch.setattr(repository_access, "aliases", lambda _directory: set())
+    # Board setup recreates the lead and rewrites its .env.
+    monkeypatch.setattr(board, "configure", lambda *_args: lead_env.clear())
+    monkeypatch.setattr(team, "admitted_repository", lambda _directory: "app")
+    monkeypatch.setattr(lead_access, "enroll", enroll)
+    monkeypatch.setattr(tool_delivery, "reconcile", lambda *_args: None)
+    monkeypatch.setattr(delivery, "apply_guest", lambda *_args: None)
+    lead_env["forgejo"] = "before-apply"
+
+    guest.apply_sandbox("model", {"ports": {"forgejo": 33689}, "board": True})
+
+    assert lead_env == {"forgejo": "restored"}
+    assert endpoints == ["http://127.0.0.1:33689"]

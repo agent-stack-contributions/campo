@@ -4,6 +4,8 @@
 
 The owner must approve the first public release.
 
+- Keep the standing lead's Forgejo access when `campo sandbox apply` sets up the board.
+  Before, the lead could stay without its credential until the next automatic repair.
 - Wait for Zulip to become healthy before recreating workers during sandbox upgrades.
 - Limit each sandbox worker to 1536 MiB and 512 tasks by default. Wait for workers to
   finish their runs before you run `campo sandbox apply`. The first apply after this

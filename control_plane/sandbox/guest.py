@@ -487,6 +487,11 @@ def apply_sandbox(
     current = inventory()
     if request.get("board") or (install.PRIVATE / board.ENABLED).is_file():
         board.configure(request.get("board", False), current, tools_for(install.ROOT))
+        # Board setup can rewrite the lead .env, dropping the Forgejo token.
+        with team.deployment_lock(install.PRIVATE):
+            lead_access.re_enroll(
+                install.PRIVATE, f"http://127.0.0.1:{request['ports']['forgejo']}"
+            )
     tool_delivery.reconcile(install.PRIVATE, request)
     delivery.apply_guest(request, install.PRIVATE, current)
 
