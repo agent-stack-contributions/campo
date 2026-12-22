@@ -4,12 +4,12 @@
 # verified build (components/build/build.sh check TAG). Until an operator
 # records them, both stay "unbuilt" and the campo-check tree check exits 3.
 check_image:
-  image_id: sha256:30bd9f6cee1b58bb610d2077cdc0d3e5412f50fb3e703baefed64eaf920567e5
-  tree: sha256:aac7132756891adb49eeed5a6915f003ba300163dc702b26ba0ef46274298649
+  image_id: sha256:54d78208d4eab3d035b27194baceefe05f159e2bb10ccf2a6d36ef22df1d9d61
+  tree: sha256:c94edec4f29e5c68d787da8a1eb65c0702c2b9cca2a193da7146b0fba586e36d
   inputs:
     mise.toml: sha256:176cf636e11228e78a5d2ec042f5d762549b2a89c20cad6bf3072b37014d48f0
     mise.lock: sha256:8626dc5406b714f9cdcc1e24a1207eb86992bb282a52fa3e93aceb9f905dd888
-    requirements.lock: sha256:85a7673c083bf70b6a380bcc1b7db4ec6988857d6f1731c6e8d0248990517fa8
+    requirements.lock: sha256:4dbda527a0aa3d2dcadbf97a3109e9d94ad3895e96d97444291a9ae1f3680d69
     requirements-sandbox.txt: sha256:c1d84b80db8e5d2ab59e5f589b400ff6caf993125568b138a1428322f93712a9
     requirements-dev.txt: sha256:8178b75cb085065e3cb21405154a906be51ca7c4c02939bd93bc79ac9d9606cc
     package.json: sha256:71eb6470a3fb6fcf4b6b5512037401fc30783f21fbbb99653f134144ee2547ff
