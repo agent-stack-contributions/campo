@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from control_plane.sandbox import (
     board_chat,
     install,
+    lead_access,
     managed_models,
     models,
     organization,
@@ -32,6 +33,20 @@ SECRETARY_RECORD = "board-secretary.json"
 SECRETARY_NAME = "Board Secretary"
 LEAD = "chief-of-staff"
 ENABLED = "board-enabled"
+
+
+def apply(
+    requested: bool, inventory: dict[str, Any], tools: Path, forge_port: int
+) -> None:
+    """Set up or remove the board, then restore the lead's Forgejo access."""
+    try:
+        configure(requested, inventory, tools)
+    finally:
+        # Setup can rewrite the lead .env and then fail, so restore it either way.
+        # Removing the board leaves that file alone.
+        if requested:
+            with team.deployment_lock(install.PRIVATE):
+                lead_access.re_enroll(install.PRIVATE, f"http://127.0.0.1:{forge_port}")
 
 
 def configure(requested: bool, inventory: dict[str, Any], tools: Path) -> None:
