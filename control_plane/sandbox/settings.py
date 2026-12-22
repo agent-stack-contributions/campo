@@ -449,6 +449,14 @@ def export(state: dict[str, Any]) -> dict[str, Any]:
 
     config = applied(state)
     export_models(config)
+    parking = config.get("worker_parking", {})
+    if parking.get("automatic"):
+        # Leave `enabled` out, so reloading the export keeps it a default.
+        config["worker_parking"] = {
+            key: value
+            for key, value in parking.items()
+            if key not in ("enabled", "automatic")
+        }
     if isinstance(config.get("routing"), dict):
         config["routing"] = _export_routing(config["routing"])
     return config

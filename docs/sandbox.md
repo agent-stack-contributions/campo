@@ -483,14 +483,20 @@ together can still exhaust the VM.
 
 Managed Hermes sandboxes park idle workers by default when `agent_approvals` is `off`.
 Campo checks the running Paperclip image against the published build for this release.
-If the build is missing or the image does not match, the install or apply fails with
-parking disabled. Use the matching image or set `worker_parking: {enabled: false}` and
-run `campo sandbox apply` again.
+If the build is missing or the image doesn't match and you haven't set `enabled`, Campo
+warns you, leaves parking off and finishes the apply. Apply again with the matching
+image to turn it on.
+
+If you set `enabled: true`, the same problem stops the apply. Use the matching image and
+apply the same file again. A first install can't switch to a changed file. To change it,
+destroy the incomplete VM and install again.
+
+A release without worker parking still applies if you haven't turned parking on.
 
 After 15 idle minutes, Paperclip can stop workers outside the warm pool. This pool keeps
-the most recently used workers running to avoid delays on their next turn. Its default
-size depends on `vm.memory_gib`: 2 workers up to 16 GiB, 4 from 17 through 24 GiB and 6
-above 24 GiB. To park every eligible idle worker, set `warm` to zero:
+the workers you used last running to avoid delays on their next turn. Its default size
+depends on `vm.memory_gib`: 2 workers up to 16 GiB, 4 from 17 through 24 GiB and 6 above
+24 GiB. To park every eligible idle worker, set `warm` to zero:
 
 ```yaml
 worker_parking:
