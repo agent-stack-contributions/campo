@@ -1,9 +1,9 @@
 diff --git a/server/src/__tests__/monitor-blocked-dependency-recovery.test.ts b/server/src/__tests__/monitor-blocked-dependency-recovery.test.ts
 new file mode 100644
-index 00000000..c4859802
+index 00000000..4b2cc3b1
 --- /dev/null
 +++ b/server/src/__tests__/monitor-blocked-dependency-recovery.test.ts
-@@ -0,0 +1,742 @@
+@@ -0,0 +1,913 @@
 +import { randomUUID } from "node:crypto";
 +import {
 +  activityLog,
@@ -178,7 +178,168 @@ index 00000000..c4859802
 +          type: "blocks",
 +        },
 +      ]);
-+      return { company: company!, lead: lead!, parent: parent!, releaseHold: releaseHold!, timeoutAt };
++      return { company: company!, lead: lead!, parent: parent!, releaseHold: releaseHold!, dueAt, timeoutAt };
++    }
++
++    async function seedChatOriginForIssue(
++      f: Awaited<ReturnType<typeof seedTwoChildBlockedParent>>,
++    ) {
++      const endpointId = randomUUID();
++      const connectionId = randomUUID();
++      const applicationId = randomUUID();
++      const resourceId = randomUUID();
++      const conversationId = randomUUID();
++      const principalId = randomUUID();
++      const deliveryId = randomUUID();
++      const commentId = randomUUID();
++      const originRunId = randomUUID();
++      const userId = "owner-user";
++      const provider = "zulip";
++
++      await db
++        .insert(authUsers)
++        .values({
++          id: userId,
++          name: "Owner",
++          email: "owner@example.com",
++          createdAt: f.dueAt,
++          updatedAt: f.dueAt,
++        })
++        .onConflictDoNothing();
++      await db
++        .insert(companyMemberships)
++        .values({
++          companyId: f.company.id,
++          principalType: "user",
++          principalId: userId,
++          status: "active",
++          membershipRole: "owner",
++        })
++        .onConflictDoNothing();
++      await db
++        .update(issues)
++        .set({ createdByUserId: userId })
++        .where(eq(issues.id, f.parent.id));
++      await db.insert(toolApplications).values({
++        id: applicationId,
++        companyId: f.company.id,
++        applicationKey: `chat:${provider}:${endpointId}`,
++        name: "Zulip",
++        type: "chat",
++        status: "active",
++      });
++      await db.insert(toolConnections).values({
++        id: connectionId,
++        companyId: f.company.id,
++        applicationId,
++        name: "Zulip",
++        uid: `chat-${provider}-${endpointId}`,
++        connectionPurpose: "channel",
++        transport: "chat_sdk",
++        status: "active",
++        enabled: true,
++      });
++      await db.insert(chatEndpoints).values({
++        id: endpointId,
++        companyId: f.company.id,
++        connectionId,
++        provider,
++        publicId: randomUUID(),
++        assignedAgentId: f.lead.id,
++        status: "active",
++        providerAccountId: "realm-1",
++        allowUnlinkedPeople: false,
++      });
++      await db.insert(chatEndpointResources).values({
++        id: resourceId,
++        companyId: f.company.id,
++        endpointId,
++        type: "channel",
++        providerResourceId: "stream-1",
++        label: "#campo",
++        availability: "available",
++        enabled: true,
++      });
++      await db.insert(chatConversations).values({
++        id: conversationId,
++        companyId: f.company.id,
++        endpointId,
++        resourceId,
++        issueId: f.parent.id,
++        externalConversationId: "stream-1",
++        externalThreadId: "topic-1",
++        externalLabel: "Recovery topic",
++        sessionGeneration: 1,
++        state: "active",
++      });
++      await db.insert(chatExternalPrincipals).values({
++        id: principalId,
++        companyId: f.company.id,
++        provider,
++        providerAccountId: "realm-1",
++        externalId: "zulip-user-1",
++        kind: "user",
++      });
++      await db.insert(chatIdentityLinks).values({
++        companyId: f.company.id,
++        endpointId,
++        principalId,
++        paperclipUserId: userId,
++        status: "linked",
++      });
++      await db.insert(issueComments).values({
++        id: commentId,
++        companyId: f.company.id,
++        issueId: f.parent.id,
++        authorType: "user",
++        authorUserId: userId,
++        body: "Please report status when done.",
++      });
++      await db.insert(chatDeliveries).values({
++        id: deliveryId,
++        companyId: f.company.id,
++        endpointId,
++        conversationId,
++        principalId,
++        providerEventId: "zulip-evt-1",
++        deduplicationKey: "zulip-evt-1",
++        eventKind: "message",
++        normalizedEvent: {},
++        state: "processed",
++        attempts: 1,
++        processedAt: new Date(),
++      });
++      await db.insert(chatMessageLinks).values({
++        companyId: f.company.id,
++        endpointId,
++        conversationId,
++        deliveryId,
++        commentId,
++        providerMessageId: "zulip-msg-1",
++        direction: "inbound",
++      });
++      await db
++        .update(issues)
++        .set({
++          originKind: "chat_channel",
++          originId: `${endpointId}:topic-1:1`,
++        })
++        .where(eq(issues.id, f.parent.id));
++      await db.insert(heartbeatRuns).values({
++        id: originRunId,
++        companyId: f.company.id,
++        agentId: f.lead.id,
++        status: "succeeded",
++        invocationSource: "automation",
++        triggerDetail: "system",
++        createdAt: new Date("2026-12-22T12:00:00.000Z"),
++        contextSnapshot: {
++          issueId: f.parent.id,
++          source: "chat:zulip",
++          wakeCommentId: commentId,
++        },
++      });
++      return { endpointId, conversationId, commentId, userId };
 +    }
 +
 +    it("keeps issue_monitor_due and issue_monitor_recovery wait rows distinct", async () => {
@@ -504,150 +665,11 @@ index 00000000..c4859802
 +
 +    it("resolves chat origin bindings for status-only monitor recovery only with durable automation wake provenance", async () => {
 +      const f = await seedTwoChildBlockedParent();
-+      const endpointId = randomUUID();
-+      const connectionId = randomUUID();
-+      const applicationId = randomUUID();
-+      const resourceId = randomUUID();
-+      const conversationId = randomUUID();
-+      const principalId = randomUUID();
-+      const deliveryId = randomUUID();
-+      const commentId = randomUUID();
-+      const originRunId = randomUUID();
++      const { endpointId, conversationId } = await seedChatOriginForIssue(f);
 +      const recoveryRunId = randomUUID();
 +      const unbackedRunId = randomUUID();
 +      const missingIntentRunId = randomUUID();
-+      const userId = "owner-user";
-+      const provider = "zulip";
-+
-+      await db.insert(toolApplications).values({
-+        id: applicationId,
-+        companyId: f.company.id,
-+        applicationKey: `chat:${provider}:${endpointId}`,
-+        name: "Zulip",
-+        type: "chat",
-+        status: "active",
-+      });
-+      await db.insert(toolConnections).values({
-+        id: connectionId,
-+        companyId: f.company.id,
-+        applicationId,
-+        name: "Zulip",
-+        uid: `chat-${provider}-${endpointId}`,
-+        connectionPurpose: "channel",
-+        transport: "chat_sdk",
-+        status: "active",
-+        enabled: true,
-+      });
-+      await db.insert(chatEndpoints).values({
-+        id: endpointId,
-+        companyId: f.company.id,
-+        connectionId,
-+        provider,
-+        publicId: randomUUID(),
-+        assignedAgentId: f.lead.id,
-+        status: "active",
-+        providerAccountId: "realm-1",
-+        allowUnlinkedPeople: false,
-+      });
-+      await db.insert(chatEndpointResources).values({
-+        id: resourceId,
-+        companyId: f.company.id,
-+        endpointId,
-+        type: "channel",
-+        providerResourceId: "stream-1",
-+        label: "#campo",
-+        availability: "available",
-+        enabled: true,
-+      });
-+      await db.insert(chatConversations).values({
-+        id: conversationId,
-+        companyId: f.company.id,
-+        endpointId,
-+        resourceId,
-+        issueId: f.parent.id,
-+        externalConversationId: "stream-1",
-+        externalThreadId: "topic-1",
-+        externalLabel: "Recovery topic",
-+        sessionGeneration: 1,
-+        state: "active",
-+      });
-+      await db.insert(chatExternalPrincipals).values({
-+        id: principalId,
-+        companyId: f.company.id,
-+        provider,
-+        providerAccountId: "realm-1",
-+        externalId: "zulip-user-1",
-+        kind: "user",
-+      });
-+      await db.insert(chatIdentityLinks).values({
-+        companyId: f.company.id,
-+        endpointId,
-+        principalId,
-+        paperclipUserId: userId,
-+        status: "linked",
-+      });
-+      await db.insert(companyMemberships).values({
-+        companyId: f.company.id,
-+        principalType: "user",
-+        principalId: userId,
-+        status: "active",
-+        membershipRole: "member",
-+      });
-+      await db.insert(issueComments).values({
-+        id: commentId,
-+        companyId: f.company.id,
-+        issueId: f.parent.id,
-+        authorType: "user",
-+        authorUserId: userId,
-+        body: "Please report status when done.",
-+      });
-+      await db.insert(chatDeliveries).values({
-+        id: deliveryId,
-+        companyId: f.company.id,
-+        endpointId,
-+        conversationId,
-+        principalId,
-+        providerEventId: "zulip-evt-1",
-+        deduplicationKey: "zulip-evt-1",
-+        eventKind: "message",
-+        normalizedEvent: {},
-+        state: "processed",
-+        attempts: 1,
-+        processedAt: new Date(),
-+      });
-+      await db.insert(chatMessageLinks).values({
-+        companyId: f.company.id,
-+        endpointId,
-+        conversationId,
-+        deliveryId,
-+        commentId,
-+        providerMessageId: "zulip-msg-1",
-+        direction: "inbound",
-+      });
-+      await db
-+        .update(issues)
-+        .set({
-+          originKind: "chat_channel",
-+          originId: `${endpointId}:topic-1:1`,
-+        })
-+        .where(eq(issues.id, f.parent.id));
-+
-+      const earlier = new Date("2026-12-22T12:00:00.000Z");
 +      const later = new Date("2026-12-22T14:25:00.000Z");
-+      await db.insert(heartbeatRuns).values({
-+        id: originRunId,
-+        companyId: f.company.id,
-+        agentId: f.lead.id,
-+        status: "succeeded",
-+        invocationSource: "automation",
-+        triggerDetail: "system",
-+        createdAt: earlier,
-+        contextSnapshot: {
-+          issueId: f.parent.id,
-+          source: "chat:zulip",
-+          wakeCommentId: commentId,
-+        },
-+      });
 +
 +      const statusOnlyContext = withRecoveryContext(
 +        {
@@ -743,6 +765,155 @@ index 00000000..c4859802
 +          missingIntentRunId,
 +        ),
 +      ).toEqual([]);
++    });
++
++    it("wires real tickTimers -> heartbeatService.wakeup -> resolveChatOriginPublicationBindings for issue_monitor_due on a blocked issue", async () => {
++      const f = await seedTwoChildBlockedParent();
++      const { endpointId, conversationId } = await seedChatOriginForIssue(f);
++      const hb = heartbeatService(db);
++      try {
++        await hb.tickTimers(new Date(f.dueAt.getTime() + 5_000));
++
++        const wakeRows = await db
++          .select()
++          .from(agentWakeupRequests)
++          .where(
++            and(
++              eq(agentWakeupRequests.companyId, f.company.id),
++              eq(agentWakeupRequests.reason, "issue_monitor_due"),
++            ),
++          );
++        expect(wakeRows).toHaveLength(1);
++        const wakeRow = wakeRows[0]!;
++        expect(wakeRow.source).toBe("automation");
++        expect(wakeRow.triggerDetail).toBe("system");
++        expect(wakeRow.status).not.toBe("skipped");
++        expect(
++          wakeRow.idempotencyKey?.startsWith(`issue-monitor:${f.parent.id}:`),
++        ).toBe(true);
++        expect(wakeRow.runId).toBeTruthy();
++
++        const [runRow] = await db
++          .select()
++          .from(heartbeatRuns)
++          .where(eq(heartbeatRuns.id, wakeRow.runId!));
++        expect(runRow?.contextSnapshot).toMatchObject({
++          issueId: f.parent.id,
++          source: "issue.monitor",
++          wakeReason: "issue_monitor_due",
++        });
++
++        const [parentRow] = await db
++          .select()
++          .from(issues)
++          .where(eq(issues.id, f.parent.id));
++        expect(parentRow?.monitorNextCheckAt).toBeNull();
++        expect(parentRow?.monitorAttemptCount).toBe(1);
++
++        const bindings = await resolveChatOriginPublicationBindings(
++          db,
++          f.company.id,
++          f.parent.id,
++          wakeRow.runId!,
++        );
++        expect(bindings).toHaveLength(1);
++        expect(bindings[0]).toMatchObject({
++          endpointId,
++          conversationId,
++        });
++
++        await hb.cancelRun(wakeRow.runId!);
++      } finally {
++        await hb.drainActiveRunExecutions();
++      }
++    });
++
++    it("wires real tickTimers -> heartbeatService.wakeup -> resolveChatOriginPublicationBindings for issue_monitor_recovery after timeout on a blocked issue", async () => {
++      const f = await seedTwoChildBlockedParent();
++      const { endpointId, conversationId } = await seedChatOriginForIssue(f);
++      const hb = heartbeatService(db);
++      try {
++        await hb.tickTimers(new Date(f.timeoutAt.getTime() + 12_000));
++
++        const [parentRow] = await db
++          .select()
++          .from(issues)
++          .where(eq(issues.id, f.parent.id));
++        expect(parentRow?.monitorNextCheckAt).toBeNull();
++
++        const wakeRows = await db
++          .select()
++          .from(agentWakeupRequests)
++          .where(
++            and(
++              eq(agentWakeupRequests.companyId, f.company.id),
++              eq(agentWakeupRequests.reason, "issue_monitor_recovery"),
++            ),
++          );
++        expect(wakeRows).toHaveLength(1);
++        const wakeRow = wakeRows[0]!;
++        expect(wakeRow.source).toBe("automation");
++        expect(wakeRow.triggerDetail).toBe("system");
++        expect(wakeRow.status).not.toBe("skipped");
++        expect(
++          wakeRow.idempotencyKey?.startsWith(
++            `issue-monitor-recovery:${f.parent.id}:timeout_exceeded:`,
++          ),
++        ).toBe(true);
++        expect(wakeRow.payload).toMatchObject({
++          issueId: f.parent.id,
++          recoveryIntent: "status_only",
++        });
++        expect(wakeRow.runId).toBeTruthy();
++
++        const [runRow] = await db
++          .select()
++          .from(heartbeatRuns)
++          .where(eq(heartbeatRuns.id, wakeRow.runId!));
++        expect(runRow?.contextSnapshot).toMatchObject({
++          issueId: f.parent.id,
++          source: "issue.monitor.recovery",
++          wakeReason: "issue_monitor_recovery",
++          recoveryIntent: "status_only",
++        });
++
++        const events = await db
++          .select()
++          .from(activityLog)
++          .where(
++            and(
++              eq(activityLog.companyId, f.company.id),
++              eq(activityLog.entityId, f.parent.id),
++            ),
++          );
++        const actions = events.map((row) => row.action);
++        const queuedEvent = events.find(
++          (row) => row.action === "issue.monitor_recovery_wake_queued",
++        );
++        expect(queuedEvent?.details).toMatchObject({
++          disposition: "queued",
++          recoveryRunId: wakeRow.runId,
++          recoveryWakeupRequestId: wakeRow.id,
++        });
++        expect(actions).not.toContain("issue.monitor_recovery_wake_skipped");
++        expect(actions).not.toContain("issue.monitor_escalated_to_board");
++
++        const bindings = await resolveChatOriginPublicationBindings(
++          db,
++          f.company.id,
++          f.parent.id,
++          wakeRow.runId!,
++        );
++        expect(bindings).toHaveLength(1);
++        expect(bindings[0]).toMatchObject({
++          endpointId,
++          conversationId,
++        });
++
++        await hb.cancelRun(wakeRow.runId!);
++      } finally {
++        await hb.drainActiveRunExecutions();
++      }
 +    });
 +  },
 +);

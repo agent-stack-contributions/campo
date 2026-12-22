@@ -489,6 +489,45 @@ try {
   const selects = dbState.selects;
   await sweepHermesWorkerParking(db, now);
   assert.equal(dbState.selects, selects);
+
+  // An already-parked never-run worker must not reset idleSince or steal a warm slot.
+  const savedRows = dbState.rows;
+  const savedActivity = dbState.activity;
+  const savedActive = dbState.active;
+  try {
+    resetState();
+    const parkedWarmState = workerParkingState();
+    policy({ enabled: true, pinned_ports: [], warm: 1, idle_minutes: 15 });
+    dbState.rows = [worker("neverrun", 10020), worker("warmworker", 10021)];
+    dbState.activity = { warmworker: { run: new Date(now).toISOString() } };
+    dbState.active = {};
+    parked.length = 0;
+    parkReply = "ready\n";
+
+    await sweepHermesWorkerParking(db, now);
+    await settle(parkedWarmState);
+    assert.deepEqual(parked, []);
+    assert.equal(parkedWarmState.idleSince[10020], now);
+
+    dbState.activity.warmworker = { run: new Date(now + 300_000).toISOString() };
+    await sweepHermesWorkerParking(db, now + 960_000);
+    await settle(parkedWarmState);
+    assert.deepEqual(parked, ["park 10020\n"]);
+    assert.equal(parkedWarmState.parked[10020], true);
+    assert.equal(parkedWarmState.idleSince[10020], undefined);
+
+    await sweepHermesWorkerParking(db, now + 1_500_000);
+    await settle(parkedWarmState);
+    assert.deepEqual(parked, ["park 10020\n"]);
+    assert.equal(parkedWarmState.parked[10020], true);
+    assert.equal(parkedWarmState.idleSince[10020], undefined);
+    assert.equal(parkedWarmState.lastSeen[10020], undefined);
+    assert.equal(parkedWarmState.parked[10021], undefined);
+  } finally {
+    dbState.rows = savedRows;
+    dbState.activity = savedActivity;
+    dbState.active = savedActive;
+  }
 } finally {
   Object.defineProperty(process, "uptime", { configurable: true, value: realUptime });
   await new Promise((resolve) => parkServer.close(resolve));
@@ -538,38 +577,87 @@ try {
 }
 
 // execute() must fall through to executeRun on HTTP 401/403 from /health
-// instead of wrapping auth failures as transient_upstream worker unavailability.
+// instead of wrapping auth failures as transient_upstream worker unavailability,
+// and must delegate disallowed remote plain-HTTP or non-HTTP endpoints straight
+// to executeRun without contacting the capacity socket or /health.
 {
   const executeFnMatch = executeSource.match(
     /export async function execute\([\s\S]*\n}/,
   );
   assert(executeFnMatch, "execute not found in patched execute.ts");
-  for (const authStatus of [401, 403]) {
-    let executedRun = 0;
-    let ended = 0;
-    const executeFn = new Function(
+  const isLoopback = (hostname) => {
+    const value = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    return (
+      value === "localhost" ||
+      value === "::1" ||
+      value === "0:0:0:0:0:0:0:1" ||
+      value === "127.0.0.1" ||
+      /^127(?:\.\d{1,3}){3}$/.test(value)
+    );
+  };
+  const normalizeBaseUrl = (value) => {
+    try {
+      const url = new URL(value);
+      if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+      url.pathname = url.pathname.replace(/\/+$/, "");
+      url.search = "";
+      url.hash = "";
+      return url;
+    } catch {
+      return null;
+    }
+  };
+  const isRemotePlainHttp = (url) =>
+    url.protocol === "http:" && !isLoopback(url.hostname);
+  const allowsInsecureRemoteHttp = (config) => {
+    const value = config.dangerouslyAllowInsecureRemoteHttp;
+    if (typeof value === "boolean") return value;
+    if (typeof value === "string") {
+      return ["1", "true", "yes", "on"].includes(value.trim().toLowerCase());
+    }
+    return false;
+  };
+  const makeExecute = (deps) =>
+    new Function(
       "workerParkingPort",
+      "normalizeBaseUrl",
+      "isRemotePlainHttp",
+      "allowsInsecureRemoteHttp",
       "beginHermesWorkerDispatch",
       "endHermesWorkerDispatch",
       "waitForHermesWorkerHealth",
       "executeRun",
       `${stripTypeScriptTypes(executeFnMatch[0].replace(/^export /, ""))}\nreturn execute;`,
     )(
-      () => 18642,
-      async () => true,
-      () => {
+      deps.workerParkingPort ?? workerParkingPort,
+      normalizeBaseUrl,
+      isRemotePlainHttp,
+      allowsInsecureRemoteHttp,
+      deps.begin,
+      deps.end,
+      deps.wait,
+      deps.run,
+    );
+
+  for (const authStatus of [401, 403]) {
+    let executedRun = 0;
+    let ended = 0;
+    const executeFn = makeExecute({
+      workerParkingPort: () => 18642,
+      begin: async () => true,
+      end: () => {
         ended += 1;
       },
-      async () => {
+      wait: async () => {
         throw new Error(
           `Hermes worker /health rejected the API key (HTTP ${authStatus})`,
         );
       },
-      async () => {
+      run: async () => {
         executedRun += 1;
         return { exitCode: 1, errorFamily: "auth", errorCode: `http_${authStatus}` };
       },
-    );
+    });
     const result = await executeFn({
       config: {
         managedProfile: true,
@@ -585,29 +673,22 @@ try {
   }
   let endedOnTransient = 0;
   let ranOnTransient = 0;
-  const executeTransient = new Function(
-    "workerParkingPort",
-    "beginHermesWorkerDispatch",
-    "endHermesWorkerDispatch",
-    "waitForHermesWorkerHealth",
-    "executeRun",
-    `${stripTypeScriptTypes(executeFnMatch[0].replace(/^export /, ""))}\nreturn execute;`,
-  )(
-    () => 18642,
-    async () => true,
-    () => {
+  const executeTransient = makeExecute({
+    workerParkingPort: () => 18642,
+    begin: async () => true,
+    end: () => {
       endedOnTransient += 1;
     },
-    async () => {
+    wait: async () => {
       throw new Error(
         "Hermes worker /health did not answer within 900 s (ECONNREFUSED)",
       );
     },
-    async () => {
+    run: async () => {
       ranOnTransient += 1;
       return { exitCode: 0 };
     },
-  );
+  });
   const transient = await executeTransient({
     config: {
       managedProfile: true,
@@ -620,6 +701,112 @@ try {
   assert.equal(endedOnTransient, 1);
   assert.equal(transient.errorFamily, "transient_upstream");
   assert.equal(transient.errorCode, "hermes_gateway_worker_unavailable");
+
+  // Remote plain HTTP without escape hatch delegates straight to executeRun.
+  let deniedBegin = 0;
+  let deniedWait = 0;
+  let deniedEnd = 0;
+  let deniedRun = 0;
+  const executeDenied = makeExecute({
+    begin: async () => {
+      deniedBegin += 1;
+      return true;
+    },
+    wait: async () => {
+      deniedWait += 1;
+    },
+    end: () => {
+      deniedEnd += 1;
+    },
+    run: async () => {
+      deniedRun += 1;
+      return { exitCode: 1, errorCode: "hermes_gateway_plain_http_remote_denied" };
+    },
+  });
+  const denied = await executeDenied({
+    config: {
+      managedProfile: true,
+      apiBaseUrl: "http://hermes.example.com:18642",
+      apiKey: "secret-key",
+    },
+    onLog: () => {},
+  });
+  assert.equal(deniedBegin, 0);
+  assert.equal(deniedWait, 0);
+  assert.equal(deniedEnd, 0);
+  assert.equal(deniedRun, 1);
+  assert.equal(denied.errorCode, "hermes_gateway_plain_http_remote_denied");
+
+  // Same remote plain-HTTP URL with explicit escape hatch uses ensure + /health.
+  let escapedBegin = 0;
+  let escapedWait = 0;
+  let escapedEnd = 0;
+  let escapedRun = 0;
+  const executeEscaped = makeExecute({
+    begin: async () => {
+      escapedBegin += 1;
+      return true;
+    },
+    wait: async () => {
+      escapedWait += 1;
+    },
+    end: () => {
+      escapedEnd += 1;
+    },
+    run: async () => {
+      escapedRun += 1;
+      return { exitCode: 0 };
+    },
+  });
+  const escaped = await executeEscaped({
+    config: {
+      managedProfile: true,
+      apiBaseUrl: "http://hermes.example.com:18642",
+      apiKey: "secret-key",
+      dangerouslyAllowInsecureRemoteHttp: true,
+    },
+    onLog: () => {},
+  });
+  assert.equal(escapedBegin, 1);
+  assert.equal(escapedWait, 1);
+  assert.equal(escapedEnd, 1);
+  assert.equal(escapedRun, 1);
+  assert.equal(escaped.exitCode, 0);
+
+  // Non-HTTP URL delegates straight to executeRun without ensure or /health.
+  let ftpBegin = 0;
+  let ftpWait = 0;
+  let ftpEnd = 0;
+  let ftpRun = 0;
+  const executeFtp = makeExecute({
+    begin: async () => {
+      ftpBegin += 1;
+      return true;
+    },
+    wait: async () => {
+      ftpWait += 1;
+    },
+    end: () => {
+      ftpEnd += 1;
+    },
+    run: async () => {
+      ftpRun += 1;
+      return { exitCode: 1, errorCode: "hermes_gateway_api_base_url_invalid" };
+    },
+  });
+  const ftp = await executeFtp({
+    config: {
+      managedProfile: true,
+      apiBaseUrl: "ftp://127.0.0.1:18642",
+      apiKey: "secret-key",
+    },
+    onLog: () => {},
+  });
+  assert.equal(ftpBegin, 0);
+  assert.equal(ftpWait, 0);
+  assert.equal(ftpEnd, 0);
+  assert.equal(ftpRun, 1);
+  assert.equal(ftp.errorCode, "hermes_gateway_api_base_url_invalid");
 }
 
 console.log("worker parking runtime probes passed");

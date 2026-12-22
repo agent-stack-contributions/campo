@@ -1,5 +1,5 @@
 diff --git a/packages/adapters/hermes/src/gateway/server/execute.ts b/packages/adapters/hermes/src/gateway/server/execute.ts
-index 35f5f332..632f0022 100644
+index 35f5f332..a4800fd3 100644
 --- a/packages/adapters/hermes/src/gateway/server/execute.ts
 +++ b/packages/adapters/hermes/src/gateway/server/execute.ts
 @@ -28,6 +28,7 @@ import {
@@ -19,7 +19,7 @@ index 35f5f332..632f0022 100644
    const apiBaseUrlValue = asString(ctx.config.apiBaseUrl ?? ctx.config.url, "").trim();
    if (!apiBaseUrlValue) {
      return {
-@@ -1247,3 +1248,73 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
+@@ -1247,3 +1248,75 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
    }
    return finalResult;
  }
@@ -47,12 +47,14 @@ index 35f5f332..632f0022 100644
 +  const rawBase = typeof ctx.config.apiBaseUrl === "string" ? ctx.config.apiBaseUrl : typeof ctx.config.url === "string" ? ctx.config.url : "";
 +  const apiKey = (typeof ctx.config.apiKey === "string" && ctx.config.apiKey.trim()) ||
 +    (typeof ctx.config.token === "string" && ctx.config.token.trim()) || "";
-+  let baseUrl: URL | null = null;
-+  try { baseUrl = rawBase.trim() ? new URL(rawBase.trim()) : null; } catch { baseUrl = null; }
-+  // Missing or invalid endpoint/credentials are reported by executeRun's own
-+  // validation; skipping the wait avoids holding a dispatch for 900 s while
-+  // /health answers 401.
-+  if (!baseUrl || !apiKey) return executeRun(ctx);
++  const baseUrl = normalizeBaseUrl(rawBase.trim());
++  // Missing, invalid, or disallowed remote plain-HTTP endpoints and missing
++  // credentials are reported by executeRun's own validation; delegating early
++  // avoids contacting the capacity socket, leaking Authorization over plain
++  // HTTP, or holding a dispatch for 900 s while /health answers 401.
++  if (!baseUrl || !apiKey || (isRemotePlainHttp(baseUrl) && !allowsInsecureRemoteHttp(ctx.config))) {
++    return executeRun(ctx);
++  }
 +  let held = false;
 +  try {
 +    held = await beginHermesWorkerDispatch(port);
@@ -418,10 +420,10 @@ index 9b7768d6..6532d32c 100644
  type ReserveAttempt =
 diff --git a/server/src/services/hermes-worker-parking.ts b/server/src/services/hermes-worker-parking.ts
 new file mode 100644
-index 00000000..a719ebe5
+index 00000000..640e8739
 --- /dev/null
 +++ b/server/src/services/hermes-worker-parking.ts
-@@ -0,0 +1,202 @@
+@@ -0,0 +1,205 @@
 +import { readFile } from "node:fs/promises";
 +import { and, eq, isNull, sql } from "drizzle-orm";
 +import { agents, agentWakeupRequests, heartbeatRuns, type Db } from "@paperclipai/db";
@@ -593,6 +595,9 @@ index 00000000..a719ebe5
 +          delete state.parked[worker.port];
 +          last = now;
 +        } else {
++          // Already-parked workers without active work must not reset idleSince
++          // or consume a warm-pool slot.
++          if (state.parked[worker.port]) continue;
 +          const observed = Math.max(state.lastSeen[worker.port] ?? 0, state.idleSince[worker.port] ?? 0, await lastActivity(db, worker.id));
 +          last = observed || now;
 +          if (!state.idleSince[worker.port]) state.idleSince[worker.port] = last;
