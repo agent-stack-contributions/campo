@@ -449,17 +449,17 @@ index 0000000..b7fa849
 +}
 +
 +const PARKING_FILE = () => process.env.PAPERCLIP_HERMES_PARKING_FILE || "/etc/paperclip/hermes-parking.json";
-+// Worker stop timeout is 90 s in worker_runtime.py plus 30 s install overhead
-+// (120 s worst case), and the sandbox capacity reply budget defaults to 300 s.
-+// 270 s leaves 30 s under that budget for the socket to reply and clean up, so
-+// an unanswered park cannot wedge state.parking past the sandbox deadline; it
-+// is above the 120 s worst-case stop so a live stop is not timed out and
-+// retried. Exceeding 300 s could retry an in-progress stop; lowering below
-+// 120 s could cut off a healthy stop. Re-test park timeout and retry behavior
-+// in tests/worker-parking-runtime.mjs before changing it.
++// park stops two services sequentially (dashboard, then worker), each at
++// 90 s stop timeout plus 30 s install overhead: 120 s each, 240 s worst
++// case. The sandbox capacity reply budget defaults to 300 s. 270 s leaves
++// 30 s above the 240 s worst-case stop and 30 s under that budget for the
++// socket to reply and clean up, so an unanswered park cannot wedge
++// state.parking past the sandbox deadline and a live stop is not timed out
++// and retried. Exceeding 300 s could retry an in-progress stop; lowering
++// below 240 s could cut off a healthy stop. Re-test park timeout in tests/worker-parking-runtime.mjs before changing it.
 +const PARK_TIMEOUT_MS = 270_000;
 +
-+// Keep this validation in step with parkingEnabled() in the adapter's
++// Keep this validation in step with parkingAvailable() in the adapter's
 +// worker-parking.ts. Bounds: at most 1024 unique ports in 1..65535, an integer
 +// warm pool of 0..1024, and a finite idle timeout above 0 up to 7 days. The
 +// bounds reject out-of-range ports and typos such as idle_minutes 0 (park every

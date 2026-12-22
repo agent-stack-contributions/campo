@@ -27,6 +27,13 @@ def test_worker_parking_patch_has_ensure_disabled_gate_and_idle_sweep():
     # lifecycle sweep promise, so a slow park cannot delay lifecycle work.
     assert "let parking: Promise<void> | undefined;" in text
     assert "function startParking()" in text
+    # Reviews 540/541: park stops two services sequentially at 120 s each,
+    # so the PARK_TIMEOUT_MS rationale must state 240 s, not a 120 s worst
+    # case, and must name the renamed parkingAvailable() helper.
+    assert "240 s worst" in text
+    assert "parkingAvailable()" in text
+    assert "parkingEnabled()" not in text
+    assert "120 s worst case" not in text
 
 
 def test_worker_parking_patch_does_not_touch_deploy_or_compose():
