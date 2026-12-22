@@ -69,6 +69,14 @@ is stopped. Run this on the Lima host from the Campo checkout, replacing
 `campo-reference` guest and writes the JSON report to the current directory on the
 host. The probe never prints tokens and redacts token-shaped values in its report.
 
+The probe looks the worker's gateway port up in
+`<home>/private/team/hermes-runtimes.json` (override with `--runtimes-file`, or
+pass `--gateway-port` directly). It reads `gateway_state.json` and
+`gateway-starts.log` from the managed profile under
+`/opt/data/profiles/paperclip-<agentId>/` and asks `/health` from inside the slot
+container, because managed slots share Paperclip's network namespace and publish
+no ports. Run it where the guest's `docker` can exec into the slot.
+
 ```sh
 LIMA_HOME="${XDG_STATE_HOME:-$HOME/.local/state}/campo/vm" \
   limactl shell --workdir=/home/campo.guest campo-reference \

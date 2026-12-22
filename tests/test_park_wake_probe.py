@@ -4,13 +4,10 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
-import threading
-from collections.abc import Iterator
-from contextlib import contextmanager
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -22,9 +19,11 @@ FAKE_TOKEN = "fixture-token-" + "x" * 32
 SERVICE = "slot-11001"
 UID = 11001
 CONTAINER_ID = "a" * 64
+GATEWAY_PORT = 18664
 
 FAKE_DOCKER = """#!{python}
 import json
+import subprocess
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -68,11 +67,20 @@ if args[0] == "stop":
     (ROOT / "container.json").write_text(json.dumps(row))
     raise SystemExit(0)
 if args[0] == "exec":
-    name = Path(args[-1]).name
-    path = ROOT / "hermes" / name
-    if not path.exists():
-        raise SystemExit(44)
-    sys.stdout.write(path.read_text())
+    if args[2] == "sh":
+        mapped = [
+            value.replace("/opt/data", str(ROOT / "hermes"))
+            if value.startswith("/opt/data")
+            else value
+            for value in args[2:]
+        ]
+        finished = subprocess.run(mapped, capture_output=True, text=True, check=False)
+        sys.stdout.write(finished.stdout)
+        sys.stderr.write(finished.stderr)
+        raise SystemExit(finished.returncode)
+    with (ROOT / "health-exec.log").open("a") as handle:
+        handle.write(args[-1] + "\\n")
+    print(flags.get("health_status", 200))
     raise SystemExit(0)
 if args[0] == "compose" and "up" in args:
     if flags.get("up_fail"):
@@ -81,7 +89,8 @@ if args[0] == "compose" and "up" in args:
     row["_running"] = True
     row["State"]["StartedAt"] = datetime.now(UTC).isoformat()
     (ROOT / "container.json").write_text(json.dumps(row))
-    with (ROOT / "hermes" / "gateway-starts.log").open("a") as handle:
+    profile = ROOT / "hermes" / "profiles" / "paperclip-agent-1"
+    with (profile / "gateway-starts.log").open("a") as handle:
         handle.write(f"{{datetime.now(UTC).timestamp()}}\\n")
     raise SystemExit(0)
 fail("unknown " + " ".join(args))
@@ -100,8 +109,11 @@ class Runner:
         self.root = root
         self.hermes = root / "hermes"
         self.hermes.mkdir()
+        self.profile = self.hermes / "profiles" / "paperclip-agent-1"
+        self.profile.mkdir(parents=True)
         (root / "paperclip").mkdir()
-        self.policy = root / "policy.json"
+        self.registry = root / "private" / "team" / "hermes-runtimes.json"
+        self.registry.parent.mkdir(parents=True)
         self.meminfo = root / "meminfo"
         self.meminfo.write_text(
             "MemTotal:       2048000 kB\nMemAvailable:   1024000 kB\n"
@@ -110,7 +122,7 @@ class Runner:
         self.exe.write_text(FAKE_DOCKER.format(root=str(root)))
         self.exe.chmod(self.exe.stat().st_mode | stat.S_IXUSR)
         self.set_state({"desired_state": "running", "session_store": {"status": "ok"}})
-        (self.hermes / "gateway-starts.log").write_text("1000.0\n1001.0\n")
+        (self.profile / "gateway-starts.log").write_text("1000.0\n1001.0\n")
         self.save_container()
         self.set_flags({})
 
@@ -130,15 +142,21 @@ class Runner:
 
     def set_state(self, state: dict[str, object]) -> None:
         self.state = state
-        (self.hermes / "gateway_state.json").write_text(json.dumps(state))
+        (self.profile / "gateway_state.json").write_text(json.dumps(state))
 
     def set_flags(self, flags: dict[str, object]) -> None:
         (self.root / "flags.json").write_text(json.dumps(flags))
 
     def configure_port(self, port: int) -> None:
-        self.policy.write_text(
+        self.registry.write_text(
             json.dumps(
-                {"slots": [{"adminTokenFile": f"dashboard-{UID}", "port": port}]}
+                [
+                    {
+                        "port": port,
+                        "adminUrl": f"http://127.0.0.1:{port + 1}",
+                        "adminTokenFile": f"/etc/paperclip/secrets/dashboard-{UID}",
+                    }
+                ]
             )
         )
 
@@ -148,8 +166,6 @@ class Runner:
             SERVICE,
             "--home",
             str(self.root),
-            "--policy-file",
-            str(self.policy),
             "--project-dir",
             str(self.root / "paperclip"),
             "--meminfo",
@@ -170,40 +186,20 @@ class Runner:
         ]
 
 
-@contextmanager
-def health_server(status: int = 200) -> Iterator[tuple[int, list[int]]]:
-    """A loopback /health stand-in; the list can change its answer mid-test."""
-    answers = [status]
-
-    class Handler(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:
-            self.send_response(answers[0])
-            self.end_headers()
-
-        def log_message(self, *_args: object) -> None:
-            return
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield server.server_port, answers
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=2)
-
-
 @pytest.fixture
 def runner(tmp_path: Path) -> Runner:
     return Runner(tmp_path)
 
 
 @pytest.fixture
-def port(runner: Runner) -> Iterator[int]:
-    with health_server() as (port, _answers):
-        runner.configure_port(port)
-        yield port
+def port(runner: Runner) -> int:
+    runner.configure_port(GATEWAY_PORT)
+    return GATEWAY_PORT
+
+
+def health_requests(runner: Runner) -> list[str]:
+    log = runner.root / "health-exec.log"
+    return log.read_text().splitlines() if log.exists() else []
 
 
 def run_cli(args: list[str]) -> subprocess.CompletedProcess[str]:
@@ -253,6 +249,70 @@ def test_safe_state_rejects_non_object_and_keeps_known_fields() -> None:
     assert safe == {"desired_state": "running", "pid": 7}
 
 
+def test_worker_port_reads_the_live_runtime_registry(runner: Runner) -> None:
+    runner.configure_port(GATEWAY_PORT)
+    assert probe._worker_port(runner.registry, UID) == GATEWAY_PORT
+
+
+def test_worker_port_accepts_legacy_shape_and_dashboard_suffix(
+    runner: Runner,
+) -> None:
+    rows = [
+        {
+            "port": GATEWAY_PORT,
+            "adminTokenFile": f"/etc/paperclip/secrets/dashboard-{UID}.dashboard",
+        }
+    ]
+    runner.registry.write_text(json.dumps({"slots": rows}))
+    assert probe._worker_port(runner.registry, UID) == GATEWAY_PORT
+
+
+def test_gateway_state_is_read_from_the_managed_profile(runner: Runner) -> None:
+    code, report, stderr = run_probe(runner, "--gateway-port", str(GATEWAY_PORT))
+    assert code == 0, stderr
+    assert report["pass"] is True
+    assert report["gateway_starts_delta"] == 1
+
+
+def test_profile_lookup_skips_other_paperclip_dirs(runner: Runner) -> None:
+    other = runner.hermes / "profiles" / "paperclip-agent-0"
+    other.mkdir()
+    (other / "other.log").write_text("not gateway state\n")
+    code, report, stderr = run_probe(runner, "--gateway-port", str(GATEWAY_PORT))
+    assert code == 0, stderr
+    assert report["pass"] is True
+
+
+def test_gateway_files_fall_back_to_the_hermes_root(runner: Runner) -> None:
+    for name in ("gateway_state.json", "gateway-starts.log"):
+        (runner.hermes / name).write_text((runner.profile / name).read_text())
+    shutil.rmtree(runner.profile)
+    result = run_cli(
+        runner.args(
+            "--gateway-port",
+            str(GATEWAY_PORT),
+            "--stop-only",
+            "--state",
+            str(runner.root / "state.json"),
+        )
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_health_asks_from_inside_the_slot_network_namespace(
+    runner: Runner,
+) -> None:
+    # Give the old layout a chance too, so only the health request itself can
+    # fail: the slot shares Paperclip's namespace and publishes no ports.
+    for name in ("gateway_state.json", "gateway-starts.log"):
+        (runner.hermes / name).symlink_to(runner.profile / name)
+    closed_port = 18799
+    code, report, stderr = run_probe(runner, "--gateway-port", str(closed_port))
+    assert code == 0, stderr
+    assert report["health"]["status"] == 200
+    assert set(health_requests(runner)) == {f"http://127.0.0.1:{closed_port}/health"}
+
+
 def test_happy_path_stops_wakes_and_passes(runner: Runner, port: int) -> None:
     runner.set_state(
         {
@@ -280,6 +340,8 @@ def test_happy_path_stops_wakes_and_passes(runner: Runner, port: int) -> None:
     assert report["gateway_starts_delta"] == 1
     assert report["health"]["status"] == 200
     assert report["profile_mismatches"] == []
+    assert health_requests(runner)
+    assert set(health_requests(runner)) == {f"http://127.0.0.1:{port}/health"}
     assert FAKE_TOKEN not in json.dumps(report)
 
 
@@ -323,15 +385,17 @@ def test_compose_up_failure_is_reported_without_secret(
     assert FAKE_TOKEN not in json.dumps(report) + stderr
 
 
-def test_health_never_answers_fails_and_records_timings(runner: Runner) -> None:
-    with health_server(500) as (port, answers):
-        runner.configure_port(port)
-        code, report, _stderr = run_probe(runner)
+def test_health_never_answers_fails_and_records_timings(
+    runner: Runner, port: int
+) -> None:
+    runner.set_flags({"health_status": 500})
+    code, report, _stderr = run_probe(runner)
     assert code == 1
-    assert answers == [500]
     assert report["pass"] is not True
     assert report["health"]["answered"] is False
     assert report["health"]["status"] == 500
+    assert health_requests(runner)
+    assert set(health_requests(runner)) == {f"http://127.0.0.1:{port}/health"}
     assert (
         "health" in report["error"]
         or report.get("checks", {}).get("health_answered") is False
@@ -340,7 +404,7 @@ def test_health_never_answers_fails_and_records_timings(runner: Runner) -> None:
 
 
 def test_missing_gateway_state_is_a_clear_failure(runner: Runner, port: int) -> None:
-    (runner.hermes / "gateway_state.json").unlink()
+    (runner.profile / "gateway_state.json").unlink()
     code, report, _stderr = run_probe(runner)
     assert code == 1
     assert report["error"] == "gateway_state.json is missing"
@@ -353,7 +417,7 @@ def test_stop_only_then_wake_only_uses_saved_state(runner: Runner, port: int) ->
     assert first.returncode == 0
     saved = json.loads(state_file.read_text())
     assert saved["baseline"]["container_id"] == CONTAINER_ID
-    assert len((runner.hermes / "gateway-starts.log").read_text().splitlines()) == 2
+    assert len((runner.profile / "gateway-starts.log").read_text().splitlines()) == 2
     second = run_cli(runner.args("--wake-only", "--state", str(state_file)))
     assert second.returncode == 0, second.stderr
     report = json.loads(second.stdout)
@@ -389,13 +453,13 @@ def test_wake_only_requires_state_and_state_is_safe(runner: Runner, port: int) -
     assert FAKE_TOKEN not in stderr
 
 
-def test_worker_must_exist_in_policy_and_name_is_checked(
+def test_worker_must_exist_in_runtimes_and_name_is_checked(
     runner: Runner, port: int
 ) -> None:
-    runner.policy.write_text(json.dumps({"slots": []}))
+    runner.registry.write_text(json.dumps([]))
     result = run_cli(runner.args())
     assert result.returncode == 2
-    assert "not in the team policy" in result.stderr
+    assert "not in the runtime registry" in result.stderr
     bad = run_cli(["--worker", "server"])
     assert bad.returncode == 2
     assert "slot-N" in bad.stderr

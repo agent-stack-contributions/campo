@@ -20,8 +20,6 @@ import re
 import subprocess
 import sys
 import time
-import urllib.error
-import urllib.request
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
@@ -75,6 +73,29 @@ OVERHEAD_SECONDS = 30.0
 # One GET to loopback /health. A healthy answer takes milliseconds; 5 s covers a
 # gateway that is up but busy without holding each poll for long.
 HTTP_TIMEOUT_SECONDS = 5.0
+# Added to the health GET timeout so `docker exec` startup and teardown fit
+# inside the subprocess limit. The script's own socket timeout must fire first:
+# if the exec limit expires first, Python raises TimeoutExpired and the report
+# loses the connection error. Retune it from B0 health timings before changing.
+EXEC_OVERHEAD_SECONDS = 5.0
+# Managed slots share Paperclip's network namespace and publish no ports, so a
+# guest-side GET to loopback reaches nothing. Ask from inside the slot container
+# instead, where the worker's loopback is the shared namespace.
+HEALTH_SCRIPT = f"""
+import sys, urllib.error, urllib.request
+url = sys.argv[1]
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({{}}))
+try:
+    with opener.open(
+        urllib.request.Request(url, method="GET"), timeout={HTTP_TIMEOUT_SECONDS}
+    ) as response:
+        print(response.status)
+except urllib.error.HTTPError as exc:
+    print(exc.code)
+except Exception as exc:
+    print(f"{{type(exc).__name__}}: {{exc}}", file=sys.stderr)
+    raise SystemExit(1)
+""".strip()
 REDACTED = "[REDACTED]"
 RECOVERY_ACTION = (
     "Confirm /health answers, then resume the paused agent in Paperclip. "
@@ -140,7 +161,7 @@ class Limits:
 @dataclass(frozen=True)
 class Paths:
     project_dir: Path
-    policy_file: Path
+    runtimes_file: Path
     meminfo: Path
 
 
@@ -364,9 +385,14 @@ def _container_state(row: dict[str, object]) -> dict[str, object]:
 
 
 def _read_container_file(options: Options, container_id: str, name: str) -> str | None:
-    path = f"{options.hermes_home.rstrip('/')}/{name}"
-    script = 'if [ -f "$1" ]; then cat "$1"; else exit 44; fi'
-    result = _docker(options, "exec", container_id, "sh", "-c", script, "sh", path)
+    home = options.hermes_home.rstrip("/")
+    script = (
+        'for dir in "$1"/profiles/paperclip-* "$1"; do '
+        'if [ -f "$dir/$2" ]; then cat "$dir/$2"; exit 0; fi; done; exit 44'
+    )
+    result = _docker(
+        options, "exec", container_id, "sh", "-c", script, "sh", home, name
+    )
     if result.returncode == 44:
         return None
     if result.returncode != 0:
@@ -518,19 +544,36 @@ def _health_url(options: Options) -> str:
     return f"http://127.0.0.1:{options.gateway_port}/health"
 
 
-def _http_status(url: str) -> tuple[int | None, str | None]:
-    request = urllib.request.Request(url, method="GET")  # noqa: S310 -- fixed loopback URL
+def _http_status(
+    options: Options, container_id: str, url: str
+) -> tuple[int | None, str | None]:
     try:
-        with urllib.request.urlopen(request, timeout=HTTP_TIMEOUT_SECONDS) as response:  # noqa: S310
-            return int(response.status), None
-    except urllib.error.HTTPError as exc:
-        return int(exc.code), None
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        result = _docker(
+            options,
+            "exec",
+            container_id,
+            "/opt/hermes/.venv/bin/python",
+            "-c",
+            HEALTH_SCRIPT,
+            url,
+            timeout=HTTP_TIMEOUT_SECONDS + EXEC_OVERHEAD_SECONDS,
+        )
+    except ProbeError as exc:
         return None, redact(str(exc))
+    if result.returncode != 0:
+        return None, _summary(result) or f"docker exec exited {result.returncode}"
+    lines = result.stdout.strip().splitlines()
+    try:
+        return int(lines[-1]), None
+    except (IndexError, ValueError):
+        return None, f"health response was not an HTTP status: {_summary(result)}"
 
 
 def poll_health(
-    options: Options, wait_seconds: float, origin: float | None = None
+    options: Options,
+    container_id: str,
+    wait_seconds: float,
+    origin: float | None = None,
 ) -> HealthResult:
     url = _health_url(options)
     started = origin if origin is not None else time.monotonic()
@@ -538,7 +581,7 @@ def poll_health(
     last_error: str | None = None
     deadline = time.monotonic() + wait_seconds
     while True:
-        status, error = _http_status(url)
+        status, error = _http_status(options, container_id, url)
         if status is not None:
             first_status = status if first_status is None else first_status
             if status == 200:
@@ -583,7 +626,7 @@ def wake_worker(options: Options, container_id: str) -> tuple[WakeRecord, Health
         start_seconds = round(
             max(0.0, started_dt.timestamp() - started_epoch.timestamp()), 3
         )
-    health = poll_health(options, options.limits.health_wait, origin=start)
+    health = poll_health(options, after_id, options.limits.health_wait, origin=start)
     wake = WakeRecord(
         command=command,
         started_at=started_at,
@@ -596,7 +639,7 @@ def wake_worker(options: Options, container_id: str) -> tuple[WakeRecord, Health
     return wake, health
 
 
-def watch_worker(options: Options) -> WatchRecord:
+def watch_worker(options: Options, container_id: str) -> WatchRecord:
     polls = 0
     failures = 0
     last_status: int | None = None
@@ -610,7 +653,7 @@ def watch_worker(options: Options) -> WatchRecord:
         time.sleep(min(options.limits.poll_seconds, remaining))
         if deadline - time.monotonic() <= 0:
             break
-        status, error = _http_status(_health_url(options))
+        status, error = _http_status(options, container_id, _health_url(options))
         polls += 1
         last_status, last_error = status, error
         if status != 200:
@@ -624,7 +667,11 @@ def recover(options: Options, action: str = RECOVERY_ACTION) -> RecoveryRecord:
         _, _, _, elapsed = _run_up(options)
     except ProbeError as exc:
         return RecoveryRecord(False, None, None, False, redact(str(exc)), action)
-    health = poll_health(options, options.limits.health_wait)
+    try:
+        container_id, _ = _find_container(options, running_only=True)
+    except ProbeError as exc:
+        return RecoveryRecord(True, elapsed, None, False, redact(str(exc)), action)
+    health = poll_health(options, container_id, options.limits.health_wait)
     return RecoveryRecord(
         True, elapsed, health.status, health.answered, health.error, action
     )
@@ -728,7 +775,7 @@ def _after_wake(options: Options, report: Report, baseline: Baseline) -> None:
     report.profile_mismatches = _profile_mismatches(
         baseline.gateway_state, report.after
     )
-    report.watch = watch_worker(options)
+    report.watch = watch_worker(options, container_id)
     if report.watch.health_failures:
         raise ProbeError(
             f"worker health failed during watch: {report.watch.last_error or report.watch.last_status}"
@@ -789,22 +836,30 @@ def execute(
         return report, 1
 
 
-def _worker_port(policy_file: Path, uid: int) -> int:
+def _worker_port(runtimes_file: Path, uid: int) -> int:
     try:
-        raw = json.loads(policy_file.read_text(encoding="utf-8"))
+        raw = json.loads(runtimes_file.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
-        raise ProbeError(f"could not read policy {policy_file}: {exc}") from exc
-    slots = raw.get("slots", []) if isinstance(raw, dict) else []
+        raise ProbeError(f"could not read runtimes {runtimes_file}: {exc}") from exc
+    # The live registry is a top-level list; older policy files wrapped it in
+    # "slots". Accept both so a stale file still gives a clear lookup.
+    slots = raw.get("slots", []) if isinstance(raw, dict) else raw
+    if not isinstance(slots, list):
+        raise ProbeError(f"could not read runtimes {runtimes_file}: no slot list")
     for row in cast(list[object], slots):
         if not isinstance(row, dict):
             continue
         item = cast(dict[str, object], row)
         token_file = str(item.get("adminTokenFile", ""))
-        if token_file.endswith(f"dashboard-{uid}"):
+        name = token_file.rsplit("/", 1)[-1]
+        # slot_entry records `dashboard-<uid>`; a Dashboard-only copy may carry
+        # the `.dashboard` suffix (team.py creates it with with_suffix), so
+        # accept both names.
+        if name in (f"dashboard-{uid}", f"dashboard-{uid}.dashboard"):
             port = item.get("port")
             if isinstance(port, int) and not isinstance(port, bool):
                 return port
-    raise ProbeError(f"worker UID {uid} is not in the team policy")
+    raise ProbeError(f"worker UID {uid} is not in the runtime registry")
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -817,7 +872,12 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--home", type=Path, default=Path(DEFAULT_HOME), help="Campo guest home"
     )
-    parser.add_argument("--policy-file", type=Path, default=None)
+    parser.add_argument(
+        "--runtimes-file",
+        type=Path,
+        default=None,
+        help="slot runtime registry (default: <home>/private/team/hermes-runtimes.json)",
+    )
     parser.add_argument("--project-dir", type=Path, default=None)
     parser.add_argument("--hermes-home", default="/opt/data")
     parser.add_argument("--meminfo", type=Path, default=Path("/proc/meminfo"))
@@ -868,19 +928,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         if not args.worker.startswith("slot-") or not args.worker[5:].isdigit():
             raise ProbeError("--worker must look like slot-N")
         uid = int(args.worker[5:])
-        policy = args.policy_file or (
-            args.home / "private" / "team" / "hermes-profile-policy.json"
+        runtimes = args.runtimes_file or (
+            args.home / "private" / "team" / "hermes-runtimes.json"
         )
         port = (
             args.gateway_port
             if args.gateway_port is not None
-            else _worker_port(policy, uid)
+            else _worker_port(runtimes, uid)
         )
         options = Options(
             docker=args.docker,
             paths=Paths(
                 project_dir=args.project_dir or (args.home / "stack" / "paperclip"),
-                policy_file=policy,
+                runtimes_file=runtimes,
                 meminfo=args.meminfo,
             ),
             worker=args.worker,
