@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -253,11 +254,49 @@ def test_worker_port_reads_the_live_runtime_registry(runner: Runner) -> None:
     assert probe._worker_port(runner.registry, UID) == GATEWAY_PORT
 
 
+def test_worker_port_accepts_legacy_shape_and_dashboard_suffix(
+    runner: Runner,
+) -> None:
+    rows = [
+        {
+            "port": GATEWAY_PORT,
+            "adminTokenFile": f"/etc/paperclip/secrets/dashboard-{UID}.dashboard",
+        }
+    ]
+    runner.registry.write_text(json.dumps({"slots": rows}))
+    assert probe._worker_port(runner.registry, UID) == GATEWAY_PORT
+
+
 def test_gateway_state_is_read_from_the_managed_profile(runner: Runner) -> None:
     code, report, stderr = run_probe(runner, "--gateway-port", str(GATEWAY_PORT))
     assert code == 0, stderr
     assert report["pass"] is True
     assert report["gateway_starts_delta"] == 1
+
+
+def test_profile_lookup_skips_other_paperclip_dirs(runner: Runner) -> None:
+    other = runner.hermes / "profiles" / "paperclip-agent-0"
+    other.mkdir()
+    (other / "other.log").write_text("not gateway state\n")
+    code, report, stderr = run_probe(runner, "--gateway-port", str(GATEWAY_PORT))
+    assert code == 0, stderr
+    assert report["pass"] is True
+
+
+def test_gateway_files_fall_back_to_the_hermes_root(runner: Runner) -> None:
+    for name in ("gateway_state.json", "gateway-starts.log"):
+        (runner.hermes / name).write_text((runner.profile / name).read_text())
+    shutil.rmtree(runner.profile)
+    result = run_cli(
+        runner.args(
+            "--gateway-port",
+            str(GATEWAY_PORT),
+            "--stop-only",
+            "--state",
+            str(runner.root / "state.json"),
+        )
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_health_asks_from_inside_the_slot_network_namespace(

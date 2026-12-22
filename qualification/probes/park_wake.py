@@ -73,6 +73,11 @@ OVERHEAD_SECONDS = 30.0
 # One GET to loopback /health. A healthy answer takes milliseconds; 5 s covers a
 # gateway that is up but busy without holding each poll for long.
 HTTP_TIMEOUT_SECONDS = 5.0
+# Added to the health GET timeout so `docker exec` startup and teardown fit
+# inside the subprocess limit. The script's own socket timeout must fire first:
+# if the exec limit expires first, Python raises TimeoutExpired and the report
+# loses the connection error. Retune it from B0 health timings before changing.
+EXEC_OVERHEAD_SECONDS = 5.0
 # Managed slots share Paperclip's network namespace and publish no ports, so a
 # guest-side GET to loopback reaches nothing. Ask from inside the slot container
 # instead, where the worker's loopback is the shared namespace.
@@ -551,7 +556,7 @@ def _http_status(
             "-c",
             HEALTH_SCRIPT,
             url,
-            timeout=HTTP_TIMEOUT_SECONDS + 5.0,
+            timeout=HTTP_TIMEOUT_SECONDS + EXEC_OVERHEAD_SECONDS,
         )
     except ProbeError as exc:
         return None, redact(str(exc))
@@ -846,7 +851,11 @@ def _worker_port(runtimes_file: Path, uid: int) -> int:
             continue
         item = cast(dict[str, object], row)
         token_file = str(item.get("adminTokenFile", ""))
-        if token_file.rsplit("/", 1)[-1] == f"dashboard-{uid}":
+        name = token_file.rsplit("/", 1)[-1]
+        # slot_entry records `dashboard-<uid>`; a Dashboard-only copy may carry
+        # the `.dashboard` suffix (team.py creates it with with_suffix), so
+        # accept both names.
+        if name in (f"dashboard-{uid}", f"dashboard-{uid}.dashboard"):
             port = item.get("port")
             if isinstance(port, int) and not isinstance(port, bool):
                 return port
