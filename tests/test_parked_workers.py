@@ -42,6 +42,20 @@ def overlay(tmp_path):
     return path
 
 
+def test_mixed_workers(tmp_path, overlay):
+    slots = [SLOT, (11002, 18644, 18645)]
+    settings.atomic_json(
+        tmp_path / "team" / team.REGISTRY, [team.slot_entry(slot) for slot in slots]
+    )
+    settings.atomic_json(overlay, team.compose(ROOT, tmp_path, "hermes:test", tmp_path))
+    with dashboard_lease.maintenance(tmp_path, tmp_path, upgrade=False) as services:
+        assert services == ["slot-11002"]
+        data = json.loads(overlay.read_text())["services"]
+        assert {
+            name for name, spec in data.items() if spec.get("profiles") == ["parked"]
+        } == {NAME}
+
+
 def test_scoped_apply_then_upgrade(tmp_path, overlay, monkeypatch):
     monkeypatch.setattr(install, "PRIVATE", tmp_path)
     monkeypatch.setattr(install, "STATE", tmp_path)
@@ -148,10 +162,14 @@ def test_readers_and_writers(tmp_path, overlay, monkeypatch):
 
 
 def test_compose_profiles(tmp_path, overlay):
+    standalone = shutil.which("docker-compose")
     docker = shutil.which("docker")
-    if not docker:
-        pytest.skip("Docker not installed")
-    command = [docker, "compose"]
+    if standalone:
+        command = [standalone]
+    elif docker:
+        command = [docker, "compose"]
+    else:
+        pytest.skip("Docker Compose not installed")
     version = subprocess.run(  # noqa: S603 -- static local Compose fixture
         [*command, "version", "--short"], capture_output=True, text=True, check=False
     )
@@ -172,6 +190,7 @@ def test_compose_profiles(tmp_path, overlay):
                 *args,
             ],
             capture_output=True,
+            timeout=20,
             text=True,
             check=False,
         )
