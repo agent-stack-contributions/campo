@@ -40,9 +40,21 @@ PARK_SLACK_SECONDS = 300
 MIN_FREED_MIB = 200
 # The design asks for a burst of 8.
 BURST = 8
+# Parking and waking take tens of seconds, so 5 s adds little error to the reported
+# times without crowding Docker. A longer poll coarsens them; retest `parks`.
 POLL_SECONDS = 5.0
+# Bounds one read-only Docker command so a hung daemon can't stall a check. Too low
+# fails a loaded guest; retest `burst` before lowering it.
 COMMAND_SECONDS = 60
+# The reply is `ready` or `unavailable`. Cap it so a broken server can't send an
+# endless line; a longer reply word needs a larger cap and the capacity tests.
+REPLY_BYTES = 32
+# Docker errors can be pages long. Keep the end, where the cause usually is; if
+# reports lose it, raise this and check the JSON stays readable.
+ERROR_CHARS = 300
 NOT_READY = 2
+# /health is on loopback and answers at once when the gateway listens. 5 s covers
+# a busy guest; if `burst` reports healthy workers late, raise it and retest.
 HEALTH = (
     "import sys,urllib.request as u;"
     "u.build_opener(u.ProxyHandler({})).open(sys.argv[1],timeout=5)"
@@ -129,7 +141,9 @@ class Sandbox:
     def docker(self, *args: str) -> str:
         result = self.run(["docker", *args], self.project)
         if result.returncode != 0:
-            raise Failed(f"docker {args[0]} failed: {result.stderr.strip()[-300:]}")
+            raise Failed(
+                f"docker {args[0]} failed: {result.stderr.strip()[-ERROR_CHARS:]}"
+            )
         return result.stdout.strip()
 
     def compose(self, *args: str) -> str:
@@ -200,7 +214,7 @@ class Sandbox:
                 connection.connect(str(self.team / "hermes-capacity.sock"))
                 connection.sendall(f"{request}\n".encode())
                 with connection.makefile("rb") as reply:
-                    answer = reply.readline(32)
+                    answer = reply.readline(REPLY_BYTES)
             except OSError as error:
                 raise Failed(f"Capacity request {request} failed: {error}") from error
             if answer != b"ready\n":
@@ -376,6 +390,10 @@ def main(argv: list[str] | None = None, sandbox: Sandbox | None = None) -> int:
         report["result"], report["reason"], code = "not run", str(error), NOT_READY
     except (Failed, subprocess.TimeoutExpired) as error:
         report["result"], report["reason"], code = "fail", str(error), 1
+    except (AttributeError, IndexError, KeyError, OSError, TypeError, ValueError) as e:
+        # A file or Docker answer with an unexpected shape proves nothing.
+        reason = f"Unexpected sandbox state: {e!r}"
+        report["result"], report["reason"], code = "not run", reason, NOT_READY
     print(json.dumps(report, indent=2))
     return code
 

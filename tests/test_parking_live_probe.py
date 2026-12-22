@@ -170,6 +170,21 @@ def test_parks_is_not_run_when_the_worker_cannot_park(guest, capsys, uid, enable
     assert (code, report["result"]) == (probe.NOT_READY, "not run")
 
 
+@pytest.mark.parametrize(
+    ("name", "content"),
+    [
+        ("hermes-runtimes.json", [{"adminTokenFile": "dashboard-abc"}]),
+        ("hermes-runtimes.json", [{}]),
+        ("hermes-parking.json", {"enabled": True, "pinned_ports": []}),
+        ("hermes-runtime-state.json", []),
+    ],
+)
+def test_malformed_state_is_reported_as_not_run(guest, capsys, name, content):
+    (guest.team / name).write_text(json.dumps(content))
+    code, report = check(capsys, guest.sandbox(), "parks", "--worker", "slot-11001")
+    assert (code, report["result"]) == (probe.NOT_READY, "not run")
+
+
 def test_parked_needs_the_record_and_a_stopped_container(guest, capsys):
     guest.park(11001)
     argv = ("parked", "--worker", "slot-11001")
