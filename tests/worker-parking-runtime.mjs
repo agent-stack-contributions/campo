@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
+import { createServer as createHttpServer } from "node:http";
 import { stripTypeScriptTypes } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,7 +16,7 @@ const writeModule = (name, source) => {
   return import(pathToFileURL(path).href);
 };
 
-const { beginHermesWorkerDispatch, endHermesWorkerDispatch } = await writeModule(
+const { beginHermesWorkerDispatch, endHermesWorkerDispatch, waitForHermesWorkerHealth } = await writeModule(
   "adapter.mjs",
   readFileSync(adapterTs, "utf8"),
 );
@@ -33,31 +34,30 @@ const workerParkingPort = new Function(
 )();
 assert.equal(
   workerParkingPort({
-    expectedProfile: "paperclip-agent_1",
+    managedProfile: true,
     apiBaseUrl: "http://127.0.0.1:18642/path",
   }),
   18642,
 );
 assert.equal(
   workerParkingPort({
-    expectedProfile: "paperclip-a",
+    managedProfile: true,
     url: "http://127.0.0.1:18643",
   }),
   18643,
 );
 for (const config of [
   {},
-  { expectedProfile: "other", apiBaseUrl: "http://127.0.0.1:18642" },
-  { expectedProfile: "paperclip-", apiBaseUrl: "http://127.0.0.1:18642" },
-  { expectedProfile: "paperclip-a/b", apiBaseUrl: "http://127.0.0.1:18642" },
-  { expectedProfile: "paperclip-a b", apiBaseUrl: "http://127.0.0.1:18642" },
-  { expectedProfile: 7, apiBaseUrl: "http://127.0.0.1:18642" },
-  { expectedProfile: "paperclip-a" },
-  { expectedProfile: "paperclip-a", apiBaseUrl: 12 },
-  { expectedProfile: "paperclip-a", apiBaseUrl: "not a url" },
-  { expectedProfile: "paperclip-a", apiBaseUrl: "http://127.0.0.1" },
-  { expectedProfile: "paperclip-a", apiBaseUrl: "http://127.0.0.1:0" },
-  { expectedProfile: "paperclip-a", apiBaseUrl: "http://127.0.0.1:65536" },
+  { apiBaseUrl: "http://127.0.0.1:18642" },
+  { managedProfile: false, apiBaseUrl: "http://127.0.0.1:18642" },
+  { managedProfile: "true", apiBaseUrl: "http://127.0.0.1:18642" },
+  { expectedProfile: "paperclip-agent_1", apiBaseUrl: "http://127.0.0.1:18642" },
+  { managedProfile: true },
+  { managedProfile: true, apiBaseUrl: 12 },
+  { managedProfile: true, apiBaseUrl: "not a url" },
+  { managedProfile: true, apiBaseUrl: "http://127.0.0.1" },
+  { managedProfile: true, apiBaseUrl: "http://127.0.0.1:0" },
+  { managedProfile: true, apiBaseUrl: "http://127.0.0.1:65536" },
 ]) {
   assert.equal(workerParkingPort(config), null, JSON.stringify(config));
 }
@@ -74,7 +74,7 @@ const and = (...parts) => ({ and: parts });
 const eq = (column, value) => ({ column, value });
 const isNull = (column) => ({ isNull: column });
 const sql = (strings, ...values) => ({ text: strings.join("?"), values });
-const agents = { id: "agents.id", adapterType: "agents.adapterType", adapterConfig: "agents.adapterConfig" };
+const agents = { id: "agents.id", adapterType: "agents.adapterType", adapterConfig: "agents.adapterConfig", lifecycleState: "agents.lifecycleState" };
 const agentWakeupRequests = { agentId: "wakeup.agentId", createdAt: "wakeup.createdAt", id: "wakeup.id", finishedAt: "wakeup.finishedAt" };
 const heartbeatRuns = { agentId: "run.agentId", createdAt: "run.createdAt", id: "run.id", finishedAt: "run.finishedAt" };
 const logger = { warn: (...args) => { logs.push(args); } };
@@ -124,6 +124,7 @@ for (const bad of [
 ]) {
   const bytes = JSON.stringify(bad);
   writeFileSync(policyFile, bytes);
+  if (bad && typeof bad === "object" && bad.enabled === false) continue;
   assert.equal(await beginHermesWorkerDispatch(18642), false, bytes);
   if (bad && typeof bad === "object" && bad.enabled === true) {
     assert.equal(await loadWorkerParkingPolicy(), null, bytes);
@@ -215,10 +216,11 @@ try {
   assert.equal(reset().active[18646], 1);
   assert.equal(commands.at(-1), "ensure 18646\n");
 
+  // A present parking file still ensures a parked worker when enabled is false.
   policy({ enabled: false, pinned_ports: [] });
-  const before = commands.length;
-  assert.equal(await beginHermesWorkerDispatch(18647), false);
-  assert.equal(commands.length, before);
+  assert.equal(await beginHermesWorkerDispatch(18647), true);
+  assert.equal(commands.at(-1), "ensure 18647\n");
+  endHermesWorkerDispatch(18647);
 } finally {
   for (const connection of connections) connection.destroy();
   await new Promise((resolve) => server.close(resolve));
@@ -253,7 +255,7 @@ for (const bad of [
 ]) {
   policy(bad);
   assert.equal(await loadWorkerParkingPolicy(), null);
-  assert.equal(await beginHermesWorkerDispatch(18642), false);
+  if (bad.enabled !== false) assert.equal(await beginHermesWorkerDispatch(18642), false);
 }
 
 // Sweep: warm pool, pinned ports, local and DB work, malformed workers and retries.
@@ -335,11 +337,14 @@ const db = {
     return builder;
   },
 };
-const worker = (id, port, extra = {}) => ({
+let localState;
+const worker = (id, port, extra = {}, rowExtra = {}) => ({
   id,
   adapterType: "hermes_gateway",
+  lifecycleState: "ready",
+  ...rowExtra,
   adapterConfig: {
-    expectedProfile: `paperclip-${id}`,
+    managedProfile: true,
     apiBaseUrl: `http://127.0.0.1:${port}/p`,
     ...extra,
   },
@@ -352,9 +357,10 @@ dbState.rows = [
   worker("recent", 10004),
   worker("old1", 10005),
   worker("old2", 10006),
-  worker("wrong", 10007, { expectedProfile: "someone-else" }),
+  worker("wrong", 10007, { managedProfile: false }),
   worker("badurl", 10008, { apiBaseUrl: "not a url" }),
   worker("runbusy", 10009),
+  worker("pending", 10010, {}, { lifecycleState: "provisioning" }),
 ];
 dbState.activity = {
   pinned: { run: hoursAgo(9) },
@@ -366,6 +372,7 @@ dbState.activity = {
   wrong: { run: hoursAgo(9) },
   badurl: { run: hoursAgo(9) },
   runbusy: { run: hoursAgo(4) },
+  pending: { run: hoursAgo(9) },
 };
 dbState.active = { wakeup: { wakeup: true }, runbusy: { run: true } };
 
@@ -385,12 +392,27 @@ const parkServer = createServer({ allowHalfOpen: true }, (connection) => {
   });
 });
 await new Promise((resolve) => parkServer.listen(parkPath, resolve));
+const realUptime = process.uptime;
+// The uptime guard is checked against the supplied `now` only through the
+// process clock; pin it to two hours so a fresh probe process can test sweeps.
+let probeUptime = 7200;
+Object.defineProperty(process, "uptime", { configurable: true, value: () => probeUptime });
 try {
   process.env.PAPERCLIP_HERMES_CAPACITY_SOCKET = parkPath;
   policy({ enabled: true, pinned_ports: [10001], warm: 4, idle_minutes: 15 });
 
+  // Fresh server: before idle_minutes of uptime, no DB read and no park.
   resetState();
-  const localState = workerParkingState();
+  const freshState = workerParkingState();
+  probeUptime = 300;
+  const freshSelects = dbState.selects;
+  await sweepHermesWorkerParking(db, now);
+  await settle(freshState);
+  assert.equal(dbState.selects, freshSelects);
+  assert.deepEqual(parked, []);
+  probeUptime = 7200;
+
+  localState = workerParkingState();
   localState.active[10002] = 1;
   localState.lastSeen[10002] = now;
   __probe.logs.length = 0;
@@ -404,6 +426,9 @@ try {
   assert.equal(localState.lastSeen[10009], now);
   assert.equal(localState.parked[10001], undefined);
   assert.equal(localState.lastSeen[10003], now);
+  assert.equal(localState.lastSeen[10010], undefined);
+  assert.equal(localState.parked[10010], undefined);
+  assert.equal(localState.parked[10007], undefined);
   assert.equal(localState.parking[10006], undefined);
 
   // A parked port is not requested again; warm 0 parks every idle unpinned worker.
@@ -460,7 +485,46 @@ try {
   await sweepHermesWorkerParking(db, now);
   assert.equal(dbState.selects, selects);
 } finally {
+  Object.defineProperty(process, "uptime", { configurable: true, value: realUptime });
   await new Promise((resolve) => parkServer.close(resolve));
+}
+
+// /health wait: retries a starting worker, sends the Authorization header,
+// logs the wait once, and rejects a bad key instead of polling.
+{
+  let status = 503;
+  let seenAuth = null;
+  const healthServer = createHttpServer((request, response) => {
+    if (request.url === "/api/health") {
+      seenAuth = request.headers.authorization ?? null;
+      response.writeHead(status, { "content-type": "application/json" });
+      response.end("{}");
+      return;
+    }
+    response.writeHead(404);
+    response.end();
+  });
+  await new Promise((resolve) => healthServer.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${healthServer.address().port}/api/`;
+  try {
+    const logs = [];
+    setTimeout(() => {
+      status = 200;
+    }, 50);
+    await waitForHermesWorkerHealth(base, "test-key", (line) => logs.push(line));
+    assert.equal(seenAuth, "Bearer test-key");
+    assert.equal(logs.length, 1);
+    assert.match(logs[0], /waiting for worker \/health at http:\/\/127\.0\.0\.1:\d+\/api\/health/);
+    status = 401;
+    const started = Date.now();
+    await assert.rejects(
+      waitForHermesWorkerHealth(base, "bad-key"),
+      /rejected the API key \(HTTP 401\)/,
+    );
+    assert.ok(Date.now() - started < 2_000, "401 must not poll until the deadline");
+  } finally {
+    await new Promise((resolve) => healthServer.close(resolve));
+  }
 }
 
 console.log("worker parking runtime probes passed");
