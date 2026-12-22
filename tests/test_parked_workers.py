@@ -107,7 +107,8 @@ def test_clear_before_wake_and_retry(tmp_path, overlay, monkeypatch):
     assert not worker_runtime.parked(tmp_path)
 
 
-def test_clear_during_interrupted_removal(tmp_path, mixed_overlay, monkeypatch):
+@pytest.mark.parametrize("mode", ["manual", "smart"])
+def test_clear_during_interrupted_removal(tmp_path, mixed_overlay, monkeypatch, mode):
     dashboard_lease.apply_services(tmp_path)
     site = tmp_path / "paperclip/site.compose.yaml"
     settings.atomic_text(site, mixed_overlay.read_text())
@@ -118,6 +119,9 @@ def test_clear_during_interrupted_removal(tmp_path, mixed_overlay, monkeypatch):
     status.assert_called_once_with(tmp_path, 11002)
     for path in (site, mixed_overlay):
         assert "profiles" not in json.loads(path.read_text())["services"][NAME]
+    approvals.save(tmp_path, mode)
+    assert NAME in dashboard_lease.apply_services(tmp_path)
+    assert not worker_runtime.parked(tmp_path)
 
 
 def test_settings_require_health_even_with_parking_off(tmp_path, overlay, monkeypatch):

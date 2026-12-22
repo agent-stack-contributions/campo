@@ -322,6 +322,8 @@ def apply_services(private: Path) -> list[str]:
 
 def clear_profiles_and_wake(private: Path, state: Path) -> None:
     """Call after disabling parking and before saving the new approval mode."""
+    from control_plane.sandbox import worker_runtime
+
     with team.deployment_lock(private):
         with locked_slots(private) as uids:
             workers = team.workers(private)
@@ -331,6 +333,11 @@ def clear_profiles_and_wake(private: Path, state: Path) -> None:
             ):
                 if path.is_file():
                     settings.atomic_json(path, render_profiles(path, workers, set()))
+
+            # Apply still checks registered slots after an interrupted removal.
+            retired = set(capacity.retired_uids(private))
+            for uid in retired.intersection(uids):
+                worker_runtime.mark(private, uid, stopped=False)
 
         # Ensure inspects containers even if a previous attempt cleared the marker.
         def wake(uid: int) -> None:
@@ -345,8 +352,6 @@ def clear_profiles_and_wake(private: Path, state: Path) -> None:
             ) as error:
                 raise RuntimeError(f"Could not wake slot-{uid}") from error
 
-        # An interrupted removal can leave a retired slot in the registry.
-        retired = set(capacity.retired_uids(private))
         # Match the guest-wide start limit so a full pool fits the apply budget.
         with ThreadPoolExecutor(max_workers=2) as pool:
             list(pool.map(wake, (uid for uid in uids if uid not in retired)))
