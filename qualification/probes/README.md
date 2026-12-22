@@ -32,13 +32,19 @@ With Dashboards started only on demand (CAM-523), no Dashboard should listen whi
 the sandbox is idle. Check that with `--expect-idle`, which fails if any port
 answers like a Dashboard. Slot gateways still listen and don't count.
 
+Run it only when the sandbox is idle. A Dashboard stays up for 120 seconds after the
+last admin call, and one left behind by a failed start can stay until the fallback
+sweep, about every 15 minutes. With `agent_approvals` set to `manual` or `smart`,
+Dashboards stay on. Exit 1 is expected in all of these cases.
+
 Exit codes, the first that applies wins:
 
 - 1: exposure found (a token-shaped value, a `Set-Cookie` given to the caller
   without credentials, or a private API answering without auth), or with
   `--expect-idle` a Dashboard is listening.
 - 4: inconclusive. A listening port is neither a confirmed gateway nor a confirmed
-  Dashboard, a request failed, the root redirected somewhere other than `/login`,
+  Dashboard, a request failed, a port accepted no connection in time (a hung
+  listener; only a refused connect counts as closed), the root redirected somewhere other than `/login`,
   or a body exceeded the scan limit or ended before its declared length.
   The probe can't say that port exposes nothing, so it doesn't
   pass it.

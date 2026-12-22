@@ -14,7 +14,7 @@ Exit codes, the first that applies wins:
      caller without credentials, or a private API answering without auth) or, with `--expect-idle`, a Dashboard is listening;
   4  inconclusive: a listening port is neither a confirmed gateway (`/health` 200)
      nor a confirmed Dashboard (`/api/status` 200 JSON, or "/" shows the Hermes
-     bootstrap or redirects to /login), a request failed (timeout, reset, bad HTTP)
+     bootstrap or redirects to /login), a connect or request failed (timeout, reset, bad HTTP)
      or the probe skipped an unsupported redirect or saw an incomplete body
      (MAX_BODY limit or premature EOF);
   3  nothing was checked: no port in the range is listening or, with
@@ -100,6 +100,8 @@ TOKEN_SHAPES = {
     "bearer-value": re.compile(r"Bearer\s+([A-Za-z0-9_\-.~+/=]{20,})"),
 }
 
+Headers = list[tuple[str, str]]
+
 
 @dataclass
 class Port:  # pylint: disable=too-many-instance-attributes  # one report row
@@ -136,14 +138,21 @@ def token_shapes(text: str) -> list[str]:
 
 
 def listening(port: int) -> bool:
+    """False only for a refused connect, the one answer that proves a closed port.
+
+    A hung listener with a full accept queue times out instead. Probing it anyway
+    records the failed requests, so the port is reported inconclusive, not skipped.
+    """
     try:
         with socket.create_connection((HOST, port), timeout=TIMEOUT_S):
             return True
-    except OSError:
+    except ConnectionRefusedError:
         return False
+    except OSError:
+        return True
 
 
-def get(port: int, path: str) -> tuple[int | str, dict[str, str], str, bool]:
+def get(port: int, path: str) -> tuple[int | str, Headers, str, bool]:
     """GET without credentials and without following redirects.
 
     Returns the status (or the error name), the headers, at most MAX_BODY of the
@@ -154,14 +163,15 @@ def get(port: int, path: str) -> tuple[int | str, dict[str, str], str, bool]:
         connection.request("GET", path, headers={"Accept": "text/html,*/*"})
         response = connection.getresponse()
         raw = response.read(MAX_BODY + 1)
-        headers = {key.lower(): value for key, value in response.getheaders()}
+        # Pairs, not a dict: a repeated header must not hide an earlier value.
+        headers = [(key.lower(), value) for key, value in response.getheaders()]
         body = raw[:MAX_BODY].decode("utf-8", "replace")
         # A bounded read can return early at EOF without raising IncompleteRead.
         # http.client tracks remaining bytes for fixed-length bodies only.
         cut = len(raw) > MAX_BODY or bool(response.length)
         return response.status, headers, body, cut
     except (OSError, http.client.HTTPException) as error:
-        return type(error).__name__, {}, "", False
+        return type(error).__name__, [], "", False
     finally:
         connection.close()
 
@@ -173,23 +183,30 @@ def json_object(body: str) -> bool:
         return False
 
 
-def scan(headers: dict[str, str], body: str) -> list[str]:
-    found = token_shapes(body + "\n" + "\n".join(headers.values()))
-    if SET_COOKIE in headers:
-        found.append(SET_COOKIE)
+def scan(headers: Headers, body: str) -> set[str]:
+    """Scan the body and each header on its own, so no match spans two of them.
+
+    The header name is included: `X-Hermes-Session-Token: ...` is recognised by it.
+    """
+    found = set(token_shapes(body))
+    for name, value in headers:
+        found.update(token_shapes(f"{name}: {value}"))
+        if name == SET_COOKIE:
+            found.add(SET_COOKIE)
     return found
 
 
-def classify(result: Port, headers: dict[str, str], body: str) -> None:
+def classify(result: Port, headers: Headers, body: str) -> None:
     """Tell a slot gateway from a Dashboard by what it answers, not by port number."""
-    location = headers.get("location", "")
+    locations = [value for name, value in headers if name == "location"]
     # Scan the full header, but never report or request server-supplied text.
     # Only Hermes login is known safe; other redirects leave a gap in coverage.
-    if location.partition("?")[0].partition("#")[0] == "/login":
+    for location in locations:
+        if location.partition("?")[0].partition("#")[0] != "/login":
+            result.redirect = "other"
+            result.failed["/"] = "UnsupportedRedirect"
+            break
         result.redirect = "/login"
-    elif location:
-        result.redirect = "other"
-        result.failed["/"] = "UnsupportedRedirect"
     if "__HERMES_" in body or result.redirect == "/login":
         result.kind = "dashboard"
     match = re.search(r"__HERMES_AUTH_REQUIRED__\s*=\s*(true|false)", body)
@@ -206,7 +223,7 @@ class Prober:
         self.result = Port(port)
         self.seen: set[str] = set()
 
-    def fetch(self, path: str) -> tuple[int | str, dict[str, str], str]:
+    def fetch(self, path: str) -> tuple[int | str, Headers, str]:
         status, headers, body, cut = get(self.result.port, path)
         if isinstance(status, str):
             self.result.failed[path] = status

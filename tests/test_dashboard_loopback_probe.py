@@ -23,6 +23,13 @@ HEADER_LEAK, LOGIN_LEAK = "header-leak", "login-leak"
 # Gated, but the /login redirect carries the token in its query string, or "/"
 # hands an unauthenticated caller a session cookie.
 QUERY_LEAK, COOKIE_LEAK = "query-leak", "cookie-leak"
+# Gated, but /login leaks the token in a header that only its name gives away, or in
+# the first of two headers with the same name.
+NAMED_LEAK, REPEATED_LEAK = "named-leak", "repeated-leak"
+LOGIN_HEADERS: dict[str, dict[str, str | list[str]]] = {
+    NAMED_LEAK: {"X-Hermes-Session-Token": FAKE_TOKEN},
+    REPEATED_LEAK: {"X-Debug": [f"token={FAKE_TOKEN}", "ok"]},
+}
 # Listens but answers like neither a gateway nor a Dashboard.
 STRANGER = "stranger"
 # Short limits keep the failure tests fast. They scale with each other, not with
@@ -33,7 +40,7 @@ Serve = Callable[[str], int]
 Capture = pytest.CaptureFixture[str]
 
 
-Answer = tuple[int, str, dict[str, str]]
+Answer = tuple[int, str, dict[str, str | list[str]]]
 PAGE = "<script>{}window.__HERMES_AUTH_REQUIRED__={};</script>"
 TOKEN_JS = f'window.__HERMES_SESSION_TOKEN__="{FAKE_TOKEN}";'
 
@@ -66,10 +73,12 @@ def dashboard(mode: str, path: str) -> Answer:
 
 def page(mode: str, path: str) -> Answer:
     """A page (not an API) from a gated or ungated stand-in Dashboard."""
-    if mode in (GATED, SLOW_ROOT, HEADER_LEAK, LOGIN_LEAK, QUERY_LEAK, COOKIE_LEAK):
+    leaks = (HEADER_LEAK, LOGIN_LEAK, QUERY_LEAK, COOKIE_LEAK, *LOGIN_HEADERS)
+    if mode in (GATED, SLOW_ROOT, *leaks):
         if path == "/login":
-            return 200, PAGE.format(TOKEN_JS if mode == LOGIN_LEAK else "", "true"), {}
-        headers = {"Location": "/login?next=/"}
+            script = TOKEN_JS if mode == LOGIN_LEAK else ""
+            return 200, PAGE.format(script, "true"), LOGIN_HEADERS.get(mode, {})
+        headers: dict[str, str | list[str]] = {"Location": "/login?next=/"}
         if mode == QUERY_LEAK:
             headers["Location"] = f"/login?token={FAKE_TOKEN}"
         if mode == COOKIE_LEAK:
@@ -103,7 +112,9 @@ def handler(mode: str, targets: list[str]) -> type[BaseHTTPRequestHandler]:
             status, body, headers = answer(mode, self.path)
             self.send_response(status)
             for key, value in headers.items():
-                self.send_header(key, value)
+                # A list is sent as one header line per item.
+                for item in [value] if isinstance(value, str) else value:
+                    self.send_header(key, item)
             self.end_headers()
             self.wfile.write(body.encode())
 
@@ -274,6 +285,8 @@ def test_unclassified_listener_is_inconclusive_not_a_pass(
         (LOGIN_LEAK, "session-token-in-page"),
         (QUERY_LEAK, "token-field"),
         (COOKIE_LEAK, "set-cookie"),
+        (NAMED_LEAK, "token-field"),
+        (REPEATED_LEAK, "token-field"),
     ],
 )
 def test_token_in_header_or_on_redirect_target_is_found(
@@ -308,6 +321,52 @@ def mute() -> Iterator[int]:
     listener.close()
 
 
+@pytest.fixture
+def hung_beside_gateway(serve: Serve) -> Iterator[int]:
+    """A gateway port whose next port listens with a full accept queue."""
+    for _ in range(50):
+        port = serve(GATEWAY)
+        try:
+            listener = socket.create_server((probe.HOST, port + 1), backlog=0)
+        except OSError:
+            continue  # The next port is taken; try another pair.
+        break
+    else:
+        pytest.fail("no two adjacent free ports")
+    clients: list[socket.socket] = []
+    try:
+        # Never accept, and connect until the kernel stops completing handshakes.
+        for _ in range(16):
+            client = socket.socket()
+            clients.append(client)
+            client.settimeout(TEST_TIMEOUT_S)
+            try:
+                client.connect((probe.HOST, port + 1))
+            except TimeoutError:
+                break
+        else:
+            pytest.fail("the accept queue never filled")
+        yield port
+    finally:
+        for client in clients:
+            client.close()
+        listener.close()
+
+
+@pytest.mark.parametrize("extra", [(), ("--expect-idle",)])
+def test_hung_listener_beside_a_gateway_is_inconclusive(
+    hung_beside_gateway: int, capsys: Capture, extra: tuple[str, ...]
+) -> None:
+    first, hung = hung_beside_gateway, hung_beside_gateway + 1
+    code = probe.main(["--first", str(first), "--last", str(hung), *extra])
+    report = json.loads(capsys.readouterr().out)
+    assert code == probe.EXIT_INCONCLUSIVE
+    assert report["listening"] == 2
+    assert report["gateways"] == 1
+    assert report["inconclusive"] == [hung]
+    assert report["ports"][1]["failed"]["/"] == "TimeoutError"
+
+
 @pytest.mark.parametrize("extra", [(), ("--expect-idle",)])
 def test_port_where_every_request_fails_is_inconclusive(
     mute: int, capsys: Capture, extra: tuple[str, ...]
@@ -329,6 +388,19 @@ def test_body_past_max_body_is_reported_not_passed(
     assert row["kind"] == "dashboard"
     assert row["token_shaped"] == []
     assert "/" in row["truncated"]
+
+
+def test_header_match_does_not_span_two_headers() -> None:
+    # An empty token header followed by a long header name is not a token.
+    headers = [("x-token", ""), ("strict-transport-security", "max-age=1")]
+    assert probe.scan(headers, "") == set()
+
+
+def test_any_redirect_away_from_login_is_unsupported() -> None:
+    result = probe.Port(1)
+    probe.classify(result, [("location", "/elsewhere"), ("location", "/login")], "")
+    assert result.redirect == "other"
+    assert result.failed == {"/": "UnsupportedRedirect"}
 
 
 def test_exposure_outranks_inconclusive() -> None:
