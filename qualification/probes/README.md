@@ -149,8 +149,8 @@ installing anything.
 ## Worker parking live checks (CAM-521 slice B5)
 
 `parking_live.py` covers the "Live checks after B4" from the parking design note.
-Use it only on a sandbox where the operator has already turned `worker_parking`
-on. It never changes settings. Run one check at a time from the Campo checkout on
+Use it only on a sandbox where worker parking is on, which is the default for
+managed Hermes with approvals off. It never changes settings. Run one check at a time from the Campo checkout on
 the Lima host, with `SANDBOX` set to the guest's name:
 
 ```sh

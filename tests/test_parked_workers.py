@@ -91,12 +91,15 @@ def test_scoped_apply_then_upgrade(tmp_path, overlay, monkeypatch):
 def test_clear_before_wake_and_retry(tmp_path, overlay, monkeypatch, mode):
     monkeypatch.setattr(install, "PRIVATE", tmp_path)
     monkeypatch.setattr(install, "STATE", tmp_path)
-    policy = worker_parking.DEFAULTS | {"enabled": True}
+    policy = worker_parking.parse({}, 24, managed=True)["worker_parking"]
     worker_parking.refresh(tmp_path, policy=policy)
-    request = {
-        "agent_approvals": mode,
-        "worker_parking": policy | {"enabled": mode != "off"},
-    }
+    conf = (
+        {"agent_approvals": mode}
+        if mode != "off"
+        else {"worker_parking": {"enabled": False}}
+    )
+    request = worker_parking.parse(conf, 24, managed=True) | {"agent_approvals": mode}
+    assert not request["worker_parking"]["enabled"]
     dashboard_lease.apply_services(tmp_path)
     site = tmp_path / "paperclip/site.compose.yaml"
     settings.atomic_text(site, overlay.read_text())

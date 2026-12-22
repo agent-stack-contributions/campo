@@ -1,5 +1,6 @@
 """Publish the guest parking policy only after the stack and board are ready."""
 
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -14,23 +15,39 @@ from control_plane.sandbox import (
     zone_placement,
 )
 
-# Four warm workers and 15 idle minutes trade memory for fewer cold starts.
-# Recheck guest memory and first-turn latency under burst load before tuning.
-DEFAULTS = {"enabled": False, "warm": 4, "idle_minutes": 15}
+# Never enable parking from a missing guest request or a failed refresh.
+FAIL_SAFE = {"enabled": False, "warm": 0, "idle_minutes": 15}
+# Present when nobody set `enabled`: Campo may leave parking off instead of failing.
+AUTOMATIC = "automatic"
 PINS = "board-pins.json"
 PROFILES = "board-profiles.json"
 
 
-def parse(conf: dict[str, Any], *, managed: bool) -> dict[str, Any]:
-    if "worker_parking" not in conf:
-        return {}
+def parse(conf: dict[str, Any], memory_gib: int, *, managed: bool) -> dict[str, Any]:
     if not managed:
-        raise ValueError("worker_parking requires managed Hermes")
-    policy = DEFAULTS | settings.mapping(
-        conf["worker_parking"], set(DEFAULTS), "worker_parking"
+        return {}
+    # Constraint: an idle worker holds about 306 MiB, so 2, 4 and 6 warm workers
+    # hold about 0.6, 1.2 and 1.8 GiB that Paperclip, Zulip and busy workers share.
+    # Too many warm workers, or too long an idle time, risks running a small VM out
+    # of memory. Too few or too short means more turns wait for a cold start, and
+    # background jobs inside a worker stop sooner. The 16 and 24 GiB steps and 15
+    # minutes are owner choices, not measured optimums. Before changing any of
+    # them, measure available guest memory and first-turn latency under a burst
+    # of eight wakes at 16, 24 and 32 GiB.
+    warm = 2 if memory_gib <= 16 else 4 if memory_gib <= 24 else 6
+    chosen = settings.mapping(
+        conf.get("worker_parking", {}), {*FAIL_SAFE, AUTOMATIC}, "worker_parking"
     )
+    policy = {"enabled": True, "warm": warm, "idle_minutes": 15} | chosen
+    # Saved settings keep this mark, so a default is never mistaken for a request.
+    if "enabled" not in chosen or chosen.get(AUTOMATIC) is True:
+        policy[AUTOMATIC] = True
+    else:
+        policy.pop(AUTOMATIC, None)
     if type(policy["enabled"]) is not bool:
         raise ValueError("worker_parking.enabled must be true or false")
+    if approvals.parse(conf.get("agent_approvals", approvals.DEFAULT)) != "off":
+        policy["enabled"] = False
     # Match both B3 readers: beyond 1024 workers or seven days they ignore
     # the policy. Retest both boundaries and the Paperclip sweep together.
     settings.integer(policy["warm"], 0, 1024, "worker_parking.warm")
@@ -72,7 +89,7 @@ def refresh(
             }
             settings.atomic_json(path, policy | {"pinned_ports": sorted(ports)})
         except Exception:
-            settings.atomic_json(path, DEFAULTS | {"pinned_ports": []})
+            settings.atomic_json(path, FAIL_SAFE | {"pinned_ports": []})
             raise
 
 
@@ -115,6 +132,11 @@ def require_image() -> None:
     cache.require_pin(image, digest)
 
 
+def guest_policy(request: dict[str, Any]) -> dict[str, Any]:
+    policy = request.get("worker_parking", FAIL_SAFE)
+    return {key: policy[key] for key in FAIL_SAFE}
+
+
 def prepare(private: Path, state: Path, request: dict[str, Any]) -> None:
     directory = private / "team"
     if not any(
@@ -122,7 +144,7 @@ def prepare(private: Path, state: Path, request: dict[str, Any]) -> None:
         for name in (worker_runtime.PARKING, worker_runtime.STATE)
     ):
         return
-    policy = request.get("worker_parking", DEFAULTS)
+    policy = guest_policy(request)
     refresh(private, policy=policy | {"enabled": False})
     mode = request.get("agent_approvals", approvals.mode(private))
     if not policy["enabled"] or mode != "off":
@@ -130,14 +152,29 @@ def prepare(private: Path, state: Path, request: dict[str, Any]) -> None:
 
 
 def finish(private: Path, request: dict[str, Any]) -> None:
+    from control_plane.sandbox import install
+
     directory = private / "team"
     if not directory.is_dir() or not (
         "worker_parking" in request or (directory / worker_runtime.PARKING).exists()
     ):
         return
-    policy = request.get("worker_parking", DEFAULTS)
+    policy = guest_policy(request)
     refresh(private, policy=policy | {"enabled": False})
     if policy["enabled"] and approvals.mode(private) == "off":
-        require_image()
+        try:
+            require_image()
+        except RuntimeError as error:
+            if not request["worker_parking"].get(AUTOMATIC):
+                raise
+            print(
+                f"WARNING: worker parking is left off: {error}. Workers stay running. "
+                "Apply again with a matching Paperclip build to turn it on.",
+                file=sys.stderr,
+            )
+            # Nothing would wake workers that an earlier apply parked.
+            if (directory / worker_runtime.STATE).exists():
+                dashboard_lease.clear_profiles_and_wake(private, install.STATE)
+            return
         backfill(private)
         refresh(private, policy=policy)

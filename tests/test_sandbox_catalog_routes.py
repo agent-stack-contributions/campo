@@ -87,6 +87,7 @@ def test_the_staged_catalog_reaches_the_guest_and_the_saved_routes(
     result = catalog_plan(tmp_path)
     lab = cli.Sandbox("limactl", tmp_path, "campo-test")
     sent: dict[str, Any] = {}
+    monkeypatch.setattr(lab, "_supports", Mock(return_value=True))
     monkeypatch.setattr(
         lab,
         "guest",
@@ -143,11 +144,8 @@ def test_a_removed_catalog_drops_its_staged_routes_from_the_record(
         },
     }
     lab.state.write_text(json.dumps(old))
-    desired = {
-        "revision": REVISION,
-        "vm": settings.DEFAULT_VM,
-        "model": settings.applied(old)["model"],
-    }
+    desired = settings.applied(old)
+    del desired["catalog"]
     mode, target = lifecycle.operation(lab, desired)
     assert mode == "resume"
     assert "catalog" not in target

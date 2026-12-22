@@ -12,8 +12,9 @@ The owner must approve the first public release.
   timeline confirms that Campo received every published review.
 - Keep paused peers on the board during `campo sandbox apply`. Board setup skips their
   worker connections until you run the command again after they resume.
-- Add `worker_parking` to stop idle sandbox workers. Parking defaults to off. Turn it
-  off and run `campo sandbox apply` before you downgrade Campo or Paperclip.
+- Park idle managed Hermes workers by default when approvals are off. Keep 2, 4 or 6
+  workers warm based on VM memory. Set `worker_parking.enabled` to `false` and run
+  `campo sandbox apply` before you downgrade Campo or Paperclip.
 - Start a sandbox worker's Dashboard when Campo needs it to change a profile, and stop
   it after two idle minutes, when `agent_approvals` is `off`. With `manual` or `smart`,
   Dashboards stay on. The first upgrade replaces the Dashboard tokens of existing

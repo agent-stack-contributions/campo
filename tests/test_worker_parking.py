@@ -16,9 +16,12 @@ from control_plane.sandbox import (
     guest,
     install,
     install_time,
+    lifecycle,
+    release,
     services,
     settings,
     team,
+    upgrade,
     worker_parking,
     worker_runtime,
     zone_placement,
@@ -27,22 +30,32 @@ from tests.test_sandbox_model_selection import managed_agent
 
 ROOT = Path(__file__).resolve().parents[1]
 SLOT = (11001, 18642, 18643)
-ON = worker_parking.DEFAULTS | {"enabled": True}
+ON = {"enabled": True, "warm": 4, "idle_minutes": 15}
 
 
-def test_settings(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("memory", "warm"), [(16, 2), (17, 4), (24, 4), (25, 6)])
+def test_settings(tmp_path, monkeypatch, memory, warm):
     path = tmp_path / "sandbox.yml"
     path.write_text(
         (ROOT / "examples/sandbox/local-model.yml").read_text()
-        + "\nworker_parking: {}\n"
+        + f"\nvm: {{memory_gib: {memory}}}\n"
     )
     desired = settings.load(path, default_revision=lambda: "a" * 40)
-    assert settings.applied(desired)["worker_parking"] == {
-        "enabled": False,
-        "warm": 4,
+    assert desired["worker_parking"] == {
+        "enabled": True,
+        "warm": warm,
         "idle_minutes": 15,
+        "automatic": True,
     }
-    assert not worker_parking.parse({}, managed=True)
+    exported = tmp_path / "exported.yml"
+    exported.write_text(settings.document(settings.export(desired)))
+    assert (
+        settings.load(exported, default_revision=lambda: "a" * 40)["worker_parking"]
+        == desired["worker_parking"]
+    )
+    legacy = desired.copy()
+    del legacy["worker_parking"]
+    upgrade.check_legacy(settings.applied(legacy), desired)
     lab = cli.Sandbox("limactl", tmp_path, "campo-test")
     sent = Mock()
     monkeypatch.setattr(lab, "guest", sent)
@@ -59,7 +72,7 @@ def test_settings(tmp_path, monkeypatch):
 )
 def test_invalid_policy(value):
     with pytest.raises(ValueError, match="worker_parking"):
-        worker_parking.parse({"worker_parking": value}, managed=True)
+        worker_parking.parse({"worker_parking": value}, 16, managed=True)
 
 
 @pytest.fixture
@@ -70,7 +83,23 @@ def marker(tmp_path):
     return directory / worker_runtime.PARKING
 
 
-def test_running_image_must_match_published_inputs(monkeypatch):
+def test_overrides():
+    assert worker_parking.parse({}, 8, managed=False) == {}
+    conf = {"worker_parking": {"enabled": False, "warm": 0}}
+    assert worker_parking.parse(conf, 25, managed=True)["worker_parking"] == {
+        "enabled": False,
+        "warm": 0,
+        "idle_minutes": 15,
+    }
+
+
+def test_running_image_must_match_published_inputs(tmp_path, monkeypatch):
+    directory = tmp_path / "team"
+    directory.mkdir()
+    request = worker_parking.parse(
+        {"worker_parking": {"enabled": True}}, 8, managed=True
+    )
+    marker = directory / worker_runtime.PARKING
     digest = "sha256:" + "a" * 64
     pins = {
         "CAMPO_PAPERCLIP_REPORTING_LINE_IMAGE": digest,
@@ -83,12 +112,15 @@ def test_running_image_must_match_published_inputs(monkeypatch):
     inspect = Mock(side_effect=["other", digest])
     monkeypatch.setattr(services, "docker", inspect)
     with pytest.raises(RuntimeError, match="published"):
-        worker_parking.require_image()
+        worker_parking.finish(tmp_path, request)
+    assert not json.loads(marker.read_text())["enabled"]
     inspect.assert_not_called()
     pins["CAMPO_PAPERCLIP_REPORTING_LINE_INPUTS"] = "current"
     with pytest.raises(RuntimeError, match="sandbox pin"):
-        worker_parking.require_image()
-    worker_parking.require_image()
+        worker_parking.finish(tmp_path, request)
+    assert not json.loads(marker.read_text())["enabled"]
+    worker_parking.finish(tmp_path, request)
+    assert json.loads(marker.read_text())["enabled"]
     inspect.assert_called_with("inspect", "--format", "{{.Image}}", "server-id")
 
 
@@ -199,3 +231,81 @@ def test_turn_off_leaves_repairs_for_deploy(tmp_path, marker, monkeypatch, case)
     worker_parking.prepare(tmp_path, tmp_path, {})
     assert status.call_count == int(case == "unhealthy")
     assert not json.loads(marker.read_text())["enabled"]
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_failed_first_install_image_check(tmp_path, monkeypatch, capsys, explicit):
+    path = tmp_path / "sandbox.yml"
+    base = (ROOT / "examples/sandbox/local-model.yml").read_text()
+    path.write_text(base + ("\nworker_parking: {enabled: true}\n" if explicit else ""))
+    desired = settings.load(path, default_revision=lambda: "a" * 40)
+    lab = cli.Sandbox("limactl", tmp_path, "campo-test")
+    settings.atomic_json(lab.pending, {"mode": "install", "target": desired})
+    (tmp_path / "team").mkdir()
+    monkeypatch.setattr(
+        worker_parking, "require_image", Mock(side_effect=RuntimeError("no build"))
+    )
+    if not explicit:
+        # Finishing without an error lets apply publish and remove the journal.
+        worker_parking.finish(tmp_path, desired)
+        assert "worker parking is left off: no build" in capsys.readouterr().err
+    else:
+        with pytest.raises(RuntimeError, match="no build"):
+            worker_parking.finish(tmp_path, desired)
+        assert lifecycle.pending_target(lab, "install", {}, desired) == desired
+        off = desired | {"worker_parking": {"enabled": False}}
+        with pytest.raises(RuntimeError, match="original YAML"):
+            lifecycle.pending_target(lab, "install", {}, off)
+    marker = tmp_path / "team" / worker_runtime.PARKING
+    assert json.loads(marker.read_text()) == {
+        "enabled": False,
+        "warm": desired["worker_parking"]["warm"],
+        "idle_minutes": 15,
+        "pinned_ports": [],
+    }
+
+
+@pytest.mark.parametrize(
+    ("desired", "previous", "refused"),
+    [
+        ({}, None, False),
+        ({"enabled": False}, None, False),
+        ({"enabled": False}, {"enabled": False}, False),
+        ({}, {}, True),
+        ({"enabled": True}, None, True),
+        ({"enabled": False}, {"enabled": True}, True),
+    ],
+)
+def test_guest_without_parking(desired, previous, refused):
+    def policy(conf):
+        return worker_parking.parse({"worker_parking": conf}, 16, managed=True)
+
+    old = {} if previous is None else policy(previous) | {"source": "/new"}
+    # Only the previous release, "/new", can park. The target can't.
+    supports = Mock(side_effect=lambda source, _: source == "/new")
+    check = (release.check_optional_features, supports, "/old", policy(desired))
+    if refused:
+        with pytest.raises(RuntimeError, match="worker parking"):
+            check[0](*check[1:], old, {})
+    else:
+        check[0](*check[1:], old, {})
+
+
+def test_default_never_turned_on_by_an_old_release():
+    default = worker_parking.parse({}, 16, managed=True)
+    supports = Mock(return_value=False)
+    release.check_optional_features(
+        supports, "/old", default, default | {"source": "/old"}, {}
+    )
+
+
+def test_left_off_default_wakes_parked_workers(tmp_path, monkeypatch):
+    (tmp_path / "team").mkdir()
+    worker_runtime.mark(tmp_path, SLOT[0], stopped=True)
+    monkeypatch.setattr(
+        worker_parking, "require_image", Mock(side_effect=RuntimeError("no build"))
+    )
+    wake = Mock()
+    monkeypatch.setattr(dashboard_lease, "clear_profiles_and_wake", wake)
+    worker_parking.finish(tmp_path, worker_parking.parse({}, 16, managed=True))
+    wake.assert_called_once_with(tmp_path, install.STATE)

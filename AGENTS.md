@@ -7,6 +7,9 @@ Campo is a self-hosted platform for running autonomous AI agent organizations. R
 
 ## Core design rules
 
+- **Choose the best out-of-the-box behavior.** Use dynamic defaults that fit the
+  environment rather than hiding finished features behind opt-ins. Respect explicit
+  settings and keep safety checks in place.
 - **Separate identity, role, and model.** Paperclip is the staffing source of truth for
   roles, pools, and reporting lines; Hermes executes the profile and keeps identity
   state; model bindings stay explicit and traceable.
