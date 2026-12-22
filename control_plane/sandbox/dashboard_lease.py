@@ -132,17 +132,27 @@ def start_dashboard(state: Path, uid: int) -> None:
 
 
 @contextmanager
-def held(private: Path, state: Path, uid: int) -> Iterator[None]:
+def held(
+    private: Path, state: Path, uid: int, *, dashboard: bool = True
+) -> Iterator[None]:
+    from control_plane.sandbox import worker_runtime
+
     path = directory(private, uid)
     with (path / "lease").open("a") as lease:
         fcntl.flock(lease, fcntl.LOCK_SH)
         try:
             with (path / "start").open("a") as start:
                 fcntl.flock(start, fcntl.LOCK_EX)
-                start_dashboard(state, uid)
+                # Paperclip still needs admin access to finish retirement.
+                if not dashboard and uid in capacity.retired_uids(private):
+                    raise ValueError("Retired worker")
+                worker_runtime.ensure_locked(private, state, uid)
+                if dashboard:
+                    start_dashboard(state, uid)
             yield
         finally:
-            os.utime(lease.fileno())
+            if dashboard:
+                os.utime(lease.fileno())
 
 
 @contextmanager
