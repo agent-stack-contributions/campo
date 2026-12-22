@@ -4,8 +4,10 @@
 
 The owner must approve the first public release.
 
-- Skip paused board members during `campo sandbox apply` instead of rolling back the
-  upgrade. Run the command again after they resume to add them back to the board.
+- Keep merge checks running when Forgejo counts a hidden draft and the pull request
+  timeline confirms that Campo received every published review.
+- Keep paused peers on the board during `campo sandbox apply`. Board setup skips
+  their worker connections until you run the command again after they resume.
 - Add `worker_parking` to stop idle sandbox workers. Parking defaults to off. Turn it
   off and run `campo sandbox apply` before you downgrade Campo or Paperclip.
 - Start a sandbox worker's Dashboard when Campo needs it to change a profile, and stop
