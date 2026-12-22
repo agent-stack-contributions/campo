@@ -102,14 +102,6 @@ def workers(private: Path) -> list[str]:
     return [f"slot-{uid}" for uid, _, _ in slots(private)]
 
 
-def slot_services(private: Path) -> list[str]:
-    return [
-        f"{worker}{suffix}"
-        for worker in workers(private)
-        for suffix in ("", "-dashboard")
-    ]
-
-
 def compose(  # noqa: PLR0913 -- the slot, its mounts and its zone all shape it.
     root: Path,
     private: Path,
@@ -319,10 +311,12 @@ def register_services(  # noqa: PLR0913 -- deployment inputs plus shared-folder 
             SSL_CERT_FILE=target, REQUESTS_CA_BUNDLE=target
         )
         services[prefix]["volumes"].append(f"{trust}:{target}:ro")
+    from control_plane.sandbox import approvals, dashboard_lease
+
     services[prefix + "-dashboard"] = {
+        **dashboard_lease.dashboard_settings(approvals.mode(team.parent)),
         "extends": {"file": str(base), "service": "dashboard"},
         "network_mode": f"service:{prefix}",
-        "restart": "unless-stopped",
         "depends_on": {prefix: {"condition": "service_healthy"}},
         "user": f"{uid}:{uid}",
         "command": [

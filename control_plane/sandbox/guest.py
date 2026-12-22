@@ -36,6 +36,7 @@ from control_plane.sandbox import (
     vault,
     worker_limits,
 )
+from control_plane.sandbox.dashboard_lease import apply_slot_settings
 from control_plane.sandbox.health import (
     check_hermes_model,
     check_hermes_route,
@@ -195,13 +196,6 @@ def configure_models(
         approvals.apply_team(directory, policy, api, approvals.mode(install.PRIVATE))
 
 
-def apply_slot_settings(vars_: dict[str, Any], tools: Path) -> None:
-    services = team.slot_services(install.PRIVATE)
-    services.extend(compute.active_services(install.PRIVATE))
-    services.extend(experiments.active_services(install.PRIVATE))
-    team.apply_slot_settings(install.PRIVATE, vars_, tools, services)
-
-
 def model_only(request: dict[str, Any]) -> None:
     vars_ = inventory()
     compute.stop_disabled(install.PRIVATE, install.STATE, request)
@@ -242,7 +236,9 @@ def model_only(request: dict[str, Any]) -> None:
         "stack_sensitive": {"hermes": vars_["stack_sensitive"]["hermes"]},
     }
     tools = tools_for(install.ROOT)
-    configure_models(scoped, tools, request, packages_changed=packages_changed)
+    configure_models(
+        scoped, tools, request, packages_changed=packages_changed or approvals_changed
+    )
     compute.pending(install.PRIVATE).unlink(missing_ok=True)
     (install.PRIVATE / worker_limits.PENDING).unlink(missing_ok=True)
     experiments.finish_apply(install.PRIVATE)
