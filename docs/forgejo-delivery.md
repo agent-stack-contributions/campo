@@ -200,7 +200,7 @@ same pass closes it.
 
 If `campo/check` is missing, check the Actions run for that commit. If the offline job
 failed before the publish job ran, ask an operator with Actions access to inspect the
-logs and rerun the Campo check workflow on `main`. A green pull request alone does not
+logs and rerun the Campo check workflow on `main`. A green pull request alone doesn't
 lift the pause.
 
 Kill switch: set `autonomous_merge: false` (or remove the key) and apply. The next apply
