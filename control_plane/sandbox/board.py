@@ -101,6 +101,8 @@ def reconcile(inventory: dict[str, Any], tools: Path) -> None:
     for role, actor in actors.items():
         if role not in {"chair", LEAD}:
             agent = api.object(f"/api/agents/{actor['paperclip_agent_id']}")
+            if role in peers and agent["lifecycleState"] == "paused":
+                continue
             environment = board_chat.profile_env(
                 accounts[role], origin, senders, home_channel
             )
@@ -144,9 +146,9 @@ def roster(api: Api, managed: dict[str, Any], peers: dict[str, str]) -> dict[str
     }
     for role, agent_id in peers.items():
         agent = api.object(f"/api/agents/{agent_id}")
-        if agent["lifecycleState"] == "paused":
-            continue
-        if agent["lifecycleState"] != "ready":
+        # Keep paused seats for open motions and vote counts. Transitional states
+        # still fail: neither the pause nor a usable profile is confirmed yet.
+        if agent["lifecycleState"] not in {"ready", "paused"}:
             raise RuntimeError(
                 f"{agent['name']} must be ready before joining the board."
             )
