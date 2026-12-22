@@ -17,10 +17,12 @@ from control_plane.sandbox import (
     doctor_mounts,
     doctor_tools,
     doctor_worker,
+    guest,
     install,
     settings,
     team,
     worker_files,
+    worker_parking,
     worker_runtime,
 )
 from tests.test_sandbox_staffing import managed
@@ -85,12 +87,23 @@ def test_scoped_apply_then_upgrade(tmp_path, overlay, monkeypatch):
         assert "profiles" not in json.loads(overlay.read_text())["services"][NAME]
 
 
-def test_clear_before_wake_and_retry(tmp_path, overlay, monkeypatch):
+@pytest.mark.parametrize("mode", ["off", "manual", "smart"])
+def test_clear_before_wake_and_retry(tmp_path, overlay, monkeypatch, mode):
+    monkeypatch.setattr(install, "PRIVATE", tmp_path)
+    monkeypatch.setattr(install, "STATE", tmp_path)
+    policy = worker_parking.DEFAULTS | {"enabled": True}
+    worker_parking.refresh(tmp_path, policy=policy)
+    request = {
+        "agent_approvals": mode,
+        "worker_parking": policy | {"enabled": mode != "off"},
+    }
     dashboard_lease.apply_services(tmp_path)
     site = tmp_path / "paperclip/site.compose.yaml"
     settings.atomic_text(site, overlay.read_text())
 
     def status(*_):
+        assert approvals.mode(tmp_path) == "off"
+        assert not worker_runtime.can_park(tmp_path, *SLOT[:2])
         for path in (site, overlay):
             assert "profiles" not in json.loads(path.read_text())["services"][NAME]
         return "exited"
@@ -100,9 +113,10 @@ def test_clear_before_wake_and_retry(tmp_path, overlay, monkeypatch):
     start = Mock(side_effect=[RuntimeError(), None])
     monkeypatch.setattr(worker_runtime, "start", start)
     with pytest.raises(RuntimeError, match=NAME):
-        dashboard_lease.clear_profiles_and_wake(tmp_path, tmp_path)
+        guest.save_policies(request)
     assert approvals.mode(tmp_path) == "off"
-    dashboard_lease.clear_profiles_and_wake(tmp_path, tmp_path)
+    guest.save_policies(request)
+    assert approvals.mode(tmp_path) == mode
     assert start.call_count == 2
     assert not worker_runtime.parked(tmp_path)
 

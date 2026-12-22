@@ -29,6 +29,10 @@ class Busy(RuntimeError):
     """The Dashboard still has a user."""
 
 
+# Observed cold start on a busy 3-vCPU guest. Starts run in pairs.
+COLD_SECONDS = 95
+
+
 def directory(private: Path, uid: int) -> Path:
     path = private / "team" / f"dashboard-{uid}"
     path.mkdir(mode=0o700, exist_ok=True)
@@ -352,9 +356,24 @@ def clear_profiles_and_wake(private: Path, state: Path) -> None:
             ) as error:
                 raise RuntimeError(f"Could not wake slot-{uid}") from error
 
+        active = [uid for uid in uids if uid not in retired]
+        # Reserve the Compose service wait for apply. Count containers, not
+        # markers: a failed start can already have removed its marker.
+        waits = install_time.current()
+        capacity_limit = 2 * ((waits.total - waits.service) // COLD_SECONDS)
+        if len(active) > capacity_limit:
+            cold = sum(
+                not worker_runtime.worker_status(state, uid).startswith("running")
+                for uid in active
+            )
+            if cold > capacity_limit:
+                raise RuntimeError(
+                    f"Raise {install_time.ENV} to allow worker wakes and apply"
+                )
+
         # Match the guest-wide start limit so a full pool fits the apply budget.
         with ThreadPoolExecutor(max_workers=2) as pool:
-            list(pool.map(wake, (uid for uid in uids if uid not in retired)))
+            list(pool.map(wake, active))
 
 
 def apply_slot_settings(vars_: dict[str, Any], tools: Path) -> None:

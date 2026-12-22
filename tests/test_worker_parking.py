@@ -1,0 +1,149 @@
+"""Exercise the worker parking policy at guest and board boundaries."""
+
+import json
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+
+from control_plane.sandbox import (
+    board,
+    board_chat,
+    cache,
+    dashboard_lease,
+    install,
+    install_time,
+    services,
+    settings,
+    team,
+    worker_parking,
+    worker_runtime,
+    zone_placement,
+)
+from tests.test_sandbox_model_selection import managed_agent
+
+ROOT = Path(__file__).resolve().parents[1]
+SLOT = (11001, 18642, 18643)
+ON = worker_parking.DEFAULTS | {"enabled": True}
+
+
+def test_settings(tmp_path):
+    path = tmp_path / "sandbox.yml"
+    path.write_text(
+        (ROOT / "examples/sandbox/local-model.yml").read_text()
+        + "\nworker_parking: {}\n"
+    )
+    desired = settings.load(path, default_revision=lambda: "a" * 40)
+    assert settings.applied(desired)["worker_parking"] == {
+        "enabled": False,
+        "warm": 4,
+        "idle_minutes": 15,
+    }
+    assert not worker_parking.parse({}, managed=True)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [{"warm": True}, {"warm": -1}, {"idle_minutes": 0}, {"enabled": 1}, {"pins": []}],
+)
+def test_invalid_policy(value):
+    with pytest.raises(ValueError, match="worker_parking"):
+        worker_parking.parse({"worker_parking": value}, managed=True)
+
+
+@pytest.fixture
+def marker(tmp_path):
+    directory = tmp_path / "team"
+    settings.atomic_json(directory / team.REGISTRY, [team.slot_entry(SLOT)])
+    worker_parking.refresh(tmp_path, policy=ON)
+    return directory / worker_runtime.PARKING
+
+
+def test_running_image_must_match_published_inputs(monkeypatch):
+    digest = "sha256:" + "a" * 64
+    pins = {
+        "CAMPO_PAPERCLIP_REPORTING_LINE_IMAGE": digest,
+        "CAMPO_PAPERCLIP_REPORTING_LINE_PUBLISHED": "1",
+        "CAMPO_PAPERCLIP_REPORTING_LINE_INPUTS": "old",
+    }
+    monkeypatch.setattr(cache, "build_pins", lambda _: pins)
+    monkeypatch.setattr(cache, "image_input_digest", lambda *_: "current")
+    monkeypatch.setattr(services, "container", lambda *_: "server-id")
+    inspect = Mock(side_effect=["other", digest])
+    monkeypatch.setattr(services, "docker", inspect)
+    with pytest.raises(RuntimeError, match="published"):
+        worker_parking.require_image()
+    inspect.assert_not_called()
+    pins["CAMPO_PAPERCLIP_REPORTING_LINE_INPUTS"] = "current"
+    with pytest.raises(RuntimeError, match="sandbox pin"):
+        worker_parking.require_image()
+    worker_parking.require_image()
+    inspect.assert_called_with("inspect", "--format", "{{.Image}}", "server-id")
+
+
+def test_upgrade_backfills_or_disables(tmp_path, marker, monkeypatch):
+    settings.atomic_json(
+        tmp_path / worker_parking.PROFILES, {"head": "old", "gone": "old"}
+    )
+    api = Mock()
+    api.object.side_effect = [
+        {},
+        managed_agent("head", "Head") | {"status": "idle"},
+        {"status": "terminated"},
+    ]
+    monkeypatch.setattr(team, "paperclip_owner", lambda *_: api)
+    monkeypatch.setattr(worker_parking, "require_image", Mock())
+    with pytest.raises(RuntimeError, match="head"):
+        worker_parking.finish(tmp_path, {"worker_parking": ON})
+    assert not json.loads(marker.read_text())["enabled"]
+    worker_parking.finish(tmp_path, {"worker_parking": ON})
+    assert json.loads(marker.read_text()) == ON | {"pinned_ports": [SLOT[1]]}
+
+
+def test_pin_before_wake_and_reconnect(tmp_path, marker, monkeypatch):
+    agent = managed_agent("head", "Head")
+    monkeypatch.setattr(install, "PRIVATE", tmp_path)
+    monkeypatch.setattr(install, "STATE", tmp_path)
+    worker_runtime.mark(tmp_path, SLOT[0], stopped=True)
+
+    def protected(*_):
+        assert not worker_runtime.can_park(tmp_path, *SLOT[:2])
+        return True
+
+    monkeypatch.setattr(
+        worker_runtime, "worker_status", Mock(side_effect=["exited", "running healthy"])
+    )
+    monkeypatch.setattr(dashboard_lease, "compose", Mock())
+    start = Mock(side_effect=protected)
+    monkeypatch.setattr(worker_runtime, "start", start)
+    monkeypatch.setattr(board_chat, "worker", protected)
+    monkeypatch.setattr(board_chat, "connected", protected)
+    board.connect_worker(marker.parent, agent, {})
+    start.assert_called_once()
+    worker_parking.retire(tmp_path, team.slot_entry(SLOT))
+    board.connect_worker(marker.parent, agent, {})
+    board.configure(False, {}, tmp_path)
+    assert json.loads(marker.read_text())["pinned_ports"] == [SLOT[1]]
+
+
+def test_zone_and_corrupt_pins(tmp_path, marker):
+    zone_placement.record(marker.parent, SLOT[0], team.ZONE_RESEARCH)
+    assert json.loads(marker.read_text())["pinned_ports"] == [SLOT[1]]
+    zone_placement.record(marker.parent, SLOT[0], team.ZONE_PRIVATE)
+    assert json.loads(marker.read_text())["pinned_ports"] == []
+    settings.atomic_json(tmp_path / worker_parking.PINS, {"bad": True})
+    with pytest.raises(ValueError, match="board pins"):
+        worker_parking.refresh(tmp_path)
+    assert not json.loads(marker.read_text())["enabled"]
+
+
+def test_wake_budget(tmp_path, marker, monkeypatch):
+    monkeypatch.setenv(install_time.ENV, "300")
+    settings.atomic_json(
+        marker.parent / team.REGISTRY,
+        [team.slot_entry((11001 + i, 18642 + i * 2, 18643 + i * 2)) for i in range(3)],
+    )
+    monkeypatch.setattr(worker_runtime, "worker_status", Mock(return_value="exited"))
+    with pytest.raises(RuntimeError, match=install_time.ENV):
+        worker_parking.prepare(tmp_path, tmp_path, {})
+    assert not json.loads(marker.read_text())["enabled"]

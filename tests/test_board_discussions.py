@@ -10,8 +10,9 @@ from typing import Any
 
 import pytest
 
-from control_plane.sandbox import board, board_chat
+from control_plane.sandbox import board, board_chat, settings, team
 from control_plane.sandbox.services import Api
+from tests.test_sandbox_model_selection import managed_agent
 
 RECIPE = Path(__file__).resolve().parents[1] / "components/governance/board"
 CHANNEL = 14
@@ -54,7 +55,10 @@ def test_board_layout_uses_https_port(origin, expected_port, monkeypatch):
 
 def test_board_reconnects_a_worker_whose_settings_did_not_change(tmp_path, monkeypatch):
     directory = tmp_path / "team"
-    agent = {"id": "fixture-agent"}
+    directory.mkdir()
+    slot = (11001, 18642, 18643)
+    settings.atomic_json(directory / team.REGISTRY, [team.slot_entry(slot)])
+    agent = managed_agent("fixture-agent", "Head")
     environment = {"ZULIP_SITE": "https://chat.example.test"}
     starts = []
     monkeypatch.setattr(board_chat, "worker", lambda *_args: starts.append(agent["id"]))

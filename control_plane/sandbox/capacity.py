@@ -240,7 +240,7 @@ def forget_slot(private: Path, state: Path, uid: int) -> str:  # noqa: C901, PLR
     if uid < team.FIRST_UID:
         raise ValueError(f"Refusing to remove unowned slot user ID {uid}.")
     directory = private / "team"
-    from control_plane.sandbox import worker_runtime, zone_placement
+    from control_plane.sandbox import worker_parking, worker_runtime, zone_placement
 
     with team.deployment_lock(private):
         rows = retired_slots(private)
@@ -329,6 +329,7 @@ def forget_slot(private: Path, state: Path, uid: int) -> str:  # noqa: C901, PLR
                     {str(key): placed[key] for key in sorted(placed)},
                 )
             worker_runtime.mark(private, uid, stopped=False)
+            worker_parking.retire(private, entry["slot"])
         except Exception:
             teardown.restore(saved)
             raise
