@@ -117,6 +117,7 @@ def test_clear_before_wake_and_retry(tmp_path, overlay, monkeypatch, mode):
     monkeypatch.setattr(worker_runtime, "start", start)
     with pytest.raises(RuntimeError, match=NAME):
         guest.save_policies(request)
+    assert worker_runtime.parked(tmp_path) == {SLOT[0]}
     assert approvals.mode(tmp_path) == "off"
     guest.save_policies(request)
     assert approvals.mode(tmp_path) == mode
@@ -133,12 +134,24 @@ def test_clear_during_interrupted_removal(tmp_path, mixed_overlay, monkeypatch, 
     status = Mock(return_value="running healthy")
     monkeypatch.setattr(worker_runtime, "worker_status", status)
     dashboard_lease.clear_profiles_and_wake(tmp_path, tmp_path)
-    status.assert_called_once_with(tmp_path, 11002)
+    status.assert_not_called()
     for path in (site, mixed_overlay):
         assert "profiles" not in json.loads(path.read_text())["services"][NAME]
     approvals.save(tmp_path, mode)
     assert NAME in dashboard_lease.apply_services(tmp_path)
     assert not worker_runtime.parked(tmp_path)
+
+
+def test_crashed_worker_does_not_block_its_repair(tmp_path, overlay, monkeypatch):
+    """An apply may bring the image or limits that a crashed worker needs."""
+    settings.atomic_text(tmp_path / "paperclip/site.compose.yaml", overlay.read_text())
+    worker_runtime.mark(tmp_path, SLOT[0], stopped=False)
+    monkeypatch.setattr(worker_runtime, "worker_status", Mock(return_value="exited"))
+    start = Mock(side_effect=RuntimeError("still broken"))
+    monkeypatch.setattr(worker_runtime, "start", start)
+    dashboard_lease.clear_profiles_and_wake(tmp_path, tmp_path)
+    start.assert_not_called()
+    assert NAME in dashboard_lease.apply_services(tmp_path)
 
 
 def test_settings_require_health_even_with_parking_off(tmp_path, overlay, monkeypatch):

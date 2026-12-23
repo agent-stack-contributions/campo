@@ -370,14 +370,15 @@ def clear_profiles_and_wake(private: Path, state: Path) -> None:
                     if path == site:
                         deployed.update(overlay["services"])
 
-            # Only deployed private workers can have been parked. Leave
-            # research relays and incomplete hires for the normal deploy.
+            # Wake only what Campo parked. Leave crashed workers, research relays and
+            # incomplete hires for the deploy: this apply may be their repair.
             zones = zone_placement.zones(private / "team")
             retired = set(capacity.retired_uids(private))
             cold = []
-            for uid in uids:
+            for uid in worker_runtime.parked(private):
                 if (
-                    uid not in retired
+                    uid in uids
+                    and uid not in retired
                     and f"slot-{uid}" in deployed
                     and zones.get(uid) != team.ZONE_RESEARCH
                     and not worker_runtime.worker_status(state, uid).startswith(
@@ -388,7 +389,6 @@ def clear_profiles_and_wake(private: Path, state: Path) -> None:
                 else:
                     worker_runtime.mark(private, uid, stopped=False)
 
-        # Ensure inspects containers even if a previous attempt cleared the marker.
         def wake(uid: int) -> None:
             try:
                 with held(private, state, uid, dashboard=False):
@@ -399,6 +399,8 @@ def clear_profiles_and_wake(private: Path, state: Path) -> None:
                 RuntimeError,
                 subprocess.SubprocessError,
             ) as error:
+                # Keep the mark, or the next apply would not wake this worker first.
+                worker_runtime.mark(private, uid, stopped=True)
                 raise RuntimeError(f"Could not wake slot-{uid}") from error
 
         waits = install_time.current()
