@@ -62,7 +62,7 @@ def test_reports_only_current_holds_across_companies(paperclip, tmp_path, capsys
     replies.update(
         {
             "/api/companies": [{"id": "first", "issuePrefix": "ONE"}, {"id": "second"}],
-            "/api/companies/first/issues": [
+            "/api/companies/first/issues?limit=100": [
                 {"id": "a", "identifier": "ONE-1"},
                 {"id": "b", "identifier": "ONE-2", "activeRecoveryAction": None},
                 {
@@ -72,7 +72,7 @@ def test_reports_only_current_holds_across_companies(paperclip, tmp_path, capsys
                 },
                 {"id": "d", "identifier": "ONE-4"},
             ],
-            "/api/companies/second/issues": [
+            "/api/companies/second/issues?limit=100": [
                 {
                     "id": "e",
                     "identifier": "TWO-1",
@@ -105,12 +105,49 @@ def test_reports_only_current_holds_across_companies(paperclip, tmp_path, capsys
     assert seen == [
         ("POST", "/api/auth/sign-in/email"),
         ("GET", "/api/companies"),
-        ("GET", "/api/companies/first/issues"),
+        ("GET", "/api/companies/first/issues?limit=100"),
         ("GET", "/api/issues/a/recovery-actions"),
         ("GET", "/api/issues/d/recovery-actions"),
-        ("GET", "/api/companies/second/issues"),
+        ("GET", "/api/companies/second/issues?limit=100"),
         ("GET", "/api/issues/e"),
         ("GET", "/api/issues/f"),
+    ]
+
+
+def test_reports_hold_on_a_later_issue_page(paperclip, tmp_path, capsys, monkeypatch):
+    from control_plane.delivery import board
+
+    monkeypatch.setattr(board, "LIMIT", 2)
+    port, seen, replies = paperclip
+    password = tmp_path / "password"
+    password.write_text("fake-password")
+    action = {
+        "cause": recovery.CAUSE,
+        "status": "active",
+        "evidence": {"runId": "run-later"},
+    }
+    replies.update(
+        {
+            "/api/companies": [{"id": "first", "issuePrefix": "ONE"}],
+            "/api/companies/first/issues?limit=2": [
+                {"id": "a", "identifier": "ONE-1", "activeRecoveryAction": None},
+                {"id": "b", "identifier": "ONE-2", "activeRecoveryAction": None},
+            ],
+            "/api/companies/first/issues?limit=2&offset=2": [
+                {"id": "c", "identifier": "ONE-3", "activeRecoveryAction": action},
+            ],
+        }
+    )
+    recovery.report(port, "https://board.example.test", "owner@example.test", password)
+    assert capsys.readouterr().out.splitlines() == [
+        "Work waiting for your decision:",
+        "  ONE-3 | run run-later | https://board.example.test/ONE/issues/ONE-3",
+    ]
+    assert [
+        path for _, path in seen if path.startswith("/api/companies/first/issues")
+    ] == [
+        "/api/companies/first/issues?limit=2",
+        "/api/companies/first/issues?limit=2&offset=2",
     ]
 
 
