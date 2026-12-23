@@ -16,6 +16,7 @@ from control_plane.sandbox import (
     teardown,
     worker_limits,
 )
+from tests.slot_docker_fixture import SlotDocker, removed_volumes
 
 REVIEWER = "1f0a3890-969d-34a2-0595-0d3cac28b2fd"
 
@@ -115,37 +116,15 @@ def test_remove_tears_down_the_retired_worker_slot_once_and_is_idempotent(  # no
         return {"agent": {"id": REVIEWER}, "revoked": 1}
 
     monkeypatch.setattr(staffing, "retire", retire)
-    ran = []
-
-    def run(command, **kwargs):
-        ran.append(command)
-        return subprocess.CompletedProcess(command, 0)
-
-    monkeypatch.setattr("control_plane.sandbox.capacity.subprocess.run", run)
+    docker = SlotDocker("slot-11001", "slot-11001-dashboard", "slot-11002", "shared")
+    monkeypatch.setattr(subprocess, "run", docker)
 
     result = staff.run(directory, {"action": "remove", "identity": "worker"})
     assert retired == ["worker"]
-    assert ran[0][1:6] == [*capacity.compose_command(paperclip)[1:6]]
-    assert ran[0][-6:-3] == ["rm", "--stop", "--force"]
-    assert set(ran[0][-3:]) == {
-        "slot-11001",
-        "slot-11001-dashboard",
-        "slot-11001-store",
-    }
-    assert ran[1:] == [
-        [
-            "docker",
-            "volume",
-            "rm",
-            "campo-sandbox-paperclip_slot-11001-supervisor",
-        ],
-        [
-            "docker",
-            "volume",
-            "rm",
-            "campo-sandbox-paperclip_slot-11001-relay-sockets",
-        ],
-    ]
+    ids = ["id-slot-11001", "id-slot-11001-dashboard"]
+    assert docker.changes == [["stop", *ids], ["rm", *ids], *removed_volumes(11001)]
+    assert set(docker.containers.values()) == {"slot-11002", "shared"}
+    done = len(docker.commands)
     saved = json.loads((private / "paperclip.compose.json").read_text())
     assert set(saved["services"]) == {"slot-11002", "shared"}
     assert set(saved["volumes"]) == {"slot-11001-store", "slot-11002-store"}
@@ -165,13 +144,13 @@ def test_remove_tears_down_the_retired_worker_slot_once_and_is_idempotent(  # no
     again = staff.run(directory, {"action": "remove", "identity": "worker"})
     assert "Removed slot-11001" in again
     assert retired == ["worker"]
-    assert len(ran) == 3
+    assert len(docker.commands) == done
     assert "Removed slot-11001" in result
 
     # A repeated remove retires nothing again and runs no Docker command.
     result = staff.run(directory, {"action": "remove", "identity": "worker"})
     assert retired == ["worker"]
-    assert len(ran) == 3
+    assert len(docker.commands) == done
     assert capacity.retired_slot(private, "worker") == 11001
     assert "Removed slot-11001" in result
 
@@ -214,31 +193,13 @@ def test_remove_refreshes_the_hire_policy_for_the_retired_slot(tmp_path, monkeyp
         return {"agent": {"id": REVIEWER}, "revoked": 0}
 
     monkeypatch.setattr(staffing, "retire", retire)
-    ran = []
-
-    def run(command, **kwargs):
-        ran.append(command)
-        return subprocess.CompletedProcess(command, 0)
-
-    monkeypatch.setattr("control_plane.sandbox.capacity.subprocess.run", run)
+    docker = SlotDocker("slot-11001", "slot-11001-dashboard", "slot-11002", "shared")
+    monkeypatch.setattr(subprocess, "run", docker)
 
     result = staff.run(directory, {"action": "remove", "identity": "worker"})
 
     assert "Removed slot-11001 containers and compose entries." in result
-    assert ran == [
-        [
-            "docker",
-            "volume",
-            "rm",
-            "campo-sandbox-paperclip_slot-11001-supervisor",
-        ],
-        [
-            "docker",
-            "volume",
-            "rm",
-            "campo-sandbox-paperclip_slot-11001-relay-sockets",
-        ],
-    ]
+    assert docker.changes[-2:] == removed_volumes(11001)
     assert team.entries(directory, team.REGISTRY) == []
     assert team.entries(directory, team.POLICY) == []
 
@@ -312,15 +273,6 @@ def test_capacity_forgets_only_the_retired_slot_and_keeps_its_profile_volume(
     (directory / "hermes-slot-zones.json").write_text(
         json.dumps({"11002": "private", "11003": "research"})
     )
-    runs: list[list[str]] = []
-
-    def run(command, **kwargs):
-        runs.append(command)
-        return subprocess.CompletedProcess(command, 0)
-
-    monkeypatch.setattr(subprocess, "run", run)
-
-    assert capacity.forget_slot(private, state, retired_slot[0]) == "removed"
     removed_names = {
         f"slot-{retired_slot[0]}",
         f"slot-{retired_slot[0]}-dashboard",
@@ -328,25 +280,11 @@ def test_capacity_forgets_only_the_retired_slot_and_keeps_its_profile_volume(
         relay.slot_service(retired_slot[0]),
         relay.server_service(retired_slot[0]),
     }
-    command = runs[0]
-    assert command[:15] == [
-        "docker",
-        "compose",
-        "--project-name",
-        "campo-sandbox-paperclip",
-        "--project-directory",
-        str(paperclip),
-        "-f",
-        "upstream/docker/docker-compose.yml",
-        "-f",
-        "compose.yaml",
-        "-f",
-        "site.compose.yaml",
-        "rm",
-        "--stop",
-        "--force",
-    ]
-    assert set(command[15:]) == removed_names
+    docker = SlotDocker(*sorted(removed_names), f"slot-{live_slot[0]}", "server")
+    monkeypatch.setattr(subprocess, "run", docker)
+
+    assert capacity.forget_slot(private, state, retired_slot[0]) == "removed"
+    assert set(docker.containers.values()) == {f"slot-{live_slot[0]}", "server"}
     assert set(team.slots(private)) == {policy_slot, live_slot}
     assert team.workers(private) == [
         f"slot-{policy_slot[0]}",
@@ -379,7 +317,7 @@ def test_capacity_forgets_only_the_retired_slot_and_keeps_its_profile_volume(
     ] == [team.slot_entry(live_slot)["adminTokenFile"]]
     # A repeated call finds nothing left to remove and does not touch another slot.
     assert capacity.forget_slot(private, state, retired_slot[0]) == "removed"
-    assert len([item for item in runs if item[:2] == ["docker", "compose"]]) == 1
+    assert [item[0] for item in docker.changes] == ["stop", "rm", "volume", "volume"]
 
 
 def test_capacity_refreshes_the_hire_policy_after_forgetting_a_slot(

@@ -74,10 +74,12 @@ def next_slot(
     server_port: int | None,
     *,
     retired: Iterable[int] = (),
+    held: Iterable[int] = (),
 ) -> team.Slot:
     used = {
         port for _, gateway, dashboard in registered for port in (gateway, dashboard)
     }
+    used.update(held)
     if server_port is not None:
         used.add(server_port)
     ports = (port for port in range(team.GATEWAY_PORT, 65536) if port not in used)
@@ -159,6 +161,12 @@ def retired_uids(private: Path) -> list[int]:
     return [int(str(item["uid"])) for item in retired_slots(private)]
 
 
+def held_ports(private: Path) -> list[int]:
+    """Ports that containers of an unfinished slot removal may still use."""
+    pending = [r for r in retired_slots(private) if r.get("teardown") == "pending"]
+    return [port for row in pending for port in teardown.slot_ports(row)]
+
+
 def retired_slot(private: Path, identity: str) -> int | None:
     """The slot user ID a retired staffing identity recorded, if any."""
     rows = retired_slots(private)
@@ -229,7 +237,7 @@ def forget_slot(
     uid: int,
     in_use: Callable[[int], bool] = lambda port: False,
 ) -> str:
-    """Stop and remove one retired worker's slot through the saved stack.
+    """Stop and remove one retired worker's slot.
 
     Drops containers, Compose entries, supervisor and relay socket volumes,
     tokens, and relay configs while keeping `slot-N-store` for audit and the
@@ -258,73 +266,33 @@ def forget_slot(
             paperclip = state / "paperclip"
             compose = paperclip / "site.compose.yaml"
             names = slot_service_names(uid)
-            # Compose only reads the deployed file and refuses a name it lacks.
-            deployed = defined_services(
-                compose.read_text() if compose.is_file() else "", names
-            )
             volumes = [f"slot-{uid}-supervisor", f"slot-{uid}-relay-sockets"]
-            secret_paths = [
+            teardown.withdraw(directory, uid, teardown.slot_ports(entry)[0], in_use)
+            # From here on the slot stays off the hire list even if a step fails,
+            # because a new worker must not get a slot without its containers.
+            # Every step can run twice, so a retry finishes the removal, and
+            # `next_slot` avoids the ports until then.
+            teardown.remove_containers(VOLUME_PROJECT, names)
+            for path in (overlay, compose):
+                prune_stack(path, names, volumes)
+            # Compose keeps named volumes; `down --volumes` would hit every slot.
+            teardown.remove_volumes([f"{VOLUME_PROJECT}_{name}" for name in volumes])
+            for path in (
                 directory / "secrets" / f"dashboard-{uid}",
                 directory / "secrets" / f"dashboard-{uid}.dashboard",
-            ]
-            configs = [
                 directory / f"{relay.slot_service(uid)}.cfg",
                 directory / f"{relay.server_service(uid)}.cfg",
-            ]
-            policy_path = directory / team.POLICY
-            mutable = [
-                overlay,
-                compose,
-                directory / team.REGISTRY,
-                policy_path,
-                directory / zone_placement.LEDGER,
-                *secret_paths,
-                *configs,
-            ]
-            saved = teardown.snapshot(mutable)
-            try:
-                # The ledger keeps the port even if an earlier try was killed after
-                # it took the slot off the hire list.
-                port = teardown.slot_port(entry)
-                teardown.withdraw(directory, uid, port, in_use)
-                if deployed:
-                    subprocess.run(  # noqa: S603 -- only the sandbox operator's fixed Compose files
-                        [
-                            *compose_command(paperclip),
-                            "rm",
-                            "--stop",
-                            "--force",
-                            *deployed,
-                        ],
-                        cwd=paperclip,
-                        check=True,
-                        stdout=sys.stderr,
-                        stderr=sys.stderr,
-                        timeout=teardown.TEARDOWN_SECONDS,
-                    )
-                for path in (overlay, compose):
-                    prune_stack(path, names, volumes)
-                # Compose keeps named volumes; `down --volumes` would hit every slot.
-                teardown.remove_volumes(
-                    [f"{VOLUME_PROJECT}_{name}" for name in volumes]
+            ):
+                path.unlink(missing_ok=True)
+            # A removed UID must not keep a research-zone placement that a
+            # later worker reusing its ports would inherit.
+            placed = zone_placement.zones(directory)
+            if uid in placed:
+                del placed[uid]
+                settings.atomic_json(
+                    directory / zone_placement.LEDGER,
+                    {str(key): placed[key] for key in sorted(placed)},
                 )
-                for path in (*secret_paths, *configs):
-                    path.unlink(missing_ok=True)
-                # A removed UID must not keep a research-zone placement that a
-                # later worker reusing its ports would inherit.
-                placed = zone_placement.zones(directory)
-                if uid in placed:
-                    del placed[uid]
-                    settings.atomic_json(
-                        directory / zone_placement.LEDGER,
-                        {str(key): placed[key] for key in sorted(placed)},
-                    )
-            except BaseException:
-                # Put the slot back on the hire list too. Otherwise the next hire
-                # would get its ports while leftover containers may still hold
-                # them. A retry checks `in_use` again before it deletes anything.
-                teardown.restore(saved)
-                raise
             entry["teardown"] = "done"
             settings.atomic_json(directory / RETIRED, rows)
     return "removed"
@@ -456,6 +424,7 @@ def grow(private: Path, state: Path, source: Path, requested: int) -> None:
             registered,
             urlsplit(policy["paperclipApiUrl"]).port,
             retired=retired_uids(private),
+            held=held_ports(private),
         )
         deploy(private, state, source, slot)
         settings.atomic_json(

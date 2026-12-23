@@ -6,15 +6,13 @@ import subprocess
 import pytest
 
 from control_plane.sandbox import capacity, services, staff, staffing, team, teardown
+from tests.slot_docker_fixture import SlotDocker
 
 REVIEWER = "1f0a3890-969d-34a2-0595-0d3cac28b2fd"
 
 
-@pytest.mark.parametrize("retry", [False, True])
-def test_remove_keeps_a_slot_that_a_new_worker_already_claimed(
-    tmp_path, monkeypatch, retry
-):
-    """A hire can claim the freed port before the teardown or after one failed."""
+def test_remove_keeps_a_slot_that_a_new_worker_already_claimed(tmp_path, monkeypatch):
+    """Paperclip frees the port at termination, before Campo removes the slot."""
     private = tmp_path / "private"
     directory = private / "team"
     (directory / "secrets").mkdir(parents=True)
@@ -51,11 +49,6 @@ def test_remove_keeps_a_slot_that_a_new_worker_already_claimed(
 
     monkeypatch.setattr(subprocess, "run", run)
     request = {"action": "remove", "identity": "worker"}
-    if retry:
-        with pytest.raises(RuntimeError, match="Could not remove slot-11001"):
-            staff.run(directory, request)
-        assert team.slots(private) == [slot]
-        commands.clear()
     rows.append(
         {
             "id": "new",
@@ -84,11 +77,7 @@ def pending(tmp_path, monkeypatch):
     (directory / team.REGISTRY).write_text(json.dumps([team.slot_entry(slot)]))
     capacity.note_retiring(private, slot, "first", profile="paperclip-1")
     monkeypatch.setattr(teardown, "CLAIM_SECONDS", 0)
-    monkeypatch.setattr(
-        subprocess,
-        "run",
-        lambda command, **kwargs: subprocess.CompletedProcess(command, 0),
-    )
+    monkeypatch.setattr(subprocess, "run", SlotDocker("slot-11001"))
     return private, tmp_path / "stack", slot
 
 

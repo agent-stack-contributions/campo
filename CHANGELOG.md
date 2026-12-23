@@ -21,7 +21,8 @@ The owner must approve the first public release.
   after exporting if no longer needed). Later hires can reuse the freed ports, never the
   slot UID, and re-running `staff remove` is safe. Campo stops offering the slot before
   it deletes anything. If a new hire already claimed the slot, Campo keeps it and says
-  so.
+  so. If a removal fails halfway, no new hire gets the slot, and running `staff remove`
+  again finishes the removal.
 - Stop `campo sandbox staff add` from holding the deployment lock while Paperclip
   prepares the new worker. Before, a hire waited five minutes and then failed because
   the capacity service needed the same lock.

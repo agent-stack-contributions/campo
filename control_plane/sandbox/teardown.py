@@ -3,9 +3,11 @@
 import json
 import os
 import subprocess
+import sys
 import time
 from collections.abc import Callable, Iterable
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from control_plane.sandbox import install_time, settings, team
 
@@ -24,7 +26,7 @@ Snapshot = dict[Path, tuple[bytes, int] | None]
 
 
 def snapshot(paths: Iterable[Path]) -> Snapshot:
-    """Save each file and mode so a failed teardown can put it back."""
+    """Save each file and mode so a refused teardown can put it back."""
     saved: Snapshot = {}
     for path in paths:
         saved[path] = (
@@ -34,7 +36,7 @@ def snapshot(paths: Iterable[Path]) -> Snapshot:
 
 
 def restore(saved: Snapshot) -> None:
-    """Atomically put saved files back after a failed teardown step."""
+    """Atomically put saved files back."""
     for path, value in saved.items():
         if value is None:
             path.unlink(missing_ok=True)
@@ -62,12 +64,12 @@ def slot_uid(row: dict[str, object]) -> int | None:
     return int(suffix) if suffix.isdecimal() else None
 
 
-def slot_port(entry: dict[str, object]) -> int:
-    """The gateway port saved in a retirement ledger entry."""
+def slot_ports(entry: dict[str, object]) -> tuple[int, int]:
+    """The gateway and Dashboard ports saved in a retirement ledger entry."""
     slot = entry["slot"]
     if not isinstance(slot, dict):
         raise RuntimeError("The retirement ledger entry has no slot.")
-    return int(slot["port"])
+    return int(slot["port"]), int(urlsplit(str(slot["adminUrl"])).port or 0)
 
 
 def withdraw(
@@ -78,22 +80,60 @@ def withdraw(
     Paperclip treats the port as free as soon as the old agent is terminated, so a
     hire can claim the slot before its teardown starts or after one failed.
     """
-    registered = team.entries(directory, team.REGISTRY)
-    policy_path = directory / team.POLICY
-    policy = json.loads(policy_path.read_text()) if policy_path.is_file() else {}
-    settings.atomic_json(
-        directory / team.REGISTRY, [row for row in registered if slot_uid(row) != uid]
+    registry_path, policy_path = directory / team.REGISTRY, directory / team.POLICY
+    saved = snapshot((registry_path, policy_path))
+    try:
+        registered = team.entries(directory, team.REGISTRY)
+        kept = [row for row in registered if slot_uid(row) != uid]
+        settings.atomic_json(registry_path, kept)
+        if policy_path.is_file():
+            policy = json.loads(policy_path.read_text())
+            policy["slots"] = [
+                row for row in policy.get("slots", []) if slot_uid(row) != uid
+            ]
+            settings.atomic_json(policy_path, policy)
+        time.sleep(CLAIM_SECONDS)
+        if in_use(port):
+            raise RuntimeError(
+                f"a new worker already uses slot-{uid}, so Campo deleted nothing. "
+                "The slot goes away when that worker is removed."
+            )
+    except BaseException:
+        restore(saved)
+        raise
+
+
+def remove_containers(project: str, names: list[str]) -> None:
+    """Stop and remove a slot's containers, found by their Compose labels.
+
+    `docker compose rm` needs the service in the saved Compose file, which an apply
+    after a failed teardown no longer lists. The labels stay on the container.
+    """
+    listed = subprocess.run(  # noqa: S603 -- fixed Docker query for this project
+        [  # noqa: S607 -- fixed Docker executable
+            "docker",
+            "ps",
+            "--all",
+            "--filter",
+            f"label=com.docker.compose.project={project}",
+            "--format",
+            '{{.ID}} {{.Label "com.docker.compose.service"}}',
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=install_time.OVERHEAD,
     )
-    if policy:
-        policy["slots"] = [
-            row for row in policy.get("slots", []) if slot_uid(row) != uid
-        ]
-        settings.atomic_json(policy_path, policy)
-    time.sleep(CLAIM_SECONDS)
-    if in_use(port):
-        raise RuntimeError(
-            f"a new worker already uses slot-{uid}, so Campo deleted nothing. "
-            "The slot goes away when that worker is removed."
+    rows = [line.split() for line in (listed.stdout or "").splitlines()]
+    containers = [row[0] for row in rows if row[1:] and row[1] in names]
+    # Stop first so a worker can end its processes within Docker's grace period.
+    for action in ("stop", "rm") if containers else ():
+        subprocess.run(  # noqa: S603 -- fixed Docker subcommands and listed IDs
+            ["docker", action, *containers],  # noqa: S607 -- fixed Docker executable
+            check=True,
+            stdout=sys.stderr,
+            stderr=sys.stderr,
+            timeout=TEARDOWN_SECONDS,
         )
 
 

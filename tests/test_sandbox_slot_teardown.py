@@ -14,6 +14,7 @@ from control_plane.sandbox import (
     teardown,
     zone_placement,
 )
+from tests.slot_docker_fixture import SlotDocker
 
 
 @pytest.fixture(autouse=True)
@@ -21,7 +22,7 @@ def no_claim_wait(monkeypatch):
     monkeypatch.setattr(teardown, "CLAIM_SECONDS", 0)
 
 
-def test_remove_refuses_and_rolls_back_when_a_volume_cannot_be_removed(
+def test_failed_removal_keeps_the_slot_from_new_hires_until_a_retry_finishes(
     tmp_path, monkeypatch
 ):
     private = tmp_path / "private"
@@ -63,40 +64,31 @@ def test_remove_refuses_and_rolls_back_when_a_volume_cannot_be_removed(
     server_cfg = directory / f"{relay.server_service(11001)}.cfg"
     for path in (token, dashboard, relay_cfg, server_cfg):
         path.write_text("retired credential\n")
-    before = {
-        path: path.read_bytes()
-        for path in (
-            *directory.glob("*.json"),
-            *directory.glob("*.cfg"),
-            *directory.glob("secrets/*"),
-            overlay,
-            site,
-        )
-    }
-    fail = True
-
-    def run(command, **kwargs):
-        if command[:3] == ["docker", "volume", "rm"] and fail:
-            return subprocess.CompletedProcess(
-                command, 1, stderr="Error response from daemon: volume is in use"
-            )
-        return subprocess.CompletedProcess(command, 0)
-
-    monkeypatch.setattr(subprocess, "run", run)
+    docker = SlotDocker("slot-11001", "slot-11001-dashboard")
+    docker.stuck_volume = True
+    monkeypatch.setattr(subprocess, "run", docker)
     with pytest.raises(RuntimeError, match="volume is in use"):
         capacity.forget_slot(private, state, 11001)
-    # Compose entries, policy, registry, zones, secrets and relay configs all
-    # come back byte for byte, and the ledger stays pending for a retry.
-    for path, content in before.items():
-        assert path.read_bytes() == content, path
+    # The containers are gone, so no new worker may get this slot or its ports.
+    assert docker.containers == {}
+    assert team.slots(private) == []
+    assert capacity.next_slot(
+        team.slots(private),
+        3000,
+        retired=capacity.retired_uids(private),
+        held=capacity.held_ports(private),
+    ) == (11002, 18644, 18645)
     rows = capacity.retired_slots(private)
     assert rows[0]["teardown"] == "pending"
     assert rows[0]["profile"] == "paperclip-1"
     assert str(rows[0]["retiredAt"]).endswith("Z")
     # The retry finishes once Docker can remove the volumes.
-    fail = False
+    docker.stuck_volume = False
     assert capacity.forget_slot(private, state, 11001) == "removed"
     assert capacity.retired_slots(private)[0]["teardown"] == "done"
+    assert capacity.held_ports(private) == []
+    assert not token.exists()
+    assert not dashboard.exists()
     assert not relay_cfg.exists()
     assert not server_cfg.exists()
     assert json.loads((directory / "hermes-slot-zones.json").read_text()) == {}
@@ -113,6 +105,8 @@ def test_remove_tolerates_a_volume_that_is_already_gone(tmp_path, monkeypatch):
     commands = []
 
     def run(command, **kwargs):
+        if command[1] == "ps":
+            return subprocess.CompletedProcess(command, 0, stdout="")
         commands.append(command)
         return subprocess.CompletedProcess(
             command,
@@ -132,29 +126,20 @@ def test_remove_tolerates_a_volume_that_is_already_gone(tmp_path, monkeypatch):
     assert commands[0][:3] == ["docker", "volume", "rm"]
 
 
-def test_remove_asks_compose_only_for_deployed_services(tmp_path, monkeypatch):
+def test_remove_finds_containers_that_no_compose_file_lists(tmp_path, monkeypatch):
     private = tmp_path / "private"
     (private / "team").mkdir(parents=True)
     state = tmp_path / "stack"
     site = state / "paperclip/site.compose.yaml"
     site.parent.mkdir(parents=True)
     capacity.note_retiring(private, (11001, 18642, 18643), "worker")
-    # An apply that stopped before its deploy leaves names only in the overlay.
-    site.write_text(json.dumps({"services": {"slot-11001": {}, "slot-11002": {}}}))
-    overlay = private / "paperclip.compose.json"
-    names = capacity.slot_service_names(11001)
-    overlay.write_text(json.dumps({"services": dict.fromkeys([*names, "slot-11002"])}))
-    ran = []
-
-    def run(command, **kwargs):
-        ran.append(command)
-        return subprocess.CompletedProcess(command, 0)
-
-    monkeypatch.setattr(subprocess, "run", run)
+    # An apply after a failed removal writes Compose files without the slot.
+    site.write_text(json.dumps({"services": {"slot-11002": {}}}))
+    docker = SlotDocker("slot-11001", "slot-11002", "slot-110010")
+    monkeypatch.setattr(subprocess, "run", docker)
     assert capacity.forget_slot(private, state, 11001) == "removed"
-    assert ran[0][-4:] == ["rm", "--stop", "--force", "slot-11001"]
-    for path in (site, overlay):
-        assert set(json.loads(path.read_text())["services"]) == {"slot-11002"}
+    assert docker.changes[:2] == [["stop", "id-slot-11001"], ["rm", "id-slot-11001"]]
+    assert set(docker.containers.values()) == {"slot-11002", "slot-110010"}
 
 
 def test_remove_volumes_does_not_let_a_missing_name_hide_a_failure(monkeypatch):
