@@ -62,7 +62,13 @@ def test_mixed_workers(tmp_path, mixed_overlay):
         data = json.loads(mixed_overlay.read_text())["services"]
         assert {
             name for name, spec in data.items() if spec.get("profiles") == ["parked"]
-        } == {NAME}
+        } == {NAME, f"{NAME}-store"}
+    worker_runtime.mark(tmp_path, SLOT[0], stopped=False)
+    with dashboard_lease.maintenance(tmp_path, tmp_path, upgrade=False):
+        data = json.loads(mixed_overlay.read_text())["services"]
+        assert not [
+            name for name, spec in data.items() if "parked" in spec.get("profiles", [])
+        ]
 
 
 def test_scoped_apply_then_upgrade(tmp_path, overlay, monkeypatch):
