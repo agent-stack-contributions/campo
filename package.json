@@ -4,7 +4,7 @@
   "devDependencies": {
     "@ls-lint/ls-lint": "2.3.2",
     "markdownlint": "0.42.2",
-    "markdownlint-cli2": "0.24.2",
+    "markdownlint-cli2": "0.25.0",
     "prettier": "3.10.3"
   },
   "overrides": {
