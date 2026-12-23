@@ -196,7 +196,7 @@ def load(
         worker_limits,
         worker_parking,
     )
-    from control_plane.sandbox.models import model_plan
+    from control_plane.sandbox.models import model_plan, validate_catalog_aliases
     from control_plane.sandbox.vault import files_settings
     from control_plane.sandbox.vault import settings as vault_settings
 
@@ -240,6 +240,10 @@ def load(
     if "internet_access" in conf and type(conf["internet_access"]) is not bool:
         raise ValueError("internet_access must be true or false")
     zones = network_zones.parse(conf)
+    # Routing looks its models up by catalog key and runs before `model_plan`. Check the
+    # keys first, or an unquoted number is reported as a faulty pool, not a faulty key.
+    if isinstance(conf.get("models"), dict):
+        validate_catalog_aliases(conf["models"])
     saved_host = host_settings()
     routing = (
         routing_config.parse(

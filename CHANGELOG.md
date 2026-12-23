@@ -11,6 +11,8 @@ The owner must approve the first public release.
   it after two idle minutes, when `agent_approvals` is `off`. With `manual` or `smart`,
   Dashboards stay on. The first upgrade replaces the Dashboard tokens of existing
   workers.
+- Name a model catalog key that needs quotes when the sandbox also uses `routing`,
+  instead of reporting a faulty routing pool.
 - Wait for Zulip to become healthy before recreating workers during sandbox upgrades.
 - Limit each sandbox worker to 1536 MiB and 512 tasks by default. Wait for workers to
   finish their runs before you run `campo sandbox apply`. The first apply after this
