@@ -13,6 +13,8 @@ The owner must approve the first public release.
 - Park idle managed Hermes workers by default when approvals are off. Keep 2, 4 or 6
   workers warm based on VM memory. Set `worker_parking.enabled` to `false` and run
   `campo sandbox apply` before you downgrade Campo or Paperclip.
+- Fix `campo sandbox apply` for sandboxes with parked workers. Before, the update
+  stopped with `store-1 exited (0)` and Campo restored the previous sandbox.
 - Start a sandbox worker's Dashboard when Campo needs it to change a profile, and stop
   it after two idle minutes, when `agent_approvals` is `off`. With `manual` or `smart`,
   Dashboards stay on. The first upgrade replaces the Dashboard tokens of existing
