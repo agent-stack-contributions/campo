@@ -479,6 +479,44 @@ the same settings. Remove the section and apply again to restore the defaults. T
 settings leave the limits for the lead, stores and Dashboards unchanged. Busy workers
 together can still exhaust the VM.
 
+### Stop idle workers to save memory
+
+Managed Hermes sandboxes park idle workers by default when `agent_approvals` is `off`.
+Campo checks the running Paperclip image against the published build for this release.
+If the build is missing or the image doesn't match and you haven't set `enabled`, Campo
+warns you, leaves parking off and finishes the apply. Apply again with the matching
+image to turn it on.
+
+If you set `enabled: true`, the same problem stops the apply. Use the matching image and
+apply the same file again. A first install can't switch to a changed file. To change it,
+destroy the incomplete VM and install again.
+
+A release without worker parking still applies if you haven't turned parking on.
+
+After 15 idle minutes, Paperclip can stop workers outside the warm pool. This pool keeps
+the workers you used last running to avoid delays on their next turn. Its default size
+depends on `vm.memory_gib`: 2 workers up to 16 GiB, 4 from 17 through 24 GiB and 6 above
+24 GiB. To park every eligible idle worker, set `warm` to zero:
+
+```yaml
+worker_parking:
+  warm: 0
+```
+
+Set `idle_minutes` in the same section to change the idle time. Board heads, the
+Secretary and research workers stay on outside this pool. Even after you turn the board
+off, connected workers stay on until you retire them.
+
+Paperclip skips workers with queued or running turns. Campo also skips workers while
+someone uses their Dashboard. A new turn may take longer while the worker starts.
+Parking can stop background jobs left behind after a turn and timers inside Hermes.
+
+Before you downgrade Campo or Paperclip, set `enabled` to `false` and apply. Switching
+to `manual` or `smart` approvals also turns parking off. Campo clears the parked
+profiles and wakes workers two at a time before it changes approvals. If a wake fails,
+fix the named worker and apply again. Allow about 95 seconds per pair plus time for the
+apply. Raise `CAMPO_INSTALL_TIMEOUT` if the wakes need more than half the time limit.
+
 ### Choose how agents approve commands
 
 Hermes asks a person to approve commands it flags as risky. Paperclip runs have no way

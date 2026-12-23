@@ -9,6 +9,7 @@ from typing import Any
 
 from control_plane.sandbox import (
     codex_profile,
+    doctor_worker,
     hermes_dashboard,
     managed_models,
     staffing,
@@ -153,23 +154,27 @@ def worker_result(
 ) -> Result:
     subject = "standing lead" if agent is None else f"worker {agent['id']}"
     try:
-        if agent is None:
-            cid, uid, profile = (
-                container("hermes", PROFILE),
-                "hermes",
-                PROFILE,
-            )
-            classification = {"metadata": {staffing.IDENTITY: "lead"}}
-        else:
-            slot = managed_models.slot_for(directory, agent)
-            cid, uid = (
-                hermes_dashboard.slot_container(slot),
-                hermes_dashboard.slot_uid(slot),
-            )
-            profile = "paperclip-" + agent["id"]
-            classification = tool_delivery.classification(directory, agent)
-        request = payload(tools, classification)
-        failures = probe_worker(cid, uid, profile, request)
+        slot = managed_models.slot_for(directory, agent) if agent is not None else None
+        worker_id = int(hermes_dashboard.slot_uid(slot)) if slot is not None else None
+        with doctor_worker.checking(directory.parent, worker_id) as reason:
+            if reason:
+                return doctor_worker.unavailable("hosted-tools", subject, reason)
+            if agent is None or slot is None:
+                cid, uid, profile = (
+                    container("hermes", PROFILE),
+                    "hermes",
+                    PROFILE,
+                )
+                classification = {"metadata": {staffing.IDENTITY: "lead"}}
+            else:
+                cid, uid = (
+                    hermes_dashboard.slot_container(slot),
+                    hermes_dashboard.slot_uid(slot),
+                )
+                profile = "paperclip-" + agent["id"]
+                classification = tool_delivery.classification(directory, agent)
+            request = payload(tools, classification)
+            failures = probe_worker(cid, uid, profile, request)
     except (OSError, KeyError, RuntimeError, ValueError, subprocess.SubprocessError):
         failures = ["Could not run the tool checks as the worker UID."]
     if failures:

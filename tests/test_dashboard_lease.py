@@ -18,6 +18,7 @@ from control_plane.sandbox import (
     install,
     settings,
     team,
+    worker_runtime,
 )
 from tests.slot_docker_fixture import SlotDocker
 
@@ -26,6 +27,7 @@ def test_stop_never_interrupts_reader_or_grace(tmp_path, monkeypatch):
     (tmp_path / "team").mkdir()
     run = Mock()
     monkeypatch.setattr(dashboard_lease, "compose", run)
+    monkeypatch.setattr(worker_runtime, "ensure_locked", Mock())
     path = dashboard_lease.directory(tmp_path, 11001) / "lease"
     with dashboard_lease.held(tmp_path, tmp_path, 11001):
         assert "--wait" in run.call_args.args

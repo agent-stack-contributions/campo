@@ -310,7 +310,7 @@ class Sandbox(SandboxVM):
                     "internet_access": config.get("internet_access", False),
                     **{
                         key: config[key]
-                        for key in ("network_zones", "worker_limits")
+                        for key in ("network_zones", "worker_limits", "worker_parking")
                         if key in config
                     },
                     "agent_approvals": config.get("agent_approvals", approvals.DEFAULT),

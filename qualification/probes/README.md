@@ -53,3 +53,40 @@ Exit codes, the first that applies wins:
   means the probe ran somewhere that can't see the slot loopback.
 - 0: every listening port was classified and read in full, and none exposes
   anything.
+
+## Worker parking live checks
+
+`parking_live.py` checks that idle workers stop and wake again in a real sandbox.
+Use it only on a sandbox where worker parking is on, which is the default for
+managed Hermes with approvals off. It never changes settings. Run one check at a time
+from the Campo checkout on the Lima host, with `SANDBOX` set to the guest's name:
+
+```sh
+LIMA_HOME="${XDG_STATE_HOME:-$HOME/.local/state}/campo/vm" \
+  limactl shell --workdir=/home/campo.guest "$SANDBOX" \
+  sudo python3 - parks --worker slot-11001 < qualification/probes/parking_live.py
+```
+
+Replace `parks --worker slot-11001` with the check you need. Exit 0 is a pass, 1 is
+a failure and 2 means the sandbox wasn't ready or the arguments were wrong, so
+nothing was proved. Give `--worker` only workers that have an agent.
+
+| Live check | What the probe checks | Still by hand |
+|---|---|---|
+| Idle worker parks and frees memory | `parks --worker slot-N` | Leave that agent idle and outside the warm pool, and keep the guest quiet |
+| Issue, comment, routine and Zulip turn wake a worker | `wakes --worker slot-N`, once per kind: health and image | Give the work when asked and confirm each run finishes |
+| Apply, scoped apply, upgrade and reboot leave it parked | `parked --worker slot-N` after each | Run the operation, then run `wakes` to check the new image |
+| Dashboard call and model change on a parked worker | `dashboard --worker slot-N`: the Dashboard starts | The call itself and the model change |
+| Board heads and Secretary stay running | `pinned` | Ask each one a question in Zulip |
+| 8 workers wake together | `burst` with `--worker` 8 times, all parked: health within 900 s and Zulip healthy | That 8 real runs each start within 900 s. This check wakes workers without runs |
+| Parking off brings workers back | Apply with `enabled: false`, then `awake`. After switching to `manual` approvals, `awake --dashboards` | Watch that no more than two start at once |
+| Doctor passes and leaves workers parked | `parked --worker slot-N` after doctor | Run `campo sandbox doctor` and confirm it passes |
+| New board head stays running | `pinned` after waiting past `idle_minutes`, before and after disabling the board | Connect and disable the board. Check that the new worker is in the report |
+
+`parks` accepts `--min-freed-mib` (default 200) and `--wait` in seconds. An idle worker
+uses about 306 MiB, and other services move the reading.
+
+`dashboard` and `burst` wake workers without telling Paperclip. Paperclip still
+counts them as parked and doesn't park them again until each has had a run, or the
+Paperclip server restarts. Give each of those agents a short task afterwards, and
+don't use them for `parks` before that.

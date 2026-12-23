@@ -62,6 +62,22 @@ def revision_directory(revision: str, module: str) -> str:
     raise FileNotFoundError(f"{module}.py is missing from Campo revision {revision}.")
 
 
+def _needs_parking(
+    supports: Callable[[str, str], bool],
+    desired: dict[str, Any],
+    previous: dict[str, Any],
+) -> bool:
+    """Require guest support only to honor a request or to turn parking off."""
+    wanted = desired.get("worker_parking", {})
+    if wanted.get("enabled") and not wanted.get("automatic"):
+        return True
+    if not previous.get("worker_parking", {}).get("enabled"):
+        return False
+    # A default saved for a release without parking never turned anything on.
+    source = previous.get("source")
+    return source is None or supports(source, "worker_parking")
+
+
 def check_optional_features(
     supports: Callable[[str, str], bool],
     source: str,
@@ -74,9 +90,14 @@ def check_optional_features(
         "network_zones": "network zones",
         "compute": "compute",
         "worker_limits": "worker limits",
+        "worker_parking": "worker parking",
         "experiments": "experiments",
     }
     requested = [name for name in features if name in (desired | previous)]
+    if "worker_parking" in requested and not _needs_parking(
+        supports, desired, previous
+    ):
+        requested.remove("worker_parking")
     if hosted or previous.get("project_tools"):
         features["tool_delivery"] = "hosted tool delivery"
         requested.insert(0, "tool_delivery")
