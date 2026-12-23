@@ -1,0 +1,49 @@
+// Weekly dependency updates. docs/quality.md explains how a run works.
+{
+  $schema: "https://docs.renovatebot.com/renovate-schema.json",
+  enabledManagers: ["pip-compile", "npm", "custom.regex"],
+  "pip-compile": { managerFilePatterns: ["/^requirements\\.lock$/"] },
+  // One pull request: the check image pin covers all the tools together, so separate
+  // pull requests would conflict with each other.
+  groupName: "dependencies",
+  separateMajorMinor: false,
+  // Most malicious releases are found and withdrawn within a few days.
+  minimumReleaseAge: "3 days",
+  dependencyDashboard: { enabled: false },
+  customManagers: [
+    {
+      // GitHub's own lookup needs a token. Reading the release tags with Git does not.
+      customType: "regex",
+      description: "Pinned GitHub Actions",
+      managerFilePatterns: ["/(^|/)\\.github/workflows/.+\\.yml$/"],
+      matchStrings: [
+        "uses: (?<depName>[\\w.-]+/[\\w.-]+)(?:/[\\w./-]+)?@(?<currentDigest>[0-9a-f]{40}) # (?<currentValue>v[\\d.]+)",
+      ],
+      packageNameTemplate: "https://github.com/{{{depName}}}",
+      datasourceTemplate: "git-tags",
+      versioningTemplate: "semver",
+    },
+  ],
+  packageRules: [
+    {
+      description: "2.22 needs Python 3.13, and mise.toml pins 3.12",
+      matchPackageNames: ["ansible-core"],
+      allowedVersions: "<2.22",
+    },
+    {
+      description: "Changed on purpose, together with other files",
+      matchDepTypes: ["packageManager", "overrides", "pnpm.overrides"],
+      enabled: false,
+    },
+    {
+      description: "The Paperclip client follows the Paperclip release",
+      matchFileNames: ["components/orchestration/paperclip/**"],
+      enabled: false,
+    },
+    {
+      description: "Git tags carry no release date, so the waiting time cannot apply",
+      matchDatasources: ["git-tags"],
+      minimumReleaseAge: null,
+    },
+  ],
+}
