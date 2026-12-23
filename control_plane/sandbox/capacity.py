@@ -5,6 +5,9 @@ import json
 import os
 import subprocess
 import sys
+import time
+from collections.abc import Callable, Iterable
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -15,6 +18,7 @@ from control_plane.sandbox import (
     relay,
     settings,
     team,
+    teardown,
     vault,
 )
 
@@ -46,21 +50,36 @@ NoNewPrivileges=true
 # removing this silently falls back to the default wait on slow hosts.
 Environment={install_time.ENV}={install_time.current().total}
 """
+    from control_plane.sandbox import dashboard_lease
+
+    sweep, timer = dashboard_lease.sweep_units(root, private, state)
     changed = False
-    for name, content in ((f"{UNIT}.socket", socket), (f"{UNIT}@.service", service)):
+    for name, content in (
+        (f"{UNIT}.socket", socket),
+        (f"{UNIT}@.service", service),
+        (f"{UNIT}-sweep.service", sweep),
+        (f"{UNIT}-sweep.timer", timer),
+    ):
         path = Path("/etc/systemd/system") / name
         if not path.is_file() or path.read_text() != content:
             run("sudo", "tee", str(path), data=content, capture=True)
             changed = True
     if changed:
         run("sudo", "systemctl", "daemon-reload")
-    run("sudo", "systemctl", "enable", "--now", f"{UNIT}.socket")
+    run("sudo", "systemctl", "enable", "--now", f"{UNIT}.socket", f"{UNIT}-sweep.timer")
 
 
-def next_slot(registered: list[team.Slot], server_port: int | None) -> team.Slot:
+def next_slot(
+    registered: list[team.Slot],
+    server_port: int | None,
+    *,
+    retired: Iterable[int] = (),
+    held: Iterable[int] = (),
+) -> team.Slot:
     used = {
         port for _, gateway, dashboard in registered for port in (gateway, dashboard)
     }
+    used.update(held)
     if server_port is not None:
         used.add(server_port)
     ports = (port for port in range(team.GATEWAY_PORT, 65536) if port not in used)
@@ -69,7 +88,8 @@ def next_slot(registered: list[team.Slot], server_port: int | None) -> team.Slot
         raise RuntimeError(
             "The sandbox has run out of Hermes gateway and Dashboard ports."
         )
-    uid = max((slot[0] for slot in registered), default=team.FIRST_UID - 1) + 1
+    reserved = [slot[0] for slot in registered] + list(retired)
+    uid = max(reserved, default=team.FIRST_UID - 1) + 1
     return uid, gateway, dashboard
 
 
@@ -81,8 +101,205 @@ def forget_relay(command: list[str], paperclip: Path, names: list[str]) -> None:
         check=False,
         stdout=sys.stderr,
         stderr=sys.stderr,
-        timeout=install_time.OVERHEAD,
+        timeout=install_time.remaining(install_time.OVERHEAD),
     )
+
+
+def compose_command(paperclip: Path) -> list[str]:
+    """The native Compose command for the sandbox's saved stack."""
+    return [
+        "docker",
+        "compose",
+        "--project-name",
+        "campo-sandbox-paperclip",
+        "--project-directory",
+        str(paperclip),
+        "-f",
+        "upstream/docker/docker-compose.yml",
+        "-f",
+        "compose.yaml",
+        "-f",
+        "site.compose.yaml",
+    ]
+
+
+def slot_service_names(uid: int) -> list[str]:
+    """Every Compose service one worker slot can own."""
+    w = f"slot-{uid}"
+    return [
+        w,
+        f"{w}-dashboard",
+        f"{w}-store",
+        relay.slot_service(uid),
+        relay.server_service(uid),
+    ]
+
+
+def defined_services(text: str, names: list[str]) -> list[str]:
+    """The names a saved Compose document still defines, in stable order."""
+    if not text.strip():
+        return []
+    services = json.loads(text).get("services") or {}
+    return [name for name in names if name in services]
+
+
+# Retired slot ledger; kept after teardown so a UID is never reassigned.
+RETIRED = "hermes-retired-slots.json"
+VOLUME_PROJECT = "campo-sandbox-paperclip"
+
+
+def retired_slots(private: Path) -> list[dict[str, object]]:
+    """The retirement teardown ledger, oldest entry first."""
+    path = private / "team" / RETIRED
+    if not path.is_file():
+        return []
+    return list(json.loads(path.read_text()))
+
+
+def retired_uids(private: Path) -> list[int]:
+    """Every slot user ID a retirement has reserved for good."""
+    return [int(str(item["uid"])) for item in retired_slots(private)]
+
+
+def held_ports(private: Path) -> list[int]:
+    """Ports that containers of an unfinished slot removal may still use."""
+    pending = [r for r in retired_slots(private) if r.get("teardown") == "pending"]
+    return [port for row in pending for port in teardown.slot_ports(row)]
+
+
+def retired_slot(private: Path, identity: str) -> int | None:
+    """The slot user ID a retired staffing identity recorded, if any."""
+    rows = retired_slots(private)
+    return next(
+        (int(str(i["uid"])) for i in rows if i.get("identity") == identity), None
+    )
+
+
+def note_retiring(
+    private: Path, slot: team.Slot, identity: str, *, profile: str | None = None
+) -> bool:
+    """Record a slot before termination; return False if already present."""
+    rows = retired_slots(private)
+    for item in rows:
+        if int(str(item["uid"])) == slot[0]:
+            # A new hire took this slot after an earlier teardown failed. Name its
+            # current worker, or a retry for that worker would not find the slot.
+            if item.get("teardown") == "pending" and item["identity"] != identity:
+                item.update(identity=identity, profile=profile)
+                settings.atomic_json(private / "team" / RETIRED, rows)
+            return False
+    rows.append(
+        {
+            "uid": slot[0],
+            "identity": identity,
+            "profile": profile,
+            "slot": team.slot_entry(slot),
+            "retiredAt": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "teardown": "pending",
+        }
+    )
+    settings.atomic_json(private / "team" / RETIRED, rows)
+    return True
+
+
+def unnote_retiring(private: Path, uid: int) -> None:
+    """Drop a pending ledger entry if retirement was refused before termination."""
+    rows = retired_slots(private)
+    kept = [
+        r
+        for r in rows
+        if not (int(str(r["uid"])) == uid and r.get("teardown") == "pending")
+    ]
+    if len(kept) != len(rows):
+        settings.atomic_json(private / "team" / RETIRED, kept)
+
+
+def prune_stack(path: Path, names: list[str], volumes: list[str]) -> bool:
+    """Drop only the named service and volume entries from a Compose file."""
+    if not path.is_file():
+        return False
+    values = json.loads(path.read_text())
+    changed = False
+    for section, keys in (("services", names), ("volumes", volumes)):
+        items = values.get(section) or {}
+        for key in keys:
+            if key in items:
+                del items[key]
+                changed = True
+    if changed:
+        settings.atomic_json(path, values)
+    return changed
+
+
+def forget_slot(
+    private: Path,
+    state: Path,
+    uid: int,
+    in_use: Callable[[int], bool] = lambda port: False,
+) -> str:
+    """Stop and remove one retired worker's slot.
+
+    Drops containers, Compose entries, supervisor and relay socket volumes,
+    tokens, and relay configs while keeping `slot-N-store` for audit and the
+    UID in the retirement ledger. Every command targets only this UID.
+    `in_use` tells whether a live agent already claimed the freed gateway port.
+    """
+    if uid < team.FIRST_UID:
+        raise ValueError(f"Refusing to remove unowned slot user ID {uid}.")
+    directory = private / "team"
+    from control_plane.sandbox import dashboard_lease, zone_placement
+
+    with team.deployment_lock(private):
+        rows = retired_slots(private)
+        entry = next((item for item in rows if int(str(item["uid"])) == uid), None)
+        if entry is None:
+            raise RuntimeError(f"Slot {uid} was not recorded before retirement.")
+        if entry.get("teardown") == "done":
+            return "removed"
+        # Drain and block active Dashboard callers before tearing down the slot;
+        # keep the same lock order as dashboard_lease.locked_slots().
+        with dashboard_lease.exclusive(
+            dashboard_lease.directory(private, uid),
+            time.monotonic() + install_time.remaining(install_time.current().capacity),
+        ):
+            overlay = private / "paperclip.compose.json"
+            paperclip = state / "paperclip"
+            compose = paperclip / "site.compose.yaml"
+            names = slot_service_names(uid)
+            volumes = [f"slot-{uid}-supervisor", f"slot-{uid}-relay-sockets"]
+            teardown.withdraw(directory, entry, in_use)
+            # From here on the slot stays off the hire list even if a step fails,
+            # because a new worker must not get a slot without its containers.
+            # Every step can run twice, so a retry finishes the removal, and
+            # `next_slot` avoids the ports until then.
+            teardown.remove_containers(VOLUME_PROJECT, names)
+            for path in (overlay, compose):
+                prune_stack(path, names, volumes)
+            # Compose keeps named volumes; `down --volumes` would hit every slot.
+            teardown.remove_volumes([f"{VOLUME_PROJECT}_{name}" for name in volumes])
+            for path in (
+                directory / "secrets" / f"dashboard-{uid}",
+                directory / "secrets" / f"dashboard-{uid}.dashboard",
+                directory / f"{relay.slot_service(uid)}.cfg",
+                directory / f"{relay.server_service(uid)}.cfg",
+            ):
+                path.unlink(missing_ok=True)
+            # A removed UID must not keep a research-zone placement that a
+            # later worker reusing its ports would inherit.
+            placed = zone_placement.zones(directory)
+            if uid in placed:
+                del placed[uid]
+                settings.atomic_json(
+                    directory / zone_placement.LEDGER,
+                    {str(key): placed[key] for key in sorted(placed)},
+                )
+            entry["teardown"] = "done"
+            settings.atomic_json(directory / RETIRED, rows)
+    return "removed"
+
+
+# The older internal name stays an alias for callers outside staff remove.
+retire = forget_slot
 
 
 def deploy(  # noqa: PLR0913 -- the slot plus the placement it deploys
@@ -94,10 +311,12 @@ def deploy(  # noqa: PLR0913 -- the slot plus the placement it deploys
     zone: str = team.ZONE_PRIVATE,
     research_vault: str = "none",
 ) -> None:
+    from control_plane.sandbox import dashboard_lease
     from control_plane.sandbox.install import read_inventory
 
     overlay = private / "paperclip.compose.json"
-    values = json.loads(overlay.read_text())
+    saved_overlay = overlay.read_text()
+    values = json.loads(saved_overlay)
     base = source / "components/agent-runtime/hermes/hire/profile.compose.yml"
     # Apply saves this guest's single localhost inventory. Use it when hiring
     # so the worker gets the same shared folders that Ansible mounted for the lead.
@@ -124,25 +343,11 @@ def deploy(  # noqa: PLR0913 -- the slot plus the placement it deploys
     worker = f"slot-{uid}"
     # A research slot starts its two relay halves with the worker, so the slot
     # never runs with half of its only route to Paperclip.
-    names = [worker, f"{worker}-dashboard"]
+    names = [worker]
     if zone == team.ZONE_RESEARCH:
         names += [relay.slot_service(uid), relay.server_service(uid)]
     # Compose reads JSON overlays as YAML. Use the same files and project as Ansible.
-    command = [
-        "docker",
-        "compose",
-        "--project-name",
-        "campo-sandbox-paperclip",
-        "--project-directory",
-        str(paperclip),
-        "-f",
-        "upstream/docker/docker-compose.yml",
-        "-f",
-        "compose.yaml",
-        "-f",
-        "site.compose.yaml",
-    ]
-    waits = install_time.current()
+    command = compose_command(paperclip)
     # The saved stack is only replaced below, so a relay the new private
     # placement drops is still defined here and can be removed with its own
     # containers instead of being orphaned by the write. Each half is dropped on
@@ -153,53 +358,61 @@ def deploy(  # noqa: PLR0913 -- the slot plus the placement it deploys
         for name in (relay.slot_service(uid), relay.server_service(uid))
         if f'"{name}"' in previous
     ]
-    if zone != team.ZONE_RESEARCH and stale:
-        forget_relay(command, paperclip, stale)
-    try:
-        settings.atomic_json(compose, values)
-        packages.update_overlay(compose, [worker], private)
-        subprocess.run(  # noqa: S603 -- only the sandbox operator's fixed Compose files
-            [
-                *command,
-                "run",
-                "--rm",
-                "--no-deps",
-                "--pull",
-                "never",
-                f"{worker}-store",
-            ],
-            cwd=paperclip,
-            check=True,
-            stdout=sys.stderr,
-            # Initializing the named volume on disk/CPU contention can exceed 20s;
-            # keep this inside Waits.capacity's 2 * OVERHEAD allowance.
-            timeout=install_time.OVERHEAD * 2,
-        )
-        subprocess.run(  # noqa: S603 -- start precisely the new worker and Dashboard
-            [
-                *command,
-                "up",
-                "--wait",
-                "--wait-timeout",
-                str(waits.dashboard),
-                "--no-deps",
-                "--no-build",
-                "--pull",
-                "never",
-                *names,
-            ],
-            cwd=paperclip,
-            check=True,
-            stdout=sys.stderr,
-            timeout=waits.dashboard + install_time.OVERHEAD,
-        )
-        settings.atomic_json(overlay, json.loads(compose.read_text()))
-        experiments.ensure_worker_users(private)
-    except (OSError, ValueError, subprocess.SubprocessError):
-        temporary = compose.with_suffix(".restore")
-        temporary.write_text(previous)
-        temporary.replace(compose)
-        raise
+    with dashboard_lease.replacing(
+        private, state, uid, existing=f'"{worker}-dashboard"' in previous
+    ):
+        if zone != team.ZONE_RESEARCH and stale:
+            forget_relay(command, paperclip, stale)
+        try:
+            settings.atomic_json(compose, values)
+            packages.update_overlay(compose, [worker], private)
+            subprocess.run(  # noqa: S603 -- only the sandbox operator's fixed Compose files
+                [
+                    *command,
+                    "run",
+                    "--rm",
+                    "--no-deps",
+                    "--pull",
+                    "never",
+                    f"{worker}-store",
+                ],
+                cwd=paperclip,
+                check=True,
+                stdout=sys.stderr,
+                # Volume init under contention can exceed 20s; keep inside 2 * OVERHEAD.
+                timeout=install_time.remaining(install_time.OVERHEAD * 2),
+            )
+            waits = install_time.current()
+            subprocess.run(  # noqa: S603 -- start precisely the new worker and relay halves
+                [
+                    *command,
+                    "up",
+                    "--wait",
+                    "--wait-timeout",
+                    str(waits.dashboard),
+                    "--no-deps",
+                    "--no-build",
+                    "--pull",
+                    "never",
+                    *names,
+                ],
+                cwd=paperclip,
+                check=True,
+                stdout=sys.stderr,
+                timeout=install_time.remaining(waits.dashboard + install_time.OVERHEAD),
+            )
+            # Start it before saving the overlay, so a failure rolls the slot back.
+            dashboard_lease.start_for_approvals(private, state, uid)
+            settings.atomic_json(overlay, json.loads(compose.read_text()))
+            experiments.ensure_worker_users(private)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            for path, text in ((compose, previous), (overlay, saved_overlay)):
+                settings.atomic_text(path, text)
+            # No list records a new slot yet, so nothing else could remove what
+            # already started. An existing slot keeps its worker.
+            if f'"{worker}"' not in previous:
+                teardown.discard_containers(VOLUME_PROJECT, slot_service_names(uid))
+            raise
 
 
 def grow(private: Path, state: Path, source: Path, requested: int) -> None:
@@ -211,7 +424,12 @@ def grow(private: Path, state: Path, source: Path, requested: int) -> None:
             raise ValueError("Hermes capacity requests add one worker at a time.")
         directory = private / "team"
         policy = json.loads((directory / team.POLICY).read_text())
-        slot = next_slot(registered, urlsplit(policy["paperclipApiUrl"]).port)
+        slot = next_slot(
+            registered,
+            urlsplit(policy["paperclipApiUrl"]).port,
+            retired=retired_uids(private),
+            held=held_ports(private),
+        )
         deploy(private, state, source, slot)
         settings.atomic_json(
             directory / team.REGISTRY,
@@ -219,13 +437,32 @@ def grow(private: Path, state: Path, source: Path, requested: int) -> None:
         )
 
 
-if __name__ == "__main__":
-    os.umask(0o077)
-    private_arg, state_arg = map(Path, sys.argv[1:])
+def respond(private: Path, state: Path, request: str) -> None:
+    from control_plane.sandbox import dashboard_lease
+
+    waits = install_time.current()
+    token = install_time.request_deadline.set(time.monotonic() + waits.capacity - 1)
+    action = "add Hermes capacity"
     try:
-        grow(private_arg, state_arg, Path.cwd(), int(sys.stdin.readline(24)))
+        if request.startswith("admin "):
+            action = "serve Dashboard request"
+            dashboard_lease.serve(private, state, int(request.removeprefix("admin ")))
+            return
+        grow(private, state, Path.cwd(), int(request))
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-        print(f"Could not add Hermes capacity: {error}", file=sys.stderr)
+        print(f"Could not {action}: {error}", file=sys.stderr)
         print("unavailable")
     else:
         print("ready")
+    finally:
+        install_time.request_deadline.reset(token)
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    from control_plane.sandbox import dashboard_lease
+
+    private_arg, state_arg = map(Path, sys.argv[1:3])
+    if sys.argv[3:] == ["sweep"]:
+        sys.exit(dashboard_lease.sweep(private_arg, state_arg))
+    respond(private_arg, state_arg, sys.stdin.readline(24))

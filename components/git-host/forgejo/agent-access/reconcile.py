@@ -5,7 +5,10 @@ import argparse
 import fcntl
 import json
 import os
+import socket
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from importlib import import_module
 from pathlib import Path
@@ -190,6 +193,60 @@ def reconcile_event(policy: dict[str, Any], event: Event, path: Path) -> str:
     return apply_event(policy, event, path, saved)
 
 
+def refresh_lease_timeout() -> float:
+    # Default 300.0s matches Waits.capacity (PAPERCLIP_HERMES_CAPACITY_TIMEOUT_MS
+    # exported by control_plane/sandbox/team.py). Floor 30.0s stays above
+    # apply_event()'s 25s ceiling so a low misconfiguration does not abort cold
+    # Dashboard starts mid-upgrade; ceiling 1800.0s bounds a single-slot wait so
+    # a wedged capacity socket cannot hang `campo sandbox apply` indefinitely.
+    # Diverging from Waits.capacity either times out cold Dashboard starts on
+    # --refresh or outlasts the outer refresh budget in repository_access.py.
+    # Retest a multi-slot cold --refresh under --install-timeout 3600 and
+    # tests/test_forgejo_agent_access.py before changing these bounds.
+    raw = os.environ.get("PAPERCLIP_HERMES_CAPACITY_TIMEOUT_MS", "").strip()
+    try:
+        ms = int(raw)
+    except ValueError:
+        return 300.0
+    if ms <= 0:
+        return 300.0
+    return min(1800.0, max(30.0, ms / 1000.0))
+
+
+@contextmanager
+def dashboard_lease(grant: Grant, *, timeout: float = 25) -> Iterator[None]:
+    # The plugin subprocess has a clean environment. Use the same private mount
+    # as the runtime registry, never a socket path from a lifecycle payload.
+    path = Path("/etc/paperclip/hermes-capacity.sock")
+    if not path.exists():
+        yield
+        return
+    port = urlsplit(grant.dashboard).port
+    with socket.socket(socket.AF_UNIX) as connection:
+        # lifecycle.mjs gives the whole reconciliation 25 seconds. A slower
+        # cold start leaves enrollment pending. Test a cold hire and its retry
+        # before changing either timeout.
+        connection.settimeout(timeout)
+        try:
+            connection.connect(str(path))
+        except (ConnectionRefusedError, FileNotFoundError):
+            # A stopped capacity service can leave its socket behind.
+            print(
+                "Dashboard not confirmed ready; trying direct access", file=sys.stderr
+            )
+            yield
+            return
+        connection.sendall(f"admin {port}\n".encode())
+        with connection.makefile("rb") as reply:
+            # Older capacity services return unavailable and run every Dashboard.
+            if reply.readline(24) != b"ready\n":
+                print(
+                    "Dashboard not confirmed ready; trying direct access",
+                    file=sys.stderr,
+                )
+            yield
+
+
 def apply_event(
     policy: dict[str, Any], event: Event, path: Path, saved: Grant | None
 ) -> str:
@@ -214,11 +271,12 @@ def apply_event(
     }
     save(path, row)
     if grant is not None:
-        reconciler = grant.reconciler()
-        if event.phase == "terminating":
-            reconciler.retire()
-        else:
-            reconciler.enroll()
+        with dashboard_lease(grant):
+            reconciler = grant.reconciler()
+            if event.phase == "terminating":
+                reconciler.retire()
+            else:
+                reconciler.enroll()
     save(path, {**row, "complete": True})
     return "complete"
 
@@ -263,7 +321,8 @@ def refresh(policy: dict[str, Any]) -> None:
                 grant, enrollment=Enrollment.for_agent(policy, company, project, agent)
             )
             save(path, {**row, "grant": asdict(grant)})
-            grant.reconciler().enroll()
+            with dashboard_lease(grant, timeout=refresh_lease_timeout()):
+                grant.reconciler().enroll()
 
 
 def check_setup(path: Path, company: str, paperclip_role: str) -> str | None:

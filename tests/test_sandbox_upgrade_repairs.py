@@ -36,7 +36,7 @@ def test_upgrade_reenrolls_after_deploy_only_for_admitted_repo(
     private = guest / "private"
     directory = private / "team"
     directory.mkdir(parents=True)
-    (directory / team.POLICY).touch()
+    settings.atomic_json(directory / team.POLICY, {})
     if admitted:
         settings.atomic_json(
             directory / repository_access.FILE,
@@ -79,11 +79,24 @@ def test_upgrade_reenrolls_after_deploy_only_for_admitted_repo(
         (guest_ops, ("apply_model", "configure_packages", "finish_team_upgrade")),
         (paperclip_cli, ("stage", "register_skill")),
         (vault, ("set_requested_inventory", "worker_paths")),
-        (install, ("prepare_dispatch", "prepare_team", "save_inventory")),
+        (install, ("prepare_dispatch", "prepare_team")),
     ):
         for name in names:
             monkeypatch.setattr(obj, name, Mock())
     steps = Mock()
+
+    def deploy(variables, recipe, *, tools, inventory):
+        assert recipe == "deploy"
+        install.save_inventory(variables, inventory)
+        saved = install.read_inventory(inventory)
+        assert list(saved["stack_components"]) == [
+            "zulip",
+            "paperclip",
+            "forgejo",
+            "hermes",
+        ]
+
+    steps.deploy.side_effect = deploy
     monkeypatch.setattr(install, "play", steps.deploy)
     monkeypatch.setattr(lead_access, "enroll", steps.enroll)
     monkeypatch.setattr(guest_ops, "verify", steps.verify)

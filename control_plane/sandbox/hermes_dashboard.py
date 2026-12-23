@@ -14,7 +14,7 @@ so a worker can load its credentials before we check its state.
 import json
 import re
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from control_plane.sandbox import install_time
 from control_plane.sandbox.services import container, docker
@@ -147,17 +147,23 @@ def invoke(slot: dict[str, Any], profile: str, op: str, calls: list[Any]) -> str
         wait = install_time.current().dashboard
         request["startSeconds"] = wait
         operation["timeout"] = wait + install_time.OVERHEAD
-    return docker(
-        "exec",
-        "-i",
-        container("paperclip", "server"),
-        "node",
-        "-e",
-        SCRIPT,
-        data=json.dumps(request),
-        reason=True,
-        **operation,
-    )
+    from control_plane.sandbox import dashboard_lease, install
+
+    port = urlsplit(slot["adminUrl"]).port
+    if port is None:
+        raise ValueError("Missing Dashboard port")
+    with dashboard_lease.client(install.PRIVATE, port):
+        return docker(
+            "exec",
+            "-i",
+            container("paperclip", "server"),
+            "node",
+            "-e",
+            SCRIPT,
+            data=json.dumps(request),
+            reason=True,
+            **operation,
+        )
 
 
 def call(slot: dict[str, Any], profile: str, calls: list[dict[str, Any]]) -> list[Any]:
