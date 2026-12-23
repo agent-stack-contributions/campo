@@ -12,6 +12,7 @@ from control_plane.sandbox import delivery, merger
 
 ROOT = Path(__file__).resolve().parents[1]
 HEAD = "b" * 40
+OLD = "a" * 40
 SLUG = "campo-team/campo"
 AGENT = "11111111-2222-4333-8444-555555555555"
 OTHER = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
@@ -278,11 +279,20 @@ class Forge(ForgejoClient):
 
 
 class Board:
-    """A fake Paperclip: issues by idempotency key."""
+    """A fake Paperclip: issues by idempotency key.
+
+    Mimics the review stage: a `done` PATCH on an issue whose stage is pending
+    returns it as `in_review` unless that PATCH clears executionPolicy. Lists
+    and reads drop idempotencyKey, as the live server does.
+    """
 
     def __init__(self):
         self.issues = {}
         self.comments = {}
+
+    @staticmethod
+    def view(issue):
+        return {key: value for key, value in issue.items() if key != "idempotencyKey"}
 
     def __call__(self, path, body=None, method=None):
         if path.endswith("/agents"):
@@ -295,12 +305,29 @@ class Board:
         if path.endswith("/issues") and body is not None:
             key = body["idempotencyKey"]
             self.issues.setdefault(key, {"id": key, "status": "todo", **body})
-            return self.issues[key]
+            return self.view(self.issues[key])
         if "?" in path:
-            return list(self.issues.values())
+            return [
+                {**self.view(issue), "executionPolicy": None}
+                for issue in self.issues.values()
+            ]
         issue = next(i for i in self.issues.values() if path.endswith(i["id"]))
+        stage = issue.get("executionPolicy") or {}
+        clears = "executionPolicy" in body and body["executionPolicy"] is None
+        was_in_review = issue.get("status") == "in_review"
         issue.update(body)
-        return issue
+        if body.get("status") == "done":
+            if stage.get("stages") and not clears:
+                issue["status"] = "in_review"
+                issue["executionState"] = {"status": "pending"}
+            elif clears and was_in_review and issue.get("returnAssignee"):
+                # Paperclip's `!policy` branch parks this combination in progress.
+                issue["status"] = "in_progress"
+                issue["executionState"] = None
+            else:
+                issue["status"] = "done"
+                issue["executionState"] = None
+        return self.view(issue)
 
 
 CONF = merge.Conf(SLUG, "co", "proj", LEAD)
@@ -314,6 +341,57 @@ def test_a_merge_names_the_evaluated_head_so_a_moved_head_is_refused():
     assert forge.merged == [
         (f"/repos/{SLUG}/pulls/7/merge", {"Do": "merge", "head_commit_id": HEAD})
     ]
+
+
+def test_a_merge_closes_a_reviewed_tracker_and_its_open_review_tasks():
+    """A pending review stage must not leave a merged pull request's tasks open."""
+    forge = Forge([pull()], [approval()], GREEN, SAFE)
+    forge.main_statuses = GREEN
+    board = Board()
+    stage = {
+        "stages": [
+            {
+                "type": "review",
+                "participants": [{"type": "agent", "agentId": OTHER}],
+            }
+        ]
+    }
+    board.issues["tracker"] = {
+        "id": "tracker-7",
+        "projectId": "proj",
+        "title": "Delivery PR #7: t",
+        "description": "Delivery tracker for pull request #7 of `campo-team/campo`. One task per head.",
+        "status": "in_progress",
+        "executionPolicy": stage,
+        "executionState": {"status": "pending"},
+        "returnAssignee": LEAD,
+    }
+    board.issues[f"PR-7@{HEAD}"] = {
+        "id": "review-7",
+        "projectId": "proj",
+        "parentId": "tracker-7",
+        "title": f"Review PR #7 at {HEAD[:12]}",
+        "description": "Review task.",
+        "status": "in_review",
+        "executionPolicy": stage,
+        "executionState": {"status": "pending"},
+        "returnAssignee": LEAD,
+    }
+    board.issues["PR-7@old"] = {
+        "id": "review-old",
+        "projectId": "proj",
+        "parentId": "tracker-7",
+        "title": f"Review PR #7 at {OLD[:12]}",
+        "description": "Superseded review task.",
+        "status": "done",
+    }
+    result = merge.run(forge, board, CONF, NOW)
+    assert result == {f"PR-7@{HEAD}": f"merged at {HEAD}"}
+    assert board.issues["tracker"]["status"] == "done"
+    assert board.issues["tracker"]["executionPolicy"] is None
+    assert board.issues[f"PR-7@{HEAD}"]["status"] == "done"
+    assert board.issues[f"PR-7@{HEAD}"]["executionPolicy"] is None
+    assert board.issues["PR-7@old"]["status"] == "done"
 
 
 def test_a_held_pull_request_is_not_merged_and_says_why():

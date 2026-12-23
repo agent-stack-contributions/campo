@@ -26,6 +26,11 @@ Call = Callable[..., Any]
 # Page size and safety bound for listing a company's issues.
 LIMIT = 100
 PAGE_BOUND = 100
+# Marks every delivery tracker's description. Paperclip's issue API drops
+# idempotencyKey from list and read responses, so this prefix (and the tracker
+# parent link) is how Campo recognizes its own issues later.
+TRACKER_PREFIX = "Delivery tracker for pull request #"
+REVIEW_TITLE_PREFIX = "Review PR #"
 
 
 def key(number: Any, head: str) -> str:
@@ -61,7 +66,7 @@ def tracker(api: Call, target: Any, pull: dict[str, Any]) -> dict[str, Any]:
         {
             "title": f"Delivery PR #{number}: {pull.get('title', '')}"[:200],
             "description": (
-                f"Delivery tracker for pull request #{number} of "
+                f"{TRACKER_PREFIX}{number} of "
                 f"`{target.slug}`. One task per head; this issue is "
                 "reassigned as ownership of the head moves between agents."
             ),
@@ -343,9 +348,36 @@ def comment_once(api: Call, issue_id: str, body: str, mark: str) -> str:
     return str(res) if not isinstance(res, str) else res
 
 
+def finish(api: Call, issue: dict[str, Any]) -> dict[str, Any]:
+    """Close a terminal task, clearing a pending review stage only if Paperclip keeps it open.
+
+    An issue carrying a review stage is moved to `in_review` by Paperclip when a
+    client asks for `done` while the stage is pending (and `canAutoSkipPendingStage`
+    does not apply to Campo trackers). Sending `executionPolicy: null` with the
+    status removes that stage for this one finished issue; it never touches the
+    review stages on ordinary work. A board-actor caller may close the issue on
+    the first PATCH without this fallback.
+    """
+    if issue.get("status") in states.DONE:
+        return issue
+    url = f"/api/issues/{issue['id']}"
+    updated = api(url, {"status": "done"}, "PATCH")
+    if isinstance(updated, dict) and updated.get("status") in states.DONE:
+        return updated
+    # Clearing the stage on an issue that is already `in_review` and has a
+    # return assignee parks it back in `in_progress`; a final `done` settles it.
+    for _ in range(2):
+        updated = api(url, {"status": "done", "executionPolicy": None}, "PATCH")
+        if isinstance(updated, dict) and updated.get("status") in states.DONE:
+            return updated
+    raise RuntimeError(
+        f"Paperclip did not close issue {issue['id']} after its review stage was cleared."
+    )
+
+
 def close(api: Call, issue: dict[str, Any], body: str, mark: str) -> None:
     """Close a superseded task, saying why, exactly once."""
-    api(f"/api/issues/{issue['id']}", {"status": "done"}, "PATCH")
+    finish(api, issue)
     comment_once(api, issue["id"], body, mark)
 
 
@@ -389,7 +421,7 @@ def find_tracker(
     api: Call, company: str, project: str, slug: str, number: int
 ) -> dict[str, Any] | None:
     """Find the repository's tracker even when Paperclip drops idempotencyKey."""
-    prefix = f"Delivery tracker for pull request #{number} of `{slug}`."
+    prefix = f"{TRACKER_PREFIX}{number} of `{slug}`."
     rows = list_issues(
         api, company, {"projectId": project, "q": f"Delivery PR #{number}"}
     )
@@ -425,8 +457,11 @@ def report_merge(
         f"`campo-merge` at `{head}`: {result}.",
         task.stamp("merged" if merged else "merge-" + result),
     )
-    if merged and where.get("status") not in states.DONE:
-        api(f"/api/issues/{where['id']}", {"status": "done"}, "PATCH")
+    if merged:
+        finish(api, where)
+        for child in children(api, conf, where):
+            if str(child.get("title") or "").startswith(REVIEW_TITLE_PREFIX):
+                finish(api, child)
 
 
 def children(api: Call, target: Any, where: dict[str, Any]) -> list[dict[str, Any]]:
@@ -456,12 +491,15 @@ def backfill(api: Call, target: Any, reviewer: str, lead: str = "") -> list[str]
     Paperclip has no project-level default execution policy, so an issue with a
     null `executionPolicy` or missing `reviewPolicy` cannot move to `in_review`
     (422). Campo's own creation paths set both fields as they go; this closes
-    the gap for issues already open. Three kinds of issue are left alone: the
-    ones this reconciler created (keys `PR-*`, whose review tasks carry their own
-    stage), the ones that name no agent at all, and the ones already in review,
-    whose reviewer is the assignee by design. An issue already assigned to
-    the reviewer gets the lead instead, because a stage participant may not be
-    the issue's own assignee or creator.
+    the gap for issues already open. Three kinds of issue are left alone: delivery
+    trackers and their review children (the review children carry their own
+    stage, while a tracker must stay stage-free so the merger can close it),
+    the ones that name no agent at all, and the ones already in review, whose
+    reviewer is the assignee by design. Paperclip drops `idempotencyKey` from
+    issue list and read responses, so Campo recognizes its own issues by the
+    tracker description prefix and the parent link instead. An issue already
+    assigned to the reviewer gets the lead instead, because a stage participant
+    may not be the issue's own assignee or creator.
 
     Paperclip's issue list always returns `executionPolicy: null`, whatever the
     issue holds. Trusting it rewrote every project issue on every run and added
@@ -469,13 +507,19 @@ def backfill(api: Call, target: Any, reviewer: str, lead: str = "") -> list[str]
     That costs one small read per open issue; closed ones are never read.
     """
     touched = []
-    for row in list_issues(api, target.company_id, {"projectId": target.project_id}):
+    rows = list_issues(api, target.company_id, {"projectId": target.project_id})
+    trackers = {
+        str(row.get("id"))
+        for row in rows
+        if str(row.get("description") or "").startswith(TRACKER_PREFIX)
+    }
+    for row in rows:
         if row.get("projectId") != target.project_id or row.get("status") in (
             *states.DONE,
             "in_review",
         ):
             continue
-        if str(row.get("idempotencyKey") or "").startswith("PR-"):
+        if row.get("id") in trackers or row.get("parentId") in trackers:
             continue
         assignee = str(row.get("assigneeAgentId") or "")
         who = lead if reviewer and assignee == reviewer else reviewer

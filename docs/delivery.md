@@ -109,9 +109,17 @@ it, and it has no project-level or company-level default. So every issue the che
 creates carries `reviewPolicy: not_creator` and an `executionPolicy` review stage naming
 the head's reviewer, and every Campo creation path uses the same helper
 (`control_plane/delivery/policy.py`). The backfill checks open issues at the start of
-each run and stamps the ones that lack a usable stage. It skips its own `PR-` issues and
+each run and stamps the ones that lack a usable stage. It skips its own delivery
+trackers and their review children (Paperclip drops `idempotencyKey` from issue list
+responses, so Campo recognizes them by the tracker description and parent link) and
 issues already in review. An issue already assigned to the reviewer gets the lead
 instead, because a stage participant may not be the issue's own assignee.
+
+Paperclip turns a `done` request on an issue with a pending review stage back into
+`in_review`, so a merged pull request's tracker and its open `Review PR` children would
+stay open. After a merge, `campo-merge` closes both; if the first `PATCH` is kept in
+`in_review`, it repeats the close with `executionPolicy: null` for that finished issue
+only. Review stages on ordinary work are unchanged.
 
 ## Router phase
 

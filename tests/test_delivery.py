@@ -73,7 +73,12 @@ class FakeGitProvider:
 
 
 class Paperclip:
-    """Remembers issues by idempotency key and comments by issue."""
+    """Remembers issues by idempotency key and comments by issue.
+
+    Mimics the review stage: a `done` request on an issue whose stage is
+    pending comes back as `in_review`; clearing the policy on an in-review
+    issue with a return assignee parks it in `in_progress`.
+    """
 
     def __init__(self):
         self.issues, self.comments, self.sent = {}, {}, []
@@ -89,8 +94,7 @@ class Paperclip:
             self.labels.append(label)
             return label
         if method == "PATCH":
-            self.find(path).update(body)
-            return self.find(path)
+            return self.patch(path, body)
         if body is None:
             if route.endswith(("/agents", "/live-runs")):
                 return []
@@ -112,6 +116,25 @@ class Paperclip:
             {"id": f"i{len(self.issues)}", "projectId": body["projectId"], **body},
         )
         return self.issues[body["idempotencyKey"]]
+
+    def patch(self, path, body):
+        issue = self.find(path)
+        stage = issue.get("executionPolicy") or {}
+        clears = "executionPolicy" in body and body["executionPolicy"] is None
+        was_in_review = issue.get("status") == "in_review"
+        issue.update(body)
+        if body.get("status") != "done":
+            return self.find(path)
+        if stage.get("stages") and not clears:
+            issue["status"] = "in_review"
+            issue["executionState"] = {"status": "pending"}
+        elif clears and was_in_review and issue.get("returnAssignee"):
+            issue["status"] = "in_progress"
+            issue["executionState"] = None
+        else:
+            issue["status"] = "done"
+            issue["executionState"] = None
+        return self.find(path)
 
     def find(self, path):
         return next(
@@ -445,8 +468,14 @@ def test_backfill_falls_back_to_the_lead_for_an_issue_assigned_to_the_reviewer()
 
 
 def test_backfill_leaves_the_reconcilers_own_issues_alone():
-    """A head task carries its own stage; a tracker is not a review request."""
+    """A head task carries its own stage; a tracker is not a review request.
+
+    Paperclip drops idempotencyKey from issue rows, so recognition must not
+    depend on it.
+    """
     desk = Paperclip()
+    run(desk, [pull()], [])
+    del desk.one("PR-6")["idempotencyKey"]
     run(desk, [pull()], [])
     assert "executionPolicy" not in desk.one("PR-6")
     assert stamped(desk) == []
