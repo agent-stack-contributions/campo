@@ -29,6 +29,8 @@ The owner must approve the first public release.
 - Hire seeded peers during the first `campo sandbox repo add` without holding the
   deployment lock. Before, the import of a new team's first repository waited five
   minutes and then failed.
+- Keep workers trusting the sandbox Zulip certificate without a package proxy. Before,
+  board setup failed because the Board Secretary couldn't connect to Zulip.
 - Undo a new worker slot when its Dashboard can't start with `agent_approvals` set to
   `manual` or `smart`, so no Compose file or container of a worker that Campo never
   registered stays.
