@@ -55,8 +55,7 @@ request. `.github/renovate.json5` holds the rules that let
 [Renovate](https://docs.renovatebot.com/) choose the versions together.
 
 The maintainer runs the weekly Renovate job on their own machines, outside this
-repository. Until its first pull request has worked, Dependabot keeps opening its own
-version updates.
+repository.
 
 After Renovate has changed the versions, the job does the steps that need more than
 that:
@@ -71,7 +70,7 @@ finds problems in the Campo code, the job leaves that tool out and gives the age
 a task with the errors. The version follows once their fix is on `main`.
 
 To hold a version back, add a rule with the reason to `.github/renovate.json5`.
-Dependabot opens pull requests for security problems in either case.
+Dependabot still opens pull requests for security problems, but not for routine updates.
 
 ## What must pass
 
