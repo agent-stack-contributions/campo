@@ -382,6 +382,15 @@ assert.deepEqual(lostCalls, []);
             },
             False,
         ),
+        (
+            2,
+            {
+                "status": "running",
+                "errors": [],
+                "recoverable_errors": {"DEPRECATED": ["users.0.uid"]},
+            },
+            False,
+        ),
         (1, None, False),
     ],
 )

@@ -127,6 +127,31 @@ def test_remove_tolerates_a_volume_that_is_already_gone(tmp_path, monkeypatch):
     assert commands[0][:3] == ["docker", "volume", "rm"]
 
 
+def test_remove_asks_compose_only_for_deployed_services(tmp_path, monkeypatch):
+    private = tmp_path / "private"
+    (private / "team").mkdir(parents=True)
+    state = tmp_path / "stack"
+    site = state / "paperclip/site.compose.yaml"
+    site.parent.mkdir(parents=True)
+    capacity.note_retiring(private, (11001, 18642, 18643), "worker")
+    # An apply that stopped before its deploy leaves names only in the overlay.
+    site.write_text(json.dumps({"services": {"slot-11001": {}, "slot-11002": {}}}))
+    overlay = private / "paperclip.compose.json"
+    names = capacity.slot_service_names(11001)
+    overlay.write_text(json.dumps({"services": dict.fromkeys([*names, "slot-11002"])}))
+    ran = []
+
+    def run(command, **kwargs):
+        ran.append(command)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert capacity.forget_slot(private, state, 11001) == "removed"
+    assert ran[0][-4:] == ["rm", "--stop", "--force", "slot-11001"]
+    for path in (site, overlay):
+        assert set(json.loads(path.read_text())["services"]) == {"slot-11002"}
+
+
 def test_remove_volumes_does_not_let_a_missing_name_hide_a_failure(monkeypatch):
     calls = []
 

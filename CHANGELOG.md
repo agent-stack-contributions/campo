@@ -23,6 +23,11 @@ The owner must approve the first public release.
 - Stop `campo sandbox staff add` from holding the deployment lock while Paperclip
   prepares the new worker. Before, a hire waited five minutes and then failed because
   the capacity service needed the same lock.
+- Undo a new worker slot when its Dashboard can't start with `agent_approvals` set to
+  `manual` or `smart`, so no Compose file keeps a worker that Campo never registered.
+- Continue sandbox setup when cloud-init 26.1 exits with code 2 because Lima's guest
+  settings use deprecated fields. Any error, any other warning type or an unfinished
+  status still stops the setup.
 - Wait for active Dashboard requests to finish before tearing down a retired slot, and
   stop idle Dashboard cleanup cleanly once the slot's Compose entry no longer exists.
 - Use the sandbox capacity wait budget (`PAPERCLIP_HERMES_CAPACITY_TIMEOUT_MS`, 300

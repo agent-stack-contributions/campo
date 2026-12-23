@@ -1,14 +1,24 @@
 """Exercise slot locks and the socket lifetime without a Docker daemon."""
 
+import json
 import os
 import socket
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from unittest.mock import Mock, call
 
 import pytest
 
-from control_plane.sandbox import approvals, dashboard_lease, settings, team
+from control_plane.sandbox import (
+    approvals,
+    capacity,
+    dashboard_lease,
+    experiments,
+    install,
+    settings,
+    team,
+)
 
 
 def test_stop_never_interrupts_reader_or_grace(tmp_path, monkeypatch):
@@ -162,6 +172,41 @@ def test_restart_timeout_preserves_deploy_failure(tmp_path, monkeypatch, capsys)
     assert caught.value is failure
     assert run.call_args_list[0].args == (tmp_path, 11001, "rm", "-f", "-s")
     assert "Could not restart Dashboard for slot-11001" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("mode", "module", "step"),
+    [
+        ("manual", dashboard_lease, "start_dashboard"),
+        ("smart", dashboard_lease, "start_dashboard"),
+        ("off", experiments, "ensure_worker_users"),
+    ],
+)
+def test_failed_late_step_rolls_back_the_new_slot(
+    tmp_path, monkeypatch, mode, module, step
+):
+    private = tmp_path / "private"
+    (private / "team/secrets").mkdir(parents=True)
+    site = tmp_path / "stack/paperclip/site.compose.yaml"
+    site.parent.mkdir(parents=True)
+    overlay = private / "paperclip.compose.json"
+    for path in (site, overlay):
+        path.write_text('{"services": {}, "volumes": {}}\n')
+    before = site.read_bytes(), overlay.read_bytes()
+    install.save_inventory({}, private / "inventory.json")
+    approvals.save(private, mode)
+    monkeypatch.setattr(subprocess, "run", Mock())
+
+    def fail(*_args):
+        assert "slot-11001-dashboard" in json.loads(site.read_text())["services"]
+        raise subprocess.CalledProcessError(1, "up")
+
+    monkeypatch.setattr(module, step, fail)
+    source = Path(__file__).resolve().parents[1]
+    with pytest.raises(subprocess.CalledProcessError):
+        capacity.deploy(private, tmp_path / "stack", source, (11001, 18642, 18643))
+    # Neither Compose file may keep a slot that the registry never recorded.
+    assert (site.read_bytes(), overlay.read_bytes()) == before
 
 
 def test_apply_skips_missing_dashboard(tmp_path):

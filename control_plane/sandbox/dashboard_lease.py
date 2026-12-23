@@ -148,6 +148,12 @@ def start_dashboard(state: Path, uid: int) -> None:
     )
 
 
+def start_for_approvals(private: Path, state: Path, uid: int) -> None:
+    """Keep the Dashboard up when people answer approval prompts there."""
+    if approvals.mode(private) != "off":
+        start_dashboard(state, uid)
+
+
 @contextmanager
 def held(private: Path, state: Path, uid: int) -> Iterator[None]:
     path = directory(private, uid)
@@ -180,8 +186,8 @@ def replacing(
         except BaseException:
             # Report the deploy failure even if restoring approval prompts fails.
             try:
-                if existing and approvals.mode(private) != "off":
-                    start_dashboard(state, uid)
+                if existing:
+                    start_for_approvals(private, state, uid)
             except (
                 OSError,
                 ValueError,
@@ -193,8 +199,6 @@ def replacing(
                     file=sys.stderr,
                 )
             raise
-        if approvals.mode(private) != "off":
-            start_dashboard(state, uid)
 
 
 def _dashboard_present(state: Path, uid: int) -> bool:

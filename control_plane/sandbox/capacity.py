@@ -224,7 +224,7 @@ def prune_stack(path: Path, names: list[str], volumes: list[str]) -> bool:
     return changed
 
 
-def forget_slot(private: Path, state: Path, uid: int) -> str:  # noqa: C901, PLR0912 -- one ordered rollback-safe teardown
+def forget_slot(private: Path, state: Path, uid: int) -> str:  # noqa: C901 -- one ordered rollback-safe teardown
     """Stop and remove one retired worker's slot through the saved stack.
 
     Drops containers, Compose entries, supervisor and relay socket volumes,
@@ -252,14 +252,11 @@ def forget_slot(private: Path, state: Path, uid: int) -> str:  # noqa: C901, PLR
             overlay = private / "paperclip.compose.json"
             paperclip = state / "paperclip"
             compose = paperclip / "site.compose.yaml"
-            candidates = slot_service_names(uid)
-            names: list[str] = []
-            for path in (overlay, compose):
-                if path.is_file():
-                    for name in defined_services(path.read_text(), candidates):
-                        if name not in names:
-                            names.append(name)
-            names = [name for name in candidates if name in names]
+            names = slot_service_names(uid)
+            # Compose only reads the deployed file and refuses a name it lacks.
+            deployed = defined_services(
+                compose.read_text() if compose.is_file() else "", names
+            )
             volumes = [f"slot-{uid}-supervisor", f"slot-{uid}-relay-sockets"]
             secret_paths = [
                 directory / "secrets" / f"dashboard-{uid}",
@@ -281,14 +278,14 @@ def forget_slot(private: Path, state: Path, uid: int) -> str:  # noqa: C901, PLR
             ]
             saved = teardown.snapshot(mutable)
             try:
-                if names and compose.is_file():
+                if deployed:
                     subprocess.run(  # noqa: S603 -- only the sandbox operator's fixed Compose files
                         [
                             *compose_command(paperclip),
                             "rm",
                             "--stop",
                             "--force",
-                            *names,
+                            *deployed,
                         ],
                         cwd=paperclip,
                         check=True,
@@ -350,7 +347,8 @@ def deploy(  # noqa: PLR0913 -- the slot plus the placement it deploys
     from control_plane.sandbox.install import read_inventory
 
     overlay = private / "paperclip.compose.json"
-    values = json.loads(overlay.read_text())
+    saved_overlay = overlay.read_text()
+    values = json.loads(saved_overlay)
     base = source / "components/agent-runtime/hermes/hire/profile.compose.yml"
     # Apply saves this guest's single localhost inventory. Use it when hiring
     # so the worker gets the same shared folders that Ansible mounted for the lead.
@@ -435,12 +433,13 @@ def deploy(  # noqa: PLR0913 -- the slot plus the placement it deploys
                 stdout=sys.stderr,
                 timeout=install_time.remaining(waits.dashboard + install_time.OVERHEAD),
             )
+            # Start it before saving the overlay, so a failure rolls the slot back.
+            dashboard_lease.start_for_approvals(private, state, uid)
             settings.atomic_json(overlay, json.loads(compose.read_text()))
             experiments.ensure_worker_users(private)
         except (OSError, ValueError, subprocess.SubprocessError):
-            temporary = compose.with_suffix(".restore")
-            temporary.write_text(previous)
-            temporary.replace(compose)
+            for path, text in ((compose, previous), (overlay, saved_overlay)):
+                settings.atomic_text(path, text)
             raise
 
 
