@@ -218,4 +218,4 @@ def test_hermetic_env_pins_ansible_temp_directories(hermetic):
     env = hermetic.env()
     for variable in ("ANSIBLE_LOCAL_TEMP", "ANSIBLE_REMOTE_TEMP"):
         path = Path(env[variable])
-        assert path.is_relative_to(hermetic.root / "tmp")
+        assert path.is_relative_to(hermetic.scratch)

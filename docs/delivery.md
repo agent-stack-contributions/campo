@@ -108,10 +108,10 @@ Paperclip refuses `PATCH` to `in_review` with
 it, and it has no project-level or company-level default. So every issue the check
 creates carries `reviewPolicy: not_creator` and an `executionPolicy` review stage naming
 the head's reviewer, and every Campo creation path uses the same helper
-(`control_plane/delivery/policy.py`). The backfill stamps open issues created before
-that rule at the start of each run; it skips its own `PR-` issues, and an issue already
-assigned to the reviewer gets the lead instead, because a stage participant may not be
-the issue's own assignee.
+(`control_plane/delivery/policy.py`). The backfill checks open issues at the start of
+each run and stamps the ones that lack a usable stage. It skips its own `PR-` issues and
+issues already in review. An issue already assigned to the reviewer gets the lead
+instead, because a stage participant may not be the issue's own assignee.
 
 ## Router phase
 

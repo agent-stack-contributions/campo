@@ -61,3 +61,13 @@ def test_non_string_suggestion_reloads_as_valid_yaml(
     loaded = settings.read_yaml(path)
     assert isinstance(loaded, dict)
     models.validate_catalog_aliases(loaded["models"])
+
+
+def test_a_bad_catalog_key_is_named_before_routing_uses_it(tmp_path):
+    path = tmp_path / "work.yml"
+    path.write_text(
+        "models:\n  1: {name: model, port: 4000}\ndefault_model: 1\n"
+        "routing:\n  pools:\n    qa: {models: [1]}\n"
+    )
+    with pytest.raises(models.CatalogAliasError, match="Quote the key as '1'"):
+        settings.load(path, default_revision=lambda: "a" * 40)

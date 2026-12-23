@@ -236,8 +236,9 @@ def test_apply_sandbox_rotates_single_repo_to_v2_and_refreshes_agents(
     )
     monkeypatch.setattr(repository_access, "container", lambda *_a: "paperclip-server")
 
-    def _fake_docker(*args: str) -> str:
+    def _fake_docker(*args: str, timeout: int = 90) -> str:
         docker_calls.append(args)
+        assert timeout == 90
         return ""
 
     monkeypatch.setattr(repository_access, "docker", _fake_docker)
@@ -296,3 +297,21 @@ def test_refresh_refuses_when_grants_state_directory_is_symlink(tmp_path, monkey
     monkeypatch.setattr(lead_access, "enroll", lambda _dir, _f, _repo: None)
     with pytest.raises(RuntimeError, match="grant state directory is missing"):
         repository_access.refresh(team_dir, Api("http://127.0.0.1:33689"))
+
+
+def test_refresh_scales_docker_timeout_with_enrolled_agents(monkeypatch):
+    monkeypatch.delenv("CAMPO_INSTALL_TIMEOUT", raising=False)
+    assert repository_access.refresh_timeout({"agents": {}}) == 90
+    assert (
+        repository_access.refresh_timeout({"agents": {"c": {"a": {}, "b": {}}}}) == 90
+    )
+    sixteen: dict[str, dict[str, dict[str, dict[str, str]]]] = {
+        "agents": {"c": {f"a{i}": {} for i in range(16)}}
+    }
+    assert repository_access.refresh_timeout(sixteen) == 510
+    hundred: dict[str, dict[str, dict[str, dict[str, str]]]] = {
+        "agents": {"c": {f"a{i}": {} for i in range(100)}}
+    }
+    assert repository_access.refresh_timeout(hundred) == 1800
+    monkeypatch.setenv("CAMPO_INSTALL_TIMEOUT", "600")
+    assert repository_access.refresh_timeout(hundred) == 600

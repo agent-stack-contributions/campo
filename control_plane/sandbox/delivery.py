@@ -27,7 +27,7 @@ from typing import Any
 
 from control_plane.common import yaml_io
 from control_plane.routing import config as routing_config
-from control_plane.sandbox import actions, board, install, services, team
+from control_plane.sandbox import actions, board, guest_network, install, services, team
 from control_plane.sandbox.delivery_config import (
     OWNER_GATED_FILE,
     SLA_HOURS,
@@ -411,6 +411,8 @@ def apply(  # noqa: PLR0913 -- the apply request's own pieces
     """
     if not conf or not conf.get("enabled", True):
         disable(directory)
+        if (private / DIRECTORY).is_dir():
+            routing_config.stage(private / DIRECTORY, None)
         apply_merge(conf, private, None, directory, forge)
         return "disabled"
     options = credentials(
@@ -418,6 +420,8 @@ def apply(  # noqa: PLR0913 -- the apply request's own pieces
     )
     if options is None:
         disable(directory)
+        if (private / DIRECTORY).is_dir():
+            routing_config.stage(private / DIRECTORY, None)
         apply_merge(conf, private, None, directory, forge)
         return "waiting for a repository, a project and a read-only token"
     enable(directory, options)
@@ -427,6 +431,7 @@ def apply(  # noqa: PLR0913 -- the apply request's own pieces
 
 def apply_guest(request: dict[str, Any], private: Path, vars_: dict[str, Any]) -> None:
     """Reconcile delivery timers and routing labels from a guest apply request."""
+    before = guest_network.local_model_probe_routes(private)
     outcome = apply_from_inventory(
         request.get("delivery"),
         private,
@@ -434,6 +439,8 @@ def apply_guest(request: dict[str, Any], private: Path, vars_: dict[str, Any]) -
         routing=request.get("routing"),
         sandbox=request.get("sandbox_name", ""),
     )
+    if guest_network.local_model_probe_routes(private) != before:
+        install.rewrite_firewall(private)
     if request.get("delivery"):
         print(f"Delivery reconciler: {outcome}.")
     created = route_pools(private, request.get("routing"))

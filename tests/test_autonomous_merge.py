@@ -236,7 +236,9 @@ class Forge(ForgejoClient):
         self._canned = (pulls, reviews, files, statuses)
         self.main, self.merge_status = main, merge_status
         self.merged = []
+        self.deleted = []
         self.main_statuses = []
+        self.merge_error = None
 
     def call(self, path, body=None, method=None):
         if path.endswith("/branches/main"):
@@ -248,7 +250,12 @@ class Forge(ForgejoClient):
     def request(self, method, path, body=None):
         from types import SimpleNamespace
 
+        if method == "DELETE":
+            self.deleted.append((path, body))
+            return SimpleNamespace(status=204, data=None, headers={})
         if method == "POST":
+            if self.merge_error is not None:
+                raise self.merge_error
             self.merged.append((path, body))
             return SimpleNamespace(status=self.merge_status, data=None, headers={})
         data = self.listing(path)
@@ -278,6 +285,8 @@ class Board:
         self.comments = {}
 
     def __call__(self, path, body=None, method=None):
+        if path.endswith("/agents"):
+            return []
         if path.endswith("/comments"):
             rows = self.comments.setdefault(path, [])
             if body is not None:

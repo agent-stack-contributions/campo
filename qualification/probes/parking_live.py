@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Live worker parking checks for an operator (CAM-521, slice B5).
+"""Live worker parking checks for an operator.
 
 Run this inside a sandbox guest where the operator has already turned parking on.
 It reads the parking files and asks Docker about workers. It never edits settings

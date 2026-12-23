@@ -107,12 +107,35 @@ def hiring(api: Api, directory: Path, company: str, request: dict[str, Any]) -> 
     )
 
 
+def _rollback_pending(api: Api, private: Path, agent_id: str, uid: int) -> None:
+    try:
+        current = api.object(f"/api/agents/{agent_id}")
+    except Exception:  # preserve pending entry when Paperclip status is unknown
+        current = None
+    if isinstance(current, dict) and current.get("lifecycleState") not in (
+        "terminating",
+        "terminated",
+    ):
+        capacity.unnote_retiring(private, uid)
+
+
+def slot_in_use(api: Api, company: str, port: int) -> bool:
+    """Whether an agent that isn't terminated is bound to this gateway port."""
+    return any(
+        row.get("lifecycleState") != "terminated"
+        and urlparse(str((row.get("adapterConfig") or {}).get("apiBaseUrl") or "")).port
+        == port
+        for row in api.call(f"/api/companies/{company}/agents")
+    )
+
+
 def removing(api: Api, directory: Path, company: str, request: dict[str, Any]) -> str:
     """`staff remove`: retire the identity, wait for `terminated`, tear down its slot."""
     identity = staffing.slug(request["identity"], "A staffing identity")
     # One locked step covers recording the slot, Paperclip retirement and the
-    # teardown so a concurrent hire cannot see the old registry without its
-    # containers, and the lock is re-entrant for capacity.retire.
+    # teardown, so no other Campo command changes the slots meanwhile. The lock is
+    # re-entrant for capacity.retire. It does not stop a hire from claiming a free
+    # slot, because Paperclip books slots itself. slot_in_use covers that case.
     with team.deployment_lock(directory.parent):
         agents = api.call(f"/api/companies/{company}/agents")
         live = [
@@ -130,6 +153,7 @@ def removing(api: Api, directory: Path, company: str, request: dict[str, Any]) -
             agent = api.object(f"/api/agents/{retired[identity]}")
             revoked = 0
         else:
+            noted: int | None = None
             if live:
                 address = (live[0].get("adapterConfig") or {}).get("apiBaseUrl")
                 gateway = urlparse(str(address or "")).port
@@ -141,19 +165,25 @@ def removing(api: Api, directory: Path, company: str, request: dict[str, Any]) -
                     uid = slot[0]
                     # Paperclip drops the slot's address when it terminates
                     # the agent, so record the UID before that happens.
-                    capacity.note_retiring(
+                    if capacity.note_retiring(
                         directory.parent,
                         slot,
                         identity,
                         profile="paperclip-" + str(live[0]["id"]),
-                    )
-            retirement = staffing.retire(
-                api,
-                company,
-                identity,
-                reassign_to=request.get("reassign_to"),
-                directory=directory,
-            )
+                    ):
+                        noted = uid
+            try:
+                retirement = staffing.retire(
+                    api,
+                    company,
+                    identity,
+                    reassign_to=request.get("reassign_to"),
+                    directory=directory,
+                )
+            except BaseException:
+                if noted is not None:
+                    _rollback_pending(api, directory.parent, str(live[0]["id"]), noted)
+                raise
             agent = retirement["agent"]
             revoked = retirement["revoked"]
         wait(
@@ -169,7 +199,12 @@ def removing(api: Api, directory: Path, company: str, request: dict[str, Any]) -
             return answer
         state = directory.parent.parent / "stack"
         try:
-            capacity.retire(directory.parent, state, uid)
+            capacity.retire(
+                directory.parent,
+                state,
+                uid,
+                in_use=lambda port: slot_in_use(api, company, port),
+            )
         except (
             OSError,
             RuntimeError,
@@ -194,8 +229,12 @@ def run(directory: Path, request: dict[str, Any]) -> str:
     if action == "list":
         return listing(api, directory, company, request)
     if action == "add":
-        with team.deployment_lock(directory.parent):
-            return hiring(api, directory, company, request)
+        # Don't hold the deployment lock here. The hire waits for Paperclip's
+        # preparing step, which asks the capacity service for a worker slot, and
+        # capacity.grow() takes this lock in its own process. Holding it here
+        # made every new hire wait out the capacity timeout and fail. grow()
+        # already serializes slot changes.
+        return hiring(api, directory, company, request)
     return removing(api, directory, company, request)
 
 

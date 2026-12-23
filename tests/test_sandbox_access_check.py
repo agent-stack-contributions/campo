@@ -131,8 +131,8 @@ def test_repository_denial_never_repairs(sandbox, code):
 
 def test_membership_drift_cannot_be_repaired(sandbox):
     private, reconciler, _, send = sandbox
-    reconciler.forge.call.side_effect = (
-        lambda *a, **kw: (404, None) if "/members/" in a[1] else send(*a, **kw)
+    reconciler.forge.call.side_effect = lambda *a, **kw: (
+        (404, None) if "/members/" in a[1] else send(*a, **kw)
     )
     health.tick(private, 3300, NOW)
     assert health.read_status(private)["state"] == "repair-failed"
@@ -164,8 +164,8 @@ def test_owner_notification_dedupes_a_preexisting_open_issue(sandbox, monkeypatc
     (directory / team.POLICY).write_text("{}")
     description = "<!-- campo-access-check:agent -->"
     api = Mock()
-    api.object.side_effect = (
-        lambda path: {"user": {"id": "owner"}}
+    api.object.side_effect = lambda path: (
+        {"user": {"id": "owner"}}
         if path.endswith("get-session")
         else {"description": description, "assigneeUserId": "owner"}
     )

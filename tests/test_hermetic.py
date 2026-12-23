@@ -1,6 +1,7 @@
 """Hold the hermetic process environment to its promise (CAM-68)."""
 
 import os
+import sys
 from pathlib import Path
 
 from tests.conftest import SYSTEM_TOOLS
@@ -44,6 +45,23 @@ def test_home_and_scratch_stay_inside_the_test(tmp_path, monkeypatch, hermetic):
     assert (hermetic.root / "home/scratch/home").read_text().strip() == str(
         hermetic.root / "home"
     )
+
+
+def test_a_child_can_open_a_socket_in_its_temporary_folder_despite_a_long_test_name(
+    hermetic,
+):
+    """Ansible does this at startup, and macOS limits the length of the path."""
+    result = hermetic.run(
+        [
+            sys.executable,
+            "-c",
+            "from multiprocessing.connection import Listener;"
+            "print(Listener(family='AF_UNIX').address)",
+        ]
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.startswith(hermetic.env()["TMPDIR"])
 
 
 def test_a_stub_records_every_call_it_serves(tmp_path, hermetic):

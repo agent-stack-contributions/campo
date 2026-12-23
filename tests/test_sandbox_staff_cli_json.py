@@ -10,8 +10,9 @@ sibling carries the CLI-level coverage.
 import argparse
 import json
 import sys
+import threading
 
-from control_plane.sandbox import cli, staff
+from control_plane.sandbox import cli, staff, team
 from tests.test_sandbox_staff_cli import paperclip  # noqa: F401 (fixture)
 
 #: The roster columns, in the order `staff list` without `--json` prints them.
@@ -69,6 +70,34 @@ def test_the_json_flag_drives_a_json_roster(tmp_path, paperclip, monkeypatch):  
     assert [row["identity"] for row in rows] == ["lead", "reviewer"]
     # The JSON record keeps every documented column, keyed rather than padded.
     assert set(rows[0]) == {"id", "name", *COLUMNS}
+
+
+def test_add_leaves_the_deployment_lock_free_for_capacity(
+    tmp_path,
+    paperclip,  # noqa: F811
+    monkeypatch,
+):
+    # Paperclip's preparing step calls capacity.grow() in another process while
+    # the hire waits, so the hire must not hold the deployment lock.
+    private = tmp_path.parent
+    outcome = []
+
+    def hiring(*_args):
+        def contender():
+            try:
+                with team.deployment_lock(private, blocking=False):
+                    outcome.append("acquired")
+            except BlockingIOError:
+                outcome.append("blocked")
+
+        worker = threading.Thread(target=contender)
+        worker.start()
+        worker.join(timeout=5)
+        return "hired"
+
+    monkeypatch.setattr(staff, "hiring", hiring)
+    assert staff.run(tmp_path, {"action": "add"}) == "hired"
+    assert outcome == ["acquired"]
 
 
 def test_without_json_the_guest_prints_the_table(tmp_path, paperclip, monkeypatch):  # noqa: F811

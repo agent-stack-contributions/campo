@@ -29,7 +29,7 @@
           "PAPERCLIP_BRIDGE_API_KEY": "${PAPERCLIP_BRIDGE_API_KEY}"
         },
         "tools": {
-          "include": ["report_task"],
+          "include": ["report_task", "list_issue_documents", "get_issue_document"],
           "resources": false,
           "prompts": false
         }

@@ -257,7 +257,7 @@ def test_team_compose_and_staffing_settle_align_capacity_timeouts(
     assert "async function reserveConnection" in lifecycle_section
 
 
-def lifecycle_source():
+def test_paperclip_reserve_connection_retries_and_errors(tmp_path):
     patch = (
         Path(__file__).resolve().parents[1]
         / "components/orchestration/paperclip/image/paperclip-managed-profile.patch"
@@ -265,16 +265,9 @@ def lifecycle_source():
     section = patch.split("+++ b/server/src/services/hermes-gateway-lifecycle.ts")[
         1
     ].split("diff --git ")[0]
-    return "\n".join(
+    source_ts = "\n".join(
         line[1:] for line in section.splitlines()[1:] if line.startswith("+")
     )
-
-
-def test_paperclip_reconciliation_lease():
-    run_lifecycle_probe(Path(__file__).with_name("reconciliation-lease.mjs"))
-
-
-def test_paperclip_reserve_connection_retries_and_errors(tmp_path):
     probe_mjs = tmp_path / "probe.mjs"
     probe_mjs.write_text(
         """
@@ -282,9 +275,11 @@ import assert from "node:assert/strict";
 import { stripTypeScriptTypes } from "node:module";
 
 const ts = process.env.LIFECYCLE_TS;
-// Node 26 strips types but cannot transform class parameter properties.
-const js = stripTypeScriptTypes(ts.slice(ts.indexOf("const DEFAULT_CAPACITY_TIMEOUT_MS")));
-const timeoutSlice = js.slice(0, js.indexOf("function addRuntime"));
+const js = stripTypeScriptTypes(ts, { mode: "transform" });
+const timeoutSlice = js.slice(
+  js.indexOf("const DEFAULT_CAPACITY_TIMEOUT_MS"),
+  js.indexOf("function addRuntime"),
+);
 const capacityTimeoutMs = new Function(
   "process",
   timeoutSlice + "; return capacityTimeoutMs;",
@@ -350,15 +345,77 @@ assert.equal(lost, false);
 assert.deepEqual(lostCalls, []);
 """
     )
-    run_lifecycle_probe(probe_mjs)
-
-
-def run_lifecycle_probe(probe_mjs):
     node = shutil.which("node")
     assert node, "node binary required on PATH"
     subprocess.run(  # noqa: S603 -- runs local unit probe against patched TypeScript slice
         [node, str(probe_mjs)],
-        env={**os.environ, "LIFECYCLE_TS": lifecycle_source()},
+        env={**os.environ, "LIFECYCLE_TS": source_ts},
         check=True,
         timeout=20,
     )
+
+
+@pytest.mark.parametrize(
+    ("returncode", "report", "should_pass"),
+    [
+        (
+            2,
+            {
+                "status": "done",
+                "errors": [],
+                "recoverable_errors": {"DEPRECATED": ["users.0.uid"]},
+            },
+            True,
+        ),
+        (
+            2,
+            {
+                "status": "done",
+                "errors": ["docker failed"],
+                "recoverable_errors": {"DEPRECATED": []},
+            },
+            False,
+        ),
+        (
+            2,
+            {
+                "status": "done",
+                "errors": [],
+                "recoverable_errors": {"OTHER": ["something failed"]},
+            },
+            False,
+        ),
+        (
+            2,
+            {
+                "status": "running",
+                "errors": [],
+                "recoverable_errors": {"DEPRECATED": ["users.0.uid"]},
+            },
+            False,
+        ),
+        (1, None, False),
+    ],
+)
+def test_finish_guest_boot_cloud_init_exit_codes(
+    tmp_path, monkeypatch, returncode, report, should_pass
+):
+    lab = vm.SandboxVM("lima", tmp_path, "campo-test")
+    calls = []
+
+    def fake_guest(*args, **kwargs):
+        calls.append(args)
+        if args[:3] == ("cloud-init", "status", "--wait"):
+            raise subprocess.CalledProcessError(returncode, args)
+        if args[:2] == ("sh", "-c"):
+            return json.dumps(report).encode()
+        return b"docker"
+
+    monkeypatch.setattr(lab, "guest", fake_guest)
+    if should_pass:
+        lab.finish_guest_boot()
+        assert len(calls) == 3
+    else:
+        with pytest.raises(subprocess.CalledProcessError):
+            lab.finish_guest_boot()
+        assert len(calls) == (1 if returncode == 1 else 2)

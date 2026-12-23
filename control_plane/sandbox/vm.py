@@ -35,14 +35,12 @@ class DrainOptions:
 
 
 def instance_statuses(lima: str) -> dict[str, str]:
-    output = command([lima, "list", "--json"], capture=True)
-    return parse_statuses(output)
+    return parse_statuses(command([lima, "list", "--json"], capture=True))
 
 
 def parse_statuses(output: bytes) -> dict[str, str]:
     return {
-        str(row["name"]): str(row["status"])
-        for row in map(json.loads, output.splitlines())
+        str(r["name"]): str(r["status"]) for r in map(json.loads, output.splitlines())
     }
 
 
@@ -268,8 +266,7 @@ class SandboxVM:
         return state.migrate(self.read_raw())
 
     def read_raw(self) -> dict[str, Any]:
-        value: dict[str, Any] = json.loads(self.state.read_text())
-        return value
+        return dict(json.loads(self.state.read_text()))
 
     @staticmethod
     def release_source(revision: str) -> str:
@@ -352,9 +349,29 @@ class SandboxVM:
             timeout=waits.total + install_time.OVERHEAD,
         )
 
+    def _wait_for_cloud_init(self) -> None:
+        try:
+            self.guest(
+                "cloud-init", "status", "--wait", timeout=self.install_waits.total
+            )
+        except subprocess.CalledProcessError as error:
+            if error.returncode != 2:
+                raise
+            # cloud-init 26.1 exits 2 on Lima's deprecated users.0 fields even with no errors.
+            raw = self.guest(
+                "sh", "-c", "cloud-init status --format json || true", capture=True
+            )
+            r = json.loads(raw)
+            if (
+                r.get("status") != "done"
+                or r.get("errors")
+                or (set(r.get("recoverable_errors") or {}) - {"DEPRECATED"})
+            ):
+                raise
+
     def finish_guest_boot(self, *, restart: bool = False) -> None:
         # A retry may find a running VM even though cloud-init was still installing Docker.
-        self.guest("cloud-init", "status", "--wait", timeout=self.install_waits.total)
+        self._wait_for_cloud_init()
         has_group = b"docker" in self.guest("id", "-Gn", capture=True).split()
         if has_group and not restart:
             return
@@ -436,13 +453,7 @@ class SandboxVM:
             return
         if self.instance_status() == "Running":
             self.shutdown_for_snapshot()
-        self.run(
-            "edit",
-            "--tty=false",
-            "--set",
-            " | ".join(edits),
-            self.name,
-        )
+        self.run("edit", "--tty=false", "--set", " | ".join(edits), self.name)
 
     @property
     def forwarding_log(self) -> Path:

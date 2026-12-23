@@ -13,11 +13,18 @@ from control_plane.sandbox import (
     team,
     teardown,
     worker_parking,
+    worker_runtime,
     zone_placement,
 )
+from tests.slot_docker_fixture import SlotDocker
 
 
-def test_remove_refuses_and_rolls_back_when_a_volume_cannot_be_removed(
+@pytest.fixture(autouse=True)
+def no_claim_wait(monkeypatch):
+    monkeypatch.setattr(teardown, "CLAIM_SECONDS", 0)
+
+
+def test_failed_removal_keeps_the_slot_from_new_hires_until_a_retry_finishes(
     tmp_path, monkeypatch
 ):
     private = tmp_path / "private"
@@ -59,40 +66,31 @@ def test_remove_refuses_and_rolls_back_when_a_volume_cannot_be_removed(
     server_cfg = directory / f"{relay.server_service(11001)}.cfg"
     for path in (token, dashboard, relay_cfg, server_cfg):
         path.write_text("retired credential\n")
-    before = {
-        path: path.read_bytes()
-        for path in (
-            *directory.glob("*.json"),
-            *directory.glob("*.cfg"),
-            *directory.glob("secrets/*"),
-            overlay,
-            site,
-        )
-    }
-    fail = True
-
-    def run(command, **kwargs):
-        if command[:3] == ["docker", "volume", "rm"] and fail:
-            return subprocess.CompletedProcess(
-                command, 1, stderr="Error response from daemon: volume is in use"
-            )
-        return subprocess.CompletedProcess(command, 0)
-
-    monkeypatch.setattr(subprocess, "run", run)
+    docker = SlotDocker("slot-11001", "slot-11001-dashboard")
+    docker.stuck_volume = True
+    monkeypatch.setattr(subprocess, "run", docker)
     with pytest.raises(RuntimeError, match="volume is in use"):
         capacity.forget_slot(private, state, 11001)
-    # Compose entries, policy, registry, zones, secrets and relay configs all
-    # come back byte for byte, and the ledger stays pending for a retry.
-    for path, content in before.items():
-        assert path.read_bytes() == content, path
+    # The containers are gone, so no new worker may get this slot or its ports.
+    assert docker.containers == {}
+    assert team.slots(private) == []
+    assert capacity.next_slot(
+        team.slots(private),
+        3000,
+        retired=capacity.retired_uids(private),
+        held=capacity.held_ports(private),
+    ) == (11002, 18644, 18645)
     rows = capacity.retired_slots(private)
     assert rows[0]["teardown"] == "pending"
     assert rows[0]["profile"] == "paperclip-1"
     assert str(rows[0]["retiredAt"]).endswith("Z")
     # The retry finishes once Docker can remove the volumes.
-    fail = False
+    docker.stuck_volume = False
     assert capacity.forget_slot(private, state, 11001) == "removed"
     assert capacity.retired_slots(private)[0]["teardown"] == "done"
+    assert capacity.held_ports(private) == []
+    assert not token.exists()
+    assert not dashboard.exists()
     assert not relay_cfg.exists()
     assert not server_cfg.exists()
     assert json.loads((directory / "hermes-slot-zones.json").read_text()) == {}
@@ -109,6 +107,8 @@ def test_remove_tolerates_a_volume_that_is_already_gone(tmp_path, monkeypatch):
     commands = []
 
     def run(command, **kwargs):
+        if command[1] == "ps":
+            return subprocess.CompletedProcess(command, 0, stdout="")
         commands.append(command)
         return subprocess.CompletedProcess(
             command,
@@ -126,6 +126,22 @@ def test_remove_tolerates_a_volume_that_is_already_gone(tmp_path, monkeypatch):
         "campo-sandbox-paperclip_slot-11001-relay-sockets",
     ]
     assert commands[0][:3] == ["docker", "volume", "rm"]
+
+
+def test_remove_finds_containers_that_no_compose_file_lists(tmp_path, monkeypatch):
+    private = tmp_path / "private"
+    (private / "team").mkdir(parents=True)
+    state = tmp_path / "stack"
+    site = state / "paperclip/site.compose.yaml"
+    site.parent.mkdir(parents=True)
+    capacity.note_retiring(private, (11001, 18642, 18643), "worker")
+    # An apply after a failed removal writes Compose files without the slot.
+    site.write_text(json.dumps({"services": {"slot-11002": {}}}))
+    docker = SlotDocker("slot-11001", "slot-11002", "slot-110010")
+    monkeypatch.setattr(subprocess, "run", docker)
+    assert capacity.forget_slot(private, state, 11001) == "removed"
+    assert docker.changes[:2] == [["stop", "id-slot-11001"], ["rm", "id-slot-11001"]]
+    assert set(docker.containers.values()) == {"slot-11002", "slot-110010"}
 
 
 def test_remove_volumes_does_not_let_a_missing_name_hide_a_failure(monkeypatch):
@@ -249,18 +265,21 @@ def test_removed_slot_leaves_registry_overlay_and_reconcile_in_step(
     services["shared"] = {}
     for path in (private / "paperclip.compose.json", paperclip / "site.compose.yaml"):
         path.write_text(json.dumps({"services": services}))
-    worker_parking.refresh(private, add={"head": gone[1], "secretary": kept[1]})
     capacity.note_retiring(private, gone, "worker")
     zone_placement.record(directory, gone[0], "private")
+    # A later worker on the freed ports must not start out parked or pinned.
+    worker_parking.refresh(private, add={"head": gone[1], "secretary": kept[1]})
+    for uid in (gone[0], kept[0]):
+        worker_runtime.mark(private, uid, stopped=True)
     monkeypatch.setattr(
         subprocess,
         "run",
         lambda command, **kwargs: subprocess.CompletedProcess(command, 0),
     )
     assert capacity.forget_slot(private, state, gone[0]) == "removed"
-    assert json.loads((private / worker_parking.PINS).read_text()) == {
-        "secretary": kept[1]
-    }
+    assert worker_runtime.parked(private) == {kept[0]}
+    pins = json.loads((private / worker_parking.PINS).read_text())
+    assert pins == {"secretary": kept[1]}
     assert set(team.slots(private)) == {kept}
     for path in (private / "paperclip.compose.json", paperclip / "site.compose.yaml"):
         saved = json.loads(path.read_text())
@@ -274,3 +293,60 @@ def test_removed_slot_leaves_registry_overlay_and_reconcile_in_step(
     # never tries to deploy a registry slot with no overlay service.
     zone_placement.reconcile(tmp_path, private, state)
     assert zone_placement.zones(directory) == {}
+
+
+def test_forget_slot_waits_for_dashboard_lease_and_stop_idle_exits(
+    tmp_path, monkeypatch
+):
+    from control_plane.sandbox import dashboard_lease, install_time
+
+    private = tmp_path / "private"
+    state = tmp_path / "state"
+    directory = private / "team"
+    paperclip = state / "paperclip"
+    paperclip.mkdir(parents=True)
+    slot = (11001, 18642, 18643)
+    (directory / team.POLICY).parent.mkdir(parents=True, exist_ok=True)
+    (directory / team.REGISTRY).write_text(json.dumps([team.slot_entry(slot)]))
+    (directory / team.POLICY).write_text(json.dumps({"slots": [team.slot_entry(slot)]}))
+    services: dict[str, dict[str, object]] = {
+        f"slot-{slot[0]}": {},
+        f"slot-{slot[0]}-dashboard": {},
+        f"slot-{slot[0]}-store": {},
+    }
+    for path in (private / "paperclip.compose.json", paperclip / "site.compose.yaml"):
+        path.write_text(json.dumps({"services": services}))
+    capacity.note_retiring(private, slot, "worker")
+    monkeypatch.setattr(dashboard_lease, "start_dashboard", lambda *_: None)
+    monkeypatch.setattr(worker_runtime, "ensure_locked", lambda *_, **_kw: None)
+    monkeypatch.setattr(
+        install_time,
+        "remaining",
+        lambda _limit: 0.0,
+    )
+    compose = []
+
+    def fake_run(command, **kwargs):
+        compose.append(command)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    with dashboard_lease.held(private, state, slot[0]):
+        with pytest.raises(dashboard_lease.Busy):
+            capacity.forget_slot(private, state, slot[0])
+        assert not compose
+        assert json.loads((directory / capacity.RETIRED).read_text())[0][
+            "teardown"
+        ] == ("pending")
+    monkeypatch.setattr(install_time, "remaining", lambda limit: limit)
+    assert capacity.forget_slot(private, state, slot[0]) == "removed"
+    assert compose
+    compose.clear()
+    monkeypatch.setattr(dashboard_lease, "GRACE", 0)
+    monkeypatch.setattr(
+        dashboard_lease,
+        "compose",
+        lambda *args: compose.append(args),
+    )
+    dashboard_lease.stop_idle(private, state, slot[0], wait=True)
+    assert not compose
