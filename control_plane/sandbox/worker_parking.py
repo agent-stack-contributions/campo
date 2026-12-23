@@ -182,7 +182,9 @@ def finish(private: Path, request: dict[str, Any]) -> None:
         return
 
     def wake_parked() -> None:
-        # With parking off, nothing else wakes workers that an earlier apply parked.
+        # Paperclip still wakes parked workers for new work while parking is off, so a
+        # failed apply can leave them stopped. An image that fails the check may lack
+        # that support, and then nothing else would wake them.
         if (directory / worker_runtime.STATE).exists():
             dashboard_lease.clear_profiles_and_wake(private, install.STATE)
 
