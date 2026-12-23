@@ -213,8 +213,12 @@ def run(directory: Path, request: dict[str, Any]) -> str:
     if action == "list":
         return listing(api, directory, company, request)
     if action == "add":
-        with team.deployment_lock(directory.parent):
-            return hiring(api, directory, company, request)
+        # Don't hold the deployment lock here. The hire waits for Paperclip's
+        # preparing step, which asks the capacity service for a worker slot, and
+        # capacity.grow() takes this lock in its own process. Holding it here
+        # made every new hire wait out the capacity timeout and fail. grow()
+        # already serializes slot changes.
+        return hiring(api, directory, company, request)
     return removing(api, directory, company, request)
 
 

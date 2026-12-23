@@ -20,6 +20,9 @@ The owner must approve the first public release.
   (remove it manually with `docker volume rm campo-sandbox-paperclip_slot-<uid>-store`
   after exporting if no longer needed). Later hires can reuse the freed ports, never the
   slot UID, and re-running `staff remove` is safe.
+- Stop `campo sandbox staff add` from holding the deployment lock while Paperclip
+  prepares the new worker. Before, a hire waited five minutes and then failed because
+  the capacity service needed the same lock.
 - Wait for active Dashboard requests to finish before tearing down a retired slot, and
   stop idle Dashboard cleanup cleanly once the slot's Compose entry no longer exists.
 - Use the sandbox capacity wait budget (`PAPERCLIP_HERMES_CAPACITY_TIMEOUT_MS`, 300
