@@ -113,6 +113,23 @@ def _finished(response: Response, collected: int, path: str) -> bool:
     return not response.data
 
 
+def _is_hidden_draft(client: JsonClient, path: str, review_id: object) -> bool:
+    if not isinstance(review_id, int) or isinstance(review_id, bool) or review_id < 1:
+        return False
+    detail = client.request("GET", f"{path}/{review_id}")
+    # Forgejo 15 leaks other users' PENDING drafts into issue timelines as
+    # "review" events while returning 404 on single-review GET. Any 200
+    # published review or non-404 error fails closed so a dropped review
+    # (such as REQUEST_CHANGES) can never be silently ignored.
+    if detail.status == 404:
+        return True
+    return (
+        detail.status == 200
+        and isinstance(detail.data, dict)
+        and detail.data.get("state") == "PENDING"
+    )
+
+
 def _matches_review_timeline(
     client: JsonClient, path: str, items: list[Any], limit: int, max_pages: int
 ) -> bool:
@@ -144,4 +161,9 @@ def _matches_review_timeline(
     visible = [
         row["id"] for row in items if row["state"] not in ("PENDING", "REQUEST_REVIEW")
     ]
-    return len(visible) == len(published) and set(visible) == published
+    if len(visible) != len(set(visible)) or not set(visible) <= published:
+        return False
+    return all(
+        _is_hidden_draft(client, path, review_id)
+        for review_id in sorted(published - set(visible))
+    )

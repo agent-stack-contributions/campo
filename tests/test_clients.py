@@ -200,9 +200,42 @@ def test_missing_published_review_still_blocks_merge():
         Response(200, events[:1], {"x-total-count": "1"}),
         Response(200, events[1:], {"x-total-count": "1"}),
         Response(200, [], {"x-total-count": "0"}),
+        Response(200, {"id": 2, "state": "REQUEST_CHANGES"}, {}),
     ]
     with pytest.raises(RuntimeError, match="reviews ended at 1 of 2"):
         paginate(client, REVIEWS)
+
+
+@pytest.mark.parametrize(
+    ("detail", "expected"),
+    [
+        (Response(404, {"message": "GetReviewByID"}, {}), "rows"),
+        (Response(500, None, {}), "error"),
+    ],
+)
+def test_leaked_timeline_draft_requires_404_confirmation(detail, expected):
+    client = Mock(spec=ForgejoClient)
+    rows = [{"id": 1, "state": "APPROVED"}, {"id": 2, "state": "REQUEST_REVIEW"}]
+    events = [
+        {"type": "review", "review_id": 1},
+        {"type": "review_request", "review_id": 2},
+        {"type": "review", "review_id": 3},
+    ]
+    total = {"x-total-count": "3"}
+    client.request.side_effect = [
+        Response(200, rows, total),
+        Response(200, [], total),
+        Response(200, events[:2], {"x-total-count": "2"}),
+        Response(200, events[2:], {"x-total-count": "1"}),
+        Response(200, None, {"x-total-count": "0"}),
+        detail,
+    ]
+    if expected == "rows":
+        assert paginate(client, REVIEWS, limit=2) == rows
+    else:
+        with pytest.raises(RuntimeError, match="reviews ended at 2 of 3"):
+            paginate(client, REVIEWS, limit=2)
+    client.request.assert_called_with("GET", "/repos/o/r/pulls/11/reviews/3")
 
 
 def test_short_timeline_cannot_confirm_reviews():
