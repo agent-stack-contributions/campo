@@ -14,6 +14,7 @@ from control_plane.sandbox import (
     diagnostics,
     models,
     preflight,
+    runner_memory,
     runner_vm,
     settings,
     state,
@@ -422,9 +423,11 @@ def apply(lab: "Sandbox", file: Path, *, keep_failed: bool = False) -> None:
         lab.read().get("recovery_snapshot") if mode in SNAPSHOT_MODES else None
     )
     if mode in ("install", "upgrade") and runner_vm.exists(lab):
-        # A release apply retires the stateless Runner VM; recreate it afterwards.
+        # A release apply retires the stateless Runner VM and recreates it at the
+        # end, so check that it can before removing it.
+        runner_memory.require(lab, target)
         runner_vm.destroy(lab, runner_vm.directory(lab), withdraw=False)
-        print("Runner VM retired for this release; run runner create after apply.")
+        print("Runner VM retired for this release.")
     if mode in SNAPSHOT_MODES:
         snapshot_before_update(lab, target, journal)
     else:
@@ -443,6 +446,7 @@ def apply(lab: "Sandbox", file: Path, *, keep_failed: bool = False) -> None:
     lab.pending.unlink()
     tidy.after_apply(lab, target, journal.get("bundle"))
     print_apply_result(lab, target, mode)
+    runner_memory.restore(lab, target)
 
 
 def clear_completed(lab: "Sandbox") -> None:

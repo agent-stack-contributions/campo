@@ -16,6 +16,7 @@ from control_plane.sandbox import (
     install_time,
     lifecycle,
     preflight,
+    runner_memory,
     runner_vm,
     testenv,
 )
@@ -397,7 +398,7 @@ def dispatch_existing(lab: Sandbox, args: argparse.Namespace) -> None:
         case "repo":
             handoff.dispatch(lab, args)
         case "test" | "runner":
-            (testenv if args.action == "test" else runner_vm).dispatch(lab, args)
+            (testenv if args.action == "test" else runner_memory).dispatch(lab, args)
         case "files":
             lab.show_files()
         case "vault":

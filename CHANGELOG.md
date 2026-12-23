@@ -4,6 +4,10 @@
 
 The owner must approve the first public release.
 
+- Create the Runner VM again at the end of `campo sandbox apply`, from the inputs of
+  your last `runner create`. A release apply now stops before it removes a Runner VM
+  that it can't create again. If your Runner VM predates this change, run
+  `runner create` once before the next release apply.
 - Show agents whether their own Zulip reports arrived. When an agent reads its own task
   comments, Paperclip adds `chatDelivery` with the status, message ID and link. Before,
   agents couldn't check this and left tasks blocked. Other agents don't see it.

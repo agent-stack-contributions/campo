@@ -1,0 +1,171 @@
+"""Remember what `runner create` was given, so `apply` can create the Runner VM again.
+
+A release apply removes the Runner VM, and nothing can merge until it is back. The
+inputs are files on this host, so they are remembered in a file beside the sandbox
+record. They stay out of the record itself, which apply rewrites and older releases
+read. Its name doesn't end in `.json`, so it is never listed as a sandbox.
+"""
+
+import argparse
+import json
+import subprocess
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from control_plane.sandbox import runner_pins, runner_vm, settings, testenv
+from control_plane.sandbox.doctor_result import Result
+
+if TYPE_CHECKING:
+    from control_plane.sandbox.cli import Sandbox
+
+FILES = ("disk", "runner_binary", "images")
+FIELDS = ("repository", *FILES, "check_image_id", "base_image_id")
+ERRORS = (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError)
+
+
+def path(lab: "Sandbox") -> Path:
+    return lab.state.with_suffix(f".{lab.read()['instance_id']}.runner-inputs")
+
+
+def load(lab: "Sandbox") -> dict[str, str] | None:
+    if not lab.state.is_file() or not lab.read().get("instance_id"):
+        return None
+    if not path(lab).is_file():
+        return None
+    value: dict[str, str] = json.loads(path(lab).read_text())
+    return value
+
+
+def remember(lab: "Sandbox", args: argparse.Namespace) -> None:
+    value = {field: str(getattr(args, field)) for field in FIELDS}
+    value |= {field: str(Path(value[field]).resolve()) for field in FILES}
+    settings.atomic_json(path(lab), value)
+
+
+def forget(lab: "Sandbox") -> None:
+    if lab.state.is_file() and lab.read().get("instance_id"):
+        path(lab).unlink(missing_ok=True)
+
+
+def opted_in(config: dict[str, Any]) -> list[str]:
+    return list((config.get("actions") or {}).get("repositories", []))
+
+
+def check_image(saved: dict[str, str]) -> str:
+    """The catalog's pinned check image, so a pin bump only needs a new archive."""
+    pinned = runner_pins.pinned_check_image(runner_vm.CHECK_PIN) or ""
+    wanted = pinned if runner_pins.IMAGE_ID.fullmatch(pinned) else None
+    return runner_vm.check_image_id(wanted or saved["check_image_id"])
+
+
+def verify(lab: "Sandbox", saved: dict[str, str]) -> None:
+    """Fail on anything `runner create` would refuse, before a VM is removed."""
+    for field in FILES:
+        if not Path(saved[field]).is_file():
+            raise ValueError(f"The remembered {field} is missing: {saved[field]}")
+    ids = {"campo-offline": check_image(saved), "campo-lan": saved["base_image_id"]}
+    runner_pins.image_tags(Path(saved["images"]), ids)
+    pin = runner_vm.runner_pin()
+    if runner_pins.sha256(Path(saved["runner_binary"])) != pin["sha256"]:
+        raise ValueError(
+            f"{saved['runner_binary']} is not forgejo-runner {pin['version']}."
+        )
+    testenv.seal_digest(Path(saved["disk"]))
+    runner_vm.operation(lab, saved["repository"])
+
+
+def results(lab: "Sandbox", config: dict[str, Any]) -> list[Result]:
+    """Can apply bring the Runner back? No rows when there is no Runner to lose."""
+    saved = load(lab)
+    if saved is None and not runner_vm.exists(lab):
+        return []
+    name = lab.name.removeprefix("campo-")
+    create = f"./campo sandbox runner create {name}"
+    if saved is None:
+        record = runner_vm.directory(lab) / "environment.json"
+        alias = (
+            runner_vm.record(record.parent)["repository"] if record.is_file() else ""
+        )
+        if alias and alias not in opted_in(config):
+            return []
+        return [
+            Result(
+                "runner",
+                "inputs",
+                False,
+                "No Runner inputs are remembered, so apply can't recreate the Runner.",
+                f"Run {create} once with all its arguments.",
+            )
+        ]
+    if saved["repository"] not in opted_in(config):
+        return []
+    try:
+        verify(lab, saved)
+    except ERRORS as error:
+        return [
+            Result(
+                "runner",
+                "inputs",
+                False,
+                str(error),
+                f"Replace the file at the same path, or run {create} with new inputs.",
+            )
+        ]
+    return [Result("runner", "inputs", True, "apply can recreate the Runner VM")]
+
+
+def require(lab: "Sandbox", config: dict[str, Any]) -> None:
+    """Refuse to remove a Runner VM that apply couldn't create again."""
+    failed = [result for result in results(lab, config) if not result.ok]
+    if failed:
+        lines = "\n".join(str(result) for result in failed)
+        raise RuntimeError(
+            f"The Runner VM was not removed and the sandbox was not updated.\n{lines}\n"
+            "To apply without a Runner, run runner destroy first."
+        )
+
+
+def online(lab: "Sandbox") -> bool:
+    target = runner_vm.directory(lab)
+    return (target / "environment.json").is_file() and testenv.service_state(
+        target, "ActiveState"
+    ) == "active"
+
+
+def restore(lab: "Sandbox", config: dict[str, Any]) -> None:
+    """After apply, create the Runner VM again unless it is already running."""
+    saved = load(lab)
+    name = lab.name.removeprefix("campo-")
+    if saved is None:
+        if opted_in(config) and not runner_vm.exists(lab):
+            print(f"No Runner VM. Run ./campo sandbox runner create {name} once.")
+        return
+    if saved["repository"] not in opted_in(config) or online(lab):
+        return
+    print(f"Creating the Runner VM for {saved['repository']} again.", flush=True)
+    try:
+        args = argparse.Namespace(
+            **{field: saved[field] for field in FIELDS}
+            | {field: Path(saved[field]) for field in FILES}
+            | {"check_image_id": check_image(saved)}
+        )
+        runner_vm.create(lab, args)
+    except ERRORS as error:
+        raise RuntimeError(
+            f"The sandbox is updated, but the Runner VM did not come back: {error}\n"
+            f"Fix that, then run ./campo sandbox runner create {name}."
+        ) from error
+    remember(lab, args)
+
+
+def dispatch(lab: "Sandbox", args: argparse.Namespace) -> None:
+    """Run a `sandbox runner` command and keep the remembered inputs in step."""
+    if args.runner_action == "destroy" and load(lab) is not None:
+        # An explicit destroy means the operator doesn't want apply to bring it back.
+        forget(lab)
+        if not runner_vm.directory(lab).is_dir():
+            print("Forgot the Runner inputs; apply won't create a Runner VM.")
+            return
+    runner_vm.dispatch(lab, args)
+    if args.runner_action == "create":
+        remember(lab, args)
