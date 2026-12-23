@@ -25,3 +25,4 @@ paperclip-worker-parking.patch reporting-line
 paperclip-monitor-blocked-dependency-recovery.patch reporting-line
 paperclip-blocked-wake-dispatch.patch reporting-line
 paperclip-comment-chat-receipt.patch reporting-line
+paperclip-task-activity-index.patch reporting-line
