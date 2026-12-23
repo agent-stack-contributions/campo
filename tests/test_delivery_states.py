@@ -119,6 +119,48 @@ def test_backfill_sets_both_policies_and_unblocks_in_review_transition():
     assert can_move_to_in_review(issue)
 
 
+def test_backfill_writes_only_what_an_issue_lacks():
+    """The list hides stages, so the issue itself says what is missing."""
+    own_stage = policy.stages(LEAD)
+    base = {"projectId": "proj", "title": "t", "assigneeAgentId": OTHER}
+    desk = Paperclip()
+    desk.issues = {
+        "complete": {
+            **base,
+            "id": "i1",
+            "status": "todo",
+            "reviewPolicy": "anyone",
+            "executionPolicy": own_stage,
+        },
+        "no-stage": {
+            **base,
+            "id": "i2",
+            "status": "blocked",
+            "reviewPolicy": "not_creator",
+        },
+        "self-review": {
+            **base,
+            "id": "i3",
+            "status": "in_progress",
+            "reviewPolicy": "not_creator",
+            "executionPolicy": policy.stages(OTHER),
+        },
+        "in-review": {**base, "id": "i4", "status": "in_review"},
+        "closed": {**base, "id": "i5", "status": "done"},
+    }
+    target = reconcile.Target("campo-team/campo", "co", "proj", AGENT, lead=LEAD)
+    assert board.backfill(desk, target, AGENT, LEAD) == ["i2", "i3"]
+    default = {"executionPolicy": policy.stages(AGENT)}
+    writes = [row for row in desk.sent if row[0] == "PATCH"]
+    assert writes == [
+        ("PATCH", "/api/issues/i2", default),
+        ("PATCH", "/api/issues/i3", default),
+    ]
+    reads = [row[1] for row in desk.sent if row[1].startswith("/api/issues/")]
+    assert "/api/issues/i5" not in reads
+    assert board.backfill(desk, target, AGENT, LEAD) == []
+
+
 def test_board_listing_paginates_past_limit_and_enforces_page_bound(monkeypatch):
     """children() and backfill() walk every offset page and fail if PAGE_BOUND is hit."""
     monkeypatch.setattr(board, "LIMIT", 2)
@@ -131,6 +173,8 @@ def test_board_listing_paginates_past_limit_and_enforces_page_bound(monkeypatch)
     def paged_api(path, body=None, method="GET"):
         if method == "PATCH":
             return body
+        if path.startswith("/api/issues/"):
+            return next(row for row in all_issues if path.endswith("/" + row["id"]))
         q = parse_qs(urlsplit(path).query)
         offset = int(q.get("offset", ["0"])[0])
         limit = int(q.get("limit", ["2"])[0])

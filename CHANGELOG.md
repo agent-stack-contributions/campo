@@ -11,6 +11,10 @@ The owner must approve the first public release.
   read the whole activity log to sort each task; it now uses an index that newer
   Paperclip versions also have. The first start after the upgrade builds the index,
   which took about four seconds for two million rows.
+- Stop the timer that syncs pull requests with Paperclip from rewriting the review stage
+  of every task on every run. It added about 250,000 activity rows a day in a busy
+  sandbox. It now skips closed tasks and tasks that already have a usable review stage.
+  Rows that already exist stay in the database.
 - Start the agent that a blocked task names as the one who can help. Before, Paperclip
   cancelled the request with `issue_assignee_changed`, because the task belongs to
   another agent.

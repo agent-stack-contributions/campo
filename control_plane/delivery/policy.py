@@ -81,6 +81,32 @@ def default_policy(reviewer_agent_id: str) -> dict[str, Any]:
     }
 
 
+def has_reviewer_besides(execution_policy: Any, assignee: str) -> bool:
+    """Whether a stage names someone other than the issue's own assignee.
+
+    Paperclip leaves the assignee out when it picks a reviewer, so a stage that
+    names only them still answers 422.
+    """
+    found = (execution_policy or {}).get("stages") or []
+    return any(
+        participant.get("agentId") != assignee or participant.get("type") != "agent"
+        for stage in found
+        for participant in stage.get("participants") or []
+    )
+
+
+def missing_policy(issue: dict[str, Any], who: str) -> dict[str, Any]:
+    """The policy fields one issue still needs before it can move to `in_review`."""
+    wanted = default_policy(who)
+    if has_reviewer_besides(
+        issue.get("executionPolicy"), str(issue.get("assigneeAgentId") or "")
+    ):
+        del wanted["executionPolicy"]
+    if issue.get("reviewPolicy"):
+        del wanted["reviewPolicy"]
+    return wanted
+
+
 def glob_regex(glob: str) -> str:
     """The anchored regular expression Forgejo's CODEOWNERS reads for one glob.
 
