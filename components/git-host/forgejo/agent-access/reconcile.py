@@ -193,8 +193,28 @@ def reconcile_event(policy: dict[str, Any], event: Event, path: Path) -> str:
     return apply_event(policy, event, path, saved)
 
 
+def refresh_lease_timeout() -> float:
+    # Default 300.0s matches Waits.capacity (PAPERCLIP_HERMES_CAPACITY_TIMEOUT_MS
+    # exported by control_plane/sandbox/team.py). Floor 30.0s stays above
+    # apply_event()'s 25s ceiling so a low misconfiguration does not abort cold
+    # Dashboard starts mid-upgrade; ceiling 1800.0s bounds a single-slot wait so
+    # a wedged capacity socket cannot hang `campo sandbox apply` indefinitely.
+    # Diverging from Waits.capacity either times out cold Dashboard starts on
+    # --refresh or outlasts the outer refresh budget in repository_access.py.
+    # Retest a multi-slot cold --refresh under --install-timeout 3600 and
+    # tests/test_forgejo_agent_access.py before changing these bounds.
+    raw = os.environ.get("PAPERCLIP_HERMES_CAPACITY_TIMEOUT_MS", "").strip()
+    try:
+        ms = int(raw)
+    except ValueError:
+        return 300.0
+    if ms <= 0:
+        return 300.0
+    return min(1800.0, max(30.0, ms / 1000.0))
+
+
 @contextmanager
-def dashboard_lease(grant: Grant) -> Iterator[None]:
+def dashboard_lease(grant: Grant, *, timeout: float = 25) -> Iterator[None]:
     # The plugin subprocess has a clean environment. Use the same private mount
     # as the runtime registry, never a socket path from a lifecycle payload.
     path = Path("/etc/paperclip/hermes-capacity.sock")
@@ -206,7 +226,7 @@ def dashboard_lease(grant: Grant) -> Iterator[None]:
         # lifecycle.mjs gives the whole reconciliation 25 seconds. A slower
         # cold start leaves enrollment pending. Test a cold hire and its retry
         # before changing either timeout.
-        connection.settimeout(25)
+        connection.settimeout(timeout)
         try:
             connection.connect(str(path))
         except (ConnectionRefusedError, FileNotFoundError):
@@ -301,7 +321,7 @@ def refresh(policy: dict[str, Any]) -> None:
                 grant, enrollment=Enrollment.for_agent(policy, company, project, agent)
             )
             save(path, {**row, "grant": asdict(grant)})
-            with dashboard_lease(grant):
+            with dashboard_lease(grant, timeout=refresh_lease_timeout()):
                 grant.reconciler().enroll()
 
 

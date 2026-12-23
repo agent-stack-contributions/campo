@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from control_plane.sandbox import forge_access_config as config
-from control_plane.sandbox import organization, staffing, team
+from control_plane.sandbox import install_time, organization, staffing, team
 from control_plane.sandbox.services import (
     Api,
     ApiError,
@@ -253,6 +253,20 @@ def configure(
     )
 
 
+def refresh_timeout(policy: dict[str, Any]) -> int:
+    """Scale the `--refresh` timeout for sequential on-demand Dashboard starts."""
+    agents = sum(
+        len(rows)
+        for rows in (policy.get("agents") or {}).values()
+        if isinstance(rows, dict)
+    )
+    waits = install_time.current()
+    # On-demand Dashboards start sequentially during `--refresh` (~8s per slot
+    # on 6 vCPUs, up to ~30s on smaller or busy VMs). Keep the previous 90s
+    # floor and respect the operator's `--install-timeout` ceiling.
+    return min(waits.total, max(90, agents * 30 + install_time.OVERHEAD))
+
+
 def refresh(directory: Path, forge: Api) -> None:
     """Reconcile slot grants in the server namespace where the dashboards are bound."""
     from control_plane.sandbox import lead_access
@@ -261,7 +275,8 @@ def refresh(directory: Path, forge: Api) -> None:
     if not repository:
         return
     lead_access.enroll(directory, forge, repository)
-    if read(directory).get("version") != 2:
+    policy = read(directory)
+    if policy.get("version") != 2:
         return
     # Run as the account that owns `team/grants` (mounted as
     # `/var/lib/campo/forgejo-access` by `team.py`). `docker exec` defaults to
@@ -284,4 +299,5 @@ def refresh(directory: Path, forge: Api) -> None:
         "--refresh",
         "--policy",
         "/etc/paperclip/forgejo-agent-access.json",
+        timeout=refresh_timeout(policy),
     )

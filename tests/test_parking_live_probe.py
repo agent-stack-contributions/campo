@@ -1,4 +1,4 @@
-"""The live parking checks (CAM-521, slice B5) with fake Docker and socket."""
+"""The live parking checks with fake Docker and socket."""
 
 from __future__ import annotations
 
@@ -101,12 +101,12 @@ def capacity_socket(guest: Guest, answer: bytes = b"ready\n") -> Iterator[list[s
 
     def serve() -> None:
         while True:
-            try:
-                connection, _ = server.accept()
-            except OSError:
-                return
+            connection, _ = server.accept()
             with connection:
-                verb, port = connection.recv(64).decode().split()
+                line = connection.recv(64).decode()
+                if not line:
+                    return
+                verb, port = line.split()
                 requests.append(verb)
                 uid = 11000 + int(port) % 1000
                 if answer == b"ready\n":
@@ -119,9 +119,11 @@ def capacity_socket(guest: Guest, answer: bytes = b"ready\n") -> Iterator[list[s
     try:
         yield requests
     finally:
-        server.shutdown(socket.SHUT_RDWR)
-        server.close()
+        # An empty request ends the loop. macOS can't shut down a listening socket.
+        with socket.socket(socket.AF_UNIX) as stop:
+            stop.connect(server.getsockname())
         thread.join(5)
+        server.close()
 
 
 def test_probe_uses_the_control_plane_names_and_compose_command(guest):

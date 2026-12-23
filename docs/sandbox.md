@@ -85,10 +85,10 @@ Paperclip starts with the **Campo Sandbox** company and an empty task list. With
 configured, a new sandbox creates the **Sandbox** project and its lead, **Campo Agent**.
 Managers can hire within their own reporting line. Paperclip's company settings control
 reporting depth and direct reports. Campo starts an isolated Hermes worker when a hire
-needs one and tears down the worker slot's containers when a teammate retires, freeing
-its ports for later hires while keeping its profile archive for audit. Each worker has
-its own profile store and credentials. To talk to the lead, send **Campo Agent** a
-direct message in Zulip.
+needs one and tears down the worker slot's containers when you run
+`campo sandbox staff remove`, freeing its ports for later hires while keeping its
+profile archive for audit. Each worker has its own profile store and credentials. To
+talk to the lead, send **Campo Agent** a direct message in Zulip.
 
 Import your [project repository](#import-and-export-repositories-with-forgejo) before
 hiring teammates who need access to it. Create a task in the **Sandbox** project, assign
@@ -1073,11 +1073,9 @@ snapshot and checks the previous revision. After an interruption,
 `./campo sandbox recover work` retries recovery. The snapshot is on the same disk as the
 VM. Keep separate backups of work you need to recover after a disk failure.
 
-Paperclip backs up its database every 12 hours while the sandbox runs. Each restart
-resets the timer. Short sessions can end before the first backup. By default, Paperclip
-keeps all backups for 7 days, then saves one per week for older dates within the last 4
-weeks. The new schedule leaves more room for upgrades but sets no disk limit. Existing
-backups stay until Paperclip prunes them.
+Paperclip also backs up its own database every 12 hours while the sandbox runs. Each
+restart resets that timer, so a sandbox that never runs for 12 hours at a stretch gets
+no backup. These backups stay on the VM's disk too.
 
 After a successful apply, Campo removes what the update no longer needs: the host bundle
 it uploaded, older releases in the VM that no container uses, untagged images and the
@@ -1496,9 +1494,12 @@ another teammate first. Campo waits for the agent to reach `terminated`, then st
 removes the retired slot's containers, Compose entries, runtime volumes (`supervisor`
 and `relay-sockets`), token files and relay configs while keeping the `slot-<uid>-store`
 profile archive for audit. A later hire can reuse the freed ports, never the slot UID,
-and running `staff remove` again finishes cleanly without touching other slots.
-Paperclip's `terminating` phase revokes the Forgejo token and retires the Hermes
-profile. See [Staffing contract](staffing.md) for the full rules.
+and running `staff remove` again finishes cleanly without touching other slots. If a new
+hire claimed the slot before Campo could remove it, Campo deletes nothing and names the
+slot. It then goes away when you remove that worker. If you end an agent in Paperclip
+directly, its containers stay and a later hire can reuse its slot. Use `staff remove` to
+free them. Paperclip's `terminating` phase revokes the Forgejo token and retires the
+Hermes profile. See [Staffing contract](staffing.md) for the full rules.
 
 ## Staffing and saved state
 

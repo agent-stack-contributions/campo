@@ -48,7 +48,7 @@ def parse(conf: dict[str, Any], memory_gib: int, *, managed: bool) -> dict[str, 
         raise ValueError("worker_parking.enabled must be true or false")
     if approvals.parse(conf.get("agent_approvals", approvals.DEFAULT)) != "off":
         policy["enabled"] = False
-    # Match both B3 readers: beyond 1024 workers or seven days they ignore
+    # Match both Paperclip readers in paperclip-worker-parking.patch: beyond 1024 workers or seven days they ignore
     # the policy. Retest both boundaries and the Paperclip sweep together.
     settings.integer(policy["warm"], 0, 1024, "worker_parking.warm")
     settings.integer(policy["idle_minutes"], 1, 10080, "worker_parking.idle_minutes")
@@ -151,6 +151,23 @@ def prepare(private: Path, state: Path, request: dict[str, Any]) -> None:
         dashboard_lease.clear_profiles_and_wake(private, state)
 
 
+def turn_on(private: Path, request: dict[str, Any], policy: dict[str, Any]) -> bool:
+    try:
+        require_image()
+    except RuntimeError as error:
+        if not request["worker_parking"].get(AUTOMATIC):
+            raise
+        print(
+            f"WARNING: worker parking is left off: {error}. Workers stay running. "
+            "Apply again with a matching Paperclip build to turn it on.",
+            file=sys.stderr,
+        )
+        return False
+    backfill(private)
+    refresh(private, policy=policy)
+    return True
+
+
 def finish(private: Path, request: dict[str, Any]) -> None:
     from control_plane.sandbox import install
 
@@ -161,20 +178,24 @@ def finish(private: Path, request: dict[str, Any]) -> None:
         return
     policy = guest_policy(request)
     refresh(private, policy=policy | {"enabled": False})
-    if policy["enabled"] and approvals.mode(private) == "off":
+    if not policy["enabled"] or approvals.mode(private) != "off":
+        return
+
+    def wake_parked() -> None:
+        # Paperclip still wakes parked workers for new work while parking is off, so a
+        # failed apply can leave them stopped. An image that fails the check may lack
+        # that support, and then nothing else would wake them.
+        if (directory / worker_runtime.STATE).exists():
+            dashboard_lease.clear_profiles_and_wake(private, install.STATE)
+
+    try:
+        turned_on = turn_on(private, request, policy)
+    except Exception:
         try:
-            require_image()
-        except RuntimeError as error:
-            if not request["worker_parking"].get(AUTOMATIC):
-                raise
-            print(
-                f"WARNING: worker parking is left off: {error}. Workers stay running. "
-                "Apply again with a matching Paperclip build to turn it on.",
-                file=sys.stderr,
-            )
-            # Nothing would wake workers that an earlier apply parked.
-            if (directory / worker_runtime.STATE).exists():
-                dashboard_lease.clear_profiles_and_wake(private, install.STATE)
-            return
-        backfill(private)
-        refresh(private, policy=policy)
+            wake_parked()
+        except Exception as error:
+            # The first error is the one to repair, so it must stay the result.
+            print(f"WARNING: {error}. Apply again to wake it.", file=sys.stderr)
+        raise
+    if not turned_on:
+        wake_parked()

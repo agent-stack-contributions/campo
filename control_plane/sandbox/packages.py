@@ -154,6 +154,11 @@ def update_overlay(
         ):
             continue
         service["environment"] = {k: v for k, v in env.items() if k not in ENV_KEYS}
+        if trust := env.get("REQUESTS_CA_BUNDLE"):
+            # Workers trust the sandbox Zulip through both names. The package bundle
+            # replaces this one below and contains the same certificate. Without it,
+            # a worker's Zulip adapter rejects the server.
+            service["environment"]["SSL_CERT_FILE"] = trust
         service["volumes"] = [value for value in volumes if value != mount]
         if config:
             service["environment"].update(client_environment(config))

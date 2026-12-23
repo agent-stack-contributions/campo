@@ -211,23 +211,6 @@ in the guest's private team directory, and `staff add`, the YAML seed and
 `staff list --all` read it. A returning teammate gets a new identity, so two track
 records never mix.
 
-After the agent reaches `terminated`, `staff remove` calls `capacity.retire(uid)` in
-process under the deployment lock. That removes the worker's `slot-<uid>`,
-`slot-<uid>-dashboard` and `slot-<uid>-store` containers, plus its relay halves when
-present, with `docker compose rm --stop --force`. It then drops those services from both
-Compose files, removes the `slot-<uid>-supervisor` and `slot-<uid>-relay-sockets`
-volumes, deletes both token files and the relay configs, and refreshes the registry,
-hire policy and research-zone entries. The locked step keeps the Compose files and the
-registry in step, and a failed step restores the saved files.
-
-The `slot-<uid>-store` volume stays in place: it holds the retired Hermes profile with
-`active/` and `retired/` for audit. An operator who no longer needs that archive can
-export it first and then run
-`docker volume rm campo-sandbox-paperclip_slot-<uid>-store`. A later hire can reuse the
-ports, but never the UID. `hermes-retired-slots.json` records each identity's UID and
-profile as `pending` before termination and marks it `done` after teardown, so a
-repeated `staff remove` resumes or finishes without touching any other slot.
-
 ## Fields that never change
 
 Paperclip refuses any change to `campoIdentity` or `campoModel` after the hire.

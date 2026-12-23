@@ -113,18 +113,18 @@ def maintenance(
             key = private / "team/secrets" / f"dashboard-{uid}"
             copy = key.with_suffix(".dashboard")
             deployed = f"slot-{uid}-dashboard" in dashboards
+            # Remove the stateless Dashboard container so recreating the worker
+            # never leaves it attached to a deleted network namespace, and so
+            # token rotation always mounts the replacement files.
+            if deployed:
+                compose(state, uid, "rm", "-f", "-s")
             if not upgrade or (
                 marker.is_file()
                 and key.is_file()
                 and copy.is_file()
                 and key.read_bytes() == copy.read_bytes()
             ):
-                if deployed:
-                    compose(state, uid, "stop")
                 continue
-            # A restart can keep the old file mounted after atomic replacement.
-            if deployed:
-                compose(state, uid, "rm", "-f", "-s")
             rotate(key)
         if uids and upgrade:
             # This records file replacement only. A failed deploy retries with this pair.
@@ -155,10 +155,17 @@ def start_dashboard(state: Path, uid: int) -> None:
     )
 
 
+def start_for_approvals(private: Path, state: Path, uid: int) -> None:
+    """Keep the Dashboard up when people answer approval prompts there."""
+    if approvals.mode(private) != "off":
+        start_dashboard(state, uid)
+
+
 @contextmanager
 def held(
     private: Path, state: Path, uid: int, *, dashboard: bool = True
 ) -> Iterator[None]:
+    """Keep a worker running, and by default its Dashboard, while a caller uses it."""
     from control_plane.sandbox import worker_runtime
 
     path = directory(private, uid)
@@ -171,8 +178,10 @@ def held(
                 if not dashboard and uid in capacity.retired_uids(private):
                     raise ValueError("Retired worker")
                 worker_runtime.ensure_locked(private, state, uid, admin=dashboard)
-                if dashboard or approvals.mode(private) != "off":
+                if dashboard:
                     start_dashboard(state, uid)
+                else:
+                    start_for_approvals(private, state, uid)
             yield
         finally:
             if dashboard:
@@ -189,14 +198,16 @@ def replacing(
         time.monotonic() + install_time.remaining(install_time.current().capacity),
     ):
         if existing:
-            compose(state, uid, "stop")
+            # Remove the stateless Dashboard container so replacing the worker
+            # never leaves it attached to a deleted network namespace.
+            compose(state, uid, "rm", "-f", "-s")
         try:
             yield
         except BaseException:
             # Report the deploy failure even if restoring approval prompts fails.
             try:
-                if existing and approvals.mode(private) != "off":
-                    start_dashboard(state, uid)
+                if existing:
+                    start_for_approvals(private, state, uid)
             except (
                 OSError,
                 ValueError,
@@ -208,8 +219,28 @@ def replacing(
                     file=sys.stderr,
                 )
             raise
-        if approvals.mode(private) != "off":
-            start_dashboard(state, uid)
+
+
+def _dashboard_present(state: Path, uid: int) -> bool:
+    site = state / "paperclip/site.compose.yaml"
+    return not site.is_file() or bool(
+        capacity.defined_services(site.read_text(), [f"slot-{uid}-dashboard"])
+    )
+
+
+def _stop_if_idle(private: Path, state: Path, uid: int, lease: Path) -> bool:
+    """Stop the slot Dashboard if approvals are off and grace expired.
+
+    Returns True when the caller should release its stopper lock and exit.
+    """
+    if approvals.mode(private) != "off":
+        return True
+    if not _dashboard_present(state, uid):
+        return True
+    if time.time() >= lease.stat().st_mtime + GRACE:
+        compose(state, uid, "stop")
+        return True
+    return False
 
 
 def stop_idle(private: Path, state: Path, uid: int, *, wait: bool = False) -> None:
@@ -228,12 +259,9 @@ def stop_idle(private: Path, state: Path, uid: int, *, wait: bool = False) -> No
                 time.sleep(max(0, lease.stat().st_mtime + GRACE - time.time()))
             try:
                 with exclusive(path, 0):
-                    if approvals.mode(private) != "off":
-                        return
-                    if time.time() >= lease.stat().st_mtime + GRACE:
-                        compose(state, uid, "stop")
-                        # A user waiting on lease must be able to become the
-                        # next waiter, even if its call finishes at once.
+                    if _stop_if_idle(private, state, uid, lease):
+                        # Release the stopper before returning so the next caller
+                        # can become the waiter immediately.
                         stopper.close()
                         return
             except Busy:
@@ -292,12 +320,17 @@ def dashboard_settings(mode: str) -> dict[str, Any]:
 def render_profiles(path: Path, workers: list[str], parked: set[str]) -> dict[str, Any]:
     overlay: dict[str, Any] = json.loads(path.read_text())
     for name in workers:
-        worker = overlay["services"].get(name)
-        if worker is not None:
+        # Park the volume setup step too. `docker compose up --wait` accepts its
+        # normal exit only while a started service depends on it, so on its own
+        # it would fail the whole apply.
+        for service in (name, f"{name}-store"):
+            definition = overlay["services"].get(service)
+            if definition is None:
+                continue
             if name in parked:
-                worker["profiles"] = ["parked"]
-            elif worker.get("profiles") == ["parked"]:
-                del worker["profiles"]
+                definition["profiles"] = ["parked"]
+            elif definition.get("profiles") == ["parked"]:
+                del definition["profiles"]
     return overlay
 
 
@@ -342,14 +375,15 @@ def clear_profiles_and_wake(private: Path, state: Path) -> None:
                     if path == site:
                         deployed.update(overlay["services"])
 
-            # Only deployed private workers can have been parked. Leave
-            # research relays and incomplete hires for the normal deploy.
+            # Wake only what Campo parked. Leave crashed workers, research relays and
+            # incomplete hires for the deploy: this apply may be their repair.
             zones = zone_placement.zones(private / "team")
             retired = set(capacity.retired_uids(private))
             cold = []
-            for uid in uids:
+            for uid in worker_runtime.parked(private):
                 if (
-                    uid not in retired
+                    uid in uids
+                    and uid not in retired
                     and f"slot-{uid}" in deployed
                     and zones.get(uid) != team.ZONE_RESEARCH
                     and not worker_runtime.worker_status(state, uid).startswith(
@@ -360,7 +394,6 @@ def clear_profiles_and_wake(private: Path, state: Path) -> None:
                 else:
                     worker_runtime.mark(private, uid, stopped=False)
 
-        # Ensure inspects containers even if a previous attempt cleared the marker.
         def wake(uid: int) -> None:
             try:
                 with held(private, state, uid, dashboard=False):
@@ -371,6 +404,8 @@ def clear_profiles_and_wake(private: Path, state: Path) -> None:
                 RuntimeError,
                 subprocess.SubprocessError,
             ) as error:
+                # Keep the mark, or the next apply would not wake this worker first.
+                worker_runtime.mark(private, uid, stopped=True)
                 raise RuntimeError(f"Could not wake slot-{uid}") from error
 
         waits = install_time.current()
@@ -420,6 +455,9 @@ WorkingDirectory={root}
 ExecStart=/usr/bin/python3 -m control_plane.sandbox.capacity {private} {state} sweep
 UMask=0077
 NoNewPrivileges=true
+# Pass the configured timeout to timer-triggered dashboard_lease.sweep() runs;
+# removing this silently falls back to the default stop timeout on slow hosts.
+Environment={install_time.ENV}={install_time.current().total}
 """
     # A failed start or killed waiter can leave a Dashboard behind. Allow about
     # 15 minutes after it becomes idle to avoid frequent Compose calls per slot.

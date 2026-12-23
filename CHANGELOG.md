@@ -4,34 +4,38 @@
 
 The owner must approve the first public release.
 
-- Fix the park/wake probe to use `ps -q` for running containers. The probe counts the
-  container ID and ignores Docker's header.
-- Back up the sandbox Paperclip database every 12 hours instead of every hour to leave
-  room for upgrades.
-- Keep merge checks running when Forgejo counts a hidden draft and the pull request
-  timeline confirms that Campo received every published review.
-- Keep paused peers on the board during `campo sandbox apply`. Board setup skips their
-  worker connections until you run the command again after they resume.
+- Show agents whether their own Zulip reports arrived. When an agent reads its own task
+  comments, Paperclip adds `chatDelivery` with the status, message ID and link. Before,
+  agents couldn't check this and left tasks blocked. Other agents don't see it.
+- List tasks in about a second again in organizations with a long history. Paperclip
+  read the whole activity log to sort each task; it now uses an index that newer
+  Paperclip versions also have. The first start after the upgrade builds the index,
+  which took about four seconds for two million rows.
+- Stop the timer that syncs pull requests with Paperclip from rewriting the review stage
+  of every task on every run. It added about 250,000 activity rows a day in a busy
+  sandbox. It now skips closed tasks and tasks that already have a usable review stage.
+  Rows that already exist stay in the database.
+- Start the agent that a blocked task names as the one who can help. Before, Paperclip
+  cancelled the request with `issue_assignee_changed`, because the task belongs to
+  another agent.
+- Let an authorized retry of a failed Zulip message start on a task that waits for
+  another one, as a new message can. Before, Paperclip queued the retry and then
+  cancelled it.
 - Park idle managed Hermes workers by default when approvals are off. Keep 2, 4 or 6
   workers warm based on VM memory. Set `worker_parking.enabled` to `false` and run
   `campo sandbox apply` before you downgrade Campo or Paperclip.
+- Fix `campo sandbox apply` for sandboxes with parked workers. Before, the update
+  stopped with `store-1 exited (0)` and Campo restored the previous sandbox.
 - Start a sandbox worker's Dashboard when Campo needs it to change a profile, and stop
   it after two idle minutes, when `agent_approvals` is `off`. With `manual` or `smart`,
   Dashboards stay on. The first upgrade replaces the Dashboard tokens of existing
   workers.
-- Keep the standing lead's Forgejo access when `campo sandbox apply` sets up the board.
-  Before, the lead could stay without its credential until the next automatic repair.
-- Check every sandbox model catalog key against the same slug rule used when staffing a
-  teammate. Preflight and apply name an invalid key and suggest a valid one before any
-  changes. Provider model names such as `qwen3:8b` stay unchanged.
-
+- Name a model catalog key that needs quotes when the sandbox also uses `routing`,
+  instead of reporting a faulty routing pool.
 - Wait for Zulip to become healthy before recreating workers during sandbox upgrades.
 - Limit each sandbox worker to 1536 MiB and 512 tasks by default. Wait for workers to
   finish their runs before you run `campo sandbox apply`. The first apply after this
   upgrade recreates every worker once. Later applies leave unchanged workers alone.
-- Treat exit code 255 from `campo sandbox apply`'s guest power-off as the expected SSH
-  disconnect when the guest stops, so the snapshot step no longer fails after systemd
-  drops the SSH service. Other exit codes and a stop that times out still fail.
 - Make `campo sandbox staff remove` tear down a retired worker slot instead of leaving
   its containers idle. After the teammate reaches `terminated`, Campo removes the
   `slot-<uid>`, `slot-<uid>-dashboard`, `slot-<uid>-store` and relay containers, drops
@@ -39,7 +43,55 @@ The owner must approve the first public release.
   files and relay configs, and keeps the `slot-<uid>-store` profile archive for audit
   (remove it manually with `docker volume rm campo-sandbox-paperclip_slot-<uid>-store`
   after exporting if no longer needed). Later hires can reuse the freed ports, never the
-  slot UID, and re-running `staff remove` is safe.
+  slot UID, and re-running `staff remove` is safe. Campo stops offering the slot before
+  it deletes anything. If a new hire already claimed the slot, Campo keeps it and says
+  so. If a removal fails halfway, no new hire gets the slot, and running `staff remove`
+  again finishes the removal.
+- Stop `campo sandbox staff add` from holding the deployment lock while Paperclip
+  prepares the new worker. Before, a hire waited five minutes and then failed because
+  the capacity service needed the same lock.
+- Hire seeded peers during the first `campo sandbox repo add` without holding the
+  deployment lock. Before, the import of a new team's first repository waited five
+  minutes and then failed.
+- Keep workers trusting the sandbox Zulip certificate without a package proxy. Before,
+  board setup failed because the Board Secretary couldn't connect to Zulip.
+- Undo a new worker slot when its Dashboard can't start with `agent_approvals` set to
+  `manual` or `smart`, so no Compose file or container of a worker that Campo never
+  registered stays.
+- Continue sandbox setup when cloud-init 26.1 exits with code 2 because Lima's guest
+  settings use deprecated fields. Any error, any other warning type or an unfinished
+  status still stops the setup.
+- Wait for active Dashboard requests to finish before tearing down a retired slot, and
+  stop idle Dashboard cleanup cleanly once the slot's Compose entry no longer exists.
+- Use the sandbox capacity wait budget (`PAPERCLIP_HERMES_CAPACITY_TIMEOUT_MS`, 300
+  seconds by default) for Forgejo agent-access `--refresh` Dashboard lease requests
+  while keeping the 25-second limit for `lifecycle.mjs` events.
+- Add `qualification/probes/dashboard_loopback.py` to check shared-loopback Dashboard
+  exposure and confirm Dashboards stay idle when `agent_approvals` is `off`.
+- Space Paperclip's automatic database backups twelve hours apart instead of every hour
+  to stop dumps from filling sandbox disks before upgrades.
+- Keep Forgejo pull-request approval checks working when hidden draft reviews or open
+  review requests make `X-Total-Count` larger than the visible review list, by checking
+  published reviews against the issue timeline.
+- Let paused board peers keep their seats for open motions and vote counts during board
+  setup instead of failing apply, while still rejecting unconfirmed transitional states.
+- Restore the lead agent's Forgejo access after board setup even when deployment fails.
+- Check model catalog keys against the shared 63-character DNS slug rule during
+  preflight and report clear rename or quoting fixes.
+- Treat SSH exit code `255` from `systemctl poweroff --no-block` as an expected
+  disconnect while still waiting for the VM to stop.
+- Allow the guest-side delivery timer to probe configured keyless local model endpoints
+  without opening paid gateways or container traffic, and rewrite the firewall when
+  those probe routes change.
+- Scale the Forgejo access `--refresh` timeout with the number of enrolled agents so
+  sequential on-demand Dashboard starts don't time out.
+- Bump `wcmatch` from `12.0.4` to `13.0` in `requirements.lock` for `CVE-2026-141598`
+  and refresh the pinned check image digests.
+- Update the Paperclip image with on-demand Dashboard leasing, worker parking hooks, and
+  blocked-dependency recovery checks so scheduled follow-ups and status-update recovery
+  turns still wake when dependencies block normal work, alert the board if Paperclip
+  skips a wake request, and confirm recorded wake provenance before posting a
+  consolidated report to Zulip.
 - Add `forge.access` rules for teams that work in more than one Forgejo repository. Give
   agents developer or reviewer access by staffing role or identity. Campo checks and
   saves one credential for the approved repositories before it removes the old one.

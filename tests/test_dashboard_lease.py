@@ -1,22 +1,34 @@
 """Exercise slot locks and the socket lifetime without a Docker daemon."""
 
+import json
 import os
 import socket
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from unittest.mock import Mock, call
 
 import pytest
 
-from control_plane.sandbox import approvals, dashboard_lease, settings, team
+from control_plane.sandbox import (
+    approvals,
+    capacity,
+    dashboard_lease,
+    experiments,
+    install,
+    settings,
+    team,
+    worker_runtime,
+)
+from tests.slot_docker_fixture import SlotDocker
 
 
 def test_stop_never_interrupts_reader_or_grace(tmp_path, monkeypatch):
     (tmp_path / "team").mkdir()
     run = Mock()
     monkeypatch.setattr(dashboard_lease, "compose", run)
+    monkeypatch.setattr(worker_runtime, "ensure_locked", Mock())
     path = dashboard_lease.directory(tmp_path, 11001) / "lease"
-    monkeypatch.setattr("control_plane.sandbox.worker_runtime.ensure_locked", Mock())
     with dashboard_lease.held(tmp_path, tmp_path, 11001):
         assert "--wait" in run.call_args.args
         run.reset_mock()
@@ -141,10 +153,12 @@ def test_failed_replacement(tmp_path, monkeypatch, mode, existing, restart):
         dashboard_lease.replacing(tmp_path, tmp_path, 11001, existing=existing),
     ):
         raise RuntimeError("deploy failed")
-    expected = ["stop"] if existing else []
+    expected = ["rm"] if existing else []
     if restart:
         expected.append("up")
     assert [item.args[2] for item in run.call_args_list] == expected
+    if existing:
+        assert run.call_args_list[0].args == (tmp_path, 11001, "rm", "-f", "-s")
 
 
 def test_restart_timeout_preserves_deploy_failure(tmp_path, monkeypatch, capsys):
@@ -159,7 +173,49 @@ def test_restart_timeout_preserves_deploy_failure(tmp_path, monkeypatch, capsys)
     ):
         raise failure
     assert caught.value is failure
+    assert run.call_args_list[0].args == (tmp_path, 11001, "rm", "-f", "-s")
     assert "Could not restart Dashboard for slot-11001" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("mode", "module", "step"),
+    [
+        ("manual", dashboard_lease, "start_dashboard"),
+        ("smart", dashboard_lease, "start_dashboard"),
+        ("off", experiments, "ensure_worker_users"),
+    ],
+)
+@pytest.mark.parametrize("existing", [False, True])
+def test_failed_late_step_rolls_back_the_new_slot(  # noqa: PLR0913 -- fixtures and cases
+    tmp_path, monkeypatch, mode, module, step, existing
+):
+    private = tmp_path / "private"
+    (private / "team/secrets").mkdir(parents=True)
+    site = tmp_path / "stack/paperclip/site.compose.yaml"
+    site.parent.mkdir(parents=True)
+    overlay = private / "paperclip.compose.json"
+    for path in (site, overlay):
+        services: dict[str, object] = {"slot-11001": {}} if existing else {}
+        path.write_text(json.dumps({"services": services, "volumes": {}}))
+    before = site.read_bytes(), overlay.read_bytes()
+    install.save_inventory({}, private / "inventory.json")
+    approvals.save(private, mode)
+    docker = SlotDocker("slot-11001", "slot-11002")
+    monkeypatch.setattr(subprocess, "run", docker)
+
+    def fail(*_args):
+        assert "slot-11001-dashboard" in json.loads(site.read_text())["services"]
+        raise subprocess.CalledProcessError(1, "up")
+
+    monkeypatch.setattr(module, step, fail)
+    source = Path(__file__).resolve().parents[1]
+    with pytest.raises(subprocess.CalledProcessError):
+        capacity.deploy(private, tmp_path / "stack", source, (11001, 18642, 18643))
+    # Neither Compose file may keep a slot that the registry never recorded.
+    assert (site.read_bytes(), overlay.read_bytes()) == before
+    # A new slot leaves no container behind, but an existing worker keeps running.
+    kept = {"slot-11001", "slot-11002"} if existing else {"slot-11002"}
+    assert set(docker.containers.values()) == kept
 
 
 def test_apply_skips_missing_dashboard(tmp_path):
@@ -171,3 +227,26 @@ def test_apply_skips_missing_dashboard(tmp_path):
         tmp_path / "paperclip.compose.json", {"services": {"slot-11001": {}}}
     )
     assert dashboard_lease.apply_services(tmp_path) == ["slot-11001"]
+
+
+@pytest.mark.parametrize("wait", [False, True])
+def test_stop_idle_exits_when_dashboard_service_removed(tmp_path, monkeypatch, wait):
+    (tmp_path / "team").mkdir()
+    site = tmp_path / "paperclip/site.compose.yaml"
+    settings.atomic_json(site, {"services": {"slot-11002-dashboard": {}}})
+    lease = dashboard_lease.directory(tmp_path, 11001) / "lease"
+    lease.touch()
+    os.utime(lease, (0, 0))
+    run = Mock()
+    monkeypatch.setattr(dashboard_lease, "compose", run)
+    monkeypatch.setattr(dashboard_lease, "GRACE", 0)
+    dashboard_lease.stop_idle(tmp_path, tmp_path, 11001, wait=wait)
+    run.assert_not_called()
+
+
+def test_sweep_units_passes_install_timeout(tmp_path, monkeypatch):
+    from control_plane.sandbox import install_time
+
+    monkeypatch.setenv(install_time.ENV, "2400")
+    sweep, _timer = dashboard_lease.sweep_units(tmp_path, tmp_path, tmp_path)
+    assert f"Environment={install_time.ENV}=2400" in sweep

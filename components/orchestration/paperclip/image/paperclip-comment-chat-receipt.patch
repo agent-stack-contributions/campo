@@ -1,0 +1,406 @@
+diff --git a/server/src/__tests__/comment-chat-delivery.test.ts b/server/src/__tests__/comment-chat-delivery.test.ts
+new file mode 100644
+index 000000000..236d2def7
+--- /dev/null
++++ b/server/src/__tests__/comment-chat-delivery.test.ts
+@@ -0,0 +1,244 @@
++import {
++  agents,
++  chatConversations,
++  chatEndpoints,
++  chatPublications,
++  companies,
++  createDb,
++  EMBEDDED_POSTGRES_TEST_TIMEOUT_MS,
++  heartbeatRuns,
++  issueComments,
++  issues,
++  toolApplications,
++  toolConnections,
++  type Db,
++} from "@paperclipai/db";
++import { eq, sql } from "drizzle-orm";
++import express from "express";
++import { randomUUID } from "node:crypto";
++import request from "supertest";
++import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
++import {
++  getEmbeddedPostgresTestSupport,
++  startEmbeddedPostgresTestDatabase,
++} from "./helpers/embedded-postgres.js";
++import { errorHandler } from "../middleware/index.js";
++import { issueRoutes } from "../routes/issues.js";
++import { PaperclipRunnerToolAuthority } from "../services/native-runtime/paperclip-runner-tool-authority.js";
++
++const URL = "https://chat.example.test/#narrow/channel/4/topic/Release/near/158";
++
++const postgres = await getEmbeddedPostgresTestSupport();
++describe.skipIf(!postgres.supported)("chat delivery on an agent's own comments", () => {
++  let database: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>>;
++  let db: Db;
++
++  beforeAll(async () => {
++    database = await startEmbeddedPostgresTestDatabase("paperclip-comment-delivery");
++    db = createDb(database.connectionString);
++  }, EMBEDDED_POSTGRES_TEST_TIMEOUT_MS);
++
++  afterAll(async () => {
++    await db?.$client.end();
++    await database?.cleanup();
++  });
++
++  beforeEach(async () => {
++    await db.execute(sql`truncate table companies restart identity cascade`);
++  });
++
++  /** A lead's report on a task that is linked to a chat topic, read by either agent or the board. */
++  async function seed() {
++    const [company] = await db
++      .insert(companies)
++      .values({ name: "Delivery", issuePrefix: "DLV", defaultResponsibleUserId: "board-user" })
++      .returning();
++    const companyId = company!.id;
++    const [lead, engineer] = await db
++      .insert(agents)
++      .values(["Lead", "Engineer"].map((name) => ({ companyId, name, adapterType: "process" })))
++      .returning();
++    const [task] = await db
++      .insert(issues)
++      .values({ companyId, title: "Report", status: "in_progress", assigneeAgentId: lead!.id })
++      .returning();
++    const [report] = await db
++      .insert(issueComments)
++      .values({ companyId, issueId: task!.id, authorType: "agent", authorAgentId: lead!.id, body: "Release is out" })
++      .returning();
++    const [application] = await db
++      .insert(toolApplications)
++      .values({ companyId, name: "Chat", type: "chat" })
++      .returning();
++    const [connection] = await db
++      .insert(toolConnections)
++      .values({
++        companyId,
++        applicationId: application!.id,
++        name: "Chat",
++        uid: randomUUID(),
++        connectionPurpose: "channel",
++        transport: "chat_sdk",
++        status: "active",
++      })
++      .returning();
++    const [endpoint] = await db
++      .insert(chatEndpoints)
++      .values({
++        companyId,
++        connectionId: connection!.id,
++        provider: "zulip",
++        publicId: randomUUID(),
++        assignedAgentId: lead!.id,
++        status: "active",
++      })
++      .returning();
++    const [conversation] = await db
++      .insert(chatConversations)
++      .values({
++        companyId,
++        endpointId: endpoint!.id,
++        issueId: task!.id,
++        externalConversationId: "stream",
++        externalThreadId: "topic",
++        externalLabel: "Release",
++        state: "active",
++      })
++      .returning();
++
++    const publish = (values: Partial<typeof chatPublications.$inferInsert> = {}) =>
++      db.insert(chatPublications).values({
++        companyId,
++        endpointId: endpoint!.id,
++        conversationId: conversation!.id,
++        issueId: task!.id,
++        commentId: report!.id,
++        idempotencyKey: randomUUID(),
++        payload: { text: "Release is out" } as never,
++        state: "published",
++        providerMessageId: "158",
++        providerUrl: URL,
++        publishedAt: new Date("2026-12-23T10:00:00.000Z"),
++        ...values,
++      });
++
++    const read = async (reader: { id: string } | "board", path = "") => {
++      const app = express();
++      app.use((req, _res, next) => {
++        Object.assign(req, {
++          actor:
++            reader === "board"
++              ? { type: "board", userId: "board-user", companyIds: [companyId], source: "local_implicit" }
++              : { type: "agent", agentId: reader.id, companyId, source: "agent_key" },
++        });
++        next();
++      });
++      app.use("/api", issueRoutes(db, {} as never));
++      app.use(errorHandler);
++      const res = await request(app).get(`/api/issues/${task!.id}/comments${path}`);
++      expect(res.status, JSON.stringify(res.body)).toBe(200);
++      return res.body;
++    };
++    return { companyId, lead: lead!, engineer: engineer!, task: task!, report: report!, publish, read };
++  }
++
++  it("shows the sending agent that its report arrived", async () => {
++    const f = await seed();
++    await f.publish();
++    const expected = {
++      status: "delivered",
++      messages: [
++        {
++          provider: "zulip",
++          state: "published",
++          messageId: "158",
++          url: URL,
++          publishedAt: "2026-12-23T10:00:00.000Z",
++        },
++      ],
++    };
++    expect((await f.read(f.lead))[0].chatDelivery).toEqual(expected);
++    expect((await f.read(f.lead, `/${f.report.id}`)).chatDelivery).toEqual(expected);
++  });
++
++  it("keeps the receipt from every other reader", async () => {
++    const f = await seed();
++    await f.publish();
++    for (const reader of [f.engineer, "board" as const]) {
++      expect((await f.read(reader))[0]).not.toHaveProperty("chatDelivery");
++      expect(await f.read(reader, `/${f.report.id}`)).not.toHaveProperty("chatDelivery");
++    }
++  });
++
++  it("gives the native runner's task history the same receipt", async () => {
++    const f = await seed();
++    await f.publish();
++    const [other] = await db
++      .insert(issueComments)
++      .values({
++        companyId: f.companyId,
++        issueId: f.task.id,
++        authorType: "agent",
++        authorAgentId: f.engineer.id,
++        body: "Tests pass",
++      })
++      .returning();
++    await f.publish({ commentId: other!.id, providerMessageId: "159" });
++    const [run] = await db
++      .insert(heartbeatRuns)
++      .values({
++        companyId: f.companyId,
++        agentId: f.lead.id,
++        status: "running",
++        runtimeMode: "native",
++        nativeIssueId: f.task.id,
++        invocationSource: "assignment",
++        triggerDetail: "system",
++        contextSnapshot: { issueId: f.task.id },
++      })
++      .returning();
++    await db.update(issues).set({ executionRunId: run!.id }).where(eq(issues.id, f.task.id));
++
++    const authority = new PaperclipRunnerToolAuthority(db, {
++      companyId: f.companyId,
++      agentId: f.lead.id,
++      issueId: f.task.id,
++      runId: run!.id,
++    });
++    const { comments } = (await authority.execute({
++      tool: "get_task_history",
++      callId: "receipt",
++      arguments: {},
++    })) as { comments: Array<{ id: string; chatDelivery?: { status: string } }> };
++    expect(comments).toHaveLength(2);
++    expect(comments.find((comment) => comment.id === f.report.id)?.chatDelivery).toMatchObject({
++      status: "delivered",
++      messages: [{ messageId: "158" }],
++    });
++    expect(comments.find((comment) => comment.id === other!.id)).not.toHaveProperty("chatDelivery");
++  });
++
++  it("says when a comment was never sent to chat", async () => {
++    const f = await seed();
++    await f.publish({ commentId: null });
++    expect((await f.read(f.lead))[0].chatDelivery).toBeNull();
++  });
++
++  it.each([
++    ["pending", ["published", "retry"]],
++    ["awaiting_consent", ["published", "awaiting_consent", "pending"]],
++    ["failed", ["awaiting_consent", "failed"]],
++    ["failed", ["published", "failed", "pending"]],
++    ["failed", ["cancelled"]],
++    ["unknown", ["published", "delivery_unknown", "failed"]],
++  ] as const)("reports %s for parts %j", async (status, states) => {
++    const f = await seed();
++    for (const state of states) {
++      await f.publish({ state, redactedError: "provider detail" });
++    }
++    const { chatDelivery } = (await f.read(f.lead))[0];
++    expect(chatDelivery.status).toBe(status);
++    expect(chatDelivery.messages).toHaveLength(states.length);
++    expect(JSON.stringify(chatDelivery)).not.toContain("provider detail");
++  });
++});
+diff --git a/server/src/routes/issues.ts b/server/src/routes/issues.ts
+index 8be5650a1..953c87b03 100644
+--- a/server/src/routes/issues.ts
++++ b/server/src/routes/issues.ts
+@@ -340,6 +340,7 @@ import {
+ } from "../services/trust-preset-resolver.js";
+ import { externalObjectService } from "../services/external-objects.js";
+ import { getExternalChannelBindingSummary } from "../services/chat-channel-binding.js";
++import { withOwnChatDelivery } from "../services/comment-chat-delivery.js";
+ import { deliverAgentUnblockNotification, unblockOwnerAgentId } from "../services/routable-blocked.js";
+ import {
+   assertIssueReviewVerdictActorAllowed,
+@@ -16258,11 +16259,12 @@ export function issueRoutes(
+       limitRaw && Number.isFinite(limitRaw) && limitRaw > 0
+         ? Math.min(Math.floor(limitRaw), MAX_ISSUE_COMMENT_LIMIT)
+         : null;
+-    const comments = await svc.listComments(id, {
+-      afterCommentId,
+-      order,
+-      limit,
+-    });
++    const comments = await withOwnChatDelivery(
++      db,
++      issue.companyId,
++      req.actor.type === "agent" ? req.actor.agentId : null,
++      await svc.listComments(id, { afterCommentId, order, limit }),
++    );
+     res.json(
+       await runRedactions.redactForIssue(issue.companyId, issue.id, comments),
+     );
+@@ -17882,8 +17884,14 @@ export function issueRoutes(
+       res.status(404).json({ error: "Comment not found" });
+       return;
+     }
++    const [withDelivery] = await withOwnChatDelivery(
++      db,
++      issue.companyId,
++      req.actor.type === "agent" ? req.actor.agentId : null,
++      [comment],
++    );
+     res.json(
+-      await runRedactions.redactForIssue(issue.companyId, issue.id, comment),
++      await runRedactions.redactForIssue(issue.companyId, issue.id, withDelivery),
+     );
+   });
+ 
+diff --git a/server/src/services/comment-chat-delivery.ts b/server/src/services/comment-chat-delivery.ts
+new file mode 100644
+index 000000000..ecdf08d58
+--- /dev/null
++++ b/server/src/services/comment-chat-delivery.ts
+@@ -0,0 +1,81 @@
++import { and, asc, eq, inArray } from "drizzle-orm";
++import type { Db } from "@paperclipai/db";
++import { chatEndpoints, chatPublications } from "@paperclipai/db";
++import type { ChatProvider, ChatPublicationState } from "@paperclipai/shared";
++
++export type CommentChatDelivery = {
++  status: "delivered" | "pending" | "awaiting_consent" | "failed" | "unknown";
++  /** One entry per chat message; a long comment or its files can need more than one. */
++  messages: Array<{
++    provider: ChatProvider;
++    state: ChatPublicationState;
++    messageId: string | null;
++    url: string | null;
++    publishedAt: Date | null;
++  }>;
++};
++
++function deliveryStatus(states: ChatPublicationState[]): CommentChatDelivery["status"] {
++  // An unconfirmed part may have arrived, so sending again could repeat it.
++  if (states.includes("delivery_unknown")) return "unknown";
++  if (states.some((state) => state === "failed" || state === "cancelled")) return "failed";
++  // Paperclip doesn't retry this part; a person has to accept it first.
++  if (states.includes("awaiting_consent")) return "awaiting_consent";
++  return states.every((state) => state === "published") ? "delivered" : "pending";
++}
++
++/**
++ * Add the chat receipt to the comments that `agentId` wrote. `null` means that
++ * the comment was not sent to chat. Other authors' comments stay unchanged: a
++ * task can be readable for agents that may not see where its reports went.
++ * Provider errors stay out, because they are meant for the board.
++ */
++export async function withOwnChatDelivery<
++  T extends { id: string; authorAgentId: string | null },
++>(
++  db: Db,
++  companyId: string,
++  agentId: string | null | undefined,
++  comments: T[],
++): Promise<Array<T & { chatDelivery?: CommentChatDelivery | null }>> {
++  const own = comments.filter((comment) => agentId && comment.authorAgentId === agentId);
++  if (own.length === 0) return comments;
++  const rows = await db
++    .select({
++      commentId: chatPublications.commentId,
++      provider: chatEndpoints.provider,
++      state: chatPublications.state,
++      messageId: chatPublications.providerMessageId,
++      url: chatPublications.providerUrl,
++      publishedAt: chatPublications.publishedAt,
++    })
++    .from(chatPublications)
++    .innerJoin(
++      chatEndpoints,
++      and(
++        eq(chatEndpoints.companyId, chatPublications.companyId),
++        eq(chatEndpoints.id, chatPublications.endpointId),
++      ),
++    )
++    .where(
++      and(
++        eq(chatPublications.companyId, companyId),
++        inArray(chatPublications.commentId, own.map((comment) => comment.id)),
++      ),
++    )
++    .orderBy(asc(chatPublications.createdAt), asc(chatPublications.id));
++  const messages = new Map<string, CommentChatDelivery["messages"]>();
++  for (const { commentId, ...message } of rows) {
++    messages.set(commentId!, [...(messages.get(commentId!) ?? []), message]);
++  }
++  return comments.map((comment) => {
++    if (!own.includes(comment)) return comment;
++    const sent = messages.get(comment.id);
++    return {
++      ...comment,
++      chatDelivery: sent
++        ? { status: deliveryStatus(sent.map((message) => message.state)), messages: sent }
++        : null,
++    };
++  });
++}
+diff --git a/server/src/services/native-runtime/paperclip-runner-tool-authority.ts b/server/src/services/native-runtime/paperclip-runner-tool-authority.ts
+index de950a6b7..b8c14c6fa 100644
+--- a/server/src/services/native-runtime/paperclip-runner-tool-authority.ts
++++ b/server/src/services/native-runtime/paperclip-runner-tool-authority.ts
+@@ -87,6 +87,7 @@ import {
+   readCurrentWakeComments,
+   type CurrentWakeCommentsBinding,
+ } from "./current-wake-comments.js";
++import { withOwnChatDelivery } from "../comment-chat-delivery.js";
+ import {
+   authorizeChatAttachmentReuse,
+   authorizeChatConversationForBoundRun,
+@@ -602,7 +603,9 @@ export class PaperclipRunnerToolAuthority {
+           ))
+           .orderBy(desc(issueComments.createdAt))
+           .limit(limit);
+-        return { comments: comments.reverse() };
++        return {
++          comments: await withOwnChatDelivery(this.db, this.binding.companyId, this.binding.agentId, comments.reverse()),
++        };
+       }
+       case "search_tasks": {
+         const tasks = await issueService(this.db).list(this.binding.companyId, { readCondition: await issueReadSqlCondition(this.db, this.#privacyActor(context.run)) });

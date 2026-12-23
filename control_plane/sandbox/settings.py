@@ -231,9 +231,6 @@ def load(
         },
         "sandbox",
     )
-    # Validate before routing resolves aliases, so preflight can show this error.
-    if isinstance(conf.get("models"), dict):
-        validate_catalog_aliases(conf["models"])
     from control_plane.sandbox import forge_access_config
 
     seed = organization_seed(conf["organization"]) if "organization" in conf else None
@@ -244,6 +241,10 @@ def load(
     if "internet_access" in conf and type(conf["internet_access"]) is not bool:
         raise ValueError("internet_access must be true or false")
     zones = network_zones.parse(conf)
+    # Routing looks its models up by catalog key and runs before `model_plan`. Check the
+    # keys first, or an unquoted number is reported as a faulty pool, not a faulty key.
+    if isinstance(conf.get("models"), dict):
+        validate_catalog_aliases(conf["models"])
     saved_host = host_settings()
     routing = (
         routing_config.parse(

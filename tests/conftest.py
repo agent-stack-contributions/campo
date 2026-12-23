@@ -7,7 +7,8 @@ import shutil
 import socket
 import subprocess
 import sys
-from collections.abc import Mapping, Sequence
+import tempfile
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -325,16 +326,17 @@ class Hermetic:
 
     The test provides every tool the script may use through `tool()`. Only that
     stub directory is on PATH ahead of the host's core utilities, and HOME, the
-    XDG roots, TMPDIR and the working directory all live under the test's own
-    `tmp_path`, so the verdict cannot depend on the ambient environment of the
+    XDG roots and the working directory all live under the test's own `tmp_path`,
+    and TMPDIR is a folder made for this test, so the verdict cannot depend on the ambient environment of the
     host (or container) that runs the suite.
     """
 
     root: Path
+    scratch: Path
 
     def __post_init__(self) -> None:
         self.bin.mkdir()
-        for name in ("home", "tmp", "config", "state", "cache", "data"):
+        for name in ("home", "config", "state", "cache", "data"):
             (self.root / name).mkdir(exist_ok=True)
 
     @property
@@ -374,11 +376,11 @@ class Hermetic:
         return {
             "PATH": f"{self.bin}:{SYSTEM_TOOLS}",
             "HOME": str(self.root / "home"),
-            "TMPDIR": str(self.root / "tmp"),
+            "TMPDIR": str(self.scratch),
             # Ansible resolves ~/.ansible/tmp via /etc/passwd, which points to
             # /nonexistent for UID 65534 in the offline check container.
-            "ANSIBLE_LOCAL_TEMP": str(self.root / "tmp" / "ansible-local"),
-            "ANSIBLE_REMOTE_TEMP": str(self.root / "tmp" / "ansible-remote"),
+            "ANSIBLE_LOCAL_TEMP": str(self.scratch / "ansible-local"),
+            "ANSIBLE_REMOTE_TEMP": str(self.scratch / "ansible-remote"),
             "XDG_CONFIG_HOME": str(self.root / "config"),
             "XDG_STATE_HOME": str(self.root / "state"),
             "XDG_CACHE_HOME": str(self.root / "cache"),
@@ -415,6 +417,9 @@ class Hermetic:
 
 
 @pytest.fixture
-def hermetic(tmp_path: Path) -> Hermetic:
+def hermetic(tmp_path: Path) -> Iterator[Hermetic]:
     """A hermetic process environment for tests that execute an authored script."""
-    return Hermetic(tmp_path)
+    # Ansible opens a Unix socket below TMPDIR, and macOS allows only 104 bytes for
+    # the whole socket path. `tmp_path` contains the test's name and can be too long.
+    with tempfile.TemporaryDirectory(prefix="campo-") as scratch:
+        yield Hermetic(tmp_path, Path(scratch))

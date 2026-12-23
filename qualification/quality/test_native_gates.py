@@ -119,7 +119,7 @@ def metadata_cases() -> list[GateCase]:
     path = ".github/workflows/owner-review-handoff.yml"
     original = (ROOT / path).read_text()
     checkout = (
-        "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262\n"
+        "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n"
         "        with:\n          ref: ${{ github.event.workflow_run.head_sha }}\n"
         "          persist-credentials: false\n"
     )
@@ -295,7 +295,7 @@ def test_nested_ignore_cannot_hide_formatting(workspace: Workspace) -> None:
             "VALUE = [1, 2]\n",
             "quality:code",
             "ruff format ",
-            "Would reformat",
+            "would be reformatted",
         )
     )
 

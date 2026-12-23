@@ -129,9 +129,7 @@ def _collected_bundles() -> list[dict[str, object]]:
             comments.get(issue_id, []) if page == 1 else []
         ),
         get_pull=lambda number: pulls[number],
-        list_reviews=lambda number, page, _limit: (
-            reviews[number] if page == 1 else []
-        ),
+        list_reviews=lambda number, page, _limit: reviews[number] if page == 1 else [],
         get_status=lambda _sha: ok_status,
     )
     return collect_bundles(readers)

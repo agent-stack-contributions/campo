@@ -56,7 +56,9 @@ def test_hermes_patch_series_applies(
 @pytest.fixture(scope="module")
 def replies(tmp_path_factory: pytest.TempPathFactory, source: Path) -> dict[str, Any]:
     """Run the producer once and use its JSON HTTP replies in every assertion."""
-    hermetic = Hermetic(tmp_path_factory.mktemp("hermes-wire"))
+    hermetic = Hermetic(
+        tmp_path_factory.mktemp("hermes-wire"), tmp_path_factory.mktemp("scratch")
+    )
     target = patched(hermetic, source, "baseline")
     python = source / ".venv/bin/python"
     assert python.is_file(), f"Missing Hermes interpreter: {python}"

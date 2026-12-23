@@ -1,0 +1,106 @@
+diff --git a/packages/db/src/client.ts b/packages/db/src/client.ts
+index 199a28eb..eec074dd 100644
+--- a/packages/db/src/client.ts
++++ b/packages/db/src/client.ts
+@@ -473,6 +473,7 @@ const MIGRATIONS_WITH_TOP_LEVEL_STATEMENTS = new Set([
+   "0313_private_task_access.sql",
+   "0314_private_task_draft_assets.sql",
+   "0332_little_night_nurse.sql",
++  "0337_task_activity_index.sql",
+ ]);
+ 
+ async function applyPendingMigrationsManually(
+diff --git a/packages/db/src/migrations/0337_task_activity_index.sql b/packages/db/src/migrations/0337_task_activity_index.sql
+new file mode 100644
+index 00000000..64ccc843
+--- /dev/null
++++ b/packages/db/src/migrations/0337_task_activity_index.sql
+@@ -0,0 +1 @@
++CREATE INDEX CONCURRENTLY IF NOT EXISTS "activity_log_company_entity_created_idx" ON "activity_log" USING btree ("company_id","entity_type","entity_id","created_at");
+\ No newline at end of file
+diff --git a/packages/db/src/migrations/meta/_journal.json b/packages/db/src/migrations/meta/_journal.json
+index ed258051..85134cc1 100644
+--- a/packages/db/src/migrations/meta/_journal.json
++++ b/packages/db/src/migrations/meta/_journal.json
+@@ -2346,6 +2346,13 @@
+       "when": 1797670800000,
+       "tag": "0336_chat_endpoint_agent_mentions",
+       "breakpoints": true
++    },
++    {
++      "idx": 337,
++      "version": "7",
++      "when": 1798063200000,
++      "tag": "0337_task_activity_index",
++      "breakpoints": true
+     }
+   ]
+ }
+\ No newline at end of file
+diff --git a/packages/db/src/schema/activity_log.ts b/packages/db/src/schema/activity_log.ts
+index 5633c7b6..e5b8c4a8 100644
+--- a/packages/db/src/schema/activity_log.ts
++++ b/packages/db/src/schema/activity_log.ts
+@@ -33,5 +33,11 @@ export const activityLog = pgTable(
+     ),
+     runIdIdx: index("activity_log_run_id_idx").on(table.runId),
+     entityIdx: index("activity_log_entity_type_id_idx").on(table.entityType, table.entityId),
++    companyEntityCreatedIdx: index("activity_log_company_entity_created_idx").on(
++      table.companyId,
++      table.entityType,
++      table.entityId,
++      table.createdAt,
++    ),
+   }),
+ );
+diff --git a/packages/db/src/task-list-activity-index-migration.test.ts b/packages/db/src/task-list-activity-index-migration.test.ts
+new file mode 100644
+index 00000000..a1f9a00d
+--- /dev/null
++++ b/packages/db/src/task-list-activity-index-migration.test.ts
+@@ -0,0 +1,45 @@
++import { createHash } from "node:crypto";
++import { readFile } from "node:fs/promises";
++import postgres from "postgres";
++import { describe, expect, it } from "vitest";
++import { applyPendingMigrations } from "./client.js";
++import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./test-embedded-postgres.js";
++
++const support = await getEmbeddedPostgresTestSupport();
++const indexName = "activity_log_company_entity_created_idx";
++const migrationFile = "0337_task_activity_index.sql";
++
++(support.supported ? describe : describe.skip)("task-list activity index migration", () => {
++  it("repairs an unjournaled invalid index and records one receipt after concurrent replay", async () => {
++    const database = await startEmbeddedPostgresTestDatabase("task-activity-index-");
++    const sql = postgres(database.connectionString, { max: 1, onnotice: () => {} });
++    try {
++      const companies = await sql`INSERT INTO companies (name,issue_prefix) VALUES ('First','TAI1'),('Second','TAI2') RETURNING id`;
++      await sql`INSERT INTO activity_log(company_id,actor_id,action,entity_type,entity_id)
++        VALUES (${companies[0]!.id},'reader','issue.updated','issue','canonical-task')`;
++      const content = await readFile(new URL(`./migrations/${migrationFile}`, import.meta.url), "utf8");
++      const hash = createHash("sha256").update(content).digest("hex");
++      await sql`DELETE FROM drizzle.__drizzle_migrations WHERE hash=${hash}`;
++      await sql.unsafe(`DROP INDEX ${indexName}`);
++      await expect(sql.unsafe(`CREATE UNIQUE INDEX CONCURRENTLY ${indexName} ON companies ((true))`)).rejects.toThrow();
++      const [invalid] = await sql`SELECT indisvalid FROM pg_index WHERE indexrelid=${indexName}::regclass`;
++      expect(invalid!.indisvalid).toBe(false);
++      await Promise.all([applyPendingMigrations(database.connectionString), applyPendingMigrations(database.connectionString)]);
++      const [rebuilt] = await sql`SELECT indisvalid,indisunique,pg_get_indexdef(indexrelid) definition
++        FROM pg_index WHERE indexrelid=${indexName}::regclass`;
++      expect(rebuilt!.indisvalid).toBe(true);
++      expect(rebuilt!.indisunique).toBe(false);
++      expect(rebuilt!.definition).toContain("activity_log");
++      expect(rebuilt!.definition).toContain("company_id, entity_type, entity_id, created_at");
++      expect(await sql`SELECT entity_id FROM activity_log WHERE company_id=${companies[0]!.id}`).toEqual([{ entity_id: "canonical-task" }]);
++      const [history] = await sql`SELECT count(*)::int count FROM drizzle.__drizzle_migrations WHERE hash=${hash}`;
++      expect(history!.count).toBe(1);
++      await applyPendingMigrations(database.connectionString);
++      const [unchanged] = await sql`SELECT count(*)::int count FROM drizzle.__drizzle_migrations WHERE hash=${hash}`;
++      expect(unchanged!.count).toBe(1);
++    } finally {
++      await sql.end();
++      await database.cleanup();
++    }
++  }, 120_000);
++});

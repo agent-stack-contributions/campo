@@ -99,5 +99,13 @@ telemetry views.
 - **Private site data:** keep network routes, model choices, secrets, and data outside
   Git. Traces collect metadata by default; prompt capture stays off unless you opt in.
 
+## Planned work
+
+- **Durable async validation jobs and yield-while-waiting coordination.** Long-running
+  builds and test suites can time out an agent turn before results return. Planned work
+  separates execution from observation so agents can submit a durable validation job,
+  yield their turn while it runs, and resume automatically with the stored outcome
+  instead of polling or holding an active run open.
+
 For optional board meetings, see
 [the board governance component](../components/governance/board/README.md).
