@@ -350,3 +350,60 @@ assert.deepEqual(lostCalls, []);
         check=True,
         timeout=20,
     )
+
+
+@pytest.mark.parametrize(
+    ("returncode", "report", "should_pass"),
+    [
+        (
+            2,
+            {
+                "status": "done",
+                "errors": [],
+                "recoverable_errors": {"DEPRECATED": ["users.0.uid"]},
+            },
+            True,
+        ),
+        (
+            2,
+            {
+                "status": "done",
+                "errors": ["docker failed"],
+                "recoverable_errors": {"DEPRECATED": []},
+            },
+            False,
+        ),
+        (
+            2,
+            {
+                "status": "done",
+                "errors": [],
+                "recoverable_errors": {"OTHER": ["something failed"]},
+            },
+            False,
+        ),
+        (1, None, False),
+    ],
+)
+def test_finish_guest_boot_cloud_init_exit_codes(
+    tmp_path, monkeypatch, returncode, report, should_pass
+):
+    lab = vm.SandboxVM("lima", tmp_path, "campo-test")
+    calls = []
+
+    def fake_guest(*args, **kwargs):
+        calls.append(args)
+        if args[:3] == ("cloud-init", "status", "--wait"):
+            raise subprocess.CalledProcessError(returncode, args)
+        if args[:2] == ("sh", "-c"):
+            return json.dumps(report).encode()
+        return b"docker"
+
+    monkeypatch.setattr(lab, "guest", fake_guest)
+    if should_pass:
+        lab.finish_guest_boot()
+        assert len(calls) == 3
+    else:
+        with pytest.raises(subprocess.CalledProcessError):
+            lab.finish_guest_boot()
+        assert len(calls) == (1 if returncode == 1 else 2)
