@@ -4,6 +4,12 @@
 
 The owner must approve the first public release.
 
+- Start the agent that a blocked task names as the one who can help. Before, Paperclip
+  cancelled the request with `issue_assignee_changed`, because the task belongs to
+  another agent.
+- Let an authorized retry of a failed Zulip message start on a task that waits for
+  another one, as a new message can. Before, Paperclip queued the retry and then
+  cancelled it.
 - Park idle managed Hermes workers by default when approvals are off. Keep 2, 4 or 6
   workers warm based on VM memory. Set `worker_parking.enabled` to `false` and run
   `campo sandbox apply` before you downgrade Campo or Paperclip.

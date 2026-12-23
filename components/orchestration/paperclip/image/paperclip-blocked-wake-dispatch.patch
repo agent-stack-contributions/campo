@@ -1,0 +1,559 @@
+diff --git a/server/src/__tests__/durable-chat-wakeup.test.ts b/server/src/__tests__/durable-chat-wakeup.test.ts
+index f2f0f3f04..f3a09ad37 100644
+--- a/server/src/__tests__/durable-chat-wakeup.test.ts
++++ b/server/src/__tests__/durable-chat-wakeup.test.ts
+@@ -26,6 +26,7 @@ import {
+   issues,
+   toolApplications,
+   toolConnections,
++  issueRelations,
+ } from "@paperclipai/db";
+ import { startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+ import { heartbeatService } from "../services/heartbeat.js";
+@@ -380,7 +381,7 @@ describe("durable inbound chat scheduler receipts", () => {
+       kind: "failed_run_retry",
+       providerActionId: `failed_run_retry:${failedRunId}`,
+       status: "issued",
+-      payload: { issueId: f.issueId, failedRunId },
++      payload: { issueId: f.issueId, agentId: f.agentId, failedRunId, commentIds },
+     });
+     const context = {
+       issueId: f.issueId,
+@@ -549,6 +550,57 @@ describe("durable inbound chat scheduler receipts", () => {
+     ).rejects.toBeInstanceOf(FailedChatRunRetryAuthorizationError);
+   });
+ 
++  it.each(["exact", "other-comments"])("starts an authorized retry on a dependency-blocked task (%s)", async (scenario) => {
++    const f = await retryFixture();
++    f.register();
++    await db.update(agents).set({ adapterType: "durable_chat_retry_test" }).where(eq(agents.id, f.agentId));
++    const [action] = await db.select().from(chatActions).where(eq(chatActions.id, f.actionId));
++    const conversationId = randomUUID();
++    await db.insert(chatConversations).values({
++      id: conversationId,
++      companyId: f.companyId,
++      endpointId: action.endpointId,
++      issueId: f.issueId,
++      externalConversationId: "stream-1",
++      externalThreadId: "topic-1",
++      externalLabel: "Topic",
++      sessionGeneration: 1,
++      state: "active",
++    });
++    await db.insert(chatMessageLinks).values(f.commentIds.map((commentId) => ({
++      companyId: f.companyId,
++      endpointId: action.endpointId,
++      conversationId,
++      commentId,
++      providerMessageId: randomUUID(),
++      direction: "inbound" as const,
++    })));
++    if (scenario === "other-comments") {
++      await db.update(chatActions).set({ payload: { ...action.payload, commentIds: [randomUUID()] } })
++        .where(eq(chatActions.id, f.actionId));
++    }
++    const [blocker] = await db.insert(issues).values({
++      companyId: f.companyId, title: "Unfinished dependency", status: "blocked",
++    }).returning();
++    await db.insert(issueRelations).values({
++      companyId: f.companyId, issueId: blocker.id, relatedIssueId: f.issueId, type: "blocks",
++    });
++
++    const queued = await f.wake();
++    expect(queued?.status).toBe("queued");
++    await f.heartbeat.cancelRun(f.activeRunId, "Fixture slot released", { suppressImmediateRecovery: true });
++    await f.heartbeat.drainActiveRunExecutions();
++
++    const [run] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, queued!.id));
++    if (scenario === "exact") {
++      expect(run).toMatchObject({ status: "succeeded", retryOfRunId: f.failedRunId });
++      expect(execute).toHaveBeenCalledTimes(1);
++    } else {
++      expect(run).toMatchObject({ status: "cancelled", errorCode: "issue_dependencies_blocked" });
++      expect(execute).not.toHaveBeenCalled();
++    }
++  });
++
+   it("an older service disposer cannot remove a newer retry authority", async () => {
+     const f = await retryFixture();
+     const oldDispose = f.register();
+diff --git a/server/src/__tests__/unblock-request-dispatch.test.ts b/server/src/__tests__/unblock-request-dispatch.test.ts
+new file mode 100644
+index 000000000..0b768ad75
+--- /dev/null
++++ b/server/src/__tests__/unblock-request-dispatch.test.ts
+@@ -0,0 +1,227 @@
++import {
++  agents,
++  agentWakeupRequests,
++  companies,
++  createDb,
++  EMBEDDED_POSTGRES_TEST_TIMEOUT_MS,
++  heartbeatRuns,
++  issues,
++  type Db,
++} from "@paperclipai/db";
++import { eq, sql } from "drizzle-orm";
++import express from "express";
++import request from "supertest";
++import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
++import {
++  getEmbeddedPostgresTestSupport,
++  startEmbeddedPostgresTestDatabase,
++} from "./helpers/embedded-postgres.js";
++import { registerServerAdapter, unregisterServerAdapter } from "../adapters/registry.js";
++import { errorHandler } from "../middleware/index.js";
++import { issueRoutes } from "../routes/issues.js";
++import { heartbeatService } from "../services/heartbeat.js";
++import { deliverAgentUnblockNotification } from "../services/routable-blocked.js";
++
++vi.mock("../services/live-events.js", () => ({ publishLiveEvent: vi.fn() }));
++
++const ADAPTER = "unblock_request_test";
++const execute = vi.fn(async () => ({
++  exitCode: 0,
++  signal: null,
++  timedOut: false,
++  summary: "Triage finished",
++}));
++
++const postgres = await getEmbeddedPostgresTestSupport();
++describe.skipIf(!postgres.supported)("unblock request dispatch", () => {
++  let database: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>>;
++  let db: Db;
++
++  beforeAll(async () => {
++    database = await startEmbeddedPostgresTestDatabase("paperclip-unblock-request");
++    db = createDb(database.connectionString);
++    registerServerAdapter({
++      type: ADAPTER,
++      execute,
++      testEnvironment: async () => ({
++        adapterType: ADAPTER,
++        status: "pass",
++        checks: [],
++        testedAt: new Date(0).toISOString(),
++      }),
++    });
++  }, EMBEDDED_POSTGRES_TEST_TIMEOUT_MS);
++
++  afterAll(async () => {
++    unregisterServerAdapter(ADAPTER);
++    await db?.$client.end();
++    await database?.cleanup();
++  });
++
++  beforeEach(async () => {
++    execute.mockClear();
++    await db.execute(sql`truncate table companies restart identity cascade`);
++  });
++
++  /** A task its engineer marked blocked, naming the Lead as the one who can help. */
++  async function seedBlockedTask() {
++    const [company] = await db
++      .insert(companies)
++      .values({ name: "Unblock", issuePrefix: "UNB", defaultResponsibleUserId: "board-user" })
++      .returning();
++    const [lead, engineer] = await db
++      .insert(agents)
++      .values(["Lead", "Engineer"].map((name) => ({ companyId: company!.id, name, adapterType: ADAPTER })))
++      .returning();
++    const [task] = await db
++      .insert(issues)
++      .values({
++        companyId: company!.id,
++        title: "Blocked implementation",
++        status: "blocked",
++        assigneeAgentId: engineer!.id,
++        responsibleUserId: "board-user",
++        unblockDescriptor: { owner: { agentId: lead!.id }, action: "Grant repository access" },
++        blockedTransitionAt: new Date("2026-12-23T09:00:00.123Z"),
++      })
++      .returning();
++    return { company: company!, lead: lead!, engineer: engineer!, task: task! };
++  }
++
++  async function finalRun(agentId: string) {
++    const rows = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.agentId, agentId));
++    expect(rows).toHaveLength(1);
++    return rows[0]!;
++  }
++
++  it("starts the named owner although another agent is assigned", async () => {
++    const f = await seedBlockedTask();
++    const heartbeat = heartbeatService(db);
++    await deliverAgentUnblockNotification({
++      issue: f.task,
++      actorAgentId: f.engineer.id,
++      wakeup: heartbeat.wakeup,
++      markNotified: async () => undefined,
++    });
++    await heartbeat.drainActiveRunExecutions();
++
++    expect(await finalRun(f.lead.id)).toMatchObject({ status: "succeeded", errorCode: null });
++    expect(execute).toHaveBeenCalledTimes(1);
++    const [task] = await db.select().from(issues).where(eq(issues.id, f.task.id));
++    expect(task).toMatchObject({ status: "blocked", assigneeAgentId: f.engineer.id });
++  });
++
++  it.each([
++    { name: "parent coordinator", ownerIsCoordinator: true },
++    { name: "manager", ownerIsCoordinator: false },
++  ])("wakes the $name on the right task when a dependency is unfinished too", async ({ ownerIsCoordinator }) => {
++    const f = await seedBlockedTask();
++    const [manager] = await db
++      .insert(agents)
++      .values({ companyId: f.company.id, name: "Manager", adapterType: ADAPTER })
++      .returning();
++    const [parent, dependency] = await db
++      .insert(issues)
++      .values([
++        { companyId: f.company.id, title: "Coordinate delivery", status: "in_progress", assigneeAgentId: f.lead.id },
++        { companyId: f.company.id, title: "Unfinished dependency", status: "backlog" },
++      ])
++      .returning();
++    await db
++      .update(issues)
++      .set({ parentId: parent!.id, status: "in_progress", unblockDescriptor: null, blockedTransitionAt: null })
++      .where(eq(issues.id, f.task.id));
++    const owner = ownerIsCoordinator ? f.lead : manager!;
++
++    const app = express();
++    app.use(express.json());
++    app.use((req, _res, next) => {
++      Object.assign(req, {
++        actor: { type: "board", userId: "board-user", companyIds: [f.company.id], source: "local_implicit" },
++      });
++      next();
++    });
++    app.use("/api", issueRoutes(db, {} as never));
++    app.use(errorHandler);
++    const res = await request(app)
++      .patch(`/api/issues/${f.task.id}`)
++      .send({
++        status: "blocked",
++        blockedByIssueIds: [dependency!.id],
++        unblockDescriptor: { owner: { agentId: owner.id }, action: "Decide which API to use" },
++      });
++    expect(res.status, JSON.stringify(res.body)).toBe(200);
++
++    await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(1), { timeout: 10_000 });
++    await heartbeatService(db).drainActiveRunExecutions();
++    // The fake agent leaves its task open, which starts ordinary follow-up runs.
++    const rows = (await db.select().from(heartbeatRuns)).filter(
++      (run) => run.contextSnapshot?.wakeReason !== "issue_disposition_repair",
++    );
++    expect(rows).toHaveLength(1);
++    expect(rows[0]).toMatchObject({
++      agentId: owner.id,
++      status: "succeeded",
++      contextSnapshot: ownerIsCoordinator
++        ? { issueId: parent!.id, wakeReason: "issue_child_blocked", blockedChildIssueId: f.task.id }
++        : { issueId: f.task.id, wakeReason: "issue_unblock_requested" },
++    });
++  });
++
++  it.each(["other owner", "already unblocked", "earlier blocked period", "forged request"])(
++    "still cancels a request that no longer applies (%s)",
++    async (scenario) => {
++      const f = await seedBlockedTask();
++      const [run] = await db
++        .insert(heartbeatRuns)
++        .values({
++          companyId: f.company.id,
++          agentId: f.lead.id,
++          status: "queued",
++          invocationSource: "automation",
++          triggerDetail: "system",
++          contextSnapshot: { issueId: f.task.id, taskId: f.task.id, wakeReason: "issue_unblock_requested" },
++        })
++        .returning();
++      const forged = scenario === "forged request";
++      const [wake] = await db
++        .insert(agentWakeupRequests)
++        .values({
++          companyId: f.company.id,
++          agentId: f.lead.id,
++          runId: run!.id,
++          source: forged ? "on_demand" : "automation",
++          triggerDetail: forged ? "manual" : "system",
++          reason: "issue_unblock_requested",
++          payload: { issueId: f.task.id },
++          status: "queued",
++          idempotencyKey: `issue-unblock:${f.task.id}:${f.task.blockedTransitionAt!.toISOString()}`,
++        })
++        .returning();
++      await db.update(heartbeatRuns).set({ wakeupRequestId: wake!.id }).where(eq(heartbeatRuns.id, run!.id));
++      if (scenario === "other owner") {
++        await db
++          .update(issues)
++          .set({ unblockDescriptor: { owner: { agentId: f.engineer.id }, action: "Retry" } })
++          .where(eq(issues.id, f.task.id));
++      } else if (scenario === "already unblocked") {
++        await db.update(issues).set({ status: "in_progress" }).where(eq(issues.id, f.task.id));
++      } else if (scenario === "earlier blocked period") {
++        await db
++          .update(issues)
++          .set({ blockedTransitionAt: new Date("2026-12-23T10:00:00.000Z") })
++          .where(eq(issues.id, f.task.id));
++      }
++
++      const heartbeat = heartbeatService(db);
++      await heartbeat.resumeQueuedRuns();
++      await heartbeat.drainActiveRunExecutions();
++
++      expect(await finalRun(f.lead.id)).toMatchObject({
++        status: "cancelled",
++        errorCode: "issue_assignee_changed",
++      });
++      expect(execute).not.toHaveBeenCalled();
++    },
++  );
++});
+diff --git a/server/src/modules/run-dispatch/adapters/postgres.ts b/server/src/modules/run-dispatch/adapters/postgres.ts
+index 947e7d338..623b146c6 100644
+--- a/server/src/modules/run-dispatch/adapters/postgres.ts
++++ b/server/src/modules/run-dispatch/adapters/postgres.ts
+@@ -36,6 +36,7 @@ import {
+   continuationSummaryParksExecutor,
+   getIssueContinuationSummaryDocument,
+ } from "../../../services/issue-continuation-summary.js";
++import { unblockOwnerAgentId, unblockRequestIdempotencyKey } from "../../../services/routable-blocked.js";
+ import { parseIssueExecutionState } from "../../../services/issue-execution-policy.js";
+ import { decideQueuedRunStaleness, decideScheduledRetryGate } from "../domain/policy.js";
+ import type {
+@@ -521,6 +522,8 @@ export function createPostgresRunDispatchAdapter(
+         executionRunId: issues.executionRunId,
+         checkoutRunId: issues.checkoutRunId,
+         executionState: issues.executionState,
++        unblockDescriptor: issues.unblockDescriptor,
++        blockedTransitionAt: issues.blockedTransitionAt,
+       })
+       .from(issues)
+       .where(and(eq(issues.id, issueId), eq(issues.companyId, input.companyId)));
+@@ -582,6 +585,34 @@ export function createPostgresRunDispatchAdapter(
+             .then((rows) => Boolean(rows[0]))
+         : false;
+ 
++    // An unblock request wakes the agent named in the descriptor on someone
++    // else's task, so the assignee never matches. Accept it only while that
++    // exact blocked period lasts, and only from the server's own request.
++    const isAuthorizedUnblockRequest =
++      issue?.status === "blocked" &&
++      issue.blockedTransitionAt &&
++      wakeReason === "issue_unblock_requested" &&
++      unblockOwnerAgentId(issue) === input.agentId
++        ? await dbOrTx
++            .select({ id: agentWakeupRequests.id })
++            .from(agentWakeupRequests)
++            .where(
++              and(
++                eq(agentWakeupRequests.companyId, input.companyId),
++                eq(agentWakeupRequests.agentId, input.agentId),
++                eq(agentWakeupRequests.runId, input.runId),
++                eq(agentWakeupRequests.source, "automation"),
++                eq(agentWakeupRequests.triggerDetail, "system"),
++                eq(
++                  agentWakeupRequests.idempotencyKey,
++                  unblockRequestIdempotencyKey(issue.id, issue.blockedTransitionAt),
++                ),
++              ),
++            )
++            .limit(1)
++            .then((rows) => Boolean(rows[0]))
++        : false;
++
+     const retryReasonKind = classifyRetryReasonKind(retryReason);
+     // Dependency edges can change after scheduled promotion without changing
+     // the displayed status. Read them again under the queued/final issue lock.
+@@ -610,6 +641,7 @@ export function createPostgresRunDispatchAdapter(
+         || context.source === "connection_tools.refreshed",
+       isInteractionWake,
+       isAuthorizedSourceScopedRecovery,
++      isAuthorizedUnblockRequest,
+       isNonAssigneeWorkspaceBusyRetry: isNonAssigneeWorkspaceBusyRetry(retryReason, context),
+       resumeIntent,
+       wakeCommentIdPresent: Boolean(wakeCommentId),
+diff --git a/server/src/modules/run-dispatch/domain/policy.test.ts b/server/src/modules/run-dispatch/domain/policy.test.ts
+index 051c676d2..efdfd492d 100644
+--- a/server/src/modules/run-dispatch/domain/policy.test.ts
++++ b/server/src/modules/run-dispatch/domain/policy.test.ts
+@@ -475,6 +475,18 @@ describe("decideQueuedRunStaleness", () => {
+     };
+     expect(decideQueuedRunStaleness(facts, NOW)).toEqual({ stale: false });
+   });
++
++  it("allows an authorized unblock request to bypass the ownership check", () => {
++    const facts: QueuedRunFacts = {
++      ...baseStalenessFacts(),
++      issueStatus: "blocked",
++      issueAssigneeAgentId: "agent-2",
++      isAuthorizedUnblockRequest: true,
++    };
++    expect(decideQueuedRunStaleness(facts, NOW)).toEqual({ stale: false });
++    expect(decideQueuedRunStaleness({ ...facts, isAuthorizedUnblockRequest: false }, NOW))
++      .toMatchObject({ stale: true, errorCode: "issue_assignee_changed" });
++  });
+ });
+ 
+ describe("native replacement execution authority", () => {
+diff --git a/server/src/modules/run-dispatch/domain/policy.ts b/server/src/modules/run-dispatch/domain/policy.ts
+index 9c26cba3e..87e3c4e84 100644
+--- a/server/src/modules/run-dispatch/domain/policy.ts
++++ b/server/src/modules/run-dispatch/domain/policy.ts
+@@ -149,6 +149,8 @@ export type QueuedRunFacts = {
+   isConnectionContinuation?: boolean;
+   isInteractionWake: boolean;
+   isAuthorizedSourceScopedRecovery: boolean;
++  /** The task is still blocked and its unblock descriptor names this run's agent. */
++  isAuthorizedUnblockRequest?: boolean;
+   isNonAssigneeWorkspaceBusyRetry: boolean;
+ 
+   resumeIntent: boolean;
+@@ -174,6 +176,7 @@ type OwnershipFacts = {
+   isInteractionWake?: boolean;
+   isCurrentReviewParticipant?: boolean;
+   isAuthorizedSourceScopedRecovery?: boolean;
++  isAuthorizedUnblockRequest?: boolean;
+ };
+ 
+ type OwnershipOutcome = "current_owner" | "reassigned";
+@@ -189,6 +192,7 @@ function decideIssueOwnership(facts: OwnershipFacts): OwnershipOutcome {
+   if (facts.isInteractionWake) return "current_owner";
+   if (facts.isCurrentReviewParticipant) return "current_owner";
+   if (facts.isAuthorizedSourceScopedRecovery) return "current_owner";
++  if (facts.isAuthorizedUnblockRequest) return "current_owner";
+   return "reassigned";
+ }
+ 
+@@ -579,6 +583,7 @@ export function decideQueuedRunStaleness(
+       facts.reviewParticipant.participantIsAgent &&
+       facts.reviewParticipant.participantAgentId === facts.runAgentId,
+     isAuthorizedSourceScopedRecovery: facts.isAuthorizedSourceScopedRecovery,
++    isAuthorizedUnblockRequest: facts.isAuthorizedUnblockRequest,
+   });
+   if (ownership === "reassigned") {
+     return {
+diff --git a/server/src/routes/issues.ts b/server/src/routes/issues.ts
+index 2cada5e4e..8be5650a1 100644
+--- a/server/src/routes/issues.ts
++++ b/server/src/routes/issues.ts
+@@ -340,7 +340,7 @@ import {
+ } from "../services/trust-preset-resolver.js";
+ import { externalObjectService } from "../services/external-objects.js";
+ import { getExternalChannelBindingSummary } from "../services/chat-channel-binding.js";
+-import { deliverAgentUnblockNotification } from "../services/routable-blocked.js";
++import { deliverAgentUnblockNotification, unblockOwnerAgentId } from "../services/routable-blocked.js";
+ import {
+   assertIssueReviewVerdictActorAllowed,
+   isIssueReviewVerdictInteraction,
+@@ -14669,31 +14669,32 @@ export function issueRoutes(
+       let wakeableBlockedParent: Awaited<
+         ReturnType<typeof svc.getWakeableParentAfterChildBlocked>
+       > = null;
++      let unblockOwnerTargetsParentCoordinator = false;
+       if (enteringBlocked) {
+         const blockedIssue = issue;
++        const unblockAgentId = unblockOwnerAgentId(blockedIssue);
+         const unblockAction =
+           blockedIssue.unblockDescriptor &&
+           typeof blockedIssue.unblockDescriptor === "object"
+             ? blockedIssue.unblockDescriptor.action
+             : null;
+-        if (blockedIssue.parentId && !enteredBlockedWithUnresolvedDependency) {
++        // An unfinished dependency normally resolves itself, so the parent is not
++        // woken for it. Naming an agent means that someone has to act as well.
++        if (
++          blockedIssue.parentId &&
++          (!enteredBlockedWithUnresolvedDependency || unblockAgentId)
++        ) {
+           wakeableBlockedParent = await svc.getWakeableParentAfterChildBlocked(
+             blockedIssue.parentId,
+             blockedIssue.id,
+             { unblockAction },
+           );
+         }
+-        const unblockOwnerTargetsParentCoordinator =
++        unblockOwnerTargetsParentCoordinator =
+           wakeableBlockedParent !== null &&
+           wakeableBlockedParent.assigneeAgentId !== actor.agentId &&
+-          blockedIssue.unblockDescriptor?.owner !== "board" &&
+-          Boolean(
+-            blockedIssue.unblockDescriptor?.owner &&
+-              "agentId" in blockedIssue.unblockDescriptor.owner &&
+-              blockedIssue.unblockDescriptor.owner.agentId ===
+-                wakeableBlockedParent.assigneeAgentId,
+-          );
+-        // When a non-dependency child block targets the parent coordinator,
++          unblockAgentId === wakeableBlockedParent.assigneeAgentId;
++        // When a child block targets the parent coordinator,
+         // `issue_child_blocked` below wakes that coordinator on the parent
+         // issue with full child context and verified chat lineage. Skip the
+         // child-level `issue_unblock_requested` wake to avoid waking the same
+@@ -15829,7 +15830,8 @@ export function issueRoutes(
+         if (
+           enteringBlocked &&
+           issue.parentId &&
+-          !enteredBlockedWithUnresolvedDependency &&
++          (!enteredBlockedWithUnresolvedDependency ||
++            unblockOwnerTargetsParentCoordinator) &&
+           wakeableBlockedParent &&
+           wakeableBlockedParent.assigneeAgentId !== actor.agentId
+         ) {
+diff --git a/server/src/services/heartbeat/queue.ts b/server/src/services/heartbeat/queue.ts
+index b26e2fba2..6fe63b98f 100644
+--- a/server/src/services/heartbeat/queue.ts
++++ b/server/src/services/heartbeat/queue.ts
+@@ -451,9 +451,19 @@ async function allowsDependencyBlockedTriageWake(
+           and(
+             eq(chatActions.id, agentWakeupRequests.id),
+             eq(chatActions.companyId, input.companyId),
+-            eq(chatActions.kind, "inbound_wakeup"),
++            // A retry of a failed chat run is stored as its own kind and lists
++            // every message it repeats. Its access is checked again at start.
++            or(
++              and(
++                eq(chatActions.kind, "inbound_wakeup"),
++                sql`${chatActions.payload}->>'commentId' = ${commentId}`,
++              ),
++              and(
++                eq(chatActions.kind, "failed_run_retry"),
++                sql`${chatActions.payload}->'commentIds' ? ${commentId}`,
++              ),
++            ),
+             sql`${chatActions.payload}->>'issueId' = ${input.issueId}`,
+-            sql`${chatActions.payload}->>'commentId' = ${commentId}`,
+             sql`${chatActions.payload}->>'agentId' = ${input.agentId}`,
+           ),
+         )
+diff --git a/server/src/services/routable-blocked.ts b/server/src/services/routable-blocked.ts
+index 75e00df6e..a64a86c80 100644
+--- a/server/src/services/routable-blocked.ts
++++ b/server/src/services/routable-blocked.ts
+@@ -20,6 +20,17 @@ export function isProspectiveBlockedTransition(issue: RoutableBlockedIssue): iss
+     Boolean(issue.blockedTransitionAt && issue.blockedTransitionAt >= ROUTABLE_BLOCKED_ROLLOUT_AT);
+ }
+ 
++/** Identifies the request for one blocked period of a task. */
++export function unblockRequestIdempotencyKey(issueId: string, blockedTransitionAt: Date) {
++  return `issue-unblock:${issueId}:${blockedTransitionAt.toISOString()}`;
++}
++
++/** The agent named to unblock the task, or null for the board, a person or nobody. */
++export function unblockOwnerAgentId(issue: Pick<RoutableBlockedIssue, "unblockDescriptor">) {
++  const owner = issue.unblockDescriptor?.owner;
++  return owner && owner !== "board" && "agentId" in owner ? owner.agentId : null;
++}
++
+ export async function deliverAgentUnblockNotification(input: {
+   issue: RoutableBlockedIssue;
+   actorAgentId?: string | null;
+@@ -47,7 +58,7 @@ export async function deliverAgentUnblockNotification(input: {
+     source: "automation",
+     triggerDetail: "system",
+     reason: "issue_unblock_requested",
+-    idempotencyKey: `issue-unblock:${issue.id}:${issue.blockedTransitionAt.toISOString()}`,
++    idempotencyKey: unblockRequestIdempotencyKey(issue.id, issue.blockedTransitionAt),
+     payload: { issueId: issue.id, action: issue.unblockDescriptor.action },
+     contextSnapshot: { wakeReason: "issue_unblock_requested", issueId: issue.id, taskId: issue.id },
+   });
