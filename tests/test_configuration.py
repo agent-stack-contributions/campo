@@ -289,9 +289,11 @@ def render(
         loader=jinja2.FileSystemLoader(root), undefined=jinja2.StrictUndefined
     )
     env.filters["to_json"] = json.dumps
-    env.filters["hash"] = lambda text, name: hashlib.new(
-        name, text.encode()
-    ).hexdigest()
+
+    def hash_filter(text: str, name: str) -> str:
+        return hashlib.new(name, text.encode()).hexdigest()
+
+    env.filters["hash"] = hash_filter
     catalog = yaml.safe_load((ROOT / "config/catalog/components.yml").read_text())[
         "stack_catalog"
     ]

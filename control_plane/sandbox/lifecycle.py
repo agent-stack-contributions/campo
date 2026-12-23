@@ -404,7 +404,7 @@ def apply(lab: "Sandbox", file: Path, *, keep_failed: bool = False) -> None:
     hosted = tool_preflight.check(desired)
     clear_completed(lab)
     mode, proposed = operation(lab, desired)
-    target = pending_target(lab, mode, proposed, desired) | {
+    target: dict[str, Any] = pending_target(lab, mode, proposed, desired) | {
         "state_version": state.CURRENT,
         "project_tools": desired.get("project_tools", {}),
     }
