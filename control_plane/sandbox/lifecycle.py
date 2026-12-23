@@ -112,6 +112,7 @@ def operation(lab: "Sandbox", desired: dict[str, Any]) -> tuple[str, dict[str, A
         "compute",
         "experiments",
         "worker_limits",
+        "worker_parking",
         "vault",
         "files",
         "actions",

@@ -64,6 +64,11 @@ Remove temporary files, images, VMs, and caches as soon as the work that needed 
 ends, including after failures. If something stays on purpose (such as a recovery
 snapshot or retry bundle), explain why next to the code and in the PR.
 
+## Choose good defaults
+
+Turn finished features on by default and fit values such as pool sizes to the machine.
+Explicit settings win, and safety checks stay in place.
+
 ## Document the reason
 
 When you change a limit, default, or workaround whose reason isn't obvious from the

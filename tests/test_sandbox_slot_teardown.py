@@ -12,6 +12,8 @@ from control_plane.sandbox import (
     relay,
     team,
     teardown,
+    worker_parking,
+    worker_runtime,
     zone_placement,
 )
 from tests.slot_docker_fixture import SlotDocker
@@ -265,12 +267,19 @@ def test_removed_slot_leaves_registry_overlay_and_reconcile_in_step(
         path.write_text(json.dumps({"services": services}))
     capacity.note_retiring(private, gone, "worker")
     zone_placement.record(directory, gone[0], "private")
+    # A later worker on the freed ports must not start out parked or pinned.
+    worker_parking.refresh(private, add={"head": gone[1], "secretary": kept[1]})
+    for uid in (gone[0], kept[0]):
+        worker_runtime.mark(private, uid, stopped=True)
     monkeypatch.setattr(
         subprocess,
         "run",
         lambda command, **kwargs: subprocess.CompletedProcess(command, 0),
     )
     assert capacity.forget_slot(private, state, gone[0]) == "removed"
+    assert worker_runtime.parked(private) == {kept[0]}
+    pins = json.loads((private / worker_parking.PINS).read_text())
+    assert pins == {"secretary": kept[1]}
     assert set(team.slots(private)) == {kept}
     for path in (private / "paperclip.compose.json", paperclip / "site.compose.yaml"):
         saved = json.loads(path.read_text())
@@ -309,6 +318,7 @@ def test_forget_slot_waits_for_dashboard_lease_and_stop_idle_exits(
         path.write_text(json.dumps({"services": services}))
     capacity.note_retiring(private, slot, "worker")
     monkeypatch.setattr(dashboard_lease, "start_dashboard", lambda *_: None)
+    monkeypatch.setattr(worker_runtime, "ensure_locked", lambda *_, **_kw: None)
     monkeypatch.setattr(
         install_time,
         "remaining",

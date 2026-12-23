@@ -110,6 +110,9 @@ def compose_command(paperclip: Path) -> list[str]:
     return [
         "docker",
         "compose",
+        # Parked workers carry this profile so a plain apply leaves them stopped.
+        "--profile",
+        "parked",
         "--project-name",
         "campo-sandbox-paperclip",
         "--project-directory",
@@ -247,7 +250,12 @@ def forget_slot(
     if uid < team.FIRST_UID:
         raise ValueError(f"Refusing to remove unowned slot user ID {uid}.")
     directory = private / "team"
-    from control_plane.sandbox import dashboard_lease, zone_placement
+    from control_plane.sandbox import (
+        dashboard_lease,
+        worker_parking,
+        worker_runtime,
+        zone_placement,
+    )
 
     with team.deployment_lock(private):
         rows = retired_slots(private)
@@ -293,6 +301,9 @@ def forget_slot(
                     directory / zone_placement.LEDGER,
                     {str(key): placed[key] for key in sorted(placed)},
                 )
+            # A later worker on the same ports must not start out parked or pinned.
+            worker_runtime.mark(private, uid, stopped=False)
+            worker_parking.retire(private, entry["slot"])
             entry["teardown"] = "done"
             settings.atomic_json(directory / RETIRED, rows)
     return "removed"
@@ -311,7 +322,7 @@ def deploy(  # noqa: PLR0913 -- the slot plus the placement it deploys
     zone: str = team.ZONE_PRIVATE,
     research_vault: str = "none",
 ) -> None:
-    from control_plane.sandbox import dashboard_lease
+    from control_plane.sandbox import dashboard_lease, worker_runtime
     from control_plane.sandbox.install import read_inventory
 
     overlay = private / "paperclip.compose.json"
@@ -382,25 +393,8 @@ def deploy(  # noqa: PLR0913 -- the slot plus the placement it deploys
                 # Volume init under contention can exceed 20s; keep inside 2 * OVERHEAD.
                 timeout=install_time.remaining(install_time.OVERHEAD * 2),
             )
-            waits = install_time.current()
-            subprocess.run(  # noqa: S603 -- start precisely the new worker and relay halves
-                [
-                    *command,
-                    "up",
-                    "--wait",
-                    "--wait-timeout",
-                    str(waits.dashboard),
-                    "--no-deps",
-                    "--no-build",
-                    "--pull",
-                    "never",
-                    *names,
-                ],
-                cwd=paperclip,
-                check=True,
-                stdout=sys.stderr,
-                timeout=install_time.remaining(waits.dashboard + install_time.OVERHEAD),
-            )
+            worker_runtime.mark(private, uid, stopped=False)
+            worker_runtime.start(private, state, names)
             # Start it before saving the overlay, so a failure rolls the slot back.
             dashboard_lease.start_for_approvals(private, state, uid)
             settings.atomic_json(overlay, json.loads(compose.read_text()))
@@ -438,17 +432,27 @@ def grow(private: Path, state: Path, source: Path, requested: int) -> None:
 
 
 def respond(private: Path, state: Path, request: str) -> None:
-    from control_plane.sandbox import dashboard_lease
+    from control_plane.sandbox import dashboard_lease, worker_runtime
 
     waits = install_time.current()
-    token = install_time.request_deadline.set(time.monotonic() + waits.capacity - 1)
+    # A full burst of 16 wakes at two per 95 seconds can take 760 s.
+    # Only ensure has the longer dispatch wait. Leave time to send the reply.
+    budget = waits.service if request.startswith("ensure ") else waits.capacity
+    token = install_time.request_deadline.set(time.monotonic() + budget - 1)
     action = "add Hermes capacity"
     try:
         if request.startswith("admin "):
             action = "serve Dashboard request"
             dashboard_lease.serve(private, state, int(request.removeprefix("admin ")))
             return
-        grow(private, state, Path.cwd(), int(request))
+        if request.startswith(("ensure ", "park ")):
+            verb, _, port = request.removesuffix("\n").partition(" ")
+            action = f"{verb} Hermes worker"
+            if not request.endswith("\n") or not (port.isascii() and port.isdecimal()):
+                raise ValueError("Invalid gateway port")
+            worker_runtime.request(private, state, verb, int(port))
+        else:
+            grow(private, state, Path.cwd(), int(request))
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         print(f"Could not {action}: {error}", file=sys.stderr)
         print("unavailable")

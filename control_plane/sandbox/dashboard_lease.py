@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any
@@ -26,6 +27,12 @@ from control_plane.sandbox import (
 
 class Busy(RuntimeError):
     """The Dashboard still has a user."""
+
+
+# Observed cold start on a busy 3-vCPU guest. Starts run in pairs.
+# Too low eats into apply time; too high rejects feasible wakes. Remeasure
+# cold pairs under load and rerun test_wake_budget before changing this.
+COLD_SECONDS = 95
 
 
 def directory(private: Path, uid: int) -> Path:
@@ -155,17 +162,30 @@ def start_for_approvals(private: Path, state: Path, uid: int) -> None:
 
 
 @contextmanager
-def held(private: Path, state: Path, uid: int) -> Iterator[None]:
+def held(
+    private: Path, state: Path, uid: int, *, dashboard: bool = True
+) -> Iterator[None]:
+    """Keep a worker running, and by default its Dashboard, while a caller uses it."""
+    from control_plane.sandbox import worker_runtime
+
     path = directory(private, uid)
     with (path / "lease").open("a") as lease:
         deployment_lock.acquire(lease.fileno(), fcntl.LOCK_SH)
         try:
             with (path / "start").open("a") as start:
                 deployment_lock.acquire(start.fileno(), fcntl.LOCK_EX)
-                start_dashboard(state, uid)
+                # Paperclip still needs admin access to finish retirement.
+                if not dashboard and uid in capacity.retired_uids(private):
+                    raise ValueError("Retired worker")
+                worker_runtime.ensure_locked(private, state, uid, admin=dashboard)
+                if dashboard:
+                    start_dashboard(state, uid)
+                else:
+                    start_for_approvals(private, state, uid)
             yield
         finally:
-            os.utime(lease.fileno())
+            if dashboard:
+                os.utime(lease.fileno())
 
 
 @contextmanager
@@ -297,14 +317,31 @@ def dashboard_settings(mode: str) -> dict[str, Any]:
     return {**limits, "profiles": ["admin"], "restart": "no"}
 
 
+def render_profiles(path: Path, workers: list[str], parked: set[str]) -> dict[str, Any]:
+    overlay: dict[str, Any] = json.loads(path.read_text())
+    for name in workers:
+        worker = overlay["services"].get(name)
+        if worker is not None:
+            if name in parked:
+                worker["profiles"] = ["parked"]
+            elif worker.get("profiles") == ["parked"]:
+                del worker["profiles"]
+    return overlay
+
+
 def apply_services(private: Path) -> list[str]:
+    from control_plane.sandbox import worker_runtime
+
     path = private / "paperclip.compose.json"
     workers = team.workers(private)
     if not workers or not path.is_file():
         return []
+    parked = {f"slot-{uid}" for uid in worker_runtime.parked(private)}
     mode = approvals.mode(private)
-    overlay: dict[str, Any] = json.loads(path.read_text())
-    services = list(workers)
+    if mode != "off" and parked.intersection(workers):
+        raise RuntimeError("Wake parked workers before enabling approvals")
+    overlay = render_profiles(path, workers, parked)
+    services = [worker for worker in workers if worker not in parked]
     for worker in workers:
         name = worker + "-dashboard"
         dashboard = overlay["services"].get(name)
@@ -315,6 +352,64 @@ def apply_services(private: Path) -> list[str]:
                 services.append(name)
     settings.atomic_json(path, overlay)
     return services
+
+
+def clear_profiles_and_wake(private: Path, state: Path) -> None:
+    """Call after disabling parking and before saving the new approval mode."""
+    from control_plane.sandbox import worker_runtime, zone_placement
+
+    with team.deployment_lock(private):
+        with locked_slots(private) as uids:
+            workers = team.workers(private)
+            site = state / "paperclip/site.compose.yaml"
+            deployed: set[str] = set()
+            for path in (private / "paperclip.compose.json", site):
+                if path.is_file():
+                    overlay = render_profiles(path, workers, set())
+                    settings.atomic_json(path, overlay)
+                    if path == site:
+                        deployed.update(overlay["services"])
+
+            # Only deployed private workers can have been parked. Leave
+            # research relays and incomplete hires for the normal deploy.
+            zones = zone_placement.zones(private / "team")
+            retired = set(capacity.retired_uids(private))
+            cold = []
+            for uid in uids:
+                if (
+                    uid not in retired
+                    and f"slot-{uid}" in deployed
+                    and zones.get(uid) != team.ZONE_RESEARCH
+                    and not worker_runtime.worker_status(state, uid).startswith(
+                        "running"
+                    )
+                ):
+                    cold.append(uid)
+                else:
+                    worker_runtime.mark(private, uid, stopped=False)
+
+        # Ensure inspects containers even if a previous attempt cleared the marker.
+        def wake(uid: int) -> None:
+            try:
+                with held(private, state, uid, dashboard=False):
+                    pass
+            except (
+                OSError,
+                ValueError,
+                RuntimeError,
+                subprocess.SubprocessError,
+            ) as error:
+                raise RuntimeError(f"Could not wake slot-{uid}") from error
+
+        waits = install_time.current()
+        if ((len(cold) + 1) // 2) * COLD_SECONDS > waits.total - waits.service:
+            raise RuntimeError(
+                f"Raise {install_time.ENV} to allow worker wakes and apply"
+            )
+
+        # Match the guest-wide start limit so a full pool fits the apply budget.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            list(pool.map(wake, cold))
 
 
 def apply_slot_settings(vars_: dict[str, Any], tools: Path) -> None:
