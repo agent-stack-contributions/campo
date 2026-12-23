@@ -88,9 +88,11 @@ def test_hermes_compose_template_grants_vault_write_root_only_when_mounted():
     from jinja2 import Environment
 
     env = Environment(autoescape=False)  # noqa: S701 -- Compose YAML template
-    env.filters["hash"] = lambda val, alg="sha256": hashlib.new(
-        alg, str(val).encode()
-    ).hexdigest()
+
+    def hash_filter(val: object, alg: str = "sha256") -> str:
+        return hashlib.new(alg, str(val).encode()).hexdigest()
+
+    env.filters["hash"] = hash_filter
     env.filters["to_json"] = json.dumps
     template = env.from_string(
         (
