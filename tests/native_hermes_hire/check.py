@@ -354,10 +354,12 @@ networks:
         eventually(
             "idle gateway",
             lambda: self.gateway.call(readiness, headers=auth(gateway_key)),
-            lambda r: r[0] == 200
-            and r[1]["active_agents"] == 0
-            and r[1]["readiness"]["checks"]["background_queues"]["active_api_runs"]
-            == 0,
+            lambda r: (
+                r[0] == 200
+                and r[1]["active_agents"] == 0
+                and r[1]["readiness"]["checks"]["background_queues"]["active_api_runs"]
+                == 0
+            ),
         )
         self.board.expect(agent_path + "/terminate", {})
         eventually(

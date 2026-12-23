@@ -227,15 +227,15 @@ def test_delivery_service_execstart_flags_accepted_by_reconcile_cli(
     monkeypatch.setattr(
         reconcile,
         "provider_from_cli",
-        lambda kind, git_url=None, *, token_file=None: captured.update(
-            kind=kind, git_url=git_url, token_file=token_file
-        )
-        or object(),
+        lambda kind, git_url=None, *, token_file=None: (
+            captured.update(kind=kind, git_url=git_url, token_file=token_file)
+            or object()
+        ),
     )
     monkeypatch.setattr(
         reconcile,
         "paperclip_from_env",
-        lambda: (lambda _path, _body=None, _method=None: []),
+        lambda: lambda _path, _body=None, _method=None: [],
     )
     monkeypatch.setattr(reconcile, "route_phase", lambda _pc, _t, _p: {})
     monkeypatch.setattr(reconcile, "roster_for", lambda _pc, _t, _p: None)

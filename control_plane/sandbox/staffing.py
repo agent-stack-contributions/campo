@@ -343,8 +343,10 @@ def settle(
     row = wait(
         "Hermes readiness for " + name,
         lambda: api.object(path),
-        lambda current: current["lifecycleState"] in ("ready", "terminated")
-        or bool(current.get("lifecycleError")),
+        lambda current: (
+            current["lifecycleState"] in ("ready", "terminated")
+            or bool(current.get("lifecycleError"))
+        ),
         timeout=install_time.current().settle,
     )
     if row["lifecycleState"] != "ready":
