@@ -355,7 +355,7 @@ const hoursAgo = (hours) => new Date(now - hours * 3_600_000).toISOString();
 dbState.rows = [
   worker("pinned", 10001),
   worker("local", 10002),
-  worker("wakeup", 10003),
+  worker("queued", 10003),
   worker("recent", 10004),
   worker("old1", 10005),
   worker("old2", 10006),
@@ -367,7 +367,7 @@ dbState.rows = [
 dbState.activity = {
   pinned: { run: hoursAgo(9) },
   local: { run: hoursAgo(9) },
-  wakeup: { run: hoursAgo(9) },
+  queued: { run: hoursAgo(9) },
   recent: { wakeup: hoursAgo(0.01) },
   old1: { run: hoursAgo(2) },
   old2: { wakeup: hoursAgo(3) },
@@ -376,7 +376,7 @@ dbState.activity = {
   runbusy: { run: hoursAgo(4) },
   pending: { run: hoursAgo(9) },
 };
-dbState.active = { wakeup: { wakeup: true }, runbusy: { run: true } };
+dbState.active = { queued: { run: true }, runbusy: { run: true } };
 
 const parkPath = "park.sock";
 const parked = [];
@@ -477,6 +477,50 @@ try {
   assert.equal(retryState.parked[10005], true);
   assert.equal(retryState.parked[10006], true);
   assert.equal(retryState.idleSince[10006], undefined);
+
+  // A waiting wakeup request without a run doesn't keep an idle worker warm. An
+  // unfinished run or a recent request does. Dispatch wakes the parked worker.
+  const mainRows = dbState.rows;
+  const mainActivity = dbState.activity;
+  const mainActive = dbState.active;
+  try {
+    resetState();
+    const waitingState = workerParkingState();
+    policy({ enabled: true, pinned_ports: [], warm: 0, idle_minutes: 15 });
+    dbState.rows = [
+      worker("waiting", 10050),
+      worker("waitingnew", 10051),
+      worker("waitingrun", 10052),
+    ];
+    dbState.activity = {
+      waiting: { run: hoursAgo(9), wakeup: hoursAgo(8) },
+      waitingnew: { run: hoursAgo(9), wakeup: hoursAgo(0.1) },
+      waitingrun: { run: hoursAgo(9), wakeup: hoursAgo(8) },
+    };
+    dbState.active = {
+      waiting: { wakeup: true },
+      waitingnew: { wakeup: true },
+      waitingrun: { wakeup: true, run: true },
+    };
+    parked.length = 0;
+    await sweepHermesWorkerParking(db, now);
+    await settle(waitingState);
+    assert.deepEqual(parked, ["park 10050\n"]);
+    assert.equal(waitingState.parked[10050], true);
+
+    await sweepHermesWorkerParking(db, now + 900_000);
+    await settle(waitingState);
+    assert.deepEqual(parked, ["park 10050\n", "park 10051\n"]);
+
+    assert.equal(await beginHermesWorkerDispatch(10050), true);
+    assert.equal(parked.at(-1), "ensure 10050\n");
+    assert.equal(waitingState.parked[10050], undefined);
+    endHermesWorkerDispatch(10050);
+  } finally {
+    dbState.rows = mainRows;
+    dbState.activity = mainActivity;
+    dbState.active = mainActive;
+  }
 
   // A DB read failure is logged and does not throw; disabled policy reads nothing.
   resetState();

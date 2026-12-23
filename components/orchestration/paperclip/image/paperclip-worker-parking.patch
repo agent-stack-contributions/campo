@@ -423,7 +423,7 @@ new file mode 100644
 index 00000000..640e8739
 --- /dev/null
 +++ b/server/src/services/hermes-worker-parking.ts
-@@ -0,0 +1,228 @@
+@@ -0,0 +1,230 @@
 +import { readFile } from "node:fs/promises";
 +import { and, eq, isNull, sql } from "drizzle-orm";
 +import { agents, agentWakeupRequests, heartbeatRuns, type Db } from "@paperclipai/db";
@@ -551,10 +551,12 @@ index 00000000..640e8739
 +  return Math.max(...times.filter(Number.isFinite), 0);
 +}
 +
++// Only an unfinished run needs the worker. A wakeup request can wait for days
++// without one, for example behind a paused task, and must not keep it warm.
++// Once Paperclip starts a run for the request, dispatch wakes a parked worker.
++// A new request still restarts the idle time through lastActivity(). Re-test
++// the waiting-wakeup case in tests/worker-parking-runtime.mjs before changing it.
 +async function hasActiveWork(db: Db, agentId: string): Promise<boolean> {
-+  const [wakeup] = await db.select({ id: agentWakeupRequests.id }).from(agentWakeupRequests)
-+    .where(and(eq(agentWakeupRequests.agentId, agentId), isNull(agentWakeupRequests.finishedAt))).limit(1);
-+  if (wakeup) return true;
 +  const [unfinished] = await db.select({ id: heartbeatRuns.id }).from(heartbeatRuns)
 +    .where(and(eq(heartbeatRuns.agentId, agentId), isNull(heartbeatRuns.finishedAt))).limit(1);
 +  return Boolean(unfinished);
