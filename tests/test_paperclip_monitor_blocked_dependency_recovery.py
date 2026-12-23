@@ -8,21 +8,11 @@ ROOT = Path(__file__).resolve().parents[1]
 IMAGE = ROOT / "components/orchestration/paperclip/image"
 PATCH_NAME = "paperclip-monitor-blocked-dependency-recovery.patch"
 PATCH_PATH = IMAGE / PATCH_NAME
-SERIES_PATH = IMAGE / "series"
 
 
 def _patch_section(file_path: str) -> str:
     patch = PATCH_PATH.read_text(encoding="utf-8")
     return patch.split(f"+++ b/{file_path}\n", 1)[1].split("diff --git ", 1)[0]
-
-
-def test_patch_is_final_reporting_line_entry_in_series() -> None:
-    lines = [
-        line.strip()
-        for line in SERIES_PATH.read_text(encoding="utf-8").splitlines()
-        if line.strip() and not line.lstrip().startswith("#")
-    ]
-    assert lines[-1] == f"{PATCH_NAME} reporting-line"
 
 
 def test_patch_touches_expected_paperclip_files() -> None:

@@ -23,3 +23,4 @@ paperclip-hermes-cancellation-settlement.patch reporting-line
 paperclip-task-bridge-linked-doc-read.patch reporting-line
 paperclip-worker-parking.patch reporting-line
 paperclip-monitor-blocked-dependency-recovery.patch reporting-line
+paperclip-blocked-wake-dispatch.patch reporting-line
