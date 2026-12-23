@@ -52,7 +52,8 @@ def paginate(
     """Return every item of a Forgejo list endpoint.
 
     The end of the data comes from, in order: `X-Total-Count`, then the absence of a
-    `Link: rel="next"` when the server sends `Link`, then an empty page. Reaching
+    `Link: rel="next"` when the server sends `Link`, then an empty page.
+    Issue timelines use page counts and end on an empty page. Reaching
     `max_pages` first raises PageCapExceeded instead of returning a partial list.
     """
     if not 1 <= limit <= MAX_LIMIT:
@@ -65,26 +66,104 @@ def paginate(
     items: list[Any] = []
     for page in range(1, max_pages + 1):
         response = client.request("GET", f"{path}{joiner}page={page}&limit={limit}")
-        if response.status != 200 or not isinstance(response.data, list):
-            raise ClientError("GET", path, response.status)
-        items += response.data
+        rows = _page(response, path)
+        items += rows
         if _finished(response, len(items), path):
             return items
+        if not rows:
+            if _matches_review_timeline(client, path, items, limit, max_pages):
+                return items
+            total = response.headers["x-total-count"]
+            raise RuntimeError(
+                f"GET {path.split('?')[0]} ended at {len(items)} of {total} items."
+            )
     raise PageCapExceeded(
         f"GET {path.split('?')[0]} needs more than {max_pages} pages."
     )
 
 
+TIMELINE = re.compile(r"(?:/api/v1)?/repos/[^/]+/[^/]+/issues/[0-9]+/timeline")
+
+
+def _page(response: Response, path: str) -> list[Any]:
+    if response.status != 200:
+        raise ClientError("GET", path, response.status)
+    rows = response.data
+    # Forgejo 15 counts just this page on timelines and returns null at the end.
+    if TIMELINE.fullmatch(path):
+        if rows is None:
+            rows = []
+        if not isinstance(rows, list) or response.headers.get("x-total-count") != str(
+            len(rows)
+        ):
+            raise RuntimeError(f"GET {path} returned an inconsistent timeline count.")
+    if not isinstance(rows, list):
+        raise ClientError("GET", path, response.status)
+    return rows
+
+
 def _finished(response: Response, collected: int, path: str) -> bool:
+    if TIMELINE.fullmatch(path):
+        return not response.data
     total = response.headers.get("x-total-count", "")
     if total.isdigit():
-        if collected >= int(total):
-            return True
-        if not response.data:
-            raise RuntimeError(
-                f"GET {path.split('?')[0]} ended at {collected} of {total} items."
-            )
-        return False
+        return collected >= int(total)
     if "link" in response.headers:
         return not NEXT.search(response.headers["link"]) or not response.data
     return not response.data
+
+
+def _is_hidden_draft(client: JsonClient, path: str, review_id: object) -> bool:
+    if not isinstance(review_id, int) or isinstance(review_id, bool) or review_id < 1:
+        return False
+    detail = client.request("GET", f"{path}/{review_id}")
+    # Forgejo 15 leaks other users' PENDING drafts into issue timelines as
+    # "review" events while returning 404 on single-review GET. Any 200
+    # published review or non-404 error fails closed so a dropped review
+    # (such as REQUEST_CHANGES) can never be silently ignored.
+    if detail.status == 404:
+        return True
+    return (
+        detail.status == 200
+        and isinstance(detail.data, dict)
+        and detail.data.get("state") == "PENDING"
+    )
+
+
+def _matches_review_timeline(
+    client: JsonClient, path: str, items: list[Any], limit: int, max_pages: int
+) -> bool:
+    # Forgejo counts other users' drafts but hides them from the review list.
+    # Check published reviews independently: a missing request for changes
+    # must still block a merge. One review can produce several timeline events.
+    match = re.fullmatch(
+        r"((?:/api/v1)?/repos/[^/]+/[^/]+)/pulls/([0-9]+)/reviews", path
+    )
+    if not match:
+        return False
+    timeline = paginate(
+        client,
+        f"{match[1]}/issues/{match[2]}/timeline",
+        limit=limit,
+        max_pages=max_pages,
+    )
+    published = {event["review_id"] for event in timeline if event["type"] == "review"}
+    # Two different shortfalls must not fail closed. A hidden draft is
+    # another user's unpublished review: Forgejo counts it in
+    # X-Total-Count but returns no row for it at all. A PENDING row that
+    # does appear is one the caller may see (usually their own draft);
+    # it is unpublished, so it is not a published review either. A
+    # REQUEST_REVIEW row is likewise only a request marker with its own
+    # id, recorded as a "review_request" event rather than a "review"
+    # event, so it can never match `published`. Excluding the latter two
+    # keeps a list shortened only by hidden drafts or open requests from
+    # raising, while a genuinely missing published review still raises.
+    visible = [
+        row["id"] for row in items if row["state"] not in ("PENDING", "REQUEST_REVIEW")
+    ]
+    if len(visible) != len(set(visible)) or not set(visible) <= published:
+        return False
+    return all(
+        _is_hidden_draft(client, path, review_id)
+        for review_id in sorted(published - set(visible))
+    )

@@ -210,6 +210,15 @@ def test_paperclip_and_its_database_restart_after_guest_boot(guest, monkeypatch)
         assert overlay["services"][service]["restart"] == "unless-stopped"
 
 
+def test_sandbox_spaces_paperclip_backups_twelve_hours_apart(guest):
+    install.PRIVATE.mkdir()
+    install.prepare_dispatch(with_agent=False)
+
+    overlay = json.loads((install.PRIVATE / "paperclip.compose.json").read_text())
+    environment = overlay["services"]["server"]["environment"]
+    assert environment["PAPERCLIP_DB_BACKUP_INTERVAL_MINUTES"] == "720"
+
+
 def test_prints_guest_credentials_without_capturing_stdout(
     tmp_path, hermetic, monkeypatch, capfd
 ):

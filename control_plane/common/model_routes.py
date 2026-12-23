@@ -10,6 +10,8 @@ from urllib.parse import urlsplit
 from control_plane.common.constants import validate_slug
 from control_plane.common.yaml_io import file_ref, integer, mapping
 
+# Lima exposes the host to guests here. Before changing it, retest model, package repo,
+# Forgejo runner and test VM SSH routes, plus TLS IP SAN verification.
 HOST = "192.168.5.2"
 CLAUDE = "claude_subscription"
 TRANSPORTS = ("chat_completions", "responses", CLAUDE)

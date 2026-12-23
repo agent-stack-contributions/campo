@@ -198,6 +198,11 @@ The check workflow also runs on every push to `main`, so every merge triggers a
 lead. While any such issue is open, nothing merges. When `main` turns green again, the
 same pass closes it.
 
+If `campo/check` is missing, check the Actions run for that commit. If the offline job
+failed before the publish job ran, ask an operator with Actions access to inspect the
+logs and rerun the Campo check workflow on `main`. A green pull request alone doesn't
+lift the pause.
+
 Kill switch: set `autonomous_merge: false` (or remove the key) and apply. The next apply
 removes `campo-merge` from the merge allowlist, revokes its token, deletes its token
 file, stops and removes the timer, and disables the account. The account stays,

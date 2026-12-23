@@ -3,12 +3,13 @@
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest.mock import Mock
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
 from control_plane.clients.forgejo import ForgejoClient, PageCapExceeded, paginate
-from control_plane.clients.http import ClientError, JsonClient
+from control_plane.clients.http import ClientError, JsonClient, Response
 from control_plane.clients.paperclip import (
     PaperclipClient,
     paperclip_from_env,
@@ -146,6 +147,107 @@ def test_a_server_that_runs_out_short_of_its_total_is_an_error(serve):
     with pytest.raises(RuntimeError, match="ended at 60 of 120"):
         paginate(Liar(server.origin, SECRET), "/x")
     assert len(paginate(client, "/x")) == 60
+
+
+REVIEWS = "/repos/o/r/pulls/11/reviews"
+
+
+def test_hidden_draft_requires_all_published_reviews():
+    client = Mock(spec=ForgejoClient)
+    rows = [{"id": i, "state": "COMMENT"} for i in range(1, 8)]
+    events = [{"type": "review", "review_id": row["id"]} for row in rows]
+    total = {"x-total-count": "8"}
+    client.request.side_effect = [
+        Response(200, rows, total),
+        Response(200, [], total),
+        Response(200, events, {"x-total-count": "7"}),
+        Response(200, [events[0]], {"x-total-count": "1"}),
+        Response(200, None, {"x-total-count": "0"}),
+    ]
+    assert paginate(client, REVIEWS, limit=7) == rows
+    client.request.assert_called_with(
+        "GET", "/repos/o/r/issues/11/timeline?page=3&limit=7"
+    )
+
+
+def test_hidden_draft_with_open_review_request():
+    client = Mock(spec=ForgejoClient)
+    rows = [{"id": 1, "state": "APPROVED"}, {"id": 2, "state": "REQUEST_REVIEW"}]
+    events = [
+        {"type": "review", "review_id": 1},
+        {"type": "review_request", "review_id": 2},
+    ]
+    total = {"x-total-count": "3"}
+    client.request.side_effect = [
+        Response(200, rows, total),
+        Response(200, [], total),
+        Response(200, events, {"x-total-count": "2"}),
+        Response(200, None, {"x-total-count": "0"}),
+    ]
+    assert paginate(client, REVIEWS, limit=2) == rows
+    client.request.assert_called_with(
+        "GET", "/repos/o/r/issues/11/timeline?page=2&limit=2"
+    )
+
+
+def test_missing_published_review_still_blocks_merge():
+    client = Mock(spec=ForgejoClient)
+    total = {"x-total-count": "2"}
+    events = [{"type": "review", "review_id": i} for i in (1, 2)]
+    client.request.side_effect = [
+        Response(200, [{"id": 1, "state": "APPROVED"}], total),
+        Response(200, [], total),
+        Response(200, events[:1], {"x-total-count": "1"}),
+        Response(200, events[1:], {"x-total-count": "1"}),
+        Response(200, [], {"x-total-count": "0"}),
+        Response(200, {"id": 2, "state": "REQUEST_CHANGES"}, {}),
+    ]
+    with pytest.raises(RuntimeError, match="reviews ended at 1 of 2"):
+        paginate(client, REVIEWS)
+
+
+@pytest.mark.parametrize(
+    ("detail", "expected"),
+    [
+        (Response(404, {"message": "GetReviewByID"}, {}), "rows"),
+        (Response(500, None, {}), "error"),
+    ],
+)
+def test_leaked_timeline_draft_requires_404_confirmation(detail, expected):
+    client = Mock(spec=ForgejoClient)
+    rows = [{"id": 1, "state": "APPROVED"}, {"id": 2, "state": "REQUEST_REVIEW"}]
+    events = [
+        {"type": "review", "review_id": 1},
+        {"type": "review_request", "review_id": 2},
+        {"type": "review", "review_id": 3},
+    ]
+    total = {"x-total-count": "3"}
+    client.request.side_effect = [
+        Response(200, rows, total),
+        Response(200, [], total),
+        Response(200, events[:2], {"x-total-count": "2"}),
+        Response(200, events[2:], {"x-total-count": "1"}),
+        Response(200, None, {"x-total-count": "0"}),
+        detail,
+    ]
+    if expected == "rows":
+        assert paginate(client, REVIEWS, limit=2) == rows
+    else:
+        with pytest.raises(RuntimeError, match="reviews ended at 2 of 3"):
+            paginate(client, REVIEWS, limit=2)
+    client.request.assert_called_with("GET", "/repos/o/r/pulls/11/reviews/3")
+
+
+def test_short_timeline_cannot_confirm_reviews():
+    client = Mock(spec=ForgejoClient)
+    total = {"x-total-count": "2"}
+    client.request.side_effect = [
+        Response(200, [{"id": 1, "state": "APPROVED"}], total),
+        Response(200, [], total),
+        Response(200, [{"type": "review", "review_id": 1}], total),
+    ]
+    with pytest.raises(RuntimeError, match="inconsistent timeline count"):
+        paginate(client, REVIEWS)
 
 
 @pytest.mark.parametrize("limit", [0, 101, -1])

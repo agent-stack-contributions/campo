@@ -6,7 +6,15 @@ from typing import Any
 
 import pytest
 
-from control_plane.sandbox import cli, lifecycle, preflight, team, vault, worker_files
+from control_plane.sandbox import (
+    cli,
+    lifecycle,
+    models,
+    preflight,
+    team,
+    vault,
+    worker_files,
+)
 from control_plane.sandbox.doctor_result import Result
 
 GIB = 1024**3
@@ -200,6 +208,31 @@ def test_preflight_command_prints_every_check(tmp_path, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "FAIL host kvm" in out
     assert "fix: Log in again." in out
+
+
+def test_preflight_reports_a_bad_catalog_alias_as_a_result(tmp_path, capsys):
+    lab = cli.Sandbox("unused-lima", tmp_path, "campo-test")
+    path = tmp_path / "work.yml"
+    path.write_text(
+        f"revision: {'a' * 40}\n"
+        "models:\n"
+        "  gpt-6.3-astra:\n"
+        "    name: qwen3:8b\n"
+        "    port: 11434\n"
+        "default_model: gpt-6.3-astra\n"
+    )
+    with pytest.raises(SystemExit):
+        preflight.run(lab, path)
+    out = capsys.readouterr().out
+    assert "FAIL model catalog aliases" in out
+    assert "gpt-6.3-astra" in out
+    assert "gpt-6-3-astra" in out
+
+
+def test_non_string_catalog_alias_result_asks_for_quoting():
+    result = preflight.catalog_alias_result(models.CatalogAliasError(1))
+    assert "quote" in result.detail.lower()
+    assert "quote" in result.fix.lower()
 
 
 def test_preflight_runs_without_lima_or_the_host_lock(tmp_path, monkeypatch):

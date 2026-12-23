@@ -4,6 +4,23 @@
 
 The owner must approve the first public release.
 
+- Space Paperclip's automatic database backups twelve hours apart instead of every hour
+  to stop dumps from filling sandbox disks before upgrades.
+- Keep Forgejo pull-request approval checks working when hidden draft reviews or open
+  review requests make `X-Total-Count` larger than the visible review list, by checking
+  published reviews against the issue timeline.
+- Let paused board peers keep their seats for open motions and vote counts during board
+  setup instead of failing apply, while still rejecting unconfirmed transitional states.
+- Restore the lead agent's Forgejo access after board setup even when deployment fails.
+- Check model catalog keys against the shared 63-character DNS slug rule during
+  preflight and report clear rename or quoting fixes.
+- Treat SSH exit code `255` from `systemctl poweroff --no-block` as an expected
+  disconnect while still waiting for the VM to stop.
+- Allow the guest-side delivery timer to probe configured keyless local model endpoints
+  without opening paid gateways or container traffic, and rewrite the firewall when
+  those probe routes change.
+- Scale the Forgejo access `--refresh` timeout with the number of enrolled agents so
+  sequential on-demand Dashboard starts don't time out.
 - Bump `wcmatch` from `12.0.4` to `13.0` in `requirements.lock` for `CVE-2026-141598`
   and refresh the pinned check image digests.
 - Update the Paperclip image with on-demand Dashboard leasing, worker parking hooks, and

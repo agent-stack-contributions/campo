@@ -34,6 +34,7 @@ from control_plane.sandbox import (
     tool_delivery,
     vault,
 )
+from control_plane.sandbox.bundle import tools_for as tools_for
 from control_plane.sandbox.health import (
     check_hermes_model,
     check_hermes_route,
@@ -48,11 +49,6 @@ def inventory() -> dict[str, Any]:
     if forgejo and forgejo.get("health_url") == forgejo["endpoint"] + "/api/v1/version":
         forgejo["health_url"] = forgejo["endpoint"] + FORGEJO_HEALTH_PATH
     return host
-
-
-def tools_for(source: Path) -> Path:
-    staged = source.parent / "inputs"
-    return staged if (staged / "venv/bin/ansible-playbook").is_file() else install.HOME
 
 
 def apply_model(
@@ -488,7 +484,12 @@ def apply_sandbox(
         access_check.apply(install.PRIVATE, request["ports"]["forgejo"])
     current = inventory()
     if request.get("board") or (install.PRIVATE / board.ENABLED).is_file():
-        board.configure(request.get("board", False), current, tools_for(install.ROOT))
+        board.apply(
+            request.get("board", False),
+            current,
+            tools_for(install.ROOT),
+            request["ports"]["forgejo"],
+        )
     tool_delivery.reconcile(install.PRIVATE, request)
     delivery.apply_guest(request, install.PRIVATE, current)
 
