@@ -4,6 +4,29 @@
 
 The owner must approve the first public release.
 
+- Start a sandbox worker's Dashboard when Campo needs it to change a profile, and stop
+  it after two idle minutes, when `agent_approvals` is `off`. With `manual` or `smart`,
+  Dashboards stay on. The first upgrade replaces the Dashboard tokens of existing
+  workers.
+- Wait for Zulip to become healthy before recreating workers during sandbox upgrades.
+- Limit each sandbox worker to 1536 MiB and 512 tasks by default. Wait for workers to
+  finish their runs before you run `campo sandbox apply`. The first apply after this
+  upgrade recreates every worker once. Later applies leave unchanged workers alone.
+- Make `campo sandbox staff remove` tear down a retired worker slot instead of leaving
+  its containers idle. After the teammate reaches `terminated`, Campo removes the
+  `slot-<uid>`, `slot-<uid>-dashboard`, `slot-<uid>-store` and relay containers, drops
+  their Compose entries, deletes their `supervisor` and `relay-sockets` volumes, token
+  files and relay configs, and keeps the `slot-<uid>-store` profile archive for audit
+  (remove it manually with `docker volume rm campo-sandbox-paperclip_slot-<uid>-store`
+  after exporting if no longer needed). Later hires can reuse the freed ports, never the
+  slot UID, and re-running `staff remove` is safe.
+- Wait for active Dashboard requests to finish before tearing down a retired slot, and
+  stop idle Dashboard cleanup cleanly once the slot's Compose entry no longer exists.
+- Use the sandbox capacity wait budget (`PAPERCLIP_HERMES_CAPACITY_TIMEOUT_MS`, 300
+  seconds by default) for Forgejo agent-access `--refresh` Dashboard lease requests
+  while keeping the 25-second limit for `lifecycle.mjs` events.
+- Add `qualification/probes/dashboard_loopback.py` to check shared-loopback Dashboard
+  exposure and confirm Dashboards stay idle when `agent_approvals` is `off`.
 - Space Paperclip's automatic database backups twelve hours apart instead of every hour
   to stop dumps from filling sandbox disks before upgrades.
 - Keep Forgejo pull-request approval checks working when hidden draft reviews or open

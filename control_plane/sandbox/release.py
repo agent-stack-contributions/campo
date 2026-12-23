@@ -73,6 +73,7 @@ def check_optional_features(
     features = {
         "network_zones": "network zones",
         "compute": "compute",
+        "worker_limits": "worker limits",
         "experiments": "experiments",
     }
     requested = [name for name in features if name in (desired | previous)]

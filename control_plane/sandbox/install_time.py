@@ -1,6 +1,8 @@
 """Set per-command time limits and derive waits for slow sandbox starts."""
 
 import os
+import time
+from contextvars import ContextVar
 from dataclasses import dataclass
 
 # Keep the previous guest command limit by default.
@@ -52,9 +54,8 @@ class Waits:
 
     @property
     def capacity(self) -> int:
-        # Cover optional stale-relay cleanup (OVERHEAD), volume init (2 * OVERHEAD),
-        # and `compose up --wait` plus its outer buffer (dashboard + OVERHEAD) so
-        # Paperclip never severs the capacity socket before capacity.py finishes.
+        # Keep the existing socket timeout. The queue, worker and Dashboard
+        # share it rather than each taking a full cold start allowance.
         return self.dashboard + OVERHEAD * 4
 
     @property
@@ -66,3 +67,20 @@ class Waits:
 
 def current() -> Waits:
     return Waits(seconds(os.environ.get(ENV, str(DEFAULT))))
+
+
+# A socket request can enter deploy through grow or start a Dashboard directly.
+# Direct maintenance calls have no socket caller and keep their original limits.
+request_deadline: ContextVar[float | None] = ContextVar(
+    "request_deadline", default=None
+)
+
+
+def remaining(limit: float) -> float:
+    deadline = request_deadline.get()
+    if deadline is None:
+        return limit
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise TimeoutError("Capacity request timed out")
+    return min(limit, left)

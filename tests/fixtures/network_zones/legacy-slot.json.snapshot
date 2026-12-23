@@ -22,6 +22,9 @@
       ]
     },
     "slot-11002": {
+      "mem_limit": "1536m",
+      "memswap_limit": "1536m",
+      "pids_limit": 512,
       "extends": {
         "file": "/campo/components/agent-runtime/hermes/hire/worker.compose.yml",
         "service": "hermes"
@@ -66,12 +69,17 @@
       ]
     },
     "slot-11002-dashboard": {
+      "mem_limit": "512m",
+      "pids_limit": 256,
+      "profiles": [
+        "admin"
+      ],
+      "restart": "no",
       "extends": {
         "file": "/campo/components/agent-runtime/hermes/hire/profile.compose.yml",
         "service": "dashboard"
       },
       "network_mode": "service:slot-11002",
-      "restart": "unless-stopped",
       "depends_on": {
         "slot-11002": {
           "condition": "service_healthy"

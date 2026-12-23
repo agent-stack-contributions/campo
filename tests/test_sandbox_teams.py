@@ -49,6 +49,8 @@ def test_team_starts_empty_and_keeps_registered_workers_isolated(tmp_path):
     result = subprocess.run(  # noqa: S603 -- native Compose receives only a synthetic fixture
         [  # noqa: S607 -- pinned Compose CLI
             "docker-compose",
+            "--profile",
+            "admin",
             "--env-file",
             str(env),
             "-f",
@@ -77,7 +79,11 @@ def test_team_starts_empty_and_keeps_registered_workers_isolated(tmp_path):
         dashboard_mounts = {
             mount["target"]: mount["source"] for mount in dashboard["volumes"]
         }
-        assert worker["restart"] == dashboard["restart"] == "unless-stopped"
+        assert (worker["restart"], dashboard["restart"], dashboard["profiles"]) == (
+            "unless-stopped",
+            "no",
+            ["admin"],
+        )
         assert worker["environment"]["HERMES_UID"] == str(uid)
         assert worker["depends_on"]["server"]["condition"] == "service_healthy"
         assert (

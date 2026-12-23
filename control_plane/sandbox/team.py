@@ -1,15 +1,13 @@
 """Connect the sandbox lead, managed Hermes workers and the project repository."""
 
-import fcntl
 import json
 import secrets
-from collections.abc import Iterator
-from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
 from control_plane.sandbox import compute, experiments, paperclip_cli, relay, vault
+from control_plane.sandbox.deployment_lock import deployment_lock as deployment_lock
 from control_plane.sandbox.install_time import current as install_waits
 from control_plane.sandbox.services import (
     Api,
@@ -18,6 +16,7 @@ from control_plane.sandbox.services import (
     sign_in_paperclip,
 )
 from control_plane.sandbox.settings import atomic_json
+from control_plane.sandbox.worker_limits import compose as worker_limits
 
 ORGANIZATION = "campo-team"
 FORGE_ORIGIN = "http://127.0.0.1:3300"
@@ -31,13 +30,6 @@ GATEWAY_PORT = 18642
 ZONE_PRIVATE = "private"
 ZONE_RESEARCH = "research"
 Slot = tuple[int, int, int]
-
-
-@contextmanager
-def deployment_lock(private: Path, *, blocking: bool = True) -> Iterator[None]:
-    with (private / "team-deployment.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
-        yield
 
 
 def entries(directory: Path, name: str) -> list[dict[str, Any]]:
@@ -276,6 +268,7 @@ def register_services(  # noqa: PLR0913 -- deployment inputs plus shared-folder 
         "volumes": [f"{store}:/var/lib/hermes-slot"],
     }
     services[prefix] = {
+        **worker_limits(overlay),
         "extends": {
             "file": str(base.with_name("worker.compose.yml")),
             "service": "hermes",
@@ -318,10 +311,12 @@ def register_services(  # noqa: PLR0913 -- deployment inputs plus shared-folder 
             SSL_CERT_FILE=target, REQUESTS_CA_BUNDLE=target
         )
         services[prefix]["volumes"].append(f"{trust}:{target}:ro")
+    from control_plane.sandbox import approvals, dashboard_lease
+
     services[prefix + "-dashboard"] = {
+        **dashboard_lease.dashboard_settings(approvals.mode(team.parent)),
         "extends": {"file": str(base), "service": "dashboard"},
         "network_mode": f"service:{prefix}",
-        "restart": "unless-stopped",
         "depends_on": {prefix: {"condition": "service_healthy"}},
         "user": f"{uid}:{uid}",
         "command": [

@@ -111,6 +111,7 @@ def operation(lab: "Sandbox", desired: dict[str, Any]) -> tuple[str, dict[str, A
         "network_zones",
         "compute",
         "experiments",
+        "worker_limits",
         "vault",
         "files",
         "actions",
@@ -166,20 +167,7 @@ def update_operation(
             if any(previous.get(k) or desired.get(k) for k in keys)
             else "resume"
         )
-    if (
-        previous.get("model") != desired.get("model")
-        or previous.get("packages") != desired.get("packages")
-        or previous.get("internet_access") != desired.get("internet_access")
-        or previous.get("network_zones") != desired.get("network_zones")
-        or previous.get("compute") != desired.get("compute")
-        or previous.get("experiments") != desired.get("experiments")
-        or previous.get("project_tools")
-        or desired.get("project_tools")
-    ):
-        raise RuntimeError(
-            "Upgrade this legacy VM before changing its model, package, hosted tool "
-            "or internet access settings."
-        )
+    upgrade.check_legacy(previous, desired)
     return "resume"
 
 
