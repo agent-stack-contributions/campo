@@ -50,13 +50,26 @@ def test_ca_input_accepts_only_public_certificates(tmp_path):
         packages.request(config)
 
 
-def test_native_overlay_is_idempotent_and_removes_only_package_access(tmp_path):
+@pytest.mark.parametrize(
+    "trust",
+    [
+        {},
+        # A worker reaches the sandbox Zulip through its certificate.
+        {
+            "SSL_CERT_FILE": "/run/zulip-trust.pem",
+            "REQUESTS_CA_BUNDLE": "/run/zulip-trust.pem",
+        },
+    ],
+)
+def test_native_overlay_is_idempotent_and_removes_only_package_access(tmp_path, trust):
     overlay = tmp_path / "compose.json"
-    initial = {
-        "services": {"worker": {"environment": {"HOME": "/opt/data"}, "volumes": []}}
-    }
+    environment = {"HOME": "/opt/data"} | trust
+    initial = {"services": {"worker": {"environment": environment, "volumes": []}}}
     overlay.write_text(json.dumps(initial))
     state = tmp_path / "packages.json"
+    state.write_text("{}")
+    assert not packages.update_overlay(overlay, ["worker"], tmp_path)
+    assert json.loads(overlay.read_text()) == initial
     state.write_text(json.dumps(configured(tmp_path)))
     assert packages.update_overlay(overlay, ["worker"], tmp_path)
     assert not packages.update_overlay(overlay, ["worker"], tmp_path)

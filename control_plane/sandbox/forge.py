@@ -423,7 +423,10 @@ def main() -> None:
                         preserve=repository.actions,
                         merger=organization.merger_login(PRIVATE),
                     )
-                    organization.enroll(directory, forge, args.alias)
+                # Don't hold the lock here. Each hire waits for the capacity service,
+                # which needs this lock in its own process to add the worker.
+                organization.enroll(directory, forge, args.alias)
+                with team.deployment_lock(PRIVATE):
                     repository_access.configure(directory, forge, access)
                     repository_access.refresh(directory, forge)
                     access_check.apply(PRIVATE, args.port)
