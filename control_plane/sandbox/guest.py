@@ -199,15 +199,21 @@ def reconcile_managed_models() -> None:
     The unchanged-models check in `model_only` compares only saved local
     files, so it cannot see a Paperclip `campoModel` change. The early
     return therefore still reconciles: `apply_agent` is digest-idempotent,
-    so agents whose route is already applied are no-ops.
+    so agents whose route is already applied are no-ops, and idle is
+    required only when a route digest actually differs.
     """
     directory = install.PRIVATE / "team"
     policy = managed_models.read(directory / team.POLICY)
     if not policy:
         return
     api = team.paperclip_owner(directory, policy)
-    managed_models.require_idle(api, policy["companyId"])
-    managed_models.reconcile(directory, policy, api, default_changed=False)
+    # No unconditional idle check here: an unchanged apply (e.g. only
+    # forge_access or actions changed) must succeed during a live run.
+    # reconcile() requires idle only before the first profile whose route
+    # digest actually differs from managed-models.json.
+    managed_models.reconcile(
+        directory, policy, api, default_changed=False, require_idle_when_needed=True
+    )
 
 
 def model_only(request: dict[str, Any]) -> None:
