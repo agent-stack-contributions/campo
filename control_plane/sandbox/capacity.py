@@ -172,8 +172,14 @@ def note_retiring(
 ) -> bool:
     """Record a slot before termination; return False if already present."""
     rows = retired_slots(private)
-    if any(int(str(item["uid"])) == slot[0] for item in rows):
-        return False
+    for item in rows:
+        if int(str(item["uid"])) == slot[0]:
+            # A new hire took this slot after an earlier teardown failed. Name its
+            # current worker, or a retry for that worker would not find the slot.
+            if item.get("teardown") == "pending" and item["identity"] != identity:
+                item.update(identity=identity, profile=profile)
+                settings.atomic_json(private / "team" / RETIRED, rows)
+            return False
     rows.append(
         {
             "uid": slot[0],
@@ -277,7 +283,10 @@ def forget_slot(
             ]
             saved = teardown.snapshot(mutable)
             try:
-                teardown.withdraw(directory, uid, in_use)
+                # The ledger keeps the port even if an earlier try was killed after
+                # it took the slot off the hire list.
+                port = teardown.slot_port(entry)
+                teardown.withdraw(directory, uid, port, in_use)
                 if deployed:
                     subprocess.run(  # noqa: S603 -- only the sandbox operator's fixed Compose files
                         [
@@ -310,7 +319,7 @@ def forget_slot(
                         directory / zone_placement.LEDGER,
                         {str(key): placed[key] for key in sorted(placed)},
                     )
-            except Exception:
+            except BaseException:
                 # Put the slot back on the hire list too. Otherwise the next hire
                 # would get its ports while leftover containers may still hold
                 # them. A retry checks `in_use` again before it deletes anything.

@@ -62,7 +62,17 @@ def slot_uid(row: dict[str, object]) -> int | None:
     return int(suffix) if suffix.isdecimal() else None
 
 
-def withdraw(directory: Path, uid: int, in_use: Callable[[int], bool]) -> None:
+def slot_port(entry: dict[str, object]) -> int:
+    """The gateway port saved in a retirement ledger entry."""
+    slot = entry["slot"]
+    if not isinstance(slot, dict):
+        raise RuntimeError("The retirement ledger entry has no slot.")
+    return int(slot["port"])
+
+
+def withdraw(
+    directory: Path, uid: int, port: int, in_use: Callable[[int], bool]
+) -> None:
     """Take a retired slot off the hire list, then refuse if a new worker has it.
 
     Paperclip treats the port as free as soon as the old agent is terminated, so a
@@ -71,8 +81,6 @@ def withdraw(directory: Path, uid: int, in_use: Callable[[int], bool]) -> None:
     registered = team.entries(directory, team.REGISTRY)
     policy_path = directory / team.POLICY
     policy = json.loads(policy_path.read_text()) if policy_path.is_file() else {}
-    offered = [*registered, *policy.get("slots", [])]
-    ports = {int(str(row["port"])) for row in offered if slot_uid(row) == uid}
     settings.atomic_json(
         directory / team.REGISTRY, [row for row in registered if slot_uid(row) != uid]
     )
@@ -81,9 +89,8 @@ def withdraw(directory: Path, uid: int, in_use: Callable[[int], bool]) -> None:
             row for row in policy.get("slots", []) if slot_uid(row) != uid
         ]
         settings.atomic_json(policy_path, policy)
-    if ports:
-        time.sleep(CLAIM_SECONDS)
-    if any(in_use(port) for port in ports):
+    time.sleep(CLAIM_SECONDS)
+    if in_use(port):
         raise RuntimeError(
             f"a new worker already uses slot-{uid}, so Campo deleted nothing. "
             "The slot goes away when that worker is removed."
