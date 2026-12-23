@@ -311,24 +311,35 @@ def reconcile(
     declared = staffing.declared_roles(read(directory / "organization.json"))
     default = directory.parent / "model-key"
     default_key = default.read_text().strip() if default.is_file() else None
+    failures: list[str] = []
     for agent in api.call(f"/api/companies/{policy['companyId']}/agents"):
-        # Paused identities stay paused (1-identity-1-model evaluation history),
-        # so skip them on apply instead of failing the upgrade waiting for ready.
-        if not is_managed(agent) or agent["lifecycleState"] in ("terminated", "paused"):
-            continue
-        identity = seeded_identity(agent, seeds)
-        role = declared.get(identity, staffing.PEER_ROLE) if identity else None
-        if identity and role:
-            metadata = agent.get("metadata") or {}
-            if (
-                metadata.get(staffing.IDENTITY) != identity
-                or staffing.role_of(agent) != role
+        try:
+            # Paused identities stay paused (1-identity-1-model evaluation history),
+            # so skip them on apply instead of failing the upgrade waiting for ready.
+            if not is_managed(agent) or agent["lifecycleState"] in (
+                "terminated",
+                "paused",
             ):
-                agent = staffing.classify(api, agent, identity, role)
-        key = route_for(agent, routes, identity, role, names)
-        if key is not None:
-            apply_agent(directory, agent, routes[key], keys.get(key), assigned=True)
-        elif default_changed or agent["id"] in applied:
-            apply_agent(
-                directory, agent, routes["default"], default_key, assigned=False
-            )
+                continue
+            identity = seeded_identity(agent, seeds)
+            role = declared.get(identity, staffing.PEER_ROLE) if identity else None
+            if identity and role:
+                metadata = agent.get("metadata") or {}
+                if (
+                    metadata.get(staffing.IDENTITY) != identity
+                    or staffing.role_of(agent) != role
+                ):
+                    agent = staffing.classify(api, agent, identity, role)
+            key = route_for(agent, routes, identity, role, names)
+            if key is not None:
+                apply_agent(directory, agent, routes[key], keys.get(key), assigned=True)
+            elif default_changed or agent["id"] in applied:
+                apply_agent(
+                    directory, agent, routes["default"], default_key, assigned=False
+                )
+        except RuntimeError as error:
+            # One not-ready (or otherwise failing) identity must not stop the
+            # rest from being reconciled. Report every failure after the loop.
+            failures.append(str(error))
+    if failures:
+        raise RuntimeError("; ".join(failures))
