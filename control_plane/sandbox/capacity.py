@@ -267,7 +267,7 @@ def forget_slot(
             compose = paperclip / "site.compose.yaml"
             names = slot_service_names(uid)
             volumes = [f"slot-{uid}-supervisor", f"slot-{uid}-relay-sockets"]
-            teardown.withdraw(directory, uid, teardown.slot_ports(entry)[0], in_use)
+            teardown.withdraw(directory, entry, in_use)
             # From here on the slot stays off the hire list even if a step fails,
             # because a new worker must not get a slot without its containers.
             # Every step can run twice, so a retry finishes the removal, and
@@ -408,6 +408,10 @@ def deploy(  # noqa: PLR0913 -- the slot plus the placement it deploys
         except (OSError, ValueError, subprocess.SubprocessError):
             for path, text in ((compose, previous), (overlay, saved_overlay)):
                 settings.atomic_text(path, text)
+            # No list records a new slot yet, so nothing else could remove what
+            # already started. An existing slot keeps its worker.
+            if f'"{worker}"' not in previous:
+                teardown.discard_containers(VOLUME_PROJECT, slot_service_names(uid))
             raise
 
 

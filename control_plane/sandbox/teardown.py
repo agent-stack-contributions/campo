@@ -7,6 +7,7 @@ import sys
 import time
 from collections.abc import Callable, Iterable
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlsplit
 
 from control_plane.sandbox import install_time, settings, team
@@ -64,7 +65,7 @@ def slot_uid(row: dict[str, object]) -> int | None:
     return int(suffix) if suffix.isdecimal() else None
 
 
-def slot_ports(entry: dict[str, object]) -> tuple[int, int]:
+def slot_ports(entry: dict[str, Any]) -> tuple[int, int]:
     """The gateway and Dashboard ports saved in a retirement ledger entry."""
     slot = entry["slot"]
     if not isinstance(slot, dict):
@@ -73,13 +74,14 @@ def slot_ports(entry: dict[str, object]) -> tuple[int, int]:
 
 
 def withdraw(
-    directory: Path, uid: int, port: int, in_use: Callable[[int], bool]
+    directory: Path, entry: dict[str, Any], in_use: Callable[[int], bool]
 ) -> None:
     """Take a retired slot off the hire list, then refuse if a new worker has it.
 
     Paperclip treats the port as free as soon as the old agent is terminated, so a
     hire can claim the slot before its teardown starts or after one failed.
     """
+    uid = int(str(entry["uid"]))
     registry_path, policy_path = directory / team.REGISTRY, directory / team.POLICY
     saved = snapshot((registry_path, policy_path))
     try:
@@ -93,14 +95,24 @@ def withdraw(
             ]
             settings.atomic_json(policy_path, policy)
         time.sleep(CLAIM_SECONDS)
-        if in_use(port):
-            raise RuntimeError(
-                f"a new worker already uses slot-{uid}, so Campo deleted nothing. "
-                "The slot goes away when that worker is removed."
-            )
+        claimed = in_use(slot_ports(entry)[0])
     except BaseException:
         restore(saved)
         raise
+    if claimed:
+        restore(saved)
+        offered = team.entries(directory, team.REGISTRY) + team.entries(
+            directory, team.POLICY
+        )
+        if all(slot_uid(row) != uid for row in offered):
+            # An earlier try was killed after it took the slot off the list. The
+            # new worker needs it back for its Dashboard and its own removal.
+            registered = team.entries(directory, team.REGISTRY)
+            settings.atomic_json(registry_path, [*registered, entry["slot"]])
+        raise RuntimeError(
+            f"a new worker already uses slot-{uid}, so Campo deleted nothing. "
+            "The slot goes away when that worker is removed."
+        )
 
 
 def remove_containers(project: str, names: list[str]) -> None:
@@ -135,6 +147,14 @@ def remove_containers(project: str, names: list[str]) -> None:
             stderr=sys.stderr,
             timeout=TEARDOWN_SECONDS,
         )
+
+
+def discard_containers(project: str, names: list[str]) -> None:
+    """Remove a failed new slot's containers without hiding why the hire failed."""
+    try:
+        remove_containers(project, names)
+    except (OSError, subprocess.SubprocessError) as error:
+        print(f"Could not remove {names[0]} containers: {error}", file=sys.stderr)
 
 
 def remove_volumes(names: list[str]) -> None:

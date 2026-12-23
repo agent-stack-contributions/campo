@@ -129,4 +129,8 @@ def test_a_retry_after_a_killed_removal_still_checks_for_a_claim(pending):
     with pytest.raises(RuntimeError, match="a new worker already uses"):
         capacity.forget_slot(private, state, slot[0], in_use=claimed)
     assert asked == [slot[1]]
-    assert capacity.retired_slots(private)[0]["teardown"] == "pending"
+    # The new worker gets its slot back, so its own removal can find it.
+    assert team.slots(private) == [slot]
+    capacity.note_retiring(private, slot, "second")
+    assert capacity.forget_slot(private, state, slot[0]) == "removed"
+    assert team.slots(private) == []

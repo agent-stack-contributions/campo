@@ -85,10 +85,10 @@ Paperclip starts with the **Campo Sandbox** company and an empty task list. With
 configured, a new sandbox creates the **Sandbox** project and its lead, **Campo Agent**.
 Managers can hire within their own reporting line. Paperclip's company settings control
 reporting depth and direct reports. Campo starts an isolated Hermes worker when a hire
-needs one and tears down the worker slot's containers when a teammate retires, freeing
-its ports for later hires while keeping its profile archive for audit. Each worker has
-its own profile store and credentials. To talk to the lead, send **Campo Agent** a
-direct message in Zulip.
+needs one and tears down the worker slot's containers when you run
+`campo sandbox staff remove`, freeing its ports for later hires while keeping its
+profile archive for audit. Each worker has its own profile store and credentials. To
+talk to the lead, send **Campo Agent** a direct message in Zulip.
 
 Import your [project repository](#import-and-export-repositories-with-forgejo) before
 hiring teammates who need access to it. Create a task in the **Sandbox** project, assign
@@ -1454,9 +1454,10 @@ and `relay-sockets`), token files and relay configs while keeping the `slot-<uid
 profile archive for audit. A later hire can reuse the freed ports, never the slot UID,
 and running `staff remove` again finishes cleanly without touching other slots. If a new
 hire claimed the slot before Campo could remove it, Campo deletes nothing and names the
-slot. It then goes away when you remove that worker. Paperclip's `terminating` phase
-revokes the Forgejo token and retires the Hermes profile. See
-[Staffing contract](staffing.md) for the full rules.
+slot. It then goes away when you remove that worker. If you end an agent in Paperclip
+directly, its containers stay and a later hire can reuse its slot. Use `staff remove` to
+free them. Paperclip's `terminating` phase revokes the Forgejo token and retires the
+Hermes profile. See [Staffing contract](staffing.md) for the full rules.
 
 ## Staffing and saved state
 

@@ -27,7 +27,8 @@ The owner must approve the first public release.
   prepares the new worker. Before, a hire waited five minutes and then failed because
   the capacity service needed the same lock.
 - Undo a new worker slot when its Dashboard can't start with `agent_approvals` set to
-  `manual` or `smart`, so no Compose file keeps a worker that Campo never registered.
+  `manual` or `smart`, so no Compose file or container of a worker that Campo never
+  registered stays.
 - Continue sandbox setup when cloud-init 26.1 exits with code 2 because Lima's guest
   settings use deprecated fields. Any error, any other warning type or an unfinished
   status still stops the setup.

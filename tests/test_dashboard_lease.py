@@ -19,6 +19,7 @@ from control_plane.sandbox import (
     settings,
     team,
 )
+from tests.slot_docker_fixture import SlotDocker
 
 
 def test_stop_never_interrupts_reader_or_grace(tmp_path, monkeypatch):
@@ -182,8 +183,9 @@ def test_restart_timeout_preserves_deploy_failure(tmp_path, monkeypatch, capsys)
         ("off", experiments, "ensure_worker_users"),
     ],
 )
-def test_failed_late_step_rolls_back_the_new_slot(
-    tmp_path, monkeypatch, mode, module, step
+@pytest.mark.parametrize("existing", [False, True])
+def test_failed_late_step_rolls_back_the_new_slot(  # noqa: PLR0913 -- fixtures and cases
+    tmp_path, monkeypatch, mode, module, step, existing
 ):
     private = tmp_path / "private"
     (private / "team/secrets").mkdir(parents=True)
@@ -191,11 +193,13 @@ def test_failed_late_step_rolls_back_the_new_slot(
     site.parent.mkdir(parents=True)
     overlay = private / "paperclip.compose.json"
     for path in (site, overlay):
-        path.write_text('{"services": {}, "volumes": {}}\n')
+        services: dict[str, object] = {"slot-11001": {}} if existing else {}
+        path.write_text(json.dumps({"services": services, "volumes": {}}))
     before = site.read_bytes(), overlay.read_bytes()
     install.save_inventory({}, private / "inventory.json")
     approvals.save(private, mode)
-    monkeypatch.setattr(subprocess, "run", Mock())
+    docker = SlotDocker("slot-11001", "slot-11002")
+    monkeypatch.setattr(subprocess, "run", docker)
 
     def fail(*_args):
         assert "slot-11001-dashboard" in json.loads(site.read_text())["services"]
@@ -207,6 +211,9 @@ def test_failed_late_step_rolls_back_the_new_slot(
         capacity.deploy(private, tmp_path / "stack", source, (11001, 18642, 18643))
     # Neither Compose file may keep a slot that the registry never recorded.
     assert (site.read_bytes(), overlay.read_bytes()) == before
+    # A new slot leaves no container behind, but an existing worker keeps running.
+    kept = {"slot-11001", "slot-11002"} if existing else {"slot-11002"}
+    assert set(docker.containers.values()) == kept
 
 
 def test_apply_skips_missing_dashboard(tmp_path):
