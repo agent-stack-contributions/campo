@@ -128,6 +128,54 @@ jobs:
           esac
           echo "exit=$code" >> "$GITHUB_OUTPUT"
           exit 0
+      - id: check-diagnostics
+        name: Print the failing tests from the check report
+        if: steps.check.outputs.exit == '1'
+        run: |
+          python3 -I - "$CACHE/report.json" <<'PY'
+          import json
+          import sys
+
+          def clean(value, limit=120):
+              text = "".join(c if ord(c) >= 32 and ord(c) != 127 else " " for c in str(value))
+              return " ".join(text.split())[:limit]
+
+          try:
+              with open(sys.argv[1], encoding="utf-8") as handle:
+                  document = json.load(handle)
+              if not isinstance(document, dict):
+                  raise ValueError
+          except (OSError, ValueError):
+              print("campo/check failed but report.json was missing or unusable")
+              sys.exit(0)
+          sections = (
+              ("failing tests (unlisted):", document.get("unlisted_failures")),
+              ("stale known-failure entries:", document.get("stale_entries")),
+          )
+          shown = 0
+          for header, entries in sections:
+              if isinstance(entries, list) and entries:
+                  print(header)
+                  for entry in entries[:20]:
+                      print("  " + clean(entry))
+                      shown += 1
+                  if len(entries) > 20:
+                      print(f"  ... and {len(entries) - 20} more")
+          if not shown:
+              results = document.get("results")
+              failed = (
+                  [name for name, state in sorted(results.items()) if state == "fail"]
+                  if isinstance(results, dict) else []
+              )
+              if failed:
+                  print("failing tests:")
+                  for entry in failed[:20]:
+                      print("  " + clean(entry))
+                  if len(failed) > 20:
+                      print(f"  ... and {len(failed) - 20} more")
+              else:
+                  print("campo/check failed but report.json listed no failing tests")
+          PY
       - id: docs
         name: Check the Markdown of the exported commit with Vale
         run: |
@@ -148,6 +196,43 @@ jobs:
           esac
           echo "exit=$code" >> "$GITHUB_OUTPUT"
           exit 0
+      - id: docs-diagnostics
+        name: Print the Vale errors from the docs report
+        if: steps.docs.outputs.exit == '1'
+        run: |
+          python3 -I - "$CACHE/docs.json" <<'PY'
+          import json
+          import sys
+
+          def clean(value, limit=120):
+              text = "".join(c if ord(c) >= 32 and ord(c) != 127 else " " for c in str(value))
+              return " ".join(text.split())[:limit]
+
+          try:
+              with open(sys.argv[1], encoding="utf-8") as handle:
+                  document = json.load(handle)
+              if not isinstance(document, dict):
+                  raise ValueError
+          except (OSError, ValueError):
+              print("campo/docs failed but docs.json was missing or unusable")
+              sys.exit(0)
+          errors = [
+              alert for alert in document.get("alerts", [])
+              if isinstance(alert, dict) and alert.get("severity") == "error"
+          ]
+          if not errors:
+              print("campo/docs failed but docs.json listed no error-level alerts")
+              sys.exit(0)
+          print("Vale errors:")
+          for alert in errors[:20]:
+              where = clean(alert.get("path") or "?")
+              if isinstance(alert.get("line"), int):
+                  where += f":{alert['line']}"
+              rule = clean(alert.get("check") or "?")
+              print(f"  {where}: {rule}")
+          if len(errors) > 20:
+              print(f"  ... and {len(errors) - 20} more Vale errors")
+          PY
 
   publish:
     name: Post campo/check and campo/docs on the exact commit

@@ -312,3 +312,112 @@ def test_the_starter_passes_the_repo_yamllint():
         [yamllint, "--config-file", ".yamllint", str(STARTER)],
         check=True,
     )
+
+
+def diagnostics_script(step_id: str) -> str:
+    step = next(step for step in steps("execute") if step.get("id") == step_id)
+    return str(step["run"])
+
+
+def run_diagnostics(tmp_path: Path, step_id: str, files: dict[str, str]) -> str:
+    """Run one diagnostics step against fixture report files on $CACHE."""
+    for name, body in files.items():
+        (tmp_path / name).write_text(body)
+    script = tmp_path / f"{step_id}.sh"
+    script.write_text(diagnostics_script(step_id))
+    result = subprocess.run(  # noqa: S603, S607
+        ["bash", str(script)],
+        env={"PATH": "/usr/local/bin:/usr/bin:/bin", "CACHE": str(tmp_path)},
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return result.stdout
+
+
+def test_execute_prints_diagnostics_only_when_the_check_is_red():
+    check = next(step for step in steps("execute") if step.get("id") == "check-diagnostics")
+    docs = next(step for step in steps("execute") if step.get("id") == "docs-diagnostics")
+    assert check["if"] == "steps.check.outputs.exit == '1'"
+    assert docs["if"] == "steps.docs.outputs.exit == '1'"
+    assert '"$CACHE/report.json"' in check["run"]
+    assert '"$CACHE/docs.json"' in docs["run"]
+    assert "secrets" not in check["run"] + docs["run"]
+    # The diagnostics run inside `execute`, before `publish` clears the volume.
+    assert steps("execute").index(check) < steps("execute").index(
+        next(step for step in steps("execute") if step.get("id") == "docs")
+    )
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash is not installed")
+def test_check_diagnostics_prints_failing_and_stale_tests(tmp_path):
+    report = json.dumps(
+        {
+            "unlisted_failures": ["tests/test_a.py::test_x", "tests/test_b.py::test_y"],
+            "stale_entries": ["tests/test_old.py::test_z"],
+            "results": {"tests/test_a.py::test_x": "fail"},
+        }
+    )
+    out = run_diagnostics(tmp_path, "check-diagnostics", {"report.json": report})
+    assert "tests/test_a.py::test_x" in out
+    assert "tests/test_b.py::test_y" in out
+    assert "tests/test_old.py::test_z" in out
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash is not installed")
+def test_check_diagnostics_never_fails_on_a_missing_or_unusable_report(tmp_path):
+    assert "missing or unusable" in run_diagnostics(tmp_path, "check-diagnostics", {})
+    assert "missing or unusable" in run_diagnostics(
+        tmp_path, "check-diagnostics", {"report.json": "{not json"}
+    )
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash is not installed")
+def test_check_diagnostics_sanitizes_and_caps_the_list(tmp_path):
+    names = [f"tests/test_{i}.py::test_{i}" for i in range(25)]
+    names[0] = "tests/test_0.py::test_0\ninjected line\r\x1b[31m"
+    report = json.dumps({"unlisted_failures": names, "stale_entries": [], "results": {}})
+    out = run_diagnostics(tmp_path, "check-diagnostics", {"report.json": report})
+    assert "injected line" in out and "\x1b" not in out
+    assert "  tests/test_0.py::test_0 injected line" in out
+    assert "... and 5 more" in out
+    assert "tests/test_24.py::test_24" not in out
+    assert all(len(line) <= 122 for line in out.splitlines())
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash is not installed")
+def test_docs_diagnostics_prints_only_error_rule_file_and_line(tmp_path):
+    docs = json.dumps(
+        {
+            "alerts": [
+                {
+                    "path": "docs/a.md",
+                    "line": 12,
+                    "check": "plain-english.Acronyms",
+                    "severity": "error",
+                    "message": "DO-NOT-PRINT-FREE-TEXT",
+                },
+                {
+                    "path": "docs/b.md",
+                    "line": 3,
+                    "check": "other.Rule",
+                    "severity": "warning",
+                    "message": "DO-NOT-PRINT-FREE-TEXT",
+                },
+            ]
+        }
+    )
+    out = run_diagnostics(tmp_path, "docs-diagnostics", {"docs.json": docs})
+    assert "docs/a.md:12: plain-english.Acronyms" in out
+    assert "docs/b.md" not in out
+    assert "DO-NOT-PRINT-FREE-TEXT" not in out
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash is not installed")
+def test_docs_diagnostics_never_fails_on_a_missing_or_unusable_report(tmp_path):
+    assert "missing or unusable" in run_diagnostics(tmp_path, "docs-diagnostics", {})
+    assert "no error-level alerts" in run_diagnostics(
+        tmp_path,
+        "docs-diagnostics",
+        {"docs.json": json.dumps({"alerts": [{"severity": "warning"}]})},
+    )
