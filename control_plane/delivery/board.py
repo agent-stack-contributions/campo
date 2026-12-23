@@ -3,8 +3,10 @@
 Every write here is idempotent, because the reconciler keeps no state of its own
 and may run from a timer, a webhook doorbell or a lead's heartbeat at any moment:
 
-* each pull request gets one tracker issue and each head one task under it, both
-  addressed by `idempotencyKey`, so a repeat run finds the same issue;
+* each pull request gets one tracker issue and each head one task under it,
+  created with an `idempotencyKey` and recognized afterwards by the tracker
+  description, review description phrase and parent link, so a repeat run finds
+  the same issue even though Paperclip drops `idempotencyKey` from reads;
 * a comment carries a marker for the exact task it reports, and is skipped while a
   comment with that marker is already on the issue, so a no-op run stays quiet;
 * an assignment is skipped when the issue already names that agent.
@@ -31,6 +33,33 @@ PAGE_BOUND = 100
 # parent link) is how Campo recognizes its own issues later.
 TRACKER_PREFIX = "Delivery tracker for pull request #"
 REVIEW_TITLE_PREFIX = "Review PR #"
+# Phrases that open every review task description Campo creates. Paperclip's
+# issue list truncates descriptions from the tail and drops `idempotencyKey`,
+# while these phrases sit right after the pull request number and head at the
+# start, so they survive on every real issue row.
+PRIMARY_REVIEW_PHRASE = "needs an independent review"
+REQUESTED_REVIEW_PHRASE = "already has an independent approval"
+
+
+def is_tracker(row: dict[str, Any]) -> bool:
+    """Whether an issue row is a delivery tracker Campo created (Paperclip drops idempotencyKey)."""
+    return str(row.get("description") or "").startswith(TRACKER_PREFIX)
+
+
+def is_primary_review(row: dict[str, Any]) -> bool:
+    """Whether an issue row is the head's ordinary review task."""
+    text = str(row.get("description") or "")
+    return PRIMARY_REVIEW_PHRASE in text and REQUESTED_REVIEW_PHRASE not in text
+
+
+def is_requested_review(row: dict[str, Any]) -> bool:
+    """Whether an issue row is the extra task for a still-requested reviewer."""
+    return REQUESTED_REVIEW_PHRASE in str(row.get("description") or "")
+
+
+def is_review_task(row: dict[str, Any]) -> bool:
+    """Whether an issue row is any review task Campo created (primary or requested)."""
+    return is_primary_review(row) or is_requested_review(row)
 
 
 def key(number: Any, head: str) -> str:
@@ -493,11 +522,11 @@ def backfill(api: Call, target: Any, reviewer: str, lead: str = "") -> list[str]
     (422). Campo's own creation paths set both fields as they go; this closes
     the gap for issues already open. Three kinds of issue are left alone: delivery
     trackers and their review children (the review children carry their own
-    stage, while a tracker must stay stage-free so the merger can close it),
-    the ones that name no agent at all, and the ones already in review, whose
-    reviewer is the assignee by design. Paperclip drops `idempotencyKey` from
-    issue list and read responses, so Campo recognizes its own issues by the
-    tracker description prefix and the parent link instead. An issue already
+    stage, while a tracker must stay stage-free so the merger can close it;
+    `is_tracker`, `is_review_task` and the parent link recognize them because
+    Paperclip drops `idempotencyKey` from issue list and read responses), the
+    ones that name no agent at all, and the ones already in review, whose
+    reviewer is the assignee by design. An issue already
     assigned to the reviewer gets the lead instead, because a stage participant
     may not be the issue's own assignee or creator.
 
@@ -508,18 +537,18 @@ def backfill(api: Call, target: Any, reviewer: str, lead: str = "") -> list[str]
     """
     touched = []
     rows = list_issues(api, target.company_id, {"projectId": target.project_id})
-    trackers = {
-        str(row.get("id"))
-        for row in rows
-        if str(row.get("description") or "").startswith(TRACKER_PREFIX)
-    }
+    trackers = {str(row.get("id")) for row in rows if is_tracker(row)}
     for row in rows:
         if row.get("projectId") != target.project_id or row.get("status") in (
             *states.DONE,
             "in_review",
         ):
             continue
-        if row.get("id") in trackers or row.get("parentId") in trackers:
+        if (
+            is_tracker(row)
+            or is_review_task(row)
+            or str(row.get("parentId") or "") in trackers
+        ):
             continue
         assignee = str(row.get("assigneeAgentId") or "")
         who = lead if reviewer and assignee == reviewer else reviewer

@@ -110,10 +110,13 @@ creates carries `reviewPolicy: not_creator` and an `executionPolicy` review stag
 the head's reviewer, and every Campo creation path uses the same helper
 (`control_plane/delivery/policy.py`). The backfill checks open issues at the start of
 each run and stamps the ones that lack a usable stage. It skips its own delivery
-trackers and their review children (Paperclip drops `idempotencyKey` from issue list
-responses, so Campo recognizes them by the tracker description and parent link) and
-issues already in review. An issue already assigned to the reviewer gets the lead
-instead, because a stage participant may not be the issue's own assignee.
+trackers and review tasks (Paperclip drops `idempotencyKey` from issue list responses
+and truncates long descriptions, so Campo recognizes them by the tracker description
+prefix, the fixed phrase that opens each review task description, and the parent link)
+and issues already in review. The same recognition picks the primary review task and a
+requested reviewer's extra task when nudging or closing a head. An issue already
+assigned to the reviewer gets the lead instead, because a stage participant may not be
+the issue's own assignee.
 
 Paperclip turns a `done` request on an issue with a pending review stage back into
 `in_review`, so a merged pull request's tracker and its open `Review PR` children would
