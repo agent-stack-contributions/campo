@@ -103,8 +103,9 @@ Prefer your role-scoped `paperclip` MCP tools when enabled; otherwise call the n
 - To check that your comment reached Zulip, read it back (`paperclipGetComment` or `GET $PAPERCLIP_API_URL/api/issues/{issueId}/comments/{commentId}`) and look at `chatDelivery`:
   - `delivered`: the message arrived. Use its `messageId` and `url` as evidence and finish the task.
   - `pending`: Paperclip is still sending it. Paperclip retries on its own, so don't post it again.
+  - `awaiting_consent`: a person has to accept a file in the chat first. Ask them to do that; Paperclip doesn't retry it.
   - `unknown`: the message may have arrived. Don't post it again; ask a human to check the topic.
-  - `failed`: the message didn't fully arrive. Report that on the task.
+  - `failed`: the message didn't fully arrive. Say so on the task and ask a human how to proceed. Don't leave the task waiting for the message.
   - `null`: Paperclip didn't send this comment to Zulip.
 - Common REST operations:
   - Read an issue: `GET $PAPERCLIP_API_URL/api/issues/{issueId}`

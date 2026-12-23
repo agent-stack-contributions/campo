@@ -11,7 +11,7 @@ from control_plane.host.practices import PAPERCLIP_SKILL_MD
 ROOT = Path(__file__).resolve().parents[1]
 IMAGE = ROOT / "components/orchestration/paperclip/image"
 PATCH_NAME = "paperclip-comment-chat-receipt.patch"
-STATUSES = ("delivered", "pending", "unknown", "failed")
+STATUSES = ("delivered", "pending", "awaiting_consent", "unknown", "failed")
 
 
 def added_lines(file_path: str) -> str:
@@ -38,6 +38,7 @@ def test_only_the_author_gets_the_receipt() -> None:
 def test_patch_ships_its_database_tests() -> None:
     tests = added_lines("server/src/__tests__/comment-chat-delivery.test.ts")
     assert "keeps the receipt from every other reader" in tests
+    assert "gives the native runner's task history the same receipt" in tests
 
 
 def test_agents_learn_what_each_status_means() -> None:
@@ -47,3 +48,4 @@ def test_agents_learn_what_each_status_means() -> None:
     for status in STATUSES:
         assert f'"{status}"' in service
         assert f"`{status}`" in PAPERCLIP_SKILL_MD
+        assert f"`{status}`" in lead

@@ -36,7 +36,10 @@ reporting tool to record the outcome on your own task, passing the issue ID by i
 To check that a report reached Zulip, read your own comment with
 `GET /api/issues/{issueId}/comments/{commentId}` and look at `chatDelivery`. Finish the
 task when its status is `delivered`. Don't post again while it's `pending` or `unknown`:
-Paperclip retries pending messages, and an unknown one may have arrived. A `null` value
+Paperclip retries pending messages, and an unknown one may have arrived. Ask a human to
+check the topic when it's `unknown`. When it's `failed`, the message didn't fully
+arrive. Say so on the task and ask a human how to proceed. When it's `awaiting_consent`,
+a person has to accept a file in the chat first, so ask them to do that. A `null` value
 means that Paperclip didn't send the comment to Zulip.
 
 Use `$CAMPO_VAULT`, when set, to share decisions and handoffs. Point teammates to it

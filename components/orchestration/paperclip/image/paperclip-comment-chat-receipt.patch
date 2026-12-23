@@ -1,9 +1,9 @@
 diff --git a/server/src/__tests__/comment-chat-delivery.test.ts b/server/src/__tests__/comment-chat-delivery.test.ts
 new file mode 100644
-index 000000000..4c794a31c
+index 000000000..236d2def7
 --- /dev/null
 +++ b/server/src/__tests__/comment-chat-delivery.test.ts
-@@ -0,0 +1,193 @@
+@@ -0,0 +1,244 @@
 +import {
 +  agents,
 +  chatConversations,
@@ -12,13 +12,14 @@ index 000000000..4c794a31c
 +  companies,
 +  createDb,
 +  EMBEDDED_POSTGRES_TEST_TIMEOUT_MS,
++  heartbeatRuns,
 +  issueComments,
 +  issues,
 +  toolApplications,
 +  toolConnections,
 +  type Db,
 +} from "@paperclipai/db";
-+import { sql } from "drizzle-orm";
++import { eq, sql } from "drizzle-orm";
 +import express from "express";
 +import { randomUUID } from "node:crypto";
 +import request from "supertest";
@@ -29,6 +30,7 @@ index 000000000..4c794a31c
 +} from "./helpers/embedded-postgres.js";
 +import { errorHandler } from "../middleware/index.js";
 +import { issueRoutes } from "../routes/issues.js";
++import { PaperclipRunnerToolAuthority } from "../services/native-runtime/paperclip-runner-tool-authority.js";
 +
 +const URL = "https://chat.example.test/#narrow/channel/4/topic/Release/near/158";
 +
@@ -143,7 +145,7 @@ index 000000000..4c794a31c
 +      expect(res.status, JSON.stringify(res.body)).toBe(200);
 +      return res.body;
 +    };
-+    return { lead: lead!, engineer: engineer!, report: report!, publish, read };
++    return { companyId, lead: lead!, engineer: engineer!, task: task!, report: report!, publish, read };
 +  }
 +
 +  it("shows the sending agent that its report arrived", async () => {
@@ -174,6 +176,54 @@ index 000000000..4c794a31c
 +    }
 +  });
 +
++  it("gives the native runner's task history the same receipt", async () => {
++    const f = await seed();
++    await f.publish();
++    const [other] = await db
++      .insert(issueComments)
++      .values({
++        companyId: f.companyId,
++        issueId: f.task.id,
++        authorType: "agent",
++        authorAgentId: f.engineer.id,
++        body: "Tests pass",
++      })
++      .returning();
++    await f.publish({ commentId: other!.id, providerMessageId: "159" });
++    const [run] = await db
++      .insert(heartbeatRuns)
++      .values({
++        companyId: f.companyId,
++        agentId: f.lead.id,
++        status: "running",
++        runtimeMode: "native",
++        nativeIssueId: f.task.id,
++        invocationSource: "assignment",
++        triggerDetail: "system",
++        contextSnapshot: { issueId: f.task.id },
++      })
++      .returning();
++    await db.update(issues).set({ executionRunId: run!.id }).where(eq(issues.id, f.task.id));
++
++    const authority = new PaperclipRunnerToolAuthority(db, {
++      companyId: f.companyId,
++      agentId: f.lead.id,
++      issueId: f.task.id,
++      runId: run!.id,
++    });
++    const { comments } = (await authority.execute({
++      tool: "get_task_history",
++      callId: "receipt",
++      arguments: {},
++    })) as { comments: Array<{ id: string; chatDelivery?: { status: string } }> };
++    expect(comments).toHaveLength(2);
++    expect(comments.find((comment) => comment.id === f.report.id)?.chatDelivery).toMatchObject({
++      status: "delivered",
++      messages: [{ messageId: "158" }],
++    });
++    expect(comments.find((comment) => comment.id === other!.id)).not.toHaveProperty("chatDelivery");
++  });
++
 +  it("says when a comment was never sent to chat", async () => {
 +    const f = await seed();
 +    await f.publish({ commentId: null });
@@ -182,7 +232,8 @@ index 000000000..4c794a31c
 +
 +  it.each([
 +    ["pending", ["published", "retry"]],
-+    ["pending", ["awaiting_consent"]],
++    ["awaiting_consent", ["published", "awaiting_consent", "pending"]],
++    ["failed", ["awaiting_consent", "failed"]],
 +    ["failed", ["published", "failed", "pending"]],
 +    ["failed", ["cancelled"]],
 +    ["unknown", ["published", "delivery_unknown", "failed"]],
@@ -245,17 +296,17 @@ index 8be5650a1..953c87b03 100644
  
 diff --git a/server/src/services/comment-chat-delivery.ts b/server/src/services/comment-chat-delivery.ts
 new file mode 100644
-index 000000000..ab8133906
+index 000000000..ecdf08d58
 --- /dev/null
 +++ b/server/src/services/comment-chat-delivery.ts
-@@ -0,0 +1,79 @@
+@@ -0,0 +1,81 @@
 +import { and, asc, eq, inArray } from "drizzle-orm";
 +import type { Db } from "@paperclipai/db";
 +import { chatEndpoints, chatPublications } from "@paperclipai/db";
 +import type { ChatProvider, ChatPublicationState } from "@paperclipai/shared";
 +
 +export type CommentChatDelivery = {
-+  status: "delivered" | "pending" | "failed" | "unknown";
++  status: "delivered" | "pending" | "awaiting_consent" | "failed" | "unknown";
 +  /** One entry per chat message; a long comment or its files can need more than one. */
 +  messages: Array<{
 +    provider: ChatProvider;
@@ -270,6 +321,8 @@ index 000000000..ab8133906
 +  // An unconfirmed part may have arrived, so sending again could repeat it.
 +  if (states.includes("delivery_unknown")) return "unknown";
 +  if (states.some((state) => state === "failed" || state === "cancelled")) return "failed";
++  // Paperclip doesn't retry this part; a person has to accept it first.
++  if (states.includes("awaiting_consent")) return "awaiting_consent";
 +  return states.every((state) => state === "published") ? "delivered" : "pending";
 +}
 +
