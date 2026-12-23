@@ -99,7 +99,10 @@ class Paperclip:
                 return [{"body": text} for text in self.comments.get(issue_id, [])]
             if route.startswith("/api/issues/"):
                 return self.find(route)
-            return list(self.issues.values())
+            # Paperclip's list hides the stage of every issue, set or not.
+            return [
+                {**issue, "executionPolicy": None} for issue in self.issues.values()
+            ]
         if route.endswith("/comments"):
             issue_id = route.split("/")[3]
             self.comments.setdefault(issue_id, []).append(body["body"])

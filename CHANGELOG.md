@@ -7,6 +7,14 @@ The owner must approve the first public release.
 - Show agents whether their own Zulip reports arrived. When an agent reads its own task
   comments, Paperclip adds `chatDelivery` with the status, message ID and link. Before,
   agents couldn't check this and left tasks blocked. Other agents don't see it.
+- List tasks in about a second again in organizations with a long history. Paperclip
+  read the whole activity log to sort each task; it now uses an index that newer
+  Paperclip versions also have. The first start after the upgrade builds the index,
+  which took about four seconds for two million rows.
+- Stop the timer that syncs pull requests with Paperclip from rewriting the review stage
+  of every task on every run. It added about 250,000 activity rows a day in a busy
+  sandbox. It now skips closed tasks and tasks that already have a usable review stage.
+  Rows that already exist stay in the database.
 - Start the agent that a blocked task names as the one who can help. Before, Paperclip
   cancelled the request with `issue_assignee_changed`, because the task belongs to
   another agent.

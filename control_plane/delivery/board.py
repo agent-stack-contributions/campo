@@ -451,33 +451,40 @@ def for_head(
 
 
 def backfill(api: Call, target: Any, reviewer: str, lead: str = "") -> list[str]:
-    """Stamp the default review stage on project issues that predate the rule.
+    """Stamp the default review stage on open project issues that lack one.
 
     Paperclip has no project-level default execution policy, so an issue with a
     null `executionPolicy` or missing `reviewPolicy` cannot move to `in_review`
     (422). Campo's own creation paths set both fields as they go; this closes
-    the gap for issues already open. Two kinds of issue are left alone: the ones
-    this reconciler created (keys `PR-*`, whose review tasks carry their own
-    stage) and the ones that name no agent at all. An issue already assigned to
+    the gap for issues already open. Three kinds of issue are left alone: the
+    ones this reconciler created (keys `PR-*`, whose review tasks carry their own
+    stage), the ones that name no agent at all, and the ones already in review,
+    whose reviewer is the assignee by design. An issue already assigned to
     the reviewer gets the lead instead, because a stage participant may not be
     the issue's own assignee or creator.
+
+    Paperclip's issue list always returns `executionPolicy: null`, whatever the
+    issue holds. Trusting it rewrote every project issue on every run and added
+    about 250,000 activity rows a day, so each open issue is read on its own.
+    That costs one small read per open issue; closed ones are never read.
     """
     touched = []
     for row in list_issues(api, target.company_id, {"projectId": target.project_id}):
-        if row.get("projectId") != target.project_id or (
-            row.get("executionPolicy") and row.get("reviewPolicy")
+        if row.get("projectId") != target.project_id or row.get("status") in (
+            *states.DONE,
+            "in_review",
         ):
             continue
         if str(row.get("idempotencyKey") or "").startswith("PR-"):
             continue
         assignee = str(row.get("assigneeAgentId") or "")
         who = lead if reviewer and assignee == reviewer else reviewer
-        if not who:
+        if not who or who == assignee:
             continue
-        api(
-            f"/api/issues/{row['id']}",
-            policy.default_policy(who),
-            "PATCH",
-        )
+        path = f"/api/issues/{row['id']}"
+        missing = policy.missing_policy(api(path), who)
+        if not missing:
+            continue
+        api(path, missing, "PATCH")
         touched.append(str(row["id"]))
     return touched
