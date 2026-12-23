@@ -423,7 +423,7 @@ new file mode 100644
 index 00000000..640e8739
 --- /dev/null
 +++ b/server/src/services/hermes-worker-parking.ts
-@@ -0,0 +1,205 @@
+@@ -0,0 +1,228 @@
 +import { readFile } from "node:fs/promises";
 +import { and, eq, isNull, sql } from "drizzle-orm";
 +import { agents, agentWakeupRequests, heartbeatRuns, type Db } from "@paperclipai/db";
@@ -504,25 +504,39 @@ index 00000000..640e8739
 +  return path && path.trim() ? path : undefined;
 +}
 +
++interface WorkerAgentRow {
++  id: string;
++  managedProfile: unknown;
++  lifecycleState: unknown;
++  resumeState: unknown;
++  apiBaseUrl: unknown;
++}
++
 +interface WorkerAgent {
 +  id: string;
 +  port: number;
++  paused: boolean;
 +}
 +
-+function workerAgents(rows: Array<{ id: string; managedProfile: unknown; lifecycleState: unknown; apiBaseUrl: unknown }>): WorkerAgent[] {
++function workerAgents(rows: WorkerAgentRow[]): WorkerAgent[] {
 +  const result: WorkerAgent[] = [];
 +  for (const row of rows) {
 +    // Design: use the explicit managedProfile flag, not an inferred
-+    // expectedProfile match. Only ready agents are candidates: a hire or
-+    // retirement in progress must not lose its worker to a park. Re-test the
-+    // managedProfile false and non-ready lifecycle cases in
-+    // tests/worker-parking-runtime.mjs before loosening either check.
-+    if (row.managedProfile !== true || row.lifecycleState !== "ready") continue;
++    // expectedProfile match. Only ready and paused agents are candidates: a
++    // hire, pause, resume or retirement in progress must not lose its worker.
++    // Skip agents paused during setup too. Resuming one continues the setup,
++    // which waits for a running worker but never asks for a parked one to
++    // start. Re-test the managedProfile, lifecycle and paused cases in
++    // tests/worker-parking-runtime.mjs before loosening these checks.
++    if (row.managedProfile !== true) continue;
++    const paused = row.lifecycleState === "paused";
++    if (!paused && row.lifecycleState !== "ready") continue;
++    if (paused && (row.resumeState === "preparing" || row.resumeState === "verifying")) continue;
 +    if (typeof row.apiBaseUrl !== "string") continue;
 +    try {
 +      const url = new URL(row.apiBaseUrl);
 +      const port = Number(url.port);
-+      if (Number.isInteger(port) && port > 0 && port <= 65535) result.push({ id: row.id, port });
++      if (Number.isInteger(port) && port > 0 && port <= 65535) result.push({ id: row.id, port, paused });
 +    } catch { /* an unusable URL is not a managed worker */ }
 +  }
 +  return result;
@@ -558,9 +572,14 @@ index 00000000..640e8739
 +  const socket = socketPath();
 +  if (!socket) return;
 +  const state = workerParkingState();
-+  let agentsRows: Array<{ id: string; managedProfile: unknown; lifecycleState: unknown; apiBaseUrl: unknown }>;
++  let agentsRows: WorkerAgentRow[];
 +  try {
-+    const rows = await db.select({ id: agents.id, adapterConfig: agents.adapterConfig, lifecycleState: agents.lifecycleState }).from(agents)
++    const rows = await db.select({
++      id: agents.id,
++      adapterConfig: agents.adapterConfig,
++      lifecycleState: agents.lifecycleState,
++      lifecycleOperation: agents.lifecycleOperation,
++    }).from(agents)
 +      .where(eq(agents.adapterType, "hermes_gateway"));
 +    agentsRows = rows.map(row => {
 +      const config = (row.adapterConfig ?? {}) as Record<string, unknown>;
@@ -568,6 +587,7 @@ index 00000000..640e8739
 +        id: row.id,
 +        managedProfile: config.managedProfile,
 +        lifecycleState: row.lifecycleState,
++        resumeState: row.lifecycleOperation?.resumeState,
 +        apiBaseUrl: config.apiBaseUrl ?? config.url,
 +      };
 +    });
@@ -611,7 +631,10 @@ index 00000000..640e8739
 +    candidates.push({ worker, lastSeen: last, idle });
 +  }
 +  const recent = candidates.sort((a, b) => b.lastSeen - a.lastSeen);
-+  const keep = new Set(recent.slice(0, policy.warm).map(entry => entry.worker.port));
++  // The warm pool avoids a cold start on the next turn. A paused agent takes no
++  // turns, so it must not use a warm place that a ready agent needs. Re-test the
++  // paused warm-pool case in tests/worker-parking-runtime.mjs before changing it.
++  const keep = new Set(recent.filter(entry => !entry.worker.paused).slice(0, policy.warm).map(entry => entry.worker.port));
 +  for (const entry of recent) {
 +    const { worker, idle } = entry;
 +    if (!idle || keep.has(worker.port) || state.parked[worker.port] || state.parking[worker.port]) continue;

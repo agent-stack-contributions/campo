@@ -75,7 +75,7 @@ const and = (...parts) => ({ and: parts });
 const eq = (column, value) => ({ column, value });
 const isNull = (column) => ({ isNull: column });
 const sql = (strings, ...values) => ({ text: strings.join("?"), values });
-const agents = { id: "agents.id", adapterType: "agents.adapterType", adapterConfig: "agents.adapterConfig", lifecycleState: "agents.lifecycleState" };
+const agents = { id: "agents.id", adapterType: "agents.adapterType", adapterConfig: "agents.adapterConfig", lifecycleState: "agents.lifecycleState", lifecycleOperation: "agents.lifecycleOperation" };
 const agentWakeupRequests = { agentId: "wakeup.agentId", createdAt: "wakeup.createdAt", id: "wakeup.id", finishedAt: "wakeup.finishedAt" };
 const heartbeatRuns = { agentId: "run.agentId", createdAt: "run.createdAt", id: "run.id", finishedAt: "run.finishedAt" };
 const logger = { warn: (...args) => { logs.push(args); } };
@@ -523,6 +523,45 @@ try {
     assert.equal(parkedWarmState.idleSince[10020], undefined);
     assert.equal(parkedWarmState.lastSeen[10020], undefined);
     assert.equal(parkedWarmState.parked[10021], undefined);
+
+    // Paused workers park when idle and never take a warm place from a ready one.
+    resetState();
+    const pausedState = workerParkingState();
+    policy({ enabled: true, pinned_ports: [10034], warm: 1, idle_minutes: 15 });
+    const paused = (id, port, resumeState) =>
+      worker(id, port, {}, { lifecycleState: "paused", lifecycleOperation: resumeState && { resumeState } });
+    dbState.rows = [
+      worker("ready", 10030),
+      paused("paused", 10031, "ready"),
+      paused("pausedlegacy", 10032),
+      paused("pausedrecent", 10033, "ready"),
+      paused("pausedpinned", 10034, "ready"),
+      paused("pausedbusy", 10035, "ready"),
+      paused("pausedpreparing", 10036, "preparing"),
+      paused("pausedverifying", 10037, "verifying"),
+      ...["pausing", "resuming", "terminating", "cleaning_up"].map((lifecycleState, index) =>
+        worker(lifecycleState, 10040 + index, {}, { lifecycleState })),
+    ];
+    dbState.activity = Object.fromEntries(dbState.rows.map(({ id }) => [id, { run: hoursAgo(2) }]));
+    dbState.activity.ready = { run: hoursAgo(9) };
+    dbState.activity.pausedrecent = { run: hoursAgo(0.01) };
+    dbState.active = { pausedbusy: { run: true } };
+    parked.length = 0;
+    await sweepHermesWorkerParking(db, now);
+    await settle(pausedState);
+    assert.deepEqual(parked.sort(), ["park 10031\n", "park 10032\n"]);
+
+    // Resuming leaves the worker parked; the next turn starts it.
+    dbState.rows[1] = worker("paused", 10031);
+    await sweepHermesWorkerParking(db, now);
+    await settle(pausedState);
+    assert.equal(parked.length, 2);
+    process.env.PAPERCLIP_HERMES_CAPACITY_SOCKET = parkPath;
+    policy({ enabled: true, pinned_ports: [], warm: 1, idle_minutes: 15 });
+    assert.equal(await beginHermesWorkerDispatch(10031), true);
+    assert.equal(parked.at(-1), "ensure 10031\n");
+    assert.equal(pausedState.parked[10031], undefined);
+    endHermesWorkerDispatch(10031);
   } finally {
     dbState.rows = savedRows;
     dbState.activity = savedActivity;
