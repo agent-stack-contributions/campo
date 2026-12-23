@@ -473,8 +473,8 @@ def start_hermes(
     )
     wait(
         "Hermes Zulip attachment",
-        lambda: (
-            json.loads(gateway_state.read_text()) if gateway_state.is_file() else {}
+        lambda: json.loads(
+            gateway_state.read_text() if gateway_state.is_file() else "{}"
         ),
         lambda state: (
             state.get("platforms", {}).get("zulip", {}).get("state") == "connected"
