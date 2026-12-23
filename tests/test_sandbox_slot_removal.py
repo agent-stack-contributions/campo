@@ -4,6 +4,8 @@ import json
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from control_plane.sandbox import (
     capacity,
     relay,
@@ -402,3 +404,51 @@ def test_capacity_refreshes_the_hire_policy_after_forgetting_a_slot(
     assert policy["companyId"] == "company"
     assert policy["staffing"] == {"models": {"fixture": "route"}}
     assert team.slots(private) == []
+
+
+@pytest.mark.parametrize(
+    ("after_state", "expect_recorded"),
+    [("ready", False), ("terminating", True)],
+)
+def test_refused_remove_clears_pending_entry_only_while_agent_is_live(
+    tmp_path, monkeypatch, after_state, expect_recorded
+):
+    private = tmp_path / "private"
+    directory = private / "team"
+    directory.mkdir(parents=True)
+    slot = (11001, 18642, 18643)
+    (directory / team.POLICY).write_text(
+        json.dumps(
+            {"companyId": "c", "projectId": "p", "slots": [team.slot_entry(slot)]}
+        )
+    )
+    (directory / team.REGISTRY).write_text(json.dumps([team.slot_entry(slot)]))
+    worker = {
+        "id": REVIEWER,
+        "name": "Worker",
+        "lifecycleState": "ready",
+        "adapterConfig": {
+            "managedProfile": True,
+            "apiBaseUrl": "http://127.0.0.1:18642",
+        },
+        "metadata": {"campoIdentity": "worker"},
+    }
+    api = FakePaperclip()
+    monkeypatch.setattr(api, "call", lambda *a, **kw: [worker])
+    monkeypatch.setattr(
+        api, "object", lambda *a, **kw: {**worker, "lifecycleState": after_state}
+    )
+    monkeypatch.setattr(team, "paperclip_owner", lambda directory, managed: api)
+
+    def fail_retire(*args, **kwargs):
+        raise RuntimeError("Reassign direct reports first.")
+
+    monkeypatch.setattr(staffing, "retire", fail_retire)
+    with pytest.raises(RuntimeError, match="Reassign direct reports"):
+        staff.run(directory, {"action": "remove", "identity": "worker"})
+    if expect_recorded:
+        assert capacity.retired_slot(private, "worker") == 11001
+        assert capacity.retired_uids(private) == [11001]
+    else:
+        assert capacity.retired_slot(private, "worker") is None
+        assert capacity.retired_uids(private) == []

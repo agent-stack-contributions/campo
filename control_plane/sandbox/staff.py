@@ -107,6 +107,18 @@ def hiring(api: Api, directory: Path, company: str, request: dict[str, Any]) -> 
     )
 
 
+def _rollback_pending(api: Api, private: Path, agent_id: str, uid: int) -> None:
+    try:
+        current = api.object(f"/api/agents/{agent_id}")
+    except Exception:  # preserve pending entry when Paperclip status is unknown
+        current = None
+    if isinstance(current, dict) and current.get("lifecycleState") not in (
+        "terminating",
+        "terminated",
+    ):
+        capacity.unnote_retiring(private, uid)
+
+
 def removing(api: Api, directory: Path, company: str, request: dict[str, Any]) -> str:
     """`staff remove`: retire the identity, wait for `terminated`, tear down its slot."""
     identity = staffing.slug(request["identity"], "A staffing identity")
@@ -130,6 +142,7 @@ def removing(api: Api, directory: Path, company: str, request: dict[str, Any]) -
             agent = api.object(f"/api/agents/{retired[identity]}")
             revoked = 0
         else:
+            noted: int | None = None
             if live:
                 address = (live[0].get("adapterConfig") or {}).get("apiBaseUrl")
                 gateway = urlparse(str(address or "")).port
@@ -141,19 +154,25 @@ def removing(api: Api, directory: Path, company: str, request: dict[str, Any]) -
                     uid = slot[0]
                     # Paperclip drops the slot's address when it terminates
                     # the agent, so record the UID before that happens.
-                    capacity.note_retiring(
+                    if capacity.note_retiring(
                         directory.parent,
                         slot,
                         identity,
                         profile="paperclip-" + str(live[0]["id"]),
-                    )
-            retirement = staffing.retire(
-                api,
-                company,
-                identity,
-                reassign_to=request.get("reassign_to"),
-                directory=directory,
-            )
+                    ):
+                        noted = uid
+            try:
+                retirement = staffing.retire(
+                    api,
+                    company,
+                    identity,
+                    reassign_to=request.get("reassign_to"),
+                    directory=directory,
+                )
+            except BaseException:
+                if noted is not None:
+                    _rollback_pending(api, directory.parent, str(live[0]["id"]), noted)
+                raise
             agent = retirement["agent"]
             revoked = retirement["revoked"]
         wait(

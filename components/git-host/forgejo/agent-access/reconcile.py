@@ -194,9 +194,15 @@ def reconcile_event(policy: dict[str, Any], event: Event, path: Path) -> str:
 
 
 def refresh_lease_timeout() -> float:
-    # Paperclip sets PAPERCLIP_HERMES_CAPACITY_TIMEOUT_MS to Waits.capacity.
-    # Background --refresh uses that full budget for cold Dashboard starts,
-    # while apply_event() keeps 25 seconds to match lifecycle.mjs.
+    # Default 300.0s matches Waits.capacity (PAPERCLIP_HERMES_CAPACITY_TIMEOUT_MS
+    # exported by control_plane/sandbox/team.py). Floor 30.0s stays above
+    # apply_event()'s 25s ceiling so a low misconfiguration does not abort cold
+    # Dashboard starts mid-upgrade; ceiling 1800.0s bounds a single-slot wait so
+    # a wedged capacity socket cannot hang `campo sandbox apply` indefinitely.
+    # Diverging from Waits.capacity either times out cold Dashboard starts on
+    # --refresh or outlasts the outer refresh budget in repository_access.py.
+    # Retest a multi-slot cold --refresh under --install-timeout 3600 and
+    # tests/test_forgejo_agent_access.py before changing these bounds.
     raw = os.environ.get("PAPERCLIP_HERMES_CAPACITY_TIMEOUT_MS", "").strip()
     try:
         ms = int(raw)

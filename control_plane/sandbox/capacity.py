@@ -168,41 +168,43 @@ def retired_uids(private: Path) -> list[int]:
 
 def retired_slot(private: Path, identity: str) -> int | None:
     """The slot user ID a retired staffing identity recorded, if any."""
+    rows = retired_slots(private)
     return next(
-        (
-            int(str(i["uid"]))
-            for i in retired_slots(private)
-            if i.get("identity") == identity
-        ),
-        None,
+        (int(str(i["uid"])) for i in rows if i.get("identity") == identity), None
     )
 
 
 def note_retiring(
     private: Path, slot: team.Slot, identity: str, *, profile: str | None = None
-) -> None:
-    """Record the slot before Paperclip clears the agent's profile binding.
-
-    The caller holds the deployment lock. A repeated removal of the same
-    identity keeps the first entry, so an interrupted teardown resumes.
-    """
+) -> bool:
+    """Record a slot before termination; return False if already present."""
     rows = retired_slots(private)
     if any(int(str(item["uid"])) == slot[0] for item in rows):
-        return
-    # The retired ledger stays after teardown so a slot UID is never reused.
+        return False
     rows.append(
         {
             "uid": slot[0],
             "identity": identity,
             "profile": profile,
             "slot": team.slot_entry(slot),
-            "retiredAt": datetime.now(UTC)
-            .isoformat(timespec="seconds")
-            .replace("+00:00", "Z"),
+            "retiredAt": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "teardown": "pending",
         }
     )
     settings.atomic_json(private / "team" / RETIRED, rows)
+    return True
+
+
+def unnote_retiring(private: Path, uid: int) -> None:
+    """Drop a pending ledger entry if retirement was refused before termination."""
+    rows = retired_slots(private)
+    kept = [
+        r
+        for r in rows
+        if not (int(str(r["uid"])) == uid and r.get("teardown") == "pending")
+    ]
+    if len(kept) != len(rows):
+        settings.atomic_json(private / "team" / RETIRED, kept)
 
 
 def prune_stack(path: Path, names: list[str], volumes: list[str]) -> bool:
@@ -411,8 +413,7 @@ def deploy(  # noqa: PLR0913 -- the slot plus the placement it deploys
                 cwd=paperclip,
                 check=True,
                 stdout=sys.stderr,
-                # Initializing the named volume on disk/CPU contention can exceed 20s;
-                # keep this inside Waits.capacity's 2 * OVERHEAD allowance.
+                # Volume init under contention can exceed 20s; keep inside 2 * OVERHEAD.
                 timeout=install_time.remaining(install_time.OVERHEAD * 2),
             )
             waits = install_time.current()

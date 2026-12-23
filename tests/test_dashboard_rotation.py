@@ -49,6 +49,10 @@ def test_upgrade_rotates_once_and_repairs_split_pair(
         assert copy.stat().st_mode & 0o777 == 0o444
     with dashboard_lease.maintenance(tmp_path, tmp_path):
         assert fingerprint(key) == after
+        assert stop.call_args_list[-1].args == (tmp_path, 11001, "rm", "-f", "-s")
+    with dashboard_lease.maintenance(tmp_path, tmp_path, upgrade=False):
+        assert fingerprint(key) == after
+        assert stop.call_args_list[-1].args == (tmp_path, 11001, "rm", "-f", "-s")
     settings.atomic_text(key, "interrupted")
     with dashboard_lease.maintenance(tmp_path, tmp_path):
         assert after != fingerprint(key) == fingerprint(copy)

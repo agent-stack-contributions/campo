@@ -106,18 +106,18 @@ def maintenance(
             key = private / "team/secrets" / f"dashboard-{uid}"
             copy = key.with_suffix(".dashboard")
             deployed = f"slot-{uid}-dashboard" in dashboards
+            # Remove the stateless Dashboard container so recreating the worker
+            # never leaves it attached to a deleted network namespace, and so
+            # token rotation always mounts the replacement files.
+            if deployed:
+                compose(state, uid, "rm", "-f", "-s")
             if not upgrade or (
                 marker.is_file()
                 and key.is_file()
                 and copy.is_file()
                 and key.read_bytes() == copy.read_bytes()
             ):
-                if deployed:
-                    compose(state, uid, "stop")
                 continue
-            # A restart can keep the old file mounted after atomic replacement.
-            if deployed:
-                compose(state, uid, "rm", "-f", "-s")
             rotate(key)
         if uids and upgrade:
             # This records file replacement only. A failed deploy retries with this pair.
@@ -172,7 +172,9 @@ def replacing(
         time.monotonic() + install_time.remaining(install_time.current().capacity),
     ):
         if existing:
-            compose(state, uid, "stop")
+            # Remove the stateless Dashboard container so replacing the worker
+            # never leaves it attached to a deleted network namespace.
+            compose(state, uid, "rm", "-f", "-s")
         try:
             yield
         except BaseException:
@@ -347,6 +349,9 @@ WorkingDirectory={root}
 ExecStart=/usr/bin/python3 -m control_plane.sandbox.capacity {private} {state} sweep
 UMask=0077
 NoNewPrivileges=true
+# Pass the configured timeout to timer-triggered dashboard_lease.sweep() runs;
+# removing this silently falls back to the default stop timeout on slow hosts.
+Environment={install_time.ENV}={install_time.current().total}
 """
     # A failed start or killed waiter can leave a Dashboard behind. Allow about
     # 15 minutes after it becomes idle to avoid frequent Compose calls per slot.

@@ -140,10 +140,12 @@ def test_failed_replacement(tmp_path, monkeypatch, mode, existing, restart):
         dashboard_lease.replacing(tmp_path, tmp_path, 11001, existing=existing),
     ):
         raise RuntimeError("deploy failed")
-    expected = ["stop"] if existing else []
+    expected = ["rm"] if existing else []
     if restart:
         expected.append("up")
     assert [item.args[2] for item in run.call_args_list] == expected
+    if existing:
+        assert run.call_args_list[0].args == (tmp_path, 11001, "rm", "-f", "-s")
 
 
 def test_restart_timeout_preserves_deploy_failure(tmp_path, monkeypatch, capsys):
@@ -158,6 +160,7 @@ def test_restart_timeout_preserves_deploy_failure(tmp_path, monkeypatch, capsys)
     ):
         raise failure
     assert caught.value is failure
+    assert run.call_args_list[0].args == (tmp_path, 11001, "rm", "-f", "-s")
     assert "Could not restart Dashboard for slot-11001" in capsys.readouterr().err
 
 
@@ -185,3 +188,11 @@ def test_stop_idle_exits_when_dashboard_service_removed(tmp_path, monkeypatch, w
     monkeypatch.setattr(dashboard_lease, "GRACE", 0)
     dashboard_lease.stop_idle(tmp_path, tmp_path, 11001, wait=wait)
     run.assert_not_called()
+
+
+def test_sweep_units_passes_install_timeout(tmp_path, monkeypatch):
+    from control_plane.sandbox import install_time
+
+    monkeypatch.setenv(install_time.ENV, "2400")
+    sweep, _timer = dashboard_lease.sweep_units(tmp_path, tmp_path, tmp_path)
+    assert f"Environment={install_time.ENV}=2400" in sweep
