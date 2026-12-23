@@ -9,7 +9,6 @@
   separateMajorMinor: false,
   // Most malicious releases are found and withdrawn within a few days.
   minimumReleaseAge: "3 days",
-  dependencyDashboard: { enabled: false },
   customManagers: [
     {
       // GitHub's own lookup needs a token. Reading the release tags with Git does not.

@@ -51,9 +51,15 @@ a stale entry) and 3 means the environment is unusable. Exit 3 never produces re
 
 The version of one tool appears in more than one place: the requirements, a lock file,
 the check image pin and sometimes a test. An update must change them in one pull
-request. [Renovate](https://docs.renovatebot.com/) chooses the versions once a week,
-following the rules in `.github/renovate.json5`. The maintainer's own job then does the
-steps that need more than a version change:
+request. `.github/renovate.json5` holds the rules that let
+[Renovate](https://docs.renovatebot.com/) choose the versions together.
+
+The maintainer runs the weekly Renovate job on their own machines, outside this
+repository. Until its first pull request has worked, Dependabot keeps opening its own
+version updates.
+
+After Renovate has changed the versions, the job does the steps that need more than
+that:
 
 1. Copy new action commits to the other files that name them.
 2. Rebuild the check image, format the repository with the new tools and refresh
@@ -65,7 +71,7 @@ finds problems in the Campo code, the job leaves that tool out and gives the age
 a task with the errors. The version follows once their fix is on `main`.
 
 To hold a version back, add a rule with the reason to `.github/renovate.json5`.
-Dependabot still opens pull requests for security problems.
+Dependabot opens pull requests for security problems in either case.
 
 ## What must pass
 
