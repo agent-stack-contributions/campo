@@ -19,7 +19,9 @@ The owner must approve the first public release.
   files and relay configs, and keeps the `slot-<uid>-store` profile archive for audit
   (remove it manually with `docker volume rm campo-sandbox-paperclip_slot-<uid>-store`
   after exporting if no longer needed). Later hires can reuse the freed ports, never the
-  slot UID, and re-running `staff remove` is safe.
+  slot UID, and re-running `staff remove` is safe. Campo stops offering the slot before
+  it deletes anything. If a new hire already claimed the slot, Campo keeps it and says
+  so.
 - Stop `campo sandbox staff add` from holding the deployment lock while Paperclip
   prepares the new worker. Before, a hire waited five minutes and then failed because
   the capacity service needed the same lock.

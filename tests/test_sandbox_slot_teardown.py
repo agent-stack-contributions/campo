@@ -16,6 +16,11 @@ from control_plane.sandbox import (
 )
 
 
+@pytest.fixture(autouse=True)
+def no_claim_wait(monkeypatch):
+    monkeypatch.setattr(teardown, "CLAIM_SECONDS", 0)
+
+
 def test_remove_refuses_and_rolls_back_when_a_volume_cannot_be_removed(
     tmp_path, monkeypatch
 ):

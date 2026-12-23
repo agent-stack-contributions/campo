@@ -1452,9 +1452,11 @@ another teammate first. Campo waits for the agent to reach `terminated`, then st
 removes the retired slot's containers, Compose entries, runtime volumes (`supervisor`
 and `relay-sockets`), token files and relay configs while keeping the `slot-<uid>-store`
 profile archive for audit. A later hire can reuse the freed ports, never the slot UID,
-and running `staff remove` again finishes cleanly without touching other slots.
-Paperclip's `terminating` phase revokes the Forgejo token and retires the Hermes
-profile. See [Staffing contract](staffing.md) for the full rules.
+and running `staff remove` again finishes cleanly without touching other slots. If a new
+hire claimed the slot before Campo could remove it, Campo deletes nothing and names the
+slot. It then goes away when you remove that worker. Paperclip's `terminating` phase
+revokes the Forgejo token and retires the Hermes profile. See
+[Staffing contract](staffing.md) for the full rules.
 
 ## Staffing and saved state
 

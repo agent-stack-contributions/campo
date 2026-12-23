@@ -13,10 +13,16 @@ from control_plane.sandbox import (
     staff,
     staffing,
     team,
+    teardown,
     worker_limits,
 )
 
 REVIEWER = "1f0a3890-969d-34a2-0595-0d3cac28b2fd"
+
+
+@pytest.fixture(autouse=True)
+def no_claim_wait(monkeypatch):
+    monkeypatch.setattr(teardown, "CLAIM_SECONDS", 0)
 
 
 class FakePaperclip(services.Api):
@@ -148,7 +154,7 @@ def test_remove_tears_down_the_retired_worker_slot_once_and_is_idempotent(  # no
     assert not (secrets / "dashboard-11001.dashboard").exists()
     assert capacity.retired_slot(private, "worker") == 11001
     assert [
-        capacity.slot_uid(row) for row in team.entries(directory, team.REGISTRY)
+        teardown.slot_uid(row) for row in team.entries(directory, team.REGISTRY)
     ] == [11002]
     assert (
         capacity.next_slot(
@@ -202,11 +208,12 @@ def test_remove_refreshes_the_hire_policy_for_the_retired_slot(tmp_path, monkeyp
         ),
     )
     monkeypatch.setattr(team, "paperclip_owner", lambda directory, managed: api)
-    monkeypatch.setattr(
-        staffing,
-        "retire",
-        lambda *args, **kwargs: {"agent": {"id": REVIEWER}, "revoked": 0},
-    )
+
+    def retire(*args, **kwargs):
+        worker["lifecycleState"] = "terminated"
+        return {"agent": {"id": REVIEWER}, "revoked": 0}
+
+    monkeypatch.setattr(staffing, "retire", retire)
     ran = []
 
     def run(command, **kwargs):

@@ -1,16 +1,24 @@
 """Rollback helpers and volume removal for a retired sandbox slot."""
 
+import json
 import os
 import subprocess
-from collections.abc import Iterable
+import time
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
-from control_plane.sandbox import install_time
+from control_plane.sandbox import install_time, settings, team
 
 # Docker stops each container with its own 10 s grace period; a research slot
 # has four containers (worker, Dashboard and two relay halves), so allow twice
 # the install wait before treating a teardown as stuck.
 TEARDOWN_SECONDS = install_time.OVERHEAD * 2
+
+# Paperclip reads the slot list and then books a port in one short database
+# transaction. Wait this long after withdrawing a slot so that a booking that read
+# the old list shows up before the check. If a booking ever takes longer, the
+# teardown could delete the slot of a new worker.
+CLAIM_SECONDS = 5
 
 Snapshot = dict[Path, tuple[bytes, int] | None]
 
@@ -45,6 +53,41 @@ def restore(saved: Snapshot) -> None:
             temporary.replace(path)
         finally:
             temporary.unlink(missing_ok=True)
+
+
+def slot_uid(row: dict[str, object]) -> int | None:
+    """The user ID a saved runtime or hire-policy slot entry reserves."""
+    name = Path(str(row.get("adminTokenFile", ""))).name
+    suffix = name.removeprefix("dashboard-")
+    return int(suffix) if suffix.isdecimal() else None
+
+
+def withdraw(directory: Path, uid: int, in_use: Callable[[int], bool]) -> None:
+    """Take a retired slot off the hire list, then refuse if a new worker has it.
+
+    Paperclip treats the port as free as soon as the old agent is terminated, so a
+    hire can claim the slot before its teardown starts or after one failed.
+    """
+    registered = team.entries(directory, team.REGISTRY)
+    policy_path = directory / team.POLICY
+    policy = json.loads(policy_path.read_text()) if policy_path.is_file() else {}
+    offered = [*registered, *policy.get("slots", [])]
+    ports = {int(str(row["port"])) for row in offered if slot_uid(row) == uid}
+    settings.atomic_json(
+        directory / team.REGISTRY, [row for row in registered if slot_uid(row) != uid]
+    )
+    if policy:
+        policy["slots"] = [
+            row for row in policy.get("slots", []) if slot_uid(row) != uid
+        ]
+        settings.atomic_json(policy_path, policy)
+    if ports:
+        time.sleep(CLAIM_SECONDS)
+    if any(in_use(port) for port in ports):
+        raise RuntimeError(
+            f"a new worker already uses slot-{uid}, so Campo deleted nothing. "
+            "The slot goes away when that worker is removed."
+        )
 
 
 def remove_volumes(names: list[str]) -> None:

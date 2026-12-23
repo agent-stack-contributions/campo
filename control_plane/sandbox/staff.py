@@ -119,12 +119,23 @@ def _rollback_pending(api: Api, private: Path, agent_id: str, uid: int) -> None:
         capacity.unnote_retiring(private, uid)
 
 
+def slot_in_use(api: Api, company: str, port: int) -> bool:
+    """Whether an agent that isn't terminated is bound to this gateway port."""
+    return any(
+        row.get("lifecycleState") != "terminated"
+        and urlparse(str((row.get("adapterConfig") or {}).get("apiBaseUrl") or "")).port
+        == port
+        for row in api.call(f"/api/companies/{company}/agents")
+    )
+
+
 def removing(api: Api, directory: Path, company: str, request: dict[str, Any]) -> str:
     """`staff remove`: retire the identity, wait for `terminated`, tear down its slot."""
     identity = staffing.slug(request["identity"], "A staffing identity")
     # One locked step covers recording the slot, Paperclip retirement and the
-    # teardown so a concurrent hire cannot see the old registry without its
-    # containers, and the lock is re-entrant for capacity.retire.
+    # teardown, so no other Campo command changes the slots meanwhile. The lock is
+    # re-entrant for capacity.retire. It does not stop a hire from claiming a free
+    # slot, because Paperclip books slots itself. slot_in_use covers that case.
     with team.deployment_lock(directory.parent):
         agents = api.call(f"/api/companies/{company}/agents")
         live = [
@@ -188,7 +199,12 @@ def removing(api: Api, directory: Path, company: str, request: dict[str, Any]) -
             return answer
         state = directory.parent.parent / "stack"
         try:
-            capacity.retire(directory.parent, state, uid)
+            capacity.retire(
+                directory.parent,
+                state,
+                uid,
+                in_use=lambda port: slot_in_use(api, company, port),
+            )
         except (
             OSError,
             RuntimeError,

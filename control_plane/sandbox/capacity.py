@@ -6,7 +6,7 @@ import os
 import subprocess
 import sys
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -133,13 +133,6 @@ def slot_service_names(uid: int) -> list[str]:
     ]
 
 
-def slot_uid(row: dict[str, object]) -> int | None:
-    """The user ID a saved runtime or hire-policy slot entry reserves."""
-    name = Path(str(row.get("adminTokenFile", ""))).name
-    suffix = name.removeprefix("dashboard-")
-    return int(suffix) if suffix.isdecimal() else None
-
-
 def defined_services(text: str, names: list[str]) -> list[str]:
     """The names a saved Compose document still defines, in stable order."""
     if not text.strip():
@@ -224,12 +217,18 @@ def prune_stack(path: Path, names: list[str], volumes: list[str]) -> bool:
     return changed
 
 
-def forget_slot(private: Path, state: Path, uid: int) -> str:  # noqa: C901 -- one ordered rollback-safe teardown
+def forget_slot(
+    private: Path,
+    state: Path,
+    uid: int,
+    in_use: Callable[[int], bool] = lambda port: False,
+) -> str:
     """Stop and remove one retired worker's slot through the saved stack.
 
     Drops containers, Compose entries, supervisor and relay socket volumes,
     tokens, and relay configs while keeping `slot-N-store` for audit and the
     UID in the retirement ledger. Every command targets only this UID.
+    `in_use` tells whether a live agent already claimed the freed gateway port.
     """
     if uid < team.FIRST_UID:
         raise ValueError(f"Refusing to remove unowned slot user ID {uid}.")
@@ -278,6 +277,7 @@ def forget_slot(private: Path, state: Path, uid: int) -> str:  # noqa: C901 -- o
             ]
             saved = teardown.snapshot(mutable)
             try:
+                teardown.withdraw(directory, uid, in_use)
                 if deployed:
                     subprocess.run(  # noqa: S603 -- only the sandbox operator's fixed Compose files
                         [
@@ -301,18 +301,6 @@ def forget_slot(private: Path, state: Path, uid: int) -> str:  # noqa: C901 -- o
                 )
                 for path in (*secret_paths, *configs):
                     path.unlink(missing_ok=True)
-                registered = team.entries(directory, team.REGISTRY)
-                kept = [row for row in registered if slot_uid(row) != uid]
-                if len(kept) != len(registered):
-                    settings.atomic_json(directory / team.REGISTRY, kept)
-                # Refresh the hire policy so Paperclip stops offering the retired
-                # slot and drops its dashboard secret reference.
-                if policy_path.is_file():
-                    policy = json.loads(policy_path.read_text())
-                    policy["slots"] = [
-                        row for row in policy.get("slots", []) if slot_uid(row) != uid
-                    ]
-                    settings.atomic_json(policy_path, policy)
                 # A removed UID must not keep a research-zone placement that a
                 # later worker reusing its ports would inherit.
                 placed = zone_placement.zones(directory)
@@ -323,6 +311,9 @@ def forget_slot(private: Path, state: Path, uid: int) -> str:  # noqa: C901 -- o
                         {str(key): placed[key] for key in sorted(placed)},
                     )
             except Exception:
+                # Put the slot back on the hire list too. Otherwise the next hire
+                # would get its ports while leftover containers may still hold
+                # them. A retry checks `in_use` again before it deletes anything.
                 teardown.restore(saved)
                 raise
             entry["teardown"] = "done"
