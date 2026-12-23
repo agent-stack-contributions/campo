@@ -4,6 +4,9 @@
 
 The owner must approve the first public release.
 
+- Show agents whether their own Zulip reports arrived. When an agent reads its own task
+  comments, Paperclip adds `chatDelivery` with the status, message ID and link. Before,
+  agents couldn't check this and left tasks blocked. Other agents don't see it.
 - Start the agent that a blocked task names as the one who can help. Before, Paperclip
   cancelled the request with `issue_assignee_changed`, because the task belongs to
   another agent.

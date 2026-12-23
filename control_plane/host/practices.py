@@ -100,6 +100,12 @@ Prefer your role-scoped `paperclip` MCP tools when enabled; otherwise call the n
   1. Confirm the request is actionable rather than open brainstorming, then perform the requested create, comment, reassign, or status update directly without unnecessary confirmation prompts.
   2. Search existing open issues for an `Origin: Zulip #<stream> > <topic>` marker first so retried chat messages do not create duplicate tasks.
   3. Record `Origin: Zulip #<stream> > <topic> (msg <id>, <url>)` in the issue body and post results back to that Zulip topic.
+- To check that your comment reached Zulip, read it back (`paperclipGetComment` or `GET $PAPERCLIP_API_URL/api/issues/{issueId}/comments/{commentId}`) and look at `chatDelivery`:
+  - `delivered`: the message arrived. Use its `messageId` and `url` as evidence and finish the task.
+  - `pending`: Paperclip is still sending it. Paperclip retries on its own, so don't post it again.
+  - `unknown`: the message may have arrived. Don't post it again; ask a human to check the topic.
+  - `failed`: the message didn't fully arrive. Report that on the task.
+  - `null`: Paperclip didn't send this comment to Zulip.
 - Common REST operations:
   - Read an issue: `GET $PAPERCLIP_API_URL/api/issues/{issueId}`
   - Post a status comment: `POST $PAPERCLIP_API_URL/api/issues/{issueId}/comments` with `{"body": "..."}`
