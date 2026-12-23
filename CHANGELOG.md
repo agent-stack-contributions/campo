@@ -4,6 +4,8 @@
 
 The owner must approve the first public release.
 
+- Fix `campo sandbox apply` for sandboxes with parked workers. Before, the update
+  stopped with `store-1 exited (0)` and Campo restored the previous sandbox.
 - Start the agent that a blocked task names as the one who can help. Before, Paperclip
   cancelled the request with `issue_assignee_changed`, because the task belongs to
   another agent.

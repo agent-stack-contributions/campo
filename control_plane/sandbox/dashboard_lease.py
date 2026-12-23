@@ -320,12 +320,17 @@ def dashboard_settings(mode: str) -> dict[str, Any]:
 def render_profiles(path: Path, workers: list[str], parked: set[str]) -> dict[str, Any]:
     overlay: dict[str, Any] = json.loads(path.read_text())
     for name in workers:
-        worker = overlay["services"].get(name)
-        if worker is not None:
+        # Park the volume setup step too. `docker compose up --wait` accepts its
+        # normal exit only while a started service depends on it, so on its own
+        # it would fail the whole apply.
+        for service in (name, f"{name}-store"):
+            definition = overlay["services"].get(service)
+            if definition is None:
+                continue
             if name in parked:
-                worker["profiles"] = ["parked"]
-            elif worker.get("profiles") == ["parked"]:
-                del worker["profiles"]
+                definition["profiles"] = ["parked"]
+            elif definition.get("profiles") == ["parked"]:
+                del definition["profiles"]
     return overlay
 
 
