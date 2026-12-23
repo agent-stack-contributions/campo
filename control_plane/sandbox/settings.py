@@ -26,7 +26,8 @@ from control_plane.common.yaml_io import (
 
 atomic_text = atomic_write_text
 
-DEFAULT_VM = {"cpus": 3, "memory_gib": 8, "disk_gib": 64, "base": None}
+# Values are mixed: sizes are integers, `base` is an image path or None.
+DEFAULT_VM: dict[str, Any] = {"cpus": 3, "memory_gib": 8, "disk_gib": 64, "base": None}
 
 
 def revision(value: object) -> str:
