@@ -313,3 +313,20 @@ def test_left_off_default_wakes_parked_workers(tmp_path, monkeypatch):
     monkeypatch.setattr(dashboard_lease, "clear_profiles_and_wake", wake)
     worker_parking.finish(tmp_path, worker_parking.parse({}, 16, managed=True))
     wake.assert_called_once_with(tmp_path, install.STATE)
+
+
+@pytest.mark.parametrize("failure", ["require_image", "backfill"])
+@pytest.mark.parametrize("wakes", [True, False])
+def test_failed_turn_on_wakes_parked_workers(marker, monkeypatch, failure, wakes):
+    private = marker.parent.parent
+    worker_runtime.mark(private, SLOT[0], stopped=True)
+    for step in ("require_image", "backfill"):
+        error = RuntimeError("setup failed") if step == failure else None
+        monkeypatch.setattr(worker_parking, step, Mock(side_effect=error))
+    # A second failure must not hide the first one.
+    wake = Mock(side_effect=None if wakes else RuntimeError("Could not wake slot"))
+    monkeypatch.setattr(dashboard_lease, "clear_profiles_and_wake", wake)
+    with pytest.raises(RuntimeError, match="setup failed"):
+        worker_parking.finish(private, {"worker_parking": ON})
+    wake.assert_called_once_with(private, install.STATE)
+    assert not json.loads(marker.read_text())["enabled"]

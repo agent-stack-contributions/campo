@@ -151,6 +151,23 @@ def prepare(private: Path, state: Path, request: dict[str, Any]) -> None:
         dashboard_lease.clear_profiles_and_wake(private, state)
 
 
+def turn_on(private: Path, request: dict[str, Any], policy: dict[str, Any]) -> bool:
+    try:
+        require_image()
+    except RuntimeError as error:
+        if not request["worker_parking"].get(AUTOMATIC):
+            raise
+        print(
+            f"WARNING: worker parking is left off: {error}. Workers stay running. "
+            "Apply again with a matching Paperclip build to turn it on.",
+            file=sys.stderr,
+        )
+        return False
+    backfill(private)
+    refresh(private, policy=policy)
+    return True
+
+
 def finish(private: Path, request: dict[str, Any]) -> None:
     from control_plane.sandbox import install
 
@@ -161,20 +178,22 @@ def finish(private: Path, request: dict[str, Any]) -> None:
         return
     policy = guest_policy(request)
     refresh(private, policy=policy | {"enabled": False})
-    if policy["enabled"] and approvals.mode(private) == "off":
+    if not policy["enabled"] or approvals.mode(private) != "off":
+        return
+
+    def wake_parked() -> None:
+        # With parking off, nothing else wakes workers that an earlier apply parked.
+        if (directory / worker_runtime.STATE).exists():
+            dashboard_lease.clear_profiles_and_wake(private, install.STATE)
+
+    try:
+        turned_on = turn_on(private, request, policy)
+    except Exception:
         try:
-            require_image()
-        except RuntimeError as error:
-            if not request["worker_parking"].get(AUTOMATIC):
-                raise
-            print(
-                f"WARNING: worker parking is left off: {error}. Workers stay running. "
-                "Apply again with a matching Paperclip build to turn it on.",
-                file=sys.stderr,
-            )
-            # Nothing would wake workers that an earlier apply parked.
-            if (directory / worker_runtime.STATE).exists():
-                dashboard_lease.clear_profiles_and_wake(private, install.STATE)
-            return
-        backfill(private)
-        refresh(private, policy=policy)
+            wake_parked()
+        except Exception as error:
+            # The first error is the one to repair, so it must stay the result.
+            print(f"WARNING: {error}. Apply again to wake it.", file=sys.stderr)
+        raise
+    if not turned_on:
+        wake_parked()
