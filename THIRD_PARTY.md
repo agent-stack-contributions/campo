@@ -26,8 +26,8 @@ Don't redistribute subscription credentials or model weights. External harness
 integrations don't grant rights to ship their binaries. Review container layers and
 transitive packages with their own license and dependency inventories.
 
-Core CI uses `jlumbroso/free-disk-space` v1.3.1 at
-`54081f138730dfa15788a46383842cd2f914a1be` (MIT). It acts on a fresh disposable runner.
+Core CI uses `jlumbroso/free-disk-space` v2.0.0 at
+`ceedf095f4ec1a097402bc6bd80831f2e1a6fde6` (MIT). It acts on a fresh disposable runner.
 It doesn't remove Docker images, Python tools or swap, and never acts on deployment
 hosts.
 

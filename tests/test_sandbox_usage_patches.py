@@ -10,7 +10,7 @@ VARIANTS = (("baseline", "managed"), ("baseline", "managed", "reporting-line"))
 
 
 @pytest.mark.parametrize(
-    ("series", "variants"), zip(cache.PATCH_SERIES, VARIANTS, strict=True)
+    ("series", "variants"), list(zip(cache.PATCH_SERIES, VARIANTS, strict=True))
 )
 def test_series_lists_every_patch_once_with_valid_variants(series, variants):
     path = install.ROOT / series
