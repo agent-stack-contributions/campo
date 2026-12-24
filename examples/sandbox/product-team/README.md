@@ -26,9 +26,9 @@ Usability Reviewer's report. Once it finds what you find, check milestones inste
    cp -R examples/sandbox/product-team "$HOME/.config/campo/sandboxes/product-team"
    ```
 
-2. Set the models in `sandbox.yml`. The file expects two
-   [host connections](../../../docs/sandbox.md#choose-models-for-your-team), `codex` and
-   `claude`. With one provider, use its connection for both entries.
+2. [Choose the models](#choose-the-models) and set them in `sandbox.yml`. The file
+   expects two [host connections](../../../docs/sandbox.md#choose-models-for-your-team),
+   `codex` and `claude`. With one provider, use its connection for both entries.
 3. Edit the instructions in `team/agents/` if you want to change the team. Do it before
    the first apply: Campo hires the team once and refuses a changed team afterward.
 4. Apply the settings and import your repository. The import hires the team.
@@ -39,6 +39,39 @@ Usability Reviewer's report. Once it finds what you find, check milestones inste
    ```
 
 5. Fill in [`brief.md`](brief.md) and give it to the lead as the first task.
+
+## Choose the models
+
+Campo can rank models for each role from public benchmarks. Run this in your Campo
+checkout on a computer with internet access:
+
+```sh
+./campo advisory priors fetch --out priors-snapshot.json
+./campo advisory priors show priors-snapshot.json --role designer
+```
+
+Use these names for `--role`:
+
+| Agent              | `--role`             |
+| ------------------ | -------------------- |
+| Product Lead       | `lead`               |
+| Designer           | `designer`           |
+| Engineer           | `engineering`        |
+| Reviewer           | `reviewer`           |
+| Usability Reviewer | `usability-reviewer` |
+
+1. Choose the Designer and the Engineer first. They make what the others check.
+2. Then choose each reviewer from a different provider than the agent whose work it
+   checks: the Reviewer from another provider than the Engineer, and the Usability
+   Reviewer from another provider than the Designer. Models from one provider tend to
+   miss the same problems. A slightly lower rank is a fair price for that.
+3. Take only models that your connections offer. Add an entry under `models` for each
+   one and assign it under `agent_models`. Agents you don't list use `default_model`.
+
+Add `--frontier-only` to see only models that no cheaper model beats. The ranking is a
+starting point. No public benchmark tests usability reviews, and most design benchmarks
+tried only the highest effort. Your own first tasks tell you more. See
+[External benchmark mixes](../../../docs/advisory.md#external-benchmark-mixes).
 
 ## Choose the size of the team
 

@@ -116,3 +116,69 @@ mixtures:
       aa-critpt-v2-hard:12,aa-scicode:10,aa-omniscience-v1-1-science:10,\
       aa-artificial-analysis-long-context-reasoning:8,aa-gdp-pdf:8\
       %7Cstrict=55%7Cvar=best%7Cafter=2025-11-24"
+
+  product-design:
+    name: Campo Product Design
+    roles:
+      - designer
+    # Blind votes on working web apps carry most of the weight, from users (arena-webdev)
+    # and professional designers (frontier-design). vals-vibe-code checks that the result
+    # works, arena-agent that the model holds up in long sessions, and arena-vision that it
+    # understands a screen it is shown. No benchmark here covers the words in a product.
+    # Left out on purpose (Priors data of 2026-12-24):
+    # - arena-image-to-webdev and arena-webdev-react rank models almost exactly like
+    #   arena-webdev (rank correlation 0.98 and higher), so they would count it twice.
+    # - frontier-design-critique also follows frontier-design (0.89) and has 22 models.
+    # - frontier-design-slop: Priors does turn "lower is better" around, but models that
+    #   designers rate badly can look least AI-made, so it would lift weak designers.
+    # - tastebench-visual-design-web-apps has 8 models.
+    # Strictness 60 keeps new models that have user votes but no designer votes yet; 70
+    # drops them. 50 would rank a model on arena-webdev and one smaller benchmark alone.
+    # Most design results exist at one effort only, usually max. Priors often counts them
+    # as measured for the model's other efforts too, so use this mix to choose a model
+    # and not to choose between its efforts.
+    strictness: 60
+    weights:
+      arena-webdev: 35
+      frontier-design: 25
+      vals-vibe-code-v1-1-1: 15
+      arena-agent: 15
+      arena-vision: 10
+    builder_url: "https://mypriors.com/builder?i=Campo+Product+Design%7C\
+      arena-webdev:35,frontier-design:25,vals-vibe-code-v1-1-1:15,\
+      arena-agent:15,arena-vision:10\
+      %7Cstrict=60%7Cvar=best%7Cafter=2025-11-24"
+
+  usability-review:
+    name: Campo Usability Review
+    roles:
+      - usability-reviewer
+    # No benchmark measures usability reviews, so this mix is indirect evidence: seeing
+    # what is on a screen (aa-gdp-pdf, roboflow-visual-reasoning, arena-vision), judging
+    # what people would do (humanitys-sixth-sense), working through an app in a long
+    # session (arena-agent) and not inventing problems (aa-omniscience-v1-1).
+    # It is separate from product-design because building a good screen and reading one
+    # are different skills: arena-webdev and arena-vision agree only moderately (rank
+    # correlation 0.52).
+    # Left out on purpose (Priors data of 2026-12-24):
+    # - frontier-design-critique scores the sites a model builds, not its critique.
+    # - osworld-verified fits best by topic but has none of the current top models.
+    # - vals-cua-bench has 9 models and tests commercial video games.
+    # - aa-ifbench has none of the current top models, so it would add only estimates.
+    # Strictness 60 is just high enough that a model needs a result on at least one of
+    # the three benchmarks with plain images (the other three add up to 55). 70 drops
+    # some of the newest models.
+    # aa-gdp-pdf, aa-omniscience-v1-1 and roboflow-visual-reasoning test several efforts,
+    # so this mix says more about effort than product-design does.
+    strictness: 60
+    weights:
+      aa-gdp-pdf: 20
+      arena-agent: 20
+      roboflow-visual-reasoning: 20
+      arena-vision: 15
+      aa-omniscience-v1-1: 15
+      humanitys-sixth-sense: 10
+    builder_url: "https://mypriors.com/builder?i=Campo+Usability+Review%7C\
+      aa-gdp-pdf:20,arena-agent:20,roboflow-visual-reasoning:20,\
+      arena-vision:15,aa-omniscience-v1-1:15,humanitys-sixth-sense:10\
+      %7Cstrict=60%7Cvar=best%7Cafter=2025-11-24"
