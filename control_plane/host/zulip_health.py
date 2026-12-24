@@ -4,14 +4,37 @@ from __future__ import annotations
 
 import json
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any
 
-_SSO_REDIRECT_MARKERS = (
-    "cloudflareaccess.com",
-    "/cdn-cgi/access/login",
-    "accounts.google.com",
-)
+_SSO_ALLOWED_HOSTS = ("cloudflareaccess.com", "accounts.google.com")
+_CF_ACCESS_LOGIN_PATH = "/cdn-cgi/access/login"
+
+
+def _header_values(headers: Any, name: str) -> list[str]:
+    """Return every lowercased value for `name`, preserving repeated headers."""
+    get_all = getattr(headers, "get_all", None)
+    if callable(get_all):
+        raw = get_all(name) or []
+        return [str(v).lower() for v in raw]
+    target = name.lower()
+    return [str(v).lower() for k, v in headers.items() if str(k).lower() == target]
+
+
+def _is_sso_location(location: str) -> bool:
+    """Return True only for relative Access login paths or exact HTTPS SSO hosts."""
+    parsed = urllib.parse.urlparse(location.strip())
+    if parsed.scheme == "" and parsed.netloc == "":
+        return parsed.path.startswith(_CF_ACCESS_LOGIN_PATH)
+    if parsed.scheme != "https":
+        return False
+    if parsed.path.startswith(_CF_ACCESS_LOGIN_PATH):
+        return True
+    host = (parsed.hostname or "").lower()
+    return any(
+        host == domain or host.endswith(f".{domain}") for domain in _SSO_ALLOWED_HOSTS
+    )
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -42,16 +65,16 @@ def is_sso_gate(status: int, headers: Any) -> bool:
     """
     if headers is None:
         return False
-    lower = {str(k).lower(): str(v).lower() for k, v in headers.items()}
-    if status in (401, 403) and (
-        "cf-access-domain" in lower
-        or "cloudflareaccess" in lower.get("www-authenticate", "")
-    ):
-        return True
-    location = lower.get("location", "")
-    return status in (301, 302, 303, 307, 308, 401, 403) and any(
-        marker in location for marker in _SSO_REDIRECT_MARKERS
-    )
+    if status in (401, 403):
+        if any(v.strip() for v in _header_values(headers, "cf-access-domain")):
+            return True
+        if any(
+            "cloudflareaccess" in v for v in _header_values(headers, "www-authenticate")
+        ):
+            return True
+    if status not in (301, 302, 303, 307, 308, 401, 403):
+        return False
+    return any(_is_sso_location(loc) for loc in _header_values(headers, "location"))
 
 
 def zulip_server_health(url: str, *, timeout: float = 3.0) -> tuple[bool, str]:

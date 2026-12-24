@@ -209,6 +209,10 @@ def parse_zulip_config(raw: Any) -> ZulipConfig:
         if data.get("internal_url") is not None
         else None
     )
+    if internal_url is not None and ingress != "paperclip":
+        raise ValueError(
+            "zulip.internal_url is only supported when zulip.ingress is paperclip"
+        )
     return ZulipConfig(
         enabled=True,
         ingress=ingress,
