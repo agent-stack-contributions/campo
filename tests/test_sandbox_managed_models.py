@@ -206,3 +206,37 @@ def test_reconcile_skips_paused_managed_profile_until_resumed(tmp_path, monkeypa
     paused["status"] = "idle"
     managed_models.reconcile(directory, {"companyId": "c"}, api, default_changed=True)
     assert dashboard.writes(docker)[-1]["config"]["model"]["default"] == "review-model"
+
+
+def test_reconcile_continues_past_not_ready_identity_and_reports_it(
+    tmp_path, monkeypatch
+):
+    routes = {
+        "default": {"name": "local", "port": 11434},
+        "review": {"name": "review-model", "port": 4000},
+    }
+    directory = team_directory(tmp_path, routes, {}, {})
+    (directory / team.POLICY).write_text('{"companyId": "c"}')
+    pending = managed(
+        "pending-id",
+        "Pending",
+        metadata={"campoModel": "review"},
+        lifecycleState="preparing",
+    )
+    ready = managed("ready-id", "Ready", metadata={"campoModel": "review"})
+    api = Mock()
+    api.call.return_value = [pending, ready]
+    docker = dashboard.install(monkeypatch, managed_models)
+
+    with pytest.raises(RuntimeError, match=r"Pending.*become ready"):
+        managed_models.reconcile(
+            directory, {"companyId": "c"}, api, default_changed=True
+        )
+
+    # The ready identity after the not-ready one is still reconciled.
+    writes = dashboard.writes(docker)
+    assert [write["profile"] for write in writes] == ["paperclip-ready-id"]
+    assert writes[-1]["config"]["model"]["default"] == "review-model"
+    applied = json.loads((directory / "managed-models.json").read_text())
+    assert applied["ready-id"]
+    assert "pending-id" not in applied
