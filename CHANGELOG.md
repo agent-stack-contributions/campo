@@ -4,6 +4,11 @@
 
 The owner must approve the first public release.
 
+- Compare models for a designer and a usability reviewer with
+  `campo advisory priors show SNAPSHOT --role designer` or `--role usability-reviewer`.
+  Fetch a new snapshot first; older ones don't have these roles. The
+  [product team example](examples/sandbox/product-team/README.md#choose-the-models)
+  shows how to choose models for all five roles.
 - Check JavaScript and TypeScript projects as well as Python ones. Set `LOCK` to your
   `package-lock.json` in the project workflow. Every package must come from the npm
   registry with a SHA-512 hash. The check starts no database server; the project starter

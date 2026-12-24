@@ -243,10 +243,10 @@ stops with an error instead of looping or returning a partial result.
 ## External benchmark mixes
 
 Public benchmarks act as a starting prior before a role accumulates live site deliveries
-in Campo. Because software coding, architecture review, enterprise operations, and data
-science favor different models and reasoning effort levels, Campo stores four separate
-role mixes in `config/catalog/role-mixtures.yml` alongside the JSON schema
-`config/schemas/role-mixtures.schema.json`:
+in Campo. Because software coding, architecture review, enterprise operations, data
+science, design, and usability review favor different models and reasoning effort
+levels, Campo stores six separate role mixes in `config/catalog/role-mixtures.yml`
+alongside the JSON schema `config/schemas/role-mixtures.schema.json`:
 
 - `engineering` (`engineering`): repository coding, terminal engineering, behavior
   tests, long context, and strict instruction following.
@@ -256,6 +256,16 @@ role mixes in `config/catalog/role-mixtures.yml` alongside the JSON schema
   complex PDFs, real deliverables, and instruction following.
 - `data-science-research` (`data-science`, `research`): scientific terminal workflows,
   data analysis, hard math and science reasoning, and long documents.
+- `product-design` (`designer`): blind votes by users and professional designers on
+  working web apps, plus whether the app works, long agent sessions, and reading images.
+- `usability-review` (`usability-reviewer`): reading screens and documents, judging what
+  people would do, long agent sessions, and not inventing facts.
+
+Two limits apply to the newer mixes. Most design benchmarks tested a model at a single
+effort level, so use `product-design` to choose a model, not its effort. No public
+benchmark measures usability reviews, so `usability-review` is indirect evidence.
+Compare the agent's first reports with what you find yourself. The catalog file explains
+each weight and which benchmarks it leaves out.
 
 Each mix ranks `(model, reasoning_effort)` variants by subscription cost per task rather
 than raw token prices. Open and inspect a mix on Priors through its `builder_url` when

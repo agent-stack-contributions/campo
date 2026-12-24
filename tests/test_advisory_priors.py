@@ -252,6 +252,45 @@ def test_show_filters_by_role_or_mixture_offline(
     assert "alt-model@low" not in text_out
 
 
+def test_show_finds_design_and_usability_mixtures_of_shipped_catalog(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ranked_weights: dict[str, dict[str, int]] = {}
+
+    class FakeClient:
+        def __init__(self, origin: str, **kwargs: Any) -> None:
+            pass
+
+        def call(self, path: str, body: Any = None, method: str | None = None) -> Any:
+            if path == "/api/tools/data_status":
+                return {"date": "2026-12-24"}
+            index = body["index"]
+            ranked_weights[index["name"]] = index["weights"]
+            return {
+                "settings": {"costBasis": index["costBasis"]},
+                "rows": [_fake_rank_row(1, "some-model@max", 80.0, 0.1)],
+            }
+
+    monkeypatch.setattr(priors, "JsonClient", FakeClient)
+    snap_path = tmp_path / "snap.json"
+    priors.write_snapshot(snap_path, priors.fetch_snapshot(top=5))
+
+    for role, slug, name, benchmark in (
+        ("designer", "product-design", "Campo Product Design", "frontier-design"),
+        (
+            "usability-reviewer",
+            "usability-review",
+            "Campo Usability Review",
+            "roboflow-visual-reasoning",
+        ),
+    ):
+        assert benchmark in ranked_weights[name]
+        cli.main(["priors", "show", str(snap_path), "--role", role])
+        shown = capsys.readouterr().out
+        assert f"[{slug}]" in shown
+        assert shown.count("(roles: ") == 1
+
+
 def test_custom_provider_and_validation_errors(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

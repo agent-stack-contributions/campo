@@ -44,6 +44,8 @@ def test_role_mixtures_cover_expected_roles_weights_and_builder_urls() -> None:
         "architecture-review",
         "ops-enterprise",
         "data-science-research",
+        "product-design",
+        "usability-review",
     }
 
     seen_roles: set[str] = set()
@@ -75,7 +77,17 @@ def test_role_mixtures_cover_expected_roles_weights_and_builder_urls() -> None:
         "operations",
         "data-science",
         "research",
+        "designer",
+        "usability-reviewer",
     } <= seen_roles
+
+
+def test_every_product_team_role_has_exactly_one_mixture() -> None:
+    # The product team README tells people to run `priors show --role` with these names.
+    # A role in two mixtures would print two rankings without saying which one to use.
+    mixtures = _load_catalog()["mixtures"].values()
+    for role in ("lead", "designer", "engineering", "reviewer", "usability-reviewer"):
+        assert sum(role in mix["roles"] for mix in mixtures) == 1, role
 
 
 @pytest.mark.parametrize(
