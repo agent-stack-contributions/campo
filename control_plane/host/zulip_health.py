@@ -6,7 +6,14 @@ import json
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from control_plane.common.constants import CheckResult
+from control_plane.host.zulip_paperclip import doctor_paperclip_zulip
+
+if TYPE_CHECKING:
+    from control_plane.host.config import HostConfig
 
 _SSO_ALLOWED_HOSTS = ("cloudflareaccess.com", "accounts.google.com")
 _CF_ACCESS_LOGIN_PATH = "/cdn-cgi/access/login"
@@ -116,3 +123,52 @@ def zulip_server_health(url: str, *, timeout: float = 3.0) -> tuple[bool, str]:
         return False, f"HTTP {exc.code}"
     except (urllib.error.URLError, OSError) as exc:
         return False, str(exc)
+
+
+def doctor_zulip_profiles(config: HostConfig) -> list[CheckResult]:
+    """Check Zulip profile plugins and credential env files (or Paperclip endpoints)."""
+    if config.zulip.ingress == "paperclip":
+        return doctor_paperclip_zulip(config)
+    checks: list[CheckResult] = []
+    shared_plugin = Path.home() / ".hermes" / "plugins" / "platforms" / "zulip"
+    for profile in config.hermes.profiles:
+        if profile.zulip is None or not profile.zulip.enabled:
+            continue
+        if config.hermes.runtime == "host":
+            profile_plugin = (
+                config.state_dir
+                / "hermes"
+                / profile.id
+                / "plugins"
+                / "platforms"
+                / "zulip"
+            )
+            plugin_ok = profile_plugin.is_dir() or shared_plugin.is_dir()
+            checks.append(
+                CheckResult(
+                    f"zulip:{profile.id}",
+                    f"plugin ({profile.zulip.email})",
+                    plugin_ok,
+                    "installed" if plugin_ok else f"missing ({profile_plugin})",
+                    ""
+                    if plugin_ok
+                    else (
+                        "Install niyazmft/zulip-hermes-integration into "
+                        "plugins/platforms/zulip or switch to hermes.runtime: container."
+                    ),
+                )
+            )
+        if profile.env_file is not None:
+            env_ok = profile.env_file.is_file()
+            checks.append(
+                CheckResult(
+                    f"zulip:{profile.id}:env",
+                    f"credentials ({profile.env_file.name})",
+                    env_ok,
+                    "present" if env_ok else f"missing ({profile.env_file})",
+                    ""
+                    if env_ok
+                    else "Create the 0600 profile env_file holding ZULIP_API_KEY.",
+                )
+            )
+    return checks
