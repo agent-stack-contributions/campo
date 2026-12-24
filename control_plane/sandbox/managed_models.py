@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from control_plane.sandbox import (
     hermes_dashboard,
@@ -13,7 +14,7 @@ from control_plane.sandbox import (
     team,
     worker_runtime,
 )
-from control_plane.sandbox.services import Api, docker
+from control_plane.sandbox.services import Api, ApiError, docker
 
 
 def read(path: Path) -> dict[str, Any]:
@@ -223,8 +224,57 @@ def apply_peer(
         apply_agent(directory, agent, routes[route], key, assigned=True)
 
 
+def _run_issue_id(run: dict[str, Any]) -> str | None:
+    context = run.get("contextSnapshot")
+    context_id = context.get("issueId") if isinstance(context, dict) else None
+    for value in (
+        run.get("issueId"),
+        run.get("nativeIssueId"),
+        context_id,
+        run.get("taskId"),
+        run.get("issueIdentifier"),
+    ):
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
+def _stale_queued_run(api: Api, run: dict[str, Any]) -> bool:
+    """Only a queued run on a terminal issue is safe to ignore."""
+    if run.get("status") != "queued":
+        return False
+    issue_id = _run_issue_id(run)
+    if issue_id is None:
+        return False
+    encoded_issue_id = quote(issue_id, safe="")
+    try:
+        issue = api.call(f"/api/issues/{encoded_issue_id}")
+    except ApiError as error:
+        run_id = run.get("id") or run.get("runId") or "<unknown>"
+        raise RuntimeError(
+            "Wait for active Paperclip runs before changing sandbox state; "
+            f"could not verify run {run_id} issue {issue_id}: {error}"
+        ) from error
+    return isinstance(issue, dict) and issue.get("status") in {"cancelled", "done"}
+
+
+def active_runs(api: Api, company: str) -> list[Any]:
+    """Return runs that can still interrupt a sandbox operation."""
+    runs = api.call(f"/api/companies/{company}/live-runs")
+    if not runs:
+        return []
+    if not isinstance(runs, list):
+        raise RuntimeError(f"Paperclip live-runs for {company} did not return a list.")
+    active = []
+    for run in runs:
+        if isinstance(run, dict) and _stale_queued_run(api, run):
+            continue
+        active.append(run)
+    return active
+
+
 def require_idle(api: Api, company: str) -> None:
-    if api.call(f"/api/companies/{company}/live-runs"):
+    if active_runs(api, company):
         raise RuntimeError(
             "Wait for active Paperclip runs before changing model settings."
         )
