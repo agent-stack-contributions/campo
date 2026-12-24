@@ -5,12 +5,14 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
 
+from control_plane.advisory import collect
 from control_plane.host import cli, config, render, scorecard
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -159,10 +161,13 @@ def test_apply_live_and_doctor_include_scorecard(
         cfg, systemd_dir=tmp_path / "units", repo_root=REPO_ROOT
     )
     calls: list[list[str]] = []
+
+    def fake_run(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, stdout="Linger=yes\n", stderr="")
+
     monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
-    monkeypatch.setattr(
-        subprocess, "run", lambda cmd, check=False: calls.append(list(cmd))
-    )
+    monkeypatch.setattr(subprocess, "run", fake_run)
     cli._apply_live(cfg, rendered)  # pylint: disable=protected-access
     assert [
         "/usr/bin/systemctl",
@@ -251,3 +256,167 @@ def test_scorecard_main_runs_collect_with_temp_bundles_and_publishes_all_outputs
     assert parsed["by_identity"][0]["marginal_cost_usd"] == (
         "0.123456789012345678901234567890"
     )
+
+
+def test_scorecard_env_file_inheritance_unit_line_and_doctor(tmp_path: Path) -> None:
+    delivery_env = tmp_path / "delivery.env"
+    delivery_env.write_text("PAPERCLIP_API_KEY=pk\n", encoding="utf-8")
+    delivery_env.chmod(0o600)
+    custom_env = tmp_path / "scorecard.env"
+
+    inherited = _host_with_scorecard(tmp_path)
+    inherited["delivery"] = {"env_file": str(delivery_env)}
+    cfg_inh = config.load(_write_yaml(tmp_path / "inh.yml", inherited))
+    assert cfg_inh.scorecard.env_file == delivery_env.resolve()
+
+    unit_dir = tmp_path / "units-inh"
+    render.render_all(cfg_inh, systemd_dir=unit_dir, repo_root=REPO_ROOT)
+    svc_inh = (unit_dir / "campo-scorecard-team-vm.service").read_text(encoding="utf-8")
+    assert f"EnvironmentFile={delivery_env.resolve()}\n" in svc_inh
+    assert "EnvironmentFile=-" not in svc_inh
+
+    checks_ok = {c.detail: c for c in scorecard.doctor_scorecard(cfg_inh)}
+    assert any(c.check.startswith("env file") and c.ok for c in checks_ok.values())
+    assert any(c.detail == "present" for c in checks_ok.values())
+
+    explicit = _host_with_scorecard(tmp_path)
+    explicit["delivery"] = {"env_file": str(delivery_env)}
+    explicit["scorecard"] = {"env_file": str(custom_env)}
+    cfg_exp = config.load(_write_yaml(tmp_path / "exp.yml", explicit))
+    assert cfg_exp.scorecard.env_file == custom_env.resolve()
+
+    unit_dir_exp = tmp_path / "units-exp"
+    render.render_all(cfg_exp, systemd_dir=unit_dir_exp, repo_root=REPO_ROOT)
+    svc_exp = (unit_dir_exp / "campo-scorecard-team-vm.service").read_text(
+        encoding="utf-8"
+    )
+    assert f"EnvironmentFile={custom_env.resolve()}\n" in svc_exp
+    assert "EnvironmentFile=-" not in svc_exp
+
+    checks_missing = scorecard.doctor_scorecard(cfg_exp)
+    env_check = next(c for c in checks_missing if c.check.startswith("env file"))
+    assert env_check.ok is False
+    assert "missing" in env_check.detail
+
+
+def test_refresh_scorecard_args_accepted_by_advisory_collect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out_dir = tmp_path / "web"
+    token_file = tmp_path / "github.token"
+    token_file.write_text("ghp_fixture\n", encoding="utf-8")
+    token_file.chmod(0o600)
+    monkeypatch.setenv("PAPERCLIP_API_KEY", "pc_test_key")
+
+    agent_id = "00000000-0000-4000-8000-000000000001"
+    login = "pc-" + agent_id.replace("-", "")
+    fake_readers = collect.Readers(
+        list_issues=lambda page, _limit: (
+            [
+                {
+                    "id": "issue-1",
+                    "identifier": "ACME-1",
+                    "title": "Demo task",
+                    "status": "done",
+                    "startedAt": "2026-12-20T10:00:00Z",
+                    "completedAt": "2026-12-20T12:00:00Z",
+                }
+            ]
+            if page == 1
+            else []
+        ),
+        list_agents=lambda page, _limit: (
+            [
+                {
+                    "id": agent_id,
+                    "metadata": {
+                        "campoIdentity": "miriam",
+                        "campoRole": "engineer",
+                        "campoModel": "gpt-5.4",
+                    },
+                }
+            ]
+            if page == 1
+            else []
+        ),
+        list_runs=lambda page, _limit: (
+            [
+                {
+                    "id": "run-1",
+                    "agentId": agent_id,
+                    "issueId": "issue-1",
+                    "status": "succeeded",
+                    "createdAt": "2026-12-20T11:00:00Z",
+                    "costUsd": "0.25",
+                    "billingMode": "api",
+                    "usageJson": {"model": "gpt-5.4"},
+                }
+            ]
+            if page == 1
+            else []
+        ),
+        list_comments=lambda _issue_id, page, _limit: (
+            [{"body": "Shipped as PR #7.", "created_at": "2026-12-20T11:30:00Z"}]
+            if page == 1
+            else []
+        ),
+        get_pull=lambda _number: {
+            "number": 7,
+            "user": {"login": login},
+            "created_at": "2026-12-20T10:30:00Z",
+            "merged": True,
+            "merged_at": "2026-12-20T12:00:00Z",
+            "closed_at": None,
+            "state": "closed",
+            "head": {"sha": "headsha"},
+            "base": {"sha": "basesha"},
+            "labels": [],
+        },
+        list_reviews=lambda _number, page, _limit: [],
+        get_status=lambda _sha: {
+            "statuses": [
+                {
+                    "context": "campo/check",
+                    "status": "success",
+                    "created_at": "2026-12-20T11:45:00Z",
+                }
+            ]
+        },
+    )
+    monkeypatch.setattr(collect, "live_readers", lambda _settings: fake_readers)
+
+    def run_in_process(cmd: list[str], check: bool = False) -> None:
+        assert check is True
+        assert cmd[:3] == [sys.executable, "-m", "control_plane.advisory.collect"]
+        collect.main(cmd[3:])
+
+    monkeypatch.setattr(subprocess, "run", run_in_process)
+    scorecard.main(
+        [
+            "--paperclip-url",
+            "http://127.0.0.1:3100",
+            "--company-id",
+            "co-1",
+            "--git-provider",
+            "github",
+            "--git-url",
+            "https://api.github.com",
+            "--repository",
+            "acme/service",
+            "--output-dir",
+            str(out_dir),
+            "--host-name",
+            "team-vm",
+            "--public-paperclip-url",
+            "https://paperclip.example.com",
+            "--git-token-file",
+            str(token_file),
+        ]
+    )
+    snap = json.loads((out_dir / "score-snapshot.json").read_text(encoding="utf-8"))
+    assert isinstance(snap, dict)
+    card = json.loads((out_dir / "scorecard.json").read_text(encoding="utf-8"))
+    assert any(r["name"] == "miriam" for r in card["by_identity"])
+    assert any(r["name"] == "gpt-5.4" for r in card["by_model"])
+    assert "miriam" in (out_dir / "scorecard.html").read_text(encoding="utf-8")
+    assert "miriam" in (out_dir / "scorecard.txt").read_text(encoding="utf-8")
