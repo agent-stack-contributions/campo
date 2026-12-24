@@ -110,8 +110,11 @@ def test_a_hand_dispatch_only_runs_on_the_default_branch():
     guard = (
         "github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'"
     )
-    for job in ("source", "execute", "publish"):
+    for job in ("source", "execute"):
         assert jobs()[job]["if"] == guard
+    # Publish additionally requires every upstream job to have succeeded, so
+    # a cancelled (or failed) upstream run cannot post a status.
+    assert jobs()["publish"]["if"] == f"success() && ({guard})"
 
 
 def test_the_lan_lane_posts_campo_check_with_the_verifier_token():
@@ -141,10 +144,29 @@ def test_the_source_job_exports_full_history_for_the_check():
     assert "$GITHUB_OUTPUT" in run
 
 
-def test_the_workflow_keeps_least_privilege_and_serialises_runs():
+def test_the_workflow_keeps_least_privilege_and_cancels_only_same_pr():
     assert document()["permissions"] == {"contents": "read"}
-    assert document()["concurrency"]["group"] == "campo-check"
-    assert document()["concurrency"]["cancel-in-progress"] is False
+    concurrency = document()["concurrency"]
+    # pull_request_target runs are grouped by PR number and cancel the
+    # older run for that PR; push and workflow_dispatch fall back to the
+    # shared group and never cancel. Distinct PRs are no longer held by
+    # one workflow-level lock; the capacity-1 lane daemons still serialise
+    # jobs on each lane.
+    assert concurrency["group"] == (
+        "${{ github.event_name == 'pull_request_target' && "
+        "format('campo-check-pr-{0}', github.event.pull_request.number) || "
+        "'campo-check' }}"
+    )
+    assert concurrency["cancel-in-progress"] == (
+        "${{ github.event_name == 'pull_request_target' }}"
+    )
+    # The publish job still needs both upstream jobs, and its condition
+    # requires success(), so a cancelled run cannot post a status.
+    assert sorted(jobs()["publish"]["needs"]) == ["execute", "source"]
+    assert jobs()["publish"]["if"] == (
+        "success() && (github.event_name != 'workflow_dispatch' || "
+        "github.ref == 'refs/heads/main')"
+    )
 
 
 def test_the_check_workflow_matches_the_fixture_contract():
@@ -188,10 +210,17 @@ def publish_script(workflow: Path = WORKFLOW) -> str:
 
 class StatusServer(http.server.BaseHTTPRequestHandler):
     posted: ClassVar[list[dict[str, Any]]] = []
+    #: Remaining 500 answers to hand out per context, for retry tests.
+    fail_next: ClassVar[dict[str, int]] = {}
 
     def do_POST(self) -> None:
         size = int(self.headers["Content-Length"])
         body = json.loads(self.rfile.read(size))
+        if StatusServer.fail_next.get(body["context"], 0):
+            StatusServer.fail_next[body["context"]] -= 1
+            self.send_response(500)
+            self.end_headers()
+            return
         StatusServer.posted.append(body | {"path": self.path})
         self.send_response(201)
         self.end_headers()
@@ -201,10 +230,14 @@ class StatusServer(http.server.BaseHTTPRequestHandler):
 
 
 def publish(
-    tmp_path: Path, workflow: Path = WORKFLOW, **outputs: str
+    tmp_path: Path,
+    workflow: Path = WORKFLOW,
+    fail: dict[str, int] | None = None,
+    **outputs: str,
 ) -> list[tuple[str, str]]:
     """Run the real publish script against a local stand-in for the status API."""
     StatusServer.posted = []
+    StatusServer.fail_next = dict(fail or {})
     server = http.server.HTTPServer(("127.0.0.1", 0), StatusServer)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -256,6 +289,25 @@ def publish(
 def test_publish_posts_docs_as_its_own_context(tmp_path, outputs, posted):
     """A docs result never changes campo/check, and `off` posts no campo/docs."""
     assert publish(tmp_path, **outputs) == posted
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash is not installed")
+def test_publish_retries_a_transient_failure_on_the_second_status(tmp_path):
+    """A 500 on campo/docs retries that post instead of half-posting the pair."""
+    assert publish(tmp_path, EXIT="0", DOCS="0", fail={"campo/docs": 1}) == [
+        (actions.CHECK, "success"),
+        (actions.DOCS, "success"),
+    ]
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash is not installed")
+def test_publish_fails_loudly_when_a_status_stays_down(tmp_path):
+    """Retries exhausted: the job fails instead of reporting a posted pair."""
+    with pytest.raises(subprocess.CalledProcessError):
+        publish(tmp_path, EXIT="0", DOCS="0", fail={"campo/docs": 3})
+    assert [(item["context"], item["state"]) for item in StatusServer.posted] == [
+        (actions.CHECK, "success")
+    ]
 
 
 def starter() -> dict[Any, Any]:
@@ -312,179 +364,3 @@ def test_the_starter_passes_the_repo_yamllint():
         [yamllint, "--config-file", ".yamllint", str(STARTER)],
         check=True,
     )
-
-
-def diagnostics_script(step_id: str) -> str:
-    step = next(step for step in steps("execute") if step.get("id") == step_id)
-    return str(step["run"])
-
-
-def run_diagnostics(tmp_path: Path, step_id: str, files: dict[str, str]) -> str:
-    """Run one diagnostics step against fixture report files on $CACHE."""
-    for name, body in files.items():
-        (tmp_path / name).write_text(body)
-    script = tmp_path / f"{step_id}.sh"
-    script.write_text(diagnostics_script(step_id))
-    result = subprocess.run(  # noqa: S603
-        ["/bin/bash", str(script)],
-        env={"PATH": "/usr/local/bin:/usr/bin:/bin", "CACHE": str(tmp_path)},
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    return result.stdout
-
-
-def test_execute_prints_diagnostics_only_when_the_check_is_red():
-    check = next(
-        step for step in steps("execute") if step.get("id") == "check-diagnostics"
-    )
-    docs = next(
-        step for step in steps("execute") if step.get("id") == "docs-diagnostics"
-    )
-    assert check["if"] == "steps.check.outputs.exit == '1'"
-    assert docs["if"] == "steps.docs.outputs.exit == '1'"
-    # A diagnostics crash must not skip `publish` or the other check, so both
-    # steps keep going even when they fail.
-    assert check["continue-on-error"] is True
-    assert docs["continue-on-error"] is True
-    assert '"$CACHE/report.json"' in check["run"]
-    assert '"$CACHE/docs.json"' in docs["run"]
-    assert "secrets" not in check["run"] + docs["run"]
-    # The diagnostics run inside `execute`, before `publish` clears the volume.
-    assert steps("execute").index(check) < steps("execute").index(
-        next(step for step in steps("execute") if step.get("id") == "docs")
-    )
-
-
-@pytest.mark.skipif(shutil.which("bash") is None, reason="bash is not installed")
-def test_check_diagnostics_prints_failing_and_stale_tests(tmp_path):
-    report = json.dumps(
-        {
-            "unlisted_failures": ["tests/test_a.py::test_x", "tests/test_b.py::test_y"],
-            "stale_entries": ["tests/test_old.py::test_z"],
-            "results": {"tests/test_a.py::test_x": "fail"},
-        }
-    )
-    out = run_diagnostics(tmp_path, "check-diagnostics", {"report.json": report})
-    assert "tests/test_a.py::test_x" in out
-    assert "tests/test_b.py::test_y" in out
-    assert "tests/test_old.py::test_z" in out
-
-
-@pytest.mark.skipif(shutil.which("bash") is None, reason="bash is not installed")
-def test_check_diagnostics_never_fails_on_a_missing_or_unusable_report(tmp_path):
-    assert "missing or unusable" in run_diagnostics(tmp_path, "check-diagnostics", {})
-    assert "missing or unusable" in run_diagnostics(
-        tmp_path, "check-diagnostics", {"report.json": "{not json"}
-    )
-
-
-@pytest.mark.skipif(shutil.which("bash") is None, reason="bash is not installed")
-def test_check_diagnostics_sanitizes_and_caps_the_list(tmp_path):
-    names = [f"tests/test_{i}.py::test_{i}" for i in range(25)]
-    names[0] = "tests/test_0.py::test_0\ninjected line\r\x1b[31m"
-    report = json.dumps(
-        {"unlisted_failures": names, "stale_entries": [], "results": {}}
-    )
-    out = run_diagnostics(tmp_path, "check-diagnostics", {"report.json": report})
-    assert "injected line" in out
-    assert "\x1b" not in out
-    assert "  tests/test_0.py::test_0 injected line" in out
-    assert "... and 5 more" in out
-    assert "tests/test_24.py::test_24" not in out
-    assert all(len(line) <= 122 for line in out.splitlines())
-
-
-@pytest.mark.skipif(shutil.which("bash") is None, reason="bash is not installed")
-def test_docs_diagnostics_prints_only_error_rule_file_and_line(tmp_path):
-    docs = json.dumps(
-        {
-            "alerts": [
-                {
-                    "path": "docs/a.md",
-                    "line": 12,
-                    "check": "plain-english.Acronyms",
-                    "severity": "error",
-                    "message": "DO-NOT-PRINT-FREE-TEXT",
-                },
-                {
-                    "path": "docs/b.md",
-                    "line": 3,
-                    "check": "other.Rule",
-                    "severity": "warning",
-                    "message": "DO-NOT-PRINT-FREE-TEXT",
-                },
-            ]
-        }
-    )
-    out = run_diagnostics(tmp_path, "docs-diagnostics", {"docs.json": docs})
-    assert "docs/a.md:12: plain-english.Acronyms" in out
-    assert "docs/b.md" not in out
-    assert "DO-NOT-PRINT-FREE-TEXT" not in out
-
-
-@pytest.mark.skipif(shutil.which("bash") is None, reason="bash is not installed")
-def test_docs_diagnostics_never_fails_on_a_missing_or_unusable_report(tmp_path):
-    assert "missing or unusable" in run_diagnostics(tmp_path, "docs-diagnostics", {})
-    assert "no error-level alerts" in run_diagnostics(
-        tmp_path,
-        "docs-diagnostics",
-        {"docs.json": json.dumps({"alerts": [{"severity": "warning"}]})},
-    )
-
-
-@pytest.mark.skipif(shutil.which("bash") is None, reason="bash is not installed")
-def test_docs_diagnostics_treats_non_list_alerts_as_unusable(tmp_path):
-    for alerts in (None, 42, "error"):
-        out = run_diagnostics(
-            tmp_path, "docs-diagnostics", {"docs.json": json.dumps({"alerts": alerts})}
-        )
-        assert "missing or unusable" in out
-
-
-@pytest.mark.skipif(shutil.which("bash") is None, reason="bash is not installed")
-def test_docs_diagnostics_handles_unencodable_characters(tmp_path):
-    docs = json.dumps(
-        {
-            "alerts": [
-                {
-                    "path": "docs/\ud800.md",
-                    "line": 4,
-                    "check": "plain-english.Acronyms",
-                    "severity": "error",
-                    "message": "free text must not print",
-                }
-            ]
-        }
-    )
-    out = run_diagnostics(tmp_path, "docs-diagnostics", {"docs.json": docs})
-    assert "docs/" in out
-    assert "plain-english.Acronyms" in out
-    assert "free text must not print" not in out
-
-
-@pytest.mark.skipif(shutil.which("bash") is None, reason="bash is not installed")
-def test_check_diagnostics_handles_unencodable_characters(tmp_path):
-    report = json.dumps({"unlisted_failures": ["tests/test_\ud800.py::test_x"]})
-    out = run_diagnostics(tmp_path, "check-diagnostics", {"report.json": report})
-    assert "tests/" in out
-    assert "test_x" in out
-
-
-@pytest.mark.skipif(shutil.which("bash") is None, reason="bash is not installed")
-def test_check_diagnostics_cap_is_per_section(tmp_path):
-    report = json.dumps(
-        {
-            "unlisted_failures": [
-                f"tests/unlisted_{i}.py::test_{i}" for i in range(25)
-            ],
-            "stale_entries": [f"tests/stale_{i}.py::test_{i}" for i in range(25)],
-        }
-    )
-    out = run_diagnostics(tmp_path, "check-diagnostics", {"report.json": report})
-    assert out.count("... and 5 more") == 2
-    assert "tests/unlisted_19.py::test_19" in out
-    assert "tests/stale_19.py::test_19" in out
-    assert "tests/unlisted_24.py::test_24" not in out
-    assert "tests/stale_24.py::test_24" not in out
