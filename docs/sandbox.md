@@ -1341,7 +1341,7 @@ You still need to do these by hand:
 - After a failed `apply` or a host restart, run `apply` or `create` again.
 
 Destroy the Runner VM before the sandbox. `destroy` also forgets the inputs, so `apply`
-won't create it again. If `destroy` stops with an error, the inputs are kept, so run it
+won't create it again. If `destroy` stops with an error, Campo keeps the inputs, so run it
 again before the next `apply`:
 
 ```sh
