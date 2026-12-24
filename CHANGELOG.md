@@ -25,9 +25,9 @@ The owner must approve the first public release.
   workers warm based on VM memory. Set `worker_parking.enabled` to `false` and run
   `campo sandbox apply` before you downgrade Campo or Paperclip.
 - Park idle workers of paused agents too, without using a place in the warm pool. Before,
-  they kept running and using memory for as long as the agent was paused.
-- Park idle workers that only have waiting wake-up requests. Before, a request that never
-  started a turn kept its worker running for good.
+  they kept running and using memory during the whole pause.
+- Park idle workers whose wake-up requests are all still waiting. Before, a request that
+  never started a turn kept its worker running for good.
 - Fix `campo sandbox apply` for sandboxes with parked workers. Before, the update
   stopped with `store-1 exited (0)` and Campo restored the previous sandbox.
 - Start a sandbox worker's Dashboard when Campo needs it to change a profile, and stop
