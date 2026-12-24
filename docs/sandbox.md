@@ -1384,30 +1384,29 @@ After updating your source checkout, bring the sandbox's copy up to date. Use
 ./campo sandbox repo sync work my-app "$HOME/projects/my-app" --ref HEAD
 ```
 
-The first run proposes an update of `main`, a fast-forward where possible, in a sandbox Forgejo
-pull request. With
-a team, it also assigns the Paperclip lead a task to have the pull request reviewed.
-Branch protection requires an approval from someone other than the owner, so a teammate
-checks every change that enters the team's `main`. The review also tells the team what
-changed.
+The first run proposes an update of `main`, a fast-forward where possible, in a sandbox
+Forgejo pull request. With a team, it also assigns the Paperclip lead a task to have the
+pull request reviewed. Branch protection requires an approval from someone other than
+the owner, so a teammate checks every change that enters the team's `main`. The review
+also tells the team what changed.
 
-Run the same command again after the approval. It fast-forwards `main` to
-the pull request, records the new base for future exports and closes the review task. Until
-then it reports what the update is waiting for.
+Run the same command again after the approval. It fast-forwards `main` to the pull
+request, records the new base for future exports and closes the review task. Until then
+it reports what the update is waiting for.
 
 Work merged in the sandbox can reach your checkout as new, cleaned-up commits. Then
 `main` can't fast-forward. The sync first lists the sandbox changes that your revision's
 content lacks, then proposes a joining commit: both histories are its parents and its
 content is your revision. The pull request and the review task carry the same list.
-Merging it removes the listed changes from `main`'s content. To keep them, close the pull
-request, export them, bring them into your checkout and sync from there. The sync
-compares content, so it doesn't list work you republished unchanged. It lists a file that
-both sides changed differently, even if your version replaces the sandbox's on purpose.
-Each list stops at 200 rows and counts the rest. The pull request's file diff
+Merging it removes the listed changes from `main`'s content. To keep them, close the
+pull request, export them, bring them into your checkout and sync from there. The sync
+compares content, so it doesn't list work you republished unchanged. It lists a file
+that both sides changed differently, even if your version replaces the sandbox's on
+purpose. Each list stops at 200 rows and counts the rest. The pull request's file diff
 shows every changed file.
 
-If the sandbox's `main` moves before the merge, the next sync proposes a new pull request.
-It closes the old one after it creates the new one.
+If the sandbox's `main` moves before the merge, the next sync proposes a new pull
+request. It closes the old one after it creates the new one.
 
 After a join, your checkout doesn't have the joining commit, so later syncs join again.
 If your revision adds nothing and the sandbox's `main` is ahead, the sync lists the
