@@ -4,7 +4,7 @@ import pytest
 
 from control_plane.clients import paperclip as pc
 from control_plane.routing import config as routing_config
-from control_plane.routing import router
+from control_plane.routing import pauses, recovery, router
 from tests import test_routing_config as config_tests
 from tests import test_routing_router as routing_tests
 
@@ -33,6 +33,7 @@ def test_paperclip_from_env_preserves_the_inner_owner_marking(monkeypatch, owner
 
     call = pc.paperclip_from_env()
 
+    assert isinstance(call, pc._OwnerCaller)
     assert call.board_owner is owner
     assert call("/api/companies") == {"ok": True}
 
@@ -55,6 +56,7 @@ def test_recovery_off_switch_flows_through_parsed_config(tmp_path, monkeypatch):
         {"lead"},
         tmp_path,
     )
+    assert routing is not None
     run = routing_tests.limit_run("id-tarik")
     run["issueId"] = "issue-CAM-1"
     held = routing_tests.ticket(
@@ -64,23 +66,23 @@ def test_recovery_off_switch_flows_through_parsed_config(tmp_path, monkeypatch):
         activeRecoveryAction={"id": "action-1"},
     )
     desk = routing_tests.Desk(routing_tests.TEAM, [held], [run])
-    desk.board_owner = True
-    monkeypatch.setattr(router.pauses, "reconcile_pauses", lambda *args, **kwargs: {})
+    owner = pc._OwnerCaller(desk, owner=True)
+    monkeypatch.setattr(pauses, "reconcile_pauses", lambda *args, **kwargs: {})
     seen = []
-    real_reconcile = router.recovery.reconcile_limits
+    real_reconcile = recovery.reconcile_limits
 
     def record_reconcile(*args, **kwargs):
         seen.append(kwargs.get("enabled"))
         return real_reconcile(*args, **kwargs)
 
-    monkeypatch.setattr(router.recovery, "reconcile_limits", record_reconcile)
+    monkeypatch.setattr(recovery, "reconcile_limits", record_reconcile)
     assert (
         router.run(
             desk,
             router.Place("co", routing_tests.LEAD),
             routing,
             routing_tests.NOW,
-            board_owner=desk,
+            board_owner=owner,
         )
         == {}
     )
