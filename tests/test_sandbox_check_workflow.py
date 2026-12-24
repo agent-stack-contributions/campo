@@ -110,8 +110,11 @@ def test_a_hand_dispatch_only_runs_on_the_default_branch():
     guard = (
         "github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'"
     )
-    for job in ("source", "execute", "publish"):
+    for job in ("source", "execute"):
         assert jobs()[job]["if"] == guard
+    # Publish additionally requires every upstream job to have succeeded, so
+    # a cancelled (or failed) upstream run cannot post a status.
+    assert jobs()["publish"]["if"] == f"success() && ({guard})"
 
 
 def test_the_lan_lane_posts_campo_check_with_the_verifier_token():
@@ -157,9 +160,13 @@ def test_the_workflow_keeps_least_privilege_and_cancels_only_same_pr():
     assert concurrency["cancel-in-progress"] == (
         "${{ github.event_name == 'pull_request_target' }}"
     )
-    # The publish job still needs both upstream jobs, so a cancelled run
-    # cannot post a status.
+    # The publish job still needs both upstream jobs, and its condition
+    # requires success(), so a cancelled run cannot post a status.
     assert sorted(jobs()["publish"]["needs"]) == ["execute", "source"]
+    assert jobs()["publish"]["if"] == (
+        "success() && (github.event_name != 'workflow_dispatch' || "
+        "github.ref == 'refs/heads/main')"
+    )
 
 
 def test_the_check_workflow_matches_the_fixture_contract():

@@ -270,7 +270,7 @@ jobs:
 
   publish:
     name: Post campo/check and campo/docs on the exact commit
-    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    if: success() && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main')
     runs-on: campo-lan
     needs: [source, execute]
     timeout-minutes: 5
