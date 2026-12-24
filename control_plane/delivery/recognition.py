@@ -38,3 +38,11 @@ def is_requested_review(row: dict[str, Any]) -> bool:
 def is_review_task(row: dict[str, Any]) -> bool:
     """Whether an issue row is any review task Campo created (primary or requested)."""
     return is_primary_review(row) or is_requested_review(row)
+
+
+def has_review_title(row: dict[str, Any]) -> bool:
+    """Whether a tracker's child has the title Campo gives review tasks.
+
+    Titles are easy to copy, so check the parent first.
+    """
+    return str(row.get("title") or "").startswith(REVIEW_TITLE_PREFIX)

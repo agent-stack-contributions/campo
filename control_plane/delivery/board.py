@@ -410,9 +410,7 @@ def report_merge(
             reviews = [
                 row
                 for row in children(api, conf, where)
-                if str(row.get("title") or "").startswith(
-                    recognition.REVIEW_TITLE_PREFIX
-                )
+                if recognition.has_review_title(row)
             ]
         except (RuntimeError, OSError, ValueError) as error:
             reviews = []
@@ -455,10 +453,11 @@ def backfill(api: Call, target: Any, reviewer: str, lead: str = "") -> list[str]
     Paperclip has no project-level default execution policy, so an issue with a
     null `executionPolicy` or missing `reviewPolicy` cannot move to `in_review`
     (422). Campo's creation paths set both fields; this closes the gap for open
-    issues. Left alone: delivery trackers and their review children (children
-    carry their own stage, a tracker must stay stage-free so the merger can
-    close it, and `recognition` plus the parent link find them without
-    `idempotencyKey`), issues naming no agent, and issues already in review.
+    issues. Left alone: delivery trackers and Campo's review tasks (those carry
+    their own stage, a tracker must stay stage-free so the merger can close
+    it, and `recognition` finds both without `idempotencyKey`), issues naming
+    no agent, and issues already in review. Any other task under a tracker
+    gets its stage like ordinary work.
     An issue assigned to the reviewer gets the lead instead, because a stage
     participant may not be the issue's own assignee or creator.
 
@@ -478,7 +477,12 @@ def backfill(api: Call, target: Any, reviewer: str, lead: str = "") -> list[str]
         if (
             recognition.is_tracker(row)
             or recognition.is_review_task(row)
-            or str(row.get("parentId") or "") in trackers
+            or (
+                # Only Campo's review tasks: an ordinary subtask an agent creates
+                # under a tracker needs its stage to enter `in_review`.
+                str(row.get("parentId") or "") in trackers
+                and recognition.has_review_title(row)
+            )
         ):
             continue
         assignee = str(row.get("assigneeAgentId") or "")

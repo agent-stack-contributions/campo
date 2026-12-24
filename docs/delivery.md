@@ -113,7 +113,8 @@ each run and stamps the ones that lack a usable stage. It skips its own delivery
 trackers and review tasks (Paperclip drops `idempotencyKey` from issue list responses
 and truncates long descriptions, so Campo recognizes them by the tracker description
 prefix, the exact description opening `board.provide` and `provide_requested` write for
-each review task, and the parent link) and issues already in review. The same
+each review task, or a `Review PR` title under a tracker) and issues already in review.
+Any other task under a tracker gets a review stage like ordinary work. The same
 recognition picks the primary review task and a requested reviewer's extra task when
 nudging or closing a head. An issue already assigned to the reviewer gets the lead
 instead, because a stage participant may not be the issue's own assignee.
