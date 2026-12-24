@@ -64,13 +64,19 @@ def test_reports_only_current_holds_across_companies(paperclip, tmp_path, capsys
             "/api/companies": [{"id": "first", "issuePrefix": "ONE"}, {"id": "second"}],
             "/api/companies/first/issues?limit=100": [
                 {"id": "a", "identifier": "ONE-1"},
-                {"id": "b", "identifier": "ONE-2", "activeRecoveryAction": None},
+                {
+                    "id": "b",
+                    "identifier": "ONE-2",
+                    "activeRecoveryAction": None,
+                    "executionBlocker": None,
+                },
                 {
                     "id": "c",
                     "identifier": "ONE-3",
                     "activeRecoveryAction": {**action, "cause": "other"},
+                    "executionBlocker": None,
                 },
-                {"id": "d", "identifier": "ONE-4"},
+                {"id": "d", "identifier": "ONE-4", "executionBlocker": None},
             ],
             "/api/companies/second/issues?limit=100": [
                 {
@@ -130,8 +136,18 @@ def test_reports_hold_on_a_later_issue_page(paperclip, tmp_path, capsys, monkeyp
         {
             "/api/companies": [{"id": "first", "issuePrefix": "ONE"}],
             "/api/companies/first/issues?limit=2": [
-                {"id": "a", "identifier": "ONE-1", "activeRecoveryAction": None},
-                {"id": "b", "identifier": "ONE-2", "activeRecoveryAction": None},
+                {
+                    "id": "a",
+                    "identifier": "ONE-1",
+                    "activeRecoveryAction": None,
+                    "executionBlocker": None,
+                },
+                {
+                    "id": "b",
+                    "identifier": "ONE-2",
+                    "activeRecoveryAction": None,
+                    "executionBlocker": None,
+                },
             ],
             "/api/companies/first/issues?limit=2&offset=2": [
                 {"id": "c", "identifier": "ONE-3", "activeRecoveryAction": action},
@@ -149,6 +165,70 @@ def test_reports_hold_on_a_later_issue_page(paperclip, tmp_path, capsys, monkeyp
         "/api/companies/first/issues?limit=2",
         "/api/companies/first/issues?limit=2&offset=2",
     ]
+
+
+def test_reports_execution_blocker_without_recovery_action(paperclip, tmp_path, capsys):
+    port, seen, replies = paperclip
+    password = tmp_path / "password"
+    password.write_text("fake-password")
+    replies.update(
+        {
+            "/api/companies": [{"id": "first", "issuePrefix": "ONE"}],
+            "/api/companies/first/issues?limit=100": [
+                # Held, no recovery action, and the list omits the field:
+                # read the task on its own.
+                {
+                    "id": "h",
+                    "identifier": "ONE-9",
+                    "status": "blocked",
+                    "assigneeAgentId": "agent-held",
+                    "activeRecoveryAction": None,
+                },
+                # Held, but the list already carries the blocker.
+                {
+                    "id": "v",
+                    "identifier": "ONE-10",
+                    "status": "in_progress",
+                    "assigneeAgentId": "agent-listed",
+                    "activeRecoveryAction": None,
+                    "executionBlocker": {"kind": "decision"},
+                },
+                # No hold.
+                {
+                    "id": "u",
+                    "identifier": "ONE-11",
+                    "status": "in_progress",
+                    "assigneeAgentId": "agent-ok",
+                    "activeRecoveryAction": None,
+                },
+                # Closed tasks are not open, even with a blocker.
+                {
+                    "id": "x",
+                    "identifier": "ONE-12",
+                    "status": "done",
+                    "assigneeAgentId": "agent-done",
+                    "activeRecoveryAction": None,
+                    "executionBlocker": {"cause": recovery.CAUSE},
+                },
+            ],
+            "/api/issues/h": {
+                "executionBlocker": {"cause": recovery.CAUSE, "runId": "run-held"}
+            },
+            "/api/issues/u": {"executionBlocker": None},
+        }
+    )
+    recovery.report(port, "https://board.example.test", "owner@example.test", password)
+    assert capsys.readouterr().out.splitlines() == [
+        "Work waiting for your decision:",
+        "  ONE-9 | assignee agent-held | legacy_execution_requires_reconciliation | run run-held | https://board.example.test/ONE/issues/ONE-9",
+        "  ONE-10 | assignee agent-listed | decision | https://board.example.test/ONE/issues/ONE-10",
+    ]
+    # The unheld task must be fetched (field absent) but not listed; the
+    # list-carried blocker must not trigger a single read.
+    assert ("/api/issues/h") in [path for _, path in seen]
+    assert ("/api/issues/u") in [path for _, path in seen]
+    assert "/api/issues/v" not in [path for _, path in seen]
+    assert "/api/issues/x" not in [path for _, path in seen]
 
 
 def test_empty_and_unavailable_reports_differ(paperclip, tmp_path, capsys):
