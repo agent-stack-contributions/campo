@@ -75,7 +75,7 @@ const and = (...parts) => ({ and: parts });
 const eq = (column, value) => ({ column, value });
 const isNull = (column) => ({ isNull: column });
 const sql = (strings, ...values) => ({ text: strings.join("?"), values });
-const agents = { id: "agents.id", adapterType: "agents.adapterType", adapterConfig: "agents.adapterConfig", lifecycleState: "agents.lifecycleState" };
+const agents = { id: "agents.id", adapterType: "agents.adapterType", adapterConfig: "agents.adapterConfig", lifecycleState: "agents.lifecycleState", lifecycleOperation: "agents.lifecycleOperation" };
 const agentWakeupRequests = { agentId: "wakeup.agentId", createdAt: "wakeup.createdAt", id: "wakeup.id", finishedAt: "wakeup.finishedAt" };
 const heartbeatRuns = { agentId: "run.agentId", createdAt: "run.createdAt", id: "run.id", finishedAt: "run.finishedAt" };
 const logger = { warn: (...args) => { logs.push(args); } };
@@ -355,7 +355,7 @@ const hoursAgo = (hours) => new Date(now - hours * 3_600_000).toISOString();
 dbState.rows = [
   worker("pinned", 10001),
   worker("local", 10002),
-  worker("wakeup", 10003),
+  worker("queued", 10003),
   worker("recent", 10004),
   worker("old1", 10005),
   worker("old2", 10006),
@@ -367,7 +367,7 @@ dbState.rows = [
 dbState.activity = {
   pinned: { run: hoursAgo(9) },
   local: { run: hoursAgo(9) },
-  wakeup: { run: hoursAgo(9) },
+  queued: { run: hoursAgo(9) },
   recent: { wakeup: hoursAgo(0.01) },
   old1: { run: hoursAgo(2) },
   old2: { wakeup: hoursAgo(3) },
@@ -376,7 +376,7 @@ dbState.activity = {
   runbusy: { run: hoursAgo(4) },
   pending: { run: hoursAgo(9) },
 };
-dbState.active = { wakeup: { wakeup: true }, runbusy: { run: true } };
+dbState.active = { queued: { run: true }, runbusy: { run: true } };
 
 const parkPath = "park.sock";
 const parked = [];
@@ -478,6 +478,50 @@ try {
   assert.equal(retryState.parked[10006], true);
   assert.equal(retryState.idleSince[10006], undefined);
 
+  // A waiting wakeup request without a run doesn't keep an idle worker warm. An
+  // unfinished run or a recent request does. Dispatch wakes the parked worker.
+  const mainRows = dbState.rows;
+  const mainActivity = dbState.activity;
+  const mainActive = dbState.active;
+  try {
+    resetState();
+    const waitingState = workerParkingState();
+    policy({ enabled: true, pinned_ports: [], warm: 0, idle_minutes: 15 });
+    dbState.rows = [
+      worker("waiting", 10050),
+      worker("waitingnew", 10051),
+      worker("waitingrun", 10052),
+    ];
+    dbState.activity = {
+      waiting: { run: hoursAgo(9), wakeup: hoursAgo(8) },
+      waitingnew: { run: hoursAgo(9), wakeup: hoursAgo(0.1) },
+      waitingrun: { run: hoursAgo(9), wakeup: hoursAgo(8) },
+    };
+    dbState.active = {
+      waiting: { wakeup: true },
+      waitingnew: { wakeup: true },
+      waitingrun: { wakeup: true, run: true },
+    };
+    parked.length = 0;
+    await sweepHermesWorkerParking(db, now);
+    await settle(waitingState);
+    assert.deepEqual(parked, ["park 10050\n"]);
+    assert.equal(waitingState.parked[10050], true);
+
+    await sweepHermesWorkerParking(db, now + 900_000);
+    await settle(waitingState);
+    assert.deepEqual(parked, ["park 10050\n", "park 10051\n"]);
+
+    assert.equal(await beginHermesWorkerDispatch(10050), true);
+    assert.equal(parked.at(-1), "ensure 10050\n");
+    assert.equal(waitingState.parked[10050], undefined);
+    endHermesWorkerDispatch(10050);
+  } finally {
+    dbState.rows = mainRows;
+    dbState.activity = mainActivity;
+    dbState.active = mainActive;
+  }
+
   // A DB read failure is logged and does not throw; disabled policy reads nothing.
   resetState();
   dbState.readAgentsError = true;
@@ -523,6 +567,57 @@ try {
     assert.equal(parkedWarmState.idleSince[10020], undefined);
     assert.equal(parkedWarmState.lastSeen[10020], undefined);
     assert.equal(parkedWarmState.parked[10021], undefined);
+
+    // Paused workers park when idle and never take a warm place from a ready one.
+    resetState();
+    const pausedState = workerParkingState();
+    policy({ enabled: true, pinned_ports: [10034], warm: 1, idle_minutes: 15 });
+    const paused = (id, port, resumeState) =>
+      worker(
+        id,
+        port,
+        {},
+        {
+          lifecycleState: "paused",
+          lifecycleOperation: resumeState && { resumeState },
+        },
+      );
+    dbState.rows = [
+      worker("ready", 10030),
+      paused("paused", 10031, "ready"),
+      paused("pausedlegacy", 10032),
+      paused("pausedrecent", 10033, "ready"),
+      paused("pausedpinned", 10034, "ready"),
+      paused("pausedbusy", 10035, "ready"),
+      paused("pausedpreparing", 10036, "preparing"),
+      paused("pausedverifying", 10037, "verifying"),
+      ...["pausing", "resuming", "terminating", "cleaning_up"].map(
+        (lifecycleState, index) =>
+          worker(lifecycleState, 10040 + index, {}, { lifecycleState }),
+      ),
+    ];
+    dbState.activity = Object.fromEntries(
+      dbState.rows.map(({ id }) => [id, { run: hoursAgo(2) }]),
+    );
+    dbState.activity.ready = { run: hoursAgo(9) };
+    dbState.activity.pausedrecent = { run: hoursAgo(0.01) };
+    dbState.active = { pausedbusy: { run: true } };
+    parked.length = 0;
+    await sweepHermesWorkerParking(db, now);
+    await settle(pausedState);
+    assert.deepEqual(parked.sort(), ["park 10031\n", "park 10032\n"]);
+
+    // Resuming leaves the worker parked; the next turn starts it.
+    dbState.rows[1] = worker("paused", 10031);
+    await sweepHermesWorkerParking(db, now);
+    await settle(pausedState);
+    assert.equal(parked.length, 2);
+    process.env.PAPERCLIP_HERMES_CAPACITY_SOCKET = parkPath;
+    policy({ enabled: true, pinned_ports: [], warm: 1, idle_minutes: 15 });
+    assert.equal(await beginHermesWorkerDispatch(10031), true);
+    assert.equal(parked.at(-1), "ensure 10031\n");
+    assert.equal(pausedState.parked[10031], undefined);
+    endHermesWorkerDispatch(10031);
   } finally {
     dbState.rows = savedRows;
     dbState.activity = savedActivity;

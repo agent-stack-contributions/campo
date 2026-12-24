@@ -507,6 +507,10 @@ Set `idle_minutes` in the same section to change the idle time. Board heads, the
 Secretary and research workers stay on outside this pool. Even after you turn the board
 off, connected workers stay on until you retire them.
 
+Workers of paused agents also stop after the idle time and don't use a place in the warm
+pool. After you resume an agent, its worker starts with the next turn. If you pause an
+agent before its setup finishes, its worker stays on.
+
 Paperclip skips workers with queued or running turns. Campo also skips workers while
 someone uses their Dashboard. A new turn may take longer while the worker starts.
 Parking can stop background jobs left behind after a turn and timers inside Hermes.
