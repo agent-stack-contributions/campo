@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+from control_plane.delivery.board import list_issues
 from control_plane.sandbox.services import Api, sign_in_paperclip
 
 # Paperclip issue-recovery API contract (pinned reporting-line server,
@@ -41,7 +42,9 @@ def token(value: object) -> str:
 def pending(api: Api, board: str) -> Iterator[str]:
     for company in rows(api.call("/api/companies")):
         company_id = quote(company["id"], safe="")
-        for issue in rows(api.call(f"/api/companies/{company_id}/issues")):
+        # Paperclip caps one issue-list response at 100 rows, so a single call
+        # would silently omit holds on later pages. Follow every offset page.
+        for issue in list_issues(api.call, company_id, {}):
             line = decision(api, board, company, issue)
             if line:
                 yield line
