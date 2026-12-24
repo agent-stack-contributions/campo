@@ -9,6 +9,8 @@ read. Its name doesn't end in `.json`, so it is never listed as a sandbox.
 import argparse
 import json
 import subprocess
+import sys
+import tarfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -20,7 +22,16 @@ if TYPE_CHECKING:
 
 FILES = ("disk", "runner_binary", "images")
 FIELDS = ("repository", *FILES, "check_image_id", "base_image_id")
-ERRORS = (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError)
+# IndexError is an empty SHA-256 file; TarError is a damaged image archive.
+ERRORS = (
+    OSError,
+    RuntimeError,
+    ValueError,
+    KeyError,
+    IndexError,
+    tarfile.TarError,
+    subprocess.SubprocessError,
+)
 
 
 def path(lab: "Sandbox") -> Path:
@@ -51,6 +62,20 @@ def remember(lab: "Sandbox", args: argparse.Namespace) -> None:
     settings.atomic_json(path(lab), value)
 
 
+def remember_or_warn(lab: "Sandbox", args: argparse.Namespace) -> None:
+    """The VM is already online, so failing to save its inputs only warns."""
+    try:
+        remember(lab, args)
+    except OSError as error:
+        name = lab.name.removeprefix("campo-")
+        print(
+            f"Warning: the Runner VM is online, but its inputs weren't saved: {error}\n"
+            "The next apply may refuse or use older inputs. Fix that, then run "
+            f"./campo sandbox runner create {name} again.",
+            file=sys.stderr,
+        )
+
+
 def forget(lab: "Sandbox") -> None:
     if lab.state.is_file() and lab.read().get("instance_id"):
         path(lab).unlink(missing_ok=True)
@@ -73,7 +98,11 @@ def verify(lab: "Sandbox", saved: dict[str, str]) -> None:
         if not Path(saved[field]).is_file():
             raise ValueError(f"The remembered {field} is missing: {saved[field]}")
     ids = {"campo-offline": check_image(saved), "campo-lan": saved["base_image_id"]}
-    runner_pins.image_tags(Path(saved["images"]), ids)
+    try:
+        runner_pins.image_tags(Path(saved["images"]), ids)
+    except (TypeError, AttributeError) as error:
+        # A manifest of the wrong shape.
+        raise ValueError(f"{saved['images']} is not a docker save archive.") from error
     pin = runner_vm.runner_pin()
     if runner_pins.sha256(Path(saved["runner_binary"])) != pin["sha256"]:
         raise ValueError(
@@ -85,6 +114,24 @@ def verify(lab: "Sandbox", saved: dict[str, str]) -> None:
 
 def failed_inputs(detail: str, remediation: str) -> list[Result]:
     return [Result("runner", "inputs", False, detail, remediation)]
+
+
+def recorded_repository(lab: "Sandbox") -> str:
+    """The repository of the current Runner VM, or "" when there is no record."""
+    if not runner_vm.exists(lab):
+        return ""
+    record = runner_vm.directory(lab) / "environment.json"
+    if not record.is_file():
+        return ""
+    try:
+        value = runner_vm.record(record.parent)
+        if not isinstance(value, dict) or not isinstance(value.get("repository"), str):
+            raise ValueError("it names no repository")
+    except ValueError as error:
+        raise ValueError(
+            f"The Runner VM record {record} is invalid: {error}"
+        ) from error
+    return str(value["repository"])
 
 
 def results(lab: "Sandbox", config: dict[str, Any]) -> list[Result]:
@@ -101,11 +148,12 @@ def results(lab: "Sandbox", config: dict[str, Any]) -> list[Result]:
         return failed_inputs(str(error), f"Run {create} once with all its arguments.")
     if saved is None and not runner_vm.exists(lab):
         return []
+    # apply reads the record to remove the VM, so it must be readable either way.
+    try:
+        alias = recorded_repository(lab)
+    except ERRORS as error:
+        return failed_inputs(str(error), f"Run {create} once with all its arguments.")
     if saved is None:
-        record = runner_vm.directory(lab) / "environment.json"
-        alias = (
-            runner_vm.record(record.parent)["repository"] if record.is_file() else ""
-        )
         if alias and alias not in opted_in(config):
             return []
         return failed_inputs(
@@ -159,8 +207,14 @@ def restore(lab: "Sandbox", config: dict[str, Any]) -> None:
         if opted_in(config) and not runner_vm.exists(lab):
             print(f"No Runner VM. Run ./campo sandbox runner create {name} once.")
         return
-    if saved["repository"] not in opted_in(config) or online(lab):
+    if saved["repository"] not in opted_in(config):
         return
+    try:
+        # If systemd can't say, stop here: creating would replace a VM that may be fine.
+        if online(lab):
+            return
+    except ERRORS as error:
+        raise RuntimeError(failure.format(error)) from error
     print(f"Creating the Runner VM for {saved['repository']} again.", flush=True)
     try:
         args = argparse.Namespace(
@@ -171,7 +225,7 @@ def restore(lab: "Sandbox", config: dict[str, Any]) -> None:
         runner_vm.create(lab, args)
     except ERRORS as error:
         raise RuntimeError(failure.format(error)) from error
-    remember(lab, args)
+    remember_or_warn(lab, args)
 
 
 def dispatch(lab: "Sandbox", args: argparse.Namespace) -> None:
@@ -180,11 +234,14 @@ def dispatch(lab: "Sandbox", args: argparse.Namespace) -> None:
     if args.runner_action == "destroy" and (
         lab.state.is_file() and lab.read().get("instance_id") and path(lab).is_file()
     ):
+        if runner_vm.directory(lab).is_dir():
+            # Keep the inputs if this fails: apply may still have a VM to replace.
+            runner_vm.dispatch(lab, args)
+        else:
+            print("Forgot the Runner inputs; apply won't create a Runner VM.")
         # An explicit destroy means the operator doesn't want apply to bring it back.
         forget(lab)
-        if not runner_vm.directory(lab).is_dir():
-            print("Forgot the Runner inputs; apply won't create a Runner VM.")
-            return
+        return
     runner_vm.dispatch(lab, args)
     if args.runner_action == "create":
-        remember(lab, args)
+        remember_or_warn(lab, args)

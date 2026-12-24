@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import io
 import json
+import subprocess
 import tarfile
 from pathlib import Path
 from typing import Any
@@ -265,3 +266,100 @@ def test_destroying_the_sandbox_forgets_the_inputs(world, monkeypatch):
     monkeypatch.setattr(lab, "instance_status", lambda: None)
     lab.destroy()
     assert not file.exists()
+
+
+def assert_refused(world, monkeypatch, problem):
+    """preflight gets a FAIL row and apply stops before it retires anything."""
+    lab, _args, events = world
+    (result,) = runner_memory.results(lab, CONFIG)
+    assert (result.ok, result.service, result.subject) == (False, "runner", "inputs")
+    assert problem in result.detail
+    events.clear()
+    stub_upgrade(monkeypatch, lab, events)
+    with pytest.raises(RuntimeError, match="was not removed"):
+        lifecycle.apply(lab, Path("sandbox.yml"))
+    assert not events
+
+
+def bad_manifest(file: Path) -> None:
+    info = tarfile.TarInfo("manifest.json")
+    info.size = 3
+    with tarfile.open(file, "w") as bundle:
+        bundle.addfile(info, io.BytesIO(b"[1]"))
+
+
+@pytest.mark.parametrize(
+    ("break_it", "problem"),
+    [
+        (lambda args: args.images.write_bytes(b"not a tar"), "opened successfully"),
+        (lambda args: args.images.write_bytes(b""), "empty"),
+        (lambda args: bad_manifest(args.images), "not a docker save archive"),
+        (lambda args: Path(f"{args.disk}.sha256").write_text(""), "out of range"),
+    ],
+)
+def test_damaged_files_are_refused(world, monkeypatch, break_it, problem):
+    lab, args, _events = world
+    runner_memory.dispatch(lab, args)
+    break_it(args)
+    assert_refused(world, monkeypatch, problem)
+
+
+@pytest.mark.parametrize("remembered", [True, False])
+@pytest.mark.parametrize("content", ["{not json", "{}", "[]"])
+def test_a_damaged_runner_record_is_refused(world, monkeypatch, content, remembered):
+    lab, args, _events = world
+    runner_memory.dispatch(lab, args)
+    if not remembered:
+        runner_memory.forget(lab)
+    (runner_vm.directory(lab) / "environment.json").write_text(content)
+    assert_refused(world, monkeypatch, "Runner VM record")
+
+
+@pytest.mark.parametrize(
+    "error",
+    [OSError("no systemctl"), subprocess.CalledProcessError(1, "systemctl")],
+)
+def test_an_unknown_vm_state_says_what_to_run(world, monkeypatch, error):
+    lab, args, events = world
+    runner_memory.dispatch(lab, args)
+    events.clear()
+
+    def fail(*_args):
+        raise error
+
+    monkeypatch.setattr(testenv, "service_state", fail)
+    with pytest.raises(RuntimeError, match="runner create test"):
+        runner_memory.restore(lab, CONFIG)
+    assert not events
+
+
+def test_a_failed_destroy_keeps_the_inputs(world, monkeypatch):
+    lab, args, _events = world
+    runner_memory.dispatch(lab, args)
+
+    def fail(*_args):
+        raise RuntimeError("could not stop")
+
+    monkeypatch.setattr(runner_vm, "dispatch", fail)
+    with pytest.raises(RuntimeError, match="could not stop"):
+        runner_memory.dispatch(lab, argparse.Namespace(runner_action="destroy"))
+    assert runner_memory.load(lab) is not None
+
+
+@pytest.mark.parametrize("through", ["create", "apply"])
+def test_unsaved_inputs_only_warn(world, monkeypatch, capsys, through):
+    lab, args, events = world
+    if through == "apply":
+        runner_memory.remember(lab, args)
+
+    def fail(*_args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(runner_memory, "remember", fail)
+    if through == "create":
+        monkeypatch.setattr(runner_vm, "dispatch", runner_vm.create)
+        runner_memory.dispatch(lab, args)
+    else:
+        runner_memory.restore(lab, CONFIG)
+    assert len(events) == 1
+    assert "weren't saved: disk full" in capsys.readouterr().err
