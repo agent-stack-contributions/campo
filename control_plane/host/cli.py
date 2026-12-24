@@ -14,6 +14,12 @@ from typing import Any
 
 from control_plane.common.constants import CheckResult
 from control_plane.host.config import HostConfig, load
+from control_plane.host.delivery import (
+    check_systemd_linger,
+    default_routing_path,
+    systemd_user_linger,
+    warn_if_linger_disabled,
+)
 from control_plane.host.paperclip_tools import (
     doctor_paperclip_profiles,
     resolve_tool_preset,
@@ -110,6 +116,9 @@ def _doctor_zulip_profiles(config: HostConfig) -> list[CheckResult]:
                 )
             )
     return checks
+
+
+_systemd_user_linger = systemd_user_linger
 
 
 def _doctor_paperclip_profiles(config: HostConfig) -> list[CheckResult]:
@@ -216,19 +225,31 @@ def run_doctor(config: HostConfig) -> list[CheckResult]:
                     else "Create the 0600 delivery env file with Paperclip and Git host tokens.",
                 )
             )
-        if config.delivery.routing_file is not None:
-            rt_ok = config.delivery.routing_file.is_file()
-            results.append(
-                CheckResult(
-                    "delivery",
-                    f"routing file ({config.delivery.routing_file.name})",
-                    rt_ok,
-                    "present" if rt_ok else f"missing ({config.delivery.routing_file})",
-                    ""
-                    if rt_ok
-                    else "Create the routing JSON file referenced by delivery.routing_file.",
-                )
+        routing_path = (
+            config.delivery.routing_file
+            if config.delivery.routing_file is not None
+            else default_routing_path(config)
+        )
+        rt_ok = routing_path.is_file()
+        results.append(
+            CheckResult(
+                "delivery",
+                f"routing file ({routing_path.name})",
+                rt_ok,
+                "present" if rt_ok else f"missing ({routing_path})",
+                ""
+                if rt_ok
+                else (
+                    "Create the routing JSON file referenced by delivery.routing_file."
+                    if config.delivery.routing_file is not None
+                    else "Run `campo host apply` to generate the default routing JSON file."
+                ),
             )
+        )
+    if config.hermes.runtime == "host" or config.delivery.enabled:
+        linger_check = check_systemd_linger()
+        if linger_check is not None:
+            results.append(linger_check)
     return results
 
 
@@ -360,6 +381,8 @@ def _apply_live(config: HostConfig, rendered: dict[str, Any]) -> None:
             subprocess.run(  # noqa: S603 -- fixed systemctl command
                 [systemctl, "--user", "enable", "--now", unit], check=True
             )
+        linger_ok, linger_detail = _systemd_user_linger()
+        warn_if_linger_disabled(linger_ok, linger_detail)
     if config.zulip.enabled and config.zulip.ingress == "paperclip":
         sync_host_zulip_if_configured(config)
 

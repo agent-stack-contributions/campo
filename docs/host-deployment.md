@@ -123,10 +123,15 @@ operating discipline onto the VM alongside Paperclip and Hermes:
   Paperclip REST API reporting with `X-Paperclip-Run-Id`) and `campo-quality` (reuse and
   pull-request checklist) into `<state_dir>/skills` and mounts them as `:ro` in
   `runtime: container`.
-- **Pull-request review sync timer (`delivery:`):** Enable `delivery:` with your
-  Paperclip `company_id`, `project_id`, `reviewer_pool`, and a `0600` `env_file` to
-  install `campo-delivery-<name>.timer` (every two minutes by default). It runs
-  pull-request review sync and role-pool routing against your configured `git_provider`.
+- **Pull-request review sync timer (`delivery:`):** Campo turns on
+  `campo-delivery-<name>.timer` (every two minutes) automatically when
+  `git_provider.repository`, `paperclip.company_id`, and `paperclip.project_id` are
+  present (set `delivery.enabled: false` to opt out). Without `delivery.routing_file`,
+  `./campo host apply` generates `<state_dir>/delivery/routing.json` from the configured
+  Hermes profiles so `--reviewer-pool` works without extra setup, and passes
+  `--git-token-file` automatically when `git_provider.token_file` exists. On Linux,
+  enable user linger (`sudo loginctl enable-linger <user>`) so the timer keeps running
+  after SSH disconnects; `./campo host doctor` checks this automatically.
 - **Target repositories:** Copy `examples/repository/` (`AGENTS.md`, `GLOSSARY.md`,
   `.vale.ini`, `.github/pull_request_template.md`, and `.github/workflows/`) into the
   project repositories your VM team works on.

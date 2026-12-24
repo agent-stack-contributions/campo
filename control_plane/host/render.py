@@ -18,6 +18,7 @@ from control_plane.host.delivery import (
     delivery_service_unit,
     delivery_timer_name,
     delivery_timer_unit,
+    write_default_routing,
 )
 from control_plane.host.mcp import render_mcp_servers
 from control_plane.host.paperclip_tools import (
@@ -393,12 +394,21 @@ def render_all(
         )
 
     delivery_units: list[str] = []
+    delivery_routing_file: Path | None = None
     if config.delivery.enabled:
         unit_dir.mkdir(parents=True, exist_ok=True)
+        delivery_routing_file = (
+            config.delivery.routing_file
+            if config.delivery.routing_file is not None
+            else write_default_routing(config)
+        )
         svc_name = delivery_service_name(config.name)
         tmr_name = delivery_timer_name(config.name)
         (unit_dir / svc_name).write_text(
-            delivery_service_unit(config, repo_root), encoding="utf-8"
+            delivery_service_unit(
+                config, repo_root, routing_file=delivery_routing_file
+            ),
+            encoding="utf-8",
         )
         (unit_dir / tmr_name).write_text(delivery_timer_unit(config), encoding="utf-8")
         delivery_units.extend([svc_name, tmr_name])
@@ -411,5 +421,8 @@ def render_all(
         "skills_dir": str(skills_root) if skills_root else None,
         "systemd_units": units,
         "delivery_units": delivery_units,
+        "delivery_routing_file": (
+            str(delivery_routing_file) if delivery_routing_file else None
+        ),
         "images": images,
     }

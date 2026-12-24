@@ -1,11 +1,236 @@
-"""Render user systemd units for connected-host pull-request review sync and routing."""
+"""Render user systemd units, default routing config, and linger checks for PR sync."""
 
+from __future__ import annotations
+
+import getpass
+import json
 import shlex
+import shutil
+import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
-from control_plane.host.config import DeliveryConfig, HostConfig
+from control_plane.common.constants import CheckResult, validate_slug
+from control_plane.common.yaml_io import atomic_write_text
+from control_plane.routing import config as routing_config
 from control_plane.systemd import ServiceSpec, TimerSpec, render_service, render_timer
+
+if TYPE_CHECKING:
+    from control_plane.host.config import GitProviderConfig, HostConfig
+    from control_plane.host.paperclip_tools import PaperclipConfig
+
+# Matches Campo's sandbox delivery reconciler cadence (2 minutes): intervals below
+# 1 minute risk overlapping runs or GitHub API rate-limit pressure, while intervals
+# above 60 minutes delay review wakes. Retest against GitHub API quota before lowering.
+MIN_DELIVERY_INTERVAL_MINUTES = 1
+MAX_DELIVERY_INTERVAL_MINUTES = 60
+DEFAULT_DELIVERY_INTERVAL_MINUTES = 2
+# Matches control_plane.delivery.reconcile.SLA_HOURS (24h = one business day
+# before nudging an idle PR head, and 48h / 2x SLA before escalating to the lead).
+# Shorter windows cause noisy nudges on async reviews; longer windows delay stall
+# alerts (set 0 to disable chasing). Retest tests/test_delivery.py and
+# tests/test_host_practices.py before changing this default.
+DEFAULT_DELIVERY_SLA_HOURS = 24.0
+# Bounds `loginctl show-user` waits: 3s keeps `campo host doctor` and `apply`
+# responsive while allowing brief `systemd-logind` replies; timeouts fail the
+# linger check loudly instead of hanging.
+PROBE_TIMEOUT_SECONDS = 3.0
+
+
+@dataclass(frozen=True)
+class DeliveryConfig:  # pylint: disable=too-many-instance-attributes
+    enabled: bool = False
+    company_id: str = ""
+    project_id: str = ""
+    reviewer_pool: str = "reviewer"
+    lead: str = ""
+    interval_minutes: int = DEFAULT_DELIVERY_INTERVAL_MINUTES
+    sla_hours: float = DEFAULT_DELIVERY_SLA_HOURS
+    routing_file: Path | None = None
+    env_file: Path | None = None
+
+
+def _mapping(value: Any, allowed: set[str], label: str) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise ValueError(f"{label} must be a mapping")
+    extra = sorted(set(value) - allowed)
+    if extra:
+        raise ValueError(f"{label} has unknown keys: {', '.join(extra)}")
+    return value
+
+
+def _text(value: Any, label: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{label} must be a non-empty string")
+    cleaned = value.strip()
+    if any(ch in cleaned for ch in ("\n", "\r")):
+        raise ValueError(f"{label} must be a single line")
+    return cleaned
+
+
+def _opt_path(
+    data: dict[str, Any], key: str, base_dir: Path, prefix: str
+) -> Path | None:
+    if key not in data:
+        return None
+    resolved = Path(_text(data[key], f"{prefix}.{key}")).expanduser()
+    return resolved if resolved.is_absolute() else (base_dir / resolved).resolve()
+
+
+def parse_delivery_config(
+    raw: Any,
+    base_dir: Path,
+    *,
+    paperclip: PaperclipConfig,
+    git_provider: GitProviderConfig,
+) -> DeliveryConfig:
+    """Parse optional `delivery:` settings, enabling automatically when complete."""
+    data = (
+        {}
+        if raw is None
+        else _mapping(
+            raw,
+            {
+                "enabled",
+                "company_id",
+                "project_id",
+                "reviewer_pool",
+                "lead",
+                "interval_minutes",
+                "sla_hours",
+                "routing_file",
+                "env_file",
+            },
+            "delivery",
+        )
+    )
+    # Respect an explicit opt-out before reading or validating placeholder IDs.
+    if "enabled" in data:
+        enabled = data["enabled"]
+        if type(enabled) is not bool:
+            raise ValueError("delivery.enabled must be true or false")
+        if not enabled:
+            return DeliveryConfig(enabled=False)
+    company_id = (
+        _text(data["company_id"], "delivery.company_id")
+        if "company_id" in data and data["company_id"] is not None
+        else (paperclip.company_id or "")
+    )
+    project_id = (
+        _text(data["project_id"], "delivery.project_id")
+        if "project_id" in data and data["project_id"] is not None
+        else (paperclip.project_id or "")
+    )
+    # Turn pull-request review sync on automatically when the host already names a
+    # Git repository and Paperclip company/project; explicit `enabled: false` opts out.
+    if "enabled" not in data:
+        enabled = (
+            git_provider.kind != "none"
+            and bool(git_provider.repository)
+            and bool(company_id)
+            and bool(project_id)
+        )
+        if not enabled:
+            return DeliveryConfig(enabled=False)
+    if not company_id:
+        raise ValueError(
+            "delivery.company_id must be a non-empty string (or set paperclip.company_id)"
+        )
+    if not project_id:
+        raise ValueError(
+            "delivery.project_id must be a non-empty string (or set paperclip.project_id)"
+        )
+    reviewer_pool = validate_slug(
+        data.get("reviewer_pool", "reviewer"), "delivery.reviewer_pool"
+    )
+    lead = _text(data["lead"], "delivery.lead") if data.get("lead") else ""
+    interval = data.get("interval_minutes", DEFAULT_DELIVERY_INTERVAL_MINUTES)
+    if (
+        type(interval) is not int
+        or not MIN_DELIVERY_INTERVAL_MINUTES
+        <= interval
+        <= MAX_DELIVERY_INTERVAL_MINUTES
+    ):
+        raise ValueError(
+            "delivery.interval_minutes must be an integer between "
+            f"{MIN_DELIVERY_INTERVAL_MINUTES} and {MAX_DELIVERY_INTERVAL_MINUTES}"
+        )
+    sla = data.get("sla_hours", DEFAULT_DELIVERY_SLA_HOURS)
+    if type(sla) not in (int, float) or float(sla) < 0:
+        raise ValueError("delivery.sla_hours must be a non-negative number")
+    return DeliveryConfig(
+        enabled=True,
+        company_id=company_id,
+        project_id=project_id,
+        reviewer_pool=reviewer_pool,
+        lead=lead,
+        interval_minutes=interval,
+        sla_hours=float(sla),
+        routing_file=_opt_path(data, "routing_file", base_dir, "delivery"),
+        env_file=_opt_path(data, "env_file", base_dir, "delivery"),
+    )
+
+
+def systemd_user_linger() -> tuple[bool | None, str]:
+    """Check whether systemd user linger is enabled for the current user."""
+    loginctl = shutil.which("loginctl")
+    if not loginctl:
+        return None, "loginctl not available"
+    user = getpass.getuser()
+    try:
+        proc = subprocess.run(  # noqa: S603 -- fixed loginctl command
+            [loginctl, "show-user", user, "--property=Linger"],
+            capture_output=True,
+            text=True,
+            timeout=PROBE_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, f"probe error: {exc}"
+    if proc.returncode != 0:
+        detail = proc.stderr.strip() or proc.stdout.strip() or f"exit {proc.returncode}"
+        return False, f"probe error: {detail}"
+    output = proc.stdout.strip()
+    if output == "Linger=yes":
+        return True, f"Linger=yes ({user})"
+    return False, f"{output or 'Linger=no'} ({user})"
+
+
+def warn_if_linger_disabled(linger_ok: bool | None, detail: str) -> None:
+    """Print an actionable message if linger is disabled or could not be probed."""
+    if linger_ok is not False:
+        return
+    if detail.startswith("probe error:"):
+        print(f"Note: could not check systemd user linger ({detail}).")
+        return
+    user = getpass.getuser()
+    print(
+        f"Note: systemd user linger is disabled for {user}. "
+        f"Run `sudo loginctl enable-linger {user}` so user timers and "
+        "services stay running after SSH disconnects."
+    )
+
+
+def check_systemd_linger() -> CheckResult | None:
+    """Return a doctor check for systemd user linger, or None without `loginctl`."""
+    linger_ok, detail = systemd_user_linger()
+    if linger_ok is None:
+        return None
+    user = getpass.getuser()
+    return CheckResult(
+        "systemd",
+        "user linger",
+        linger_ok,
+        detail,
+        ""
+        if linger_ok
+        else (
+            f"Run `sudo loginctl enable-linger {user}` so user timers and "
+            "services keep running after SSH disconnects."
+        ),
+    )
 
 
 def delivery_service_name(host_name: str) -> str:
@@ -16,6 +241,76 @@ def delivery_timer_name(host_name: str) -> str:
     return f"campo-delivery-{host_name}.timer"
 
 
+def default_routing_path(config: HostConfig) -> Path:
+    """Return the path where generated default routing settings are stored."""
+    return config.state_dir / "delivery" / "routing.json"
+
+
+def default_routing_config(config: HostConfig) -> dict[str, Any]:
+    """Build a minimal routing JSON config from configured host Hermes profiles.
+
+    Keeps the schema accepted by `control_plane.delivery.reconcile.load_routing`
+    and `control_plane.routing.router.gather` so `--reviewer-pool` works out of
+    the box without hand-writing a separate `routing.json`. Pool membership at
+    runtime comes from Paperclip agent metadata (`campoRole`, `campoIdentity`,
+    `campoSeniority`).
+    """
+    models_by_role: dict[str, list[str]] = {}
+    groups: dict[str, str] = {}
+    all_aliases: list[str] = []
+    for profile in config.hermes.profiles:
+        alias = profile.model_key or profile.model.name
+        if alias not in all_aliases:
+            all_aliases.append(alias)
+        groups[alias] = f"{profile.model.provider}/{profile.model.name}"
+        role_models = models_by_role.setdefault(profile.role, [])
+        if alias not in role_models:
+            role_models.append(alias)
+
+    pools: dict[str, dict[str, Any]] = {}
+    for role, aliases in sorted(models_by_role.items()):
+        pools[role] = {
+            "models": aliases,
+            "standby": "",
+            "default_tier": routing_config.DEFAULT_TIER,
+            "max_open": dict(routing_config.DEFAULT_MAX_OPEN),
+        }
+    # Always declare the configured reviewer pool so `delivery.pool.build` accepts
+    # the generated file even if profile roles use custom names.
+    reviewer_pool = config.delivery.reviewer_pool
+    if reviewer_pool not in pools:
+        pools[reviewer_pool] = {
+            "models": list(all_aliases),
+            "standby": "",
+            "default_tier": routing_config.DEFAULT_TIER,
+            "max_open": dict(routing_config.DEFAULT_MAX_OPEN),
+        }
+    return {
+        "enabled": True,
+        "pools": pools,
+        "cooldown": {
+            "default_minutes": routing_config.DEFAULT_COOLDOWN_MINUTES,
+            "max_hours": routing_config.DEFAULT_MAX_HOURS,
+        },
+        "escalate_after_hours": routing_config.DEFAULT_ESCALATE_AFTER_HOURS,
+        "groups": groups,
+        "local": {},
+        "labels": routing_config.labels(pools),
+    }
+
+
+def write_default_routing(config: HostConfig) -> Path:
+    """Write `<state_dir>/delivery/routing.json` atomically with mode 0600."""
+    path = default_routing_path(config)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(
+        path,
+        json.dumps(default_routing_config(config), indent=2, sort_keys=True) + "\n",
+        mode=0o600,
+    )
+    return path
+
+
 def _python_executable(repo_root: Path) -> str:
     venv_python = repo_root / ".venv" / "bin" / "python"
     if venv_python.is_file():
@@ -23,7 +318,12 @@ def _python_executable(repo_root: Path) -> str:
     return sys.executable or "/usr/bin/python3"
 
 
-def delivery_service_unit(config: HostConfig, repo_root: Path) -> str:
+def delivery_service_unit(
+    config: HostConfig,
+    repo_root: Path,
+    *,
+    routing_file: Path | None = None,
+) -> str:
     """Render a oneshot user systemd service running `delivery.reconcile`."""
     delivery: DeliveryConfig = config.delivery
     gp = config.git_provider
@@ -47,10 +347,15 @@ def delivery_service_unit(config: HostConfig, repo_root: Path) -> str:
         "--sla-hours",
         str(delivery.sla_hours),
     ]
+    if gp.token_file is not None:
+        argv.extend(["--git-token-file", str(gp.token_file)])
     if delivery.lead:
         argv.extend(["--lead", delivery.lead])
-    if delivery.routing_file is not None:
-        argv.extend(["--routing", str(delivery.routing_file)])
+    effective_routing = (
+        routing_file if routing_file is not None else delivery.routing_file
+    )
+    if effective_routing is not None:
+        argv.extend(["--routing", str(effective_routing)])
 
     env_files = (f"-{delivery.env_file}",) if delivery.env_file is not None else ()
     return render_service(
