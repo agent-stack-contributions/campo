@@ -6,9 +6,12 @@ caller. The router passes it only for a caller explicitly marked as such; an
 agent key is not a fallback credential.
 """
 
+import re
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
+from uuid import NAMESPACE_URL, uuid5
 
 from control_plane.clients.http import ClientError
 from control_plane.routing import availability, limits
@@ -16,6 +19,10 @@ from control_plane.routing import availability, limits
 Call = Any
 CAUSE = "legacy_execution_requires_reconciliation"
 MARKER = "campo:limit-recovery"
+MAX_RELEASES = 3
+RELEASE_MARKER = re.compile(
+    r"<!-- campo:limit-recovery:([^:\s]+):([^:\s]+)(?::([^>]*?))? -->"
+)
 SAFE_SOURCE_STATUSES = {"backlog", "todo", "in_progress", "in_review"}
 
 
@@ -180,25 +187,95 @@ def _hold_clear(issue: Mapping[str, Any], api: Call, run_id: str) -> bool:
     return _action_for(issue, api) is None
 
 
-def _comment(api: Call, issue: str, run_id: str, resume: bool) -> None:
+def _release_marker(issue: str, run_id: str, reset: datetime) -> str:
+    stamp = reset.isoformat().replace("+00:00", "Z")
+    return f"<!-- {MARKER}:{issue}:{run_id}:reset={stamp} -->"
+
+
+def _comment(api: Call, issue: str, run_id: str, reset: datetime, resume: bool) -> None:
     body = (
         f"Provider limit run {run_id} stopped before completion. The recovery "
         "outcome is mixed. Check what this run already pushed, commented, or "
         "changed on the branch before continuing.\n\n"
-        f"<!-- {MARKER}:{issue}:{run_id} -->"
+        f"{_release_marker(issue, run_id, reset)}"
     )
-    api(f"/api/issues/{issue}/comments", {"body": body, "resume": resume})
+    api(
+        f"/api/issues/{issue}/comments",
+        {
+            "body": body,
+            "resume": resume,
+            "clientRequestId": str(uuid5(NAMESPACE_URL, body)),
+        },
+    )
 
 
-def _already_commented(api: Call, issue: str, run_id: str) -> bool:
+@dataclass(frozen=True)
+class ReleaseRecord:
+    """One durable release comment, with its provider reset when known."""
+
+    run_id: str
+    reset: datetime | None
+
+
+def _release_records(
+    api: Call, issue: str, runs: list[Mapping[str, Any]]
+) -> list[ReleaseRecord] | None:
+    """Read release history and fail closed if reading fails."""
     try:
         rows = api(f"/api/issues/{issue}/comments") or []
     except Exception:
-        return False
-    marker = f"<!-- {MARKER}:{issue}:{run_id} -->"
-    return any(
-        marker in str(row.get("body") or "") for row in rows if isinstance(row, Mapping)
-    )
+        return None
+    by_run = {str(row.get("id")): row for row in runs if row.get("id")}
+    records: list[ReleaseRecord] = []
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        for found in RELEASE_MARKER.finditer(str(row.get("body") or "")):
+            if found.group(1) != issue:
+                continue
+            run_id = found.group(2)
+            raw = found.group(3) or ""
+            reset = (
+                limits.moment(raw.removeprefix("reset="))
+                if raw.startswith("reset=")
+                else None
+            )
+            if reset is None:
+                # Older markers did not store the reset. Recover it from the
+                # run ledger; an unknown reset must not authorize another release.
+                previous = by_run.get(run_id)
+                hit = limits.classify_run(previous) if previous else None
+                reset = hit.reset if hit else None
+            records.append(ReleaseRecord(run_id, reset))
+    return records
+
+
+def _history_guard(
+    api: Call,
+    issue: str,
+    run_id: str,
+    reset: datetime,
+    runs: list[Mapping[str, Any]],
+) -> str | None:
+    """Enforce one release per run, a later reset on re-hold, and the cap."""
+    records = _release_records(api, issue, runs)
+    if records is None:
+        return "held:history-unknown"
+    by_run = {record.run_id: record for record in records}
+    if run_id in by_run:
+        return "already-restored"
+    if len(by_run) >= MAX_RELEASES:
+        return "held:owner-review"
+    if not by_run:
+        return None
+    if any(record.reset is None for record in by_run.values()):
+        return "held:history-unknown"
+    previous_resets = [
+        record.reset for record in by_run.values() if record.reset is not None
+    ]
+    if reset <= max(previous_resets):
+        return "held:awaiting-next-reset"
+    return None
 
 
 def _release_one(  # noqa: C901, PLR0912 -- fail-closed recovery checks
@@ -231,10 +308,14 @@ def _release_one(  # noqa: C901, PLR0912 -- fail-closed recovery checks
     action = _action_for(issue, api)
     if not _matches_hold(issue, action, run):
         return "held:other-blocker"
+    hit = limits.classify_run(run)
+    if hit is None or hit.reset is None:
+        return "held:not-due"
+    guard = _history_guard(api, issue_id, run_id, hit.reset, runs)
+    if guard:
+        return guard
     if not _ready(agents.get(str(run.get("agentId") or ""))):
         return "held:agent-not-ready"
-    if _already_commented(api, issue_id, run_id):
-        return "already-restored"
     try:
         reconciler(
             f"/api/issues/{issue_id}/recovery-actions/resolve",
@@ -260,6 +341,7 @@ def _release_one(  # noqa: C901, PLR0912 -- fail-closed recovery checks
             reconciler,
             issue_id,
             run_id,
+            hit.reset,
             _ready(agents.get(str(run.get("agentId") or ""))),
         )
     except Exception:
@@ -267,15 +349,22 @@ def _release_one(  # noqa: C901, PLR0912 -- fail-closed recovery checks
     return "released:mixed"
 
 
-def reconcile_limits(
+def reconcile_limits(  # noqa: PLR0913 -- recovery inputs plus the explicit off switch
     api: Call,
     runs: Iterable[Mapping[str, Any]],
     agents: Iterable[Mapping[str, Any]],
     now: datetime,
     *,
     reconciler: Call | None = None,
+    enabled: bool = True,
 ) -> dict[str, str]:
-    """Reconcile due limit runs; no owner caller means every hold stays held."""
+    """Reconcile due limit runs; no owner caller means every hold stays held.
+
+    ``enabled=False`` is the routing setting that turns recovery off. It performs no
+    reads or writes and leaves every hold untouched.
+    """
+    if not enabled:
+        return {}
     rows = list(runs)
     by_agent = {str(agent["id"]): agent for agent in agents}
     candidates_by_issue: dict[str, Mapping[str, Any]] = {}
