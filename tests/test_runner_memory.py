@@ -17,6 +17,7 @@ from control_plane.sandbox import (
     preflight,
     runner_memory,
     runner_vm,
+    sealed_disk,
     state,
     testenv,
     tidy,
@@ -41,6 +42,13 @@ def archive(file: Path, check_id: str) -> None:
     info.size = len(data)
     with tarfile.open(file, "w") as bundle:
         bundle.addfile(info, io.BytesIO(data))
+
+
+def stub_qemu_img(monkeypatch, changes: dict[str, Any]) -> None:
+    """Answer `qemu-img info` for a standalone qcow2 disk, with the given changes."""
+    info = {"format": "qcow2", "virtual-size": 2**30} | changes
+    done = subprocess.CompletedProcess([], 0, stdout=json.dumps(info))
+    monkeypatch.setattr(sealed_disk.subprocess, "run", lambda *_a, **_k: done)
 
 
 @pytest.fixture(name="world")
@@ -93,6 +101,7 @@ def fixture_world(monkeypatch, tmp_path):
     monkeypatch.setattr(runner_vm, "create", create)
     monkeypatch.setattr(runner_vm, "destroy", destroy)
     monkeypatch.setattr(testenv, "service_state", lambda *_a: "active")
+    stub_qemu_img(monkeypatch, {})
     return lab, args, events
 
 
@@ -379,3 +388,38 @@ def test_unsaved_inputs_only_warn(world, monkeypatch, capsys, through):
         runner_memory.restore(lab, CONFIG)
     assert len(events) == 1
     assert "weren't saved: disk full" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("changes", "problem"),
+    [
+        ({"format": "raw"}, "standalone sealed Campo qcow2"),
+        ({"backing-filename": "base.qcow2"}, "standalone sealed Campo qcow2"),
+        ({"virtual-size": runner_vm.DISK_MAX_GIB * 2**30 + 1}, "at most"),
+    ],
+)
+def test_a_disk_that_create_would_reject_is_refused(
+    world, monkeypatch, changes, problem
+):
+    lab, args, _events = world
+    runner_memory.dispatch(lab, args)
+    stub_qemu_img(monkeypatch, changes)
+    assert_refused(world, monkeypatch, problem)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        FileNotFoundError("No such file or directory: 'qemu-img'"),
+        subprocess.CalledProcessError(1, "qemu-img"),
+    ],
+)
+def test_an_unusable_qemu_img_is_refused(world, monkeypatch, error):
+    lab, args, _events = world
+    runner_memory.dispatch(lab, args)
+
+    def fail(*_args, **_kwargs):
+        raise error
+
+    monkeypatch.setattr(sealed_disk.subprocess, "run", fail)
+    assert_refused(world, monkeypatch, "qemu-img")

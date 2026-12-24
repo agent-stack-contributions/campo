@@ -14,7 +14,13 @@ import tarfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from control_plane.sandbox import runner_pins, runner_vm, settings, testenv
+from control_plane.sandbox import (
+    runner_pins,
+    runner_vm,
+    sealed_disk,
+    settings,
+    testenv,
+)
 from control_plane.sandbox.doctor_result import Result
 
 if TYPE_CHECKING:
@@ -108,7 +114,9 @@ def verify(lab: "Sandbox", saved: dict[str, str]) -> None:
         raise ValueError(
             f"{saved['runner_binary']} is not forgejo-runner {pin['version']}."
         )
-    testenv.seal_digest(Path(saved["disk"]))
+    disk = Path(saved["disk"])
+    sealed_disk.seal_digest(disk)
+    sealed_disk.check_disk(disk, runner_vm.DISK_MAX_GIB)
     runner_vm.operation(lab, saved["repository"])
 
 
