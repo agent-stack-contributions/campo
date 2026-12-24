@@ -32,7 +32,8 @@ def check_disk(disk: Path, max_gib: int | None = None) -> None:
     if not (
         isinstance(disk_info, dict)
         and isinstance(disk_info.get("format"), str)
-        and isinstance(disk_info.get("virtual-size"), int)
+        and type(disk_info.get("virtual-size")) is int  # A JSON true is not a size.
+        and disk_info["virtual-size"] >= 0
     ):
         raise ValueError(f"qemu-img info gave unexpected output for {disk}.")
     if disk_info["format"] != "qcow2" or "backing-filename" in disk_info:

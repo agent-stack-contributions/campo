@@ -432,6 +432,8 @@ def test_an_unusable_qemu_img_is_refused(world, monkeypatch, error):
         "null",
         '{"format": "qcow2"}',
         '{"format": "qcow2", "virtual-size": null}',
+        '{"format": "qcow2", "virtual-size": true}',
+        '{"format": "qcow2", "virtual-size": -1}',
         '{"format": null, "virtual-size": 1}',
     ],
 )
