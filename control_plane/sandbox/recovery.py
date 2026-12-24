@@ -71,16 +71,22 @@ def blocker_line(
 ) -> str | None:
     if issue.get("status") in TERMINAL:
         return None
-    if "executionBlocker" in issue:
+    if "executionBlocker" in issue and (
+        issue.get("status") is not None or not issue["executionBlocker"]
+    ):
+        # List status is present and non-terminal, or there is no
+        # list-carried blocker to validate, so no single-issue read
+        # is needed.
         blocker = issue["executionBlocker"]
         detail: dict[str, Any] = {}
     else:
+        # The list omits status (or the blocker), so fetch the detail:
+        # a done/cancelled task is not open, even if held, whether or
+        # not the list already carried an executionBlocker.
         detail = api.object(path)
-        # The list may omit status, so a terminal detail must be excluded
-        # here too: a done/cancelled task is not open, even if held.
         if detail.get("status") in TERMINAL:
             return None
-        blocker = detail.get("executionBlocker")
+        blocker = detail.get("executionBlocker", issue.get("executionBlocker"))
     if not isinstance(blocker, dict) or not blocker:
         return None
     issue_id = quote(issue["id"], safe="")

@@ -275,6 +275,58 @@ def test_reports_no_execution_blocker_when_detail_is_terminal(
     assert "/api/issues/cancelled" in paths
 
 
+def test_reports_no_execution_blocker_when_list_omits_status_but_detail_is_terminal(
+    paperclip, tmp_path, capsys
+):
+    # Regression for reviews 656/657: the list omits status but carries
+    # executionBlocker. The fetched detail must still be validated, so
+    # done/cancelled tasks are not listed; an open detail still is.
+    port, seen, replies = paperclip
+    password = tmp_path / "password"
+    password.write_text("fake-password")
+    blocker = {"cause": recovery.CAUSE}
+    replies.update(
+        {
+            "/api/companies": [{"id": "first", "issuePrefix": "ONE"}],
+            "/api/companies/first/issues?limit=100": [
+                {
+                    "id": "closed",
+                    "identifier": "ONE-1",
+                    "activeRecoveryAction": None,
+                    "executionBlocker": blocker,
+                },
+                {
+                    "id": "cancelled",
+                    "identifier": "ONE-2",
+                    "activeRecoveryAction": None,
+                    "executionBlocker": blocker,
+                },
+                {
+                    "id": "open",
+                    "identifier": "ONE-3",
+                    "activeRecoveryAction": None,
+                    "executionBlocker": blocker,
+                },
+            ],
+            "/api/issues/closed": {"status": "done", "executionBlocker": blocker},
+            "/api/issues/cancelled": {
+                "status": "cancelled",
+                "executionBlocker": blocker,
+            },
+            "/api/issues/open": {"status": "in_progress", "executionBlocker": blocker},
+        }
+    )
+    recovery.report(port, "https://board.example.test", "owner@example.test", password)
+    assert capsys.readouterr().out.splitlines() == [
+        "Work waiting for your decision:",
+        "  ONE-3 | assignee unassigned | legacy_execution_requires_reconciliation | https://board.example.test/ONE/issues/ONE-3",
+    ]
+    paths = [path for _, path in seen]
+    assert "/api/issues/closed" in paths
+    assert "/api/issues/cancelled" in paths
+    assert "/api/issues/open" in paths
+
+
 def test_empty_and_unavailable_reports_differ(paperclip, tmp_path, capsys):
     port, _, replies = paperclip
     password = tmp_path / "password"
