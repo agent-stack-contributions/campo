@@ -369,31 +369,64 @@ def _parse_git_provider(raw: Any, base_dir: Path) -> GitProviderConfig:
     )
 
 
-def _parse_delivery(raw: Any, base_dir: Path) -> DeliveryConfig:
+def _parse_delivery(
+    raw: Any,
+    base_dir: Path,
+    *,
+    paperclip: PaperclipConfig,
+    git_provider: GitProviderConfig,
+) -> DeliveryConfig:
     if raw is None:
-        return DeliveryConfig()
-    data = _mapping(
-        raw,
-        {
-            "enabled",
-            "company_id",
-            "project_id",
-            "reviewer_pool",
-            "lead",
-            "interval_minutes",
-            "sla_hours",
-            "routing_file",
-            "env_file",
-        },
-        "delivery",
+        data: dict[str, Any] = {}
+    else:
+        data = _mapping(
+            raw,
+            {
+                "enabled",
+                "company_id",
+                "project_id",
+                "reviewer_pool",
+                "lead",
+                "interval_minutes",
+                "sla_hours",
+                "routing_file",
+                "env_file",
+            },
+            "delivery",
+        )
+    company_id = (
+        _text(data["company_id"], "delivery.company_id")
+        if "company_id" in data and data["company_id"] is not None
+        else (paperclip.company_id or "")
     )
-    enabled = data.get("enabled", False)
-    if type(enabled) is not bool:
-        raise ValueError("delivery.enabled must be true or false")
+    project_id = (
+        _text(data["project_id"], "delivery.project_id")
+        if "project_id" in data and data["project_id"] is not None
+        else (paperclip.project_id or "")
+    )
+    # Turn pull-request review sync on automatically when the host already names a
+    # Git repository and Paperclip company/project; explicit `enabled: false` opts out.
+    if "enabled" in data:
+        enabled = data["enabled"]
+        if type(enabled) is not bool:
+            raise ValueError("delivery.enabled must be true or false")
+    else:
+        enabled = (
+            git_provider.kind != "none"
+            and bool(git_provider.repository)
+            and bool(company_id)
+            and bool(project_id)
+        )
     if not enabled:
         return DeliveryConfig(enabled=False)
-    company_id = _text(data.get("company_id"), "delivery.company_id")
-    project_id = _text(data.get("project_id"), "delivery.project_id")
+    if not company_id:
+        raise ValueError(
+            "delivery.company_id must be a non-empty string (or set paperclip.company_id)"
+        )
+    if not project_id:
+        raise ValueError(
+            "delivery.project_id must be a non-empty string (or set paperclip.project_id)"
+        )
     reviewer_pool = validate_slug(
         data.get("reviewer_pool", "reviewer"), "delivery.reviewer_pool"
     )
@@ -475,7 +508,12 @@ def load(path: Path) -> HostConfig:
     zulip = parse_zulip_config(data.get("zulip"))
     validate_host_zulip(zulip, hermes.profiles, paperclip)
     git_provider = _parse_git_provider(data.get("git_provider"), base_dir)
-    delivery = _parse_delivery(data.get("delivery"), base_dir)
+    delivery = _parse_delivery(
+        data.get("delivery"),
+        base_dir,
+        paperclip=paperclip,
+        git_provider=git_provider,
+    )
     if delivery.enabled and git_provider.kind == "none":
         raise ValueError("delivery.enabled requires git_provider.kind to be configured")
     return HostConfig(

@@ -4,6 +4,12 @@
 
 The owner must approve the first public release.
 
+- Turn on the connected-host pull-request review sync timer automatically when your
+  config sets a Git repository, Paperclip `company_id`, and `project_id` (set
+  `delivery.enabled: false` to opt out). Generate a default `routing.json`, pass
+  `--git-token-file` when `git_provider.token_file` exists, and check systemd user
+  linger in `campo host doctor` and `campo host apply`.
+
 - Get a scorecard for a team on Paperclip Cloud that works on GitHub.
   `campo advisory collect` no longer needs Campo labels on the agents or a Git account
   for each agent. It reads names, models, authors and review decisions from Paperclip.

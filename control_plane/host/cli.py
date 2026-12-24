@@ -1,6 +1,7 @@
 """CLI for connected Linux host deployments (`campo host plan|apply|doctor`)."""
 
 import argparse
+import getpass
 import json
 import os
 import shutil
@@ -14,6 +15,7 @@ from typing import Any
 
 from control_plane.common.constants import CheckResult
 from control_plane.host.config import HostConfig, load
+from control_plane.host.delivery import default_routing_path
 from control_plane.host.paperclip_tools import (
     doctor_paperclip_profiles,
     resolve_tool_preset,
@@ -110,6 +112,50 @@ def _doctor_zulip_profiles(config: HostConfig) -> list[CheckResult]:
                 )
             )
     return checks
+
+
+def _systemd_user_linger() -> tuple[bool | None, str]:
+    """Check whether systemd user linger is enabled for the current user."""
+    loginctl = shutil.which("loginctl")
+    if not loginctl:
+        return None, "loginctl not available"
+    user = getpass.getuser()
+    try:
+        proc = subprocess.run(  # noqa: S603 -- fixed loginctl command
+            [loginctl, "show-user", user, "--property=Linger"],
+            capture_output=True,
+            text=True,
+            timeout=PROBE_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, str(exc)
+    if proc.returncode != 0:
+        detail = proc.stderr.strip() or proc.stdout.strip() or f"exit {proc.returncode}"
+        return False, detail
+    output = proc.stdout.strip()
+    if output == "Linger=yes":
+        return True, f"Linger=yes ({user})"
+    return False, f"{output or 'Linger=no'} ({user})"
+
+
+def _check_systemd_linger() -> CheckResult | None:
+    linger_ok, detail = _systemd_user_linger()
+    if linger_ok is None:
+        return None
+    user = getpass.getuser()
+    return CheckResult(
+        "systemd",
+        "user linger",
+        linger_ok,
+        detail,
+        ""
+        if linger_ok
+        else (
+            f"Run `sudo loginctl enable-linger {user}` so user timers and "
+            "services keep running after SSH disconnects."
+        ),
+    )
 
 
 def _doctor_paperclip_profiles(config: HostConfig) -> list[CheckResult]:
@@ -216,19 +262,31 @@ def run_doctor(config: HostConfig) -> list[CheckResult]:
                     else "Create the 0600 delivery env file with Paperclip and Git host tokens.",
                 )
             )
-        if config.delivery.routing_file is not None:
-            rt_ok = config.delivery.routing_file.is_file()
-            results.append(
-                CheckResult(
-                    "delivery",
-                    f"routing file ({config.delivery.routing_file.name})",
-                    rt_ok,
-                    "present" if rt_ok else f"missing ({config.delivery.routing_file})",
-                    ""
-                    if rt_ok
-                    else "Create the routing JSON file referenced by delivery.routing_file.",
-                )
+        routing_path = (
+            config.delivery.routing_file
+            if config.delivery.routing_file is not None
+            else default_routing_path(config)
+        )
+        rt_ok = routing_path.is_file()
+        results.append(
+            CheckResult(
+                "delivery",
+                f"routing file ({routing_path.name})",
+                rt_ok,
+                "present" if rt_ok else f"missing ({routing_path})",
+                ""
+                if rt_ok
+                else (
+                    "Create the routing JSON file referenced by delivery.routing_file."
+                    if config.delivery.routing_file is not None
+                    else "Run `campo host apply` to generate the default routing JSON file."
+                ),
             )
+        )
+    if config.hermes.runtime == "host" or config.delivery.enabled:
+        linger_check = _check_systemd_linger()
+        if linger_check is not None:
+            results.append(linger_check)
     return results
 
 
@@ -359,6 +417,14 @@ def _apply_live(config: HostConfig, rendered: dict[str, Any]) -> None:
         for unit in units_to_enable:
             subprocess.run(  # noqa: S603 -- fixed systemctl command
                 [systemctl, "--user", "enable", "--now", unit], check=True
+            )
+        linger_ok, _ = _systemd_user_linger()
+        if linger_ok is False:
+            user = getpass.getuser()
+            print(
+                f"Note: systemd user linger is disabled for {user}. "
+                f"Run `sudo loginctl enable-linger {user}` so user timers and "
+                "services stay running after SSH disconnects."
             )
     if config.zulip.enabled and config.zulip.ingress == "paperclip":
         sync_host_zulip_if_configured(config)

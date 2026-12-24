@@ -321,6 +321,7 @@ def test_apply_live_invokes_compose_and_systemd_for_host_runtime(
     calls: list[list[str]] = []
 
     monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(cli, "_systemd_user_linger", lambda: (True, "Linger=yes"))
     monkeypatch.setattr(
         subprocess,
         "run",
@@ -365,6 +366,7 @@ def test_apply_live_invokes_hermes_compose_for_container_runtime(
     calls: list[list[str]] = []
 
     monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(cli, "_systemd_user_linger", lambda: (True, "Linger=yes"))
     monkeypatch.setattr(
         subprocess,
         "run",
