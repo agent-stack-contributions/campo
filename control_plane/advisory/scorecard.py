@@ -293,7 +293,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--format", choices=("text", "json"), default="text")
     args = parser.parse_args(argv)
     try:
-        as_of = _moment(args.as_of) if args.as_of else datetime.now(UTC)
+        as_of = _moment(args.as_of) if args.as_of is not None else datetime.now(UTC)
         if as_of is None:
             raise ValueError("invalid timestamp")
         scorecard = aggregate(

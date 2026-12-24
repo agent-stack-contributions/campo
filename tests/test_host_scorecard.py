@@ -97,13 +97,18 @@ def test_render_writes_scorecard_timer_and_web_assets(tmp_path: Path) -> None:
     landing = (web_dir / "index.html").read_text(encoding="utf-8")
     assert "https://paperclip.example.com" in landing
     assert "https://chat.example.com" in landing
-    assert 'href="/scorecard"' in landing
-    assert 'href="/scorecard.json"' in landing
+    assert 'href="scorecard.html"' in landing
+    assert 'href="scorecard.json"' in landing
+
+    html_page = (web_dir / "scorecard.html").read_text(encoding="utf-8")
+    assert 'href="index.html"' in html_page
+    assert 'href="scorecard.json"' in html_page
 
     svc = (unit_dir / "campo-scorecard-team-vm.service").read_text(encoding="utf-8")
     assert "control_plane.host.scorecard" in svc
     assert "--company-id co-1" in svc
     assert f"--git-token-file {tmp_path / 'github.token'}" in svc
+    assert "EnvironmentFile=-" not in svc
 
     tmr = (unit_dir / "campo-scorecard-team-vm.timer").read_text(encoding="utf-8")
     assert "OnUnitActiveSec=15min" in tmr
@@ -171,3 +176,78 @@ def test_apply_live_and_doctor_include_scorecard(
     monkeypatch.setattr(cli, "_tcp_open", lambda _host, _port: True)
     results = {r.component: r for r in cli.run_doctor(cfg)}
     assert results["scorecard"].ok is True
+
+
+def test_scorecard_main_runs_collect_with_temp_bundles_and_publishes_all_outputs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out_dir = tmp_path / "web"
+    token_file = tmp_path / "github.token"
+    token_file.write_text("ghp_fixture\n", encoding="utf-8")
+    token_file.chmod(0o600)
+    seen_cmd: list[str] = []
+
+    def fake_run(cmd: list[str], check: bool = False) -> None:
+        assert check is True
+        seen_cmd.extend(cmd)
+        out_idx = cmd.index("--out") + 1
+        snap_idx = cmd.index("--publish-scores") + 1
+        bundles_file = Path(cmd[out_idx])
+        assert out_dir not in bundles_file.parents
+        bundles_file.write_text(
+            json.dumps(
+                [
+                    {
+                        "issue": {"identifier": "ACME-1", "status": "done"},
+                        "agents": {"a1": {"campoIdentity": "miriam"}},
+                        "runs": [
+                            {
+                                "agentId": "a1",
+                                "billingMode": "api",
+                                "costUsd": "0.123456789012345678901234567890",
+                                "usageJson": {"model": "gpt-5.4"},
+                            }
+                        ],
+                    }
+                ]
+            ),
+            encoding="utf-8",
+        )
+        (Path(cmd[snap_idx]) / "score-snapshot.json").write_text(
+            '{"schema": "campo-scores/1"}\n', encoding="utf-8"
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    scorecard.main(
+        [
+            "--paperclip-url",
+            "http://127.0.0.1:3100",
+            "--company-id",
+            "co-1",
+            "--git-provider",
+            "github",
+            "--git-url",
+            "https://api.github.com",
+            "--repository",
+            "acme/service",
+            "--output-dir",
+            str(out_dir),
+            "--host-name",
+            "team-vm",
+            "--public-paperclip-url",
+            "https://paperclip.example.com",
+            "--git-token-file",
+            str(token_file),
+        ]
+    )
+    assert "control_plane.advisory.collect" in seen_cmd
+    assert "--company-id" in seen_cmd
+    assert "--git-token-file" in seen_cmd
+    assert not (out_dir / "bundles.json").exists()
+    assert (out_dir / "score-snapshot.json").is_file()
+    assert (out_dir / "scorecard.txt").is_file()
+    assert (out_dir / "scorecard.html").is_file()
+    parsed = json.loads((out_dir / "scorecard.json").read_text(encoding="utf-8"))
+    assert parsed["by_identity"][0]["marginal_cost_usd"] == (
+        "0.123456789012345678901234567890"
+    )

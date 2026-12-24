@@ -220,6 +220,24 @@ def test_cli_defaults_as_of_to_utc_now(tmp_path):
     assert parsed["as_of"].endswith("+00:00")
     assert parsed["by_identity"][0]["name"] == "synthetic"
 
+    empty = subprocess.run(  # noqa: S603 -- local Campo launcher
+        [
+            sys.executable,
+            str(REPO / "campo"),
+            "advisory",
+            "scorecard",
+            str(path),
+            "--as-of",
+            "",
+        ],
+        cwd=REPO,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert empty.returncode == 2
+    assert "invalid_input" in empty.stderr
+
 
 def test_render_table_empty():
     empty: dict[str, list[dict[str, object]]] = {"by_identity": [], "by_model": []}

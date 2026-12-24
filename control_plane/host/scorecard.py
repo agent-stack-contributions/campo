@@ -8,6 +8,7 @@ import json
 import shlex
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -184,7 +185,9 @@ def scorecard_service_unit(config: HostConfig, repo_root: Path) -> str:
         argv.extend(["--public-zulip-url", config.zulip.url])
     if gp.token_file is not None:
         argv.extend(["--git-token-file", str(gp.token_file)])
-    env_files = (f"-{sc.env_file}",) if sc.env_file is not None else ()
+    # Fail fast in systemd if an explicitly configured env file is missing,
+    # matching `doctor_scorecard`'s strict check instead of silently skipping it.
+    env_files = (str(sc.env_file),) if sc.env_file is not None else ()
     return render_service(
         ServiceSpec(
             description=f"Refresh Campo quality and cost scorecard ({config.name})",
@@ -257,7 +260,10 @@ def render_scorecard_html(
     zulip_url: str = "",
 ) -> str:
     """Render a self-contained, escaped HTML quality and marginal-cost scorecard."""
-    nav_links = ['<a href="/">Home</a>', '<a href="/scorecard.json">JSON</a>']
+    nav_links = [
+        '<a href="index.html">Home</a>',
+        '<a href="scorecard.json">JSON</a>',
+    ]
     safe_pc = _safe_href(paperclip_url)
     if safe_pc:
         nav_links.append(f'<a href="{safe_pc}">Paperclip</a>')
@@ -273,17 +279,13 @@ def render_scorecard_html(
     title = _escape(host_name)
     return f"""<!doctype html>
 <html lang="en">
-<head>
-<meta charset="utf-8">
-<title>Campo Scorecard - {title}</title>
-<style>
+<head><meta charset="utf-8"><title>Campo Scorecard - {title}</title><style>
 body {{ font-family: system-ui, sans-serif; max-width: 960px; margin: 2rem auto; padding: 0 1rem; color: #1f2937; }}
 nav a {{ margin-right: 1rem; color: #2563eb; }}
 table {{ border-collapse: collapse; width: 100%; margin: 1rem 0 2rem; }}
 th, td {{ border: 1px solid #d1d5db; padding: 0.45rem 0.6rem; text-align: left; font-size: 0.92rem; }}
 th {{ background: #f3f4f6; }}
-</style>
-</head>
+</style></head>
 <body>
 <nav>{" | ".join(nav_links)}</nav>
 <h1>Campo Scorecard ({title})</h1>
@@ -308,8 +310,10 @@ def render_landing_html(config: HostConfig) -> str:
         if safe_z:
             items.append(f'<li><a href="{safe_z}">Zulip</a></li>')
     if config.scorecard.enabled:
-        items.append('<li><a href="/scorecard">Quality &amp; Cost Scorecard</a></li>')
-        items.append('<li><a href="/scorecard.json">Scorecard JSON</a></li>')
+        items.append(
+            '<li><a href="scorecard.html">Quality &amp; Cost Scorecard</a></li>'
+        )
+        items.append('<li><a href="scorecard.json">Scorecard JSON</a></li>')
     title = _escape(config.name)
     return f"""<!doctype html>
 <html lang="en">
@@ -396,35 +400,40 @@ def refresh_scorecard(args: argparse.Namespace) -> dict[str, Any]:
     """Run `control_plane.advisory.collect` and write JSON/TXT/HTML outputs."""
     out_dir: Path = args.output_dir
     out_dir.mkdir(parents=True, exist_ok=True)
-    bundles_path = out_dir / "bundles.json"
     as_of = datetime.now(UTC)
-    cmd = [
-        sys.executable,
-        "-m",
-        "control_plane.advisory.collect",
-        "--paperclip-url",
-        args.paperclip_url,
-        "--company-id",
-        args.company_id,
-        "--git-provider",
-        args.git_provider,
-        "--git-url",
-        args.git_url,
-        "--repository",
-        args.repository,
-        "--out",
-        str(bundles_path),
-        "--publish-scores",
-        str(out_dir),
-        "--as-of",
-        as_of.isoformat(),
-        "--format",
-        "json",
-    ]
-    if args.git_token_file is not None:
-        cmd.extend(["--git-token-file", str(args.git_token_file)])
-    subprocess.run(cmd, check=True)  # noqa: S603 -- fixed module invocation
-    bundles = json.loads(bundles_path.read_text(encoding="utf-8"), parse_float=Decimal)
+    # Keep raw trace bundles in a private temp dir so serving `out_dir` never
+    # exposes full issue/comment/run payloads beyond the scorecard artifacts.
+    with tempfile.TemporaryDirectory(prefix="campo-scorecard-") as tmp:
+        bundles_path = Path(tmp) / "bundles.json"
+        cmd = [
+            sys.executable,
+            "-m",
+            "control_plane.advisory.collect",
+            "--paperclip-url",
+            args.paperclip_url,
+            "--company-id",
+            args.company_id,
+            "--git-provider",
+            args.git_provider,
+            "--git-url",
+            args.git_url,
+            "--repository",
+            args.repository,
+            "--out",
+            str(bundles_path),
+            "--publish-scores",
+            str(out_dir),
+            "--as-of",
+            as_of.isoformat(),
+            "--format",
+            "json",
+        ]
+        if args.git_token_file is not None:
+            cmd.extend(["--git-token-file", str(args.git_token_file)])
+        subprocess.run(cmd, check=True)  # noqa: S603 -- fixed module invocation
+        bundles = json.loads(
+            bundles_path.read_text(encoding="utf-8"), parse_float=Decimal
+        )
     scorecard = aggregate(bundles, as_of=as_of)
     write_scorecard_outputs(
         out_dir,
