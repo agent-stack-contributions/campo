@@ -12,10 +12,15 @@ from unittest.mock import Mock, call
 import pytest
 
 from control_plane.sandbox import (
+    cache,
     capacity,
     cli,
+    compute,
+    experiments,
+    guest_network,
     hermes_dashboard,
     install,
+    install_inventory,
     install_time,
     instance,
     packages,
@@ -24,6 +29,7 @@ from control_plane.sandbox import (
     team,
     vault,
     vm,
+    worker_limits,
     worker_runtime,
     zone_placement,
 )
@@ -128,6 +134,49 @@ def test_partial_install_restores_saved_egress_before_model_check(
     monkeypatch.setattr(install, "verify_installed_model", operations.model)
     install.main({}, image=None)
     assert operations.mock_calls == [call.firewall(tmp_path), call.model(None, None)]
+
+
+@pytest.mark.parametrize("policy", [install.INTERNET, guest_network.SPLIT])
+def test_first_install_closes_the_vm_after_hermes_is_downloaded(
+    tmp_path, monkeypatch, policy
+):
+    """Closing it earlier broke every fresh install with `internet_access: true`."""
+    order = Mock()
+    monkeypatch.setattr(install, "PRIVATE", tmp_path)
+    monkeypatch.setattr(install, "network_policy", lambda _private: policy)
+    monkeypatch.setattr(install, "rewrite_firewall", order.close_vm)
+    monkeypatch.setattr(install, "play", order.download_services)
+    monkeypatch.setattr(install, "start_hermes", order.download_hermes)
+    inventory = {
+        "stack_components": {"paperclip": {}, "forgejo": {}, "zulip": {"hostname": "z"}}
+    }
+    monkeypatch.setattr(install, "config", lambda *_args, **_kwargs: inventory)
+    for name in (
+        "ensure_loopback_name",
+        "owner_setup",
+        "prepare_dispatch",
+        "prepare_files",
+        "prepare_guest",
+        "prepare_team",
+        "stage_paperclip_cli",
+    ):
+        monkeypatch.setattr(install, name, Mock())
+    monkeypatch.setattr(install_inventory, "endpoints", Mock())
+    for name in ("managed_hermes", "prepare_paperclip", "verify_prepared_hermes"):
+        monkeypatch.setattr(cache, name, Mock())
+    for module in (compute, experiments):
+        monkeypatch.setattr(module, "render_for_install", Mock())
+    monkeypatch.setattr(packages, "configure", Mock())
+    monkeypatch.setattr(vault, "file_kinds", Mock())
+    monkeypatch.setattr(vault, "set_staging_inventory", Mock())
+    monkeypatch.setattr(vault, "worker_paths", Mock())
+    monkeypatch.setattr(worker_limits, "reconcile", Mock())
+    install.first_install({"paperclip": 3100}, {"name": "m", "port": 1}, None, {}, None)
+    assert [entry[0] for entry in order.mock_calls] == [
+        "download_services",
+        "download_hermes",
+        "close_vm",
+    ]
 
 
 def test_guest_call_passes_install_timeout_env_and_limit(tmp_path, monkeypatch):

@@ -1,0 +1,33 @@
+---
+# A team that designs, builds and checks a product. See README.md in this folder.
+# Each of the four teammates can use up to 1.5 GiB while it works: 6 GiB in total. The
+# lead, Paperclip, Forgejo and Zulip need memory too, and the VM has no swap. So this is
+# 4 GiB more than Campo's default. The extra CPU is for builds and browser tests that run
+# side by side. Neither value is a measured minimum. With less memory, Linux can stop an
+# agent or a service in the middle of its work; with fewer CPUs, tests can time out.
+# Before you lower them, give all five agents work at once and watch `free -m` and
+# `docker stats` in the VM.
+vm:
+  cpus: 4
+  memory_gib: 12
+models:
+  builder:
+    connection: codex
+    name: your-building-model
+    reasoning_effort: high
+  checker:
+    connection: claude
+    name: your-reviewing-model
+    reasoning_effort: high
+default_model: builder
+# Use another provider for the reviewers if you can. Models from one provider tend to
+# miss the same problems.
+agent_models:
+  reviewer: checker
+  usability-reviewer: checker
+organization:
+  # A folder next to this file. Edit it before the first apply; the team is hired once.
+  package: team
+# The team looks for libraries, templates and services online. That also lets agents send
+# data out, so use made-up data. See "Let agents use the internet" in docs/sandbox.md.
+internet_access: true

@@ -231,8 +231,12 @@ def load(
         },
         "sandbox",
     )
-    from control_plane.sandbox import forge_access_config
+    from control_plane.sandbox import forge_access_config, team_package
 
+    if "organization" in conf:
+        # Resolve the package before anything reads the peers. The saved state then
+        # holds the full team, and later edits to the package count as a changed seed.
+        conf["organization"] = team_package.resolve(conf["organization"], path.parent)
     seed = organization_seed(conf["organization"]) if "organization" in conf else None
     if "board" in conf and type(conf["board"]) is not bool:
         raise ValueError("board must be true or false")

@@ -93,6 +93,40 @@ Use `lead` to report to the sandbox lead. For shared files, keep `files.inputs` 
 Workers can read and write outputs. `staff add` has no per-peer mount flags. See
 [the mixed models example](../examples/sandbox/mixed-models.yml).
 
+### Load the team from a package
+
+A team package keeps each teammate's instructions in a Markdown file. It uses the
+[Agent Companies format](https://github.com/paperclipai/paperclip/blob/master/docs/companies/companies-spec.md)
+that Paperclip imports, so you can also use the files outside Campo. Point
+`organization` at the folder, with a path relative to the settings file:
+
+```yaml
+organization:
+  package: team
+```
+
+Campo turns the package into the same seed as `lead_instructions` and `peers`, then
+hires through the same path. Use either form, not both.
+
+| In the package                                       | In the sandbox                              |
+| ---------------------------------------------------- | ------------------------------------------- |
+| The agent without `reportsTo`                        | Instructions for the lead, **Campo Agent**  |
+| Each other folder under `agents/`                    | A peer with the folder name as its identity |
+| `name`, `reportsTo` and the text in `AGENTS.md`      | `name`, `reports_to` and `instructions`     |
+| `role` in `.paperclip.yaml`                          | `access`                                    |
+| `permissions.canCreateAgents`                        | `can_hire`, off unless set to `true`        |
+| `metadata.campoRole`, `campoSeniority`, `campoModel` | `role`, `seniority` and `model`             |
+
+The lead keeps its own name and permissions. Choose its model with `agent_models.lead`.
+Campo ignores `title` and `adapter`, which matter to Paperclip alone. It refuses fields
+and files it doesn't know, such as projects, tasks, skills and budgets. It also refuses
+symbolic links, so a shared package can't pull other files from the host into an agent's
+instructions. A `README.md`, a `LICENSE` and Git's own files can stay.
+
+Finish the package before the first `apply`. Campo saves the team it read, and a later
+edit counts as a changed seed, which needs a new sandbox. See the
+[product team](../examples/sandbox/product-team/README.md) for a complete example.
+
 `apply` renders the catalog into the managed Hermes policy that Paperclip reads. Each
 entry carries its Hermes configuration and the path of its credential file. Without this
 block, Paperclip keeps its current behavior.

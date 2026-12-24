@@ -4,6 +4,13 @@
 
 The owner must approve the first public release.
 
+- Load a sandbox team from a folder with `organization.package`. The folder uses the
+  Agent Companies format that Paperclip imports. The new
+  [product team example](examples/sandbox/product-team/README.md) has a lead, a
+  designer, an engineer, a code reviewer and a usability reviewer.
+- Fix new sandboxes with `internet_access: true` or `network_zones`. Without a prepared
+  disk, setup closed the VM's network before it downloaded Hermes and stopped with
+  `Failed to connect to github.com`.
 - Send the final chat reply when a task continues after its last blocker closed. Before,
   the result stayed in the task, and the person who asked saw old progress until they
   asked again. The answer to a comment written on the Board stays out of the chat.
