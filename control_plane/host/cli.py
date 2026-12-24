@@ -25,6 +25,7 @@ from control_plane.host.paperclip_tools import (
     resolve_tool_preset,
 )
 from control_plane.host.render import pinned_images, render_all
+from control_plane.host.scorecard import doctor_scorecard
 from control_plane.host.zulip_paperclip import (
     doctor_paperclip_zulip,
     sync_host_zulip_if_configured,
@@ -250,6 +251,7 @@ def run_doctor(config: HostConfig) -> list[CheckResult]:
         linger_check = check_systemd_linger()
         if linger_check is not None:
             results.append(linger_check)
+    results.extend(doctor_scorecard(config))
     return results
 
 
@@ -328,6 +330,10 @@ def _plan_payload(config: HostConfig) -> dict[str, Any]:
             "interval_minutes": config.delivery.interval_minutes,
             "reviewer_pool": config.delivery.reviewer_pool,
         },
+        "scorecard": {
+            "enabled": config.scorecard.enabled,
+            "interval_minutes": config.scorecard.interval_minutes,
+        },
     }
 
 
@@ -371,7 +377,11 @@ def _apply_live(config: HostConfig, rendered: dict[str, Any]) -> None:
     delivery_timers = [
         unit for unit in rendered.get("delivery_units", []) if unit.endswith(".timer")
     ]
+    scorecard_timers = [
+        unit for unit in rendered.get("scorecard_units", []) if unit.endswith(".timer")
+    ]
     units_to_enable.extend(delivery_timers)
+    units_to_enable.extend(scorecard_timers)
     if units_to_enable:
         systemctl = _require_bin("systemctl")
         subprocess.run(  # noqa: S603 -- fixed systemctl command
@@ -448,6 +458,9 @@ def _print_plan(payload: dict[str, Any], *, as_json: bool) -> None:
         print(
             f"Delivery: pool={dl['reviewer_pool']} every {dl['interval_minutes']} min"
         )
+    if payload["scorecard"]["enabled"]:
+        sc = payload["scorecard"]
+        print(f"Scorecard: every {sc['interval_minutes']} min")
 
 
 def _print_doctor(results: list[CheckResult], *, as_json: bool) -> None:

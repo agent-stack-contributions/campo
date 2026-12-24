@@ -4,6 +4,10 @@
 
 The owner must approve the first public release.
 
+- Turn on the connected-host quality and cost scorecard timer (every 15 minutes) by
+  default when your config sets a Git repository and Paperclip `company_id`. Write JSON,
+  text, and escaped HTML views plus a simple landing page under `<state_dir>/web`.
+  Default `--as-of` in `campo advisory scorecard` to the current UTC time.
 - Enable role-scoped Paperclip MCP tools by default whenever a connected-host Hermes
   profile declares a `paperclip` block. Set `mcp_enabled: false` to opt out, or when
   defining a custom `mcp_servers.paperclip` entry.

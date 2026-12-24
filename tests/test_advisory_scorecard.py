@@ -195,6 +195,50 @@ def test_cli_human_and_json_output(tmp_path):
     assert "synthetic" in [r["name"] for r in json.loads(machine)["by_identity"]]
 
 
+def test_cli_defaults_as_of_to_utc_now(tmp_path):
+    path = tmp_path / "bundles.json"
+    path.write_text(
+        json.dumps([bundle(1, runs=[run(billingMode="api", costUsd="1.25")])]),
+        encoding="utf-8",
+    )
+    out = subprocess.run(  # noqa: S603 -- local Campo launcher
+        [
+            sys.executable,
+            str(REPO / "campo"),
+            "advisory",
+            "scorecard",
+            str(path),
+            "--format",
+            "json",
+        ],
+        cwd=REPO,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    parsed = json.loads(out)
+    assert parsed["as_of"].endswith("+00:00")
+    assert parsed["by_identity"][0]["name"] == "synthetic"
+
+    empty = subprocess.run(  # noqa: S603 -- local Campo launcher
+        [
+            sys.executable,
+            str(REPO / "campo"),
+            "advisory",
+            "scorecard",
+            str(path),
+            "--as-of",
+            "",
+        ],
+        cwd=REPO,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert empty.returncode == 2
+    assert "invalid_input" in empty.stderr
+
+
 def test_render_table_empty():
     empty: dict[str, list[dict[str, object]]] = {"by_identity": [], "by_model": []}
     assert render_table(empty) == "No scorecard rows."

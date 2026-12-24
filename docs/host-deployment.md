@@ -132,6 +132,12 @@ operating discipline onto the VM alongside Paperclip and Hermes:
   `--git-token-file` automatically when `git_provider.token_file` exists. On Linux,
   enable user linger (`sudo loginctl enable-linger <user>`) so the timer keeps running
   after SSH disconnects; `./campo host doctor` checks this automatically.
+- **Quality and cost scorecard timer (`scorecard:`):** Campo turns on
+  `campo-scorecard-<name>.timer` (every 15 minutes) automatically when your config sets
+  `git_provider.repository` and `paperclip.company_id` (set `scorecard.enabled: false`
+  to opt out). Each run writes `scorecard.json`, `scorecard.txt`, `scorecard.html`, and
+  `score-snapshot.json` into `<state_dir>/web` alongside a simple `index.html` landing
+  page linking Paperclip, Zulip, and the scorecard.
 - **Target repositories:** Copy `examples/repository/` (`AGENTS.md`, `GLOSSARY.md`,
   `.vale.ini`, `.github/pull_request_template.md`, and `.github/workflows/`) into the
   project repositories your VM team works on.
