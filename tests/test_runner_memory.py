@@ -17,7 +17,6 @@ from control_plane.sandbox import (
     preflight,
     runner_memory,
     runner_vm,
-    sealed_disk,
     state,
     testenv,
     tidy,
@@ -44,11 +43,11 @@ def archive(file: Path, check_id: str) -> None:
         bundle.addfile(info, io.BytesIO(data))
 
 
-def stub_qemu_img(monkeypatch, changes: dict[str, Any]) -> None:
+def stub_qemu_img(monkeypatch: pytest.MonkeyPatch, changes: dict[str, Any]) -> None:
     """Answer `qemu-img info` for a standalone qcow2 disk, with the given changes."""
     info = {"format": "qcow2", "virtual-size": 2**30} | changes
     done = subprocess.CompletedProcess([], 0, stdout=json.dumps(info))
-    monkeypatch.setattr(sealed_disk.subprocess, "run", lambda *_a, **_k: done)
+    monkeypatch.setattr(subprocess, "run", lambda *_a, **_k: done)
 
 
 @pytest.fixture(name="world")
@@ -412,6 +411,7 @@ def test_a_disk_that_create_would_reject_is_refused(
     [
         FileNotFoundError("No such file or directory: 'qemu-img'"),
         subprocess.CalledProcessError(1, "qemu-img"),
+        subprocess.TimeoutExpired("qemu-img", 180),
     ],
 )
 def test_an_unusable_qemu_img_is_refused(world, monkeypatch, error):
@@ -421,5 +421,5 @@ def test_an_unusable_qemu_img_is_refused(world, monkeypatch, error):
     def fail(*_args, **_kwargs):
         raise error
 
-    monkeypatch.setattr(sealed_disk.subprocess, "run", fail)
+    monkeypatch.setattr(subprocess, "run", fail)
     assert_refused(world, monkeypatch, "qemu-img")

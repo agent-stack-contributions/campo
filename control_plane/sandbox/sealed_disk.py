@@ -23,6 +23,9 @@ def check_disk(disk: Path, max_gib: int | None = None) -> None:
             check=True,
             stdout=subprocess.PIPE,
             text=True,
+            # `info` should take seconds; 180 matches testenv.run and ends a hung call.
+            # Past it, apply keeps the old VM and `runner create` fails. Before
+            # lowering it, time `info` on the largest sealed disk on a slow host.
             timeout=180,
         ).stdout
     )
