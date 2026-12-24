@@ -361,6 +361,20 @@ def test_reports_detail_only_blocker_when_list_blocker_is_null(
                     "status": "in_progress",
                     "executionBlocker": None,
                 },
+                # Same null blocker, but the list also omits status
+                # (review 661): open detail is listed, terminal is not.
+                {
+                    "id": "s",
+                    "identifier": "ONE-3",
+                    "activeRecoveryAction": None,
+                    "executionBlocker": None,
+                },
+                {
+                    "id": "term",
+                    "identifier": "ONE-4",
+                    "activeRecoveryAction": None,
+                    "executionBlocker": None,
+                },
             ],
             "/api/issues/h/recovery-actions": {"active": None, "actions": []},
             "/api/issues/n/recovery-actions": {"active": None, "actions": []},
@@ -372,17 +386,28 @@ def test_reports_detail_only_blocker_when_list_blocker_is_null(
                 },
             },
             "/api/issues/n": {"status": "in_progress", "executionBlocker": None},
+            "/api/issues/s": {
+                "status": "in_progress",
+                "executionBlocker": {"cause": recovery.CAUSE},
+            },
+            "/api/issues/term": {
+                "status": "done",
+                "executionBlocker": {"cause": recovery.CAUSE},
+            },
         }
     )
     recovery.report(port, "https://board.example.test", "owner@example.test", password)
     assert capsys.readouterr().out.splitlines() == [
         "Work waiting for your decision:",
         "  ONE-1 | assignee unassigned | legacy_execution_requires_reconciliation | run run-held | https://board.example.test/ONE/issues/ONE-1",
+        "  ONE-3 | assignee unassigned | legacy_execution_requires_reconciliation | https://board.example.test/ONE/issues/ONE-3",
     ]
     paths = [path for _, path in seen]
     assert "/api/issues/h/recovery-actions" in paths
     assert "/api/issues/h" in paths
     assert "/api/issues/n" in paths
+    assert "/api/issues/s" in paths
+    assert "/api/issues/term" in paths
 
 
 def test_empty_and_unavailable_reports_differ(paperclip, tmp_path, capsys):
