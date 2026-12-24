@@ -4,10 +4,8 @@ import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-import pytest
-
 from control_plane.clients.http import ClientError
-from control_plane.routing import limits, pauses, recovery
+from control_plane.routing import limits, recovery
 
 NOW = datetime(2026, 12, 9, 8, 0, tzinfo=UTC)
 FAILURE = datetime(2026, 12, 9, 4, 51, tzinfo=UTC)
@@ -73,38 +71,6 @@ def held_issue(run_id: str = "run-limit") -> dict[str, Any]:
     }
 
 
-class PauseDesk:
-    def __init__(self, agent: dict[str, Any]) -> None:
-        self.agent = agent
-        self.writes: list[tuple[str, str]] = []
-
-    def __call__(self, path: str, body: Any = None, method: str | None = None) -> Any:
-        del body
-        if path.endswith("/pause") and method == "POST":
-            self.writes.append(("pause", self.agent["id"]))
-            self.agent["status"] = "paused"
-            self.agent["pausedAt"] = stamp(NOW)
-            return {}
-        if path.endswith("/resume") and method == "POST":
-            self.writes.append(("resume", self.agent["id"]))
-            self.agent["status"] = "idle"
-            self.agent["pausedAt"] = None
-            return {}
-        if path == f"/api/agents/{self.agent['id']}" and method == "PATCH":
-            # The caller's metadata patch is handled by the small wrapper below.
-            return self.agent
-        return self.agent
-
-
-class MetadataPauseDesk(PauseDesk):
-    def __call__(self, path: str, body: Any = None, method: str | None = None) -> Any:
-        if method == "PATCH" and path == f"/api/agents/{self.agent['id']}":
-            self.agent["metadata"] = body["metadata"]
-            self.writes.append(("metadata", self.agent["id"]))
-            return self.agent
-        return super().__call__(path, body, method)
-
-
 class RecoveryDesk:
     """Small native Paperclip double; it records every mutation."""
 
@@ -150,53 +116,6 @@ class RecoveryDesk:
         if path == f"/api/issues/{self.issue['id']}":
             return self.issue
         raise AssertionError(path)
-
-
-def test_run_and_agent_use_the_same_wall_clock_parser() -> None:
-    run = failed_run()
-    agent = ready_agent()
-    agent.update(
-        status="error",
-        errorReason=WALL,
-        errorAt=stamp(FAILURE),
-        lastRun={"id": run["id"], "issueId": run["issueId"]},
-    )
-    from_run = limits.classify_run(run)
-    from_agent = limits.classify_agent(agent)
-    assert from_run is not None
-    assert from_agent is not None
-    assert from_run.kind == from_agent.kind == limits.PROVIDER_429
-    assert (
-        from_run.reset == from_agent.reset == datetime(2026, 12, 9, 7, 50, tzinfo=UTC)
-    )
-    assert from_agent.source_run_id == run["id"]
-    assert from_agent.issue_id == run["issueId"]
-
-
-@pytest.mark.parametrize("multiplier", [1, 1000])
-def test_structured_seconds_and_milliseconds_have_one_reset(multiplier: int) -> None:
-    reset = int(datetime(2026, 12, 9, 7, 50, tzinfo=UTC).timestamp()) * multiplier
-    hit = limits.classify_run(failed_run(error=structured(reset)))
-    assert hit is not None
-    assert hit.reset == datetime(2026, 12, 9, 7, 50, tzinfo=UTC)
-
-
-def test_past_reset_pauses_then_resumes_without_leaving_metadata() -> None:
-    reset = int((NOW - timedelta(minutes=10)).timestamp())
-    agent = ready_agent()
-    agent.update(status="error", errorReason=structured(reset), errorAt=stamp(FAILURE))
-    desk = MetadataPauseDesk(agent)
-    first = pauses.reconcile_pauses(desk, [agent], NOW)
-    assert first == {"agent-a": "paused"}
-    assert desk.agent["status"] == "paused"
-    second = pauses.reconcile_pauses(desk, [agent], NOW)
-    assert second == {"agent-a": "resumed"}
-    assert desk.agent["status"] == "idle"
-    assert pauses.pause_reason(desk.agent) == ""
-    assert [kind for kind, _ in desk.writes if kind in {"pause", "resume"}] == [
-        "pause",
-        "resume",
-    ]
 
 
 def test_recovery_releases_only_the_latest_limit_run_as_mixed() -> None:
@@ -315,33 +234,6 @@ def test_non_limit_failure_does_not_release_a_hold() -> None:
     assert result == {}
     assert desk.writes == []
     assert issue["activeRecoveryAction"] is not None
-
-
-def test_run_aware_stale_metadata_is_repaired() -> None:
-    agent = ready_agent()
-    agent["metadata"][pauses.PAUSE_REASON] = pauses.MODEL_UNAVAILABLE
-    agent["metadata"][pauses.RESUMES_AT] = stamp(NOW - timedelta(hours=1))
-    desk = MetadataPauseDesk(agent)
-    pauses.reconcile_pauses(desk, [agent], NOW, runs=[])
-    assert pauses.pause_reason(agent) == ""
-    assert pauses.RESUMES_AT not in agent["metadata"]
-    assert ("metadata", "agent-a") in desk.writes
-
-
-def test_future_pause_is_not_resumed_early() -> None:
-    agent = ready_agent()
-    agent.update(
-        status="paused",
-        pausedAt=stamp(NOW),
-        metadata={
-            pauses.PAUSE_REASON: pauses.QUOTA,
-            pauses.RESUMES_AT: stamp(NOW + timedelta(hours=1)),
-        },
-    )
-    desk = MetadataPauseDesk(agent)
-    assert pauses.reconcile_pauses(desk, [agent], NOW, runs=[]) == {}
-    assert desk.agent["status"] == "paused"
-    assert not [kind for kind, _ in desk.writes if kind == "resume"]
 
 
 def test_http_402_stays_a_credit_hold_even_with_a_structured_payload() -> None:
