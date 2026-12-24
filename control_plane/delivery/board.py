@@ -3,8 +3,10 @@
 Every write here is idempotent, because the reconciler keeps no state of its own
 and may run from a timer, a webhook doorbell or a lead's heartbeat at any moment:
 
-* each pull request gets one tracker issue and each head one task under it, both
-  addressed by `idempotencyKey`, so a repeat run finds the same issue;
+* each pull request gets one tracker issue and each head one task under it,
+  created with an `idempotencyKey` and recognized afterwards by the tracker
+  description, review description phrase and parent link, so a repeat run finds
+  the same issue even though Paperclip drops `idempotencyKey` from reads;
 * a comment carries a marker for the exact task it reports, and is skipped while a
   comment with that marker is already on the issue, so a no-op run stays quiet;
 * an assignment is skipped when the issue already names that agent.
@@ -15,27 +17,17 @@ converges on the next attempt.
 
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlencode
 
-from control_plane.delivery import policy, states
+from control_plane.delivery import closing, policy, recognition, states
+from control_plane.delivery.heads import Head, author_agent, key
 
 # One JSON call to Paperclip: (path, body=None, method="GET") -> parsed body.
 Call = Callable[..., Any]
 # Page size and safety bound for listing a company's issues.
 LIMIT = 100
 PAGE_BOUND = 100
-
-
-def key(number: Any, head: str) -> str:
-    """The idempotency key of the task for one head of one pull request."""
-    return f"PR-{number}@{head}"
-
-
-def author_agent(pull: dict[str, Any]) -> str:
-    """The agent that authored the head, or "" when a person opened it."""
-    return states.agent_of((pull.get("user") or {}).get("login", ""))
 
 
 def _create(api: Call, target: Any, payload: dict[str, Any]) -> dict[str, Any]:
@@ -61,7 +53,7 @@ def tracker(api: Call, target: Any, pull: dict[str, Any]) -> dict[str, Any]:
         {
             "title": f"Delivery PR #{number}: {pull.get('title', '')}"[:200],
             "description": (
-                f"Delivery tracker for pull request #{number} of "
+                f"{recognition.TRACKER_PREFIX}{number} of "
                 f"`{target.slug}`. One task per head; this issue is "
                 "reassigned as ownership of the head moves between agents."
             ),
@@ -72,24 +64,6 @@ def tracker(api: Call, target: Any, pull: dict[str, Any]) -> dict[str, Any]:
             "allowDuplicate": True,
         },
     )
-
-
-@dataclass(frozen=True)
-class Head:
-    """Facts every head-scoped write needs: the pull request, its head, its tracker."""
-
-    pull: dict[str, Any]
-    head: str
-    where: dict[str, Any]
-
-    @property
-    def number(self) -> Any:
-        """The pull request's number."""
-        return self.pull["number"]
-
-    def stamp(self, marker: str) -> str:
-        """The comment marker for one transition on this head."""
-        return f"campo:delivery:{key(self.number, self.head)}:{marker}"
 
 
 REVIEW_CHECKLIST = (
@@ -345,7 +319,7 @@ def comment_once(api: Call, issue_id: str, body: str, mark: str) -> str:
 
 def close(api: Call, issue: dict[str, Any], body: str, mark: str) -> None:
     """Close a superseded task, saying why, exactly once."""
-    api(f"/api/issues/{issue['id']}", {"status": "done"}, "PATCH")
+    closing.finish(api, issue)
     comment_once(api, issue["id"], body, mark)
 
 
@@ -389,7 +363,7 @@ def find_tracker(
     api: Call, company: str, project: str, slug: str, number: int
 ) -> dict[str, Any] | None:
     """Find the repository's tracker even when Paperclip drops idempotencyKey."""
-    prefix = f"Delivery tracker for pull request #{number} of `{slug}`."
+    prefix = f"{recognition.TRACKER_PREFIX}{number} of `{slug}`."
     rows = list_issues(
         api, company, {"projectId": project, "q": f"Delivery PR #{number}"}
     )
@@ -425,8 +399,22 @@ def report_merge(
         f"`campo-merge` at `{head}`: {result}.",
         task.stamp("merged" if merged else "merge-" + result),
     )
-    if merged and where.get("status") not in states.DONE:
-        api(f"/api/issues/{where['id']}", {"status": "done"}, "PATCH")
+    if merged:
+        issues = [where, *children(api, conf, where)]
+        failures = []
+        for index, issue in enumerate(issues):
+            if index and not str(issue.get("title") or "").startswith(
+                recognition.REVIEW_TITLE_PREFIX
+            ):
+                continue
+            try:
+                closing.finish(api, issue)
+            except (RuntimeError, OSError, ValueError) as error:
+                failures.append(f"{issue.get('id')}: {error}")
+        if failures:
+            raise RuntimeError(
+                "could not close every merged task: " + "; ".join(failures)
+            )
 
 
 def children(api: Call, target: Any, where: dict[str, Any]) -> list[dict[str, Any]]:
@@ -455,27 +443,32 @@ def backfill(api: Call, target: Any, reviewer: str, lead: str = "") -> list[str]
 
     Paperclip has no project-level default execution policy, so an issue with a
     null `executionPolicy` or missing `reviewPolicy` cannot move to `in_review`
-    (422). Campo's own creation paths set both fields as they go; this closes
-    the gap for issues already open. Three kinds of issue are left alone: the
-    ones this reconciler created (keys `PR-*`, whose review tasks carry their own
-    stage), the ones that name no agent at all, and the ones already in review,
-    whose reviewer is the assignee by design. An issue already assigned to
-    the reviewer gets the lead instead, because a stage participant may not be
-    the issue's own assignee or creator.
+    (422). Campo's creation paths set both fields; this closes the gap for open
+    issues. Left alone: delivery trackers and their review children (children
+    carry their own stage, a tracker must stay stage-free so the merger can
+    close it, and `recognition` plus the parent link find them without
+    `idempotencyKey`), issues naming no agent, and issues already in review.
+    An issue assigned to the reviewer gets the lead instead, because a stage
+    participant may not be the issue's own assignee or creator.
 
     Paperclip's issue list always returns `executionPolicy: null`, whatever the
     issue holds. Trusting it rewrote every project issue on every run and added
     about 250,000 activity rows a day, so each open issue is read on its own.
-    That costs one small read per open issue; closed ones are never read.
     """
     touched = []
-    for row in list_issues(api, target.company_id, {"projectId": target.project_id}):
+    rows = list_issues(api, target.company_id, {"projectId": target.project_id})
+    trackers = {str(row.get("id")) for row in rows if recognition.is_tracker(row)}
+    for row in rows:
         if row.get("projectId") != target.project_id or row.get("status") in (
             *states.DONE,
             "in_review",
         ):
             continue
-        if str(row.get("idempotencyKey") or "").startswith("PR-"):
+        if (
+            recognition.is_tracker(row)
+            or recognition.is_review_task(row)
+            or str(row.get("parentId") or "") in trackers
+        ):
             continue
         assignee = str(row.get("assigneeAgentId") or "")
         who = lead if reviewer and assignee == reviewer else reviewer
