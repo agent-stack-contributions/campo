@@ -13,50 +13,27 @@ tests/fixtures hold the real messages. An unknown 429 wording still cools the
 group for the default time, so a format change degrades to a short cooldown.
 """
 
-import re
 import urllib.request
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-GATEWAY_FAILED = "hermes_gateway_run_failed"
+from control_plane.routing import limits
+
+GATEWAY_FAILED = limits.GATEWAY_FAILED
 MODEL = "campoModel"  # staffing.MODEL; not imported so this module stays pure.
-# `HTTP 429` or an upstream `status 429`, as the hermes gateway writes it.
-STATUS_429 = re.compile(r"\b(?:HTTP|status)\s+429\b")
-# Provider wording that is a limit even when no status is present.
-LIMIT_PHRASE = re.compile(
-    r"hit your (?:\w+ )?limit|usage limit|rate limit|quota (?:exceeded|exhausted)",
-    re.IGNORECASE,
-)
-# The Claude plugin refuses to spend extra usage and asks instead of calling.
-EXTRA_USAGE = re.compile(r"extra[- ]usage", re.IGNORECASE)
-# Paperclip's own API answers 429 too (the Lead hit one on PATCH). That is not a
-# provider cooldown: the text names an API path or Paperclip itself.
-PAPERCLIP_API = re.compile(
-    r"/api/(?:issues|agents|companies|heartbeat)|paperclip", re.IGNORECASE
-)
-RESET = re.compile(
-    r"resets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*([ap]m)\s*(?:\(([^)]+)\))?",
-    re.IGNORECASE,
-)
-UTC_NAMES = {"utc", "gmt", "z"}
-# Statuses of an agent Paperclip will run. Anything else (paused, terminated,
-# error, pending approval) is out for this tick.
+STATUS_429 = limits.STATUS_429
+LIMIT_PHRASE = limits.LIMIT_PHRASE
+EXTRA_USAGE = limits.EXTRA_USAGE_RE
+PAPERCLIP_API = limits.PAPERCLIP_API
+RESET = limits.RESET
 RUNNABLE = {"idle", "running", "active"}
 PAGE_SIZE = 100
 MAX_PAGES = 50
 PROBE_TIMEOUT = 3.0
 HOURS_TO_SECONDS = 3600
-
-
-@dataclass(frozen=True)
-class Hit:
-    """One failed run that the classifier took for a provider limit."""
-
-    kind: str  # "provider-429" or "extra-usage"
-    reset: datetime | None  # parsed reset time, if the text carried one
+Hit = limits.Hit
 
 
 @dataclass(frozen=True)
@@ -77,73 +54,21 @@ class Unavailable:
 
 def moment(value: object) -> datetime | None:
     """An aware UTC time from a Paperclip timestamp, or None."""
-    if not isinstance(value, str):
-        return None
-    try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed
+    return limits.moment(value)
 
 
 def parse_reset(text: str, after: datetime) -> datetime | None:
-    """The next `resets 7:50am (UTC)` after `after`, or None.
-
-    The text has no date, so the answer is the next occurrence of that wall
-    clock after the failure. UTC is assumed only when the text says so: a
-    missing or unknown zone gives None and the caller backs off instead of
-    guessing hours.
-    """
-    found = RESET.search(text)
-    if not found:
-        return None
-    hour, minute, meridiem, zone = found.groups()
-    if not 1 <= int(hour) <= 12 or (minute and int(minute) > 59):
-        return None
-    tz = zone_of(zone)
-    if tz is None:
-        return None
-    clock = int(hour) % 12 + (12 if meridiem.lower() == "pm" else 0)
-    local = after.astimezone(tz)
-    when = local.replace(hour=clock, minute=int(minute or 0), second=0, microsecond=0)
-    if when <= local:
-        when = (when.replace(tzinfo=None) + timedelta(days=1)).replace(tzinfo=tz)
-    return when.astimezone(UTC)
+    """The next wall-clock reset after the run's failure time."""
+    return limits.parse_reset(text, after)
 
 
 def zone_of(name: str | None) -> Any:
-    if not name:
-        return None
-    name = name.strip()
-    if name.lower() in UTC_NAMES:
-        return UTC
-    try:
-        return ZoneInfo(name)
-    except (ZoneInfoNotFoundError, ValueError):
-        return None
+    return limits.zone_of(name)
 
 
 def classify(run: Mapping[str, Any]) -> Hit | None:
-    """Whether a failed run is a provider limit, and when it says it resets.
-
-    A Paperclip API 429 never matches. The plain `HTTP 429` pattern needs the
-    gateway's own error code, so a 429 from another source is not taken.
-    """
-    if run.get("status") != "failed":
-        return None
-    text = run.get("error")
-    if not isinstance(text, str) or PAPERCLIP_API.search(text):
-        return None
-    finished = moment(run.get("finishedAt")) or moment(run.get("startedAt"))
-    if run.get("errorCode") == GATEWAY_FAILED and STATUS_429.search(text):
-        kind = "provider-429"
-    elif LIMIT_PHRASE.search(text) and RESET.search(text):
-        kind = "provider-429"
-    elif EXTRA_USAGE.search(text):
-        kind = "extra-usage"
-    else:
-        return None
-    return Hit(kind, parse_reset(text, finished) if finished else None)
+    """Whether a failed run is a provider limit, using the shared parser."""
+    return limits.classify_run(run)
 
 
 def backoff(hits: int, config: Mapping[str, int]) -> timedelta:
@@ -185,13 +110,17 @@ def cooldowns(
     for run in sorted(runs, key=when):
         group = agent_groups.get(str(run.get("agentId")))
         finished = moment(run.get("finishedAt"))
-        if group is None or finished is None or now - finished > window:
+        if group is None or finished is None:
+            continue
+        hit = classify(run) if run.get("status") == "failed" else None
+        if now - finished > window:
             continue
         if run.get("status") == "succeeded":
             current = ledger.get(group)
             if current and finished >= current.until:
                 del ledger[group]
-        elif (hit := classify(run)) is not None:
+        elif hit is not None and hit.kind != limits.CREDIT_402:
+            # A 402 has no automatic end time and stays held for the owner.
             ledger[group] = record(ledger.get(group), group, run, hit, config)
     return {group: cd for group, cd in ledger.items() if cd.until > now}
 
@@ -356,3 +285,22 @@ def __getattr__(name: str) -> Any:
 
         return getattr(pauses, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def company_runs(
+    api: Callable[..., Any], company: str, config: Mapping[str, int], now: datetime
+) -> list[dict[str, Any]]:
+    """Read one company's bounded heartbeat ledger for routing and recovery."""
+    from urllib.parse import urlencode
+
+    def fetch(offset: int, limit: int) -> list[dict[str, Any]]:
+        query = urlencode({"limit": limit, "offset": offset})
+        return api(f"/api/companies/{company}/heartbeat-runs?{query}") or []
+
+    runs, truncated = lookback(fetch, now, config["max_hours"])
+    if truncated:
+        raise RuntimeError(
+            "heartbeat-run lookback truncated at "
+            f"{MAX_PAGES * PAGE_SIZE} runs; holding routing on an incomplete ledger"
+        )
+    return runs
