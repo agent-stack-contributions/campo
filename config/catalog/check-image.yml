@@ -3,9 +3,11 @@
 # `qualification/check/campo-check inputs`; `image_id` and `tree` come from a
 # verified build (components/build/build.sh check TAG). Until an operator
 # records them, both stay "unbuilt" and the campo-check tree check exits 3.
+# `tree` is the same on every machine. `image_id` also depends on the BuildKit version,
+# so record the ID from the host whose image the Runner uses.
 check_image:
-  image_id: sha256:10fcf1e7b6659725a78fb7c9c21d7080b310d548a93fed33f7e31201d0c9e28e
-  tree: sha256:3b55bec1f65ad75139dcc7a86473621f65b7fd64b35f86e110dcb833f81ddd57
+  image_id: sha256:cd4b1bfc1bb3b141dac4f0dd5baf73095d678cc566363b60ec20b3c6ab97bbdc
+  tree: sha256:262d83b84fcbbb0e7db7fcdcc195dfabe0fc86eb1ba0076ccca86e7bdef93dd2
   inputs:
     mise.toml: sha256:176cf636e11228e78a5d2ec042f5d762549b2a89c20cad6bf3072b37014d48f0
     mise.lock: sha256:8626dc5406b714f9cdcc1e24a1207eb86992bb282a52fa3e93aceb9f905dd888
@@ -16,7 +18,7 @@ check_image:
     package-lock.json: sha256:1177b55da260fa2ff918b8b690bb45f62ff2d78dd77cd59a8eb5a46b0ceb38c8
     requirements.yml: sha256:c8b3444440b4ec123b736e6ddf9552dbce80517fb21d65f66dd4f1ff24b33284
     components/build/check.Dockerfile: sha256:453af799526286420a92c55344910dd2143e96e3bafee1bdce7d4631f1a60e31
-    qualification/check/campo-check: sha256:6bc88c5185a44900ba591549a77bb37d66f3570d2049f4f3cbf408c573088202
+    qualification/check/campo-check: sha256:72132b6a6d7394743df1c40dc38b687772c2704ec8e57329b75572988f681e11
     examples/repository/.vale.ini: sha256:07fb4438a1481131f458d47d149141b8bb48ffe4b27fc6365f953e253793fca6
     examples/repository/.vale/styles/config/vocabularies/project/accept.txt: sha256:b5f0b730c72b9cd98995e645ebd17a569ee27efb2f9892c0457dcbd4955b762d
     examples/repository/.vale/styles/config/vocabularies/project/reject.txt: sha256:2ab724f1e40f8e8da80e73688301c7d295e6d9ee27e2457a007c349c280f0fb1

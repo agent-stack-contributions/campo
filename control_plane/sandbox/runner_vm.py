@@ -41,6 +41,7 @@ if TYPE_CHECKING:
 DISK_MAX_GIB = 64
 READY_TIMEOUT = 600
 INSTALL = "/opt/campo-runner"
+PACKAGES_CA = "CAMPO_PACKAGES_CA"
 # The runner timeout must stay at least twice the measured campo-check time.
 JOB_TIMEOUT = "1h"
 # Anonymous volumes (not tmpfs): Docker CopyToContainer writes /var/run/act scripts.
@@ -96,8 +97,29 @@ def check_image_id(requested: str) -> str:
     return runner_pins.check_image_id(requested, CHECK_PIN)
 
 
+def registry_environment(proxy: dict[str, Any] | None) -> dict[str, str]:
+    """Where the network lane downloads a project's locked packages.
+
+    The VM reaches only Forgejo and the package proxy, so without these settings pip
+    and npm would try the public registries and time out. The certificate travels as
+    text because jobs get no host mounts; the project workflow writes it to a file.
+    """
+    if proxy is None:
+        return {}
+    client = packages.client_environment(proxy)
+    return {
+        "PIP_INDEX_URL": client["PIP_INDEX_URL"],
+        "npm_config_registry": client["npm_config_registry"],
+        PACKAGES_CA: proxy["ca"],
+    }
+
+
 def runner_config(
-    forge_port: int, runner: dict[str, Any], tags: dict[str, str], docs: bool = True
+    forge_port: int,
+    runner: dict[str, Any],
+    tags: dict[str, str],
+    docs: bool = True,
+    proxy: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """forgejo-runner v13 config for one lane: one connection with one label.
 
@@ -105,6 +127,7 @@ def runner_config(
     offline lane gets no network at all, the LAN lane a per-job bridge.
     """
     label = runner["label"]
+    registries = registry_environment(proxy) if label == "campo-lan" else {}
     return {
         "log": {"level": "info", "job_level": "info"},
         "runner": {
@@ -112,7 +135,7 @@ def runner_config(
             "capacity": 1,
             "timeout": JOB_TIMEOUT,
             "shutdown_timeout": "30s",
-            "envs": {actions.DOCS_SWITCH: "on" if docs else "off"},
+            "envs": {actions.DOCS_SWITCH: "on" if docs else "off"} | registries,
             "env_file": "",
             "fetch_interval": "5s",
             "report_interval": "5s",
@@ -196,7 +219,10 @@ def seed_config(
         }
         for r in runners
         for ext, body in (
-            ("yml", json.dumps(runner_config(forge_port, r, tags, docs), indent=2)),
+            (
+                "yml",
+                json.dumps(runner_config(forge_port, r, tags, docs, proxy), indent=2),
+            ),
             ("token", r["token"]),
         )
     ] + [

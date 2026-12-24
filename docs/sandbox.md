@@ -1000,8 +1000,9 @@ hash-locked dependency file, and the files that stay with you. The starter files
 A project repository has no `config/catalog/check-image.yml`, so `campo-check run` can't
 find the Campo pin. Use `campo-check project` instead. The command and the lock come
 from the `env:` block of the workflow on your default branch, never from the pull
-request under test, so a candidate can't change what runs. A missing lock, an empty
-wheel cache or an empty command stops the check with exit 3, so `autonomous_merge` never
+request under test, so a candidate can't change what runs. npm installs a lock called
+`package-lock.json`, and pip installs any other lock. A missing lock, an empty download
+cache or an empty command stops the check with exit 3, so `autonomous_merge` never
 merges on an unproven check. The `workflow_dispatch` that checks a fresh `main` runs the
 file from the dispatched ref, so every job in both copies refuses a dispatch that's not
 on `refs/heads/main`. That runtime guard is the layer a candidate can read; the layer a
@@ -1010,8 +1011,12 @@ repository that carries writers with `guard_canonical_refs: true` (see
 [Forgejo delivery](forgejo-delivery.md)); otherwise a writer can create another ref
 whose workflow reads the repository secrets and post a check this gate never produced.
 
-The network lane has the internet, and it downloads every locked wheel into the run's
-cache. The offline lane has no network and no token, and installs them with
+The network lane downloads every locked package into the run's cache. In the Runner VM
+it reaches Forgejo and the package proxy but not the internet, so a project check needs
+the `packages` block. Campo gives that lane the proxy's address and certificate. The
+offline lane has no network, no token and no proxy settings.
+
+**Python.** The offline lane installs the wheels with
 `pip install --no-index --require-hashes`. The lock comes from the commit under test, so
 the network lane accepts hash-pinned version pins (`name==version --hash=sha256:...`,
 plus an optional PEP 508 environment marker on either side of the hashes), including the
@@ -1025,6 +1030,24 @@ because `--only-binary=:all:` doesn't stop pip from building a source distributi
 that lane. Generate the lock without emitted index lines
 (`pip-compile --generate-hashes --no-emit-index-url --no-emit-trusted-host`;
 `uv pip compile` emits none).
+
+**JavaScript and TypeScript.** The network lane accepts a `package-lock.json` from npm 7
+or later. Every package must come from the npm registry and carry a SHA-512 hash;
+workspaces in the same repository are fine. It refuses dependencies from Git, other web
+addresses and files. `npm cache add` then downloads the packages by name and version,
+and skips builds for other systems. It never reads the project's `package.json`, because
+npm would follow a dependency on Git or another address there. The offline lane runs
+`npm ci --offline --ignore-scripts`, which compares each package with its hash and fails
+when the lock and `package.json` disagree. The check doesn't support pnpm, Yarn or Bun
+locks.
+
+Name the tools in the command (`tsc --noEmit && vitest run`). With `npm test`, the pull
+request could change what runs, because the script is in its `package.json`.
+
+**Databases.** The check starts no database server: the offline lane has no network and
+no Docker access. For PostgreSQL, tests can use [PGlite](https://pglite.dev/), which
+runs PostgreSQL inside the Node.js process. Run tests that need a full server outside
+this check. `examples/project/README.md` lists the limits.
 
 Copy `.forgejo/` and your lock into the project and push them to `main` before you
 import it, then follow the order in
@@ -1040,7 +1063,7 @@ for a check that never comes.
 delivery:
   reviewer_pool: qa
   autonomous_merge: true
-  owner_gated: [".forgejo/**", "requirements.lock"]
+  owner_gated: [".forgejo/**", "requirements.lock"] # or "package-lock.json"
 ```
 
 `.forgejo/**` is always gated, and the list can't drop it. The starter

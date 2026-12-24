@@ -74,6 +74,7 @@ instructions. Use `organization.package` as in `sandbox.yml`.
   can run Chromium from the terminal, but they can't look at the picture. The Usability
   Reviewer stops and says so. Until that changes, try each screen yourself.
 - **Automatic checks.** Campo's starter [project check](../../project/README.md)
-  supports Python projects.
+  supports Python (`requirements.lock`) and JavaScript/TypeScript (`package-lock.json`)
+  projects.
 - **Package contents.** Campo reads the agents. It refuses a package with projects,
   tasks, skills or nested teams instead of skipping them.
