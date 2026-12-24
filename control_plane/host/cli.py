@@ -1,7 +1,6 @@
 """CLI for connected Linux host deployments (`campo host plan|apply|doctor`)."""
 
 import argparse
-import getpass
 import json
 import os
 import shutil
@@ -19,6 +18,7 @@ from control_plane.host.delivery import (
     check_systemd_linger,
     default_routing_path,
     systemd_user_linger,
+    warn_if_linger_disabled,
 )
 from control_plane.host.paperclip_tools import (
     doctor_paperclip_profiles,
@@ -381,14 +381,8 @@ def _apply_live(config: HostConfig, rendered: dict[str, Any]) -> None:
             subprocess.run(  # noqa: S603 -- fixed systemctl command
                 [systemctl, "--user", "enable", "--now", unit], check=True
             )
-        linger_ok, _ = _systemd_user_linger()
-        if linger_ok is False:
-            user = getpass.getuser()
-            print(
-                f"Note: systemd user linger is disabled for {user}. "
-                f"Run `sudo loginctl enable-linger {user}` so user timers and "
-                "services stay running after SSH disconnects."
-            )
+        linger_ok, linger_detail = _systemd_user_linger()
+        warn_if_linger_disabled(linger_ok, linger_detail)
     if config.zulip.enabled and config.zulip.ingress == "paperclip":
         sync_host_zulip_if_configured(config)
 

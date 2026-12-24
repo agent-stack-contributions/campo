@@ -6,14 +6,16 @@ import json
 import shutil
 import stat
 import subprocess
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
 
-from control_plane.delivery import reconcile
+from control_plane.delivery import pool, reconcile
 from control_plane.host import cli, config, delivery, render
+from control_plane.routing import router
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -70,7 +72,32 @@ def _base_host(tmp_path: Path, *, with_token_file: bool = False) -> dict[str, An
     }
 
 
-def test_delivery_auto_enables_and_inherits_paperclip_ids(tmp_path: Path) -> None:
+def _fake_paperclip(role: str) -> Any:
+    agents = [
+        {
+            "id": "agent-1",
+            "status": "idle",
+            "lifecycleState": "active",
+            "metadata": {
+                "campoRole": role,
+                "campoIdentity": "rahel",
+                "campoSeniority": "senior",
+                "campoModel": "gpt-5.4",
+            },
+        }
+    ]
+
+    def _call(path: str, _body: Any = None, _method: str | None = None) -> Any:
+        if path.endswith("/agents"):
+            return agents
+        return []
+
+    return _call
+
+
+def test_delivery_auto_enables_and_disabled_ignores_empty_placeholders(
+    tmp_path: Path,
+) -> None:
     cfg = config.load(_write_yaml(tmp_path / "host.yml", _base_host(tmp_path)))
     assert cfg.delivery.enabled is True
     assert cfg.delivery.company_id == "co-1"
@@ -78,7 +105,7 @@ def test_delivery_auto_enables_and_inherits_paperclip_ids(tmp_path: Path) -> Non
     assert cfg.delivery.reviewer_pool == "reviewer"
 
     opt_out = _base_host(tmp_path)
-    opt_out["delivery"] = {"enabled": False}
+    opt_out["delivery"] = {"enabled": False, "company_id": "", "project_id": ""}
     cfg_off = config.load(_write_yaml(tmp_path / "off.yml", opt_out))
     assert cfg_off.delivery.enabled is False
 
@@ -88,7 +115,7 @@ def test_delivery_auto_enables_and_inherits_paperclip_ids(tmp_path: Path) -> Non
     assert cfg_no_proj.delivery.enabled is False
 
 
-def test_render_generates_valid_routing_and_passes_git_token_file(
+def test_render_generates_valid_routing_and_works_with_pool_and_router(
     tmp_path: Path,
 ) -> None:
     cfg = config.load(
@@ -104,26 +131,36 @@ def test_render_generates_valid_routing_and_passes_git_token_file(
 
     loaded = reconcile.load_routing(str(routing_path))
     assert loaded["enabled"] is True
-    assert "reviewer" in loaded["pools"]
-    assert "lead" in loaded["pools"]
-    assert "pool:reviewer" in loaded["labels"]
     assert json.loads(routing_path.read_text(encoding="utf-8")) == loaded
+
+    now = datetime(2026, 12, 24, 12, 0, tzinfo=UTC)
+    facts = router.gather(
+        _fake_paperclip("reviewer"), router.Place("co-1"), loaded, now
+    )
+    assert len(facts.members["reviewer"]) == 1
+    roster = pool.build(_fake_paperclip("reviewer"), "co-1", loaded, "reviewer", now)
+    assert roster.ranked == ("agent-1",)
 
     svc_text = (unit_dir / "campo-delivery-team-vm.service").read_text(encoding="utf-8")
     assert f"--routing {routing_path}" in svc_text
     assert f"--git-token-file {tmp_path / 'github.token'}" in svc_text
 
 
-def test_default_routing_includes_custom_reviewer_pool(tmp_path: Path) -> None:
+def test_default_routing_custom_reviewer_pool_works_with_pool_and_router(
+    tmp_path: Path,
+) -> None:
     raw = _base_host(tmp_path)
     raw["delivery"] = {"reviewer_pool": "qa"}
     cfg = config.load(_write_yaml(tmp_path / "host.yml", raw))
     generated = delivery.default_routing_config(cfg)
-    assert "qa" in generated["pools"]
-    assert generated["pools"]["qa"]["models"]
+    now = datetime(2026, 12, 24, 12, 0, tzinfo=UTC)
+    facts = router.gather(_fake_paperclip("qa"), router.Place("co-1"), generated, now)
+    assert len(facts.members["qa"]) == 1
+    roster = pool.build(_fake_paperclip("qa"), "co-1", generated, "qa", now)
+    assert roster.ranked == ("agent-1",)
 
 
-def test_doctor_checks_systemd_linger(
+def test_doctor_checks_default_routing_and_linger_states(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     cfg = config.load(_write_yaml(tmp_path / "host.yml", _base_host(tmp_path)))
@@ -131,6 +168,7 @@ def test_doctor_checks_systemd_linger(
     monkeypatch.setattr(cli, "_http_health", lambda _url: (True, "HTTP 200"))
     monkeypatch.setattr(cli, "_tcp_open", lambda _host, _port: True)
 
+    # Missing default routing file fails doctor before apply.
     monkeypatch.setattr(
         subprocess,
         "run",
@@ -139,9 +177,13 @@ def test_doctor_checks_systemd_linger(
         ),
     )
     results_no = {r.component: r for r in cli.run_doctor(cfg)}
+    assert results_no["delivery"].ok is False
+    assert "campo host apply" in results_no["delivery"].fix
     assert results_no["systemd"].ok is False
     assert "enable-linger" in results_no["systemd"].fix
 
+    # After rendering, default routing check turns OK.
+    render.render_all(cfg, systemd_dir=tmp_path / "units", repo_root=REPO_ROOT)
     monkeypatch.setattr(
         subprocess,
         "run",
@@ -150,4 +192,49 @@ def test_doctor_checks_systemd_linger(
         ),
     )
     results_yes = {r.component: r for r in cli.run_doctor(cfg)}
+    assert results_yes["delivery"].ok is True
     assert results_yes["systemd"].ok is True
+
+    # Failing loginctl reports probe error distinctly.
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *_args, **_kw: subprocess.CompletedProcess(
+            args=[], returncode=1, stdout="", stderr="bus unavailable"
+        ),
+    )
+    results_err = {r.component: r for r in cli.run_doctor(cfg)}
+    assert results_err["systemd"].ok is False
+    assert "probe error" in results_err["systemd"].detail
+
+    # Missing loginctl skips the systemd check cleanly.
+    monkeypatch.setattr(
+        shutil, "which", lambda name: None if name == "loginctl" else f"/usr/bin/{name}"
+    )
+    assert "systemd" not in {r.component for r in cli.run_doctor(cfg)}
+
+
+def test_apply_live_prints_distinct_linger_and_probe_error_messages(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    cfg = config.load(_write_yaml(tmp_path / "host.yml", _base_host(tmp_path)))
+    rendered = render.render_all(
+        cfg, systemd_dir=tmp_path / "units", repo_root=REPO_ROOT
+    )
+    monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(subprocess, "run", lambda *_a, **_k: None)
+
+    monkeypatch.setattr(cli, "_systemd_user_linger", lambda: (False, "Linger=no (u)"))
+    cli._apply_live(cfg, rendered)  # pylint: disable=protected-access
+    out_disabled = capsys.readouterr().out
+    assert "enable-linger" in out_disabled
+
+    monkeypatch.setattr(
+        cli, "_systemd_user_linger", lambda: (False, "probe error: bus down")
+    )
+    cli._apply_live(cfg, rendered)  # pylint: disable=protected-access
+    out_err = capsys.readouterr().out
+    assert "could not check systemd user linger" in out_err
+    assert "bus down" in out_err

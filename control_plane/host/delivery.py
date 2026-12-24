@@ -29,7 +29,13 @@ MAX_DELIVERY_INTERVAL_MINUTES = 60
 DEFAULT_DELIVERY_INTERVAL_MINUTES = 2
 # Matches control_plane.delivery.reconcile.SLA_HOURS (24h = one business day
 # before nudging an idle PR head, and 48h / 2x SLA before escalating to the lead).
+# Shorter windows cause noisy nudges on async reviews; longer windows delay stall
+# alerts (set 0 to disable chasing). Retest tests/test_delivery.py and
+# tests/test_host_practices.py before changing this default.
 DEFAULT_DELIVERY_SLA_HOURS = 24.0
+# Bounds `loginctl show-user` waits: 3s keeps `campo host doctor` and `apply`
+# responsive while allowing brief `systemd-logind` replies; timeouts fail the
+# linger check loudly instead of hanging.
 PROBE_TIMEOUT_SECONDS = 3.0
 
 
@@ -100,6 +106,13 @@ def parse_delivery_config(
             "delivery",
         )
     )
+    # Respect an explicit opt-out before reading or validating placeholder IDs.
+    if "enabled" in data:
+        enabled = data["enabled"]
+        if type(enabled) is not bool:
+            raise ValueError("delivery.enabled must be true or false")
+        if not enabled:
+            return DeliveryConfig(enabled=False)
     company_id = (
         _text(data["company_id"], "delivery.company_id")
         if "company_id" in data and data["company_id"] is not None
@@ -112,19 +125,15 @@ def parse_delivery_config(
     )
     # Turn pull-request review sync on automatically when the host already names a
     # Git repository and Paperclip company/project; explicit `enabled: false` opts out.
-    if "enabled" in data:
-        enabled = data["enabled"]
-        if type(enabled) is not bool:
-            raise ValueError("delivery.enabled must be true or false")
-    else:
+    if "enabled" not in data:
         enabled = (
             git_provider.kind != "none"
             and bool(git_provider.repository)
             and bool(company_id)
             and bool(project_id)
         )
-    if not enabled:
-        return DeliveryConfig(enabled=False)
+        if not enabled:
+            return DeliveryConfig(enabled=False)
     if not company_id:
         raise ValueError(
             "delivery.company_id must be a non-empty string (or set paperclip.company_id)"
@@ -179,14 +188,29 @@ def systemd_user_linger() -> tuple[bool | None, str]:
             check=False,
         )
     except (OSError, subprocess.SubprocessError) as exc:
-        return False, str(exc)
+        return False, f"probe error: {exc}"
     if proc.returncode != 0:
         detail = proc.stderr.strip() or proc.stdout.strip() or f"exit {proc.returncode}"
-        return False, detail
+        return False, f"probe error: {detail}"
     output = proc.stdout.strip()
     if output == "Linger=yes":
         return True, f"Linger=yes ({user})"
     return False, f"{output or 'Linger=no'} ({user})"
+
+
+def warn_if_linger_disabled(linger_ok: bool | None, detail: str) -> None:
+    """Print an actionable message if linger is disabled or could not be probed."""
+    if linger_ok is not False:
+        return
+    if detail.startswith("probe error:"):
+        print(f"Note: could not check systemd user linger ({detail}).")
+        return
+    user = getpass.getuser()
+    print(
+        f"Note: systemd user linger is disabled for {user}. "
+        f"Run `sudo loginctl enable-linger {user}` so user timers and "
+        "services stay running after SSH disconnects."
+    )
 
 
 def check_systemd_linger() -> CheckResult | None:
