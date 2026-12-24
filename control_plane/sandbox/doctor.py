@@ -19,7 +19,6 @@ the service, the role or object, the capability and the fix.
 
 import json
 import os
-import re
 import subprocess
 import sys
 import time
@@ -49,6 +48,11 @@ from control_plane.sandbox.doctor_checks import (
 )
 from control_plane.sandbox.doctor_models import model_results
 from control_plane.sandbox.doctor_result import Result as Result
+from control_plane.sandbox.doctor_runner import CHECK_IMAGE_PIN as CHECK_IMAGE_PIN
+from control_plane.sandbox.doctor_runner import (
+    check_image_results as check_image_results,
+)
+from control_plane.sandbox.doctor_runner import pinned_image as pinned_image
 from control_plane.sandbox.doctor_tools import tool_results
 from control_plane.sandbox.guest_network import SPLIT_MARKER
 from control_plane.sandbox.release import ROOT
@@ -68,8 +72,6 @@ ACCESS_FIXES = {
     "branch-protection": "Protect main in the repository settings.",
 }
 DEFAULT_DOCKER_HOST = "unix:///var/run/docker.sock"
-CHECK_IMAGE_PIN = "config/catalog/check-image.yml"
-UNBUILT = "unbuilt"
 
 
 def access_results(
@@ -169,8 +171,19 @@ def review_gate_results(
     return results
 
 
-def docker_host_results(runner: str | None, workers: str | None) -> list[Result]:
+def docker_host_results(
+    runner: str | None, workers: str | None, *, recorded: bool = False
+) -> list[Result]:
     """The Runner trusts its Docker host. Workers must never share it."""
+    if recorded:
+        return [
+            Result(
+                "check-environment",
+                "runner docker host",
+                True,
+                "the Runner VM runs its own Docker daemon, separate from the workers",
+            )
+        ]
     if not runner or runner == "-":
         return [
             Result(
@@ -199,86 +212,6 @@ def docker_host_results(runner: str | None, workers: str | None) -> list[Result]
     return [
         Result("check-environment", "runner docker host", True, "separate from workers")
     ]
-
-
-def pinned_image(root: Path) -> str | None:
-    """The check image ID recorded in the pin, or None when it has no build yet."""
-    path = root / CHECK_IMAGE_PIN
-    if not path.is_file():
-        return None
-    match = re.search(r"^  image_id: (\S+)$", path.read_text(), re.M)
-    return match.group(1) if match and match.group(1) != UNBUILT else None
-
-
-def check_image_results(
-    root: Path,
-    inspect: Callable[[str], None] | None = None,
-    docker_host: str | None = None,
-) -> list[Result]:
-    """Check the pinned check image on the Runner VM's Docker host.
-
-    Checks run in the separate Runner VM, whose Docker daemon loads the
-    pinned image at boot, so probing the sandbox's own Docker host reports
-    a healthy Runner as missing. When the Runner's host is known, inspect
-    the image there; when it is not, skip rather than probe the wrong
-    host. Doctor doesn't build the image.
-    """
-    if not (root / CHECK_IMAGE_PIN).is_file():
-        return [
-            Result(
-                "check-environment",
-                "check image",
-                True,
-                f"no {CHECK_IMAGE_PIN} in this revision, so image readiness is unchecked",
-                f"Add {CHECK_IMAGE_PIN} with a pinned check image ID to enable this check.",
-                skipped=True,
-            )
-        ]
-    image = pinned_image(root)
-    if image is None:
-        return [
-            Result(
-                "check-environment",
-                "check image",
-                False,
-                f"{CHECK_IMAGE_PIN} has no built image",
-                "Build it with components/build/build.sh check TAG and "
-                "record the image ID in the pin.",
-            )
-        ]
-    if not docker_host or docker_host == "-":
-        return [
-            Result(
-                "check-environment",
-                "check image",
-                True,
-                "the Runner's Docker host is not known to doctor, so the check "
-                "image on the Runner VM is unchecked",
-                "Set CAMPO_RUNNER_DOCKER_HOST to the Runner's Docker host where "
-                "doctor runs, or confirm the Runner VM loaded the pinned image.",
-                skipped=True,
-            )
-        ]
-
-    def inspect_on_runner(value: str) -> None:
-        docker("-H", docker_host, "image", "inspect", value)
-
-    try:
-        (inspect or inspect_on_runner)(image)
-    except (RuntimeError, OSError) as error:
-        return [
-            Result(
-                "check-environment",
-                "check image",
-                False,
-                f"{image} is not reachable on the Runner's Docker host "
-                f"{docker_host} ({error})",
-                "Load or pull the pinned image on the Runner VM's Docker host, "
-                "or recreate the Runner VM with `campo sandbox runner create` "
-                "so it loads the pinned image again.",
-            )
-        ]
-    return [Result("check-environment", "check image", True, image)]
 
 
 def timer_state(timer: str) -> str:
@@ -434,7 +367,12 @@ def worker_docker_host() -> str | None:
 
 
 def collect(
-    directory: Path, *, autonomous_merge: bool = False, tool_names: Sequence[str] = ()
+    directory: Path,
+    *,
+    autonomous_merge: bool = False,
+    tool_names: Sequence[str] = (),
+    runner_record: dict[str, Any] | None = None,
+    runner_running: bool | None = None,
 ) -> list[Result]:
     """Read the sandbox's saved team and probe it. Nothing is written."""
     results: list[Result] = []
@@ -483,11 +421,15 @@ def collect(
     )
     results += doctor_compute.results(directory)
     results += check_image_results(
-        ROOT, docker_host=os.environ.get("CAMPO_RUNNER_DOCKER_HOST")
+        ROOT,
+        docker_host=os.environ.get("CAMPO_RUNNER_DOCKER_HOST"),
+        runner_record=runner_record,
+        runner_running=runner_running,
     )
     results += docker_host_results(
         os.environ.get("CAMPO_RUNNER_DOCKER_HOST"),
         worker_docker_host(),
+        recorded=runner_record is not None,
     )
     return results
 
@@ -498,8 +440,17 @@ def main() -> None:
 
     request = json.loads(sys.stdin.read() or "{}")
     try:
+        runner = (
+            request.get("runner") if isinstance(request.get("runner"), dict) else {}
+        )
         results = collect(
             PRIVATE / "team",
+            runner_record=runner.get("record")
+            if isinstance(runner.get("record"), dict)
+            else None,
+            runner_running=runner.get("running")
+            if isinstance(runner.get("running"), bool)
+            else None,
             autonomous_merge=merger.enabled(request.get("delivery")),
             **(
                 {"tool_names": request["tool_names"]} if "tool_names" in request else {}

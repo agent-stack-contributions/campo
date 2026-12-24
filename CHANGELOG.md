@@ -4,9 +4,10 @@
 
 The owner must approve the first public release.
 
-- Check the pinned check image on the Runner VM's Docker host in `campo sandbox doctor`.
-  Before, doctor probed the sandbox's Docker host, where the image is not loaded, and
-  reported a healthy Runner as not reachable.
+- Check the pinned check image on the Runner VM in `campo sandbox doctor`, using the
+  setup recorded when the Runner VM was created instead of probing the sandbox's
+  Docker host, where the image is not loaded and a healthy Runner reported as not
+  reachable.
 - Show agents whether their own Zulip reports arrived. When an agent reads its own task
   comments, Paperclip adds `chatDelivery` with the status, message ID and link. Before,
   agents couldn't check this and left tasks blocked. Other agents don't see it.

@@ -148,6 +148,8 @@ class Sandbox(SandboxVM):
             request["files"] = vault.applied_files(config)
         if (host_resources := doctor_resources.read_host_cgroup()) is not None:
             request["host_resources"] = host_resources
+        if (runner := runner_vm.doctor_request(self)) is not None:
+            request["runner"] = runner
         self._show_recovery(source, config)
         try:
             self.guest(*entrypoint(source, "doctor"), data=json.dumps(request).encode())

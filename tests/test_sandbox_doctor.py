@@ -13,6 +13,7 @@ from control_plane.sandbox import (
     cli,
     doctor,
     doctor_resources,
+    doctor_runner,
     install,
     sync_review,
     team,
@@ -215,7 +216,7 @@ def test_check_image_states(tmp_path, monkeypatch):
     assert not result.skipped
     assert inspected == ["sha256:abc"]
     calls = []
-    monkeypatch.setattr(doctor, "docker", lambda *args: calls.append(args))
+    monkeypatch.setattr(doctor_runner, "docker", lambda *args: calls.append(args))
     assert doctor.check_image_results(tmp_path, docker_host=host)[0].ok
     assert calls == [("-H", host, "image", "inspect", "sha256:abc")]
 
@@ -495,6 +496,4 @@ def test_cli_sends_the_delivery_block_to_the_guest_doctor(tmp_path, monkeypatch)
 
     monkeypatch.setattr(lab, "guest", guest)
     lab.doctor()
-    payload = sent[-1]
-    assert payload is not None
-    assert json.loads(payload) == {"delivery": {"enabled": True}}
+    assert json.loads(sent[-1]) == {"delivery": {"enabled": True}}
