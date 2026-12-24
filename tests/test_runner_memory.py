@@ -423,3 +423,21 @@ def test_an_unusable_qemu_img_is_refused(world, monkeypatch, error):
 
     monkeypatch.setattr(subprocess, "run", fail)
     assert_refused(world, monkeypatch, "qemu-img")
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        "[]",
+        "null",
+        '{"format": "qcow2"}',
+        '{"format": "qcow2", "virtual-size": null}',
+        '{"format": null, "virtual-size": 1}',
+    ],
+)
+def test_unexpected_qemu_img_output_is_refused(world, monkeypatch, output):
+    lab, args, _events = world
+    runner_memory.dispatch(lab, args)
+    done = subprocess.CompletedProcess([], 0, stdout=output)
+    monkeypatch.setattr(subprocess, "run", lambda *_a, **_k: done)
+    assert_refused(world, monkeypatch, "unexpected output")

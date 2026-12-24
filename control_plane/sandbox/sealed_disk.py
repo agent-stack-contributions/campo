@@ -29,7 +29,13 @@ def check_disk(disk: Path, max_gib: int | None = None) -> None:
             timeout=180,
         ).stdout
     )
+    if not (
+        isinstance(disk_info, dict)
+        and isinstance(disk_info.get("format"), str)
+        and isinstance(disk_info.get("virtual-size"), int)
+    ):
+        raise ValueError(f"qemu-img info gave unexpected output for {disk}.")
     if disk_info["format"] != "qcow2" or "backing-filename" in disk_info:
         raise ValueError("Use a standalone sealed Campo qcow2 disk.")
-    if max_gib is not None and int(disk_info["virtual-size"]) > max_gib * 2**30:
+    if max_gib is not None and disk_info["virtual-size"] > max_gib * 2**30:
         raise ValueError(f"Use a sealed disk of at most {max_gib} GiB for this VM.")

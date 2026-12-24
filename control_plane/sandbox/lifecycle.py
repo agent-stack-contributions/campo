@@ -422,30 +422,33 @@ def apply(lab: "Sandbox", file: Path, *, keep_failed: bool = False) -> None:
     previous_snapshot = (
         lab.read().get("recovery_snapshot") if mode in SNAPSHOT_MODES else None
     )
-    if mode in ("install", "upgrade") and runner_vm.exists(lab):
-        # A release apply retires the stateless Runner VM and recreates it at the
-        # end, so check that it can before removing it.
+    # A release apply retires the stateless Runner VM and recreates it at the end,
+    # so check that it can before removing it.
+    retiring = mode in ("install", "upgrade") and runner_vm.exists(lab)
+    if retiring:
         runner_memory.require(lab, target)
-        runner_vm.destroy(lab, runner_vm.directory(lab), withdraw=False)
-        print("Runner VM retired for this release.")
-    if mode in SNAPSHOT_MODES:
-        snapshot_before_update(lab, target, journal)
-    else:
-        settings.atomic_json(lab.pending, journal)
-    try:
-        if previous_snapshot:
-            delete_old_snapshot(lab, previous_snapshot)
-        activate(lab, target, mode, keys, hosted)
-    except UPGRADE_ERRORS as error:
-        if mode not in SNAPSHOT_MODES:
-            raise
-        fail_update(lab, journal, error, keep_failed=keep_failed)
-    settings.atomic_json(lab.pending, journal | {"publish_ready": True})
-    state.backup(lab.state)
-    settings.atomic_json(lab.state, target)
-    lab.pending.unlink()
-    tidy.after_apply(lab, target, journal.get("bundle"))
-    print_apply_result(lab, target, mode)
+    with runner_memory.recreate_on_failure(lab, retiring):
+        if retiring:
+            runner_vm.destroy(lab, runner_vm.directory(lab), withdraw=False)
+            print("Runner VM retired for this release.")
+        if mode in SNAPSHOT_MODES:
+            snapshot_before_update(lab, target, journal)
+        else:
+            settings.atomic_json(lab.pending, journal)
+        try:
+            if previous_snapshot:
+                delete_old_snapshot(lab, previous_snapshot)
+            activate(lab, target, mode, keys, hosted)
+        except UPGRADE_ERRORS as error:
+            if mode not in SNAPSHOT_MODES:
+                raise
+            fail_update(lab, journal, error, keep_failed=keep_failed)
+        settings.atomic_json(lab.pending, journal | {"publish_ready": True})
+        state.backup(lab.state)
+        settings.atomic_json(lab.state, target)
+        lab.pending.unlink()
+        tidy.after_apply(lab, target, journal.get("bundle"))
+        print_apply_result(lab, target, mode)
     runner_memory.restore(lab, target)
 
 
@@ -489,3 +492,4 @@ def recover(lab: "Sandbox") -> None:
         )
     recover_snapshot(lab, pending["snapshot"])
     lab.urls()
+    runner_memory.restore(lab, lab.read(), "restored")

@@ -11,6 +11,8 @@ import json
 import subprocess
 import sys
 import tarfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -198,11 +200,11 @@ def online(lab: "Sandbox") -> bool:
     ) == "active"
 
 
-def restore(lab: "Sandbox", config: dict[str, Any]) -> None:
-    """After apply, create the Runner VM again unless it is already running."""
+def restore(lab: "Sandbox", config: dict[str, Any], sandbox: str = "updated") -> None:
+    """After apply or recover, create the Runner VM again unless it is already running."""
     name = lab.name.removeprefix("campo-")
     failure = (
-        "The sandbox is updated, but the Runner VM did not come back: {}\n"
+        f"The sandbox is {sandbox}, but the Runner VM did not come back: {{}}\n"
         f"Fix that, then run ./campo sandbox runner create {name}."
     )
     try:
@@ -234,6 +236,37 @@ def restore(lab: "Sandbox", config: dict[str, Any]) -> None:
     except ERRORS as error:
         raise RuntimeError(failure.format(error)) from error
     remember_or_warn(lab, args)
+
+
+def after_failed_update(lab: "Sandbox") -> str:
+    """Bring back the VM that apply retired, or say that it is gone and what to run."""
+    name = lab.name.removeprefix("campo-")
+    gone = "The update removed the Runner VM, and it is not back."
+    create = f"./campo sandbox runner create {name}"
+    # An unfinished update has to be recovered first, and recover creates the VM.
+    if lab.pending.exists():
+        return (
+            f"{gone} ./campo sandbox recover {name} creates it again. "
+            f"If it doesn't, run {create}."
+        )
+    try:
+        restore(lab, lab.read())
+        if online(lab):
+            return "The Runner VM is running again."
+    except ERRORS as error:
+        return f"{gone} Creating it again failed: {error.__cause__ or error}\nRun {create}."
+    return f"{gone} Run {create}."
+
+
+@contextmanager
+def recreate_on_failure(lab: "Sandbox", retiring: bool) -> Iterator[None]:
+    """Don't let a failed update leave the sandbox without its Runner VM."""
+    try:
+        yield
+    except ERRORS:
+        if retiring:
+            print(after_failed_update(lab), file=sys.stderr, flush=True)
+        raise
 
 
 def dispatch(lab: "Sandbox", args: argparse.Namespace) -> None:

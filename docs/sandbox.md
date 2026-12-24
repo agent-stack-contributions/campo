@@ -1338,7 +1338,11 @@ You still need to do these by hand:
 - After a base image change, run `create` again with the new `--base-image-id`.
 - After a pin change without a release `apply`, run `create` again. `runner status`
   reports it.
-- After a failed `apply` or a host restart, run `apply` or `create` again.
+- After a host restart, run `apply` or `create` again.
+
+If a release `apply` fails after it removes the Runner VM, Campo tries to create the VM
+again. When it can't, or when an unfinished update needs `recover` first, the error
+names the command to run. `recover` also creates the VM again.
 
 Destroy the Runner VM before the sandbox. `destroy` also forgets the inputs, so `apply`
 won't create it again. If `destroy` stops with an error, Campo keeps the inputs, so run
