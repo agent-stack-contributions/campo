@@ -299,6 +299,8 @@ jobs:
           import json
           import os
           import sys
+          import time
+          import urllib.error
           import urllib.request
 
           context, state, description = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -314,18 +316,37 @@ jobs:
                   "target_url": f"{origin}/{repository}/actions",
               }
           ).encode()
-          request = urllib.request.Request(
-              url,
-              data=payload,
-              method="POST",
-              headers={
-                  "Authorization": "token " + os.environ["VERIFIER_TOKEN"],
-                  "Content-Type": "application/json",
-              },
-          )
-          with urllib.request.urlopen(request, timeout=30) as response:
-              if response.status not in (200, 201):
-                  raise SystemExit(f"status API answered {response.status}")
+          # A status post is idempotent for one commit and context, so a
+          # transient 5xx or connection failure retries the same post
+          # instead of leaving the pair half-posted. Other answers fail
+          # fast: they will not change on a retry.
+          for attempt in range(1, 4):
+              request = urllib.request.Request(
+                  url,
+                  data=payload,
+                  method="POST",
+                  headers={
+                      "Authorization": "token " + os.environ["VERIFIER_TOKEN"],
+                      "Content-Type": "application/json",
+                  },
+              )
+              try:
+                  with urllib.request.urlopen(request, timeout=30) as response:
+                      if response.status not in (200, 201):
+                          raise SystemExit(f"status API answered {response.status}")
+              except urllib.error.HTTPError as error:
+                  if error.code < 500 or attempt == 3:
+                      raise SystemExit(
+                          f"status API answered {error.code} after {attempt} attempt(s)"
+                      ) from None
+              except urllib.error.URLError:
+                  if attempt == 3:
+                      raise SystemExit(
+                          "status API unreachable after 3 attempts"
+                      ) from None
+              else:
+                  break
+              time.sleep(0.5 * attempt)
           print(f"posted {context} {state} on {commit}")
           PY
           }
