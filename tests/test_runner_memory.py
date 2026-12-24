@@ -187,6 +187,36 @@ def test_problems_are_reported_before_anything_is_retired(
     assert not lab.pending.exists()
 
 
+@pytest.mark.parametrize(
+    "content",
+    [
+        "{not json",
+        "[]",
+        "{}",
+        json.dumps(dict.fromkeys(runner_memory.FIELDS, "x") | {"disk": 1}),
+    ],
+)
+def test_an_invalid_inputs_file_fails_cleanly(world, monkeypatch, content):
+    lab, args, events = world
+    runner_memory.dispatch(lab, args)
+    events.clear()
+    runner_memory.path(lab).write_text(content)
+    (result,) = runner_memory.results(lab, CONFIG)
+    assert (result.ok, result.service, result.subject) == (False, "runner", "inputs")
+    assert "are invalid" in result.detail
+    assert "runner create test" in str(result)
+    stub_upgrade(monkeypatch, lab, events)
+    with pytest.raises(RuntimeError, match="are invalid"):
+        lifecycle.apply(lab, Path("sandbox.yml"))
+    assert not events
+    with pytest.raises(RuntimeError, match="runner create test"):
+        runner_memory.restore(lab, CONFIG)
+
+    monkeypatch.setattr(runner_vm, "dispatch", lambda *_a: None)
+    runner_memory.dispatch(lab, argparse.Namespace(runner_action="destroy"))
+    assert not runner_memory.path(lab).exists()
+
+
 def test_preflight_fails_on_a_stale_archive(world, monkeypatch, capsys):
     lab, args, _events = world
     runner_memory.dispatch(lab, args)

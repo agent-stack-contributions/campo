@@ -32,7 +32,16 @@ def load(lab: "Sandbox") -> dict[str, str] | None:
         return None
     if not path(lab).is_file():
         return None
-    value: dict[str, str] = json.loads(path(lab).read_text())
+    try:
+        value = json.loads(path(lab).read_text())
+        if not isinstance(value, dict) or not all(
+            isinstance(value.get(field), str) for field in FIELDS
+        ):
+            raise ValueError(f"expected text values for {', '.join(FIELDS)}")
+    except ValueError as error:
+        raise ValueError(
+            f"The remembered Runner inputs in {path(lab)} are invalid: {error}"
+        ) from error
     return value
 
 
@@ -74,13 +83,24 @@ def verify(lab: "Sandbox", saved: dict[str, str]) -> None:
     runner_vm.operation(lab, saved["repository"])
 
 
+def failed_inputs(detail: str, remediation: str) -> list[Result]:
+    return [Result("runner", "inputs", False, detail, remediation)]
+
+
 def results(lab: "Sandbox", config: dict[str, Any]) -> list[Result]:
     """Can apply bring the Runner back? No rows when there is no Runner to lose."""
-    saved = load(lab)
-    if saved is None and not runner_vm.exists(lab):
-        return []
     name = lab.name.removeprefix("campo-")
     create = f"./campo sandbox runner create {name}"
+    try:
+        saved = load(lab)
+    except ERRORS as error:
+        # The file can't say which repository it was for, so any Runner or
+        # opted-in repository counts.
+        if not opted_in(config) and not runner_vm.exists(lab):
+            return []
+        return failed_inputs(str(error), f"Run {create} once with all its arguments.")
+    if saved is None and not runner_vm.exists(lab):
+        return []
     if saved is None:
         record = runner_vm.directory(lab) / "environment.json"
         alias = (
@@ -88,29 +108,19 @@ def results(lab: "Sandbox", config: dict[str, Any]) -> list[Result]:
         )
         if alias and alias not in opted_in(config):
             return []
-        return [
-            Result(
-                "runner",
-                "inputs",
-                False,
-                "No Runner inputs are remembered, so apply can't recreate the Runner.",
-                f"Run {create} once with all its arguments.",
-            )
-        ]
+        return failed_inputs(
+            "No Runner inputs are remembered, so apply can't recreate the Runner.",
+            f"Run {create} once with all its arguments.",
+        )
     if saved["repository"] not in opted_in(config):
         return []
     try:
         verify(lab, saved)
     except ERRORS as error:
-        return [
-            Result(
-                "runner",
-                "inputs",
-                False,
-                str(error),
-                f"Replace the file at the same path, or run {create} with new inputs.",
-            )
-        ]
+        return failed_inputs(
+            str(error),
+            f"Replace the file at the same path, or run {create} with new inputs.",
+        )
     return [Result("runner", "inputs", True, "apply can recreate the Runner VM")]
 
 
@@ -134,8 +144,17 @@ def online(lab: "Sandbox") -> bool:
 
 def restore(lab: "Sandbox", config: dict[str, Any]) -> None:
     """After apply, create the Runner VM again unless it is already running."""
-    saved = load(lab)
     name = lab.name.removeprefix("campo-")
+    failure = (
+        "The sandbox is updated, but the Runner VM did not come back: {}\n"
+        f"Fix that, then run ./campo sandbox runner create {name}."
+    )
+    try:
+        saved = load(lab)
+    except ERRORS as error:
+        if not opted_in(config):
+            return
+        raise RuntimeError(failure.format(error)) from error
     if saved is None:
         if opted_in(config) and not runner_vm.exists(lab):
             print(f"No Runner VM. Run ./campo sandbox runner create {name} once.")
@@ -151,16 +170,16 @@ def restore(lab: "Sandbox", config: dict[str, Any]) -> None:
         )
         runner_vm.create(lab, args)
     except ERRORS as error:
-        raise RuntimeError(
-            f"The sandbox is updated, but the Runner VM did not come back: {error}\n"
-            f"Fix that, then run ./campo sandbox runner create {name}."
-        ) from error
+        raise RuntimeError(failure.format(error)) from error
     remember(lab, args)
 
 
 def dispatch(lab: "Sandbox", args: argparse.Namespace) -> None:
     """Run a `sandbox runner` command and keep the remembered inputs in step."""
-    if args.runner_action == "destroy" and load(lab) is not None:
+    # Presence is enough: destroy must also clear a file that can't be read.
+    if args.runner_action == "destroy" and (
+        lab.state.is_file() and lab.read().get("instance_id") and path(lab).is_file()
+    ):
         # An explicit destroy means the operator doesn't want apply to bring it back.
         forget(lab)
         if not runner_vm.directory(lab).is_dir():
