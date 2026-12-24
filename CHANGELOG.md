@@ -15,6 +15,12 @@ The owner must approve the first public release.
   Before, Paperclip kept them on the task and never sent them.
 - Answer a waiting direct message even if the task has finished or a newer message
   started the next task. `/new` and `/close` still end the conversation.
+- Close the Paperclip tasks of a pull request after `campo-merge` merges it. Before,
+  tasks with a pending review stage went back to `in_review` and stayed open. When a
+  person merges, someone still has to close the tracker.
+- Correct a teammate's model on every `campo sandbox apply` when it differs from the one
+  Paperclip records. Before, this needed a change to the model settings, and one
+  teammate that wasn't ready stopped the update for all others.
 - Show agents whether their own Zulip reports arrived. When an agent reads its own task
   comments, Paperclip adds `chatDelivery` with the status, message ID and link. Before,
   agents couldn't check this and left tasks blocked. Other agents don't see it.

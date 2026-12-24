@@ -5,7 +5,7 @@ import shlex
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from control_plane.delivery import board, merge, states
+from control_plane.delivery import board, heads, merge, states
 from control_plane.git_provider import GitProvider
 
 EXPORT = "campo:ready-to-export"
@@ -70,7 +70,7 @@ def _export_note(mode: Mode, slug: str, facts: merge.Facts) -> str:
     return f"Ready to export at `{head}`. Run on the host:\n\n    {command}{owned}"
 
 
-def _mark(api: board.Call, company: str, task: board.Head, note: str) -> None:
+def _mark(api: board.Call, company: str, task: heads.Head, note: str) -> None:
     path = f"/api/issues/{task.where['id']}"
     if not note and not STAMP.search(str(task.where.get("description") or "")):
         return
@@ -108,7 +108,7 @@ def _mark(api: board.Call, company: str, task: board.Head, note: str) -> None:
         api(path, {"labelIds": desired, "description": description}, "PATCH")
 
 
-def update(api: board.Call, target: Any, task: board.Head, facts: merge.Facts) -> None:
+def update(api: board.Call, target: Any, task: heads.Head, facts: merge.Facts) -> None:
     """Mark export readiness, or tell the owner that the merge timer takes over."""
     mode = target.landing
     owned = merge.touched(facts.files, mode.owner_globs)
@@ -127,6 +127,6 @@ def update(api: board.Call, target: Any, task: board.Head, facts: merge.Facts) -
         )
 
 
-def clear(api: board.Call, company: str, task: board.Head) -> None:
+def clear(api: board.Call, company: str, task: heads.Head) -> None:
     """Remove a marker when this head is no longer ready."""
     _mark(api, company, task, "")
