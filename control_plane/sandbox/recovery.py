@@ -18,9 +18,10 @@ from control_plane.sandbox.services import Api, sign_in_paperclip
 #   `escalated`, and `evidence.runId` (fallback: GET /api/issues/{id} ->
 #   `executionBlocker.runId`).
 # - A hold can also show only as `executionBlocker` on GET /api/issues/{id},
-#   with no `activeRecoveryAction`. The issue list may omit that field, so
-#   open (non-terminal) issues without it are read one by one. A non-null
-#   `executionBlocker` on an open issue is listed with assignee and reason.
+#   with no `activeRecoveryAction`. The issue list may omit that field or
+#   serialize it as null, so open (non-terminal) issues without a list-carried
+#   blocker are read one by one. A non-null `executionBlocker` on an open
+#   issue is listed with assignee and reason.
 # - Board link format is `/{company.issuePrefix}/issues/{issue.identifier}`.
 CAUSE = "legacy_execution_requires_reconciliation"
 TERMINAL = ("done", "cancelled")
@@ -71,18 +72,20 @@ def blocker_line(
 ) -> str | None:
     if issue.get("status") in TERMINAL:
         return None
-    if "executionBlocker" in issue and (
-        issue.get("status") is not None or not issue["executionBlocker"]
+    if (
+        issue.get("status") is not None
+        and isinstance(issue.get("executionBlocker"), dict)
+        and issue["executionBlocker"]
     ):
-        # List status is present and non-terminal, or there is no
-        # list-carried blocker to validate, so no single-issue read
-        # is needed.
+        # List status is present and non-terminal and the list already
+        # carries a blocker, so no single-issue read is needed.
         blocker = issue["executionBlocker"]
         detail: dict[str, Any] = {}
     else:
-        # The list omits status (or the blocker), so fetch the detail:
-        # a done/cancelled task is not open, even if held, whether or
-        # not the list already carried an executionBlocker.
+        # The list omits status, or carries no (non-empty) blocker --
+        # including an explicit null -- so fetch the detail: a
+        # done/cancelled task is not open, even if held, and a hold
+        # may exist only on the detail.
         detail = api.object(path)
         if detail.get("status") in TERMINAL:
             return None

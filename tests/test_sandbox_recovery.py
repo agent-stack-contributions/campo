@@ -91,10 +91,13 @@ def test_reports_only_current_holds_across_companies(paperclip, tmp_path, capsys
                 {"id": "f", "activeRecoveryAction": {**action, "evidence": {}}},
             ],
             "/api/issues/a/recovery-actions": {"active": action, "actions": [action]},
+            "/api/issues/b": {"status": "in_progress", "executionBlocker": None},
+            "/api/issues/c": {"status": "in_progress", "executionBlocker": None},
             "/api/issues/d/recovery-actions": {
                 "active": None,
                 "actions": [{**action, "status": "resolved"}],
             },
+            "/api/issues/d": {"status": "in_progress", "executionBlocker": None},
             "/api/issues/e": {
                 "executionBlocker": {"cause": recovery.CAUSE, "runId": "run-stopped"}
             },
@@ -113,7 +116,10 @@ def test_reports_only_current_holds_across_companies(paperclip, tmp_path, capsys
         ("GET", "/api/companies"),
         ("GET", "/api/companies/first/issues?limit=100"),
         ("GET", "/api/issues/a/recovery-actions"),
+        ("GET", "/api/issues/b"),
+        ("GET", "/api/issues/c"),
         ("GET", "/api/issues/d/recovery-actions"),
+        ("GET", "/api/issues/d"),
         ("GET", "/api/companies/second/issues?limit=100"),
         ("GET", "/api/issues/e"),
         ("GET", "/api/issues/f"),
@@ -152,6 +158,8 @@ def test_reports_hold_on_a_later_issue_page(paperclip, tmp_path, capsys, monkeyp
             "/api/companies/first/issues?limit=2&offset=2": [
                 {"id": "c", "identifier": "ONE-3", "activeRecoveryAction": action},
             ],
+            "/api/issues/a": {"status": "in_progress", "executionBlocker": None},
+            "/api/issues/b": {"status": "in_progress", "executionBlocker": None},
         }
     )
     recovery.report(port, "https://board.example.test", "owner@example.test", password)
@@ -325,6 +333,56 @@ def test_reports_no_execution_blocker_when_list_omits_status_but_detail_is_termi
     assert "/api/issues/closed" in paths
     assert "/api/issues/cancelled" in paths
     assert "/api/issues/open" in paths
+
+
+def test_reports_detail_only_blocker_when_list_blocker_is_null(
+    paperclip, tmp_path, capsys
+):
+    # Regression for review 660: the list carries status but serializes
+    # executionBlocker as null, while the detail holds a blocker. The
+    # detail must be fetched (after the recovery-actions fallback) and
+    # the hold listed; a null detail blocker is not listed.
+    port, seen, replies = paperclip
+    password = tmp_path / "password"
+    password.write_text("fake-password")
+    replies.update(
+        {
+            "/api/companies": [{"id": "first", "issuePrefix": "ONE"}],
+            "/api/companies/first/issues?limit=100": [
+                {
+                    "id": "h",
+                    "identifier": "ONE-1",
+                    "status": "in_progress",
+                    "executionBlocker": None,
+                },
+                {
+                    "id": "n",
+                    "identifier": "ONE-2",
+                    "status": "in_progress",
+                    "executionBlocker": None,
+                },
+            ],
+            "/api/issues/h/recovery-actions": {"active": None, "actions": []},
+            "/api/issues/n/recovery-actions": {"active": None, "actions": []},
+            "/api/issues/h": {
+                "status": "in_progress",
+                "executionBlocker": {
+                    "cause": recovery.CAUSE,
+                    "runId": "run-held",
+                },
+            },
+            "/api/issues/n": {"status": "in_progress", "executionBlocker": None},
+        }
+    )
+    recovery.report(port, "https://board.example.test", "owner@example.test", password)
+    assert capsys.readouterr().out.splitlines() == [
+        "Work waiting for your decision:",
+        "  ONE-1 | assignee unassigned | legacy_execution_requires_reconciliation | run run-held | https://board.example.test/ONE/issues/ONE-1",
+    ]
+    paths = [path for _, path in seen]
+    assert "/api/issues/h/recovery-actions" in paths
+    assert "/api/issues/h" in paths
+    assert "/api/issues/n" in paths
 
 
 def test_empty_and_unavailable_reports_differ(paperclip, tmp_path, capsys):
