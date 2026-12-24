@@ -193,6 +193,8 @@ zulip:
   enabled: true
   ingress: paperclip
   url: https://zulip.example.internal
+  # internal_url: https://zulip.internal.local  # skip external SSO proxy
+  # default_streams: [general, engineering]
   chatmode: oncall
   dm_policy: allowlist
 ```
