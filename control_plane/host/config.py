@@ -15,6 +15,24 @@ from typing import Any
 from control_plane.common.constants import validate_slug, xdg_state_dir
 from control_plane.common.model_routes import EFFORTS
 from control_plane.common.yaml_io import read_yaml
+from control_plane.host.delivery import (
+    DEFAULT_DELIVERY_INTERVAL_MINUTES as DEFAULT_DELIVERY_INTERVAL_MINUTES,
+)
+from control_plane.host.delivery import (
+    DEFAULT_DELIVERY_SLA_HOURS as DEFAULT_DELIVERY_SLA_HOURS,
+)
+from control_plane.host.delivery import (
+    MAX_DELIVERY_INTERVAL_MINUTES as MAX_DELIVERY_INTERVAL_MINUTES,
+)
+from control_plane.host.delivery import (
+    MIN_DELIVERY_INTERVAL_MINUTES as MIN_DELIVERY_INTERVAL_MINUTES,
+)
+from control_plane.host.delivery import (
+    DeliveryConfig as DeliveryConfig,
+)
+from control_plane.host.delivery import (
+    parse_delivery_config,
+)
 from control_plane.host.mcp import McpServerConfig, parse_mcp_servers
 from control_plane.host.paperclip_tools import (
     DEFAULT_PAPERCLIP_PORT as DEFAULT_PAPERCLIP_PORT,
@@ -48,18 +66,6 @@ GIT_PROVIDER_KINDS = ("none", "github", "forgejo")
 MIN_PORT = 1024
 MAX_PORT = 65535
 DEFAULT_HERMES_LISTEN_HOST = "127.0.0.1"
-# Matches Campo's sandbox delivery reconciler cadence (2 minutes): intervals below
-# 1 minute risk overlapping runs or GitHub API rate-limit pressure, while intervals
-# above 60 minutes delay review wakes. Retest against GitHub API quota before lowering.
-MIN_DELIVERY_INTERVAL_MINUTES = 1
-MAX_DELIVERY_INTERVAL_MINUTES = 60
-DEFAULT_DELIVERY_INTERVAL_MINUTES = 2
-# Matches control_plane.delivery.reconcile.SLA_HOURS (24h = one business day
-# before nudging an idle PR head, and 48h / 2x SLA before escalating to the lead).
-# Shorter windows cause noisy nudges on async reviews; longer windows delay stall
-# alerts (set 0 to disable chasing). Retest tests/test_delivery.py and
-# tests/test_host_practices.py before changing this default.
-DEFAULT_DELIVERY_SLA_HOURS = 24.0
 
 
 @dataclass(frozen=True)
@@ -105,19 +111,6 @@ class GitProviderConfig:
     repository: str = ""
     token_env: str | None = None
     token_file: Path | None = None
-
-
-@dataclass(frozen=True)
-class DeliveryConfig:  # pylint: disable=too-many-instance-attributes
-    enabled: bool = False
-    company_id: str = ""
-    project_id: str = ""
-    reviewer_pool: str = "reviewer"
-    lead: str = ""
-    interval_minutes: int = DEFAULT_DELIVERY_INTERVAL_MINUTES
-    sla_hours: float = DEFAULT_DELIVERY_SLA_HOURS
-    routing_file: Path | None = None
-    env_file: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -369,97 +362,6 @@ def _parse_git_provider(raw: Any, base_dir: Path) -> GitProviderConfig:
     )
 
 
-def _parse_delivery(
-    raw: Any,
-    base_dir: Path,
-    *,
-    paperclip: PaperclipConfig,
-    git_provider: GitProviderConfig,
-) -> DeliveryConfig:
-    if raw is None:
-        data: dict[str, Any] = {}
-    else:
-        data = _mapping(
-            raw,
-            {
-                "enabled",
-                "company_id",
-                "project_id",
-                "reviewer_pool",
-                "lead",
-                "interval_minutes",
-                "sla_hours",
-                "routing_file",
-                "env_file",
-            },
-            "delivery",
-        )
-    company_id = (
-        _text(data["company_id"], "delivery.company_id")
-        if "company_id" in data and data["company_id"] is not None
-        else (paperclip.company_id or "")
-    )
-    project_id = (
-        _text(data["project_id"], "delivery.project_id")
-        if "project_id" in data and data["project_id"] is not None
-        else (paperclip.project_id or "")
-    )
-    # Turn pull-request review sync on automatically when the host already names a
-    # Git repository and Paperclip company/project; explicit `enabled: false` opts out.
-    if "enabled" in data:
-        enabled = data["enabled"]
-        if type(enabled) is not bool:
-            raise ValueError("delivery.enabled must be true or false")
-    else:
-        enabled = (
-            git_provider.kind != "none"
-            and bool(git_provider.repository)
-            and bool(company_id)
-            and bool(project_id)
-        )
-    if not enabled:
-        return DeliveryConfig(enabled=False)
-    if not company_id:
-        raise ValueError(
-            "delivery.company_id must be a non-empty string (or set paperclip.company_id)"
-        )
-    if not project_id:
-        raise ValueError(
-            "delivery.project_id must be a non-empty string (or set paperclip.project_id)"
-        )
-    reviewer_pool = validate_slug(
-        data.get("reviewer_pool", "reviewer"), "delivery.reviewer_pool"
-    )
-    lead = _text(data["lead"], "delivery.lead") if data.get("lead") else ""
-    interval = data.get("interval_minutes", DEFAULT_DELIVERY_INTERVAL_MINUTES)
-    if (
-        type(interval) is not int
-        or not MIN_DELIVERY_INTERVAL_MINUTES
-        <= interval
-        <= MAX_DELIVERY_INTERVAL_MINUTES
-    ):
-        raise ValueError(
-            "delivery.interval_minutes must be an integer between "
-            f"{MIN_DELIVERY_INTERVAL_MINUTES} and {MAX_DELIVERY_INTERVAL_MINUTES}"
-        )
-    sla = data.get("sla_hours", DEFAULT_DELIVERY_SLA_HOURS)
-    if type(sla) not in (int, float) or float(sla) < 0:
-        raise ValueError("delivery.sla_hours must be a non-negative number")
-    routing_file = _opt_path(data, "routing_file", base_dir, "delivery")
-    env_file = _opt_path(data, "env_file", base_dir, "delivery")
-    return DeliveryConfig(
-        enabled=True,
-        company_id=company_id,
-        project_id=project_id,
-        reviewer_pool=reviewer_pool,
-        lead=lead,
-        interval_minutes=interval,
-        sla_hours=float(sla),
-        routing_file=routing_file,
-        env_file=env_file,
-    )
-
-
 def load(path: Path) -> HostConfig:
     """Load and validate a connected-host deployment YAML file."""
     raw = read_yaml(path)
@@ -508,7 +410,7 @@ def load(path: Path) -> HostConfig:
     zulip = parse_zulip_config(data.get("zulip"))
     validate_host_zulip(zulip, hermes.profiles, paperclip)
     git_provider = _parse_git_provider(data.get("git_provider"), base_dir)
-    delivery = _parse_delivery(
+    delivery = parse_delivery_config(
         data.get("delivery"),
         base_dir,
         paperclip=paperclip,

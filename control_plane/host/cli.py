@@ -15,7 +15,11 @@ from typing import Any
 
 from control_plane.common.constants import CheckResult
 from control_plane.host.config import HostConfig, load
-from control_plane.host.delivery import default_routing_path
+from control_plane.host.delivery import (
+    check_systemd_linger,
+    default_routing_path,
+    systemd_user_linger,
+)
 from control_plane.host.paperclip_tools import (
     doctor_paperclip_profiles,
     resolve_tool_preset,
@@ -114,48 +118,7 @@ def _doctor_zulip_profiles(config: HostConfig) -> list[CheckResult]:
     return checks
 
 
-def _systemd_user_linger() -> tuple[bool | None, str]:
-    """Check whether systemd user linger is enabled for the current user."""
-    loginctl = shutil.which("loginctl")
-    if not loginctl:
-        return None, "loginctl not available"
-    user = getpass.getuser()
-    try:
-        proc = subprocess.run(  # noqa: S603 -- fixed loginctl command
-            [loginctl, "show-user", user, "--property=Linger"],
-            capture_output=True,
-            text=True,
-            timeout=PROBE_TIMEOUT_SECONDS,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        return False, str(exc)
-    if proc.returncode != 0:
-        detail = proc.stderr.strip() or proc.stdout.strip() or f"exit {proc.returncode}"
-        return False, detail
-    output = proc.stdout.strip()
-    if output == "Linger=yes":
-        return True, f"Linger=yes ({user})"
-    return False, f"{output or 'Linger=no'} ({user})"
-
-
-def _check_systemd_linger() -> CheckResult | None:
-    linger_ok, detail = _systemd_user_linger()
-    if linger_ok is None:
-        return None
-    user = getpass.getuser()
-    return CheckResult(
-        "systemd",
-        "user linger",
-        linger_ok,
-        detail,
-        ""
-        if linger_ok
-        else (
-            f"Run `sudo loginctl enable-linger {user}` so user timers and "
-            "services keep running after SSH disconnects."
-        ),
-    )
+_systemd_user_linger = systemd_user_linger
 
 
 def _doctor_paperclip_profiles(config: HostConfig) -> list[CheckResult]:
@@ -284,7 +247,7 @@ def run_doctor(config: HostConfig) -> list[CheckResult]:
             )
         )
     if config.hermes.runtime == "host" or config.delivery.enabled:
-        linger_check = _check_systemd_linger()
+        linger_check = check_systemd_linger()
         if linger_check is not None:
             results.append(linger_check)
     return results
