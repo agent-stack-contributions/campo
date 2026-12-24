@@ -286,16 +286,19 @@ def test_hostile_names_and_subjects_stay_literal_on_one_row(world):
 
 
 def test_files_past_the_cap_still_count_and_bring_their_commits(world):
-    many = {f"f{number:03}": "x\n" for number in range(sync_join.SHOWN)}
+    # zzz sorts last: past the listed rows and in a later `git log` call than f000.
+    count = max(sync_join.SHOWN, sync_join.PATHS_PER_LOG)
+    many = {f"f{number:03}": "x\n" for number in range(count)}
     world.merged_in_sandbox(many, "First batch")
     world.merged_in_sandbox({"zzz": "x\n"}, "Only past the cap")
     head = world.commit(world.owner, {"app.txt": "owner\n"}, "Owner edit")
 
     report = world.sync(head)["report"]
 
-    assert f"in {sync_join.SHOWN + 1} file(s)" in report
-    assert "and 1 more" in report
+    assert f"in {count + 1} file(s)" in report
+    assert f"and {count + 1 - sync_join.SHOWN} more" in report
     assert "zzz (" not in report
+    assert "First batch" in report
     assert "Only past the cap" in report
     assert "full file diff" in report
 

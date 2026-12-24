@@ -19,7 +19,11 @@ MAIN_REF = "refs/campo/forgejo-main"
 # here to stay readable. Only the listing is cut: the file count stays complete, and
 # describe() says how many rows it leaves out. Test both lists past it before changing.
 SHOWN = 200
-PATHS_PER_LOG = 200  # keeps each `git log` command line short
+# lacking() passes paths to `git log` as arguments, and the OS limits their total size.
+# 200 paths of 4096 bytes each stay under 1 MiB. More paths than this cut nothing: they
+# go to further `git log` calls and the commits are combined. Before changing it, check
+# that size and test a commit that only touches paths in a later call.
+PATHS_PER_LOG = 200
 
 
 def branch_name(head: str, main: str | None = None) -> str:
