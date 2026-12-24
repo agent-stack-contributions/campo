@@ -38,6 +38,7 @@ def git(
     headers: str = "",
     message: str | None = None,
     raw: bool = False,
+    accept: tuple[int, ...] = (0,),
 ) -> str:
     # Don't read user Git settings, invoke checkout filters, or use a credential helper.
     env = {
@@ -83,7 +84,7 @@ def git(
             f"Git {args[0]} timed out after {GIT_TIMEOUT_MINUTES} minutes. "
             "Check the repository size, available disk space and connection."
         ) from error
-    if result.returncode:
+    if result.returncode not in accept:
         raise RuntimeError(
             f"Git {args[0]} failed: {result.stderr.decode(errors='replace').strip()}"
         )
@@ -295,11 +296,14 @@ def sync(lab: "Sandbox", alias: str, source: Path, revision: str) -> None:
         )
     if result["head"] != head:
         raise RuntimeError("The sync response does not match the requested revision.")
+    if "report" in result:
+        print(result["report"])
     if result["merged"]:
         binding["base"] = head
         binding.pop("pending", None)
         merged = f" by merging PR #{result['number']}" if "number" in result else ""
-        print(f"Updated {alias} on Forgejo main to {head}{merged}.")
+        content = "the content of " if result.get("joined") else ""
+        print(f"Updated {alias} on Forgejo main to {content}{head}{merged}.")
     elif result.get("closed"):
         binding.pop("pending", None)
         print(f"Sync PR for {alias} at {head} was closed without merging.")

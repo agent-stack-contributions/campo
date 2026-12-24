@@ -1380,18 +1380,29 @@ After updating your source checkout, bring the sandbox's copy up to date. Use
 ./campo sandbox repo sync work my-app "$HOME/projects/my-app" --ref HEAD
 ```
 
-The first run proposes a fast-forward of `main` in a sandbox Forgejo pull request. With
+The first run proposes an update of `main`, normally a fast-forward, in a sandbox Forgejo
+pull request. With
 a team, it also assigns the Paperclip lead a task to have the pull request reviewed.
 Branch protection requires an approval from someone other than the owner, so a teammate
 checks every change that enters the team's `main`. The review also tells the team what
 changed.
 
-Run the same command again after the approval. It merges the pull request with a
-fast-forward, records the new base for future exports and closes the review task. Until
+Run the same command again after the approval. It fast-forwards `main` to
+the pull request, records the new base for future exports and closes the review task. Until
 then it reports what the update is waiting for.
 
-If the sandbox's `main` has commits that your revision doesn't contain, the sync lists
-them. Export them, bring them into your source checkout, and sync from there.
+Work merged in the sandbox can reach your checkout as new, cleaned-up commits. Then
+`main` can't fast-forward. The sync first lists the sandbox changes that your revision's
+content lacks, then proposes a joining commit: both histories are its parents and its
+content is your revision. The pull request and the review task carry the same list.
+Merging it removes the listed changes from `main`'s content. To keep them, close the pull
+request, export them, bring them into your checkout and sync from there. The sync
+compares content, so work you republished unchanged isn't listed. A file that both sides
+changed differently is listed even if your version replaces the sandbox's on purpose.
+
+After a join, your checkout doesn't have the joining commit, so later syncs join again.
+If your revision adds nothing and the sandbox's `main` is ahead, the sync lists the
+sandbox commits and changes nothing.
 
 If you decide against an update, close its pull request in Forgejo. Run the sync with a
 corrected revision to propose a fresh pull request, or rerun it with the closed revision

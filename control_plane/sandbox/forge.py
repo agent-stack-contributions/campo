@@ -12,6 +12,7 @@ from control_plane.sandbox import (
     actions,
     organization,
     repository_access,
+    sync_join,
     sync_review,
     team,
 )
@@ -108,7 +109,7 @@ def sync(
     selection: tuple[str, str | None],
     bundle: Path,
 ) -> dict[str, Any]:
-    """Propose a fast-forward of main, then merge it once a teammate approves."""
+    """Propose an update of main, then merge it once a teammate approves."""
     head, pending = selection
     repository.require_actions_policy()
     repository.protect()
@@ -117,7 +118,7 @@ def sync(
     if not git_ancestor(scratch, base, head):
         raise ValueError("The requested revision does not contain the imported base.")
     if pending and pending != head:
-        previous = sync_pull(repository, pending)
+        previous = sync_join.preferred(sync_join.sync_pulls(repository, pending))
         if previous is None or previous["state"] != "closed" or previous["merged"]:
             raise ValueError(
                 "Confirm the previous sync or close its Forgejo pull request "
@@ -126,13 +127,39 @@ def sync(
     if main == head:
         return {"merged": True, "head": head}
     if not git_ancestor(scratch, main, head):
-        raise ValueError(diverged(repository, scratch, head))
-    pull = sync_pull(repository, head)
+        return join(repository, scratch, main, head)
+    branch = sync_join.branch_name(head)
+    rows = sync_join.sync_pulls(repository, head)
+    pull = sync_join.preferred([row for row in rows if row["head"]["ref"] == branch])
     if pull is not None and pull["state"] == "closed":
         if pull["merged"]:
             raise RuntimeError("The merged sync revision does not match Forgejo main.")
         return {"merged": False, "closed": True, "head": head}
     return advance(repository, scratch, main, head, pull)
+
+
+def join(repository: Repository, scratch: Path, main: str, head: str) -> dict[str, Any]:
+    """Update a main that has diverged from the requested revision."""
+    sync_join.fetch_main(repository, scratch)
+    if git_ancestor(scratch, head, main):
+        if sync_join.tree(scratch, main) == sync_join.tree(scratch, head):
+            return {"merged": True, "head": head, "joined": True}  # merged earlier
+        # Nothing is incoming: the sandbox is only ahead.
+        raise ValueError(diverged(repository, scratch, head))
+    if not git(scratch, "merge-base", "--all", main, head, accept=(0, 1)):
+        raise ValueError(diverged(repository, scratch, head))
+    report = sync_join.describe(*sync_join.lacking(scratch, main, head))
+    pull = sync_join.propose(repository, scratch, main, head, report)
+    if pull["state"] == "closed":
+        if pull["merged"]:
+            raise RuntimeError("The merged sync revision does not match Forgejo main.")
+        return {"merged": False, "closed": True, "head": head}
+    joined = pull["head"]["sha"]
+    # The review task repeats the report, and words the change as a join.
+    pull = {**pull, "join_report": report}
+    result = advance(repository, scratch, main, joined, pull)
+    # The host records the owner's commit: its checkout doesn't have the joining one.
+    return {**result, "head": head, "report": report, "joined": True}
 
 
 def advance(
@@ -181,9 +208,9 @@ def advance(
 def proposal(
     repository: Repository, scratch: Path, head: str, pull: dict[str, Any] | None
 ) -> dict[str, Any]:
-    """The open pull request that proposes the sync, created on the first run."""
+    """The pull request that fast-forwards main, created on the first run."""
     if pull is None:
-        branch = f"campo-sync/{head}"
+        branch = sync_join.branch_name(head)
         git(
             scratch,
             "push",
@@ -263,22 +290,6 @@ def diverged(repository: Repository, scratch: Path, head: str) -> str:
         "Export them with `campo sandbox repo export`, bring them into your "
         "checkout, and sync from there."
     )
-
-
-def sync_pull(repository: Repository, head: str) -> dict[str, Any] | None:
-    branch = f"campo-sync/{head}"
-    closed: dict[str, Any] | None = None
-    for row in repository.pages("/pulls?state=all"):
-        if row["head"]["ref"] == branch and row["base"]["ref"] == "main":
-            if row["head"]["sha"] != head:
-                raise RuntimeError(
-                    "The Forgejo pull request does not match the imported revision."
-                )
-            if row["state"] == "open":
-                return row
-            if row["state"] == "closed" and closed is None:
-                closed = row
-    return closed
 
 
 def git_ancestor(scratch: Path, base: str, head: str) -> bool:
