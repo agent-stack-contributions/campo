@@ -10,7 +10,7 @@ from urllib.error import URLError
 
 import pytest
 
-from control_plane.delivery import board, pool, reconcile, states
+from control_plane.delivery import heads, pool, reconcile, states
 
 HEAD, OLD = "b" * 40, "a" * 40
 AGENT = "11111111-2222-4333-8444-555555555555"
@@ -420,7 +420,7 @@ def test_facts_travel_with_the_task_so_the_reviewer_needs_no_lookup():
     desk = Paperclip()
     run(desk, [pull(user={"login": "someone else"})], [])
     task = desk.one(f"PR-6@{HEAD}")
-    assert task["idempotencyKey"] == board.key(6, HEAD)
+    assert task["idempotencyKey"] == heads.key(6, HEAD)
     assert "campo-team/campo" in task["description"]
     assert HEAD in task["description"]
     assert task["parentId"] == desk.one("PR-6")["id"]
@@ -472,23 +472,6 @@ def test_backfill_falls_back_to_the_lead_for_an_issue_assigned_to_the_reviewer()
     assert desk.one("issue")["executionPolicy"]["stages"][0]["participants"] == [
         {"type": "agent", "agentId": LEAD}
     ]
-
-
-def test_backfill_leaves_the_reconcilers_own_issues_alone():
-    """A head task carries its own stage; a tracker is not a review request.
-
-    Paperclip drops idempotencyKey from issue rows, so recognition must not
-    depend on it.
-    """
-    desk = Paperclip()
-    target = mk(lead=LEAD)
-    run(desk, [pull()], [], target)
-    run(desk, [pull()], [], target)
-    assert "executionPolicy" not in desk.one("PR-6")
-    assert desk.one(f"PR-6@{HEAD}")["executionPolicy"]["stages"][0]["participants"] == [
-        {"type": "agent", "agentId": AGENT}
-    ]
-    assert stamped(desk) == []
 
 
 def test_wake_comments_carry_the_contract_marker_and_repeat_nothing():

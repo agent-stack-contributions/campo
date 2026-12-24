@@ -112,17 +112,18 @@ the head's reviewer, and every Campo creation path uses the same helper
 each run and stamps the ones that lack a usable stage. It skips its own delivery
 trackers and review tasks (Paperclip drops `idempotencyKey` from issue list responses
 and truncates long descriptions, so Campo recognizes them by the tracker description
-prefix, the fixed phrase that opens each review task description, and the parent link)
-and issues already in review. The same recognition picks the primary review task and a
-requested reviewer's extra task when nudging or closing a head. An issue already
-assigned to the reviewer gets the lead instead, because a stage participant may not be
-the issue's own assignee.
+prefix, the exact description opening `board.provide` and `provide_requested` write for
+each review task, and the parent link) and issues already in review. The same
+recognition picks the primary review task and a requested reviewer's extra task when
+nudging or closing a head. An issue already assigned to the reviewer gets the lead
+instead, because a stage participant may not be the issue's own assignee.
 
 Paperclip turns a `done` request on an issue with a pending review stage back into
 `in_review`, so a merged pull request's tracker and its open `Review PR` children would
 stay open. After a merge, `campo-merge` closes both; if the first `PATCH` is kept in
 `in_review`, it repeats the close with `executionPolicy: null` for that finished issue
-only. Review stages on ordinary work are unchanged.
+only. A failure closing one task is reported on the tracker without skipping the
+remaining tasks. Review stages on ordinary work are unchanged.
 
 ## Router phase
 

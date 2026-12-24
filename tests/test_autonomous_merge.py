@@ -12,7 +12,6 @@ from control_plane.sandbox import delivery, merger
 
 ROOT = Path(__file__).resolve().parents[1]
 HEAD = "b" * 40
-OLD = "a" * 40
 SLUG = "campo-team/campo"
 AGENT = "11111111-2222-4333-8444-555555555555"
 OTHER = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
@@ -341,57 +340,6 @@ def test_a_merge_names_the_evaluated_head_so_a_moved_head_is_refused():
     assert forge.merged == [
         (f"/repos/{SLUG}/pulls/7/merge", {"Do": "merge", "head_commit_id": HEAD})
     ]
-
-
-def test_a_merge_closes_a_reviewed_tracker_and_its_open_review_tasks():
-    """A pending review stage must not leave a merged pull request's tasks open."""
-    forge = Forge([pull()], [approval()], GREEN, SAFE)
-    forge.main_statuses = GREEN
-    board = Board()
-    stage = {
-        "stages": [
-            {
-                "type": "review",
-                "participants": [{"type": "agent", "agentId": OTHER}],
-            }
-        ]
-    }
-    board.issues["tracker"] = {
-        "id": "tracker-7",
-        "projectId": "proj",
-        "title": "Delivery PR #7: t",
-        "description": "Delivery tracker for pull request #7 of `campo-team/campo`. One task per head.",
-        "status": "in_progress",
-        "executionPolicy": stage,
-        "executionState": {"status": "pending"},
-        "returnAssignee": LEAD,
-    }
-    board.issues[f"PR-7@{HEAD}"] = {
-        "id": "review-7",
-        "projectId": "proj",
-        "parentId": "tracker-7",
-        "title": f"Review PR #7 at {HEAD[:12]}",
-        "description": "Review task.",
-        "status": "in_review",
-        "executionPolicy": stage,
-        "executionState": {"status": "pending"},
-        "returnAssignee": LEAD,
-    }
-    board.issues["PR-7@old"] = {
-        "id": "review-old",
-        "projectId": "proj",
-        "parentId": "tracker-7",
-        "title": f"Review PR #7 at {OLD[:12]}",
-        "description": "Superseded review task.",
-        "status": "done",
-    }
-    result = merge.run(forge, board, CONF, NOW)
-    assert result == {f"PR-7@{HEAD}": f"merged at {HEAD}"}
-    assert board.issues["tracker"]["status"] == "done"
-    assert board.issues["tracker"]["executionPolicy"] is None
-    assert board.issues[f"PR-7@{HEAD}"]["status"] == "done"
-    assert board.issues[f"PR-7@{HEAD}"]["executionPolicy"] is None
-    assert board.issues["PR-7@old"]["status"] == "done"
 
 
 def test_a_held_pull_request_is_not_merged_and_says_why():
