@@ -316,6 +316,22 @@ def test_a_damaged_runner_record_is_refused(world, monkeypatch, content, remembe
 
 
 @pytest.mark.parametrize(
+    ("content", "problem"),
+    [
+        ("{not json", "Expecting property name"),
+        ("[]", "repository record"),
+        ("null", "repository record"),
+        ('"ready"', "repository record"),
+    ],
+)
+def test_a_damaged_repository_record_is_refused(world, monkeypatch, content, problem):
+    lab, args, _events = world
+    runner_memory.dispatch(lab, args)
+    (lab.repository_state / "demo.json").write_text(content)
+    assert_refused(world, monkeypatch, problem)
+
+
+@pytest.mark.parametrize(
     "error",
     [OSError("no systemctl"), subprocess.CalledProcessError(1, "systemctl")],
 )
