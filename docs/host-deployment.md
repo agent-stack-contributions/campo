@@ -104,8 +104,12 @@ Live scorecards and pull-request review sync use the same Git host adapter:
   --paperclip-url http://127.0.0.1:3100 \
   --git-provider github \
   --company-id <company-uuid> \
-  --repository your-org/your-repo
+  --repository your-org/your-repo \
+  --check-name <your-check>
 ```
+
+[Use it with Paperclip Cloud and GitHub](advisory.md#use-it-with-paperclip-cloud-and-github)
+explains how the scorecard finds authors and reviews on GitHub.
 
 ## Built-in Campo rules, skills, and review sync
 

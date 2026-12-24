@@ -12,14 +12,32 @@ import json
 import os
 import re
 from collections.abc import Callable
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from control_plane.advisory import scores
+from control_plane.advisory import paperclip_evidence, pull_links, scores
+from control_plane.advisory.readers import (
+    LiveSettings,
+    Readers,
+    SharedAccountReaders,
+    live_readers,
+    with_check_name,
+)
 from control_plane.advisory.scorecard import aggregate, render_table
 from control_plane.advisory.trace import _moment
+from control_plane.delivery import states
+
+__all__ = [
+    "PAGE_LIMIT",
+    "LiveSettings",
+    "Readers",
+    "collect_bundles",
+    "live_readers",
+    "main",
+    "read_token",
+    "with_check_name",
+]
 
 Row = dict[str, Any]
 # The operator points the collector at one repository, so every linked pull
@@ -35,21 +53,6 @@ PAGE_LIMIT = 100
 MAX_PAGES = 100
 # Paperclip stamps runs, comments and issues in RFC 3339 with a trailing Z.
 _RFC3339 = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$")
-# A comment that opens or references the task's pull request, e.g. "PR #117".
-_PR_LINK = re.compile(r"(?:pull request|PR)\s+#(\d+)", re.IGNORECASE)
-
-
-@dataclass(frozen=True)
-class Readers:
-    """The injected callables that read one sandbox; fakes replace these in tests."""
-
-    list_issues: Callable[[int, int], Any]
-    list_agents: Callable[[int, int], Any]
-    list_runs: Callable[[int, int], Any]
-    list_comments: Callable[[str, int, int], Any]
-    get_pull: Callable[[int], Any]
-    list_reviews: Callable[[int, int, int], Any]
-    get_status: Callable[[str], Any]
 
 
 def _rfc3339(value: Any) -> str | None:
@@ -81,14 +84,7 @@ def _agents_by_id(agents: list[Any]) -> Row:
         identifier = agent.get("id")
         if not isinstance(identifier, str):
             raise ValueError("agent needs a string id")
-        metadata = agent.get("metadata")
-        source = metadata if isinstance(metadata, dict) else {}
-        result[identifier] = {
-            "campoIdentity": source.get("campoIdentity"),
-            "campoRole": source.get("campoRole"),
-            "campoModel": source.get("campoModel"),
-            "campoSeniority": source.get("campoSeniority"),
-        }
+        result[identifier] = paperclip_evidence.labels(agent)
     return result
 
 
@@ -96,15 +92,19 @@ def _run(raw: Row) -> Row:
     """Project a Paperclip heartbeat run onto the fields the scorecard reads."""
     usage = raw.get("usageJson")
     projected: Row = {
+        "id": raw.get("id"),
         "agentId": raw.get("agentId"),
         "status": raw.get("status"),
         "errorCode": raw.get("errorCode"),
         "timedOut": raw.get("timedOut"),
         "usageJson": usage if isinstance(usage, dict) else {},
     }
-    for key in ("costUsd", "billingMode", "costStatus", "createdAt"):
+    for key in ("costUsd", "costStatus", "createdAt"):
         if key in raw:
             projected[key] = raw[key]
+    mode = paperclip_evidence.billing_mode(raw)
+    if mode:
+        projected["billingMode"] = mode
     for key in ("inputTokens", "outputTokens", "cachedInputTokens"):
         if raw.get(key) is not None:
             projected[key] = raw[key]
@@ -172,17 +172,8 @@ def _runs_by_issue(
     return grouped
 
 
-def _pr_number(comments: list[Row]) -> int | None:
-    """First pull request number referenced by a task's comments, if any."""
-    for comment in comments:
-        match = _PR_LINK.search(comment.get("body") or "")
-        if match:
-            return int(match.group(1))
-    return None
-
-
 def _status_rows(combined: Any) -> list[Row]:
-    """Flatten a Forgejo combined-status body into per-context rows with `at`."""
+    """Flatten a combined-status body into per-context rows with `at`."""
     if not isinstance(combined, dict):
         return []
     return [
@@ -196,11 +187,27 @@ def _status_rows(combined: Any) -> list[Row]:
     ]
 
 
+def _credit(pull: Row, author: str | None) -> Row:
+    """Name the agent as the author; agents often share one account on GitHub."""
+    login = paperclip_evidence.account(author)
+    if login is None:
+        return pull
+    return pull | {"user": {"login": login}, "git_user": pull.get("user")}
+
+
+def _unique(rows: list[Row]) -> list[Row]:
+    """Drop repeats: a task that changes status mid-read shows up in both lists."""
+    return list({row.get("id"): row for row in rows}.values())
+
+
 def _bundle(
-    issue: Row, children: Row, agents: Row, readers: Readers, paging: Row
+    issue: Row,
+    children: Row,
+    agents: Row,
+    readers: Readers,
+    link: tuple[int, str | None] | None,
 ) -> Row:
     runs, comments = children["runs"], children["comments"]
-    limit, max_pages = paging["limit"], paging["max_pages"]
     bundle: Row = {
         "issue": {
             "identifier": issue.get("identifier"),
@@ -213,15 +220,24 @@ def _bundle(
         "runs": runs,
         "comments": comments,
     }
-    number = _pr_number(comments)
-    if number is None:
-        return bundle  # runs-only issue: no pull request yet
+    if link is None:
+        return bundle  # runs-only issue: no pull request of its own
+    number, author = link
     pull = readers.get_pull(number)
     if not isinstance(pull, dict):
         raise ValueError("pull response must be an object")
     reviews = _paginate(
-        lambda page, size: readers.list_reviews(number, page, size), limit, max_pages
+        lambda page, size: readers.list_reviews(number, page, size),
+        children["limit"],
+        children["max_pages"],
     )
+    if isinstance(readers, SharedAccountReaders):
+        pull = _credit(pull, author)
+        reviews += paperclip_evidence.decisions(readers.list_activity(issue["id"]))
+        if author in agents:
+            model = agents[author]["campoModel"]
+            model = paperclip_evidence.used_model(runs, author, model)
+            bundle["agents"] = agents | {author: agents[author] | {"campoModel": model}}
     head = (pull.get("head") or {}).get("sha")
     base = pull.get("merge_base") or (pull.get("base") or {}).get("sha")
     labels = [
@@ -248,27 +264,47 @@ def _bundle(
 def collect_bundles(
     readers: Readers, *, limit: int = PAGE_LIMIT, max_pages: int = MAX_PAGES
 ) -> list[Row]:
-    """Assemble scorecard bundles from injected Paperclip and Forgejo readers.
+    """Assemble scorecard bundles from injected Paperclip and Git host readers.
 
     `readers.list_issues(page, limit)` and `list_agents(page, limit)` page Paperclip
     collections; the caller filters issues to a bounded status set. `list_runs` and
     `list_comments` page one issue's children by id. `get_pull(number)`,
-    `list_reviews(number, page, limit)` and `get_status(sha)` read Forgejo.
+    `list_reviews(number, page, limit)` and `get_status(sha)` read the Git host.
     """
-    issues = _paginate(readers.list_issues, limit, max_pages)
+    issues = [
+        issue
+        for issue in _unique(_paginate(readers.list_issues, limit, max_pages))
+        if isinstance(issue.get("id"), str)
+    ]
     agents = _agents_by_id(_paginate(readers.list_agents, limit, max_pages))
-    issue_ids = [i["id"] for i in issues if isinstance(i.get("id"), str)]
+    issue_ids = [issue["id"] for issue in issues]
     runs = _runs_by_issue(readers.list_runs, issue_ids, limit, max_pages)
     comments = _comments_by_issue(readers.list_comments, issue_ids, limit, max_pages)
-    paging = {"limit": limit, "max_pages": max_pages}
-    bundles = []
-    for issue in issues:
-        identifier = issue.get("id")
-        if not isinstance(identifier, str):
-            continue
-        children = {"runs": runs[identifier], "comments": comments[identifier]}
-        bundles.append(_bundle(issue, children, agents, readers, paging))
-    return bundles
+    children = {
+        identifier: {
+            "runs": runs[identifier],
+            "comments": comments[identifier],
+            "limit": limit,
+            "max_pages": max_pages,
+        }
+        for identifier in issue_ids
+    }
+    shared = readers if isinstance(readers, SharedAccountReaders) else None
+    links = [
+        link
+        for identifier in issue_ids
+        for link in pull_links.links(
+            identifier,
+            children[identifier],
+            shared.list_products(identifier) if shared else [],
+            shared.repo if shared else "",
+        )
+    ]
+    owners = pull_links.owners(links)
+    return [
+        _bundle(issue, children[issue["id"]], agents, readers, owners.get(issue["id"]))
+        for issue in issues
+    ]
 
 
 def read_token(env_var: str, token_file: Path | None) -> str:
@@ -285,114 +321,6 @@ def read_token(env_var: str, token_file: Path | None) -> str:
     return token
 
 
-def _fresh(rows: Any, seen: set[str]) -> list[Any]:
-    """Return rows whose string id has not been seen yet (stops unpaged loops)."""
-    if not isinstance(rows, list):
-        return []
-    fresh = []
-    for row in rows:
-        rid = row.get("id") if isinstance(row, dict) else None
-        if isinstance(rid, str):
-            if rid in seen:
-                continue
-            seen.add(rid)
-        fresh.append(row)
-    return fresh
-
-
-def live_readers(settings: "LiveSettings") -> Readers:
-    """Build the injected callables that read a live sandbox or host over HTTP.
-
-    Kept apart from `collect_bundles` so the assembly logic stays pure and the one
-    place that constructs authenticated clients is easy to audit.
-    """
-    from control_plane.clients.paperclip import PaperclipClient
-    from control_plane.git_provider import create_provider
-
-    # A 500+ issue sandbox can take well over the 15s default to answer one
-    # filtered page, so the live client uses a longer timeout than the shared
-    # default. Retest against a large sandbox before lowering this.
-    paperclip = PaperclipClient(
-        settings.paperclip_url, settings.paperclip_token, timeout=60
-    )
-    provider = create_provider(
-        settings.git_provider,
-        settings.git_url,
-        settings.git_token,
-        timeout=60,
-    )
-    base = f"/api/companies/{settings.company_id}"
-    owner, name = settings.repo.split("/", 1)
-    # Filter to the bounded terminal-plus-active set so a 500+ issue sandbox never
-    # triggers the unfiltered `/issues` read that times out. Track seen ids per
-    # collection so deployments that ignore `page=` stop cleanly after page 1.
-    statuses = ("done", "in_progress")
-    seen_issues: set[str] = set()
-    seen_runs: set[str] = set()
-
-    def list_issues(page: int, limit: int) -> Any:
-        rows = [
-            row
-            for status in statuses
-            for row in paperclip.call(
-                f"{base}/issues?page={page}&limit={limit}&status={status}"
-            )
-        ]
-        return _fresh(rows, seen_issues)
-
-    def list_agents(page: int, limit: int) -> Any:
-        del limit  # the agents collection is small and unpaged
-        return [] if page > 1 else paperclip.call(f"{base}/agents")
-
-    def list_runs(page: int, limit: int) -> Any:
-        rows = paperclip.call(f"{base}/heartbeat-runs?page={page}&limit={limit}")
-        return _fresh(rows, seen_runs)
-
-    def list_comments(issue_id: str, page: int, limit: int) -> Any:
-        return (
-            []
-            if page > 1
-            else paperclip.call(
-                f"/api/issues/{issue_id}/comments?page={page}&limit={limit}"
-            )
-        )
-
-    def get_pull(number: int) -> Any:
-        return provider.get_pull(owner, name, number)
-
-    def list_reviews(number: int, page: int, limit: int) -> Any:
-        del limit
-        # The Git provider already paginates every page; return [] on page > 1
-        # so `_paginate` never duplicates a PR with >= limit reviews.
-        return [] if page > 1 else provider.list_reviews(owner, name, number)
-
-    def get_status(sha: str) -> Any:
-        return provider.get_combined_status(owner, name, sha)
-
-    return Readers(
-        list_issues,
-        list_agents,
-        list_runs,
-        list_comments,
-        get_pull,
-        list_reviews,
-        get_status,
-    )
-
-
-@dataclass(frozen=True)
-class LiveSettings:
-    """Connection settings for a live read; carries tokens but never logs them."""
-
-    paperclip_url: str
-    paperclip_token: str
-    company_id: str
-    repo: str
-    git_url: str
-    git_token: str
-    git_provider: str = "forgejo"
-
-
 def _live_parser() -> argparse.ArgumentParser:
     from control_plane.git_provider import supported_providers
 
@@ -407,6 +335,11 @@ def _live_parser() -> argparse.ArgumentParser:
     parser.add_argument("--git-url", help="Git host API origin")
     parser.add_argument("--company-id", required=True)
     parser.add_argument("--repository", default=DEFAULT_REPO)
+    parser.add_argument(
+        "--check-name",
+        default=states.CHECK,
+        help="Name of the project's own check on the Git host (default: %(default)s)",
+    )
     parser.add_argument("--paperclip-token-file", type=Path)
     parser.add_argument(
         "--git-token-file",
@@ -469,7 +402,9 @@ def main(argv: list[str] | None = None) -> None:
             git_token,
             git_provider=args.git_provider,
         )
-        bundles = collect_bundles(live_readers(settings))
+        bundles = collect_bundles(
+            with_check_name(live_readers(settings), args.check_name)
+        )
     except ValueError as error:
         parser.exit(2, f"campo advisory collect: {error}\n")
     except (OSError, RuntimeError) as error:

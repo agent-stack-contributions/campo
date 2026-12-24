@@ -4,6 +4,14 @@
 
 The owner must approve the first public release.
 
+- Get a scorecard for a team on Paperclip Cloud that works on GitHub.
+  `campo advisory collect` no longer needs Campo labels on the agents or a Git account
+  for each agent. It reads names, models, authors and review decisions from Paperclip.
+  Set `--check-name` to the name of your project's check.
+  [The guide](docs/advisory.md#use-it-with-paperclip-cloud-and-github) lists the steps.
+- Fix the scorecard for teams with more than 100 finished tasks or 100 runs. Before, it
+  left out the rest without saying so. It also counts each pull request once and no
+  longer counts the estimated price of a subscription run as money spent.
 - Compare models for a designer and a usability reviewer with
   `campo advisory priors show SNAPSHOT --role designer` or `--role usability-reviewer`.
   Fetch a new snapshot first; older ones don't have these roles. The

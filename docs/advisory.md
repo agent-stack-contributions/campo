@@ -233,12 +233,55 @@ request through a comment that names it, such as `PR #117`. A task with no such 
 is still collected: its runs count toward cost and reliability, and it shows no quality
 row until a pull request exists.
 
+Each pull request counts once, for the task that owns it. Other tasks that name it, such
+as a lead's or reviewer's, still contribute their runs.
+
 The collector pages every Paperclip read with an explicit status filter and a hard page
 cap. A sandbox with 500 or more issues then never triggers the unfiltered read that
 times out. It reads the heartbeat-run collection once and groups runs by task on the
 client side, since some Paperclip deployments repeat the first page and ignore the
 per-task filter. When collection hits the page cap before the data ends, the command
-stops with an error instead of looping or returning a partial result.
+stops with an error instead of looping or returning a partial result. The Paperclip
+version in the Campo sandbox returns at most the newest 1,000 runs. If there are more,
+the command warns that cost and failure figures leave out older runs.
+
+### Use it with Paperclip Cloud and GitHub
+
+The scorecard also works for a team on Paperclip Cloud, without the rest of Campo. It
+reads data and changes nothing.
+
+1. Create a Paperclip API key for the board, limited to your organization and with an
+   expiry date. It carries your own rights, so save it in a file with `0600`
+   permissions.
+2. Create a fine-grained GitHub token for the one repository, with read access to pull
+   requests, checks, commit statuses, and contents.
+3. Run the command. `--check-name` is the name GitHub shows for your project's main
+   check:
+
+```bash
+./campo advisory collect \
+  --paperclip-url https://YOUR-ORGANIZATION.paperclip.app \
+  --paperclip-token-file ~/.config/campo/paperclip-token \
+  --git-provider github \
+  --git-token-file ~/.config/campo/github-token \
+  --company-id COMPANY_ID \
+  --repository your-org/your-repo \
+  --check-name test
+```
+
+You don't need to label the agents. Without labels from Campo, the scorecard uses each
+agent's name, role, and model from Paperclip. With GitHub, it also reads these facts
+from Paperclip, because agents often share one GitHub account:
+
+- **Author:** the agent whose run registered the pull request on its task. If no run
+  did, it's the first agent to name the pull request in a comment. The comment needs its
+  address or a number such as `PR #117`.
+- **Reviews:** the decisions from the task's review step, together with reviews on
+  GitHub. A decision after the merge doesn't count, and neither does an agent's approval
+  of its own work.
+- **Model:** the one that ran, even if you changed the agent's settings later.
+- **Cost:** Paperclip shows an estimated price for subscription runs. The scorecard
+  doesn't count it as money spent.
 
 ## External benchmark mixes
 
