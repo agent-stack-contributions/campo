@@ -322,6 +322,12 @@ def export(
     git(scratch, "bundle", "create", str(bundle), BASE_REF, RESULT_REF)
 
 
+def check_result(repository: Repository, commit: str) -> dict[str, Any]:
+    """The latest `campo/check` on this commit; `check` is None without a result."""
+    repository.require_actions_policy()
+    return {"commit": commit, "check": repository.latest_check(commit)}
+
+
 def admission(
     api: Api,
     alias: str,
@@ -381,7 +387,7 @@ def finish_board() -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["add", "sync", "export"])
+    parser.add_argument("action", choices=["add", "sync", "export", "check"])
     parser.add_argument("port", type=int)
     parser.add_argument("alias", type=name)
     parser.add_argument("base", type=oid)
@@ -444,6 +450,8 @@ def main() -> None:
                     )
                 )
             )
+        elif args.action == "check":
+            print(json.dumps(check_result(repository, args.base)))
         else:
             if len(selection) != 2:
                 parser.error("Export requires a branch and expected commit.")
