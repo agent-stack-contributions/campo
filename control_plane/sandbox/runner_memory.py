@@ -127,6 +127,8 @@ def verify(lab: "Sandbox", saved: dict[str, str]) -> None:
         if not Path(saved[field]).is_file():
             raise ValueError(f"The remembered {field} is missing: {saved[field]}")
     ids = {"campo-offline": check_image(saved), "campo-lan": saved["base_image_id"]}
+    if not runner_vm.IMAGE_ID.fullmatch(ids["campo-lan"]):
+        raise ValueError("Use a full runner base image ID such as sha256:<64 hex>.")
     try:
         runner_pins.image_tags(Path(saved["images"]), ids)
     except (TypeError, AttributeError) as error:

@@ -312,6 +312,14 @@ def test_damaged_files_are_refused(world, monkeypatch, break_it, problem):
     assert_refused(world, monkeypatch, problem)
 
 
+def test_a_malformed_base_image_id_is_refused(world, monkeypatch):
+    lab, args, _events = world
+    runner_memory.dispatch(lab, args)
+    saved = runner_memory.path(lab)
+    saved.write_text(saved.read_text().replace(BASE_ID, "sha256:xyz"))
+    assert_refused(world, monkeypatch, "full runner base image ID")
+
+
 @pytest.mark.parametrize("remembered", [True, False])
 @pytest.mark.parametrize("content", ["{not json", "{}", "[]"])
 def test_a_damaged_runner_record_is_refused(world, monkeypatch, content, remembered):
