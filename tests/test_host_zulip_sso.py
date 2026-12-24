@@ -301,6 +301,16 @@ def test_no_redirect_handler_stops_real_302_and_rejects_plain_http() -> None:
         ),
         (
             302,
+            [("Location", "https://evil.example/cdn-cgi/access/login?kid=abc")],
+            False,
+        ),
+        (
+            302,
+            [("Location", "https://chat.example.com/cdn-cgi/access/login?kid=abc")],
+            True,
+        ),
+        (
+            302,
             [("Location", "http://team.cloudflareaccess.com/cdn-cgi/access/login")],
             False,
         ),
@@ -364,3 +374,24 @@ def test_doctor_routes_https_without_internal_url_to_zulip_server_health(
     results = {r.component: r for r in cli.run_doctor(cfg)}
     assert results["zulip"].ok is True
     assert seen == ["https://chat.example.com/api/v1/server_settings"]
+
+
+def test_doctor_skips_zulip_server_health_for_hermes_ingress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    raw = _zulip_raw(tmp_path)
+    raw["zulip"]["ingress"] = "hermes"
+    raw["hermes"]["profiles"][0]["zulip"].pop("env_file", None)
+    cfg = config.load(_write_yaml(tmp_path / "hermes-sso.yml", raw))
+    monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(cli, "_tcp_open", lambda _host, _port: True)
+    monkeypatch.setattr(
+        cli,
+        "zulip_server_health",
+        lambda *_a, **_kw: (_ for _ in ()).throw(
+            AssertionError("should not be called")
+        ),
+    )
+    monkeypatch.setattr(cli, "_http_health", lambda _url: (False, "HTTP 302"))
+    results = {r.component: r for r in cli.run_doctor(cfg)}
+    assert results["zulip"].ok is False

@@ -186,12 +186,13 @@ def run_doctor(config: HostConfig) -> list[CheckResult]:
         )
     results.extend(_doctor_paperclip_profiles(config))
     if config.zulip.enabled:
-        base_url = config.zulip.internal_url or config.zulip.url
-        z_url = f"{base_url}/api/v1/server_settings"
-        if config.zulip.internal_url is None and z_url.startswith("https://"):
-            z_ok, z_detail = zulip_server_health(z_url, timeout=PROBE_TIMEOUT_SECONDS)
-        else:
-            z_ok, z_detail = _http_health(z_url)
+        z = config.zulip
+        z_url = f"{z.internal_url or z.url}/api/v1/server_settings"
+        z_ok, z_detail = (
+            zulip_server_health(z_url, timeout=PROBE_TIMEOUT_SECONDS)
+            if z.ingress == "paperclip" and not z.internal_url
+            else _http_health(z_url)
+        )
         results.append(
             CheckResult(
                 "zulip",
