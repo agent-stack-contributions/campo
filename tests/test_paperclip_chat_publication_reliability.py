@@ -452,3 +452,16 @@ assert.equal(
 );
 """
     _run_node_probe(tmp_path, probe, {"MATCHER_TS": matcher_ts})
+
+
+def test_patches_ship_the_database_tests_for_kept_replies() -> None:
+    """The replies run against a database in the Paperclip source tree, not here."""
+    test_file = "server/src/__tests__/chat-channels.integration.test.ts"
+    origin = PATCH_PATH.with_name("paperclip-chat-workflow-origin-persistence.patch")
+    for path, expected in (
+        (origin, "answers a waiting direct message after a newer message"),
+        (PATCH_PATH, "posts the answer to a finished task when Zulip no longer"),
+        (PATCH_PATH, "Campo reserves one final answer per run and endpoint"),
+    ):
+        section = path.read_text(encoding="utf-8").split(f"+++ b/{test_file}\n", 1)[1]
+        assert expected in section.split("diff --git ", 1)[0]

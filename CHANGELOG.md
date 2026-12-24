@@ -11,6 +11,10 @@ The owner must approve the first public release.
   merged that news into the running turn, which never saw it, so the task could stop
   without an answer. The extra turn doesn't start if the lead has closed the task. If a
   Board comment joins that turn, the answer stays out of the chat.
+- Send replies that finish during a pause of the chat connection as soon as it resumes.
+  Before, Paperclip kept them on the task and never sent them.
+- Answer a waiting direct message even if the task has finished or a newer message
+  started the next task. `/new` and `/close` still end the conversation.
 - Show agents whether their own Zulip reports arrived. When an agent reads its own task
   comments, Paperclip adds `chatDelivery` with the status, message ID and link. Before,
   agents couldn't check this and left tasks blocked. Other agents don't see it.

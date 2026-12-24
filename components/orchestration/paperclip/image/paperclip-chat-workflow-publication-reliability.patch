@@ -1,5 +1,5 @@
 diff --git a/packages/shared/src/types/chat-channels.ts b/packages/shared/src/types/chat-channels.ts
-index 2f10f38c..91e98bbf 100644
+index 2f10f38..91e98bb 100644
 --- a/packages/shared/src/types/chat-channels.ts
 +++ b/packages/shared/src/types/chat-channels.ts
 @@ -432,6 +432,8 @@ export interface SafeChatPublicationPayload {
@@ -11,8 +11,64 @@ index 2f10f38c..91e98bbf 100644
  }
  
  export interface ChatPublication {
+diff --git a/server/src/__tests__/chat-channels.integration.test.ts b/server/src/__tests__/chat-channels.integration.test.ts
+index da427a4..f17a5be 100644
+--- a/server/src/__tests__/chat-channels.integration.test.ts
++++ b/server/src/__tests__/chat-channels.integration.test.ts
+@@ -62712,6 +62712,37 @@ describeEmbeddedPostgres("chat channel control-plane integration", () => {
+     ]);
+   });
+ 
++  it("posts the answer to a finished task when Zulip no longer allows editing the progress message", async () => {
++    const context = await safeNativeProgressFixture("telegram", "9");
++    await qualifySetupRoundTrip(
++      context.service,
++      context.endpoint.id,
++      context.thread.thread.channelId,
++    );
++    await context.service.test(context.endpoint.id, "owner-user");
++    const run = await context.createRun("outlived the edit window");
++    await db
++      .update(chatConversations)
++      .set({ state: "completed" })
++      .where(eq(chatConversations.id, context.conversation.id));
++    const endpointRuntime = context.runtime.endpoints.get(context.endpoint.id)!;
++    endpointRuntime.editError = Object.assign(
++      new Error("The time limit for editing this message has passed"),
++      { name: "ZulipApiError", status: 400, code: "BAD_REQUEST" },
++    );
++    await addSelectedChatFinal({
++      agentId: context.fixture.assignedAgentId,
++      body: "The answer after a long run",
++      companyId: context.fixture.companyId,
++      issueId: context.conversation.issueId,
++      runId: run.runId,
++    });
++    await context.service.processPendingPublications();
++    expect(endpointRuntime.posts.at(-1)?.text).toBe(
++      "The answer after a long run",
++    );
++  });
++
+   it("does not replay stale native progress after a paused endpoint restarts behind an exact final", async () => {
+     const context = await safeNativeProgressFixture("telegram", "7");
+     await qualifySetupRoundTrip(
+@@ -69513,7 +69544,12 @@ describeEmbeddedPostgres("chat channel control-plane integration", () => {
+         runId,
+       });
+       await restarted.processPendingPublications();
+-      expect(runtime.posts.at(-1)?.text).toBe("A separate second answer");
++      // Campo reserves one final answer per run and endpoint, because a run
++      // whose completion is processed twice used to answer twice in Zulip.
++      // Upstream posts this second final; here it stays on the Paperclip task.
++      expect(runtime.posts.map((post) => post.text)).not.toContain(
++        "A separate second answer",
++      );
+       expect(runtime.edits).toHaveLength(2);
+       await expect(restarted.processPendingPublications()).resolves.toBe(0);
+     } finally {
 diff --git a/server/src/services/chat-channels.ts b/server/src/services/chat-channels.ts
-index d8b5bdc4..46ff2582 100644
+index d8b5bdc..310f54a 100644
 --- a/server/src/services/chat-channels.ts
 +++ b/server/src/services/chat-channels.ts
 @@ -369,7 +369,10 @@ import {
@@ -135,7 +191,7 @@ index d8b5bdc4..46ff2582 100644
          );
          if (!replacement?.providerMessageId) return null;
          if (
-@@ -38263,12 +38297,60 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -38263,12 +38297,74 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
                        runtimeContext: currentPublicationRuntimeContext,
                      })
                    : null;
@@ -163,19 +219,33 @@ index d8b5bdc4..46ff2582 100644
 +                      )
 +                      .limit(1);
 +                    const [openConversation] = await tx
-+                      .select({ id: chatConversations.id })
++                      .select({
++                        id: chatConversations.id,
++                        state: chatConversations.state,
++                      })
 +                      .from(chatConversations)
 +                      .where(
 +                        and(
 +                          eq(chatConversations.id, publication.conversationId),
 +                          eq(chatConversations.companyId, publication.companyId),
-+                          inArray(chatConversations.state, ["active", "waiting"]),
++                          // Same rule as the transport claim: a finished task
++                          // may still answer; only `/new` or `/close` ends it.
++                          inArray(chatConversations.state, [
++                            "active",
++                            "waiting",
++                            "completed",
++                          ]),
 +                        ),
 +                      )
 +                      .limit(1);
 +                    if (
 +                      !activeEndpoint ||
 +                      !openConversation ||
++                      (openConversation.state === "completed" &&
++                        (await hasCommittedTaskControlCompletion(
++                          openConversation.id,
++                          tx,
++                        ))) ||
 +                      !(await authorizeRetainedChatSourcePublication(
 +                        tx,
 +                        publication,
@@ -196,7 +266,7 @@ index d8b5bdc4..46ff2582 100644
                  telegramDraftControl: telegramDraft?.control,
                  beforePhotonWrite: () => db.transaction(async (tx) => {
                    await credentialLease.assertOwned(tx);
-@@ -38446,7 +38528,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -38446,7 +38542,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
                      providerMessageId: sent.id,
                      direction: "outbound",
                    });
@@ -205,7 +275,7 @@ index d8b5bdc4..46ff2582 100644
                      await messageLinkInsert.onConflictDoUpdate({
                        target: [
                          chatMessageLinks.endpointId,
-@@ -38461,6 +38543,49 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -38461,6 +38557,49 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
                    } else {
                      await messageLinkInsert.onConflictDoNothing();
                    }
@@ -256,7 +326,7 @@ index d8b5bdc4..46ff2582 100644
                      .update(chatEndpoints)
                      .set({
 diff --git a/server/src/services/chat-publication-errors.ts b/server/src/services/chat-publication-errors.ts
-index 3d020bbc..1a8f64d5 100644
+index 3d020bb..1a8f64d 100644
 --- a/server/src/services/chat-publication-errors.ts
 +++ b/server/src/services/chat-publication-errors.ts
 @@ -73,6 +73,7 @@ type StructuredProviderError = {
@@ -308,7 +378,7 @@ index 3d020bbc..1a8f64d5 100644
 +  });
 +}
 diff --git a/server/src/services/chat-run-publications.ts b/server/src/services/chat-run-publications.ts
-index b255b927..c2812597 100644
+index b255b92..c281259 100644
 --- a/server/src/services/chat-run-publications.ts
 +++ b/server/src/services/chat-run-publications.ts
 @@ -33,8 +33,13 @@ import {
@@ -461,7 +531,7 @@ index b255b927..c2812597 100644
                inArray(heartbeatRuns.status, [
                  "succeeded",
 diff --git a/server/src/services/heartbeat-run-summary.ts b/server/src/services/heartbeat-run-summary.ts
-index 544772b3..86af262d 100644
+index 544772b..86af262 100644
 --- a/server/src/services/heartbeat-run-summary.ts
 +++ b/server/src/services/heartbeat-run-summary.ts
 @@ -246,6 +246,41 @@ export function isChildBlockedWakeContext(
@@ -530,7 +600,7 @@ index 544772b3..86af262d 100644
      return verifiedToolReviewChatOrigin;
    return (
 diff --git a/server/src/services/heartbeat/run-completion.ts b/server/src/services/heartbeat/run-completion.ts
-index bfad5f30..e54629a3 100644
+index bfad5f3..e54629a 100644
 --- a/server/src/services/heartbeat/run-completion.ts
 +++ b/server/src/services/heartbeat/run-completion.ts
 @@ -17,7 +17,17 @@ import { HttpError } from "../../errors.js";
@@ -564,7 +634,7 @@ index bfad5f30..e54629a3 100644
            issueId && externalChatPresentationCandidate
              ? await resolveChatRunPresentationAuthorizationReason(db, {
 diff --git a/server/src/services/issues.ts b/server/src/services/issues.ts
-index e2480407..65561cfd 100644
+index db3a647..1e84cec 100644
 --- a/server/src/services/issues.ts
 +++ b/server/src/services/issues.ts
 @@ -167,7 +167,9 @@ import {
@@ -1017,7 +1087,7 @@ index e2480407..65561cfd 100644
      if (
        contextSource !== "issue.interaction.respond" &&
        contextSource !== "issue.interaction.accept" &&
-@@ -13665,17 +13870,27 @@ export function issueService(db: Db) {
+@@ -13689,17 +13894,27 @@ export function issueService(db: Db) {
          // writes remain internal: only heartbeat's selected final presentation
          // may consume this provider response slot. Explicit board "Send to
          // channel" publications use the separate publication path.
@@ -1052,7 +1122,7 @@ index e2480407..65561cfd 100644
          const interactionOwnsProviderReply = createdByRunId
            ? await hasChatRunOwnedProviderInteraction(dbOrTx, {
                companyId: issue.companyId,
-@@ -13686,12 +13901,13 @@ export function issueService(db: Db) {
+@@ -13710,12 +13925,13 @@ export function issueService(db: Db) {
          const resolution =
            interactionOwnsProviderReply || chatFinalOwnsProviderReply
              ? emptyChatResolution()
@@ -1068,7 +1138,7 @@ index e2480407..65561cfd 100644
          const bindings = resolution.bindings;
          if (
            !interactionOwnsProviderReply &&
-@@ -13729,7 +13945,10 @@ export function issueService(db: Db) {
+@@ -13753,7 +13969,10 @@ export function issueService(db: Db) {
                  conversationId: binding.conversationId,
                  issueId,
                  commentId: comment.id,
