@@ -471,7 +471,12 @@ def run(  # noqa: PLR0913 -- routing, score, and credential inputs
     agents = api(f"/api/companies/{place.company}/agents") or []
     owner = recovery.owner_caller(board_owner)
     for key, action in recovery.reconcile_limits(
-        api, runs, agents, moment, reconciler=owner
+        api,
+        runs,
+        agents,
+        moment,
+        reconciler=owner,
+        enabled=routing.get("recovery", True),
     ).items():
         done[key] = action
     facts = gather(api, place, routing, moment)

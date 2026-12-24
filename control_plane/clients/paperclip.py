@@ -95,9 +95,8 @@ def paperclip_from_env(*, timeout: float = 15) -> Call:
     email = os.environ.get("PAPERCLIP_OWNER_EMAIL", "").strip()
     password = os.environ.get("PAPERCLIP_OWNER_PASSWORD", "").strip()
     if email and password:
-        return _OwnerCaller(
-            paperclip_owner(origin, email, password, timeout=timeout), owner=True
-        )
+        caller = paperclip_owner(origin, email, password, timeout=timeout)
+        return _OwnerCaller(caller, owner=getattr(caller, "board_owner", False) is True)
     run_id = os.environ.get("PAPERCLIP_RUN_ID", "").strip()
     headers = {"X-Paperclip-Run-Id": run_id} if run_id else None
     client = PaperclipClient(
