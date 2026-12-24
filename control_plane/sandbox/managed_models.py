@@ -403,3 +403,18 @@ def reconcile(
             failures.append(str(error))
     if failures:
         raise RuntimeError("; ".join(failures))
+
+
+def reconcile_drift(directory: Path) -> None:
+    """Apply Paperclip `campoModel` changes when no saved model file changed.
+
+    Unchanged agents are no-ops, so an apply that changes something else still
+    works during a live run. Idle is required only before a profile changes.
+    """
+    policy = read(directory / team.POLICY)
+    if not policy:
+        return
+    api = team.paperclip_owner(directory, policy)
+    reconcile(
+        directory, policy, api, default_changed=False, require_idle_when_needed=True
+    )
