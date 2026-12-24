@@ -119,6 +119,8 @@ def sync(
         raise ValueError("The requested revision does not contain the imported base.")
     if pending and pending != head:
         previous = sync_join.preferred(sync_join.sync_pulls(repository, pending))
+        if previous is not None:
+            sync_join.require_proposal(repository, scratch, previous, pending)
         if previous is None or previous["state"] != "closed" or previous["merged"]:
             raise ValueError(
                 "Confirm the previous sync or close its Forgejo pull request "
@@ -132,6 +134,7 @@ def sync(
     rows = sync_join.sync_pulls(repository, head)
     pull = sync_join.preferred([row for row in rows if row["head"]["ref"] == branch])
     if pull is not None and pull["state"] == "closed":
+        sync_join.require_proposal(repository, scratch, pull, head)
         if pull["merged"]:
             raise RuntimeError("The merged sync revision does not match Forgejo main.")
         return {"merged": False, "closed": True, "head": head}

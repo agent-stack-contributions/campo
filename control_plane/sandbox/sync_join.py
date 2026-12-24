@@ -47,6 +47,47 @@ def preferred(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
     )
 
 
+def is_proposal(
+    repository: Repository, scratch: Path, pull: dict[str, Any], head: str
+) -> bool:
+    """Whether pull holds the commit Campo would propose for head on its branch.
+
+    A branch name alone proves nothing about the commit on it.
+    """
+    ref, sha = pull["head"]["ref"], pull["head"]["sha"]
+    if ref == branch_name(head):
+        return bool(sha == head)
+    main = ref.removeprefix(f"{branch_name(head)}-join-")
+
+    def present() -> bool:
+        wanted = f"{main}\n{head}\n"
+        found = git(scratch, "cat-file", "--batch-check", message=wanted)
+        return "missing" not in found
+
+    if not present():
+        # An earlier revision's join brings both of its parents with it.
+        git(
+            scratch,
+            "fetch",
+            "--no-tags",
+            "--",
+            repository.origin,
+            oid(sha),
+            headers=repository.headers,
+        )
+    return present() and commit(scratch, main, head) == sha
+
+
+def require_proposal(
+    repository: Repository, scratch: Path, pull: dict[str, Any], head: str
+) -> None:
+    """Call before trusting a pull request's state: it may propose something else."""
+    if not is_proposal(repository, scratch, pull, head):
+        raise RuntimeError(
+            "The Forgejo pull request does not match the imported revision."
+        )
+
+
 def fetch_main(repository: Repository, scratch: Path) -> None:
     git(
         scratch,
@@ -194,17 +235,12 @@ def close_replaced(
 ) -> None:
     """Close Campo's other open pull requests for head, now that branch has one.
 
-    A branch name alone proves nothing: the commit must be the one Campo would propose
-    there. If closing fails, the next sync tries again.
+    If closing fails, the next sync tries again.
     """
-    exact = branch_name(head)
     for row in rows:
-        ref = row["head"]["ref"]
-        if row["state"] != "open" or ref == branch:
+        if row["state"] != "open" or row["head"]["ref"] == branch:
             continue
-        main = ref.removeprefix(f"{exact}-join-")
-        proposed = head if ref == exact else commit(scratch, main, head)
-        if row["head"]["sha"] == proposed:
+        if is_proposal(repository, scratch, row, head):
             repository.api.call(
                 f"{repository.route}/pulls/{row['number']}",
                 {"state": "closed"},
@@ -247,6 +283,8 @@ def propose(
         # Close the old ones only once the replacement exists and checks out.
         verify(repository, scratch, pull, main, head)
         close_replaced(repository, scratch, rows, branch, head)
+    else:
+        require_proposal(repository, scratch, pull, head)
     return pull
 
 

@@ -323,6 +323,39 @@ def test_a_closed_join_stays_closed(world):
     assert len(world.forge.api.pulls) == 1
 
 
+@pytest.mark.parametrize("merged", [False, True])
+@pytest.mark.parametrize("diverged", [False, True])
+def test_a_closed_pull_request_with_another_commit_is_not_trusted(
+    world, diverged, merged
+):
+    if diverged:
+        world.merged_in_sandbox({"app.txt": "sandbox\n"}, "Sandbox edit")
+    head = world.commit(world.owner, {"app.txt": "owner\n"}, "Owner edit")
+    world.sync(head)
+    pull = world.forge.api.pulls[0]
+    pull.update(state="closed", merged=merged)
+    pull["head"]["sha"] = world.main()
+    later = world.commit(world.owner, {"app.txt": "later\n"}, "Later edit")
+
+    for revision, pending in ((head, None), (head, head), (later, head)):
+        with pytest.raises(RuntimeError, match="does not match"):
+            world.sync(revision, pending=pending)
+
+    assert len(world.forge.api.pulls) == 1
+
+
+def test_a_closed_join_confirms_a_later_revision(world):
+    world.merged_in_sandbox({"app.txt": "sandbox\n"}, "Sandbox edit")
+    head = world.commit(world.owner, {"app.txt": "owner\n"}, "Owner edit")
+    world.sync(head)
+    world.forge.api.pulls[0]["state"] = "closed"
+    # The new bundle holds neither the closed join nor the main it joined.
+    git(world.owner, *IDENTITY, "commit", "--amend", "--message", "Rewritten")
+    later = git(world.owner, "rev-parse", "HEAD")
+
+    assert world.sync(later, pending=head)["number"] == 2
+
+
 def test_histories_that_fast_forward_are_not_joined(world):
     head = world.commit(world.owner, {"app.txt": "two\n"}, "Owner work")
 
