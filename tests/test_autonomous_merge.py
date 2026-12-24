@@ -278,11 +278,20 @@ class Forge(ForgejoClient):
 
 
 class Board:
-    """A fake Paperclip: issues by idempotency key."""
+    """A fake Paperclip: issues by idempotency key.
+
+    Mimics the review stage: a `done` PATCH on an issue whose stage is pending
+    returns it as `in_review` unless that PATCH clears executionPolicy. Lists
+    and reads drop idempotencyKey, as the live server does.
+    """
 
     def __init__(self):
         self.issues = {}
         self.comments = {}
+
+    @staticmethod
+    def view(issue):
+        return {key: value for key, value in issue.items() if key != "idempotencyKey"}
 
     def __call__(self, path, body=None, method=None):
         if path.endswith("/agents"):
@@ -295,12 +304,29 @@ class Board:
         if path.endswith("/issues") and body is not None:
             key = body["idempotencyKey"]
             self.issues.setdefault(key, {"id": key, "status": "todo", **body})
-            return self.issues[key]
+            return self.view(self.issues[key])
         if "?" in path:
-            return list(self.issues.values())
+            return [
+                {**self.view(issue), "executionPolicy": None}
+                for issue in self.issues.values()
+            ]
         issue = next(i for i in self.issues.values() if path.endswith(i["id"]))
+        stage = issue.get("executionPolicy") or {}
+        clears = "executionPolicy" in body and body["executionPolicy"] is None
+        was_in_review = issue.get("status") == "in_review"
         issue.update(body)
-        return issue
+        if body.get("status") == "done":
+            if stage.get("stages") and not clears:
+                issue["status"] = "in_review"
+                issue["executionState"] = {"status": "pending"}
+            elif clears and was_in_review and issue.get("returnAssignee"):
+                # Paperclip's `!policy` branch parks this combination in progress.
+                issue["status"] = "in_progress"
+                issue["executionState"] = None
+            else:
+                issue["status"] = "done"
+                issue["executionState"] = None
+        return self.view(issue)
 
 
 CONF = merge.Conf(SLUG, "co", "proj", LEAD)
