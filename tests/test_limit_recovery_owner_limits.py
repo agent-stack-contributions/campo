@@ -71,7 +71,10 @@ def test_one_release_per_held_run() -> None:
     assert reconcile(desk, [run]) == {"recovery:issue-1": "released:mixed"}
     desk.issue.update(held_issue(run["id"]))
     assert reconcile(desk, [run]) == {"recovery:issue-1": "already-restored"}
-    assert len(desk.comments) == 1
+    assert (
+        len([row for row in desk.comments if "campo:limit-recovery" in row["body"]])
+        == 1
+    )
     assert len([row for row in desk.writes if row[0] == "resolve"]) == 1
 
 
@@ -98,7 +101,10 @@ def test_a_later_reset_can_release_a_reheld_task() -> None:
     assert reconcile(desk, [previous, current]) == {
         "recovery:issue-1": "released:mixed"
     }
-    assert len(desk.comments) == 2
+    assert (
+        len([row for row in desk.comments if "campo:limit-recovery" in row["body"]])
+        == 2
+    )
 
 
 def test_after_three_releases_the_task_stays_with_the_owner() -> None:
@@ -150,4 +156,46 @@ def test_recovery_does_not_call_limit_credit_or_budget_apis() -> None:
     run = failed_run()
     desk = NoSpendingDesk(held_issue(run["id"]), [run])
     assert reconcile(desk, [run]) == {"recovery:issue-1": "released:mixed"}
-    assert len(desk.comments) == 1
+    assert (
+        len([row for row in desk.comments if "campo:limit-recovery" in row["body"]])
+        == 1
+    )
+
+
+def test_a_comment_failure_prevents_resolution() -> None:
+    class CommentFailureDesk(RecoveryDesk):
+        def __call__(
+            self, path: str, body: Any = None, method: str | None = None
+        ) -> Any:
+            if (
+                path.endswith("/comments")
+                and body is not None
+                and not body.get("resume")
+            ):
+                raise ClientError("POST", path, 500)
+            return super().__call__(path, body, method)
+
+    run = failed_run()
+    desk = CommentFailureDesk(held_issue(run["id"]), [run])
+    assert reconcile(desk, [run]) == {"recovery:issue-1": "held:comment-failed"}
+    assert not [row for row in desk.writes if row[0] == "resolve"]
+    assert desk.issue["activeRecoveryAction"] is not None
+
+
+def test_a_resume_failure_still_leaves_the_release_comment() -> None:
+    class ResumeFailureDesk(RecoveryDesk):
+        def __call__(
+            self, path: str, body: Any = None, method: str | None = None
+        ) -> Any:
+            if path.endswith("/comments") and body is not None and body.get("resume"):
+                raise ClientError("POST", path, 500)
+            return super().__call__(path, body, method)
+
+    run = failed_run()
+    desk = ResumeFailureDesk(held_issue(run["id"]), [run])
+    assert reconcile(desk, [run]) == {"recovery:issue-1": "released:resume-failed"}
+    assert (
+        len([row for row in desk.comments if "campo:limit-recovery" in row["body"]])
+        == 1
+    )
+    assert desk.issue["activeRecoveryAction"] is None

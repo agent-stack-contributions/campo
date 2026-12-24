@@ -107,12 +107,24 @@ class RecoveryDesk:
             self.issue["executionRunId"] = None
             self.issue["status"] = body["sourceIssueStatus"]
             return {}
+        if (
+            path.startswith(f"/api/issues/{self.issue['id']}/comments/")
+            and method == "DELETE"
+        ):
+            comment_id = path.rsplit("/", 1)[-1]
+            self.comments = [
+                row for row in self.comments if str(row.get("id")) != comment_id
+            ]
+            self.writes.append(("delete_comment", self.issue["id"], comment_id))
+            return {}
         if path.endswith("/comments"):
             if body is None:
                 return self.comments
-            self.comments.append(body)
-            self.writes.append(("comment", self.issue["id"], body))
-            return body
+            row = dict(body)
+            row["id"] = f"comment-{len(self.comments) + 1}"
+            self.comments.append(row)
+            self.writes.append(("comment", self.issue["id"], row))
+            return row
         if path == f"/api/issues/{self.issue['id']}":
             return self.issue
         raise AssertionError(path)
@@ -141,10 +153,12 @@ def test_recovery_releases_only_the_latest_limit_run_as_mixed() -> None:
     assert reconciliation["actionOutcome"] != "completed"
     assert issue["status"] == "todo"
     assert issue["activeRecoveryAction"] is None
-    assert len(desk.comments) == 1
-    assert desk.comments[0]["resume"] is True
+    assert len(desk.comments) == 2
+    assert desk.comments[0]["resume"] is False
+    assert desk.comments[1]["resume"] is True
     assert run["id"] in desk.comments[0]["body"]
     assert "already pushed" in desk.comments[0]["body"]
+    assert "campo:limit-recovery" not in desk.comments[1]["body"]
 
 
 def test_a_newer_run_leaves_the_old_limit_hold_untouched() -> None:

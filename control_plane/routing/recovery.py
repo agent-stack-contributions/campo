@@ -192,21 +192,79 @@ def _release_marker(issue: str, run_id: str, reset: datetime) -> str:
     return f"<!-- {MARKER}:{issue}:{run_id}:reset={stamp} -->"
 
 
-def _comment(api: Call, issue: str, run_id: str, reset: datetime, resume: bool) -> None:
+def _write_comment(api: Call, issue: str, body: str, resume: bool) -> tuple[Any, str]:
+    request_id = str(uuid5(NAMESPACE_URL, body))
+    response = api(
+        f"/api/issues/{issue}/comments",
+        {"body": body, "resume": resume, "clientRequestId": request_id},
+    )
+    return response, request_id
+
+
+def _comment(
+    api: Call, issue: str, run_id: str, reset: datetime, resume: bool
+) -> tuple[Any, str, str]:
+    """Write the durable release note without implicitly resuming the agent."""
+    marker_text = _release_marker(issue, run_id, reset)
     body = (
         f"Provider limit run {run_id} stopped before completion. The recovery "
         "outcome is mixed. Check what this run already pushed, commented, or "
-        "changed on the branch before continuing.\n\n"
-        f"{_release_marker(issue, run_id, reset)}"
+        "changed on the branch before continuing.\n\n" + marker_text
     )
-    api(
-        f"/api/issues/{issue}/comments",
-        {
-            "body": body,
-            "resume": resume,
-            "clientRequestId": str(uuid5(NAMESPACE_URL, body)),
-        },
+    response, request_id = _write_comment(api, issue, body, resume)
+    return response, request_id, marker_text
+
+
+def _resume_comment(api: Call, issue: str, run_id: str, reset: datetime) -> None:
+    """Request the native follow-up after the hold has been verified clear."""
+    stamp = reset.isoformat().replace("+00:00", "Z")
+    body = (
+        f"Recovery hold cleared for provider limit run {run_id} "
+        f"(reset {stamp}). Continue from the mixed-outcome note above."
     )
+    _write_comment(api, issue, body, True)
+
+
+def _response_comment_id(response: Any) -> str:
+    if not isinstance(response, Mapping):
+        return ""
+    comment_id = str(response.get("id") or response.get("commentId") or "")
+    nested = response.get("comment")
+    if not comment_id and isinstance(nested, Mapping):
+        comment_id = str(nested.get("id") or nested.get("commentId") or "")
+    return comment_id
+
+
+def _find_comment_id(api: Call, issue: str, request_id: str, marker_text: str) -> str:
+    try:
+        rows = api(f"/api/issues/{issue}/comments") or []
+    except Exception:
+        return ""
+    for row in reversed(rows):
+        if not isinstance(row, Mapping):
+            continue
+        same_request = str(row.get("clientRequestId") or "") == request_id
+        same_marker = bool(marker_text) and marker_text in str(row.get("body") or "")
+        if same_request or same_marker:
+            comment_id = str(row.get("id") or row.get("commentId") or "")
+            if comment_id:
+                return comment_id
+    return ""
+
+
+def _discard_comment(api: Call, issue: str, receipt: tuple[Any, str, str]) -> bool:
+    """Best-effort removal of a pre-release note after a failed resolution."""
+    response, request_id, marker_text = receipt
+    comment_id = _response_comment_id(response) or _find_comment_id(
+        api, issue, request_id, marker_text
+    )
+    if not comment_id:
+        return False
+    try:
+        api(f"/api/issues/{issue}/comments/{comment_id}", None, "DELETE")
+    except Exception:
+        return False
+    return True
 
 
 @dataclass(frozen=True)
@@ -317,35 +375,36 @@ def _release_one(  # noqa: C901, PLR0912 -- fail-closed recovery checks
     if not _ready(agents.get(str(run.get("agentId") or ""))):
         return "held:agent-not-ready"
     try:
+        receipt = _comment(reconciler, issue_id, run_id, hit.reset, False)
+    except Exception:
+        return "held:comment-failed"
+    try:
         reconciler(
             f"/api/issues/{issue_id}/recovery-actions/resolve",
             _payload(issue, action, run),
             "POST",
         )
     except ClientError as error:
+        _discard_comment(reconciler, issue_id, receipt)
         if error.status == 403:
             return "held:board-only"
         return "held:resolve-failed"
     except Exception:
+        _discard_comment(reconciler, issue_id, receipt)
         return "held:resolve-failed"
     try:
         fresh = _with_execution(api, api(f"/api/issues/{issue_id}") or {})
     except Exception:
         return "released:unverified"
     if not isinstance(fresh, Mapping) or not _hold_clear(fresh, api, run_id):
+        _discard_comment(reconciler, issue_id, receipt)
         return "held:still-held"
     if fresh.get("activeRun") or fresh.get("assigneeUserId"):
         return "released:not-ready"
     try:
-        _comment(
-            reconciler,
-            issue_id,
-            run_id,
-            hit.reset,
-            _ready(agents.get(str(run.get("agentId") or ""))),
-        )
+        _resume_comment(reconciler, issue_id, run_id, hit.reset)
     except Exception:
-        return "released:comment-failed"
+        return "released:resume-failed"
     return "released:mixed"
 
 
