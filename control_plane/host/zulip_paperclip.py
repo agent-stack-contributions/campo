@@ -8,7 +8,7 @@ from typing import Any
 from urllib.parse import quote
 
 from control_plane.clients.http import ClientError
-from control_plane.clients.paperclip import Call, PaperclipClient, paperclip_owner
+from control_plane.clients.paperclip import Call, paperclip_owner
 from control_plane.common.constants import CheckResult
 from control_plane.host.config import HermesProfile, HostConfig
 from control_plane.host.paperclip_tools import check_env_file_key, read_env_file_value
@@ -98,33 +98,6 @@ def resolve_owner_credentials(config: HostConfig) -> tuple[str, str] | None:
             ).strip()
     if email and password:
         return email, password
-    return None
-
-
-def resolve_paperclip_api_key(config: HostConfig) -> str | None:
-    """Resolve a board `PAPERCLIP_API_KEY` from environment or `0600` delivery env."""
-    api_key = os.environ.get("PAPERCLIP_API_KEY", "").strip()
-    delivery_env = config.delivery.env_file
-    if not api_key and delivery_env is not None and delivery_env.is_file():
-        mode = stat.S_IMODE(delivery_env.stat().st_mode)
-        if mode != 0o600:
-            raise ValueError(
-                f"delivery.env_file has insecure mode {oct(mode)} ({delivery_env}); "
-                f"run `chmod 0600 {delivery_env}` before reading Paperclip API credentials"
-            )
-        api_key = (read_env_file_value(delivery_env, "PAPERCLIP_API_KEY") or "").strip()
-    return api_key or None
-
-
-def resolve_paperclip_caller(config: HostConfig) -> Call | None:
-    """Return a Paperclip API caller using owner sign-in or board `PAPERCLIP_API_KEY`."""
-    origin = f"http://127.0.0.1:{config.paperclip.port}"
-    creds = resolve_owner_credentials(config)
-    if creds is not None:
-        return paperclip_owner(origin, creds[0], creds[1])
-    api_key = resolve_paperclip_api_key(config)
-    if api_key is not None:
-        return PaperclipClient(origin, api_key).call
     return None
 
 
@@ -258,15 +231,17 @@ def sync_host_zulip_if_configured(config: HostConfig) -> list[dict[str, Any]]:
     profiles = _zulip_profiles(config)
     if not profiles:
         return []
-    call = resolve_paperclip_caller(config)
-    if call is None:
+    creds = resolve_owner_credentials(config)
+    if creds is None:
         print(
             "Paperclip Zulip endpoints were not synced automatically: set "
-            "PAPERCLIP_OWNER_EMAIL and PAPERCLIP_OWNER_PASSWORD (or a board "
-            "PAPERCLIP_API_KEY) to register bot credentials cleanly, or configure "
-            "Zulip endpoints in the Paperclip UI."
+            "PAPERCLIP_OWNER_EMAIL and PAPERCLIP_OWNER_PASSWORD to register bot "
+            "credentials cleanly, or configure Zulip endpoints in the Paperclip UI."
         )
         return []
+    email, password = creds
+    origin = f"http://127.0.0.1:{config.paperclip.port}"
+    call = paperclip_owner(origin, email, password)
     synced = sync_zulip_endpoints(config, call)
     for item in synced:
         print(
@@ -400,31 +375,34 @@ def doctor_paperclip_zulip(config: HostConfig) -> list[CheckResult]:
         return checks
 
     try:
-        call = resolve_paperclip_caller(config)
-    except (ClientError, OSError, ValueError) as exc:
+        creds = resolve_owner_credentials(config)
+    except (OSError, ValueError) as exc:
         checks.append(
             CheckResult(
                 "zulip:paperclip",
                 "owner credentials",
                 False,
                 str(exc),
-                "Ensure delivery.env_file is readable with mode 0600, or set PAPERCLIP_OWNER_EMAIL/PASSWORD or a board PAPERCLIP_API_KEY.",
+                "Ensure delivery.env_file is readable with mode 0600, or set PAPERCLIP_OWNER_EMAIL and PAPERCLIP_OWNER_PASSWORD.",
             )
         )
         return checks
-    if call is None:
+    if creds is None:
         checks.append(
             CheckResult(
                 "zulip:paperclip",
                 "chat endpoints",
                 True,
-                "skipped live probe (set PAPERCLIP_OWNER_EMAIL and PAPERCLIP_OWNER_PASSWORD or PAPERCLIP_API_KEY to verify Paperclip endpoints)",
+                "skipped live probe (set PAPERCLIP_OWNER_EMAIL and PAPERCLIP_OWNER_PASSWORD to verify Paperclip endpoints)",
                 "",
             )
         )
         return checks
 
+    email, password = creds
+    origin = f"http://127.0.0.1:{config.paperclip.port}"
     try:
+        call = paperclip_owner(origin, email, password)
         by_company: dict[str, list[dict[str, Any]]] = {}
         for profile in profiles:
             company_id, agent_id = _profile_company_and_agent(config, profile)

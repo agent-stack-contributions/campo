@@ -251,6 +251,9 @@ def test_doctor_reports_status_without_leaking_secrets(
 
     monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
     monkeypatch.setattr(cli, "_http_health", lambda _url: (True, "HTTP 200 (ok)"))
+    monkeypatch.setattr(
+        cli, "zulip_server_health", lambda _url, timeout=3.0: (True, "HTTP 200 (ok)")
+    )
     monkeypatch.setattr(cli, "_tcp_open", lambda _host, port: port == 8642)
 
     results = cli.run_doctor(cfg)

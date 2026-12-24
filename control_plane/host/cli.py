@@ -48,9 +48,6 @@ def _http_health(url: str) -> tuple[bool, str]:
         return False, str(exc)
 
 
-_zulip_health = zulip_server_health
-
-
 def _tcp_open(host: str, port: int) -> bool:
     try:
         with socket.create_connection((host, port), timeout=PROBE_TIMEOUT_SECONDS):
@@ -191,14 +188,10 @@ def run_doctor(config: HostConfig) -> list[CheckResult]:
     if config.zulip.enabled:
         base_url = config.zulip.internal_url or config.zulip.url
         z_url = f"{base_url}/api/v1/server_settings"
-        z_ok, z_detail = _http_health(z_url)
-        if (
-            not z_ok
-            and config.zulip.internal_url is None
-            and z_url.startswith("https://")
-            and z_detail.startswith(("HTTP 403", "HTTP 401", "HTTP 30"))
-        ):
+        if config.zulip.internal_url is None and z_url.startswith("https://"):
             z_ok, z_detail = zulip_server_health(z_url, timeout=PROBE_TIMEOUT_SECONDS)
+        else:
+            z_ok, z_detail = _http_health(z_url)
         results.append(
             CheckResult(
                 "zulip",

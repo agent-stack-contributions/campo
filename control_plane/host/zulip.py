@@ -48,7 +48,6 @@ HOST_ZULIP_KEYS = _COMMON_ZULIP_KEYS | {
     "ingress",
     "url",
     "internal_url",
-    "default_streams",
 }
 PROFILE_ZULIP_KEYS = _COMMON_ZULIP_KEYS | {"email", "env_file"}
 
@@ -66,8 +65,6 @@ class ZulipConfig:  # pylint: disable=too-many-instance-attributes
     # Optional internal origin reachable by Paperclip and `campo host doctor` without
     # traversing an external SSO proxy such as Cloudflare Access.
     internal_url: str | None = None
-    # Streams shared across both ingress modes for bot setup and operator guidance.
-    default_streams: tuple[str, ...] = ()
     streams: tuple[str, ...] = ()
     allowed_users: tuple[str, ...] = ()
     dm_policy: str = "allowlist"
@@ -217,9 +214,6 @@ def parse_zulip_config(raw: Any) -> ZulipConfig:
         ingress=ingress,
         url=url,
         internal_url=internal_url,
-        default_streams=_stream_list(
-            data.get("default_streams", []), "zulip.default_streams"
-        ),
         streams=_stream_list(data.get("streams", []), "zulip.streams"),
         allowed_users=_email_list(data.get("allowed_users", []), "zulip.allowed_users"),
         dm_policy=_choice(
