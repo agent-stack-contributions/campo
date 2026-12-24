@@ -14,7 +14,7 @@ from control_plane.sandbox import (
     team,
     worker_runtime,
 )
-from control_plane.sandbox.services import Api, docker
+from control_plane.sandbox.services import Api, ApiError, docker
 
 
 def read(path: Path) -> dict[str, Any]:
@@ -247,7 +247,14 @@ def _stale_queued_run(api: Api, run: dict[str, Any]) -> bool:
     if issue_id is None:
         return False
     encoded_issue_id = quote(issue_id, safe="")
-    issue = api.call(f"/api/issues/{encoded_issue_id}")
+    try:
+        issue = api.call(f"/api/issues/{encoded_issue_id}")
+    except ApiError as error:
+        run_id = run.get("id") or run.get("runId") or "<unknown>"
+        raise RuntimeError(
+            "Wait for active Paperclip runs before changing sandbox state; "
+            f"could not verify run {run_id} issue {issue_id}: {error}"
+        ) from error
     return isinstance(issue, dict) and issue.get("status") in {"cancelled", "done"}
 
 

@@ -4,7 +4,8 @@ from unittest.mock import Mock
 
 import pytest
 
-from control_plane.sandbox import health, managed_models
+from control_plane.sandbox import drain_guest, health, managed_models
+from control_plane.sandbox.services import ApiError
 
 
 def api_for(runs, issues):
@@ -18,7 +19,10 @@ def api_for(runs, issues):
             return runs
         if path.startswith("/api/issues/"):
             issue_id = path.rsplit("/", 1)[-1]
-            return issues.get(issue_id)
+            issue = issues.get(issue_id)
+            if isinstance(issue, Exception):
+                raise issue
+            return issue
         raise AssertionError(path)
 
     api.call.side_effect = call
@@ -98,3 +102,43 @@ def test_guest_idle_check_uses_the_same_stale_run_filter(tmp_path, monkeypatch):
     password.write_text("fixture-password\n")
 
     health.require_idle(12345, "owner@example.test", password)
+
+
+def test_require_idle_names_run_and_issue_when_issue_lookup_fails():
+    run = {"id": "run-1", "status": "queued", "issueId": "issue-1"}
+    api = api_for([run], {"issue-1": ApiError("/api/issues/issue-1", 404)})
+
+    with pytest.raises(RuntimeError) as exc_info:
+        managed_models.require_idle(api, "team")
+
+    message = str(exc_info.value)
+    assert "run-1" in message
+    assert "issue-1" in message
+    assert "HTTP 404" in message
+
+
+@pytest.mark.parametrize("issue_status", ["cancelled", "done", "in_progress"])
+def test_guest_and_host_idle_filters_agree(issue_status):
+    run = {"id": "run-1", "status": "queued", "issueId": "issue-1"}
+    issues = {"issue-1": {"status": issue_status}}
+
+    host_active = managed_models.active_runs(api_for([run], issues), "team")
+    guest_active = drain_guest.has_live_runs(api_for([run], issues))
+
+    assert bool(host_active) is guest_active
+
+
+def test_guest_drain_names_run_and_issue_when_issue_lookup_fails():
+    run = {"id": "run-1", "status": "queued", "issueId": "issue-1"}
+    api = api_for(
+        [run],
+        {"issue-1": drain_guest.DrainError("/api/issues/issue-1 returned HTTP 404")},
+    )
+
+    with pytest.raises(drain_guest.DrainError) as exc_info:
+        drain_guest.has_live_runs(api)
+
+    message = str(exc_info.value)
+    assert "run-1" in message
+    assert "issue-1" in message
+    assert "HTTP 404" in message

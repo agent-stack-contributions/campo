@@ -38,6 +38,8 @@ def paperclip():
                 result: object = [{"id": "first"}, {"id": "second"}]
             elif self.path == "/api/companies/first/live-runs":
                 result = []
+            elif self.path == "/api/issues/issue-1":
+                result = {"status": "cancelled"}
             else:
                 assert self.path == "/api/companies/second/live-runs"
                 result = responses.pop(0) if len(responses) > 1 else responses[0]
@@ -96,6 +98,17 @@ def test_drains_every_company(sandbox, paperclip):
         "/api/companies/first/live-runs",
         "/api/companies/second/live-runs",
     ]
+
+
+def test_drain_ignores_stale_queued_run_on_terminal_issue(sandbox, paperclip):
+    lab, _ = sandbox
+    _, seen, responses = paperclip
+    responses[:] = [[{"id": "stale-run", "status": "queued", "issueId": "issue-1"}]]
+
+    lab.quiesce()
+
+    assert "/api/issues/issue-1" in seen
+    assert seen.count("/api/companies/second/live-runs") == 1
 
 
 @pytest.mark.parametrize("result", [[{"id": "job"}], {"unexpected": []}])
