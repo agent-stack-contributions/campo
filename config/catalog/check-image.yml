@@ -4,7 +4,7 @@
 # verified build (components/build/build.sh check TAG). Until an operator
 # records them, both stay "unbuilt" and the campo-check tree check exits 3.
 check_image:
-  image_id: sha256:10fcf1e7b6659725a78fb7c9c21d7080b310d548a93fed33f7e31201d0c9e28e
+  image_id: sha256:296d07f0764c076c23baf16eef262e7c5f3fab1a7809a0dd2b7453292829eb03
   tree: sha256:3b55bec1f65ad75139dcc7a86473621f65b7fd64b35f86e110dcb833f81ddd57
   inputs:
     mise.toml: sha256:176cf636e11228e78a5d2ec042f5d762549b2a89c20cad6bf3072b37014d48f0
