@@ -17,8 +17,14 @@ from control_plane.sandbox.services import Api, sign_in_paperclip
 # - Holds needing an owner decision have `cause == CAUSE`, status `active` or
 #   `escalated`, and `evidence.runId` (fallback: GET /api/issues/{id} ->
 #   `executionBlocker.runId`).
+# - A hold can also show only as `executionBlocker` on GET /api/issues/{id},
+#   with no `activeRecoveryAction`. The issue list may omit that field or
+#   serialize it as null, so open (non-terminal) issues without a list-carried
+#   blocker are read one by one. A non-null `executionBlocker` on an open
+#   issue is listed with assignee and reason.
 # - Board link format is `/{company.issuePrefix}/issues/{issue.identifier}`.
 CAUSE = "legacy_execution_requires_reconciliation"
+TERMINAL = ("done", "cancelled")
 
 
 def rows(payload: object) -> list[dict[str, Any]]:
@@ -50,6 +56,63 @@ def pending(api: Api, board: str) -> Iterator[str]:
                 yield line
 
 
+def route(company: dict[str, Any], issue: dict[str, Any], issue_id: str) -> str:
+    identifier = token(issue.get("identifier"))
+    prefix = token(company.get("issuePrefix")) or identifier.rpartition("-")[0]
+    # Match the Paperclip board's company-prefixed issue route, not the API URL.
+    return (
+        f"/{prefix}/issues/{identifier}"
+        if prefix and identifier
+        else f"/issues/{issue_id}"
+    )
+
+
+def blocker_line(
+    api: Api, board: str, company: dict[str, Any], issue: dict[str, Any], path: str
+) -> str | None:
+    if issue.get("status") in TERMINAL:
+        return None
+    if (
+        issue.get("status") is not None
+        and isinstance(issue.get("executionBlocker"), dict)
+        and issue["executionBlocker"]
+    ):
+        # List status is present and non-terminal and the list already
+        # carries a blocker, so no single-issue read is needed.
+        blocker = issue["executionBlocker"]
+        detail: dict[str, Any] = {}
+    else:
+        # The list omits status, or carries no (non-empty) blocker --
+        # including an explicit null -- so fetch the detail: a
+        # done/cancelled task is not open, even if held, and a hold
+        # may exist only on the detail.
+        detail = api.object(path)
+        if detail.get("status") in TERMINAL:
+            return None
+        blocker = detail.get("executionBlocker", issue.get("executionBlocker"))
+    if not isinstance(blocker, dict) or not blocker:
+        return None
+    issue_id = quote(issue["id"], safe="")
+    identifier = token(issue.get("identifier")) or token(detail.get("identifier"))
+    assignee = (
+        token(issue.get("assigneeAgentId"))
+        or token(detail.get("assigneeAgentId"))
+        or token(issue.get("assigneeUserId"))
+        or token(detail.get("assigneeUserId"))
+        or "unassigned"
+    )
+    reason = "not recorded"
+    for key in ("cause", "reason", "kind", "type"):
+        if token(blocker.get(key)):
+            reason = token(blocker.get(key))
+            break
+    run = token(blocker.get("runId"))
+    line = f"{identifier or issue_id} | assignee {assignee} | {reason}"
+    if run:
+        line += f" | run {run}"
+    return f"{line} | {board}{route(company, {**issue, **detail}, issue_id)}"
+
+
 def decision(
     api: Api, board: str, company: dict[str, Any], issue: dict[str, Any]
 ) -> str | None:
@@ -61,24 +124,24 @@ def decision(
         action = issue["activeRecoveryAction"]
     else:
         action = api.object(f"{path}/recovery-actions")["active"]
-    if action is None or action["cause"] != CAUSE:
-        return None
-    if action["status"] not in ("active", "escalated"):
-        return None
-    evidence = action["evidence"]
-    run = token(evidence.get("runId"))
-    if not run:
-        blocker = api.object(path).get("executionBlocker") or {}
-        run = token(blocker.get("runId")) if blocker.get("cause") == CAUSE else ""
-    identifier = token(issue.get("identifier"))
-    prefix = token(company.get("issuePrefix")) or identifier.rpartition("-")[0]
-    # Match the Paperclip board's company-prefixed issue route, not the API URL.
-    route = (
-        f"/{prefix}/issues/{identifier}"
-        if prefix and identifier
-        else f"/issues/{issue_id}"
-    )
-    return f"{identifier or issue_id} | run {run or 'not recorded'} | {board}{route}"
+    if (
+        action is not None
+        and action["cause"] == CAUSE
+        and action["status"]
+        in (
+            "active",
+            "escalated",
+        )
+    ):
+        evidence = action["evidence"]
+        run = token(evidence.get("runId"))
+        if not run:
+            blocker = api.object(path).get("executionBlocker") or {}
+            run = token(blocker.get("runId")) if blocker.get("cause") == CAUSE else ""
+        identifier = token(issue.get("identifier"))
+        return f"{identifier or issue_id} | run {run or 'not recorded'} | {board}{route(company, issue, issue_id)}"
+    # No qualifying recovery action: the hold may still be an executionBlocker.
+    return blocker_line(api, board, company, issue, path)
 
 
 def report(port: int, board: str, email: str, password_file: Path) -> None:
