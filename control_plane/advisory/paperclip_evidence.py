@@ -84,7 +84,12 @@ def mentioned_pull(body: str, repo: str) -> int | None:
 
 
 def account(agent_id: Any) -> str | None:
-    """The account name Campo gives an agent, so both setups share one author check."""
+    """The account name Campo gives an agent, so both setups share one author check.
+
+    `ACCOUNT` in `control_plane/delivery/states.py` defines and parses this format:
+    "pc-" and the agent's UUID without hyphens. Change both together, or `agent_of`
+    no longer finds the author and `independent` can't spot an agent's own approval.
+    """
     try:
         return "pc-" + UUID(str(agent_id)).hex
     except ValueError:
@@ -109,6 +114,8 @@ def decisions(activity: list[Row]) -> list[Row]:
             continue
         seen.add(decision)
         if verdict:
+            # A person's decision has no agent ID. `states.independent` ignores a review
+            # without a login, so give people one that can't match an agent's account.
             login = account(entry.get("agentId")) or "paperclip-user"
             reviews.append(
                 {

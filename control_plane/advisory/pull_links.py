@@ -67,5 +67,8 @@ def owners(found: list[Link]) -> dict[str, tuple[int, str | None]]:
             key=lambda link: (link.guess, link.at),
         )
         owner = next(c for c in claims if chosen[c.issue].number == number)
-        owned[owner.issue] = (number, next((c.agent for c in claims if c.agent), None))
+        # Only the owning task can name the author. Another task's comment may come from
+        # a lead or reviewer, so without evidence here the pull request has no author.
+        agents = (c.agent for c in claims if c.issue == owner.issue and c.agent)
+        owned[owner.issue] = (number, next(agents, None))
     return owned

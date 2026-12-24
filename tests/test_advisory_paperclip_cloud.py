@@ -196,6 +196,22 @@ def test_without_a_registered_pull_request_the_first_agent_to_name_it_is_the_aut
     assert (report["Engineer"]["delivered"], report["Lead"]["delivered"]) == (1, 0)
 
 
+def test_another_tasks_agent_is_not_the_author_when_the_run_is_missing(cloud):
+    # The run is gone, for example because Paperclip returned only the newest ones.
+    cloud.runs = [run("r-1", LEAD, "app-1")]
+    report = rows()
+    assert report["Lead"]["delivered"] == 0
+    owner = next(bundle for bundle in bundles() if "pull" in bundle)
+    assert owner["issue"]["identifier"] == "APP-2"
+    assert owner["pull"]["user"]["login"] == "shared-account"
+
+
+def test_a_persons_approval_counts(cloud):
+    approval = decision(1, "approved", "2026-12-11T10:00:00Z", None)
+    cloud.parts["app-2/activity"] = [approval]
+    assert rows()["Engineer"]["accepted"] == 1
+
+
 def test_ignores_pull_requests_of_other_repositories(cloud):
     cloud.parts = {
         "app-2/work-products": [

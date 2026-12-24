@@ -56,6 +56,12 @@ def _fresh(rows: Any, seen: set[str]) -> list[Any]:
 
 
 def _issue_reader(call: Callable[..., Any], part: str) -> Callable[[str], Any]:
+    # Paperclip returns a task's whole `work-products` and `activity` lists, without a
+    # page or limit option. Checked in the version Campo pins (1b4c8038) and in
+    # 2026.1221.0. If a server capped them, a busy task could lose the link to its pull
+    # request or its oldest review decisions, and a first review that asked for changes
+    # could look like an approval. Before changing this, check `listForIssue` in
+    # Paperclip's `work-products.ts` and `forIssue` in its `activity.ts` for a limit.
     return lambda issue_id: call(f"/api/issues/{issue_id}/{part}")
 
 
