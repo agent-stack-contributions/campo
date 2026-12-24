@@ -48,6 +48,15 @@ env:
 # this level; each lane daemon still runs one job at a time (capacity 1), so
 # `source`/`publish` and `execute` still serialise on their own lane. A
 # cancelled run never reaches `publish`: it needs `source` and `execute`.
+# The shared `campo-check` group for push and workflow_dispatch dates to
+# the first version of this workflow. That version used one group for
+# every trigger and kept no recorded reason for the choice. The owner
+# accepted per-pull-request groups for pull_request_target and the
+# shared group for main runs. Both main triggers set
+# cancel-in-progress to false, so a main run cannot cancel another
+# main run. Each job mounts `campo-check-${{ github.run_id }}` and
+# `publish` posts on `HEAD` only after `source` and `execute` succeed,
+# so a run posts statuses for one run and one commit.
 concurrency:
   group: >-
     ${{ github.event_name == 'pull_request_target' &&
