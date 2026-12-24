@@ -389,11 +389,13 @@ def require_model(models: object, name: str, address: str) -> None:
 
 
 def require_idle(port: int, email: str, password_file: Path) -> None:
-    """Refuse upgrade while any Paperclip company has live runs."""
+    """Refuse upgrade while any Paperclip company has active runs."""
+    from control_plane.sandbox import managed_models
+
     api = Api(f"http://127.0.0.1:{port}")
     sign_in_paperclip(api, email, password_file.read_text().strip())
     for company in api.call("/api/companies"):
-        if api.call(f"/api/companies/{company['id']}/live-runs"):
+        if managed_models.active_runs(api, company["id"]):
             raise RuntimeError(
                 "Wait for active Paperclip runs to finish before upgrading."
             )
