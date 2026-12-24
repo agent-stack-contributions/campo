@@ -4,6 +4,9 @@
 
 The owner must approve the first public release.
 
+- Simplify connected-host Zulip setup: add `zulip.internal_url` (used by Paperclip
+  `/setup` and `campo host doctor` to avoid external SSO proxies) and recognize
+  Cloudflare Access / Google SSO responses in `campo host doctor`.
 - Turn on the connected-host quality and cost scorecard timer (every 15 minutes) by
   default when your config sets a Git repository and Paperclip `company_id`. Write JSON,
   text, and escaped HTML views plus a simple landing page under `<state_dir>/web`.
