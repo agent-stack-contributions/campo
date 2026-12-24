@@ -1,0 +1,314 @@
+"""Release only native recovery holds owned by a provider-limit run.
+
+This module never invents a hold and never uses ``completed`` as a recovery
+outcome. The optional ``reconciler`` argument is Campo's existing board-owner
+caller. The router passes it only for a caller explicitly marked as such; an
+agent key is not a fallback credential.
+"""
+
+from collections.abc import Iterable, Mapping
+from datetime import UTC, datetime
+from typing import Any
+
+from control_plane.clients.http import ClientError
+from control_plane.routing import availability, limits
+
+Call = Any
+CAUSE = "legacy_execution_requires_reconciliation"
+MARKER = "campo:limit-recovery"
+SAFE_SOURCE_STATUSES = {"backlog", "todo", "in_progress", "in_review"}
+
+
+def is_board_owner(call: Call | None) -> bool:
+    """Whether a caller was constructed from Campo's owner session."""
+    if call is None:
+        return False
+    if getattr(call, "board_owner", False) is True:
+        return True
+    return getattr(getattr(call, "__self__", None), "board_owner", False) is True
+
+
+def owner_caller(call: Call | None) -> Call | None:
+    """Return only a caller explicitly constructed as the board owner."""
+    return call if is_board_owner(call) else None
+
+
+def _run_time(run: Mapping[str, Any]) -> datetime:
+    return (
+        availability.moment(run.get("finishedAt"))
+        or availability.moment(run.get("startedAt"))
+        or datetime.min.replace(tzinfo=UTC)
+    )
+
+
+def _latest_run(runs: list[Mapping[str, Any]], issue: str) -> Mapping[str, Any] | None:
+    matching = [
+        (index, run) for index, run in enumerate(runs) if limits.issue_id(run) == issue
+    ]
+    if not matching:
+        return None
+    # Paperclip lists newest first. The index tie-break keeps that order when
+    # two records have the same timestamp.
+    return max(matching, key=lambda item: (_run_time(item[1]), -item[0]))[1]
+
+
+def _with_execution(api: Call, issue: Mapping[str, Any]) -> dict[str, Any]:
+    """Merge the individually readable execution state into an issue snapshot."""
+    state = dict(issue)
+    try:
+        execution = api(f"/api/issues/{issue['id']}/execution") or {}
+    except Exception:
+        return state
+    if not isinstance(execution, Mapping):
+        return state
+    for key in (
+        "activeRecoveryAction",
+        "executionBlocker",
+        "activeRun",
+        "executionRunId",
+        "assigneeAgentId",
+        "assigneeUserId",
+        "status",
+    ):
+        if key in execution:
+            state[key] = execution[key]
+    return state
+
+
+def _action_for(issue: Mapping[str, Any], api: Call) -> Mapping[str, Any] | None:
+    if "activeRecoveryAction" in issue:
+        action = issue.get("activeRecoveryAction")
+        return action if isinstance(action, Mapping) else None
+    try:
+        payload = api(f"/api/issues/{issue['id']}/recovery-actions") or {}
+    except Exception:
+        return None
+    action = payload.get("active") if isinstance(payload, Mapping) else None
+    return action if isinstance(action, Mapping) else None
+
+
+def _blocker_for(issue: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    blocker = issue.get("executionBlocker")
+    return blocker if isinstance(blocker, Mapping) else None
+
+
+def _matches_hold(
+    issue: Mapping[str, Any], action: Mapping[str, Any] | None, run: Mapping[str, Any]
+) -> bool:
+    run_id = str(run.get("id") or "")
+    blocker = _blocker_for(issue)
+    sources = [source for source in (action, blocker) if source is not None]
+    if not sources or not any(source.get("cause") == CAUSE for source in sources):
+        return False
+    correlated = False
+    for source in sources:
+        if source.get("cause") not in (None, CAUSE):
+            return False
+        if source.get("status") not in (None, "active"):
+            return False
+        evidence = source.get("evidence")
+        evidence = evidence if isinstance(evidence, Mapping) else {}
+        source_run = evidence.get("runId") or source.get("runId")
+        if source_run:
+            if str(source_run) != run_id:
+                return False
+            correlated = True
+    # Some executionBlocker responses omit the nested run ID. The issue's
+    # executionRunId is an additional exact correlation, never a substitute for
+    # a conflicting action or blocker run ID.
+    if not correlated and str(issue.get("executionRunId") or "") != run_id:
+        return False
+    return True
+
+
+def _source_status(issue: Mapping[str, Any], action: Mapping[str, Any] | None) -> str:
+    evidence = action.get("evidence") if action else None
+    evidence = evidence if isinstance(evidence, Mapping) else {}
+    value = (
+        (action or {}).get("sourceIssueStatus")
+        or evidence.get("sourceIssueStatus")
+        or (_blocker_for(issue) or {}).get("sourceIssueStatus")
+        or issue.get("recoverySourceStatus")
+        or "todo"
+    )
+    return value if value in SAFE_SOURCE_STATUSES else "todo"
+
+
+def _payload(
+    issue: Mapping[str, Any], action: Mapping[str, Any] | None, run: Mapping[str, Any]
+) -> dict[str, Any]:
+    run_id = str(run["id"])
+    body: dict[str, Any] = {
+        "outcome": "restored",
+        "sourceIssueStatus": _source_status(issue, action),
+        "executionReconciliation": {
+            "runId": run_id,
+            "providerStopped": True,
+            "actionOutcome": "mixed",
+            "outcomeEvidence": (
+                f"Provider limit stopped run {run_id}. Earlier push, comment, or "
+                "branch actions are unknown; check what the run already did before "
+                "repeating any action."
+            ),
+        },
+    }
+    blocker = _blocker_for(issue) or {}
+    action_id = (action or {}).get("id") or blocker.get("id") or blocker.get("actionId")
+    if action_id:
+        body["actionId"] = str(action_id)
+    return body
+
+
+def _ready(agent: Mapping[str, Any] | None) -> bool:
+    if agent is None:
+        # Direct callers may not have an agent snapshot. The router supplies one
+        # and therefore enforces readiness whenever it is available.
+        return True
+    return bool(
+        not agent.get("pausedAt")
+        and agent.get("status") in {"idle", "active"}
+        and agent.get("lifecycleState") not in {"pausing", "resuming", "verifying"}
+    )
+
+
+def _hold_clear(issue: Mapping[str, Any], api: Call, run_id: str) -> bool:
+    del run_id  # Any remaining recovery blocker is a reason to stop, not retry.
+    if issue.get("status") == "blocked" or _blocker_for(issue) is not None:
+        return False
+    # An active action of any cause is also a competing hold. Do not wake the
+    # agent until the native recovery state is actually clear.
+    return _action_for(issue, api) is None
+
+
+def _comment(api: Call, issue: str, run_id: str, resume: bool) -> None:
+    body = (
+        f"Provider limit run {run_id} stopped before completion. The recovery "
+        "outcome is mixed. Check what this run already pushed, commented, or "
+        "changed on the branch before continuing.\n\n"
+        f"<!-- {MARKER}:{issue}:{run_id} -->"
+    )
+    api(f"/api/issues/{issue}/comments", {"body": body, "resume": resume})
+
+
+def _already_commented(api: Call, issue: str, run_id: str) -> bool:
+    try:
+        rows = api(f"/api/issues/{issue}/comments") or []
+    except Exception:
+        return False
+    marker = f"<!-- {MARKER}:{issue}:{run_id} -->"
+    return any(
+        marker in str(row.get("body") or "") for row in rows if isinstance(row, Mapping)
+    )
+
+
+def _release_one(  # noqa: C901, PLR0912 -- fail-closed recovery checks
+    api: Call,
+    reconciler: Call,
+    run: Mapping[str, Any],
+    runs: list[Mapping[str, Any]],
+    agents: Mapping[str, Mapping[str, Any]],
+) -> str:
+    issue_id = limits.issue_id(run)
+    run_id = str(run.get("id") or "")
+    if not issue_id or not run_id:
+        return "held:missing-issue"
+    if _latest_run(runs, issue_id).get("id") != run_id:  # type: ignore[union-attr]
+        return "held:newer-run"
+    try:
+        issue = _with_execution(api, api(f"/api/issues/{issue_id}") or {})
+    except Exception:
+        return "held:read-failed"
+    if not isinstance(issue, Mapping) or issue.get("status") in {"done", "cancelled"}:
+        return "held:issue-state"
+    if issue.get("activeRun") or issue.get("assigneeUserId"):
+        return "held:live-or-owner"
+    execution_run = issue.get("executionRunId")
+    if execution_run and str(execution_run) != run_id:
+        return "held:newer-run"
+    assignee = issue.get("assigneeAgentId")
+    if assignee and run.get("agentId") and str(assignee) != str(run["agentId"]):
+        return "held:reassigned"
+    action = _action_for(issue, api)
+    if not _matches_hold(issue, action, run):
+        return "held:other-blocker"
+    if not _ready(agents.get(str(run.get("agentId") or ""))):
+        return "held:agent-not-ready"
+    if _already_commented(api, issue_id, run_id):
+        return "already-restored"
+    try:
+        reconciler(
+            f"/api/issues/{issue_id}/recovery-actions/resolve",
+            _payload(issue, action, run),
+            "POST",
+        )
+    except ClientError as error:
+        if error.status == 403:
+            return "held:board-only"
+        return "held:resolve-failed"
+    except Exception:
+        return "held:resolve-failed"
+    try:
+        fresh = _with_execution(api, api(f"/api/issues/{issue_id}") or {})
+    except Exception:
+        return "released:unverified"
+    if not isinstance(fresh, Mapping) or not _hold_clear(fresh, api, run_id):
+        return "held:still-held"
+    if fresh.get("activeRun") or fresh.get("assigneeUserId"):
+        return "released:not-ready"
+    try:
+        _comment(
+            reconciler,
+            issue_id,
+            run_id,
+            _ready(agents.get(str(run.get("agentId") or ""))),
+        )
+    except Exception:
+        return "released:comment-failed"
+    return "released:mixed"
+
+
+def reconcile_limits(
+    api: Call,
+    runs: Iterable[Mapping[str, Any]],
+    agents: Iterable[Mapping[str, Any]],
+    now: datetime,
+    *,
+    reconciler: Call | None = None,
+) -> dict[str, str]:
+    """Reconcile due limit runs; no owner caller means every hold stays held."""
+    rows = list(runs)
+    by_agent = {str(agent["id"]): agent for agent in agents}
+    candidates_by_issue: dict[str, Mapping[str, Any]] = {}
+    for run in rows:
+        hit = limits.classify_run(run)
+        if (
+            hit is None
+            or hit.kind != limits.PROVIDER_429
+            or hit.reset is None
+            or hit.reset > now
+            or not hit.issue_id
+            or not hit.source_run_id
+        ):
+            continue
+        # Only the newest limit candidate for an issue is eligible. In
+        # particular, an older candidate must not overwrite a successful
+        # recovery result with a later "newer run" status.
+        previous = candidates_by_issue.get(hit.issue_id)
+        if previous is None or _run_time(run) > _run_time(previous):
+            candidates_by_issue[hit.issue_id] = run
+    candidates = list(candidates_by_issue.values())
+    reconciler = owner_caller(reconciler)
+    if reconciler is None:
+        return {
+            f"recovery:{limits.issue_id(run)}": "held:no-board-owner"
+            for run in candidates
+        }
+    done: dict[str, str] = {}
+    for run in candidates:
+        issue = limits.issue_id(run) or "unknown"
+        done[f"recovery:{issue}"] = _release_one(api, reconciler, run, rows, by_agent)
+    return done
+
+
+# A short alias for control-plane callers.
+reconcile = reconcile_limits
