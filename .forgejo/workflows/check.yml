@@ -131,13 +131,20 @@ jobs:
       - id: check-diagnostics
         name: Print the failing tests from the check report
         if: steps.check.outputs.exit == '1'
+        continue-on-error: true
         run: |
           python3 -I - "$CACHE/report.json" <<'PY'
           import json
           import sys
 
+          # Cap a printed value at 120 characters: long parametrized test IDs
+          # and paths are truncated, not wrapped, so one entry stays one log
+          # line. Re-run the sanitize/cap tests before raising this.
           def clean(value, limit=120):
               text = "".join(c if ord(c) >= 32 and ord(c) != 127 else " " for c in str(value))
+              # Lone surrogates (e.g. a JSON \ud800 escape) cannot be encoded
+              # for stdout and would crash print; replace unencodable chars.
+              text = text.encode("utf-8", "replace").decode("utf-8", "replace")
               return " ".join(text.split())[:limit]
 
           try:
@@ -153,6 +160,9 @@ jobs:
               ("stale known-failure entries:", document.get("stale_entries")),
           )
           shown = 0
+          # Show at most 20 entries per section (not in total): the log
+          # stays scanable and the overflow count keeps the true total.
+          # Re-run the cap tests before raising this.
           for header, entries in sections:
               if isinstance(entries, list) and entries:
                   print(header)
@@ -169,6 +179,7 @@ jobs:
               )
               if failed:
                   print("failing tests:")
+                  # Same 20-entry cap as the sections above.
                   for entry in failed[:20]:
                       print("  " + clean(entry))
                   if len(failed) > 20:
@@ -199,13 +210,20 @@ jobs:
       - id: docs-diagnostics
         name: Print the Vale errors from the docs report
         if: steps.docs.outputs.exit == '1'
+        continue-on-error: true
         run: |
           python3 -I - "$CACHE/docs.json" <<'PY'
           import json
           import sys
 
+          # Cap a printed value at 120 characters: long parametrized test IDs
+          # and paths are truncated, not wrapped, so one entry stays one log
+          # line. Re-run the sanitize/cap tests before raising this.
           def clean(value, limit=120):
               text = "".join(c if ord(c) >= 32 and ord(c) != 127 else " " for c in str(value))
+              # Lone surrogates (e.g. a JSON \ud800 escape) cannot be encoded
+              # for stdout and would crash print; replace unencodable chars.
+              text = text.encode("utf-8", "replace").decode("utf-8", "replace")
               return " ".join(text.split())[:limit]
 
           try:
@@ -216,14 +234,21 @@ jobs:
           except (OSError, ValueError):
               print("campo/docs failed but docs.json was missing or unusable")
               sys.exit(0)
+          alerts = document.get("alerts")
+          if not isinstance(alerts, list):
+              print("campo/docs failed but docs.json was missing or unusable")
+              sys.exit(0)
           errors = [
-              alert for alert in document.get("alerts", [])
+              alert for alert in alerts
               if isinstance(alert, dict) and alert.get("severity") == "error"
           ]
           if not errors:
               print("campo/docs failed but docs.json listed no error-level alerts")
               sys.exit(0)
           print("Vale errors:")
+          # Show at most 20 error alerts in total: the log stays scanable and
+          # the overflow count keeps the true total. Re-run the cap tests
+          # before raising this.
           for alert in errors[:20]:
               where = clean(alert.get("path") or "?")
               if isinstance(alert.get("line"), int):

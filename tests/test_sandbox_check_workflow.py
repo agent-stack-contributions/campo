@@ -340,6 +340,10 @@ def test_execute_prints_diagnostics_only_when_the_check_is_red():
     docs = next(step for step in steps("execute") if step.get("id") == "docs-diagnostics")
     assert check["if"] == "steps.check.outputs.exit == '1'"
     assert docs["if"] == "steps.docs.outputs.exit == '1'"
+    # A diagnostics crash must not skip `publish` or the other check, so both
+    # steps keep going even when they fail.
+    assert check["continue-on-error"] is True
+    assert docs["continue-on-error"] is True
     assert '"$CACHE/report.json"' in check["run"]
     assert '"$CACHE/docs.json"' in docs["run"]
     assert "secrets" not in check["run"] + docs["run"]
@@ -421,3 +425,55 @@ def test_docs_diagnostics_never_fails_on_a_missing_or_unusable_report(tmp_path):
         "docs-diagnostics",
         {"docs.json": json.dumps({"alerts": [{"severity": "warning"}]})},
     )
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash is not installed")
+def test_docs_diagnostics_treats_non_list_alerts_as_unusable(tmp_path):
+    for alerts in (None, 42, "error"):
+        out = run_diagnostics(
+            tmp_path, "docs-diagnostics", {"docs.json": json.dumps({"alerts": alerts})}
+        )
+        assert "missing or unusable" in out
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash is not installed")
+def test_docs_diagnostics_handles_unencodable_characters(tmp_path):
+    docs = json.dumps(
+        {
+            "alerts": [
+                {
+                    "path": "docs/\ud800.md",
+                    "line": 4,
+                    "check": "plain-english.Acronyms",
+                    "severity": "error",
+                    "message": "free text must not print",
+                }
+            ]
+        }
+    )
+    out = run_diagnostics(tmp_path, "docs-diagnostics", {"docs.json": docs})
+    assert "docs/" in out and "plain-english.Acronyms" in out
+    assert "free text must not print" not in out
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash is not installed")
+def test_check_diagnostics_handles_unencodable_characters(tmp_path):
+    report = json.dumps({"unlisted_failures": ["tests/test_\ud800.py::test_x"]})
+    out = run_diagnostics(tmp_path, "check-diagnostics", {"report.json": report})
+    assert "tests/" in out and "test_x" in out
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash is not installed")
+def test_check_diagnostics_cap_is_per_section(tmp_path):
+    report = json.dumps(
+        {
+            "unlisted_failures": [f"tests/unlisted_{i}.py::test_{i}" for i in range(25)],
+            "stale_entries": [f"tests/stale_{i}.py::test_{i}" for i in range(25)],
+        }
+    )
+    out = run_diagnostics(tmp_path, "check-diagnostics", {"report.json": report})
+    assert out.count("... and 5 more") == 2
+    assert "tests/unlisted_19.py::test_19" in out
+    assert "tests/stale_19.py::test_19" in out
+    assert "tests/unlisted_24.py::test_24" not in out
+    assert "tests/stale_24.py::test_24" not in out
