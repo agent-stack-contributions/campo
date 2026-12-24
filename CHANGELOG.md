@@ -4,6 +4,9 @@
 
 The owner must approve the first public release.
 
+- Bundle pinned GitHub CLI (`gh` `2.108.0`) and locked `@paperclipai/mcp-server`
+  (`2026.1221.0`) inside the `hermes-managed` container image so fresh connected-host
+  deployments need no extra runtime installs or bind mounts.
 - Simplify connected-host Zulip setup: add `zulip.internal_url` (used by Paperclip
   `/setup` and `campo host doctor` to avoid external SSO proxies) and recognize
   Cloudflare Access / Google SSO responses in `campo host doctor`.
