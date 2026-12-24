@@ -9,7 +9,7 @@ of reviewers: no agent-ID list and no default agent.
 
 from typing import Any
 
-from control_plane.delivery import board, pool, states
+from control_plane.delivery import board, heads, pool, recognition, states
 
 
 def choose(pull: dict[str, Any], roster: pool.Roster | None) -> pool.Choice:
@@ -26,13 +26,12 @@ def choose(pull: dict[str, Any], roster: pool.Roster | None) -> pool.Choice:
 def wake_pending(
     paperclip: board.Call,
     target: Any,
-    task: board.Head,
+    task: heads.Head,
     pending: tuple[str, ...],
 ) -> str:
     """Wake an active requested reviewer whose open request still blocks landing."""
-    want = board.key(task.number, task.head)
     rows = board.for_head(paperclip, target, task.where, task.head)
-    primary = next((row for row in rows if row.get("idempotencyKey") == want), None)
+    primary = next((row for row in rows if recognition.is_primary_review(row)), None)
     waiting: list[str] = []
     for agent in pending:
         why = target.roster.cooling(agent) if target.roster else ""
@@ -60,23 +59,21 @@ def wake_pending(
     return "waiting"
 
 
-def head_task(paperclip: board.Call, target: Any, task: board.Head) -> str:
-    """The head's active review task, preferring an open `:req:` task when present."""
-    want = board.key(task.number, task.head)
-    req_prefix = f"{want}:req:"
+def head_task(paperclip: board.Call, target: Any, task: heads.Head) -> str:
+    """The head's active review task, preferring an open requested-reviewer task."""
     rows = board.for_head(paperclip, target, task.where, task.head)
     open_req = next(
         (
             row
             for row in rows
-            if str(row.get("idempotencyKey") or "").startswith(req_prefix)
+            if recognition.is_requested_review(row)
             and row.get("status") not in states.DONE
         ),
         None,
     )
     if open_req:
         return str(open_req["id"])
-    primary = next((row for row in rows if row.get("idempotencyKey") == want), None)
+    primary = next((row for row in rows if recognition.is_primary_review(row)), None)
     if primary and primary.get("status") not in states.DONE:
         return str(primary["id"])
     return str(task.where["id"])

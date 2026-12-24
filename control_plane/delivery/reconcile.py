@@ -42,6 +42,7 @@ from control_plane.clients.paperclip import Call as Call
 from control_plane.clients.paperclip import paperclip_from_env as paperclip_from_env
 from control_plane.delivery import (
     board,
+    heads,
     landing,
     merge,
     pool,
@@ -109,10 +110,10 @@ def _lead(target: Target) -> str:
 def wake(paperclip: Call, target: Target, pull: dict[str, Any], head: str) -> str:
     """Create the review task for this head, or reopen it if it closed unactioned."""
     where = board.tracker(paperclip, target, pull)
-    return _review(paperclip, target, board.Head(pull, head, where))
+    return _review(paperclip, target, heads.Head(pull, head, where))
 
 
-def _review(paperclip: Call, target: Target, task: board.Head) -> str:
+def _review(paperclip: Call, target: Target, task: heads.Head) -> str:
     """Open the head's review task for an available pool member, or wait for one."""
     choice = routing.choose(task.pull, target.roster)
     if choice.agent:
@@ -138,7 +139,7 @@ def _review(paperclip: Call, target: Target, task: board.Head) -> str:
 def _author_cooling(  # noqa: PLR0913 -- one wait comment's parts
     paperclip: Call,
     roster: pool.Roster | None,
-    task: board.Head,
+    task: heads.Head,
     author: str,
     note: str,
     mark: str,
@@ -159,14 +160,14 @@ def _author_cooling(  # noqa: PLR0913 -- one wait comment's parts
 
 def _changes_requested(
     paperclip: Call,
-    task: board.Head,
+    task: heads.Head,
     verdict: states.Verdict,
     roster: pool.Roster | None = None,
     busy: frozenset[str] | None = frozenset(),
 ) -> str:
     """Wake the author, pinned to the review that asked for the changes."""
     head = task.head
-    author = board.author_agent(task.pull)
+    author = heads.author_agent(task.pull)
     note = (
         f"Changes requested on `{head}` by review "
         f"`{verdict.review_id}` from `{verdict.login}`. Push to the branch: the "
@@ -189,13 +190,13 @@ def _changes_requested(
 
 def _check_failed(
     paperclip: Call,
-    task: board.Head,
+    task: heads.Head,
     verdict: states.Verdict,
     roster: pool.Roster | None = None,
     busy: frozenset[str] | None = frozenset(),
 ) -> str:
     """An approved head cannot land until `campo/check` is green: wake the author."""
-    author = board.author_agent(task.pull)
+    author = heads.author_agent(task.pull)
     note = (
         f"{verdict.reason} Push the fix: a green check on the new head lets "
         "delivery continue."
@@ -215,7 +216,7 @@ def _check_failed(
     return states.CHECK_FAILED
 
 
-def _chase(paperclip: Call, target: Target, task: board.Head, quiet: float) -> str:
+def _chase(paperclip: Call, target: Target, task: heads.Head, quiet: float) -> str:
     """Chase a head that has been waiting, once per level."""
     number, head = task.number, task.head
     chased = routing.head_task(paperclip, target, task)
@@ -271,11 +272,11 @@ def route_pull(
             landing.clear(
                 paperclip,
                 target.company_id,
-                board.Head(pull, states.head_of(pull), existing),
+                heads.Head(pull, states.head_of(pull), existing),
             )
         return states.DRAFT
     where = board.tracker(paperclip, target, pull)
-    task = board.Head(pull, states.head_of(pull), where)
+    task = heads.Head(pull, states.head_of(pull), where)
     action = state
     if state == states.APPROVED:
         landing.update(paperclip, target, task, facts)
@@ -310,7 +311,7 @@ def route_pull(
     return action
 
 
-def _supersede(paperclip: Call, target: Target, task: board.Head) -> None:
+def _supersede(paperclip: Call, target: Target, task: heads.Head) -> None:
     """Close the tracker's open children for other heads.
 
     A head's task is found by its title carrying that head's first twelve
@@ -350,7 +351,7 @@ def reconcile(
     done: dict[str, str] = {}
     for pull in provider.list_open_pulls(target.owner, target.repo):
         head = pull["head"]["sha"]
-        key = board.key(pull["number"], head)
+        key = heads.key(pull["number"], head)
         try:
             rows = provider.list_reviews(target.owner, target.repo, pull["number"])
             checks = provider.list_statuses(target.owner, target.repo, head)
