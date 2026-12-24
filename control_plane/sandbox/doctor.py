@@ -211,9 +211,18 @@ def pinned_image(root: Path) -> str | None:
 
 
 def check_image_results(
-    root: Path, inspect: Callable[[str], None] | None = None
+    root: Path,
+    inspect: Callable[[str], None] | None = None,
+    docker_host: str | None = None,
 ) -> list[Result]:
-    """Check that the pinned check image exists locally; doctor doesn't build it."""
+    """Check the pinned check image on the Runner VM's Docker host.
+
+    Checks run in the separate Runner VM, whose Docker daemon loads the
+    pinned image at boot, so probing the sandbox's own Docker host reports
+    a healthy Runner as missing. When the Runner's host is known, inspect
+    the image there; when it is not, skip rather than probe the wrong
+    host. Doctor doesn't build the image.
+    """
     if not (root / CHECK_IMAGE_PIN).is_file():
         return [
             Result(
@@ -237,16 +246,36 @@ def check_image_results(
                 "record the image ID in the pin.",
             )
         ]
+    if not docker_host or docker_host == "-":
+        return [
+            Result(
+                "check-environment",
+                "check image",
+                True,
+                "the Runner's Docker host is not known to doctor, so the check "
+                "image on the Runner VM is unchecked",
+                "Set CAMPO_RUNNER_DOCKER_HOST to the Runner's Docker host where "
+                "doctor runs, or confirm the Runner VM loaded the pinned image.",
+                skipped=True,
+            )
+        ]
+
+    def inspect_on_runner(value: str) -> None:
+        docker("-H", docker_host, "image", "inspect", value)
+
     try:
-        (inspect or (lambda value: docker("image", "inspect", value)))(image)
+        (inspect or inspect_on_runner)(image)
     except (RuntimeError, OSError) as error:
         return [
             Result(
                 "check-environment",
                 "check image",
                 False,
-                f"{image} is not reachable ({error})",
-                "Load or pull the pinned image on the sandbox's Docker host.",
+                f"{image} is not reachable on the Runner's Docker host "
+                f"{docker_host} ({error})",
+                "Load or pull the pinned image on the Runner VM's Docker host, "
+                "or recreate the Runner VM with `campo sandbox runner create` "
+                "so it loads the pinned image again.",
             )
         ]
     return [Result("check-environment", "check image", True, image)]
@@ -453,7 +482,9 @@ def collect(
         project, agents, rules, autonomous_merge=autonomous_merge
     )
     results += doctor_compute.results(directory)
-    results += check_image_results(ROOT)
+    results += check_image_results(
+        ROOT, docker_host=os.environ.get("CAMPO_RUNNER_DOCKER_HOST")
+    )
     results += docker_host_results(
         os.environ.get("CAMPO_RUNNER_DOCKER_HOST"),
         worker_docker_host(),

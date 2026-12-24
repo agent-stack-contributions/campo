@@ -192,7 +192,7 @@ def pin(root: Path, image_id: str) -> None:
     )
 
 
-def test_check_image_states(tmp_path):
+def test_check_image_states(tmp_path, monkeypatch):
     (result,) = doctor.check_image_results(tmp_path)
     assert result.ok
     assert result.skipped
@@ -206,14 +206,27 @@ def test_check_image_states(tmp_path):
     inspected: list[str] = []
     (result,) = doctor.check_image_results(tmp_path, inspected.append)
     assert result.ok
+    assert result.skipped
+    assert inspected == []
+    assert "CAMPO_RUNNER_DOCKER_HOST" in str(result)
+    host = "tcp://runner-host:2376"
+    (result,) = doctor.check_image_results(tmp_path, inspected.append, docker_host=host)
+    assert result.ok
+    assert not result.skipped
     assert inspected == ["sha256:abc"]
+    calls = []
+    monkeypatch.setattr(doctor, "docker", lambda *args: calls.append(args))
+    assert doctor.check_image_results(tmp_path, docker_host=host)[0].ok
+    assert calls == [("-H", host, "image", "inspect", "sha256:abc")]
 
     def missing(value):
         raise RuntimeError("No such image")
 
-    (result,) = doctor.check_image_results(tmp_path, missing)
+    (result,) = doctor.check_image_results(tmp_path, missing, docker_host=host)
     assert not result.ok
     assert "sha256:abc" in result.detail
+    assert host in result.detail
+    assert "Runner VM" in result.fix
 
 
 def test_render_summarizes_and_counts_failures():

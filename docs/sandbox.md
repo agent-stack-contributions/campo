@@ -232,14 +232,15 @@ object, the capability and the fix. It checks:
   assignment or the sandbox default. A missing catalog entry or a profile that differs
   from the expected model fails the check.
 - Check-environment readiness: when `config/catalog/check-image.yml` exists in the
-  revision, doctor verifies the pinned check image exists on the Docker host (when the
-  pin file is absent, doctor prints `SKIP` with a fix line instead of `PASS`). It also
-  checks that the Runner's Docker host isn't the workers' host. Set
+  revision, doctor verifies the pinned check image exists on the Runner VM's Docker
+  host (when the pin file is absent, doctor prints `SKIP` with a fix line instead of
+  `PASS`). It also checks that the Runner's Docker host isn't the workers' host. Set
   `CAMPO_RUNNER_DOCKER_HOST` where you know the Runner config, and
   `CAMPO_WORKER_DOCKER_HOST` (or `DOCKER_HOST`) for the workers, in the environment
   doctor runs in. When both name the same host, or the workers use the default socket
   the Runner also uses, doctor fails. When `CAMPO_RUNNER_DOCKER_HOST` isn't set, doctor
-  can't see the Runner's config, so it prints `SKIP` with a fix line instead of a
+  can't reach the Runner VM's Docker daemon, so it prints `SKIP` with a fix line
+  instead of probing the sandbox's Docker host, where the image is not loaded, or a
   `PASS`. A skip doesn't fail the run.
 - The delivery reconciler, when the sandbox's `delivery:` block enables it: doctor
   verifies `campo-delivery-reconcile.timer` is active and
