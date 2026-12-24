@@ -240,3 +240,31 @@ def test_reconcile_continues_past_not_ready_identity_and_reports_it(
     applied = json.loads((directory / "managed-models.json").read_text())
     assert applied["ready-id"]
     assert "pending-id" not in applied
+
+
+def test_a_teammate_paused_during_a_default_change_catches_up_after_the_pause(
+    tmp_path, monkeypatch
+):
+    routes = {"default": {"name": "new-default", "port": 11434}}
+    directory = team_directory(tmp_path, routes, {}, {})
+    paused = managed("paused-id", "Paused", lifecycleState="paused")
+    other = managed("other-id", "Other")
+    api = Mock()
+    api.call.return_value = [paused, other]
+    docker = dashboard.install(monkeypatch, managed_models)
+
+    managed_models.reconcile(directory, {"companyId": "c"}, api, default_changed=True)
+    assert [write["profile"] for write in dashboard.writes(docker)] == [
+        "paperclip-other-id"
+    ]
+
+    # Still paused: later applies leave the profile alone.
+    docker.reset_mock()
+    managed_models.reconcile(directory, {"companyId": "c"}, api, default_changed=False)
+    assert dashboard.writes(docker) == []
+
+    paused["lifecycleState"] = "ready"
+    managed_models.reconcile(directory, {"companyId": "c"}, api, default_changed=False)
+    writes = dashboard.writes(docker)
+    assert [write["profile"] for write in writes] == ["paperclip-paused-id"]
+    assert writes[-1]["config"]["model"]["default"] == "new-default"

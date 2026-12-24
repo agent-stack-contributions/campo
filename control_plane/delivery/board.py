@@ -400,13 +400,24 @@ def report_merge(
         task.stamp("merged" if merged else "merge-" + result),
     )
     if merged:
-        issues = [where, *children(api, conf, where)]
         failures = []
-        for index, issue in enumerate(issues):
-            if index and not str(issue.get("title") or "").startswith(
-                recognition.REVIEW_TITLE_PREFIX
-            ):
-                continue
+        # The tracker comes first: a failed task list must not keep it open.
+        try:
+            closing.finish(api, where)
+        except (RuntimeError, OSError, ValueError) as error:
+            failures.append(f"{where.get('id')}: {error}")
+        try:
+            reviews = [
+                row
+                for row in children(api, conf, where)
+                if str(row.get("title") or "").startswith(
+                    recognition.REVIEW_TITLE_PREFIX
+                )
+            ]
+        except (RuntimeError, OSError, ValueError) as error:
+            reviews = []
+            failures.append(f"review tasks of {where.get('id')}: {error}")
+        for issue in reviews:
             try:
                 closing.finish(api, issue)
             except (RuntimeError, OSError, ValueError) as error:

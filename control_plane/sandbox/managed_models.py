@@ -365,6 +365,19 @@ def reconcile(
     failures: list[str] = []
     idle_checked = False
     for agent in api.call(f"/api/companies/{policy['companyId']}/agents"):
+        if (
+            default_changed
+            and is_managed(agent)
+            and agent["lifecycleState"] == "paused"
+            and agent["id"] not in applied
+        ):
+            # This teammate misses the new default while paused. Without an entry,
+            # the first apply after the pause would not know that it has to catch up.
+            applied[agent["id"]] = None
+            settings.atomic_json(
+                directory / "managed-models.json",
+                read(directory / "managed-models.json") | {agent["id"]: None},
+            )
         try:
             desired = _desired_route(
                 agent,
