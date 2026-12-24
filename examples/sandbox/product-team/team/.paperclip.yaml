@@ -1,0 +1,33 @@
+# Keep every value on its own line. Paperclip's importer skips compact YAML such as
+# `reviewer: {role: qa}` without a warning (tested with release 2026.1012.0).
+schema: paperclip/v1
+agents:
+  product-lead:
+    role: ceo
+    permissions:
+      canCreateAgents: false
+  designer:
+    role: designer
+    permissions:
+      canCreateAgents: false
+    metadata:
+      campoRole: design
+  engineer:
+    role: engineer
+    permissions:
+      canCreateAgents: false
+    metadata:
+      campoRole: engineering
+  reviewer:
+    role: qa
+    permissions:
+      canCreateAgents: false
+    metadata:
+      campoRole: qa
+  # A pool of its own, so that code reviews sent to the qa pool don't land here.
+  usability-reviewer:
+    role: qa
+    permissions:
+      canCreateAgents: false
+    metadata:
+      campoRole: usability

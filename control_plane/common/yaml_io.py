@@ -8,6 +8,11 @@ from typing import Any
 
 
 def read_yaml(path: Path) -> object:
+    """Load a YAML file with `parse_yaml`."""
+    return parse_yaml(path.read_text(encoding="utf-8"), str(path))
+
+
+def parse_yaml(text: str, source: str) -> object:
     """Load YAML with ruamel.yaml safe mode so duplicate keys are rejected."""
     try:
         from ruamel.yaml import YAML
@@ -18,11 +23,11 @@ def read_yaml(path: Path) -> object:
             "(docs/sandbox.md)."
         ) from error
     try:
-        return YAML(typ="safe").load(path.read_text(encoding="utf-8"))
+        return YAML(typ="safe").load(text)
     except YAMLError:
         # YAML exceptions can quote secret-adjacent input; never log file contents.
         raise ValueError(
-            f"Invalid YAML in {path} (syntax or duplicate fields)"
+            f"Invalid YAML in {source} (syntax or duplicate fields)"
         ) from None
 
 

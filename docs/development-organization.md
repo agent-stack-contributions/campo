@@ -149,7 +149,9 @@ on the host before the first apply. The development sandbox inherits that settin
 In the YAML, `organization.lead_instructions` adds a charter to the standing **Campo
 Agent** lead. Each entry under `organization.peers` gives a peer a stable seed `id`, a
 display `name`, `instructions` and a `can_hire` setting. Omit `organization` for the
-one-lead quick start.
+one-lead quick start. To build a product with screens, start with the
+[product team](../examples/sandbox/product-team/README.md), which keeps the team in a
+[package](staffing.md#load-the-team-from-a-package).
 
 The first repository import creates the peers as top-level Paperclip agents. The managed
 worker recipe provides separate Hermes stores, reporting keys and project Forgejo
