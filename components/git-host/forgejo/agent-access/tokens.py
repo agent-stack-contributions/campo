@@ -116,7 +116,12 @@ def sync_teams(reconciler: "Reconciler") -> None:
     re-read. A team granting more than UNITS -- an unlisted unit or a
     higher level -- stops apply with an error instead of being quietly
     downgraded, as check_teams() always has.
+
+    Every managed team and the negative probe are preflighted before
+    any PATCH, so a refusal for a later team or for the probe cannot
+    leave an earlier team already mutated.
     """
+    planned: list[tuple[str, str]] = []
     for repository, roles in team_map(reconciler).items():
         for role, team_id in roles.items():
             path, team = _team_state(reconciler, repository, role, team_id)
@@ -126,15 +131,17 @@ def sync_teams(reconciler: "Reconciler") -> None:
                 raise Refusal(
                     "Forgejo team does not match approved repository and role"
                 )
-            reconciler.forge.call(
-                "PATCH", path, {"units_map": dict(UNITS[role])}, ok=(200,)
-            )
-            _, team = reconciler.forge.call("GET", path)
-            if team.get("units_map") != UNITS[role]:
-                raise Refusal(
-                    "Forgejo team does not match approved repository and role"
-                )
+            planned.append((path, role))
     _check_negative_probe(reconciler)
+    for path, role in planned:
+        reconciler.forge.call(
+            "PATCH", path, {"units_map": dict(UNITS[role])}, ok=(200,)
+        )
+        _, team = reconciler.forge.call("GET", path)
+        if team.get("units_map") != UNITS[role]:
+            raise Refusal(
+                "Forgejo team does not match approved repository and role"
+            )
 
 
 def managed_tokens(reconciler: "Reconciler") -> list[dict[str, Any]]:

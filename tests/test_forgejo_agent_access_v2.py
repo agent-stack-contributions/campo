@@ -17,6 +17,7 @@ from tests.test_forgejo_agent_access import (
     PROJECT,
     RECIPE,
     Reconciler,
+    Refusal,
     reconciler,
 )
 from tests.test_forgejo_agent_access import (
@@ -213,3 +214,63 @@ def test_union_migration_preserves_old_token_if_install_fails(forge_service):  #
     assert len(fixture.tokens) == 1
     updated.enroll()
     assert len(fixture.tokens) == 1
+
+
+def v2_union_reconciler(service, *, negative=("fixture-org/probe",)):
+    fixture, _ = service
+    current = reconciler(service)
+    fixture.teams.update(
+        {"3": ("fixture-org/second", "write"), "4": ("fixture-org/second", "read")}
+    )
+    union = replace(
+        current.e,
+        version=2,
+        grants={current.e.repository: "developer", "fixture-org/second": "reviewer"},
+        teams={
+            current.e.repository: {"developer": 1, "reviewer": 2},
+            "fixture-org/second": {"developer": 3, "reviewer": 4},
+        },
+        negative=negative,
+    )
+    return fixture, Reconciler(
+        current.forge,
+        current.hermes,
+        union,
+        b"synthetic test seed, never a real credential",
+    )
+
+
+def test_v2_refused_apply_patches_no_team_when_later_team_exceeds_units(forge_service):  # noqa: F811
+    fixture, updated = v2_union_reconciler(forge_service)
+    # Team 1 is missing repo.actions (repairable), but reviewer team 2
+    # grants repo.actions:write, more than UNITS allows. Preflighting
+    # every team must refuse before team 1 is PATCHed.
+    fixture.team_units["2"] = {
+        "repo.code": "read",
+        "repo.pulls": "write",
+        "repo.actions": "write",
+    }
+    with pytest.raises(Refusal, match="approved repository"):
+        updated.enroll()
+    assert fixture.team_patches == []
+    assert fixture.team_units["1"] == {"repo.code": "write", "repo.pulls": "write"}
+    assert fixture.team_units["2"]["repo.actions"] == "write"
+    assert not fixture.accounts
+    assert not fixture.members
+    assert not fixture.tokens
+
+
+def test_v2_refused_apply_patches_no_team_when_negative_probe_invalid(forge_service):  # noqa: F811
+    # Every team is missing repo.actions (repairable), but the negative
+    # probe names no existing private repository. The probe must be
+    # preflighted before any team is PATCHed.
+    fixture, updated = v2_union_reconciler(
+        forge_service, negative=("fixture-org/unapproved",)
+    )
+    with pytest.raises(Refusal):
+        updated.enroll()
+    assert fixture.team_patches == []
+    assert fixture.team_units["1"] == {"repo.code": "write", "repo.pulls": "write"}
+    assert not fixture.accounts
+    assert not fixture.members
+    assert not fixture.tokens
