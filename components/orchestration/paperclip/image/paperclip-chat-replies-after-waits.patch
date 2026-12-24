@@ -1,0 +1,979 @@
+diff --git a/server/src/__tests__/heartbeat-chat-followup.test.ts b/server/src/__tests__/heartbeat-chat-followup.test.ts
+new file mode 100644
+index 0000000..3ce4dac
+--- /dev/null
++++ b/server/src/__tests__/heartbeat-chat-followup.test.ts
+@@ -0,0 +1,593 @@
++import { randomUUID } from "node:crypto";
++import {
++  agents,
++  agentWakeupRequests,
++  authUsers,
++  chatConversations,
++  chatDeliveries,
++  chatEndpointResources,
++  chatEndpoints,
++  chatExternalPrincipals,
++  chatIdentityLinks,
++  chatMessageLinks,
++  chatPublications,
++  companies,
++  companyMemberships,
++  createDb,
++  EMBEDDED_POSTGRES_TEST_TIMEOUT_MS,
++  heartbeatRuns,
++  issueComments,
++  issueRelations,
++  issues,
++  toolApplications,
++  toolConnections,
++  type Db,
++} from "@paperclipai/db";
++import { asc, desc, eq } from "drizzle-orm";
++import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
++import {
++  getEmbeddedPostgresTestSupport,
++  startEmbeddedPostgresTestDatabase,
++} from "./helpers/embedded-postgres.js";
++import {
++  isBlockersResolvedWakeContext,
++  isExternalChatPresentationContext,
++} from "../services/heartbeat-run-summary.js";
++import {
++  heartbeatService,
++  mergeCoalescedContextSnapshot,
++  shouldQueueFollowupForRunningIssueWake,
++} from "../services/heartbeat.js";
++import { resolveChatOriginPublicationBindings } from "../services/issues.js";
++
++// Runs real turns; only the agent program itself is simulated.
++const agentTurn = vi.hoisted(() => vi.fn());
++vi.mock("../adapters/index.ts", async () => ({
++  ...(await vi.importActual<typeof import("../adapters/index.ts")>("../adapters/index.ts")),
++  getServerAdapter: vi.fn(() => ({ supportsLocalAgentJwt: false, execute: agentTurn })),
++}));
++
++const says = (summary: string) => ({
++  exitCode: 0, signal: null, timedOut: false, errorMessage: null, summary,
++  provider: "test", model: "test-model",
++});
++
++const childWake = (issueId: string, childId: string) => ({
++  source: "automation" as const,
++  triggerDetail: "system" as const,
++  reason: "issue_children_completed",
++  payload: { issueId, completedChildIssueId: childId },
++  requestedByActorType: "agent" as const,
++  requestedByActorId: null,
++  contextSnapshot: {
++    issueId,
++    taskId: issueId,
++    wakeReason: "issue_children_completed",
++    source: "issue.children_completed",
++    completedChildIssueId: childId,
++  },
++});
++
++const blockerWake = (issueId: string, blockerId: string, source: string) => ({
++  source: "automation" as const,
++  triggerDetail: "system" as const,
++  reason: "issue_blockers_resolved",
++  payload: { issueId, resolvedBlockerIssueId: blockerId },
++  requestedByActorType: "system" as const,
++  contextSnapshot: {
++    issueId,
++    taskId: issueId,
++    wakeReason: "issue_blockers_resolved",
++    source,
++    resolvedBlockerIssueId: blockerId,
++  },
++});
++
++describe("wake classification", () => {
++  it.each([
++    "issue.blockers_resolved",
++    "issue.blockers_restored",
++    "workspace.finalize",
++    "issue_graph_liveness.backstop",
++  ])("treats a resolved-blocker wake from %s as a chat reply only with proof", (source) => {
++    const context = blockerWake("task", "blocker", source).contextSnapshot;
++    expect(isBlockersResolvedWakeContext(context)).toBe(true);
++    expect(isExternalChatPresentationContext(context, false)).toBe(false);
++    expect(isExternalChatPresentationContext(context, true)).toBe(true);
++  });
++
++  it("accepts the native runtime's resolved-blocker wake", () => {
++    const context = {
++      ...blockerWake("task", "blocker", "native_status_decision").contextSnapshot,
++      statusDecisionSource: "native_status_decision",
++    };
++    expect(isBlockersResolvedWakeContext(context)).toBe(true);
++    expect(isExternalChatPresentationContext(context, true)).toBe(true);
++  });
++
++  // No sender uses `issue.update` for this wake; see the list of sources.
++  it.each(["issue.update", "made.up"])("ignores a wake from %s", (source) => {
++    const context = blockerWake("task", "blocker", source).contextSnapshot;
++    expect(isBlockersResolvedWakeContext(context)).toBe(false);
++    const merged = mergeCoalescedContextSnapshot(
++      { issueId: "task", source: "chat:zulip" },
++      context,
++    );
++    expect(merged.source).toBe(source);
++  });
++
++  it.each([
++    "issue.blockers_resolved",
++    "issue.blockers_restored",
++    "workspace.finalize",
++    "issue_graph_liveness.backstop",
++  ])("keeps the running chat turn's source when a wake from %s joins it", (source) => {
++    const merged = mergeCoalescedContextSnapshot(
++      { issueId: "task", source: "chat:zulip" },
++      blockerWake("task", "blocker", source).contextSnapshot,
++    );
++    expect(merged).toMatchObject({ source: "chat:zulip", resolvedBlockerIssueId: "blocker" });
++  });
++
++  it("ignores wakes without a blocker", () => {
++    expect(
++      isBlockersResolvedWakeContext({
++        source: "issue.blockers_resolved",
++        wakeReason: "issue_blockers_resolved",
++      }),
++    ).toBe(false);
++  });
++
++  it("queues a follow-up when a subtask finishes during its parent's turn", () => {
++    const contextSnapshot = childWake("task", "child").contextSnapshot;
++    expect(
++      shouldQueueFollowupForRunningIssueWake({ contextSnapshot, wakeCommentId: null }),
++    ).toBe(true);
++  });
++});
++
++const postgres = await getEmbeddedPostgresTestSupport();
++describe.skipIf(!postgres.supported)("chat replies after a wait", () => {
++    let database: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>>;
++    let db: Db;
++    let hb: ReturnType<typeof heartbeatService>;
++    type Seed = Awaited<ReturnType<typeof seedParent>>;
++
++    beforeAll(async () => {
++      database = await startEmbeddedPostgresTestDatabase("paperclip-chat-followup");
++      db = createDb(database.connectionString);
++    }, EMBEDDED_POSTGRES_TEST_TIMEOUT_MS);
++    afterAll(async () => {
++      await db?.$client.end();
++      await database?.cleanup();
++    });
++    beforeEach(async () => {
++      await db.execute("truncate table companies restart identity cascade");
++      hb = heartbeatService(db);
++      agentTurn.mockReset();
++    });
++
++    /** A lead's task that waits for one finished subtask. */
++    async function seedParent(status = "blocked") {
++      const dueAt = new Date("2026-12-22T12:32:24.000Z");
++      const [company] = await db.insert(companies)
++        .values({
++          name: "Example", issuePrefix: "EXA",
++          requireBoardApprovalForNewAgents: false, defaultResponsibleUserId: "owner-user",
++        }).returning();
++      const [lead] = await db.insert(agents).values({
++        companyId: company!.id, name: "Lead", role: "engineer", status: "active",
++        adapterType: "codex_local", adapterConfig: {}, permissions: {}, createdAt: dueAt,
++        runtimeConfig: { heartbeat: { wakeOnDemand: true, maxConcurrentRuns: 1 } },
++      }).returning();
++      const [parent] = await db.insert(issues).values({
++        companyId: company!.id, title: "Parent", status,
++        assigneeAgentId: lead!.id, createdAt: dueAt,
++        responsibleUserId: "owner-user",
++      }).returning();
++      const [child] = await db.insert(issues).values({
++        companyId: company!.id, parentId: parent!.id, title: "Subtask",
++        status: "done", createdAt: dueAt,
++      }).returning();
++      await db.insert(issueRelations).values({
++        companyId: company!.id, issueId: child!.id, relatedIssueId: parent!.id,
++        type: "blocks",
++      });
++      return { company: company!, lead: lead!, parent: parent!, child: child!, dueAt };
++    }
++
++    async function seedChatOriginForIssue(
++      f: Seed,
++    ) {
++      const endpointId = randomUUID();
++      const connectionId = randomUUID();
++      const applicationId = randomUUID();
++      const resourceId = randomUUID();
++      const conversationId = randomUUID();
++      const principalId = randomUUID();
++      const deliveryId = randomUUID();
++      const commentId = randomUUID();
++      const originRunId = randomUUID();
++      const userId = "owner-user";
++      const provider = "zulip";
++
++      await db
++        .insert(authUsers)
++        .values({
++          id: userId,
++          name: "Owner",
++          email: "owner@example.com",
++          createdAt: f.dueAt,
++          updatedAt: f.dueAt,
++        })
++        .onConflictDoNothing();
++      await db
++        .insert(companyMemberships)
++        .values({
++          companyId: f.company.id,
++          principalType: "user",
++          principalId: userId,
++          status: "active",
++          membershipRole: "owner",
++        })
++        .onConflictDoNothing();
++      await db
++        .update(issues)
++        .set({ createdByUserId: userId })
++        .where(eq(issues.id, f.parent.id));
++      await db.insert(toolApplications).values({
++        id: applicationId,
++        companyId: f.company.id,
++        applicationKey: `chat:${provider}:${endpointId}`,
++        name: "Zulip",
++        type: "chat",
++        status: "active",
++      });
++      await db.insert(toolConnections).values({
++        id: connectionId,
++        companyId: f.company.id,
++        applicationId,
++        name: "Zulip",
++        uid: `chat-${provider}-${endpointId}`,
++        connectionPurpose: "channel",
++        transport: "chat_sdk",
++        status: "active",
++        enabled: true,
++      });
++      await db.insert(chatEndpoints).values({
++        id: endpointId,
++        companyId: f.company.id,
++        connectionId,
++        provider,
++        publicId: randomUUID(),
++        assignedAgentId: f.lead.id,
++        status: "active",
++        providerAccountId: "realm-1",
++        allowUnlinkedPeople: false,
++      });
++      await db.insert(chatEndpointResources).values({
++        id: resourceId,
++        companyId: f.company.id,
++        endpointId,
++        type: "channel",
++        providerResourceId: "stream-1",
++        label: "#campo",
++        availability: "available",
++        enabled: true,
++      });
++      await db.insert(chatConversations).values({
++        id: conversationId,
++        companyId: f.company.id,
++        endpointId,
++        resourceId,
++        issueId: f.parent.id,
++        externalConversationId: "stream-1",
++        externalThreadId: "topic-1",
++        externalLabel: "Recovery topic",
++        sessionGeneration: 1,
++        state: "active",
++      });
++      await db.insert(chatExternalPrincipals).values({
++        id: principalId,
++        companyId: f.company.id,
++        provider,
++        providerAccountId: "realm-1",
++        externalId: "zulip-user-1",
++        kind: "user",
++      });
++      await db.insert(chatIdentityLinks).values({
++        companyId: f.company.id,
++        endpointId,
++        principalId,
++        paperclipUserId: userId,
++        status: "linked",
++      });
++      await db.insert(issueComments).values({
++        id: commentId,
++        companyId: f.company.id,
++        issueId: f.parent.id,
++        authorType: "user",
++        authorUserId: userId,
++        body: "Please report status when done.",
++      });
++      await db.insert(chatDeliveries).values({
++        id: deliveryId,
++        companyId: f.company.id,
++        endpointId,
++        conversationId,
++        principalId,
++        providerEventId: "zulip-evt-1",
++        deduplicationKey: "zulip-evt-1",
++        eventKind: "message",
++        normalizedEvent: {},
++        state: "processed",
++        attempts: 1,
++        processedAt: new Date(),
++      });
++      await db.insert(chatMessageLinks).values({
++        companyId: f.company.id,
++        endpointId,
++        conversationId,
++        deliveryId,
++        commentId,
++        providerMessageId: "zulip-msg-1",
++        direction: "inbound",
++      });
++      await db
++        .update(issues)
++        .set({
++          originKind: "chat_channel",
++          originId: `${endpointId}:topic-1:1`,
++        })
++        .where(eq(issues.id, f.parent.id));
++      await db.insert(heartbeatRuns).values({
++        id: originRunId,
++        companyId: f.company.id,
++        agentId: f.lead.id,
++        status: "succeeded",
++        invocationSource: "automation",
++        triggerDetail: "system",
++        createdAt: new Date("2026-12-22T12:00:00.000Z"),
++        contextSnapshot: {
++          issueId: f.parent.id,
++          source: "chat:zulip",
++          wakeCommentId: commentId,
++        },
++      });
++      return { endpointId, conversationId, commentId, userId, deliveryId };
++    }
++
++    const bindingsOf = (f: Seed, runId: string) =>
++      resolveChatOriginPublicationBindings(db, f.company.id, f.parent.id, runId);
++    const wakes = (f: Seed) =>
++      db.select().from(agentWakeupRequests)
++        .where(eq(agentWakeupRequests.companyId, f.company.id))
++        .orderBy(asc(agentWakeupRequests.requestedAt));
++
++    /** A finished run with the durable wake row the server writes for it. */
++    async function insertRun(f: Seed, context: Record<string, unknown> = {}, withWake = true) {
++      const wake = blockerWake(f.parent.id, f.child.id, "issue_graph_liveness.backstop");
++      const id = randomUUID();
++      await db.insert(heartbeatRuns).values({
++        id, companyId: f.company.id, agentId: f.lead.id, status: "succeeded",
++        invocationSource: "automation", triggerDetail: "system",
++        createdAt: new Date("2026-12-22T14:00:00.000Z"),
++        contextSnapshot: { ...wake.contextSnapshot, ...context },
++      });
++      if (withWake) {
++        await db.insert(agentWakeupRequests).values({
++          companyId: f.company.id, agentId: f.lead.id, runId: id,
++          source: wake.source, triggerDetail: wake.triggerDetail,
++          reason: wake.reason, payload: wake.payload, status: "claimed",
++        });
++      }
++      return id;
++    }
++
++    const chatReplies = async (f: Seed) =>
++      (await db.select().from(chatPublications)
++        .where(eq(chatPublications.companyId, f.company.id)))
++        .filter((row) => row.commentId);
++
++    const settle = async () => {
++      await hb.drainActiveRunExecutions();
++      await new Promise((resolve) => setTimeout(resolve, 200));
++      await hb.drainActiveRunExecutions();
++    };
++
++    /**
++     * Start a turn on the parent that is still working while `during` runs.
++     * It then leaves the parent in `status`, as an agent does with its tools.
++     */
++    async function turnWith(f: Seed, status: string, during: () => Promise<void>) {
++      let finish!: () => void;
++      const finished = new Promise<void>((resolve) => { finish = resolve; });
++      agentTurn.mockImplementationOnce(async () => {
++        await finished;
++        await db.update(issues).set({ status }).where(eq(issues.id, f.parent.id));
++        return says("The subtask is still running.");
++      });
++      agentTurn.mockImplementation(async () => {
++        await db.update(issues).set({ status: "done" }).where(eq(issues.id, f.parent.id));
++        return says("Here is the final result.");
++      });
++      try {
++        await hb.wakeup(f.lead.id, {
++          source: "assignment", triggerDetail: "system", reason: "issue_assigned",
++          payload: { issueId: f.parent.id },
++          contextSnapshot: { issueId: f.parent.id, wakeReason: "issue_assigned" },
++        });
++        await vi.waitFor(() => expect(agentTurn).toHaveBeenCalledOnce(), 20_000);
++        await during();
++      } finally {
++        finish();
++      }
++      await settle();
++    }
++
++    it.each([
++      "issue_graph_liveness.backstop",
++      "workspace.finalize",
++    ] as const)("sends the reply of the recovery wake from %s to the chat, once", async (source) => {
++      const f = await seedParent();
++      const { conversationId } = await seedChatOriginForIssue(f);
++      agentTurn.mockImplementation(async () => {
++        await db.update(issues).set({ status: "done" }).where(eq(issues.id, f.parent.id));
++        return says("Here is the final result.");
++      });
++      // The finalizer passes `source` through the same function.
++      const recover = () =>
++        hb.reconcileResolvedDependencyWakes({ companyId: f.company.id, source } as never);
++      await recover();
++      await recover();
++      await settle();
++      await recover();
++      await settle();
++      const [run] = await db.select().from(heartbeatRuns)
++        .where(eq(heartbeatRuns.issueId, f.parent.id)).orderBy(desc(heartbeatRuns.createdAt)).limit(1);
++      expect(run!.contextSnapshot).toMatchObject({ source, resolvedBlockerIssueId: f.child.id });
++      expect(agentTurn).toHaveBeenCalledOnce();
++      expect(await chatReplies(f)).toEqual([expect.objectContaining({ conversationId })]);
++    }, 45_000);
++
++    it("sends the reply of the native runtime's wake to the chat, once", async () => {
++      const f = await seedParent();
++      const { conversationId } = await seedChatOriginForIssue(f);
++      agentTurn.mockImplementation(async () => {
++        await db.update(issues).set({ status: "done" }).where(eq(issues.id, f.parent.id));
++        return says("Here is the final result.");
++      });
++      // The row as the native runtime writes it; native-status-arbiter-corpus
++      // checks that shape against the real sender.
++      const wake = blockerWake(f.parent.id, f.child.id, "native_status_decision");
++      await db.insert(agentWakeupRequests).values({
++        companyId: f.company.id, agentId: f.lead.id, source: wake.source,
++        triggerDetail: wake.triggerDetail, reason: wake.reason, status: "queued",
++        requestedByActorType: "system", requestedByActorId: "native-status-committer",
++        idempotencyKey: "native-blocker-wake",
++        payload: {
++          ...wake.payload,
++          _paperclipWakeContext: {
++            ...wake.contextSnapshot, statusDecisionSource: "native_status_decision",
++          },
++        },
++      });
++      await hb.dispatchPendingNativeStatusWakeups({ companyId: f.company.id });
++      await hb.dispatchPendingNativeStatusWakeups({ companyId: f.company.id });
++      await settle();
++      expect(agentTurn).toHaveBeenCalledOnce();
++      expect(await chatReplies(f)).toEqual([expect.objectContaining({ conversationId })]);
++    }, 45_000);
++
++    it("answers once when both wakes arrive during the parent's turn", async () => {
++      const f = await seedParent("in_progress");
++      const { conversationId } = await seedChatOriginForIssue(f);
++      await turnWith(f, "in_progress", async () => {
++        await hb.wakeup(f.lead.id, childWake(f.parent.id, f.child.id));
++        await hb.wakeup(f.lead.id, blockerWake(f.parent.id, f.child.id, "issue.blockers_resolved"));
++        expect((await wakes(f)).filter((row) => row.status === "deferred_issue_execution")).toHaveLength(1);
++      });
++      expect(agentTurn).toHaveBeenCalledTimes(2);
++      expect(await chatReplies(f)).toEqual([expect.objectContaining({ conversationId })]);
++    }, 45_000);
++
++    it("answers when only the subtask's completion arrives during the turn", async () => {
++      const f = await seedParent("in_progress");
++      await seedChatOriginForIssue(f);
++      await turnWith(f, "in_progress", async () => {
++        await hb.wakeup(f.lead.id, childWake(f.parent.id, f.child.id));
++      });
++      expect(agentTurn).toHaveBeenCalledTimes(2);
++      expect(await chatReplies(f)).toHaveLength(1);
++    }, 45_000);
++
++    it.each(["done", "cancelled"])("starts no second turn when the parent is already %s", async (status) => {
++      const f = await seedParent("in_progress");
++      await seedChatOriginForIssue(f);
++      await turnWith(f, status, async () => {
++        await hb.wakeup(f.lead.id, childWake(f.parent.id, f.child.id));
++      });
++      expect(agentTurn).toHaveBeenCalledOnce();
++      expect((await wakes(f)).at(-1)!.status).toBe("cancelled");
++    }, 45_000);
++
++    it("stays private without a durable wake row or without a chat origin", async () => {
++      const f = await seedParent();
++      expect(await bindingsOf(f, await insertRun(f))).toEqual([]);
++      await seedChatOriginForIssue(f);
++      expect(await bindingsOf(f, await insertRun(f, {}, false))).toEqual([]);
++      expect(await bindingsOf(f, await insertRun(f))).toHaveLength(1);
++    });
++
++    it("keeps the answer to a merged Board comment out of the chat", async () => {
++      const f = await seedParent();
++      const { commentId, userId } = await seedChatOriginForIssue(f);
++      const [board] = await db.insert(issueComments).values({
++        companyId: f.company.id, issueId: f.parent.id, authorType: "user",
++        authorUserId: userId, body: "Private question on the Board",
++      }).returning();
++      const withBoard = await insertRun(f, { wakeCommentIds: [commentId, board!.id] });
++      expect(await bindingsOf(f, withBoard)).toEqual([]);
++      const chatOnly = await insertRun(f, { wakeCommentIds: [commentId] });
++      expect(await bindingsOf(f, chatOnly)).toHaveLength(1);
++    });
++
++    // Both wakes land in one follow-up turn, whichever comes first.
++    const systemWakes = {
++      "subtask completion": (f: Seed) => childWake(f.parent.id, f.child.id),
++      "resolved blocker": (f: Seed) =>
++        blockerWake(f.parent.id, f.child.id, "issue.blockers_resolved"),
++    };
++    it.each([
++      ["subtask completion", "first"],
++      ["subtask completion", "last"],
++      ["resolved blocker", "first"],
++      ["resolved blocker", "last"],
++    ] as const)("publishes nothing when a Board comment joins a %s that comes %s", async (kind, position) => {
++      const f = await seedParent("in_progress");
++      const { userId } = await seedChatOriginForIssue(f);
++      await turnWith(f, "in_progress", async () => {
++        const [comment] = await db.insert(issueComments).values({
++          companyId: f.company.id, issueId: f.parent.id, authorType: "user",
++          authorUserId: userId, body: "Private question on the Board",
++        }).returning();
++        const sendSystem = () => hb.wakeup(f.lead.id, systemWakes[kind](f));
++        const sendBoard = () => hb.wakeup(f.lead.id, {
++          source: "automation", triggerDetail: "system", reason: "issue_commented",
++          payload: { issueId: f.parent.id, commentId: comment!.id },
++          requestedByActorType: "user", requestedByActorId: userId,
++          contextSnapshot: {
++            issueId: f.parent.id, taskId: f.parent.id, commentId: comment!.id,
++            wakeCommentId: comment!.id, source: "issue.comment", wakeReason: "issue_commented",
++          },
++        });
++        for (const send of position === "first" ? [sendSystem, sendBoard] : [sendBoard, sendSystem]) {
++          await send();
++        }
++      });
++      expect(agentTurn).toHaveBeenCalledTimes(2);
++      const [followup] = (await db.select().from(heartbeatRuns)
++        .where(eq(heartbeatRuns.companyId, f.company.id))
++        .orderBy(asc(heartbeatRuns.createdAt))).slice(-1);
++      expect(followup!.contextSnapshot).toMatchObject({ wakeCommentIds: [expect.any(String)] });
++      expect(await chatReplies(f)).toEqual([]);
++    }, 45_000);
++
++    it("stops when the bot moved to another agent or the chat was closed", async () => {
++      const f = await seedParent();
++      const { endpointId, conversationId } = await seedChatOriginForIssue(f);
++      const run = await insertRun(f);
++      expect(await bindingsOf(f, run)).toHaveLength(1);
++      await db.update(chatConversations).set({ state: "endpoint_removed" })
++        .where(eq(chatConversations.id, conversationId));
++      expect(await bindingsOf(f, run)).toEqual([]);
++      await db.update(chatConversations).set({ state: "active" })
++        .where(eq(chatConversations.id, conversationId));
++      const [other] = await db.insert(agents).values({
++        companyId: f.company.id, name: "Other", adapterType: "paperclip_runner",
++      }).returning();
++      await db.update(chatEndpoints).set({ assignedAgentId: other!.id })
++        .where(eq(chatEndpoints.id, endpointId));
++      expect(await bindingsOf(f, run)).toEqual([]);
++    });
++});
+diff --git a/server/src/__tests__/issue-comment-reopen-routes.test.ts b/server/src/__tests__/issue-comment-reopen-routes.test.ts
+index 42b1f4d..a438e04 100644
+--- a/server/src/__tests__/issue-comment-reopen-routes.test.ts
++++ b/server/src/__tests__/issue-comment-reopen-routes.test.ts
+@@ -3212,6 +3212,10 @@ describe("issue comment reopen routes", () => {
+             resolvedBlockerIssueId: issue.id,
+             blockerIssueIds: [issue.id],
+           }),
++          contextSnapshot: expect.objectContaining({
++            source: "issue.blockers_resolved",
++            resolvedBlockerIssueId: issue.id,
++          }),
+         }),
+       );
+     });
+diff --git a/server/src/__tests__/issue-dependency-wakeups-routes.test.ts b/server/src/__tests__/issue-dependency-wakeups-routes.test.ts
+index 769de2b..27e3ce4 100644
+--- a/server/src/__tests__/issue-dependency-wakeups-routes.test.ts
++++ b/server/src/__tests__/issue-dependency-wakeups-routes.test.ts
+@@ -243,6 +243,10 @@ describe("issue dependency wakeups in issue routes", () => {
+             issueId: "issue-2",
+             resolvedBlockerIssueId: "issue-1",
+           }),
++          contextSnapshot: expect.objectContaining({
++            source: "issue.blockers_resolved",
++            resolvedBlockerIssueId: "issue-1",
++          }),
+         }),
+       );
+     });
+diff --git a/server/src/__tests__/native-status-arbiter-corpus.test.ts b/server/src/__tests__/native-status-arbiter-corpus.test.ts
+index 246b4e1..aa37e98 100644
+--- a/server/src/__tests__/native-status-arbiter-corpus.test.ts
++++ b/server/src/__tests__/native-status-arbiter-corpus.test.ts
+@@ -16,6 +16,7 @@ import {
+   issueThreadInteractions,
+   issueRecoveryActions,
+   issueWorkProducts,
++  issueRelations,
+   issues,
+   nativeRunFinalizations,
+   nativeRunResults,
+@@ -2890,6 +2891,26 @@ describe("P6-31 Section 18.13 executable status-authority corpus", () => {
+     ]);
+   });
+ 
++  it("names the blocker in the context of a native resolved-blocker wake", async () => {
++    const template = corpus.fixtures.find((candidate) => candidate.mode === "native")!;
++    const fixture = { ...template, id: "native-blocker-wake", given: { ...template.given, priorIssueStatus: "in_progress" } };
++    const seeded = await seedFixture(fixture);
++    const [dependent] = await db.insert(issues).values({ companyId, title: "Waits for the native task",
++      status: "blocked", assigneeAgentId: agentId }).returning();
++    await db.insert(issueRelations).values({ companyId, issueId: seeded.issueId, relatedIssueId: dependent!.id, type: "blocks" });
++    await commitNativeStatusDecision({ db, companyId, issueId: seeded.issueId, runId: seeded.runId, assessmentId: seeded.assessmentId,
++      priorStatus: "in_progress", priorStatusVersion: 0, priorDecisionId: null,
++      decision: { policyVersion: NATIVE_STATUS_ARBITER_POLICY_VERSION, statusAction: "done", toStatus: "done",
++        reasonCode: "completion_evidence_accepted", unblockDescriptor: null, effects: [] } as unknown as NativeStatusDecision });
++    const wakes = (await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.companyId, companyId)))
++      .filter((wake) => wake.payload?.issueId === dependent!.id);
++    expect(wakes).toEqual([expect.objectContaining({ reason: "issue_blockers_resolved" })]);
++    expect(wakes[0]!.payload?._paperclipWakeContext).toMatchObject({
++      source: "native_status_decision", statusDecisionSource: "native_status_decision",
++      wakeReason: "issue_blockers_resolved", resolvedBlockerIssueId: seeded.issueId,
++    });
++  });
++
+   it("binds a tools-refresh continuation to its existing durable wake without a duplicate", async () => {
+     const template = corpus.fixtures.find((candidate) => candidate.mode === "native")!;
+     const fixture = { ...template, id: "in-feed-tools-refresh", given: { ...template.given, priorIssueStatus: "in_progress" } };
+diff --git a/server/src/services/heartbeat-run-summary.ts b/server/src/services/heartbeat-run-summary.ts
+index 6f699c5..4f47b7e 100644
+--- a/server/src/services/heartbeat-run-summary.ts
++++ b/server/src/services/heartbeat-run-summary.ts
+@@ -301,6 +301,48 @@ export function isDispositionRepairWakeContext(
+   );
+ }
+ 
++// Every place that sends `issue_blockers_resolved`: the route after a blocker
++// closes, the route after a blocked state is restored, the finalizer, and the
++// periodic check that catches wakes the others missed. The native runtime sends
++// it as `native_status_decision`, handled below. `issue.update` is missing on
++// purpose: a comment in an earlier Campo patch named it, but no sender ever used
++// it for this wake. The tests of each sender check its source, so add a new
++// sender both here and there.
++const BLOCKERS_RESOLVED_WAKE_SOURCES = new Set([
++  "issue.blockers_resolved",
++  "issue.blockers_restored",
++  "workspace.finalize",
++  "issue_graph_liveness.backstop",
++]);
++
++/**
++ * Identify context snapshots belonging to a wake sent because a task's last
++ * blocker closed, so callers can require durable server-side provenance before
++ * authorizing external chat publication. Never trust this shape on its own as
++ * authorization.
++ */
++export function isBlockersResolvedWakeContext(
++  contextSnapshot: unknown,
++): boolean {
++  const context = record(contextSnapshot);
++  const source =
++    typeof context.source === "string" ? context.source.trim() : "";
++  const wakeReason =
++    typeof context.wakeReason === "string" ? context.wakeReason.trim() : "";
++  const resolvedBlockerIssueId =
++    typeof context.resolvedBlockerIssueId === "string"
++      ? context.resolvedBlockerIssueId.trim()
++      : "";
++  if (wakeReason !== "issue_blockers_resolved" || !resolvedBlockerIssueId) {
++    return false;
++  }
++  return (
++    BLOCKERS_RESOLVED_WAKE_SOURCES.has(source) ||
++    (source === "native_status_decision" &&
++      context.statusDecisionSource === "native_status_decision")
++  );
++}
++
+ export function isExternalChatPresentationContext(
+   contextSnapshot: unknown,
+   verifiedToolReviewChatOrigin = false,
+@@ -310,8 +352,8 @@ export function isExternalChatPresentationContext(
+   const source =
+     typeof context.source === "string" ? context.source.trim() : "";
+   // Approvals, Board comments, child-completion / child-blocked wakes,
+-  // scheduled monitor wakes, and disposition repairs also resume ordinary
+-  // internal tasks. Only durable source-run or mirrored-comment proof
++  // scheduled monitor wakes, disposition repairs, and resolved-blocker wakes
++  // also resume ordinary internal tasks. Only durable source-run or mirrored-comment proof
+   // authorizes an external reply.
+   if (
+     source === "tool_action_review" ||
+@@ -321,7 +363,8 @@ export function isExternalChatPresentationContext(
+     isChildBlockedWakeContext(context) ||
+     isScheduledMonitorWakeContext(context) ||
+     isMonitorRecoveryWakeContext(context) ||
+-    isDispositionRepairWakeContext(context)
++    isDispositionRepairWakeContext(context) ||
++    isBlockersResolvedWakeContext(context)
+   )
+     return verifiedToolReviewChatOrigin;
+   return (
+diff --git a/server/src/services/heartbeat/queue.ts b/server/src/services/heartbeat/queue.ts
+index 6fe63b9..a402bc5 100644
+--- a/server/src/services/heartbeat/queue.ts
++++ b/server/src/services/heartbeat/queue.ts
+@@ -356,8 +356,14 @@ export function shouldQueueFollowupForRunningIssueWake(input: {
+     return true;
+   }
+   const wakeReason = readNonEmptyString(input.contextSnapshot?.wakeReason);
++  // A subtask can finish while its parent is still working. The running turn
++  // never sees that result, so merging the wake into it would lose it. Queue one
++  // follow-up instead; it is cancelled if the parent closes its task first.
++  // Re-run heartbeat-chat-followup.test.ts before narrowing this.
+   if (wakeReason === "issue_children_completed" && (
+     input.contextSnapshot?.onboardingCompletion === true ||
++    (input.contextSnapshot?.source === "issue.children_completed" &&
++      readNonEmptyString(input.contextSnapshot?.completedChildIssueId)) ||
+     (input.contextSnapshot?.statusDecisionSource === "native_status_decision" &&
+       readNonEmptyString(input.contextSnapshot?.nativeChildCompletionDecisionId))
+   )) return true;
+diff --git a/server/src/services/heartbeat/run-completion.ts b/server/src/services/heartbeat/run-completion.ts
+index bb33a42..e09430e 100644
+--- a/server/src/services/heartbeat/run-completion.ts
++++ b/server/src/services/heartbeat/run-completion.ts
+@@ -21,6 +21,7 @@ import {
+   CHAT_RUN_PRESENTATION_AUTHORIZATION_REASON,
+   isChildBlockedWakeContext,
+   isChildCompletionWakeContext,
++  isBlockersResolvedWakeContext,
+   isDispositionRepairWakeContext,
+   isExternalChatPresentationContext,
+   isMonitorRecoveryWakeContext,
+@@ -730,7 +731,8 @@ export function createHeartbeatRunCompletion(db: Db, dependencies: HeartbeatRunC
+           isChildBlockedWakeContext(livenessRun.contextSnapshot) ||
+           isScheduledMonitorWakeContext(livenessRun.contextSnapshot) ||
+           isMonitorRecoveryWakeContext(livenessRun.contextSnapshot) ||
+-          isDispositionRepairWakeContext(livenessRun.contextSnapshot);
++          isDispositionRepairWakeContext(livenessRun.contextSnapshot) ||
++          isBlockersResolvedWakeContext(livenessRun.contextSnapshot);
+         const externalChatPresentationAuthorization =
+           issueId && externalChatPresentationCandidate
+             ? await resolveChatRunPresentationAuthorizationReason(db, {
+diff --git a/server/src/services/heartbeat/run-preparation.ts b/server/src/services/heartbeat/run-preparation.ts
+index 2ad93e8..ba6e8d6 100644
+--- a/server/src/services/heartbeat/run-preparation.ts
++++ b/server/src/services/heartbeat/run-preparation.ts
+@@ -113,6 +113,7 @@ import {
+   isUuidLike,
+ } from "@paperclipai/shared";
+ import { evaluateCodexCredentialReadiness } from "@paperclipai/adapter-codex-local/server";
++import { isBlockersResolvedWakeContext } from "../heartbeat-run-summary.js";
+ import type { TrustPresetResolution } from "../trust-preset-resolver.js";
+ 
+ const EXTERNAL_ATTACHMENT_OMISSIONS_KEY = "externalAttachmentOmissions";
+@@ -1860,11 +1861,9 @@ export function mergeCoalescedContextSnapshot(
+   // can still prove its external conversation route while retaining all child
+   // and blocker metadata for the agent. Unrelated or comment-bearing wakes do
+   // not qualify and keep normal replacement semantics.
+-  // Paperclip emits `issue_blockers_resolved` wakes under either `issue.update`
+-  // or `issue.blockers_resolved` depending on the call path, so coalescing
+-  // accepts both when `resolvedBlockerIssueId` is present. Deferred blocker
+-  // runs stay excluded from `resolveChatOriginPublicationBindings` because an
+-  // unblocked peer dependency is not a direct child subtask of the chat turn.
++  // `isBlockersResolvedWakeContext` lists every sender of
++  // `issue_blockers_resolved`. A blocker wake that starts its own run instead
++  // proves its chat origin in `resolveChatOriginPublicationBindings`.
+   const isPreservedControlFlowWake =
+     !incomingHasComment &&
+     ((incomingSource === "native_status_decision" &&
+@@ -1876,10 +1875,7 @@ export function mergeCoalescedContextSnapshot(
+       (incomingSource === "issue.child_blocked" &&
+         readNonEmptyString(incoming.wakeReason) === "issue_child_blocked" &&
+         readNonEmptyString(incoming.blockedChildIssueId) !== null) ||
+-      ((incomingSource === "issue.update" ||
+-        incomingSource === "issue.blockers_resolved") &&
+-        readNonEmptyString(incoming.wakeReason) === "issue_blockers_resolved" &&
+-        readNonEmptyString(incoming.resolvedBlockerIssueId) !== null));
++      isBlockersResolvedWakeContext(incoming));
+   const preservesExternalChatOrigin =
+     existingSource?.startsWith("chat:") === true &&
+     sameIssueId &&
+diff --git a/server/src/services/issues.ts b/server/src/services/issues.ts
+index 4056ff6..fa0bd43 100644
+--- a/server/src/services/issues.ts
++++ b/server/src/services/issues.ts
+@@ -167,6 +167,7 @@ import {
+   CHAT_RUN_PRESENTATION_AUTHORIZATION_REASON,
+   isChildBlockedWakeContext,
+   isChildCompletionWakeContext,
++  isBlockersResolvedWakeContext,
+   isDispositionRepairWakeContext,
+   isExternalChatPresentationContext,
+   isMonitorRecoveryWakeContext,
+@@ -756,6 +757,41 @@ function readChatWakeCommentIds(
+   return ids;
+ }
+ 
++/**
++ * A comment can be merged into a wake that Paperclip sends itself, so one turn
++ * answers both. Publish that answer only if every merged comment came from this
++ * task's chat; the answer to a Board comment stays private.
++ */
++async function mergedCommentsCameFromChat(
++  dbOrTx: any,
++  companyId: string,
++  issueId: string,
++  contextSnapshot: Record<string, unknown>,
++): Promise<boolean> {
++  const commentIds = readChatWakeCommentIds(contextSnapshot);
++  if (commentIds.length === 0) return true;
++  const chatComments: Array<{ commentId: string | null }> = await dbOrTx
++    .select({ commentId: chatMessageLinks.commentId })
++    .from(chatMessageLinks)
++    .innerJoin(
++      chatConversations,
++      and(
++        eq(chatConversations.id, chatMessageLinks.conversationId),
++        eq(chatConversations.companyId, companyId),
++        eq(chatConversations.issueId, issueId),
++      ),
++    )
++    .where(
++      and(
++        eq(chatMessageLinks.companyId, companyId),
++        eq(chatMessageLinks.direction, "inbound"),
++        inArray(chatMessageLinks.commentId, commentIds),
++      ),
++    );
++  const fromChat = new Set(chatComments.map((row) => row.commentId));
++  return commentIds.every((id) => fromChat.has(id));
++}
++
+ /** A close retires its admitted sources, not every future source in a reusable
+  * provider thread. This exception requires a complete, independently admitted
+  * fresh batch; active state or copied run context alone never crosses a close.
+@@ -1696,6 +1732,9 @@ async function resolveChatOriginPublicationBindingsDetailedInternal(
+         )
+         .limit(1);
+       if (!childWake) return emptyChatResolution();
++      if (!(await mergedCommentsCameFromChat(dbOrTx, companyId, issueId, snapshot))) {
++        return emptyChatResolution();
++      }
+       // Do not filter on the child's *current* status or `blockedTransitionAt`:
+       // a coordinator may legitimately reopen a completed child or unblock a
+       // blocked child (clearing `blockedTransitionAt`) during the same turn
+@@ -1902,6 +1941,74 @@ async function resolveChatOriginPublicationBindingsDetailedInternal(
+       }
+       return emptyChatResolution();
+     }
++    // Preserve chat origin when a task continues because its last blocker closed
++    // (`issue_blockers_resolved`). The task itself must come from a chat; the
++    // blocker can be any task, because only this task's own reply is published.
++    if (isBlockersResolvedWakeContext(snapshot)) {
++      const resolvedBlockerIssueId = readStringFromRecord(
++        snapshot,
++        "resolvedBlockerIssueId",
++      );
++      if (!resolvedBlockerIssueId || !isUuidLike(resolvedBlockerIssueId)) {
++        return emptyChatResolution();
++      }
++      const [blockerWake] = await dbOrTx
++        .select({ id: agentWakeupRequests.id })
++        .from(agentWakeupRequests)
++        .where(
++          and(
++            eq(agentWakeupRequests.companyId, companyId),
++            eq(agentWakeupRequests.agentId, lineageAgentId!),
++            eq(agentWakeupRequests.runId, originRunId),
++            eq(agentWakeupRequests.source, "automation"),
++            eq(agentWakeupRequests.triggerDetail, "system"),
++            or(
++              eq(agentWakeupRequests.reason, "issue_blockers_resolved"),
++              and(
++                inArray(agentWakeupRequests.reason, [
++                  "issue_execution_deferred",
++                  "issue_execution_promoted",
++                ]),
++                sql`${agentWakeupRequests.payload}->'_paperclipWakeContext'->>'wakeReason' = 'issue_blockers_resolved'`,
++              ),
++              eq(agentWakeupRequests.reason, "issue_execution_same_name"),
++            ),
++            ne(agentWakeupRequests.status, "skipped"),
++            sql`${agentWakeupRequests.payload}->>'issueId' = ${issueId}`,
++            sql`${agentWakeupRequests.payload}->>'resolvedBlockerIssueId' = ${resolvedBlockerIssueId}`,
++          ),
++        )
++        .limit(1);
++      if (!blockerWake) return emptyChatResolution();
++      if (!(await mergedCommentsCameFromChat(dbOrTx, companyId, issueId, snapshot))) {
++        return emptyChatResolution();
++      }
++      const workflowOrigin = await resolveWorkflowChatOriginRun(dbOrTx, {
++        companyId,
++        issueId,
++        lineageAgentId: lineageAgentId!,
++        strictlyEarlierOnIssue: and(
++          eq(heartbeatRuns.companyId, companyId),
++          eq(heartbeatRuns.agentId, lineageAgentId!),
++          or(
++            lt(heartbeatRuns.createdAt, run.createdAt),
++            and(
++              eq(heartbeatRuns.createdAt, run.createdAt),
++              lt(heartbeatRuns.id, originRunId),
++            ),
++          ),
++          sql`coalesce(${heartbeatRuns.contextSnapshot}->>'issueId', ${heartbeatRuns.contextSnapshot}->>'taskId') = ${issueId}`,
++        ),
++      });
++      if (workflowOrigin.kind === "run") {
++        originRunId = workflowOrigin.runId;
++        continue;
++      }
++      if (workflowOrigin.kind === "denied") {
++        return { bindings: [], denials: [workflowOrigin.denial] };
++      }
++      return emptyChatResolution();
++    }
+     if (
+       contextSource !== "issue.interaction.respond" &&
+       contextSource !== "issue.interaction.accept" &&
+diff --git a/server/src/services/native-runtime/status-decision-committer.ts b/server/src/services/native-runtime/status-decision-committer.ts
+index 6d60ac6..63830a0 100644
+--- a/server/src/services/native-runtime/status-decision-committer.ts
++++ b/server/src/services/native-runtime/status-decision-committer.ts
+@@ -2110,7 +2110,12 @@ export async function commitNativeStatusDecision(input: {
+             blockerIssueIds: dependent.blockerIssueIds,
+             ...(childCompletionContext ?? {}),
+           },
+-          contextSnapshot: childCompletionContext ?? undefined,
++          // The run needs the blocker's ID to prove that its reply belongs to
++          // the task's chat. The payload alone doesn't reach the run.
++          contextSnapshot: childCompletionContext ?? {
++            resolvedBlockerIssueId: input.issueId,
++            blockerIssueIds: dependent.blockerIssueIds,
++          },
+         });
+         materialized.push({
+           effectKind: isCompletedChildParent
