@@ -5,6 +5,7 @@ from typing import Any
 from unittest.mock import Mock
 
 import pytest
+from markdown_it import MarkdownIt
 
 from control_plane.sandbox import forge, sync_join, sync_review, team
 from control_plane.sandbox.handoff import BASE_REF, git, seed
@@ -192,6 +193,124 @@ def test_a_moved_main_replaces_the_stale_join(world):
     assert [pull["state"] for pull in world.forge.api.pulls] == ["closed", "open"]
     assert result["number"] == 2
     assert "late.txt" in result["report"]
+
+
+def stale_join(world):
+    """A proposed join that a later sandbox merge has made obsolete."""
+    world.merged_in_sandbox({"app.txt": "two\n"}, "Agent work")
+    head = world.commit(world.owner, {"app.txt": "two\n", "n": "n\n"}, "Cleaned up")
+    world.sync(head)
+    world.merged_in_sandbox({"late.txt": "late\n"}, "Merged while waiting")
+    return head
+
+
+def states(world):
+    return [pull["state"] for pull in world.forge.api.pulls]
+
+
+@pytest.mark.parametrize(
+    ("failing", "left"), [(None, ["open"]), ("PATCH", ["open", "open"])]
+)
+def test_a_failed_replacement_never_leaves_no_pull_request(
+    world, monkeypatch, failing, left
+):
+    head = stale_join(world)
+    call = world.forge.api.call
+
+    def fail(path, body=None, *, method=None, form=False):
+        if method == failing:  # None is the creating call, "PATCH" the closing one
+            raise RuntimeError("injected")
+        return call(path, body, method=method, form=form)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(world.forge.api, "call", fail)
+        with pytest.raises(RuntimeError, match="injected"):
+            world.sync(head, pending=head)
+
+    assert states(world) == left
+    assert world.sync(head, pending=head)["number"] == 2
+    assert states(world) == ["closed", "open"]
+
+
+@pytest.mark.parametrize("suffix", ["not-a-sha", "A" * 40, "1" * 39, "1" * 40])
+def test_only_campo_pull_requests_are_closed(world, suffix):
+    head = stale_join(world)
+    other = {
+        "number": 2,
+        "state": "open",
+        "merged": False,
+        # Even a well-formed name is someone else's when the commit isn't the join.
+        "head": {"ref": f"campo-sync/{head}-join-{suffix}", "sha": world.main()},
+        "base": {"ref": "main"},
+    }
+    world.forge.api.pulls.append(other)
+
+    world.sync(head, pending=head)
+
+    assert states(world) == ["closed", "open", "open"]
+
+
+def test_a_join_replaces_the_fast_forward_that_no_longer_applies(world):
+    head = world.commit(world.owner, {"app.txt": "two\n"}, "Owner work")
+    world.sync(head)
+    world.merged_in_sandbox({"late.txt": "late\n"}, "Merged while waiting")
+
+    world.sync(head, pending=head)
+
+    assert states(world) == ["closed", "open"]
+
+
+def test_hostile_names_and_subjects_stay_literal_on_one_row(world):
+    subject = "Sandbox\x0bInjected\r# Heading <b>x</b> [link](http://x.invalid) `tick`"
+    name = "a\n\n# Title [y](z).txt"
+    world.merged_in_sandbox({name: "x\n"}, subject)
+    head = world.commit(world.owner, {"app.txt": "owner\n"}, "Owner edit")
+
+    report = world.sync(head)["report"]
+
+    tokens = MarkdownIt().parse(report)
+    code = "".join(t.content for t in tokens if t.type == "code_block")
+    prose = "".join(t.content for t in tokens if t.type == "inline")
+    rows = code.splitlines()
+    assert len(rows) == 2  # one file, one commit
+    assert rows[0] == f"{name!r} (added in the sandbox, missing)"
+    assert "Sandbox\\x0bInjected\\r# Heading <b>x</b>" in rows[1]
+    assert "Injected" not in prose
+    assert "Title" not in prose
+    assert {t.type for t in tokens} <= {
+        "paragraph_open",
+        "inline",
+        "paragraph_close",
+        "code_block",
+    }
+
+
+def test_files_past_the_cap_still_count_and_bring_their_commits(world):
+    many = {f"f{number:03}": "x\n" for number in range(sync_join.SHOWN)}
+    world.merged_in_sandbox(many, "First batch")
+    world.merged_in_sandbox({"zzz": "x\n"}, "Only past the cap")
+    head = world.commit(world.owner, {"app.txt": "owner\n"}, "Owner edit")
+
+    report = world.sync(head)["report"]
+
+    assert f"in {sync_join.SHOWN + 1} file(s)" in report
+    assert "and 1 more" in report
+    assert "zzz (" not in report
+    assert "Only past the cap" in report
+    assert "full file diff" in report
+
+
+@pytest.mark.parametrize("which", [0, 1])
+def test_each_cut_list_says_how_much_it_leaves_out(which):
+    lists = [["file"], ["commit"]]
+    lists[which] = [f"row{number}" for number in range(sync_join.SHOWN + 3)]
+
+    report = sync_join.describe(*lists)
+
+    assert "and 3 more" in report
+    assert f"row{sync_join.SHOWN - 1}\n" in report
+    assert f"row{sync_join.SHOWN}\n" not in report
+    assert "full file diff" in report
 
 
 def test_a_closed_join_stays_closed(world):

@@ -7,6 +7,7 @@ forced push. Anything only the sandbox has would leave main's content, so it's l
 the command output, the pull request and the review task before anyone approves.
 """
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +15,11 @@ from control_plane.sandbox.forge_repo import Repository
 from control_plane.sandbox.handoff import git, oid
 
 MAIN_REF = "refs/campo/forgejo-main"
+# The report goes to a terminal, a pull request and a review task, so each list stops
+# here to stay readable. Only the listing is cut: the file count stays complete, and
+# describe() says how many rows it leaves out. Test both lists past it before changing.
 SHOWN = 200
+PATHS_PER_LOG = 200  # keeps each `git log` command line short
 
 
 def branch_name(head: str, main: str | None = None) -> str:
@@ -25,15 +30,11 @@ def branch_name(head: str, main: str | None = None) -> str:
 
 def sync_pulls(repository: Repository, head: str) -> list[dict[str, Any]]:
     """Every pull request that proposes this revision, joined or not."""
-    exact = branch_name(head)
+    branches = re.compile(re.escape(branch_name(head)) + "(-join-[0-9a-f]{40})?")
     return [
         row
         for row in repository.pages("/pulls?state=all")
-        if row["base"]["ref"] == "main"
-        and (
-            row["head"]["ref"] == exact
-            or row["head"]["ref"].startswith(exact + "-join-")
-        )
+        if row["base"]["ref"] == "main" and branches.fullmatch(row["head"]["ref"])
     ]
 
 
@@ -100,22 +101,42 @@ def lacking(scratch: Path, main: str, head: str) -> tuple[list[str], list[str]]:
     changes |= {path: "changed differently on both sides" for path in conflicts if path}
     if not changes:
         return [], []
-    commits = git(
-        scratch,
-        "--literal-pathspecs",
-        "log",
-        "--no-merges",
-        "--format=%h %s",
-        f"{head}..{main}",
-        "--",
-        *sorted(changes)[:SHOWN],
+    # Every changed file counts here, including those the report won't list.
+    paths, touched = sorted(changes), set[str]()
+    for start in range(0, len(paths), PATHS_PER_LOG):
+        found = git(
+            scratch,
+            "--literal-pathspecs",
+            "log",
+            "--no-merges",
+            "--format=%H",
+            f"{head}..{main}",
+            "--",
+            *paths[start : start + PATHS_PER_LOG],
+        )
+        touched.update(found.split())
+    # A subject can hold characters that splitlines() breaks on, so split on NUL.
+    records = (
+        git(
+            scratch,
+            "log",
+            "--no-walk=sorted",
+            "--stdin",
+            "-z",
+            "--format=%h %s",
+            message="".join(f"{found}\n" for found in sorted(touched)),
+            raw=True,
+        )
+        if touched  # with no revision, git log would list HEAD
+        else ""
     )
     files = [f"{printable(path)} ({kind})" for path, kind in sorted(changes.items())]
-    return files, [printable(line) for line in commits.splitlines()]
+    return files, [printable(record) for record in records.split("\0") if record]
 
 
 def printable(text: str) -> str:
-    # Names and subjects reach a terminal and Markdown; keep each on its own line.
+    # Names and subjects reach a terminal and Markdown. describe() puts each in an
+    # indented code block, where Markdown is literal as long as it stays on one line.
     return text if text.isprintable() else repr(text)
 
 
@@ -127,11 +148,18 @@ def describe(files: list[str], commits: list[str]) -> str:
         more = [f"and {len(rows) - SHOWN} more"] if len(rows) > SHOWN else []
         return "".join(f"\n    {row}" for row in rows[:SHOWN] + more)
 
+    cut = max(len(files), len(commits)) > SHOWN
+    note = (
+        f"Each list stops at {SHOWN} rows. Before approving, check the pull "
+        "request's full file diff.\n\n"
+        if cut
+        else ""
+    )
     return (
         f"The incoming content lacks sandbox changes in {len(files)} file(s). "
         "Merging removes them from main's content (the commits stay in history):\n"
         f"{block(files)}\n\nSandbox commits that touched these files:\n"
-        f"{block(commits)}\n\n"
+        f"{block(commits)}\n\n{note}"
         "To keep them, close the pull request, export them with "
         "`campo sandbox repo export`, bring them into your checkout and sync from there."
     )
@@ -157,9 +185,26 @@ def commit(scratch: Path, main: str, head: str) -> str:
     )
 
 
-def close_replaced(repository: Repository, rows: list[dict[str, Any]]) -> None:
+def close_replaced(
+    repository: Repository,
+    scratch: Path,
+    rows: list[dict[str, Any]],
+    branch: str,
+    head: str,
+) -> None:
+    """Close Campo's other open pull requests for head, now that branch has one.
+
+    A branch name alone proves nothing: the commit must be the one Campo would propose
+    there. If closing fails, the next sync tries again.
+    """
+    exact = branch_name(head)
     for row in rows:
-        if row["state"] == "open":
+        ref = row["head"]["ref"]
+        if row["state"] != "open" or ref == branch:
+            continue
+        main = ref.removeprefix(f"{exact}-join-")
+        proposed = head if ref == exact else commit(scratch, main, head)
+        if row["head"]["sha"] == proposed:
             repository.api.call(
                 f"{repository.route}/pulls/{row['number']}",
                 {"state": "closed"},
@@ -175,7 +220,6 @@ def propose(
     rows = sync_pulls(repository, head)
     pull = preferred([row for row in rows if row["head"]["ref"] == branch])
     if pull is None:
-        close_replaced(repository, rows)
         joined = commit(scratch, main, head)
         git(
             scratch,
@@ -199,8 +243,10 @@ def propose(
                 ),
             },
         )
-    elif pull["state"] == "open":
+    if pull["state"] == "open":
+        # Close the old ones only once the replacement exists and checks out.
         verify(repository, scratch, pull, main, head)
+        close_replaced(repository, scratch, rows, branch, head)
     return pull
 
 
