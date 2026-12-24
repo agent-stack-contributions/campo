@@ -43,11 +43,17 @@ def test_every_resolved_blocker_wake_can_reach_the_chat() -> None:
         assert f'"{source}"' in summary
 
 
+def test_merging_uses_the_same_sender_list() -> None:
+    merge = added_lines("server/src/services/heartbeat/run-preparation.ts")
+    assert "isBlockersResolvedWakeContext(incoming)" in merge
+
+
 def test_reply_needs_the_server_record_and_no_board_comment() -> None:
     issues = added_lines("server/src/services/issues.ts")
     assert "if (!blockerWake) return emptyChatResolution();" in issues
     assert 'eq(agentWakeupRequests.source, "automation")' in issues
-    assert "mergedCommentIds.every((id) => fromChat.has(id))" in issues
+    # Both paths use the check: a finished subtask and a resolved blocker.
+    assert issues.count("await mergedCommentsCameFromChat(") == 2
 
 
 def test_patch_ships_its_database_tests() -> None:
@@ -57,5 +63,6 @@ def test_patch_ships_its_database_tests() -> None:
         "answers once when both wakes arrive during the parent's turn",
         "starts no second turn when the parent is already %s",
         "keeps the answer to a merged Board comment out of the chat",
+        "publishes nothing when a Board comment joins a %s that comes %s",
     ):
         assert name in tests

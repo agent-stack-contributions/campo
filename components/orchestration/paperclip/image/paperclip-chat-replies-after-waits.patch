@@ -1,9 +1,9 @@
 diff --git a/server/src/__tests__/heartbeat-chat-followup.test.ts b/server/src/__tests__/heartbeat-chat-followup.test.ts
 new file mode 100644
-index 0000000..4cb427e
+index 0000000..7308563
 --- /dev/null
 +++ b/server/src/__tests__/heartbeat-chat-followup.test.ts
-@@ -0,0 +1,482 @@
+@@ -0,0 +1,523 @@
 +import { randomUUID } from "node:crypto";
 +import {
 +  agents,
@@ -468,6 +468,47 @@ index 0000000..4cb427e
 +      expect(await bindingsOf(f, chatOnly)).toHaveLength(1);
 +    });
 +
++    // Both wakes land in one follow-up turn, whichever comes first.
++    const systemWakes = {
++      "subtask completion": (f: Seed) => childWake(f.parent.id, f.child.id),
++      "resolved blocker": (f: Seed) =>
++        blockerWake(f.parent.id, f.child.id, "issue.blockers_resolved"),
++    };
++    it.each([
++      ["subtask completion", "first"],
++      ["subtask completion", "last"],
++      ["resolved blocker", "first"],
++      ["resolved blocker", "last"],
++    ] as const)("publishes nothing when a Board comment joins a %s that comes %s", async (kind, position) => {
++      const f = await seedParent("in_progress");
++      const { userId } = await seedChatOriginForIssue(f);
++      await turnWith(f, "in_progress", async () => {
++        const [comment] = await db.insert(issueComments).values({
++          companyId: f.company.id, issueId: f.parent.id, authorType: "user",
++          authorUserId: userId, body: "Private question on the Board",
++        }).returning();
++        const sendSystem = () => hb.wakeup(f.lead.id, systemWakes[kind](f));
++        const sendBoard = () => hb.wakeup(f.lead.id, {
++          source: "automation", triggerDetail: "system", reason: "issue_commented",
++          payload: { issueId: f.parent.id, commentId: comment!.id },
++          requestedByActorType: "user", requestedByActorId: userId,
++          contextSnapshot: {
++            issueId: f.parent.id, taskId: f.parent.id, commentId: comment!.id,
++            wakeCommentId: comment!.id, source: "issue.comment", wakeReason: "issue_commented",
++          },
++        });
++        for (const send of position === "first" ? [sendSystem, sendBoard] : [sendBoard, sendSystem]) {
++          await send();
++        }
++      });
++      expect(agentTurn).toHaveBeenCalledTimes(2);
++      const [followup] = (await db.select().from(heartbeatRuns)
++        .where(eq(heartbeatRuns.companyId, f.company.id))
++        .orderBy(asc(heartbeatRuns.createdAt))).slice(-1);
++      expect(followup!.contextSnapshot).toMatchObject({ wakeCommentIds: [expect.any(String)] });
++      expect(await chatReplies(f)).toEqual([]);
++    }, 45_000);
++
 +    it("stops when the bot moved to another agent or the chat was closed", async () => {
 +      const f = await seedParent();
 +      const { endpointId, conversationId } = await seedChatOriginForIssue(f);
@@ -598,24 +639,46 @@ index bb33a42..e09430e 100644
            issueId && externalChatPresentationCandidate
              ? await resolveChatRunPresentationAuthorizationReason(db, {
 diff --git a/server/src/services/heartbeat/run-preparation.ts b/server/src/services/heartbeat/run-preparation.ts
-index 2ad93e8..96867cc 100644
+index 2ad93e8..ba6e8d6 100644
 --- a/server/src/services/heartbeat/run-preparation.ts
 +++ b/server/src/services/heartbeat/run-preparation.ts
-@@ -1862,9 +1862,9 @@ export function mergeCoalescedContextSnapshot(
+@@ -113,6 +113,7 @@ import {
+   isUuidLike,
+ } from "@paperclipai/shared";
+ import { evaluateCodexCredentialReadiness } from "@paperclipai/adapter-codex-local/server";
++import { isBlockersResolvedWakeContext } from "../heartbeat-run-summary.js";
+ import type { TrustPresetResolution } from "../trust-preset-resolver.js";
+ 
+ const EXTERNAL_ATTACHMENT_OMISSIONS_KEY = "externalAttachmentOmissions";
+@@ -1860,11 +1861,9 @@ export function mergeCoalescedContextSnapshot(
+   // can still prove its external conversation route while retaining all child
+   // and blocker metadata for the agent. Unrelated or comment-bearing wakes do
    // not qualify and keep normal replacement semantics.
-   // Paperclip emits `issue_blockers_resolved` wakes under either `issue.update`
-   // or `issue.blockers_resolved` depending on the call path, so coalescing
+-  // Paperclip emits `issue_blockers_resolved` wakes under either `issue.update`
+-  // or `issue.blockers_resolved` depending on the call path, so coalescing
 -  // accepts both when `resolvedBlockerIssueId` is present. Deferred blocker
 -  // runs stay excluded from `resolveChatOriginPublicationBindings` because an
 -  // unblocked peer dependency is not a direct child subtask of the chat turn.
-+  // accepts both when `resolvedBlockerIssueId` is present. A blocker wake that
-+  // starts its own run instead proves its chat origin in
-+  // `resolveChatOriginPublicationBindings`.
++  // `isBlockersResolvedWakeContext` lists every sender of
++  // `issue_blockers_resolved`. A blocker wake that starts its own run instead
++  // proves its chat origin in `resolveChatOriginPublicationBindings`.
    const isPreservedControlFlowWake =
      !incomingHasComment &&
      ((incomingSource === "native_status_decision" &&
+@@ -1876,10 +1875,7 @@ export function mergeCoalescedContextSnapshot(
+       (incomingSource === "issue.child_blocked" &&
+         readNonEmptyString(incoming.wakeReason) === "issue_child_blocked" &&
+         readNonEmptyString(incoming.blockedChildIssueId) !== null) ||
+-      ((incomingSource === "issue.update" ||
+-        incomingSource === "issue.blockers_resolved") &&
+-        readNonEmptyString(incoming.wakeReason) === "issue_blockers_resolved" &&
+-        readNonEmptyString(incoming.resolvedBlockerIssueId) !== null));
++      isBlockersResolvedWakeContext(incoming));
+   const preservesExternalChatOrigin =
+     existingSource?.startsWith("chat:") === true &&
+     sameIssueId &&
 diff --git a/server/src/services/issues.ts b/server/src/services/issues.ts
-index 4056ff6..7b65841 100644
+index 4056ff6..fa0bd43 100644
 --- a/server/src/services/issues.ts
 +++ b/server/src/services/issues.ts
 @@ -167,6 +167,7 @@ import {
@@ -626,7 +689,59 @@ index 4056ff6..7b65841 100644
    isDispositionRepairWakeContext,
    isExternalChatPresentationContext,
    isMonitorRecoveryWakeContext,
-@@ -1902,6 +1903,98 @@ async function resolveChatOriginPublicationBindingsDetailedInternal(
+@@ -756,6 +757,41 @@ function readChatWakeCommentIds(
+   return ids;
+ }
+ 
++/**
++ * A comment can be merged into a wake that Paperclip sends itself, so one turn
++ * answers both. Publish that answer only if every merged comment came from this
++ * task's chat; the answer to a Board comment stays private.
++ */
++async function mergedCommentsCameFromChat(
++  dbOrTx: any,
++  companyId: string,
++  issueId: string,
++  contextSnapshot: Record<string, unknown>,
++): Promise<boolean> {
++  const commentIds = readChatWakeCommentIds(contextSnapshot);
++  if (commentIds.length === 0) return true;
++  const chatComments: Array<{ commentId: string | null }> = await dbOrTx
++    .select({ commentId: chatMessageLinks.commentId })
++    .from(chatMessageLinks)
++    .innerJoin(
++      chatConversations,
++      and(
++        eq(chatConversations.id, chatMessageLinks.conversationId),
++        eq(chatConversations.companyId, companyId),
++        eq(chatConversations.issueId, issueId),
++      ),
++    )
++    .where(
++      and(
++        eq(chatMessageLinks.companyId, companyId),
++        eq(chatMessageLinks.direction, "inbound"),
++        inArray(chatMessageLinks.commentId, commentIds),
++      ),
++    );
++  const fromChat = new Set(chatComments.map((row) => row.commentId));
++  return commentIds.every((id) => fromChat.has(id));
++}
++
+ /** A close retires its admitted sources, not every future source in a reusable
+  * provider thread. This exception requires a complete, independently admitted
+  * fresh batch; active state or copied run context alone never crosses a close.
+@@ -1696,6 +1732,9 @@ async function resolveChatOriginPublicationBindingsDetailedInternal(
+         )
+         .limit(1);
+       if (!childWake) return emptyChatResolution();
++      if (!(await mergedCommentsCameFromChat(dbOrTx, companyId, issueId, snapshot))) {
++        return emptyChatResolution();
++      }
+       // Do not filter on the child's *current* status or `blockedTransitionAt`:
+       // a coordinator may legitimately reopen a completed child or unblock a
+       // blocked child (clearing `blockedTransitionAt`) during the same turn
+@@ -1902,6 +1941,74 @@ async function resolveChatOriginPublicationBindingsDetailedInternal(
        }
        return emptyChatResolution();
      }
@@ -669,32 +784,8 @@ index 4056ff6..7b65841 100644
 +        )
 +        .limit(1);
 +      if (!blockerWake) return emptyChatResolution();
-+      // A comment can be merged into this wake. Its answer belongs in the chat
-+      // only if the comment came from there; a Board comment stays private.
-+      const mergedCommentIds = [...new Set(readChatWakeCommentIds(snapshot))];
-+      if (mergedCommentIds.length > 0) {
-+        const chatComments: Array<{ commentId: string | null }> = await dbOrTx
-+          .select({ commentId: chatMessageLinks.commentId })
-+          .from(chatMessageLinks)
-+          .innerJoin(
-+            chatConversations,
-+            and(
-+              eq(chatConversations.id, chatMessageLinks.conversationId),
-+              eq(chatConversations.companyId, companyId),
-+              eq(chatConversations.issueId, issueId),
-+            ),
-+          )
-+          .where(
-+            and(
-+              eq(chatMessageLinks.companyId, companyId),
-+              eq(chatMessageLinks.direction, "inbound"),
-+              inArray(chatMessageLinks.commentId, mergedCommentIds),
-+            ),
-+          );
-+        const fromChat = new Set(chatComments.map((row) => row.commentId));
-+        if (!mergedCommentIds.every((id) => fromChat.has(id))) {
-+          return emptyChatResolution();
-+        }
++      if (!(await mergedCommentsCameFromChat(dbOrTx, companyId, issueId, snapshot))) {
++        return emptyChatResolution();
 +      }
 +      const workflowOrigin = await resolveWorkflowChatOriginRun(dbOrTx, {
 +        companyId,

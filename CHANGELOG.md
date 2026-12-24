@@ -9,7 +9,8 @@ The owner must approve the first public release.
   asked again. The answer to a comment written on the Board stays out of the chat.
 - Tell a lead when a subtask finishes during the lead's own turn. Before, Paperclip
   merged that news into the running turn, which never saw it, so the task could stop
-  without an answer. The extra turn doesn't start if the lead has closed the task.
+  without an answer. The extra turn doesn't start if the lead has closed the task. If a
+  Board comment joins that turn, the answer stays out of the chat.
 - Show agents whether their own Zulip reports arrived. When an agent reads its own task
   comments, Paperclip adds `chatDelivery` with the status, message ID and link. Before,
   agents couldn't check this and left tasks blocked. Other agents don't see it.
