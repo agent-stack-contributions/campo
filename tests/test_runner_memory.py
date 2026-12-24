@@ -370,6 +370,25 @@ def test_a_failed_destroy_keeps_the_inputs(world, monkeypatch):
     assert runner_memory.load(lab) is not None
 
 
+def test_a_destroy_that_fails_after_removal_stays_destroyed(world, monkeypatch):
+    lab, args, events = world
+    runner_memory.dispatch(lab, args)
+
+    def remove_then_fail(_lab, _args):
+        runner_vm.destroy(_lab, runner_vm.directory(_lab), withdraw=False)
+        raise RuntimeError("unregister failed")
+
+    monkeypatch.setattr(runner_vm, "dispatch", remove_then_fail)
+    with pytest.raises(RuntimeError, match="unregister failed"):
+        runner_memory.dispatch(lab, argparse.Namespace(runner_action="destroy"))
+    assert runner_memory.load(lab) is None
+    events.clear()
+    stub_upgrade(monkeypatch, lab, events)
+    lifecycle.apply(lab, Path("sandbox.yml"))
+    assert events == ["snapshot", "activate"]
+    assert not runner_vm.exists(lab)
+
+
 @pytest.mark.parametrize("through", ["create", "apply"])
 def test_unsaved_inputs_only_warn(world, monkeypatch, capsys, through):
     lab, args, events = world

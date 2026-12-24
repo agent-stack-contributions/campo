@@ -1345,8 +1345,10 @@ again. The error says so and gives the `runner create` command. When an update i
 unfinished, run `recover` first.
 
 Destroy the Runner VM before the sandbox. `destroy` also forgets the inputs, so `apply`
-won't create it again. If `destroy` stops with an error, Campo keeps the inputs, so run
-it again before the next `apply`:
+won't create it again. If `destroy` fails and the VM remains, Campo keeps the inputs, so
+run it again before the next `apply`. If it fails after removing the VM, Campo forgets
+the inputs, but the registrations or tokens can remain. To delete them, run
+`runner create`, then `destroy` again:
 
 ```sh
 ./campo sandbox runner destroy work             # stop the VM, delete registrations

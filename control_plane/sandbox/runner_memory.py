@@ -283,12 +283,18 @@ def dispatch(lab: "Sandbox", args: argparse.Namespace) -> None:
     if args.runner_action == "destroy" and (
         lab.state.is_file() and lab.read().get("instance_id") and path(lab).is_file()
     ):
-        if runner_vm.directory(lab).is_dir():
-            # Keep the inputs if this fails: apply may still have a VM to replace.
-            runner_vm.dispatch(lab, args)
-        else:
+        if not runner_vm.directory(lab).is_dir():
             print("Forgot the Runner inputs; apply won't create a Runner VM.")
-        # An explicit destroy means the operator doesn't want apply to bring it back.
+            forget(lab)
+            return
+        try:
+            runner_vm.dispatch(lab, args)
+        except BaseException:
+            # Once the VM is gone, apply must not bring it back, even if deleting
+            # its registrations failed. While it remains, apply may replace it.
+            if not runner_vm.exists(lab):
+                forget(lab)
+            raise
         forget(lab)
         return
     runner_vm.dispatch(lab, args)
