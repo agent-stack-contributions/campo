@@ -4,6 +4,9 @@
 
 The owner must approve the first public release.
 
+- Enable role-scoped Paperclip MCP tools by default whenever a connected-host Hermes
+  profile declares a `paperclip` block. Set `mcp_enabled: false` to opt out, or when
+  defining a custom `mcp_servers.paperclip` entry.
 - Turn on the connected-host pull-request review sync timer automatically when your
   config sets a Git repository, Paperclip `company_id`, and `project_id` (set
   `delivery.enabled: false` to opt out). Generate a default `routing.json`, pass
