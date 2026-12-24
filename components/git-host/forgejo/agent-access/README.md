@@ -10,10 +10,16 @@ Use a private Forgejo organization repository with a protected main branch. Crea
 teams for this repository. Disable access to all repositories and permission to create
 organization repositories.
 
-| Role      | Team permission | Code  | Pull requests |
-| --------- | --------------- | ----- | ------------- |
-| Developer | Write           | Write | Write         |
-| Reviewer  | Read            | Read  | Write         |
+| Role      | Team permission | Code  | Pull requests | Actions |
+| --------- | --------------- | ----- | ------------- | ------- |
+| Developer | Write           | Write | Write         | Read    |
+| Reviewer  | Read            | Read  | Write         | Read    |
+
+Apply sets the two managed teams' `units_map` to exactly the table above, so a
+team still missing `repo.actions` is repaired on the next apply. A team granting
+more than the table -- an extra unit or a higher level -- stops apply with an
+error instead of being downgraded. Actions is read-only, on the approved
+repository only.
 
 Use dedicated teams. A team already managed by the static delivery recipe rejects
 members outside its configured list. Forgejo combines access from all teams, so keep the

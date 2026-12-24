@@ -15,9 +15,12 @@ else:
     Refusal = import_module(f"{_prefix}policy").Refusal
 
 UNITS = {
-    "developer": {"repo.code": "write", "repo.pulls": "write"},
-    "reviewer": {"repo.code": "read", "repo.pulls": "write"},
+    "developer": {"repo.code": "write", "repo.pulls": "write", "repo.actions": "read"},
+    "reviewer": {"repo.code": "read", "repo.pulls": "write", "repo.actions": "read"},
 }
+# Forgejo unit access levels, lowest to highest. Only used to tell a
+# team that grants less than UNITS from one that grants more.
+_UNIT_LEVELS = {"none": 0, "read": 1, "write": 2, "admin": 3}
 KEY = "CAMPO_FORGEJO_TOKEN"
 # Both roles comment on pull requests, so both need write:issue. The team's units
 # still cap what each role can do: a reviewer's token can't push code.
@@ -39,24 +42,48 @@ def team_map(reconciler: "Reconciler") -> dict[str, dict[str, int]]:
     return e.teams if e.version == 2 else {e.repository: {e.role: e.team}}
 
 
-def check_teams(reconciler: "Reconciler") -> None:
-    for repository, roles in team_map(reconciler).items():
-        for role, team_id in roles.items():
-            path = f"/api/v1/teams/{team_id}"
-            _, team = reconciler.forge.call("GET", path)
-            repos = list(reconciler.forge.pages(path + "/repos"))
-            if (
-                team.get("permission") != UNITS[role]["repo.code"]
-                or team.get("units_map") != UNITS[role]
-                or team.get("includes_all_repositories") is not False
-                or team.get("can_create_org_repo") is not False
-                or len(repos) != 1
-                or repos[0]["full_name"] != repository
-                or repos[0]["private"] is not True
-            ):
-                raise Refusal(
-                    "Forgejo team does not match approved repository and role"
-                )
+def _team_state(
+    reconciler: "Reconciler", repository: str, role: str, team_id: int
+) -> tuple[str, dict[str, Any]]:
+    """Fetch a managed team and validate everything except its units.
+
+    The repo list, permission, and flags are never repaired by apply: a
+    mismatch means the team is not the approved one for this role.
+    """
+    path = f"/api/v1/teams/{team_id}"
+    _, team = reconciler.forge.call("GET", path)
+    repos = list(reconciler.forge.pages(path + "/repos"))
+    if (
+        team.get("permission") != UNITS[role]["repo.code"]
+        or team.get("includes_all_repositories") is not False
+        or team.get("can_create_org_repo") is not False
+        or len(repos) != 1
+        or repos[0]["full_name"] != repository
+        or repos[0]["private"] is not True
+    ):
+        raise Refusal("Forgejo team does not match approved repository and role")
+    return path, team
+
+
+def _units_grant_less(live: Any, desired: dict[str, str]) -> bool:
+    """True only when every live unit is listed and no higher than desired.
+
+    A missing unit counts as "none". An unlisted unit, a higher level, or
+    an unknown level is more (or unknowable) access, not less.
+    """
+    if not isinstance(live, dict):
+        return False
+    if any(
+        key not in desired or level not in _UNIT_LEVELS for key, level in live.items()
+    ):
+        return False
+    return all(
+        _UNIT_LEVELS[live.get(key, "none")] <= _UNIT_LEVELS[level]
+        for key, level in desired.items()
+    )
+
+
+def _check_negative_probe(reconciler: "Reconciler") -> None:
     if reconciler.e.version == 2:
         _, probe = reconciler.forge.call(
             "GET", "/api/v1/repos/" + reconciler.e.negative[-1]
@@ -66,6 +93,48 @@ def check_teams(reconciler: "Reconciler") -> None:
             or probe.get("full_name") != reconciler.e.negative[-1]
         ):
             raise Refusal("Negative probe must be an existing private repository")
+
+
+def check_teams(reconciler: "Reconciler") -> None:
+    """Read-only check: every managed team must already match UNITS exactly."""
+    for repository, roles in team_map(reconciler).items():
+        for role, team_id in roles.items():
+            _, team = _team_state(reconciler, repository, role, team_id)
+            if team.get("units_map") != UNITS[role]:
+                raise Refusal(
+                    "Forgejo team does not match approved repository and role"
+                )
+    _check_negative_probe(reconciler)
+
+
+def sync_teams(reconciler: "Reconciler") -> None:
+    """Bring the two managed teams in line with UNITS during apply.
+
+    Only teams named in the approved policy are touched, and only their
+    units_map, set to exactly UNITS. A team granting less than UNITS
+    (for example one still missing repo.actions) is repaired and then
+    re-read. A team granting more than UNITS -- an unlisted unit or a
+    higher level -- stops apply with an error instead of being quietly
+    downgraded, as check_teams() always has.
+    """
+    for repository, roles in team_map(reconciler).items():
+        for role, team_id in roles.items():
+            path, team = _team_state(reconciler, repository, role, team_id)
+            if team.get("units_map") == UNITS[role]:
+                continue
+            if not _units_grant_less(team.get("units_map"), UNITS[role]):
+                raise Refusal(
+                    "Forgejo team does not match approved repository and role"
+                )
+            reconciler.forge.call(
+                "PATCH", path, {"units_map": dict(UNITS[role])}, ok=(200,)
+            )
+            _, team = reconciler.forge.call("GET", path)
+            if team.get("units_map") != UNITS[role]:
+                raise Refusal(
+                    "Forgejo team does not match approved repository and role"
+                )
+    _check_negative_probe(reconciler)
 
 
 def managed_tokens(reconciler: "Reconciler") -> list[dict[str, Any]]:
@@ -170,7 +239,7 @@ def enroll(
     repair_only: bool = False,
 ) -> None:
     e = reconciler.e
-    check_teams(reconciler)
+    sync_teams(reconciler)
     if repair_only:
         check_repair_grant(reconciler)
     elif not expected(reconciler):

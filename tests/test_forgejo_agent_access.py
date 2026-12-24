@@ -46,6 +46,13 @@ class Fixture:
             "1": ("fixture-org/project", "write"),
             "2": ("fixture-org/project", "read"),
         }
+        # Live teams as they stood before repo.actions: read was granted.
+        # Apply must repair these, and a second apply must not touch them.
+        self.team_units = {
+            "1": {"repo.code": "write", "repo.pulls": "write"},
+            "2": {"repo.code": "read", "repo.pulls": "write"},
+        }
+        self.team_patches = []
         self._extra = {
             "drift": False,
             "scopes": list(MODULE["SCOPES"]),
@@ -154,30 +161,38 @@ class Fixture:
         if path == "/repos/fixture-org/probe":
             return 200, {"full_name": "fixture-org/probe", "private": True}
         if path.startswith("/teams/"):
-            _, _, team, *parts = path.split("/")
-            repository, permission = self.teams[team]
-            if not parts:
-                return 200, {
-                    "permission": permission,
-                    "includes_all_repositories": self.drift,
-                    "can_create_org_repo": False,
-                    "units_map": {"repo.code": permission, "repo.pulls": "write"},
-                }
-            if parts[0].startswith("repos?"):
-                return 200, (
-                    [{"full_name": repository, "private": True}]
-                    if path.endswith("page=1")
-                    else []
-                )
-            if parts[0] == "members":
-                member = (team, parts[1])
-                if method == "PUT":
-                    self.members.add(member)
-                    return 204, None
-                if method == "DELETE":
-                    self.members.discard(member)
-                    return 204, None
-                return (200, {}) if member in self.members else (404, {})
+            return self._team(method, path, data)
+        return 404, {}
+
+    def _team(self, method, path, data):
+        _, _, team, *parts = path.split("/")
+        repository, permission = self.teams[team]
+        if not parts:
+            if method == "PATCH":
+                self.team_patches.append((team, dict(data.get("units_map", {}))))
+                if data.get("units_map") is not None:
+                    self.team_units[team] = dict(data["units_map"])
+            return 200, {
+                "permission": permission,
+                "includes_all_repositories": self.drift,
+                "can_create_org_repo": False,
+                "units_map": dict(self.team_units.get(team, {})),
+            }
+        if parts[0].startswith("repos?"):
+            return 200, (
+                [{"full_name": repository, "private": True}]
+                if path.endswith("page=1")
+                else []
+            )
+        if parts[0] == "members":
+            member = (team, parts[1])
+            if method == "PUT":
+                self.members.add(member)
+                return 204, None
+            if method == "DELETE":
+                self.members.discard(member)
+                return 204, None
+            return (200, {}) if member in self.members else (404, {})
         return 404, {}
 
     def request(self, method, path, data, headers):
@@ -233,7 +248,7 @@ def service():
             if response is not None:
                 self.wfile.write(json.dumps(response).encode())
 
-        do_GET = do_POST = do_PUT = do_DELETE = dispatch
+        do_GET = do_POST = do_PUT = do_DELETE = do_PATCH = dispatch
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         thread = Thread(target=server.serve_forever)
@@ -372,6 +387,70 @@ def test_rejects_unapproved_project_profile_collision_and_team_drift(service):
     assert not fixture.accounts
     assert not fixture.members
     assert not fixture.tokens
+
+
+def test_apply_adds_repo_actions_read_only_and_only_once(service):
+    fixture, _ = service
+    dev = reconciler(service)
+    rev = reconciler(service, REVIEWER, "reviewer")
+    dev.enroll()
+    rev.enroll()
+    # Both managed teams, exactly UNITS -- nothing more, nothing else.
+    assert fixture.team_patches == [
+        ("1", {"repo.code": "write", "repo.pulls": "write", "repo.actions": "read"}),
+        ("2", {"repo.code": "read", "repo.pulls": "write", "repo.actions": "read"}),
+    ]
+    assert fixture.team_units["2"]["repo.code"] == "read"
+    # Already in line: a second apply is a no-op for team units.
+    dev.enroll()
+    rev.enroll()
+    assert len(fixture.team_patches) == 2
+
+
+def test_apply_does_not_touch_unmanaged_teams(service):
+    fixture, _ = service
+    fixture.teams["3"] = ("fixture-org/project", "read")
+    fixture.team_units["3"] = {"repo.code": "read", "repo.pulls": "read"}
+    reconciler(service).enroll()
+    assert [team for team, _ in fixture.team_patches] == ["1"]
+    assert fixture.team_units["3"] == {"repo.code": "read", "repo.pulls": "read"}
+
+
+@pytest.mark.parametrize(
+    "excess",
+    [
+        {"repo.code": "write", "repo.pulls": "write", "repo.actions": "write"},
+        {
+            "repo.code": "read",
+            "repo.pulls": "write",
+            "repo.actions": "read",
+            "repo.admin": "read",
+        },
+        {"repo.code": "write", "repo.pulls": "write", "repo.actions": "read"},
+    ],
+)
+def test_apply_refuses_team_granting_more_than_units(service, excess):
+    fixture, _ = service
+    # Reviewer team (2) with more than UNITS["reviewer"] allows.
+    fixture.team_units["2"] = dict(excess)
+    rev = reconciler(service, REVIEWER, "reviewer")
+    with pytest.raises(Refusal, match="approved repository"):
+        rev.enroll()
+    # No downgrade was attempted and no side effects followed.
+    assert fixture.team_patches == []
+    assert fixture.team_units["2"] == excess
+    assert not fixture.accounts
+    assert not fixture.members
+    assert not fixture.tokens
+
+
+def test_check_teams_still_refuses_pre_repair_units(service):
+    fixture, _ = service
+    dev = reconciler(service)
+    # The read-only --check path must not repair: missing repo.actions refuses.
+    with pytest.raises(Refusal, match="approved repository"):
+        dev.check_team()
+    assert fixture.team_patches == []
 
 
 def test_stale_capacity_socket_allows_direct_access(tmp_path, monkeypatch, capsys):
