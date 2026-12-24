@@ -1,9 +1,9 @@
 diff --git a/server/src/__tests__/heartbeat-chat-followup.test.ts b/server/src/__tests__/heartbeat-chat-followup.test.ts
 new file mode 100644
-index 0000000..7308563
+index 0000000..3ce4dac
 --- /dev/null
 +++ b/server/src/__tests__/heartbeat-chat-followup.test.ts
-@@ -0,0 +1,523 @@
+@@ -0,0 +1,593 @@
 +import { randomUUID } from "node:crypto";
 +import {
 +  agents,
@@ -29,7 +29,7 @@ index 0000000..7308563
 +  toolConnections,
 +  type Db,
 +} from "@paperclipai/db";
-+import { and, asc, eq } from "drizzle-orm";
++import { asc, desc, eq } from "drizzle-orm";
 +import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 +import {
 +  getEmbeddedPostgresTestSupport,
@@ -41,6 +41,7 @@ index 0000000..7308563
 +} from "../services/heartbeat-run-summary.js";
 +import {
 +  heartbeatService,
++  mergeCoalescedContextSnapshot,
 +  shouldQueueFollowupForRunningIssueWake,
 +} from "../services/heartbeat.js";
 +import { resolveChatOriginPublicationBindings } from "../services/issues.js";
@@ -101,9 +102,40 @@ index 0000000..7308563
 +    expect(isExternalChatPresentationContext(context, true)).toBe(true);
 +  });
 +
-+  it("ignores other sources and wakes without a blocker", () => {
-+    const context = blockerWake("task", "blocker", "made.up").contextSnapshot;
++  it("accepts the native runtime's resolved-blocker wake", () => {
++    const context = {
++      ...blockerWake("task", "blocker", "native_status_decision").contextSnapshot,
++      statusDecisionSource: "native_status_decision",
++    };
++    expect(isBlockersResolvedWakeContext(context)).toBe(true);
++    expect(isExternalChatPresentationContext(context, true)).toBe(true);
++  });
++
++  // No sender uses `issue.update` for this wake; see the list of sources.
++  it.each(["issue.update", "made.up"])("ignores a wake from %s", (source) => {
++    const context = blockerWake("task", "blocker", source).contextSnapshot;
 +    expect(isBlockersResolvedWakeContext(context)).toBe(false);
++    const merged = mergeCoalescedContextSnapshot(
++      { issueId: "task", source: "chat:zulip" },
++      context,
++    );
++    expect(merged.source).toBe(source);
++  });
++
++  it.each([
++    "issue.blockers_resolved",
++    "issue.blockers_restored",
++    "workspace.finalize",
++    "issue_graph_liveness.backstop",
++  ])("keeps the running chat turn's source when a wake from %s joins it", (source) => {
++    const merged = mergeCoalescedContextSnapshot(
++      { issueId: "task", source: "chat:zulip" },
++      blockerWake("task", "blocker", source).contextSnapshot,
++    );
++    expect(merged).toMatchObject({ source: "chat:zulip", resolvedBlockerIssueId: "blocker" });
++  });
++
++  it("ignores wakes without a blocker", () => {
 +    expect(
 +      isBlockersResolvedWakeContext({
 +        source: "issue.blockers_resolved",
@@ -399,17 +431,55 @@ index 0000000..7308563
 +      await settle();
 +    }
 +
-+    it("sends the reply of the periodic recovery wake to the chat, once", async () => {
++    it.each([
++      "issue_graph_liveness.backstop",
++      "workspace.finalize",
++    ] as const)("sends the reply of the recovery wake from %s to the chat, once", async (source) => {
 +      const f = await seedParent();
 +      const { conversationId } = await seedChatOriginForIssue(f);
 +      agentTurn.mockImplementation(async () => {
 +        await db.update(issues).set({ status: "done" }).where(eq(issues.id, f.parent.id));
 +        return says("Here is the final result.");
 +      });
-+      await hb.reconcileResolvedDependencyWakes({ companyId: f.company.id });
-+      await hb.reconcileResolvedDependencyWakes({ companyId: f.company.id });
++      // The finalizer passes `source` through the same function.
++      const recover = () =>
++        hb.reconcileResolvedDependencyWakes({ companyId: f.company.id, source } as never);
++      await recover();
++      await recover();
 +      await settle();
-+      await hb.reconcileResolvedDependencyWakes({ companyId: f.company.id });
++      await recover();
++      await settle();
++      const [run] = await db.select().from(heartbeatRuns)
++        .where(eq(heartbeatRuns.issueId, f.parent.id)).orderBy(desc(heartbeatRuns.createdAt)).limit(1);
++      expect(run!.contextSnapshot).toMatchObject({ source, resolvedBlockerIssueId: f.child.id });
++      expect(agentTurn).toHaveBeenCalledOnce();
++      expect(await chatReplies(f)).toEqual([expect.objectContaining({ conversationId })]);
++    }, 45_000);
++
++    it("sends the reply of the native runtime's wake to the chat, once", async () => {
++      const f = await seedParent();
++      const { conversationId } = await seedChatOriginForIssue(f);
++      agentTurn.mockImplementation(async () => {
++        await db.update(issues).set({ status: "done" }).where(eq(issues.id, f.parent.id));
++        return says("Here is the final result.");
++      });
++      // The row as the native runtime writes it; native-status-arbiter-corpus
++      // checks that shape against the real sender.
++      const wake = blockerWake(f.parent.id, f.child.id, "native_status_decision");
++      await db.insert(agentWakeupRequests).values({
++        companyId: f.company.id, agentId: f.lead.id, source: wake.source,
++        triggerDetail: wake.triggerDetail, reason: wake.reason, status: "queued",
++        requestedByActorType: "system", requestedByActorId: "native-status-committer",
++        idempotencyKey: "native-blocker-wake",
++        payload: {
++          ...wake.payload,
++          _paperclipWakeContext: {
++            ...wake.contextSnapshot, statusDecisionSource: "native_status_decision",
++          },
++        },
++      });
++      await hb.dispatchPendingNativeStatusWakeups({ companyId: f.company.id });
++      await hb.dispatchPendingNativeStatusWakeups({ companyId: f.company.id });
 +      await settle();
 +      expect(agentTurn).toHaveBeenCalledOnce();
 +      expect(await chatReplies(f)).toEqual([expect.objectContaining({ conversationId })]);
@@ -527,17 +597,90 @@ index 0000000..7308563
 +      expect(await bindingsOf(f, run)).toEqual([]);
 +    });
 +});
+diff --git a/server/src/__tests__/issue-comment-reopen-routes.test.ts b/server/src/__tests__/issue-comment-reopen-routes.test.ts
+index 42b1f4d..a438e04 100644
+--- a/server/src/__tests__/issue-comment-reopen-routes.test.ts
++++ b/server/src/__tests__/issue-comment-reopen-routes.test.ts
+@@ -3212,6 +3212,10 @@ describe("issue comment reopen routes", () => {
+             resolvedBlockerIssueId: issue.id,
+             blockerIssueIds: [issue.id],
+           }),
++          contextSnapshot: expect.objectContaining({
++            source: "issue.blockers_resolved",
++            resolvedBlockerIssueId: issue.id,
++          }),
+         }),
+       );
+     });
+diff --git a/server/src/__tests__/issue-dependency-wakeups-routes.test.ts b/server/src/__tests__/issue-dependency-wakeups-routes.test.ts
+index 769de2b..27e3ce4 100644
+--- a/server/src/__tests__/issue-dependency-wakeups-routes.test.ts
++++ b/server/src/__tests__/issue-dependency-wakeups-routes.test.ts
+@@ -243,6 +243,10 @@ describe("issue dependency wakeups in issue routes", () => {
+             issueId: "issue-2",
+             resolvedBlockerIssueId: "issue-1",
+           }),
++          contextSnapshot: expect.objectContaining({
++            source: "issue.blockers_resolved",
++            resolvedBlockerIssueId: "issue-1",
++          }),
+         }),
+       );
+     });
+diff --git a/server/src/__tests__/native-status-arbiter-corpus.test.ts b/server/src/__tests__/native-status-arbiter-corpus.test.ts
+index 246b4e1..aa37e98 100644
+--- a/server/src/__tests__/native-status-arbiter-corpus.test.ts
++++ b/server/src/__tests__/native-status-arbiter-corpus.test.ts
+@@ -16,6 +16,7 @@ import {
+   issueThreadInteractions,
+   issueRecoveryActions,
+   issueWorkProducts,
++  issueRelations,
+   issues,
+   nativeRunFinalizations,
+   nativeRunResults,
+@@ -2890,6 +2891,26 @@ describe("P6-31 Section 18.13 executable status-authority corpus", () => {
+     ]);
+   });
+ 
++  it("names the blocker in the context of a native resolved-blocker wake", async () => {
++    const template = corpus.fixtures.find((candidate) => candidate.mode === "native")!;
++    const fixture = { ...template, id: "native-blocker-wake", given: { ...template.given, priorIssueStatus: "in_progress" } };
++    const seeded = await seedFixture(fixture);
++    const [dependent] = await db.insert(issues).values({ companyId, title: "Waits for the native task",
++      status: "blocked", assigneeAgentId: agentId }).returning();
++    await db.insert(issueRelations).values({ companyId, issueId: seeded.issueId, relatedIssueId: dependent!.id, type: "blocks" });
++    await commitNativeStatusDecision({ db, companyId, issueId: seeded.issueId, runId: seeded.runId, assessmentId: seeded.assessmentId,
++      priorStatus: "in_progress", priorStatusVersion: 0, priorDecisionId: null,
++      decision: { policyVersion: NATIVE_STATUS_ARBITER_POLICY_VERSION, statusAction: "done", toStatus: "done",
++        reasonCode: "completion_evidence_accepted", unblockDescriptor: null, effects: [] } as unknown as NativeStatusDecision });
++    const wakes = (await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.companyId, companyId)))
++      .filter((wake) => wake.payload?.issueId === dependent!.id);
++    expect(wakes).toEqual([expect.objectContaining({ reason: "issue_blockers_resolved" })]);
++    expect(wakes[0]!.payload?._paperclipWakeContext).toMatchObject({
++      source: "native_status_decision", statusDecisionSource: "native_status_decision",
++      wakeReason: "issue_blockers_resolved", resolvedBlockerIssueId: seeded.issueId,
++    });
++  });
++
+   it("binds a tools-refresh continuation to its existing durable wake without a duplicate", async () => {
+     const template = corpus.fixtures.find((candidate) => candidate.mode === "native")!;
+     const fixture = { ...template, id: "in-feed-tools-refresh", given: { ...template.given, priorIssueStatus: "in_progress" } };
 diff --git a/server/src/services/heartbeat-run-summary.ts b/server/src/services/heartbeat-run-summary.ts
-index 6f699c5..fb4ecb5 100644
+index 6f699c5..4f47b7e 100644
 --- a/server/src/services/heartbeat-run-summary.ts
 +++ b/server/src/services/heartbeat-run-summary.ts
-@@ -301,6 +301,44 @@ export function isDispositionRepairWakeContext(
+@@ -301,6 +301,48 @@ export function isDispositionRepairWakeContext(
    );
  }
  
 +// Every place that sends `issue_blockers_resolved`: the route after a blocker
 +// closes, the route after a blocked state is restored, the finalizer, and the
-+// periodic check that catches wakes the others missed.
++// periodic check that catches wakes the others missed. The native runtime sends
++// it as `native_status_decision`, handled below. `issue.update` is missing on
++// purpose: a comment in an earlier Campo patch named it, but no sender ever used
++// it for this wake. The tests of each sender check its source, so add a new
++// sender both here and there.
 +const BLOCKERS_RESOLVED_WAKE_SOURCES = new Set([
 +  "issue.blockers_resolved",
 +  "issue.blockers_restored",
@@ -576,7 +719,7 @@ index 6f699c5..fb4ecb5 100644
  export function isExternalChatPresentationContext(
    contextSnapshot: unknown,
    verifiedToolReviewChatOrigin = false,
-@@ -310,8 +348,8 @@ export function isExternalChatPresentationContext(
+@@ -310,8 +352,8 @@ export function isExternalChatPresentationContext(
    const source =
      typeof context.source === "string" ? context.source.trim() : "";
    // Approvals, Board comments, child-completion / child-blocked wakes,
@@ -587,7 +730,7 @@ index 6f699c5..fb4ecb5 100644
    // authorizes an external reply.
    if (
      source === "tool_action_review" ||
-@@ -321,7 +359,8 @@ export function isExternalChatPresentationContext(
+@@ -321,7 +363,8 @@ export function isExternalChatPresentationContext(
      isChildBlockedWakeContext(context) ||
      isScheduledMonitorWakeContext(context) ||
      isMonitorRecoveryWakeContext(context) ||
@@ -816,3 +959,21 @@ index 4056ff6..fa0bd43 100644
      if (
        contextSource !== "issue.interaction.respond" &&
        contextSource !== "issue.interaction.accept" &&
+diff --git a/server/src/services/native-runtime/status-decision-committer.ts b/server/src/services/native-runtime/status-decision-committer.ts
+index 6d60ac6..63830a0 100644
+--- a/server/src/services/native-runtime/status-decision-committer.ts
++++ b/server/src/services/native-runtime/status-decision-committer.ts
+@@ -2110,7 +2110,12 @@ export async function commitNativeStatusDecision(input: {
+             blockerIssueIds: dependent.blockerIssueIds,
+             ...(childCompletionContext ?? {}),
+           },
+-          contextSnapshot: childCompletionContext ?? undefined,
++          // The run needs the blocker's ID to prove that its reply belongs to
++          // the task's chat. The payload alone doesn't reach the run.
++          contextSnapshot: childCompletionContext ?? {
++            resolvedBlockerIssueId: input.issueId,
++            blockerIssueIds: dependent.blockerIssueIds,
++          },
+         });
+         materialized.push({
+           effectKind: isCompletedChildParent

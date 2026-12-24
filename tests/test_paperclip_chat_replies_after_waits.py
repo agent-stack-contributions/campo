@@ -43,6 +43,13 @@ def test_every_resolved_blocker_wake_can_reach_the_chat() -> None:
         assert f'"{source}"' in summary
 
 
+def test_native_runtime_names_the_blocker_in_the_context() -> None:
+    sender = added_lines(
+        "server/src/services/native-runtime/status-decision-committer.ts"
+    )
+    assert "resolvedBlockerIssueId: input.issueId," in sender
+
+
 def test_merging_uses_the_same_sender_list() -> None:
     merge = added_lines("server/src/services/heartbeat/run-preparation.ts")
     assert "isBlockersResolvedWakeContext(incoming)" in merge
@@ -59,7 +66,8 @@ def test_reply_needs_the_server_record_and_no_board_comment() -> None:
 def test_patch_ships_its_database_tests() -> None:
     tests = added_lines("server/src/__tests__/heartbeat-chat-followup.test.ts")
     for name in (
-        "sends the reply of the periodic recovery wake to the chat, once",
+        "sends the reply of the recovery wake from %s to the chat, once",
+        "sends the reply of the native runtime's wake to the chat, once",
         "answers once when both wakes arrive during the parent's turn",
         "starts no second turn when the parent is already %s",
         "keeps the answer to a merged Board comment out of the chat",
