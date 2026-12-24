@@ -141,10 +141,25 @@ def test_the_source_job_exports_full_history_for_the_check():
     assert "$GITHUB_OUTPUT" in run
 
 
-def test_the_workflow_keeps_least_privilege_and_serialises_runs():
+def test_the_workflow_keeps_least_privilege_and_cancels_only_same_pr():
     assert document()["permissions"] == {"contents": "read"}
-    assert document()["concurrency"]["group"] == "campo-check"
-    assert document()["concurrency"]["cancel-in-progress"] is False
+    concurrency = document()["concurrency"]
+    # pull_request_target runs are grouped by PR number and cancel the
+    # older run for that PR; push and workflow_dispatch fall back to the
+    # shared group and never cancel. Distinct PRs are no longer held by
+    # one workflow-level lock; the capacity-1 lane daemons still serialise
+    # jobs on each lane.
+    assert concurrency["group"] == (
+        "${{ github.event_name == 'pull_request_target' && "
+        "format('campo-check-pr-{0}', github.event.pull_request.number) || "
+        "'campo-check' }}"
+    )
+    assert concurrency["cancel-in-progress"] == (
+        "${{ github.event_name == 'pull_request_target' }}"
+    )
+    # The publish job still needs both upstream jobs, so a cancelled run
+    # cannot post a status.
+    assert sorted(jobs()["publish"]["needs"]) == ["execute", "source"]
 
 
 def test_the_check_workflow_matches_the_fixture_contract():
