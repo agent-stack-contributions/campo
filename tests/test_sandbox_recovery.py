@@ -231,6 +231,50 @@ def test_reports_execution_blocker_without_recovery_action(paperclip, tmp_path, 
     assert "/api/issues/x" not in [path for _, path in seen]
 
 
+def test_reports_no_execution_blocker_when_detail_is_terminal(
+    paperclip, tmp_path, capsys
+):
+    # Regression: the list omits both status and executionBlocker, and the
+    # single-issue detail shows a terminal task with a blocker. It must
+    # not be listed.
+    port, seen, replies = paperclip
+    password = tmp_path / "password"
+    password.write_text("fake-password")
+    replies.update(
+        {
+            "/api/companies": [{"id": "first", "issuePrefix": "ONE"}],
+            "/api/companies/first/issues?limit=100": [
+                {
+                    "id": "closed",
+                    "identifier": "ONE-1",
+                    "activeRecoveryAction": None,
+                },
+                {
+                    "id": "cancelled",
+                    "identifier": "ONE-2",
+                    "activeRecoveryAction": None,
+                },
+            ],
+            "/api/issues/closed": {
+                "status": "done",
+                "executionBlocker": {"cause": recovery.CAUSE},
+            },
+            "/api/issues/cancelled": {
+                "status": "cancelled",
+                "executionBlocker": {"cause": recovery.CAUSE},
+            },
+        }
+    )
+    recovery.report(port, "https://board.example.test", "owner@example.test", password)
+    assert capsys.readouterr().out.splitlines() == [
+        "Work waiting for your decision:",
+        "  No interrupted work needs a decision.",
+    ]
+    paths = [path for _, path in seen]
+    assert "/api/issues/closed" in paths
+    assert "/api/issues/cancelled" in paths
+
+
 def test_empty_and_unavailable_reports_differ(paperclip, tmp_path, capsys):
     port, _, replies = paperclip
     password = tmp_path / "password"

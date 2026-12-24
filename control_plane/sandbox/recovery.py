@@ -76,6 +76,10 @@ def blocker_line(
         detail: dict[str, Any] = {}
     else:
         detail = api.object(path)
+        # The list may omit status, so a terminal detail must be excluded
+        # here too: a done/cancelled task is not open, even if held.
+        if detail.get("status") in TERMINAL:
+            return None
         blocker = detail.get("executionBlocker")
     if not isinstance(blocker, dict) or not blocker:
         return None
