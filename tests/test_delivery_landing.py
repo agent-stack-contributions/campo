@@ -2,7 +2,7 @@
 
 import pytest
 
-from control_plane.delivery import board, landing, merge, reconcile, states
+from control_plane.delivery import board, heads, landing, merge, reconcile, states
 from tests.test_delivery import (
     AGENT,
     HEAD,
@@ -413,7 +413,7 @@ def test_defers_reassignment_while_issue_has_running_turn():
     action, _ = board.provide(
         busy_desk,
         TARGET,
-        board.Head(pr, HEAD, tracker),
+        heads.Head(pr, HEAD, tracker),
         AGENT,
         busy=frozenset({head_task["id"]}),
     )

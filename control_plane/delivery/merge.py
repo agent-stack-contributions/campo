@@ -39,7 +39,7 @@ from urllib.parse import urlencode
 from control_plane.clients.forgejo import ForgejoClient, paginate
 from control_plane.clients.http import ClientError
 from control_plane.clients.paperclip import Call, paperclip_from_env
-from control_plane.delivery import board, states
+from control_plane.delivery import board, heads, states
 from control_plane.delivery.policy import OWNER_GATED as OWNER_GATED
 from control_plane.delivery.policy import gated as gated
 from control_plane.delivery.policy import glob_regex as glob_regex
@@ -402,7 +402,7 @@ def run(
         except (ClientError, RuntimeError, OSError, ValueError) as error:
             done[key] = f"failed: {error}"
             continue
-        key = board.key(pull["number"], head)
+        key = heads.key(pull["number"], head)
         done[key] = result
         try:
             board.report_merge(paperclip, conf, pull, head, result)

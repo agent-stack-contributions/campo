@@ -1522,6 +1522,11 @@ the model once: a second hire of the same identity keeps the original model, and
 leaves a teammate's model to Paperclip instead of configuring it again. Campo stages
 every `models` entry as its own route, so `--model` accepts any catalog key.
 
+Every `apply` compares each ready teammate's profile with the model Paperclip records
+and corrects the ones that differ, for example after a pause. If a profile has to change
+while an agent is working, `apply` stops and asks you to wait. If one teammate isn't
+ready, `apply` still updates the others and then reports the failure.
+
 `staffing.settle` finishes the hire in the lifecycle `preparing` phase: it waits for the
 managed profile to become ready, gives the agent its own Paperclip key and its SOUL, and
 refuses a model the sandbox catalog doesn't carry. `staffing.retire` revokes the agent's

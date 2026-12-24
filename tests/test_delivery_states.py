@@ -4,7 +4,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from control_plane.delivery import board, policy, reconcile, states
+from control_plane.delivery import board, heads, policy, reconcile, states
 from tests.test_delivery import (
     AGENT,
     HEAD,
@@ -245,7 +245,7 @@ def test_review_task_description_includes_adversarial_checklist():
 
     target = reconcile.Target("campo-team/campo", "co", "proj", AGENT, lead=LEAD)
     pull = {"number": 115, "user": {"login": "dev"}}
-    task = board.Head(pull, "b" * 40, {"id": "parent-1"})
+    task = heads.Head(pull, "b" * 40, {"id": "parent-1"})
     action, _ = board.provide(fake_api, target, task, AGENT)
     assert action == "open"
     desc = str(captured[0]["description"])

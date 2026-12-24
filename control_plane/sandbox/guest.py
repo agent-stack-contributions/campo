@@ -225,6 +225,7 @@ def model_only(request: dict[str, Any]) -> None:
         and keys == request.get("model_keys", {})
         and not (install.PRIVATE / "team/model-update-pending").is_file()
     ):
+        managed_models.reconcile_drift(install.PRIVATE / "team")
         verify(vars_, request)
         return
     verified.unlink(missing_ok=True)
