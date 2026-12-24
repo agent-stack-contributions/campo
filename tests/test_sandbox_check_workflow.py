@@ -325,8 +325,8 @@ def run_diagnostics(tmp_path: Path, step_id: str, files: dict[str, str]) -> str:
         (tmp_path / name).write_text(body)
     script = tmp_path / f"{step_id}.sh"
     script.write_text(diagnostics_script(step_id))
-    result = subprocess.run(  # noqa: S603, S607
-        ["bash", str(script)],
+    result = subprocess.run(  # noqa: S603
+        ["/bin/bash", str(script)],
         env={"PATH": "/usr/local/bin:/usr/bin:/bin", "CACHE": str(tmp_path)},
         check=True,
         capture_output=True,
@@ -336,8 +336,12 @@ def run_diagnostics(tmp_path: Path, step_id: str, files: dict[str, str]) -> str:
 
 
 def test_execute_prints_diagnostics_only_when_the_check_is_red():
-    check = next(step for step in steps("execute") if step.get("id") == "check-diagnostics")
-    docs = next(step for step in steps("execute") if step.get("id") == "docs-diagnostics")
+    check = next(
+        step for step in steps("execute") if step.get("id") == "check-diagnostics"
+    )
+    docs = next(
+        step for step in steps("execute") if step.get("id") == "docs-diagnostics"
+    )
     assert check["if"] == "steps.check.outputs.exit == '1'"
     assert docs["if"] == "steps.docs.outputs.exit == '1'"
     # A diagnostics crash must not skip `publish` or the other check, so both
@@ -380,9 +384,12 @@ def test_check_diagnostics_never_fails_on_a_missing_or_unusable_report(tmp_path)
 def test_check_diagnostics_sanitizes_and_caps_the_list(tmp_path):
     names = [f"tests/test_{i}.py::test_{i}" for i in range(25)]
     names[0] = "tests/test_0.py::test_0\ninjected line\r\x1b[31m"
-    report = json.dumps({"unlisted_failures": names, "stale_entries": [], "results": {}})
+    report = json.dumps(
+        {"unlisted_failures": names, "stale_entries": [], "results": {}}
+    )
     out = run_diagnostics(tmp_path, "check-diagnostics", {"report.json": report})
-    assert "injected line" in out and "\x1b" not in out
+    assert "injected line" in out
+    assert "\x1b" not in out
     assert "  tests/test_0.py::test_0 injected line" in out
     assert "... and 5 more" in out
     assert "tests/test_24.py::test_24" not in out
@@ -452,7 +459,8 @@ def test_docs_diagnostics_handles_unencodable_characters(tmp_path):
         }
     )
     out = run_diagnostics(tmp_path, "docs-diagnostics", {"docs.json": docs})
-    assert "docs/" in out and "plain-english.Acronyms" in out
+    assert "docs/" in out
+    assert "plain-english.Acronyms" in out
     assert "free text must not print" not in out
 
 
@@ -460,14 +468,17 @@ def test_docs_diagnostics_handles_unencodable_characters(tmp_path):
 def test_check_diagnostics_handles_unencodable_characters(tmp_path):
     report = json.dumps({"unlisted_failures": ["tests/test_\ud800.py::test_x"]})
     out = run_diagnostics(tmp_path, "check-diagnostics", {"report.json": report})
-    assert "tests/" in out and "test_x" in out
+    assert "tests/" in out
+    assert "test_x" in out
 
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason="bash is not installed")
 def test_check_diagnostics_cap_is_per_section(tmp_path):
     report = json.dumps(
         {
-            "unlisted_failures": [f"tests/unlisted_{i}.py::test_{i}" for i in range(25)],
+            "unlisted_failures": [
+                f"tests/unlisted_{i}.py::test_{i}" for i in range(25)
+            ],
             "stale_entries": [f"tests/stale_{i}.py::test_{i}" for i in range(25)],
         }
     )
