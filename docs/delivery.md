@@ -120,10 +120,10 @@ instead, because a stage participant may not be the issue's own assignee.
 
 Paperclip turns a `done` request on an issue with a pending review stage back into
 `in_review`, so a merged pull request's tracker and its open `Review PR` children would
-stay open. After a merge, `campo-merge` closes both; if the first `PATCH` is kept in
-`in_review`, it repeats the close with `executionPolicy: null` for that finished issue
-only. A failure closing one task is reported on the tracker without skipping the
-remaining tasks. Review stages on ordinary work are unchanged.
+stay open. After a merge, `campo-merge` closes both; if Paperclip keeps the first
+`PATCH` in `in_review`, `campo-merge` repeats the close with `executionPolicy: null` for
+that finished issue. If closing one task fails, `campo-merge` reports the failure on the
+tracker and still closes the remaining tasks. Ordinary work keeps its review stages.
 
 ## Router phase
 
