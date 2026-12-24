@@ -38,6 +38,11 @@ EXIT_RED, EXIT_ENV = 1, 3
 # repository without its own `.vale.ini`. Only reject-list words are errors.
 DOCS_DEFAULT = "docs/.vale.ini"
 VALE_OK = (0, 1)  # 0 no error-level alert, 1 some; 2 is a Vale runtime error
+NPM_LOCK = "package-lock.json"
+# Lock files of tools the check can't install from. Without this list they would be
+# read as a Python requirements file and fail with a misleading pip error.
+UNSUPPORTED_LOCKS = ("npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb")
+NPM_REGISTRY = "https://registry.npmjs.org"
 
 
 class EnvironmentUnusable(Exception):
@@ -376,94 +381,165 @@ def project_env(scratch, venv):
     }
 
 
+def npm_env(scratch, node_bin, modules):
+    """The npm project's environment: pinned Node first, then its installed tools.
+
+    Node comes before `node_modules/.bin`, so a package can't replace `node` or `npm`.
+    `CI` makes test runners fail on a missing snapshot instead of writing it.
+    """
+    return {
+        "PATH": ":".join(
+            [str(node_bin), str(modules / ".bin"), "/usr/local/bin", "/usr/bin", "/bin"]
+        ),
+        "HOME": str(scratch / "home"),
+        "CI": "true",
+        "npm_config_offline": "true",
+        "npm_config_audit": "false",
+        "npm_config_fund": "false",
+        "npm_config_update_notifier": "false",
+        "TZ": "UTC",
+        "LANG": "C.UTF-8",
+    }
+
+
+def staged(directory, option, what):
+    """Return the directory the network lane filled, or refuse to go on without it."""
+    if not directory:
+        raise EnvironmentUnusable(f"{option} is required: stage the locked {what} first")
+    path = Path(directory).resolve()
+    if not path.is_dir():
+        raise EnvironmentUnusable(f"{option} directory {path} does not exist")
+    if not any(path.iterdir()):
+        raise EnvironmentUnusable(f"{path} holds no {what} to install")
+    return path
+
+
+def install_wheels(args, scratch, clone):
+    """Install the hash-locked wheels into a fresh virtualenv, without an index."""
+    wheels = staged(args.wheels, "--wheels", "wheels")
+    venv = scratch / "venv"
+    created = spawn(
+        [sys.executable, "-m", "venv", str(venv)],
+        project_env(scratch, None),
+        scratch,
+    )
+    if created.returncode:
+        raise EnvironmentUnusable(
+            f"cannot create a virtualenv (exit {created.returncode}): "
+            f"{(created.stdout + created.stderr).strip()[-300:]}"
+        )
+    env = project_env(scratch, venv)
+    install = spawn(
+        [
+            str(venv / "bin/python"),
+            "-m",
+            "pip",
+            "install",
+            "--no-index",
+            "--find-links",
+            str(wheels),
+            "--require-hashes",
+            "--requirement",
+            args.lock,
+        ],
+        env,
+        clone,
+    )
+    return install, env, next(venv.glob("lib/python*/site-packages"), scratch / "absent")
+
+
+def name_registry_urls(lock):
+    """Give each locked package without a download address its usual npm address.
+
+    Campo's sandboxes write locks without `resolved`, so a lock doesn't depend on the
+    package proxy. npm looks a package up in its cache by hash only when `resolved` is
+    set; without it, `npm ci --offline` asks for registry metadata and fails. Nothing
+    is downloaded from the address: this lane has no network, and the hash decides.
+    Retest `npm ci --offline` with such a lock before removing this.
+    """
+    try:
+        document = json.loads(lock.read_text())
+        for key, entry in document["packages"].items():
+            if entry.get("integrity") and not entry.get("resolved"):
+                name = entry.get("name") or key.rpartition("node_modules/")[2]
+                base = name.rpartition("/")[2]
+                entry["resolved"] = f"{NPM_REGISTRY}/{name}/-/{base}-{entry['version']}.tgz"
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return  # Not a usable lock: `npm ci` reports what is wrong with it.
+    lock.write_text(json.dumps(document, indent=2) + "\n")
+
+
+def install_npm(args, scratch, clone):
+    """Install the locked npm packages from the staged cache with npm's own `npm ci`.
+
+    npm checks every package against the hash in the lock. Install scripts stay off;
+    the command can run `npm rebuild <package>` for one that needs its script.
+    """
+    cache = staged(args.npm_cache, "--npm-cache", "npm packages")
+    node_bin = next(iter(sorted(Path(args.prefix).glob("mise/installs/node/*/bin"))), None)
+    if node_bin is None or not (node_bin / "npm").exists():
+        raise EnvironmentUnusable(f"no pinned Node.js with npm under {args.prefix}")
+    lock = clone / args.lock
+    if (lock.parent / "npm-shrinkwrap.json").exists():
+        # npm prefers this file, so the lock that was checked would not be installed.
+        raise EnvironmentUnusable(f"npm-shrinkwrap.json overrides {args.lock}: remove it")
+    modules = lock.parent / "node_modules"
+    env = npm_env(scratch, node_bin, modules)
+    original = lock.read_bytes()
+    name_registry_urls(lock)
+    install = spawn(
+        [
+            str(node_bin / "npm"),
+            "ci",
+            "--offline",
+            "--ignore-scripts",
+            f"--cache={cache}",
+            f"--logs-dir={scratch / 'npm-logs'}",
+        ],
+        env,
+        lock.parent,
+    )
+    lock.write_bytes(original)
+    return install, env, modules
+
+
 def project_command(args):
     """Check a project repository with the command its default-branch workflow names.
 
     Campo's own gate is `campo-check run`, which needs the pinned image. A project
     repository has no pin, so the command comes from the workflow on the project's
-    default branch and the dependencies from a hash-locked wheel set that the
-    workflow's `source` job downloaded on a networked lane. Nothing here chooses
-    what runs by reading the candidate commit, and there is no fallback: a missing
-    lock, an empty wheel directory or an unusable command is exit 3, never a pass.
+    default branch and the dependencies from a hash-locked set that the workflow's
+    `source` job downloaded on a networked lane: npm packages for a
+    `package-lock.json`, Python wheels for any other lock. Nothing here chooses what
+    runs by reading the candidate commit, and there is no fallback: a missing lock,
+    an empty download directory or an unusable command is exit 3, never a pass.
     """
     source = Path(args.source).resolve()
     if not args.command.strip():
         raise EnvironmentUnusable("--command is required: name the command to check with")
     if not args.lock:
         raise EnvironmentUnusable("--lock is required: name the hash-locked file")
-    if not args.wheels:
-        raise EnvironmentUnusable("--wheels is required: stage the locked wheels first")
-    wheels = Path(args.wheels).resolve()
-    if not wheels.is_dir():
-        raise EnvironmentUnusable(f"wheel directory {wheels} does not exist")
-    if not [p for p in wheels.iterdir() if p.is_file()]:
-        raise EnvironmentUnusable(f"{wheels} holds no wheels to install")
-    resolved = git("rev-parse", "--verify", "--quiet", f"{args.rev}^{{commit}}", cwd=source)
-    if resolved.returncode or not resolved.stdout.strip():
-        raise EnvironmentUnusable(f"cannot resolve {args.rev!r} in {source}")
-    wanted = resolved.stdout.strip()
-    try:
-        scratch = Path(tempfile.mkdtemp(prefix="campo-project-"))
-    except OSError as error:
-        raise EnvironmentUnusable(f"cannot create scratch: {error!r}") from error
-    try:
-        clone = scratch / "repo"
-        cloned = git("clone", "-q", "--no-local", str(source), str(clone), cwd=scratch)
-        if cloned.returncode:
-            raise EnvironmentUnusable(f"clone failed: {cloned.stderr.strip()}")
-        git(
-            "-c",
-            "uploadpack.allowAnySHA1InWant=true",
-            "fetch",
-            "-q",
-            "--no-tags",
-            str(source),
-            wanted,
-            cwd=clone,
+    lock = Path(args.lock)
+    if lock.is_absolute() or ".." in lock.parts:
+        raise EnvironmentUnusable(f"--lock must name a file inside the repository: {args.lock}")
+    if lock.name in UNSUPPORTED_LOCKS:
+        raise EnvironmentUnusable(
+            f"{lock.name} is not supported: use {NPM_LOCK} or a hash-locked requirements file"
         )
-        checkout = git("checkout", "-q", "--detach", wanted, cwd=clone)
-        if checkout.returncode:
-            raise EnvironmentUnusable(f"cannot check out {args.rev!r}: {checkout.stderr.strip()}")
-        commit = git("rev-parse", "HEAD", cwd=clone).stdout.strip()
-        if commit != wanted:
-            raise EnvironmentUnusable(f"checked out {commit}, expected {wanted}")
-        lock = Path(args.lock)
-        if lock.is_absolute() or ".." in lock.parts:
-            raise EnvironmentUnusable(f"--lock must name a file inside the repository: {args.lock}")
+    installer = install_npm if lock.name == NPM_LOCK else install_wheels
+    wanted = resolve(source, args.rev).stdout.strip()
+    scratch = make_scratch()
+    try:
+        clone, commit = export_commit(source, args.rev, wanted, scratch)
         if not (clone / lock).is_file():
             raise EnvironmentUnusable(f"{args.lock} is missing from {commit[:12]}")
+        lock_digest = sha256(clone / lock)
         (scratch / "home").mkdir()
-        venv = scratch / "venv"
-        created = spawn(
-            [sys.executable, "-m", "venv", str(venv)],
-            project_env(scratch, None),
-            scratch,
-        )
-        if created.returncode:
-            raise EnvironmentUnusable(
-                f"cannot create a virtualenv (exit {created.returncode}): "
-                f"{(created.stdout + created.stderr).strip()[-300:]}"
-            )
-        env = project_env(scratch, venv)
         results = {}
-        install = spawn(
-            [
-                str(venv / "bin/python"),
-                "-m",
-                "pip",
-                "install",
-                "--no-index",
-                "--find-links",
-                str(wheels),
-                "--require-hashes",
-                "--requirement",
-                str(lock),
-            ],
-            env,
-            clone,
-        )
+        install, env, installed = installer(args, scratch, clone)
+        tree = tree_digest(installed)
         if install.returncode:
-            # The lock and the staged wheels disagree. That is the project's to fix,
+            # The lock and the staged packages disagree. That is the project's to fix,
             # so it is red, not an unusable environment.
             results["install"] = "fail"
             print((install.stdout + install.stderr).strip()[-2000:], file=sys.stderr)
@@ -472,22 +548,19 @@ def project_command(args):
             results["check"] = (
                 "pass" if run_one(args.command, env, clone).returncode == 0 else "fail"
             )
-        site = next(venv.glob("lib/python*/site-packages"), None)
         document = {
             "mode": "project",
             "commit": commit,
             "command": args.command,
             "lock": str(lock),
-            "lock_digest": sha256(clone / lock),
-            "tree": tree_digest(site) if site else "absent",
+            "lock_digest": lock_digest,
+            "tree": tree,
             "os": os_fingerprint(),
             "results": dict(sorted(results.items())),
         }
         document["unlisted_failures"] = sorted(
             key for key, state in results.items() if state == "fail"
         )
-    except EnvironmentUnusable:
-        raise
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
     out = Path(args.output or f"artifacts/check/{commit}.json")
@@ -650,7 +723,8 @@ def main(argv=None):
     project.add_argument("rev", nargs="?", default="HEAD")
     project.add_argument("--source", default=".")
     project.add_argument("--lock", required=True)
-    project.add_argument("--wheels", required=True)
+    project.add_argument("--wheels", help="downloaded wheels, for a Python lock")
+    project.add_argument("--npm-cache", help=f"filled npm cache, for a {NPM_LOCK}")
     project.add_argument("--command", required=True)
     project.add_argument("--output")
     args = parser.parse_args(argv)

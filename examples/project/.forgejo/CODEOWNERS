@@ -3,3 +3,4 @@
 # workflow or this file is itself an owner-reviewed change.
 ^\.forgejo/.* @owner
 ^requirements\.lock$ @owner
+^(.*/)?package-lock\.json$ @owner

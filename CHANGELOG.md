@@ -4,6 +4,16 @@
 
 The owner must approve the first public release.
 
+- Check JavaScript and TypeScript projects as well as Python ones. Set `LOCK` to your
+  `package-lock.json` in the project workflow. Every package must come from the npm
+  registry with a SHA-512 hash. The check starts no database server; the project starter
+  explains how tests can use PostgreSQL. To use it, copy the new `check.yml` from
+  `examples/project/` into your project, rebuild the check image and the Runner's base
+  image, and run `campo sandbox runner create` again. Python projects need no change to
+  their lock or command.
+- Tell the Runner's network lane where the package proxy is. Before, a project check
+  tried the public registries, which the Runner VM can't reach. This needs the
+  `packages` block, the new project workflow, a rebuilt check image and a new Runner VM.
 - Load a sandbox team from a folder with `organization.package`. The folder uses the
   Agent Companies format that Paperclip imports. The new
   [product team example](examples/sandbox/product-team/README.md) has a lead, a

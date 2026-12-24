@@ -144,3 +144,16 @@ pull the `hermes` image from `config/catalog/components.yml` and run:
 ```sh
 RUN_NATIVE_HERMES_FALLBACK=1 mise exec -- pytest -q tests/test_sandbox_hermes_fallback_native.py
 ```
+
+To check the project starter, build the two images its workflow uses. The test runs the
+workflow's own scripts in them on a TypeScript and a Python project, with the Runner's
+container limits. It downloads packages, so it needs internet access:
+
+```sh
+docker build --platform linux/amd64 -t campo-runner-base:test - < qualification/ci/forgejo-runner.Dockerfile
+components/build/build.sh check campo-check:test
+RUN_PROJECT_CHECK=1 \
+  PROJECT_CHECK_LAN_IMAGE=campo-runner-base:test \
+  PROJECT_CHECK_OFFLINE_IMAGE=campo-check:test \
+  mise exec -- pytest -q tests/test_project_check_containers.py
+```
