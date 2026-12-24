@@ -347,8 +347,6 @@ def first_install(
             inventory["stack_components"]["paperclip"].pop("ca_bundle_file")
         play(inventory)
     with step("owner", "Setting up the sandbox owner"):
-        if network_policy(PRIVATE) in (guest_network.SPLIT, INTERNET):
-            rewrite_firewall(PRIVATE)
         configured = owner_setup(
             native, PRIVATE, EMAIL, token, with_agent=model is not None
         )
@@ -359,6 +357,8 @@ def first_install(
             cache.verify_prepared_hermes(image)
             start_hermes(inventory, ports["paperclip"], configured, model, image)
     with step("finish", "Finalizing guest setup"):
+        # Every final policy closes the VM itself, even when agents get internet access.
+        # Write it last: without a prepared disk, the Hermes step still downloads.
         if packages.saved(PRIVATE) or network_policy(PRIVATE) in (
             guest_network.SPLIT,
             INTERNET,
