@@ -1340,9 +1340,9 @@ You still need to do these by hand:
   reports it.
 - After a host restart, run `apply` or `create` again.
 
-If a release `apply` fails after it removes the Runner VM, Campo tries to create the VM
-again. When it can't, or when an unfinished update needs `recover` first, the error
-names the command to run. `recover` also creates the VM again.
+If a release `apply` fails after it removes the Runner VM, it doesn't create the VM
+again. The error says so and gives the `runner create` command. When an update is
+unfinished, run `recover` first.
 
 Destroy the Runner VM before the sandbox. `destroy` also forgets the inputs, so `apply`
 won't create it again. If `destroy` stops with an error, Campo keeps the inputs, so run

@@ -8,6 +8,7 @@ read. Its name doesn't end in `.json`, so it is never listed as a sandbox.
 
 import argparse
 import json
+import shlex
 import subprocess
 import sys
 import tarfile
@@ -82,6 +83,26 @@ def remember_or_warn(lab: "Sandbox", args: argparse.Namespace) -> None:
             f"./campo sandbox runner create {name} again.",
             file=sys.stderr,
         )
+
+
+def create_command(lab: "Sandbox") -> str:
+    """The `runner create` command, with the remembered arguments when readable."""
+    words = ["./campo", "sandbox", "runner", "create", lab.name.removeprefix("campo-")]
+    try:
+        saved = load(lab)
+    except ERRORS:
+        saved = None
+    if saved is None:
+        return f"{shlex.join(words)} with all its arguments"
+    try:
+        image = check_image(saved)
+    except ERRORS:
+        image = saved["check_image_id"]
+    words += [saved["repository"], saved["disk"]]
+    for field in ("runner_binary", "images", "check_image_id", "base_image_id"):
+        value = image if field == "check_image_id" else saved[field]
+        words += [f"--{field.replace('_', '-')}", value]
+    return shlex.join(words)
 
 
 def forget(lab: "Sandbox") -> None:
@@ -200,12 +221,12 @@ def online(lab: "Sandbox") -> bool:
     ) == "active"
 
 
-def restore(lab: "Sandbox", config: dict[str, Any], sandbox: str = "updated") -> None:
-    """After apply or recover, create the Runner VM again unless it is already running."""
+def restore(lab: "Sandbox", config: dict[str, Any]) -> None:
+    """After apply, create the Runner VM again unless it is already running."""
     name = lab.name.removeprefix("campo-")
     failure = (
-        f"The sandbox is {sandbox}, but the Runner VM did not come back: {{}}\n"
-        f"Fix that, then run ./campo sandbox runner create {name}."
+        "The sandbox is updated, but the Runner VM did not come back: {}\n"
+        f"Fix that, then run {create_command(lab).replace('{', '{{').replace('}', '}}')}."
     )
     try:
         saved = load(lab)
@@ -238,35 +259,22 @@ def restore(lab: "Sandbox", config: dict[str, Any], sandbox: str = "updated") ->
     remember_or_warn(lab, args)
 
 
-def after_failed_update(lab: "Sandbox") -> str:
-    """Bring back the VM that apply retired, or say that it is gone and what to run."""
-    name = lab.name.removeprefix("campo-")
-    gone = "The update removed the Runner VM, and it is not back."
-    create = f"./campo sandbox runner create {name}"
-    # An unfinished update has to be recovered first, and recover creates the VM.
-    if lab.pending.exists():
-        return (
-            f"{gone} ./campo sandbox recover {name} creates it again. "
-            f"If it doesn't, run {create}."
-        )
-    try:
-        restore(lab, lab.read())
-        if online(lab):
-            return "The Runner VM is running again."
-    except ERRORS as error:
-        return f"{gone} Creating it again failed: {error.__cause__ or error}\nRun {create}."
-    return f"{gone} Run {create}."
-
-
 @contextmanager
-def recreate_on_failure(lab: "Sandbox", retiring: bool) -> Iterator[None]:
-    """Don't let a failed update leave the sandbox without its Runner VM."""
+def report_removed(lab: "Sandbox", retiring: bool) -> Iterator[None]:
+    """When apply fails with the Runner VM gone, say so and how to create it."""
     try:
         yield
-    except ERRORS:
-        if retiring:
-            print(after_failed_update(lab), file=sys.stderr, flush=True)
-        raise
+    except ERRORS as error:
+        # A failed destroy can leave the VM in place.
+        if not retiring or runner_vm.exists(lab):
+            raise
+        run = f"Run {create_command(lab)}"
+        if lab.pending.exists():
+            name = lab.name.removeprefix("campo-")
+            run = f"Run ./campo sandbox recover {name}, then {create_command(lab)}"
+        raise RuntimeError(
+            f"{error}\nThe Runner VM was removed and has not been created again.\n{run}"
+        ) from error
 
 
 def dispatch(lab: "Sandbox", args: argparse.Namespace) -> None:

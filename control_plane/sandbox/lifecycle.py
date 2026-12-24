@@ -427,7 +427,7 @@ def apply(lab: "Sandbox", file: Path, *, keep_failed: bool = False) -> None:
     retiring = mode in ("install", "upgrade") and runner_vm.exists(lab)
     if retiring:
         runner_memory.require(lab, target)
-    with runner_memory.recreate_on_failure(lab, retiring):
+    with runner_memory.report_removed(lab, retiring):
         if retiring:
             runner_vm.destroy(lab, runner_vm.directory(lab), withdraw=False)
             print("Runner VM retired for this release.")
@@ -492,4 +492,3 @@ def recover(lab: "Sandbox") -> None:
         )
     recover_snapshot(lab, pending["snapshot"])
     lab.urls()
-    runner_memory.restore(lab, lab.read(), "restored")

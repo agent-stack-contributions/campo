@@ -1,4 +1,4 @@
-"""Check that a failed update doesn't leave the sandbox without its Runner VM."""
+"""Check that apply says when a failed update leaves the sandbox without its Runner VM."""
 
 import json
 from pathlib import Path
@@ -12,7 +12,13 @@ from control_plane.sandbox import (
     runner_vm,
     settings,
 )
-from tests.test_runner_memory import CONFIG, OLD_ID, fixture_world, stub_upgrade
+from tests.test_runner_memory import (
+    BASE_ID,
+    CONFIG,
+    OLD_ID,
+    fixture_world,
+    stub_upgrade,
+)
 
 __all__ = ["fixture_world"]
 
@@ -50,64 +56,52 @@ def prepare_failing_update(world, monkeypatch, step):
     return lab, events
 
 
-@pytest.mark.parametrize("step", ["snapshot_before_update", "activate"])
-def test_a_failed_update_recreates_the_runner(world, monkeypatch, capsys, step):
-    lab, events = prepare_failing_update(world, monkeypatch, step)
-    with pytest.raises(RuntimeError, match=f"{step} broke"):
-        lifecycle.apply(lab, Path("sandbox.yml"))
-    assert "The Runner VM is running again." in capsys.readouterr().err
-    assert events == ["retire", f"{step}-failed", ("create", OLD_ID)]
+def command(lab):
+    said = runner_memory.create_command(lab)
+    assert said.startswith("./campo sandbox runner create test demo /")
+    assert f"--base-image-id {BASE_ID}" in said
+    return said
 
 
 @pytest.mark.parametrize("step", ["snapshot_before_update", "activate"])
-def test_a_failed_recreate_after_a_failed_update_says_what_to_run(
-    world, monkeypatch, capsys, step
-):
+def test_a_failed_update_says_the_runner_is_gone(world, monkeypatch, step):
     lab, events = prepare_failing_update(world, monkeypatch, step)
-    create = runner_vm.create
-
-    def broken(*_args):
-        raise RuntimeError("no KVM")
-
-    monkeypatch.setattr(runner_vm, "create", broken)
-    with pytest.raises(RuntimeError, match=f"{step} broke"):
+    with pytest.raises(RuntimeError) as error:
         lifecycle.apply(lab, Path("sandbox.yml"))
-    said = capsys.readouterr().err
-    assert "it is not back. Creating it again failed: no KVM" in said
-    assert "runner create test" in said
-    # A later apply that succeeds still has the inputs to create the VM from.
-    monkeypatch.setattr(runner_vm, "create", create)
+    said = str(error.value)
+    assert f"{step} broke" in said
+    assert "The Runner VM was removed and has not been created again." in said
+    assert f"Run {command(lab)}" in said
+    assert events == ["retire", f"{step}-failed"]
+    # A later apply that succeeds creates the VM from the kept inputs.
     monkeypatch.setattr(lifecycle, step, lambda *_a: None)
     events.clear()
     lifecycle.apply(lab, Path("sandbox.yml"))
     assert events[-1] == ("create", OLD_ID)
 
 
-def test_recover_recreates_the_runner_after_a_kept_failure(world, monkeypatch, capsys):
+def test_a_kept_failure_says_to_recover_first(world, monkeypatch):
     lab, events = prepare_failing_update(world, monkeypatch, "activate")
-    with pytest.raises(RuntimeError, match="left in place"):
+    with pytest.raises(RuntimeError) as error:
         lifecycle.apply(lab, Path("sandbox.yml"), keep_failed=True)
-    assert "sandbox recover test creates it again" in capsys.readouterr().err
+    assert f"Run ./campo sandbox recover test, then {command(lab)}" in str(error.value)
     assert events == ["retire", "activate-failed"]
-    monkeypatch.setattr(lab, "urls", lambda: None)
-    lifecycle.recover(lab)
-    assert events[-1] == ("create", OLD_ID)
 
 
-def test_a_failed_unregister_recreates_the_runner(world, monkeypatch, capsys):
+@pytest.mark.parametrize("removed", [True, False])
+def test_a_failed_destroy_only_reports_a_removed_runner(world, monkeypatch, removed):
     lab, args, events = world
     lab.state.write_text(json.dumps({"instance_id": "abc", **CONFIG}))
     runner_memory.dispatch(lab, args)
     stub_upgrade(monkeypatch, lab, events)
     destroy = runner_vm.destroy
 
-    def destroy_then_fail(*given, **named):
-        destroy(*given, **named)
+    def broken(*given, **named):
+        if removed:
+            destroy(*given, **named)
         raise RuntimeError("unregister broke")
 
-    monkeypatch.setattr(runner_vm, "destroy", destroy_then_fail)
-    events.clear()
-    with pytest.raises(RuntimeError, match="unregister broke"):
+    monkeypatch.setattr(runner_vm, "destroy", broken)
+    with pytest.raises(RuntimeError, match="unregister broke") as error:
         lifecycle.apply(lab, Path("sandbox.yml"))
-    assert "The Runner VM is running again." in capsys.readouterr().err
-    assert events == ["retire", ("create", OLD_ID)]
+    assert ("The Runner VM was removed" in str(error.value)) is removed
