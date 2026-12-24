@@ -249,13 +249,14 @@ levels, Campo stores six separate role mixes in `config/catalog/role-mixtures.ym
 alongside the JSON schema `config/schemas/role-mixtures.schema.json`:
 
 - `engineering` (`engineering`): repository coding, terminal engineering, behavior
-  tests, long context, and strict instruction following.
+  tests, long documents, and how well a model keeps to instructions.
 - `architecture-review` (`lead`, `architecture`, `reviewer`): frontier coding, hard
-  reasoning, long context, and factual non-hallucination for independent reviewers.
+  reasoning, long documents, and factual non-hallucination for independent reviewers.
 - `ops-enterprise` (`secretary`, `operations`): multi-app automation, office files,
-  complex PDFs, real deliverables, and instruction following.
+  complex PDFs, real deliverables, and how well a model keeps to instructions.
 - `data-science-research` (`data-science`, `research`): scientific terminal workflows,
-  data analysis, hard math and science reasoning, and long documents.
+  research projects, financial models in Excel, hard science reasoning, and long
+  documents.
 - `product-design` (`designer`): blind votes by users and professional designers on
   working web apps, plus whether the app works, long agent sessions, and reading images.
 - `usability-review` (`usability-reviewer`): reading screens and documents, judging what
@@ -266,6 +267,12 @@ effort level, so use `product-design` to choose a model, not its effort. No publ
 benchmark measures usability reviews, so `usability-review` is indirect evidence.
 Compare the agent's first reports with what you find yourself. The catalog file explains
 each weight and which benchmarks it leaves out.
+
+Benchmarks stop testing new models over time. Priors then fills the gap with estimates
+that add weight but no evidence. Before you rely on a mix, check the `measured_share` of
+the leading models in the snapshot file. It gives the percentage of the weight that
+comes from real results. The catalog file records the last coverage check and the reason
+for each replacement.
 
 Each mix ranks `(model, reasoning_effort)` variants by subscription cost per task rather
 than raw token prices. Open and inspect a mix on Priors through its `builder_url` when

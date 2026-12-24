@@ -26,6 +26,26 @@ default_filters:
   variants: best
   cost_basis: subscription
 
+# Coverage check of 2026-12-24 for the first four mixes, over the 20 best-ranked models
+# released since 2026-09-15.
+# When a model has no result, Priors estimates one from similar models, so a benchmark that
+# stopped testing new models adds weight but no evidence. Replaced because they had no
+# result for any top model released in December (top models covered, old -> new):
+# - aa-ifbench (0 -> 13): workability also asks whether a model keeps to instructions, in
+#   40 work sessions. It has only 27 models, each at one effort.
+# - aa-artificial-analysis-long-context-reasoning (6 -> 20): aa-mlcr-aa also tests
+#   reasoning over long documents, but only medical records.
+# - aa-scicode (6 -> 19): Artificial Analysis dropped it from its own index over faulty
+#   tasks. aa-frontierphysics covers whole research projects, code and analysis included.
+# - aa-analyst-agent (4 -> 16): vals-excel-modeling-v1.1 also has an agent work through
+#   financial data, but only in Excel.
+# Kept although coverage is thin, because both still add new top models:
+# - vals-programbench-v1 (7). vals-code-migration-v1.1 covers 16, but ranks models much like
+#   aa-frontiercode-2-0 (rank correlation 0.90), so it would mostly count that twice.
+# - aa-gdpval-aa (11), the only broad test of finished deliverables from many occupations.
+# Left out: arena-text-instruction-following ranks models like overall Arena Text votes
+# (0.99), so it shows which answers people like, not whether instructions were followed.
+# The top five models stayed the same in all four mixes, with small changes in their order.
 mixtures:
   engineering:
     name: Campo Engineering
@@ -38,13 +58,13 @@ mixtures:
       aa-terminalbench-v4-1: 24
       vals-programbench-v1: 12
       arena-agent: 12
-      aa-ifbench: 8
-      aa-artificial-analysis-long-context-reasoning: 8
+      workability: 8
+      aa-mlcr-aa: 8
       aa-omniscience-v1-1-software-engineering: 8
     builder_url: "https://mypriors.com/builder?i=Campo+Engineering%7C\
       aa-frontiercode-2-0:28,aa-terminalbench-v4-1:24,\
-      vals-programbench-v1:12,arena-agent:12,aa-ifbench:8,\
-      aa-artificial-analysis-long-context-reasoning:8,\
+      vals-programbench-v1:12,arena-agent:12,workability:8,\
+      aa-mlcr-aa:8,\
       aa-omniscience-v1-1-software-engineering:8\
       %7Cstrict=60%7Cvar=best%7Cafter=2025-11-24"
 
@@ -60,14 +80,14 @@ mixtures:
     weights:
       aa-frontiercode-2-0: 26
       aa-hle-diamond: 18
-      aa-artificial-analysis-long-context-reasoning: 12
+      aa-mlcr-aa: 12
       vals-programbench-v1: 12
       arena-agent: 12
       aa-omniscience-v1-1: 10
       aa-omniscience-v1-1-software-engineering: 10
     builder_url: "https://mypriors.com/builder?i=Campo+Architecture+and+Review%7C\
       aa-frontiercode-2-0:26,aa-hle-diamond:18,\
-      aa-artificial-analysis-long-context-reasoning:12,\
+      aa-mlcr-aa:12,\
       vals-programbench-v1:12,arena-agent:12,aa-omniscience-v1-1:10,\
       aa-omniscience-v1-1-software-engineering:10\
       %7Cstrict=60%7Cvar=best%7Cafter=2025-11-24"
@@ -87,12 +107,12 @@ mixtures:
       aa-gdpval-aa: 12
       arena-agent: 12
       aa-terminalbench-v4-1: 10
-      aa-ifbench: 6
+      workability: 6
       aa-omniscience-v1-1: 6
     builder_url: "https://mypriors.com/builder?i=Campo+Ops+and+Enterprise%7C\
       aa-automationbench-aa:24,aa-briefcase:16,aa-gdp-pdf:14,\
       aa-gdpval-aa:12,arena-agent:12,aa-terminalbench-v4-1:10,\
-      aa-ifbench:6,aa-omniscience-v1-1:6\
+      workability:6,aa-omniscience-v1-1:6\
       %7Cstrict=60%7Cvar=best%7Cafter=2025-11-24"
 
   data-science-research:
@@ -100,21 +120,22 @@ mixtures:
     roles:
       - data-science
       - research
-    # Strictness 55 accounts for narrower model coverage on aa-analyst-agent (55 models).
+    # Strictness 55 leaves room for two narrower benchmarks, vals-excel-modeling-v1.1 (40
+    # models) and aa-frontierphysics (51): a model without either still has 76% measured.
     strictness: 55
     weights:
       aa-terminalbench-science: 24
-      aa-analyst-agent: 14
+      vals-excel-modeling-v1.1: 14
       aa-hle-diamond: 14
       aa-critpt-v2-hard: 12
-      aa-scicode: 10
+      aa-frontierphysics: 10
       aa-omniscience-v1-1-science: 10
-      aa-artificial-analysis-long-context-reasoning: 8
+      aa-mlcr-aa: 8
       aa-gdp-pdf: 8
     builder_url: "https://mypriors.com/builder?i=Campo+Data+Science+and+Research%7C\
-      aa-terminalbench-science:24,aa-analyst-agent:14,aa-hle-diamond:14,\
-      aa-critpt-v2-hard:12,aa-scicode:10,aa-omniscience-v1-1-science:10,\
-      aa-artificial-analysis-long-context-reasoning:8,aa-gdp-pdf:8\
+      aa-terminalbench-science:24,vals-excel-modeling-v1.1:14,aa-hle-diamond:14,\
+      aa-critpt-v2-hard:12,aa-frontierphysics:10,aa-omniscience-v1-1-science:10,\
+      aa-mlcr-aa:8,aa-gdp-pdf:8\
       %7Cstrict=55%7Cvar=best%7Cafter=2025-11-24"
 
   product-design:

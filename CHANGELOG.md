@@ -9,6 +9,11 @@ The owner must approve the first public release.
   Fetch a new snapshot first; older ones don't have these roles. The
   [product team example](examples/sandbox/product-team/README.md#choose-the-models)
   shows how to choose models for all five roles.
+- Rank models for the engineering, architecture, operations and research roles on
+  benchmarks that still test new models. Four older benchmarks had no results for the
+  newest top models, so their weight added estimates instead of evidence. Run
+  `campo advisory priors fetch` again to get the new rankings; don't compare scores with
+  older snapshots.
 - Check JavaScript and TypeScript projects as well as Python ones. Set `LOCK` to your
   `package-lock.json` in the project workflow. Every package must come from the npm
   registry with a SHA-512 hash. The check starts no database server; the project starter
