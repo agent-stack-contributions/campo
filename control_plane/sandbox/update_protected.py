@@ -41,13 +41,24 @@ INSIDE_ONLY_FILES = frozenset(
     }
 )
 
-# Every file under these folders is inside-only, including new files.
+# Every file under these folders is inside-only, including new files,
+# except the check-image inputs below. The design table originally listed
+# ``examples/`` as "all"; that row is corrected here: the two Vale inputs
+# copied into the check image stay protected.
 INSIDE_ONLY_PREFIXES = (
     "docs/",
     "examples/",
     "tests/",
     "components/agent-runtime/hermes/jobs/",
 )
+
+# Check-image inputs: ``components/build/build.sh`` copies both into the
+# check image's build context, ``check.Dockerfile`` copies them into the
+# image, and ``campo-check`` names them in ``INPUTS`` / ``INPUT_DIRS``.
+# Changing them changes what the check runs, so they are not inside-only
+# even though they sit under ``examples/``.
+CHECK_IMAGE_INPUT_FILE = "examples/repository/.vale.ini"
+CHECK_IMAGE_INPUT_PREFIX = "examples/repository/.vale/"
 
 # ``components/**/README.md`` is inside-only, except in the image folders
 # the build VM runs. Those folders stay protected.
@@ -65,6 +76,13 @@ FEATURE_TEST_PREFIX = "tests/test_sandbox_update"
 
 _SYMLINK_MODE = "120000"
 _SUBMODULE_MODE = "160000"
+KNOWN_STATUSES = frozenset(
+    {"added", "modified", "deleted", "renamed", "copied", "typechange"}
+)
+KNOWN_MODES = frozenset({"100644", "100755", "120000", "160000", "040000"})
+# Marks a mode value that is not a known Git mode. It is never a real
+# mode, so any change carrying it is protected.
+_UNKNOWN_MODE = "?"
 _STATUS_ALIASES = {
     "a": "added",
     "m": "modified",
@@ -102,10 +120,67 @@ def _normalize(path: object) -> str | None:
 
 
 def _status(status: object) -> str:
-    """Normalise a Git status word or single letter to a full word."""
-    if isinstance(status, str):
-        return _STATUS_ALIASES.get(status.lower(), status.lower())
-    return "modified"
+    """Normalise a Git status word or single letter to a full word.
+
+    Unknown words and non-strings come back as a value outside
+    :data:`KNOWN_STATUSES` (``""`` for non-strings), so ``is_protected``
+    treats them as protected instead of guessing a status.
+    """
+    if not isinstance(status, str):
+        return ""
+    word = status.strip().lower()
+    return _STATUS_ALIASES.get(word, word)
+
+
+def _int_mode(mode: int) -> str | None:
+    """Normalise an integer mode, reading it as octal or decimal digits."""
+    if mode == 0:
+        return None
+    if mode < 0:
+        return _UNKNOWN_MODE
+    octal = format(mode, "o").zfill(6)
+    if octal in KNOWN_MODES:
+        return octal
+    return str(mode) if str(mode) in KNOWN_MODES else _UNKNOWN_MODE
+
+
+def _str_mode(mode: str) -> str | None:
+    """Normalise a string mode such as ``"100644"`` or ``"0o120000"``."""
+    text = mode.strip()
+    if text in ("", "0", "000000"):
+        return None
+    if text.lower().startswith("0o"):
+        try:
+            value = int(text, 8)
+        except ValueError:
+            return _UNKNOWN_MODE
+        canonical = format(value, "o").zfill(6)
+        return canonical if canonical in KNOWN_MODES else _UNKNOWN_MODE
+    if text.isdigit():
+        canonical = text.zfill(6)
+        return canonical if canonical in KNOWN_MODES else _UNKNOWN_MODE
+    return _UNKNOWN_MODE
+
+
+def _normalize_mode(mode: object) -> str | None:
+    """Normalise a Git mode to a six-digit string, or None for no side.
+
+    ``"000000"`` (and ``0``) mean the file does not exist on that side,
+    as in ``git diff --raw`` output for additions and deletions, so they
+    become None. Integers are read as the octal mode they may encode
+    (``0o120000``) or as the decimal digits of a mode (``100644``).
+    Anything else comes back as :data:`_UNKNOWN_MODE`, so the change is
+    protected rather than guessed at.
+    """
+    if mode is None:
+        return None
+    if isinstance(mode, bool):
+        return _UNKNOWN_MODE
+    if isinstance(mode, int):
+        return _int_mode(mode)
+    if isinstance(mode, str):
+        return _str_mode(mode)
+    return _UNKNOWN_MODE
 
 
 def _components_readme(path: str) -> bool:
@@ -117,18 +192,84 @@ def _components_readme(path: str) -> bool:
     )
 
 
+def _is_check_image_input(path: str) -> bool:
+    """Whether a path is a check-image input, hence always protected."""
+    return path == CHECK_IMAGE_INPUT_FILE or path.startswith(CHECK_IMAGE_INPUT_PREFIX)
+
+
 def _directory_covered(path: str) -> bool:
     """Whether a directory-all rule (or the components README rule) covers it."""
-    return path.startswith(INSIDE_ONLY_PREFIXES) or _components_readme(path)
+    return not _is_check_image_input(path) and (
+        path.startswith(INSIDE_ONLY_PREFIXES) or _components_readme(path)
+    )
 
 
 def _inside_only_path(path: str) -> bool:
     """Whether one path, on its own, is on the inside-only list."""
-    if path == "control_plane/sandbox/update_protected.py":
+    if path == "control_plane/sandbox/update_protected.py" or _is_check_image_input(
+        path
+    ):
         return False
     if path.startswith(FEATURE_TEST_PREFIX):
         return False
     return path in INSIDE_ONLY_FILES or _directory_covered(path)
+
+
+def _mode_problem(item: ChangedPath) -> bool:
+    """Whether the modes are unknown, special, or in an impossible shape."""
+    for mode in (item.old_mode, item.new_mode):
+        if mode is not None and mode not in KNOWN_MODES:
+            return True
+        if mode in (_SYMLINK_MODE, _SUBMODULE_MODE):
+            return True
+    # An addition has no old side and a deletion no new side
+    # (``000000`` has already become None), and any other status needs
+    # both sides, so a lone mode is incomplete data.
+    if item.status == "added" and item.old_mode is not None:
+        return True
+    if item.status == "deleted" and item.new_mode is not None:
+        return True
+    if item.status not in ("added", "deleted") and (item.old_mode is None) != (
+        item.new_mode is None
+    ):
+        return True
+    return bool(item.old_mode and item.new_mode and item.old_mode != item.new_mode)
+
+
+def _rename_shape_problem(item: ChangedPath) -> bool:
+    """Whether a rename/copy lacks its other side, or another status has one."""
+    if item.status in ("renamed", "copied"):
+        return not item.previous_path
+    return bool(item.previous_path)
+
+
+def _both_paths_inside(item: ChangedPath) -> bool:
+    """Whether every side of the change is on the inside-only list."""
+    paths = [item.path]
+    if item.previous_path:
+        paths.append(item.previous_path)
+    return all(
+        (clean := _normalize(path)) is not None and _inside_only_path(clean)
+        for path in paths
+    )
+
+
+def _creation_paths_ok(item: ChangedPath) -> bool:
+    """Whether an add/rename/copy lands only under directory-all rules.
+
+    An exact entry names an existing file, so claiming to add it, or to
+    rename or copy onto (or away from) it, is protected. The same holds
+    for the source side of a rename or copy.
+    """
+    if item.status not in ("added", "renamed", "copied"):
+        return True
+    clean = _normalize(item.path)
+    if clean is None or not _directory_covered(clean):
+        return False
+    if item.status not in ("renamed", "copied"):
+        return True
+    clean_previous = _normalize(item.previous_path) if item.previous_path else None
+    return clean_previous is not None and _directory_covered(clean_previous)
 
 
 def is_protected(change: ChangedPath | Mapping[str, Any] | str) -> bool:
@@ -140,28 +281,15 @@ def is_protected(change: ChangedPath | Mapping[str, Any] | str) -> bool:
     the inside-only list at all. Anything malformed fails closed.
     """
     item = _coerce(change)
+    # Unknown statuses and modes fail closed: only the known Git
+    # statuses and modes above may be judged inside-only.
+    if item.status not in KNOWN_STATUSES:
+        return True
     if item.is_symlink or item.status == "typechange":
         return True
-    if item.old_mode in (_SYMLINK_MODE, _SUBMODULE_MODE) or (
-        item.new_mode in (_SYMLINK_MODE, _SUBMODULE_MODE)
-    ):
+    if _mode_problem(item) or _rename_shape_problem(item):
         return True
-    if item.old_mode and item.new_mode and item.old_mode != item.new_mode:
-        return True
-    paths = [item.path]
-    if item.previous_path:
-        paths.append(item.previous_path)
-    for path in paths:
-        clean = _normalize(path)
-        if clean is None or not _inside_only_path(clean):
-            return True
-    # A new file is only inside-only under a directory-all rule: an exact
-    # entry names an existing file, so claiming to add it is protected.
-    if item.status == "added":
-        clean = _normalize(item.path)
-        if clean is None or not _directory_covered(clean):
-            return True
-    return False
+    return not _both_paths_inside(item) or not _creation_paths_ok(item)
 
 
 def sort_changed_paths(
@@ -183,7 +311,17 @@ def sort_changed_paths(
 def _coerce(change: ChangedPath | Mapping[str, Any] | str) -> ChangedPath:
     """Turn a plain path or a mapping into a :class:`ChangedPath`."""
     if isinstance(change, ChangedPath):
-        return change
+        # Normalise here too: callers may hand a ChangedPath directly,
+        # and its status and modes may be unnormalised (``"T"``,
+        # integer modes) just like a mapping's.
+        return ChangedPath(
+            path=change.path,
+            previous_path=change.previous_path,
+            status=_status(change.status),
+            old_mode=_normalize_mode(change.old_mode),
+            new_mode=_normalize_mode(change.new_mode),
+            is_symlink=bool(change.is_symlink),
+        )
     if isinstance(change, str):
         return ChangedPath(path=change)
     path = change.get("path") or change.get("new_path") or change.get("filename") or ""
@@ -195,8 +333,8 @@ def _coerce(change: ChangedPath | Mapping[str, Any] | str) -> ChangedPath:
     return ChangedPath(
         path=str(path),
         previous_path=str(previous) if previous else None,
-        status=_status(change.get("status", "modified")),
-        old_mode=str(change["old_mode"]) if change.get("old_mode") else None,
-        new_mode=str(change["new_mode"]) if change.get("new_mode") else None,
+        status=_status(change["status"]) if "status" in change else "modified",
+        old_mode=_normalize_mode(change.get("old_mode")),
+        new_mode=_normalize_mode(change.get("new_mode")),
         is_symlink=bool(change.get("is_symlink", False)),
     )

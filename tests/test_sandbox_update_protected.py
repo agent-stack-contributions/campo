@@ -6,7 +6,10 @@ running checkout (this module as imported), never from a new commit.
 
 import importlib.machinery
 import importlib.util
+import shutil
+import subprocess
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -19,6 +22,15 @@ from control_plane.sandbox.update_protected import (
 )
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+def _run_git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    """Run a fixed git command in a test repository."""
+    git = shutil.which("git")
+    assert git is not None
+    return subprocess.run(  # noqa: S603 -- fixed git command, never model input
+        [git, *args], cwd=repo, check=True, capture_output=True, text=True
+    )
 
 
 @pytest.mark.parametrize(
@@ -80,6 +92,9 @@ def test_every_listed_file_exists_in_the_checkout():
         "components/orchestration/paperclip/cli/README.md",
         "components/agent-runtime/hermes/image/README.md",
         "random.txt",
+        "examples/repository/.vale.ini",
+        "examples/repository/.vale/styles/plain-english/Acronyms.yml",
+        "examples/repository/.vale/styles/config/vocabularies/project/accept.txt",
         "control_plane/sandbox/update_protected.py",
         "tests/test_sandbox_update_protected.py",
         "tests/test_sandbox_update_fetch.py",
@@ -218,6 +233,7 @@ def test_a_commit_that_edits_the_list_does_not_change_the_result(tmp_path):
             "candidate_update_protected", str(candidate_file)
         ),
     )
+    assert spec is not None
     candidate = importlib.util.module_from_spec(spec)
     assert spec.loader is not None
     spec.loader.exec_module(candidate)
@@ -235,3 +251,154 @@ def test_a_commit_that_edits_the_list_does_not_change_the_result(tmp_path):
         "control_plane/sandbox/upgrade.py",
         "docs/guide.md",
     ]
+
+
+def test_check_image_inputs_are_protected_even_as_changes():
+    """The Vale inputs stay protected in every change form, not just as paths."""
+    assert is_protected(ChangedPath("examples/repository/.vale.ini", status="modified"))
+    assert is_protected(
+        ChangedPath("examples/repository/.vale/styles/new.yml", status="added")
+    )
+    assert is_protected(
+        {
+            "filename": "examples/repository/.vale.ini",
+            "status": "M",
+        }
+    )
+    # The rest of examples/ is still inside-only.
+    assert not is_protected("examples/repository/README.md")
+    assert not is_protected("examples/sandbox/new.yml")
+
+
+def test_status_letters_are_normalised_for_changed_paths_too():
+    """A ChangedPath gets the same status normalisation as a mapping."""
+    assert is_protected(ChangedPath("docs/a.md", status="T"))
+    assert is_protected(ChangedPath("control_plane/routing/router.py", status="A"))
+    assert is_protected({"filename": "docs/a.md", "status": "T"})
+    assert is_protected({"filename": "control_plane/routing/router.py", "status": "A"})
+    assert not is_protected(ChangedPath("docs/a.md", status="M"))
+    assert not is_protected(ChangedPath("docs/a.md", status=" Modified "))
+    assert not is_protected({"filename": "docs/a.md", "status": "m"})
+
+
+def test_unknown_statuses_fail_closed():
+    for status in ("X", "U", "unknown", "", "  "):
+        assert is_protected(ChangedPath("docs/a.md", status=status)), status
+    assert is_protected({"filename": "docs/a.md", "status": None})
+    assert is_protected({"filename": "docs/a.md", "status": 1})
+
+
+def test_rename_and_copy_need_both_sides_and_directory_rules():
+    assert is_protected(ChangedPath("docs/a.md", status="renamed"))
+    assert is_protected(ChangedPath("docs/a.md", status="copied"))
+    assert is_protected(
+        ChangedPath(
+            "control_plane/routing/router.py",
+            previous_path="docs/a.py",
+            status="renamed",
+        )
+    )
+    assert is_protected(
+        ChangedPath(
+            "control_plane/routing/router.py",
+            previous_path="docs/a.py",
+            status="copied",
+        )
+    )
+    assert is_protected(
+        ChangedPath(
+            "docs/b.md",
+            previous_path="control_plane/routing/router.py",
+            status="renamed",
+        )
+    )
+    assert not is_protected(
+        ChangedPath("docs/b.md", previous_path="docs/a.py", status="copied")
+    )
+    assert is_protected(ChangedPath("docs/a.md", previous_path="docs/b.md"))
+
+
+def test_a_lone_mode_on_a_non_add_or_delete_is_protected():
+    assert is_protected(ChangedPath("docs/new.md", new_mode="100755"))
+    assert is_protected(ChangedPath("docs/a.md", old_mode="100644"))
+    assert is_protected({"filename": "docs/new.md", "new_mode": "100755"})
+    # Additions and deletions legitimately carry only their one side.
+    assert not is_protected(
+        ChangedPath("docs/new.md", status="added", new_mode="100755")
+    )
+    assert not is_protected(
+        ChangedPath("docs/old.md", status="deleted", old_mode="100644")
+    )
+    # An addition claiming an old side, or a deletion claiming a new one.
+    assert is_protected(
+        ChangedPath("docs/new.md", status="added", old_mode="100644", new_mode="100644")
+    )
+    assert is_protected(
+        ChangedPath(
+            "docs/old.md", status="deleted", old_mode="100644", new_mode="100644"
+        )
+    )
+
+
+def test_unknown_and_integer_modes_fail_closed():
+    assert is_protected(ChangedPath("docs/a.md", old_mode="999999", new_mode="100644"))
+    assert is_protected(ChangedPath("docs/a.md", old_mode="100664", new_mode="100644"))
+    assert is_protected(
+        {"filename": "docs/a.md", "status": "modified", "new_mode": 12345}
+    )
+    # An integer symlink mode is read as octal, not as decimal digits.
+    assert is_protected(
+        {"filename": "docs/a.md", "status": "modified", "new_mode": 0o120000}
+    )
+    assert is_protected(ChangedPath("docs/a.md", new_mode=cast("str | None", 0o120000)))
+    # An integer regular-file mode is also recognised.
+    assert not is_protected(
+        ChangedPath(
+            "docs/a.md",
+            status="modified",
+            old_mode=cast("str | None", 0o100644),
+            new_mode=cast("str | None", 0o100644),
+        )
+    )
+
+
+def test_000000_means_no_side():
+    assert not is_protected(
+        ChangedPath("docs/new.md", status="added", old_mode="000000", new_mode="100644")
+    )
+    assert not is_protected(
+        ChangedPath(
+            "docs/old.md", status="deleted", old_mode="100644", new_mode="000000"
+        )
+    )
+
+
+def test_real_git_diff_raw_addition_is_inside_only(tmp_path):
+    """Parse real ``git diff --raw`` output instead of hand-written modes."""
+    git = shutil.which("git")
+    if git is None:
+        pytest.skip("git is not installed")
+    repo = tmp_path / "repo"
+    (repo / "docs").mkdir(parents=True)
+    (repo / "docs" / "a.md").write_text("old\n")
+    _run_git(repo, "init", "-q")
+    _run_git(repo, "config", "user.email", "test@test")
+    _run_git(repo, "config", "user.name", "test")
+    _run_git(repo, "add", ".")
+    _run_git(repo, "commit", "-qm", "init")
+    (repo / "docs" / "new.md").write_text("new\n")
+    _run_git(repo, "add", "docs/new.md")
+    raw = _run_git(repo, "diff", "--raw", "HEAD").stdout.splitlines()
+    assert len(raw) == 1
+    header, path = raw[0].split("\t", 1)
+    fields = header[1:].split()
+    assert fields[0] == "000000"
+    assert fields[1] == "100644"
+    assert fields[4] == "A"
+    change = ChangedPath(
+        path,
+        status=fields[4],
+        old_mode=fields[0],
+        new_mode=fields[1],
+    )
+    assert not is_protected(change)
