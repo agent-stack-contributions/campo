@@ -42,9 +42,26 @@ env:
   CHECK: /opt/campo-check/bin/campo-check
   CACHE: /cache
 
+# A newer commit on the same pull request replaces that pull request's older
+# run. Other triggers keep the shared `campo-check` group and never cancel.
+# Distinct pull requests no longer wait on each other's whole workflow at
+# this level; each lane daemon still runs one job at a time (capacity 1), so
+# `source`/`publish` and `execute` still serialise on their own lane. A
+# cancelled run never reaches `publish`: it needs `source` and `execute`.
+# The shared `campo-check` group for push and workflow_dispatch dates to
+# the first version of this workflow. That version used one group for
+# every trigger and kept no recorded reason for the choice. The owner
+# accepted per-pull-request groups for pull_request_target and the
+# shared group for main runs. Both main triggers set
+# cancel-in-progress to false, so a main run cannot cancel another
+# main run. Each job mounts `campo-check-${{ github.run_id }}` and
+# `publish` posts on `HEAD` only after `source` and `execute` succeed,
+# so a run posts statuses for one run and one commit.
 concurrency:
-  group: campo-check
-  cancel-in-progress: false
+  group: >-
+    ${{ github.event_name == 'pull_request_target' && format('campo-check-pr-{0}',
+    github.event.pull_request.number) || 'campo-check' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request_target' }}
 
 jobs:
   source:
@@ -261,7 +278,9 @@ jobs:
 
   publish:
     name: Post campo/check and campo/docs on the exact commit
-    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    if:
+      success() && (github.event_name != 'workflow_dispatch' || github.ref ==
+      'refs/heads/main')
     runs-on: campo-lan
     needs: [source, execute]
     timeout-minutes: 5
@@ -281,6 +300,8 @@ jobs:
           import json
           import os
           import sys
+          import time
+          import urllib.error
           import urllib.request
 
           context, state, description = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -296,18 +317,46 @@ jobs:
                   "target_url": f"{origin}/{repository}/actions",
               }
           ).encode()
-          request = urllib.request.Request(
-              url,
-              data=payload,
-              method="POST",
-              headers={
-                  "Authorization": "token " + os.environ["VERIFIER_TOKEN"],
-                  "Content-Type": "application/json",
-              },
-          )
-          with urllib.request.urlopen(request, timeout=30) as response:
-              if response.status not in (200, 201):
-                  raise SystemExit(f"status API answered {response.status}")
+          # Constraint: the two status posts run sequentially in this
+          # job, and a repost of the same context on the same commit is
+          # idempotent, so a transient 5xx or connection failure can
+          # safely retry the same post. Cap: 3 attempts, sleeping
+          # 0.5s then 1.0s between them, to ride out a brief status-API
+          # blip without holding the lane. Consequence of exhaustion:
+          # the post fails loudly and the job fails; if campo/check
+          # already posted, the pair can still be left half-posted
+          # (campo/check posted, campo/docs missing) -- the retry
+          # reduces that risk, it does not prevent it. Other answers
+          # fail fast: they will not change on a retry. Before
+          # changing the cap or the backoff, re-run the transient-500
+          # recovery test and the retries-exhausted failure test.
+          for attempt in range(1, 4):
+              request = urllib.request.Request(
+                  url,
+                  data=payload,
+                  method="POST",
+                  headers={
+                      "Authorization": "token " + os.environ["VERIFIER_TOKEN"],
+                      "Content-Type": "application/json",
+                  },
+              )
+              try:
+                  with urllib.request.urlopen(request, timeout=30) as response:
+                      if response.status not in (200, 201):
+                          raise SystemExit(f"status API answered {response.status}")
+              except urllib.error.HTTPError as error:
+                  if error.code < 500 or attempt == 3:
+                      raise SystemExit(
+                          f"status API answered {error.code} after {attempt} attempt(s)"
+                      ) from None
+              except urllib.error.URLError:
+                  if attempt == 3:
+                      raise SystemExit(
+                          "status API unreachable after 3 attempts"
+                      ) from None
+              else:
+                  break
+              time.sleep(0.5 * attempt)
           print(f"posted {context} {state} on {commit}")
           PY
           }
