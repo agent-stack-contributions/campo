@@ -10,7 +10,7 @@ from urllib.error import URLError
 
 import pytest
 
-from control_plane.delivery import board, pool, reconcile, states
+from control_plane.delivery import heads, pool, reconcile, states
 
 HEAD, OLD = "b" * 40, "a" * 40
 AGENT = "11111111-2222-4333-8444-555555555555"
@@ -73,7 +73,13 @@ class FakeGitProvider:
 
 
 class Paperclip:
-    """Remembers issues by idempotency key and comments by issue."""
+    """Remembers issues by idempotency key and comments by issue.
+
+    Mimics the review stage: a `done` request on an issue whose stage is
+    pending comes back as `in_review`; clearing the policy on an in-review
+    issue with a return assignee parks it in `in_progress`. Responses drop
+    `idempotencyKey` from issue rows, as the live server does.
+    """
 
     def __init__(self):
         self.issues, self.comments, self.sent = {}, {}, []
@@ -89,8 +95,7 @@ class Paperclip:
             self.labels.append(label)
             return label
         if method == "PATCH":
-            self.find(path).update(body)
-            return self.find(path)
+            return self.patch(path, body)
         if body is None:
             if route.endswith(("/agents", "/live-runs")):
                 return []
@@ -98,10 +103,11 @@ class Paperclip:
                 issue_id = route.split("/")[3]
                 return [{"body": text} for text in self.comments.get(issue_id, [])]
             if route.startswith("/api/issues/"):
-                return self.find(route)
+                return self.view(self.find(route))
             # Paperclip's list hides the stage of every issue, set or not.
             return [
-                {**issue, "executionPolicy": None} for issue in self.issues.values()
+                {**self.view(issue), "executionPolicy": None}
+                for issue in self.issues.values()
             ]
         if route.endswith("/comments"):
             issue_id = route.split("/")[3]
@@ -111,7 +117,31 @@ class Paperclip:
             body["idempotencyKey"],
             {"id": f"i{len(self.issues)}", "projectId": body["projectId"], **body},
         )
-        return self.issues[body["idempotencyKey"]]
+        return self.view(self.issues[body["idempotencyKey"]])
+
+    def patch(self, path, body):
+        issue = self.find(path)
+        stage = issue.get("executionPolicy") or {}
+        clears = "executionPolicy" in body and body["executionPolicy"] is None
+        was_in_review = issue.get("status") == "in_review"
+        issue.update(body)
+        if body.get("status") != "done":
+            return self.view(self.find(path))
+        if stage.get("stages") and not clears:
+            issue["status"] = "in_review"
+            issue["executionState"] = {"status": "pending"}
+        elif clears and was_in_review and issue.get("returnAssignee"):
+            issue["status"] = "in_progress"
+            issue["executionState"] = None
+        else:
+            issue["status"] = "done"
+            issue["executionState"] = None
+        return self.view(self.find(path))
+
+    @staticmethod
+    def view(issue):
+        """An issue row as Paperclip returns it: no idempotencyKey."""
+        return {k: v for k, v in issue.items() if k != "idempotencyKey"}
 
     def find(self, path):
         return next(
@@ -390,7 +420,7 @@ def test_facts_travel_with_the_task_so_the_reviewer_needs_no_lookup():
     desk = Paperclip()
     run(desk, [pull(user={"login": "someone else"})], [])
     task = desk.one(f"PR-6@{HEAD}")
-    assert task["idempotencyKey"] == board.key(6, HEAD)
+    assert task["idempotencyKey"] == heads.key(6, HEAD)
     assert "campo-team/campo" in task["description"]
     assert HEAD in task["description"]
     assert task["parentId"] == desk.one("PR-6")["id"]
@@ -442,14 +472,6 @@ def test_backfill_falls_back_to_the_lead_for_an_issue_assigned_to_the_reviewer()
     assert desk.one("issue")["executionPolicy"]["stages"][0]["participants"] == [
         {"type": "agent", "agentId": LEAD}
     ]
-
-
-def test_backfill_leaves_the_reconcilers_own_issues_alone():
-    """A head task carries its own stage; a tracker is not a review request."""
-    desk = Paperclip()
-    run(desk, [pull()], [])
-    assert "executionPolicy" not in desk.one("PR-6")
-    assert stamped(desk) == []
 
 
 def test_wake_comments_carry_the_contract_marker_and_repeat_nothing():

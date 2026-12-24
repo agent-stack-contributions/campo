@@ -141,6 +141,43 @@ class Paperclip:
             client.close()
 
 
+# Keep _run_issue_id and _stale_queued_run in sync with
+# control_plane/sandbox/managed_models.py. This file is sent over Lima stdin and
+# cannot import that module; tests/test_sandbox_idle.py checks both copies.
+def _run_issue_id(run: dict[str, Any]) -> str | None:
+    context = run.get("contextSnapshot")
+    context_id = context.get("issueId") if isinstance(context, dict) else None
+    for value in (
+        run.get("issueId"),
+        run.get("nativeIssueId"),
+        context_id,
+        run.get("taskId"),
+        run.get("issueIdentifier"),
+    ):
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
+def _stale_queued_run(api: Paperclip, run: dict[str, Any]) -> bool:
+    """Only a queued run on a terminal issue is safe to ignore."""
+    if run.get("status") != "queued":
+        return False
+    issue_id = _run_issue_id(run)
+    if issue_id is None:
+        return False
+    encoded_issue_id = quote(issue_id, safe="")
+    try:
+        issue = api.call(f"/api/issues/{encoded_issue_id}")
+    except DrainError as error:
+        run_id = run.get("id") or run.get("runId") or "<unknown>"
+        raise DrainError(
+            "Wait for active Paperclip runs before draining; "
+            f"could not verify run {run_id} issue {issue_id}: {error}"
+        ) from error
+    return isinstance(issue, dict) and issue.get("status") in {"cancelled", "done"}
+
+
 def has_live_runs(api: Paperclip) -> bool:
     companies = api.call("/api/companies")
     if not isinstance(companies, list):
@@ -151,16 +188,20 @@ def has_live_runs(api: Paperclip) -> bool:
         runs = api.call(endpoint)
         if not isinstance(runs, list):
             raise DrainError("Paperclip did not return a live-run list.")
+        active_runs = []
         for run in runs:
             if not isinstance(run, dict):
                 raise DrainError("Paperclip returned an invalid live run.")
+            if _stale_queued_run(api, run):
+                continue
+            active_runs.append(run)
             label = {
                 "run": run.get("id", run.get("runId")),
                 "issue": run.get("issueIdentifier") or run.get("issueId"),
                 "agent": run.get("agentName") or run.get("agentId"),
             }
             print("Active Paperclip run: " + json.dumps(label))
-        active = active or bool(runs)
+        active = active or bool(active_runs)
     return active
 
 

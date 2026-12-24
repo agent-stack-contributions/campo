@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from control_plane.sandbox import (
     hermes_dashboard,
@@ -13,7 +14,7 @@ from control_plane.sandbox import (
     team,
     worker_runtime,
 )
-from control_plane.sandbox.services import Api, docker
+from control_plane.sandbox.services import Api, ApiError, docker
 
 
 def read(path: Path) -> dict[str, Any]:
@@ -65,6 +66,23 @@ def route_update(model: dict[str, Any], key_env: str | None) -> dict[str, Any]:
     return config
 
 
+def route_digest(model: dict[str, Any], key: str | None, *, assigned: bool) -> str:
+    return hashlib.sha256(
+        json.dumps([model, key, assigned], sort_keys=True).encode()
+    ).hexdigest()
+
+
+def needs_change(
+    applied: dict[str, Any],
+    agent_id: str,
+    model: dict[str, Any],
+    key: str | None,
+    *,
+    assigned: bool,
+) -> bool:
+    return applied.get(agent_id) != route_digest(model, key, assigned=assigned)
+
+
 def apply_agent(
     directory: Path,
     agent: dict[str, Any],
@@ -75,9 +93,7 @@ def apply_agent(
 ) -> None:
     marker = directory / "managed-models.json"
     applied = read(marker)
-    digest = hashlib.sha256(
-        json.dumps([model, key, assigned], sort_keys=True).encode()
-    ).hexdigest()
+    digest = route_digest(model, key, assigned=assigned)
     if applied.get(agent["id"]) == digest:
         return
     if agent["lifecycleState"] != "ready":
@@ -223,8 +239,57 @@ def apply_peer(
         apply_agent(directory, agent, routes[route], key, assigned=True)
 
 
+def _run_issue_id(run: dict[str, Any]) -> str | None:
+    context = run.get("contextSnapshot")
+    context_id = context.get("issueId") if isinstance(context, dict) else None
+    for value in (
+        run.get("issueId"),
+        run.get("nativeIssueId"),
+        context_id,
+        run.get("taskId"),
+        run.get("issueIdentifier"),
+    ):
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
+def _stale_queued_run(api: Api, run: dict[str, Any]) -> bool:
+    """Only a queued run on a terminal issue is safe to ignore."""
+    if run.get("status") != "queued":
+        return False
+    issue_id = _run_issue_id(run)
+    if issue_id is None:
+        return False
+    encoded_issue_id = quote(issue_id, safe="")
+    try:
+        issue = api.call(f"/api/issues/{encoded_issue_id}")
+    except ApiError as error:
+        run_id = run.get("id") or run.get("runId") or "<unknown>"
+        raise RuntimeError(
+            "Wait for active Paperclip runs before changing sandbox state; "
+            f"could not verify run {run_id} issue {issue_id}: {error}"
+        ) from error
+    return isinstance(issue, dict) and issue.get("status") in {"cancelled", "done"}
+
+
+def active_runs(api: Api, company: str) -> list[Any]:
+    """Return runs that can still interrupt a sandbox operation."""
+    runs = api.call(f"/api/companies/{company}/live-runs")
+    if not runs:
+        return []
+    if not isinstance(runs, list):
+        raise RuntimeError(f"Paperclip live-runs for {company} did not return a list.")
+    active = []
+    for run in runs:
+        if isinstance(run, dict) and _stale_queued_run(api, run):
+            continue
+        active.append(run)
+    return active
+
+
 def require_idle(api: Api, company: str) -> None:
-    if api.call(f"/api/companies/{company}/live-runs"):
+    if active_runs(api, company):
         raise RuntimeError(
             "Wait for active Paperclip runs before changing model settings."
         )
@@ -296,12 +361,48 @@ def route_for(
     )
 
 
+def _desired_route(  # noqa: PLR0913 -- reconcile's route inputs are distinct
+    agent: dict[str, Any],
+    *,
+    routes: dict[str, Any],
+    names: dict[str, Any],
+    keys: dict[str, Any],
+    applied: dict[str, Any],
+    seeds: dict[str, str],
+    declared: dict[str, str],
+    default_key: str | None,
+    default_changed: bool,
+    api: Api,
+) -> tuple[dict[str, Any], str | None, bool] | None:
+    """The (model, key, assigned) a managed agent should run, or None to skip."""
+    # Paused identities stay paused (1-identity-1-model evaluation history),
+    # so skip them on apply instead of failing the upgrade waiting for ready.
+    if not is_managed(agent) or agent["lifecycleState"] in ("terminated", "paused"):
+        return None
+    identity = seeded_identity(agent, seeds)
+    role = declared.get(identity, staffing.PEER_ROLE) if identity else None
+    if identity and role:
+        metadata = agent.get("metadata") or {}
+        if (
+            metadata.get(staffing.IDENTITY) != identity
+            or staffing.role_of(agent) != role
+        ):
+            agent = staffing.classify(api, agent, identity, role)
+    key = route_for(agent, routes, identity, role, names)
+    if key is not None:
+        return (routes[key], keys.get(key), True)
+    if default_changed or agent["id"] in applied:
+        return (routes["default"], default_key, False)
+    return None
+
+
 def reconcile(
     directory: Path,
     policy: dict[str, Any],
     api: Api,
     *,
     default_changed: bool,
+    require_idle_when_needed: bool = False,
 ) -> None:
     routes = read(directory.parent / "model-routes.json")
     names = read(directory.parent / "model-route-names.json")
@@ -311,24 +412,59 @@ def reconcile(
     declared = staffing.declared_roles(read(directory / "organization.json"))
     default = directory.parent / "model-key"
     default_key = default.read_text().strip() if default.is_file() else None
+    failures: list[str] = []
+    idle_checked = False
     for agent in api.call(f"/api/companies/{policy['companyId']}/agents"):
-        # Paused identities stay paused (1-identity-1-model evaluation history),
-        # so skip them on apply instead of failing the upgrade waiting for ready.
-        if not is_managed(agent) or agent["lifecycleState"] in ("terminated", "paused"):
-            continue
-        identity = seeded_identity(agent, seeds)
-        role = declared.get(identity, staffing.PEER_ROLE) if identity else None
-        if identity and role:
-            metadata = agent.get("metadata") or {}
-            if (
-                metadata.get(staffing.IDENTITY) != identity
-                or staffing.role_of(agent) != role
-            ):
-                agent = staffing.classify(api, agent, identity, role)
-        key = route_for(agent, routes, identity, role, names)
-        if key is not None:
-            apply_agent(directory, agent, routes[key], keys.get(key), assigned=True)
-        elif default_changed or agent["id"] in applied:
-            apply_agent(
-                directory, agent, routes["default"], default_key, assigned=False
+        try:
+            desired = _desired_route(
+                agent,
+                routes=routes,
+                names=names,
+                keys=keys,
+                applied=applied,
+                seeds=seeds,
+                declared=declared,
+                default_key=default_key,
+                default_changed=default_changed,
+                api=api,
             )
+        except RuntimeError as error:
+            failures.append(str(error))
+            continue
+        if desired is None:
+            continue
+        model, key_value, assigned = desired
+        if (
+            require_idle_when_needed
+            and not idle_checked
+            and needs_change(applied, agent["id"], model, key_value, assigned=assigned)
+        ):
+            # Only a profile that actually moves needs an idle sandbox, and the
+            # guard runs before the first such move -- so an unchanged apply
+            # with a live run is a no-op, while campoModel drift is refused.
+            # Let this propagate: no profile has been changed yet.
+            require_idle(api, policy["companyId"])
+            idle_checked = True
+        try:
+            apply_agent(directory, agent, model, key_value, assigned=assigned)
+        except RuntimeError as error:
+            # One not-ready (or otherwise failing) identity must not stop the
+            # rest from being reconciled. Report every failure after the loop.
+            failures.append(str(error))
+    if failures:
+        raise RuntimeError("; ".join(failures))
+
+
+def reconcile_drift(directory: Path) -> None:
+    """Apply Paperclip `campoModel` changes when no saved model file changed.
+
+    Unchanged agents are no-ops, so an apply that changes something else still
+    works during a live run. Idle is required only before a profile changes.
+    """
+    policy = read(directory / team.POLICY)
+    if not policy:
+        return
+    api = team.paperclip_owner(directory, policy)
+    reconcile(
+        directory, policy, api, default_changed=False, require_idle_when_needed=True
+    )
