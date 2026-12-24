@@ -573,7 +573,15 @@ try {
     const pausedState = workerParkingState();
     policy({ enabled: true, pinned_ports: [10034], warm: 1, idle_minutes: 15 });
     const paused = (id, port, resumeState) =>
-      worker(id, port, {}, { lifecycleState: "paused", lifecycleOperation: resumeState && { resumeState } });
+      worker(
+        id,
+        port,
+        {},
+        {
+          lifecycleState: "paused",
+          lifecycleOperation: resumeState && { resumeState },
+        },
+      );
     dbState.rows = [
       worker("ready", 10030),
       paused("paused", 10031, "ready"),
@@ -583,10 +591,14 @@ try {
       paused("pausedbusy", 10035, "ready"),
       paused("pausedpreparing", 10036, "preparing"),
       paused("pausedverifying", 10037, "verifying"),
-      ...["pausing", "resuming", "terminating", "cleaning_up"].map((lifecycleState, index) =>
-        worker(lifecycleState, 10040 + index, {}, { lifecycleState })),
+      ...["pausing", "resuming", "terminating", "cleaning_up"].map(
+        (lifecycleState, index) =>
+          worker(lifecycleState, 10040 + index, {}, { lifecycleState }),
+      ),
     ];
-    dbState.activity = Object.fromEntries(dbState.rows.map(({ id }) => [id, { run: hoursAgo(2) }]));
+    dbState.activity = Object.fromEntries(
+      dbState.rows.map(({ id }) => [id, { run: hoursAgo(2) }]),
+    );
     dbState.activity.ready = { run: hoursAgo(9) };
     dbState.activity.pausedrecent = { run: hoursAgo(0.01) };
     dbState.active = { pausedbusy: { run: true } };
