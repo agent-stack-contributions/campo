@@ -29,6 +29,10 @@ REQUEST_TIMEOUT_SECONDS = 20.0
 # catalog for pay-per-token billing, and confirm settings.costBasis on every reply.
 COST_BASES = frozenset({"subscription", "api"})
 DEFAULT_COST_BASIS = "subscription"
+# Keep every reasoning-effort variant by default so hiring and tiering compare
+# capability against subscription cost across effort levels per model.
+VARIANTS = frozenset({"all", "best"})
+DEFAULT_VARIANTS = "all"
 
 Row = dict[str, Any]
 PriorFetcher = Callable[[Row, int], Row]
@@ -177,6 +181,9 @@ def fetch_mypriors(catalog: Row, top: int) -> Row:
         raise ValueError(
             f"default_filters.cost_basis must be one of {sorted(COST_BASES)}"
         )
+    requested_variants = filters.get("variants", DEFAULT_VARIANTS)
+    if requested_variants not in VARIANTS:
+        raise ValueError(f"default_filters.variants must be one of {sorted(VARIANTS)}")
     client = JsonClient(
         provider_url,
         headers={"User-Agent": "campo-advisory/1.0"},
@@ -195,7 +202,7 @@ def fetch_mypriors(catalog: Row, top: int) -> Row:
             "/api/tools/rank_models",
             {
                 "index": _mypriors_index_payload(mix, filters, requested_basis),
-                "efforts": "all",
+                "efforts": requested_variants,
                 "top": top,
             },
         )

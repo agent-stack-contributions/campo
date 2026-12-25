@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -10,6 +11,11 @@ from pathlib import Path
 PATCH_PATH = (
     Path(__file__).resolve().parents[1]
     / "components/orchestration/paperclip/image/paperclip-hermes-cancellation-settlement.patch"
+)
+
+GATEWAY_DEFAULTS_PATH = (
+    Path(__file__).resolve().parents[1]
+    / "components/agent-runtime/hermes/deploy/hermes-gateway.json"
 )
 
 
@@ -56,6 +62,10 @@ def test_expired_prior_boot_legacy_stop_proof(tmp_path: Path) -> None:
     )
     assert "!await runUsedConversationAdapter(db, run)" in active
 
+    # The wait is long enough only while it exceeds Campo's own run limit.
+    limit = json.loads(GATEWAY_DEFAULTS_PATH.read_text(encoding="utf-8"))
+    assert limit["stack_hermes_gateway_timeout_seconds"] < 24 * 60 * 60
+
     helper_ts = _reconstruct_hunk(
         stop_section,
         "type PriorBootLegacyRun = {",
@@ -96,6 +106,36 @@ assert.equal(
   true,
 );
 
+// A stop request is no proof that the remote run ended, so a recent run waits a day.
+const dayAgo = (minutes) => new Date(now.getTime() - (24 * 60 + minutes) * 60_000);
+assert.equal(fn({ ...base, finishedAt: dayAgo(-1) }, "current-boot", now), false);
+assert.equal(fn({ ...base, finishedAt: dayAgo(1) }, "current-boot", now), true);
+// The newer adapter reports the stop itself, so its word is needed at any age.
+assert.equal(
+  fn(
+    { ...base, resultJson: { ...base.resultJson, executionCancellation: { state: "requested" } } },
+    "current-boot",
+    now,
+  ),
+  false,
+);
+
+// Earlier versions of that adapter gave an unconfirmed stop only as a status.
+assert.equal(
+  fn(
+    {
+      ...base,
+      resultJson: {
+        ...base.resultJson, run_id: "remote-run-1", status: "cancellation_unconfirmed",
+        last_event: null, final_status: null,
+      },
+    },
+    "current-boot",
+    now,
+  ),
+  false,
+);
+
 // Negative cases (fail closed).
 assert.equal(fn(base, "old-boot", now), false, "same boot must fail closed");
 assert.equal(fn({ ...base, controllerLeaseExpiresAt: future }, "current-boot", now), false);
@@ -133,7 +173,7 @@ def test_hermes_gateway_cancel_helper_and_opt_in(tmp_path: Path) -> None:
 
     helper_ts = _reconstruct_hunk(
         exec_section,
-        "async function cancelRemoteHermesRun(",
+        "/** Ask Hermes to stop a run.",
         "function redactErrorMessage(",
     )
     probe = """
@@ -151,6 +191,10 @@ const makeHelper = (stopResponse, finalStatus) =>
     "STOP_GRACE_MS",
     "redactForLog",
     "sanitizeSensitiveText",
+    "extractRuntime",
+    "extractModel",
+    "parseUsage",
+    "parseCostUsd",
     js + "; return cancelRemoteHermesRun;",
   )(
     async () => stopResponse,
@@ -160,6 +204,10 @@ const makeHelper = (stopResponse, finalStatus) =>
     500,
     (v) => v,
     (s) => s,
+    (v) => ({ provider: v?.provider ?? null }),
+    (v) => v?.model ?? null,
+    (v) => v?.usage,
+    (v) => v?.cost_usd ?? null,
   );
 
 const args = {
@@ -179,12 +227,35 @@ assert.equal(ack1.errorCode, "hermes_gateway_cancelled");
 assert.equal(ack1.resultJson.executionCancellation.state, "acknowledged");
 
 // Confirmed terminal status from follow-up poll acknowledges cancellation.
-const ack2 = await makeHelper({ status: "stopping" }, { status: "cancelled" })(args);
+const ack2 = await makeHelper({ status: "stopping" }, {
+  status: "cancelled", provider: "openrouter", model: "example/model-a",
+  usage: { inputTokens: 5, outputTokens: 2 }, cost_usd: 0.25,
+})(args);
 assert.equal(ack2.resultJson.executionCancellation.state, "acknowledged");
+// The final status is the only report of what the stopped run used.
+assert.deepEqual(
+  [ack2.usage, ack2.costUsd, ack2.model, ack2.provider, ack2.biller],
+  [{ inputTokens: 5, outputTokens: 2 }, 0.25, "example/model-a", "openrouter", "openrouter"],
+);
 
 // Unconfirmed stop (null final status) fails closed without acknowledgement.
 const unconfirmed = await makeHelper({ status: "stopping" }, null)(args);
 assert.equal(unconfirmed.errorCode, "hermes_gateway_cancelled");
-assert.equal(unconfirmed.resultJson.executionCancellation, undefined);
+assert.equal(unconfirmed.resultJson.executionCancellation.state, "requested");
+assert.equal(unconfirmed.provider, "hermes_gateway");
+assert.equal("costUsd" in unconfirmed, false);
 """
     _run_node_probe(tmp_path, probe, {"HELPER_TS": helper_ts})
+
+
+def test_stop_requests_have_deadlines_and_timeouts_confirm_a_late_stop() -> None:
+    section = _patch_section("packages/adapters/hermes/src/gateway/server/execute.ts")
+    added = "\n".join(line[1:] for line in section.splitlines() if line.startswith("+"))
+    assert "signal: AbortSignal.timeout(STOP_GRACE_MS)," in added
+    assert "signal: AbortSignal.timeout(Math.max(1, deadline - Date.now()))," in added
+    assert "signal: createController.signal," in added
+    assert (
+        "...(ctx.signal?.aborted ? cancellationRecord(finalStatus !== null) : {}),"
+        in added
+    )
+    assert 'status: "cancellation_unconfirmed", ...cancellationRecord(false)' in added

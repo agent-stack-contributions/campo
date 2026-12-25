@@ -1,5 +1,6 @@
 """Check that runtime image pins track the files the builds use."""
 
+import json
 import re
 import shutil
 from pathlib import Path
@@ -120,7 +121,7 @@ def test_build_pins_affect_only_the_images_that_use_them(image_root):
     assert digests(image_root) == baseline
 
 
-@pytest.mark.parametrize("tool", ["pueue", "pueued", "uv"])
+@pytest.mark.parametrize("tool", ["pueue", "pueued", "uv", "gh"])
 def test_data_science_downloads_are_checksum_pinned_and_managed_only(tool):
     pins = cache.build_pins(ROOT)
     defaults, managed = DOCKERFILE.read_text().split("FROM base AS managed\n", 1)
@@ -141,6 +142,14 @@ def test_data_science_downloads_are_checksum_pinned_and_managed_only(tool):
             "install -m 0755 /opt/uv-x86_64-unknown-linux-musl/uv /usr/local/bin/uv"
             in managed
         )
+    elif tool == "gh":
+        upstream = f"https://github.com/cli/cli/releases/download/v{pins['GH_VERSION']}"
+        asset = f"gh_{pins['GH_VERSION']}_linux_amd64.tar.gz"
+        destination = "/opt/campo-gh.tar.gz"
+        mode = ""
+        assert "install -m 0755 /opt/gh /usr/local/bin/gh" in managed
+        assert "paperclip-mcp-server" in managed
+        assert "paperclip-mcp-server" not in defaults
     else:
         upstream = f"https://github.com/Nukesor/pueue/releases/download/v{pins['PUEUE_VERSION']}"
         asset = f"{tool}-x86_64-unknown-linux-musl"
@@ -202,3 +211,42 @@ def test_hermes_standing_installs_the_same_pins_as_ansible():
         return base_image[1], wheel[0], plugin[1], downloads
 
     assert installed_pins(rendered) == installed_pins(recipe)
+
+
+def test_paperclip_mcp_version_parity_lockfile_integrity_and_digest_isolation(
+    image_root,
+):
+    pins = cache.build_pins(ROOT)
+    expected_version = pins["PAPERCLIP_MCP_VERSION"]
+    mcp_dir = ROOT / "components/agent-runtime/hermes/image/paperclip-mcp"
+    pkg = json.loads((mcp_dir / "package.json").read_text(encoding="utf-8"))
+    lock = json.loads((mcp_dir / "package-lock.json").read_text(encoding="utf-8"))
+
+    assert pkg["dependencies"]["@paperclipai/mcp-server"] == expected_version
+    packages = lock["packages"]
+    assert packages[""]["dependencies"]["@paperclipai/mcp-server"] == expected_version
+    assert (
+        packages["node_modules/@paperclipai/mcp-server"]["version"] == expected_version
+    )
+    resolved_count = 0
+    for key, entry in packages.items():
+        if key == "":
+            continue
+        resolved_count += 1
+        assert entry.get("integrity", "").startswith("sha512-"), key
+    assert resolved_count > 0
+
+    defaults, managed = DOCKERFILE.read_text().split("FROM base AS managed\n", 1)
+    assert "npm --prefix /opt/campo-mcp ci --omit=dev --ignore-scripts" in managed
+    assert "/opt/campo-mcp" not in defaults
+
+    baseline = digests(image_root)
+    lock_copy = (
+        image_root
+        / "components/agent-runtime/hermes/image/paperclip-mcp/package-lock.json"
+    )
+    lock_copy.write_bytes(lock_copy.read_bytes() + b"\n")
+    changed = {
+        name for name, value in digests(image_root).items() if baseline[name] != value
+    }
+    assert changed == {"hermes-managed"}

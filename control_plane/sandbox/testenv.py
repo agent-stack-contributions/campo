@@ -1,7 +1,6 @@
 """Run a project test VM with host-enforced networking."""
 
 import argparse
-import hashlib
 import json
 import os
 import platform
@@ -18,6 +17,7 @@ from uuid import uuid4
 from control_plane.common.model_routes import HOST as MODEL_HOST
 from control_plane.sandbox import packages, settings
 from control_plane.sandbox.release import entrypoint
+from control_plane.sandbox.sealed_disk import check_disk, seal_digest
 from control_plane.sandbox.testenv_network import test_ports
 
 if TYPE_CHECKING:
@@ -106,15 +106,6 @@ def public_key(path: Path) -> str:
     if not re.fullmatch(r"[A-Za-z0-9+/]+={0,2}", fields[1]):
         raise ValueError(f"Expected an OpenSSH public key in {path}.")
     return " ".join(fields[:SSH_KEY_REQUIRED_FIELDS])
-
-
-def seal_digest(disk: Path) -> str:
-    digest = disk.with_suffix(disk.suffix + ".sha256").read_text().split()[0]
-    with disk.open("rb") as stream:
-        actual = hashlib.file_digest(stream, "sha256").hexdigest()
-    if actual != digest:
-        raise ValueError("The prepared disk does not match its SHA-256 file.")
-    return actual
 
 
 def seed_config(
@@ -390,13 +381,7 @@ def prepare_disk(directory: Path, sealed: Path, max_gib: int | None = None) -> s
     """Overlay a verified sealed disk and fresh EFI variables; return its digest."""
     disk = sealed.resolve(strict=True)
     digest = seal_digest(disk)
-    disk_info = json.loads(
-        run(directory, "qemu-img", "info", "--output=json", str(disk), capture=True)
-    )
-    if disk_info["format"] != "qcow2" or "backing-filename" in disk_info:
-        raise ValueError("Use a standalone sealed Campo qcow2 disk.")
-    if max_gib is not None and int(disk_info["virtual-size"]) > max_gib * 2**30:
-        raise ValueError(f"Use a sealed disk of at most {max_gib} GiB for this VM.")
+    check_disk(disk, max_gib)
     run(
         directory,
         "qemu-img",

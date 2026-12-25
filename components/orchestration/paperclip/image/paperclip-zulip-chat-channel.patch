@@ -230,14 +230,14 @@ index cbb0879..dccd8b2 100644
    if (value.aiConnectionRouter) {
      if (value.methods.length !== 0) ctx.addIssue({ code: "custom", message: "Pooled connectors use existing connections, not authentication methods", path: ["methods"] });
 diff --git a/server/src/services/chat-channels.ts b/server/src/services/chat-channels.ts
-index 12bff86..ec3af96 100644
+index 12bff86..5e7e36f 100644
 --- a/server/src/services/chat-channels.ts
 +++ b/server/src/services/chat-channels.ts
 @@ -1,6 +1,8 @@
  import { dueChatAction, nextChatActionAt, SLACK_COMMAND_POST_STALE_MS, SLACK_COMMAND_EXPLICIT_RETRY_STALE_MS, SLACK_COMMAND_ADMISSION_STALE_MS, PROVIDER_EFFECT_STALE_MS } from "./chat-action-work.js";
  import type { ScheduledChatAction } from "./chat-work-notifications.js";
  import { notifyChatDeliveryWork, notifyChatPublicationWork, notifyChatEndpointWork, notifyChatActionWork, notifyChatVerificationWork } from "./chat-work-notifications.js";
-+import { prepareZulipInventory, verifyZulipCredentials } from "./zulip/credentials.js";
++import { isSameZulipSite, prepareZulipInventory, verifyZulipCredentials } from "./zulip/credentials.js";
 +import { handleZulipFatalError } from "./zulip/receiver.js";
  import { syncSpekoVoiceTools } from "./voice/speko-agent-tools.js";
  import { configureSpekoSessionTools } from "./voice/speko-tool-setup.js";
@@ -393,7 +393,28 @@ index 12bff86..ec3af96 100644
            values.requireAtMention = input.requireAtMention;
          }
          if (input.allowGroupChats && existing.endpoint.provider === "imessage-photon" && (!existing.endpoint.botExternalId || existing.endpoint.botExternalId.startsWith("photon-project:")))
-@@ -6393,6 +6428,9 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -6173,6 +6208,20 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+     const values = await resolveCredentials(endpoint).catch(
+       () => ({}) as Record<string, string>,
+     );
++    // Every Zulip request carries the API key. A changed address must not
++    // receive the key saved for the old one, so ask for it again first.
++    if (
++      endpoint.provider === "zulip" &&
++      values.apiKey &&
++      supplied?.siteUrl?.trim() &&
++      !supplied.apiKey?.trim() &&
++      !isSameZulipSite(supplied.siteUrl, values.siteUrl)
++    ) {
++      throw unprocessable(
++        "Enter the bot's API key again to change the Zulip site URL",
++        { code: "chat_zulip_api_key_required" },
++      );
++    }
+     for (const [key, rawValue] of Object.entries(supplied ?? {})) {
+       if (typeof rawValue === "string" && rawValue.trim())
+         values[key] = key === "privateKey" ? rawValue : rawValue.trim();
+@@ -6393,6 +6442,9 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
        const identity = await createSpekoProvider(credentials.apiKey, fetchImpl).verifyAgent(credentials.agentId);
        return { providerAccountId: identity.organizationId, providerAccountLabel: "Speko workspace", botExternalId: identity.id, botLabel: identity.name };
      }
@@ -403,7 +424,7 @@ index 12bff86..ec3af96 100644
      const teamsCredentials = normalizeMicrosoftTeamsCredentialIds(credentials);
      const body = new URLSearchParams({
        client_id: teamsCredentials.clientId,
-@@ -7218,12 +7256,17 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -7218,12 +7270,17 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
          label: item.label,
          providerUrl: item.providerUrl ?? null,
          availability: "available",
@@ -426,7 +447,7 @@ index 12bff86..ec3af96 100644
          metadata: item.metadata ?? {},
        })
        .onConflictDoUpdate({
-@@ -7453,6 +7496,9 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -7453,6 +7510,9 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
            }),
          };
        }
@@ -436,7 +457,7 @@ index 12bff86..ec3af96 100644
        return { credentials, inventory: null };
      } catch (error) {
        throw unprocessable(redactError(error), {
-@@ -7492,6 +7538,18 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -7492,6 +7552,18 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
            secretToken: credentials.webhookSecret,
          },
        };
@@ -455,7 +476,7 @@ index 12bff86..ec3af96 100644
      if (endpoint.provider === "discord")
        return {
          provider: "discord",
-@@ -7882,6 +7940,25 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -7882,6 +7954,25 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
                  record.endpoint.provider === "telegram"
                    ? (event) => handleTelegramGenerationStopped(event, context)
                    : undefined,
@@ -481,7 +502,7 @@ index 12bff86..ec3af96 100644
                onReaction:
                  record.endpoint.capabilities.reactions === true
                    ? (event) => handleReaction(event, context)
-@@ -7976,7 +8053,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -7976,7 +8067,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
        )
        .where(
          and(
@@ -490,7 +511,7 @@ index 12bff86..ec3af96 100644
            inArray(chatEndpoints.status, ["verifying", "active", "attention"]),
            eq(toolConnections.status, "active"),
            eq(toolConnections.enabled, true),
-@@ -9411,7 +9488,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -9411,7 +9502,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
      ) {
        throw unprocessable("Unsupported chat endpoint setup action");
      }
@@ -499,7 +520,7 @@ index 12bff86..ec3af96 100644
        throw unprocessable(
          `A public HTTPS Paperclip URL is required before connecting ${PROVIDER_LABELS[endpoint.provider]}`,
        );
-@@ -14998,11 +15075,30 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -14998,11 +15089,30 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
            resource.availability === "available" &&
            currentEndpoint.allowGroupChats;
        }
@@ -534,7 +555,7 @@ index 12bff86..ec3af96 100644
        // GitHub sends the same comment to every installed App. Subscribed
        // conversations are a fallback for unaddressed replies, not permission
        // to wake every bot when the person names a different connected App.
-@@ -15025,7 +15121,8 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -15025,7 +15135,8 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
          (!thread.isDM &&
            (endpoint.provider === "microsoft-teams" ||
              endpoint.provider === "telegram" ||
@@ -544,7 +565,7 @@ index 12bff86..ec3af96 100644
            (!accepting || provisionalTeamsSetupReply));
        const ignoredAt = accepting ? null : new Date();
        const inactiveReason = !endpointAccepting
-@@ -16462,10 +16559,16 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -16462,10 +16573,16 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
            ? currentEndpoint.allowDirectMessages
            : nonDirectDestinationAllowed(currentEndpoint, currentResource);
          const mentionStillAllowed =
@@ -565,6 +586,16 @@ index 12bff86..ec3af96 100644
          if (
            !endpointStillAllowed ||
            !mentionStillAllowed ||
+@@ -35877,7 +35994,8 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+     if (
+       provider === "slack" ||
+       provider === "github" ||
+-      provider === "microsoft-teams"
++      provider === "microsoft-teams" ||
++      provider === "zulip"
+     ) {
+       if (
+         persisted.transportPart ||
 diff --git a/server/src/services/chat-provider-lifecycle.ts b/server/src/services/chat-provider-lifecycle.ts
 index 47c1b92..0e7a00f 100644
 --- a/server/src/services/chat-provider-lifecycle.ts
@@ -599,6 +630,80 @@ index 047b67f..99a451b 100644
 +    );
    return null;
  }
+diff --git a/server/src/services/chat-publication-text-parts.ts b/server/src/services/chat-publication-text-parts.ts
+index 6de5f9d..9512c39 100644
+--- a/server/src/services/chat-publication-text-parts.ts
++++ b/server/src/services/chat-publication-text-parts.ts
+@@ -7,7 +7,7 @@ import {
+ } from "chat";
+ import type { SafeChatPublicationPayload } from "@paperclipai/shared";
+ 
+-type NativeTextProvider = "slack" | "github" | "microsoft-teams";
++type NativeTextProvider = "slack" | "github" | "microsoft-teams" | "zulip";
+ export interface NativePublicationTextPart {
+   text: string;
+   prefix?: string;
+@@ -16,6 +16,9 @@ export interface NativePublicationTextPart {
+ const slack = new SlackFormatConverter();
+ const teams = new TeamsFormatConverter();
+ const MAX_WRAPPER_LENGTH = 292;
++// Below the 9,500 characters at which the Zulip adapter splits a message
++// itself, so each part is one Zulip message with its own delivery record.
++const ZULIP_PART_CHARS = 9_000;
+ const PREFIX = /^(`{3,256}|~{3,256})([A-Za-z0-9_+.-]{0,32})\n$/;
+ const SUFFIX = /^\n(`{3,256}|~{3,256})\n?$/;
+ 
+@@ -70,16 +73,27 @@ function nativeLimit(provider: NativeTextProvider): number {
+     ? 12_000
+     : provider === "github"
+       ? 60_000
+-      : 64_000;
++      : provider === "zulip"
++        ? ZULIP_PART_CHARS
++        : 64_000;
++}
++function nativeSourceLimit(provider: NativeTextProvider): number {
++  return provider === "slack"
++    ? 12_000
++    : provider === "github"
++      ? 60_000
++      : provider === "zulip"
++        ? ZULIP_PART_CHARS
++        : 32_000;
+ }
+ function nativePublicationTextSize(
+   provider: NativeTextProvider,
+   text: string,
+ ): number {
+   // Cheap reject before parsing a large document on every candidate probe.
+-  const sourceLimit =
+-    provider === "slack" ? 12_000 : provider === "github" ? 60_000 : 32_000;
+-  if (text.length > sourceLimit) return Infinity;
++  if (text.length > nativeSourceLimit(provider)) return Infinity;
++  // The Zulip adapter sends Markdown unchanged.
++  if (provider === "zulip") return text.length;
+   // The pinned Markdown parser can do superlinear work on very long labels or
+   // dense escapes. Large rich blocks take the bounded literal-source path;
+   // ordinary prose and fenced code remain cheap native renderings.
+@@ -216,8 +230,7 @@ export function splitNativePublicationText(
+     const size = sizeOf(`${part.prefix ?? ""}${part.text}${part.suffix ?? ""}`);
+     const combinedSize =
+       (previous ? sizes.get(previous)! : Infinity) + size + 8;
+-    const sourceLimit =
+-      provider === "slack" ? 12_000 : provider === "github" ? 60_000 : 32_000;
++    const sourceLimit = nativeSourceLimit(provider);
+     if (
+       previous &&
+       !previous.prefix &&
+@@ -264,7 +277,7 @@ export function splitNativePublicationText(
+     let offset = 0;
+     while (offset < block.length) {
+       let size = Math.min(
+-        provider === "slack" ? 10_000 : 24_000,
++        provider === "slack" ? 10_000 : provider === "zulip" ? 8_000 : 24_000,
+         block.length - offset,
+       );
+       let selected: NativePublicationTextPart | undefined;
 diff --git a/server/src/services/chat-sdk-runtime.ts b/server/src/services/chat-sdk-runtime.ts
 index 2c6f96e..a465181 100644
 --- a/server/src/services/chat-sdk-runtime.ts
@@ -733,10 +838,10 @@ index 2c6f96e..a465181 100644
      })();
 diff --git a/server/src/services/zulip/adapter.ts b/server/src/services/zulip/adapter.ts
 new file mode 100644
-index 0000000..1ef8e1a
+index 0000000..484e542
 --- /dev/null
 +++ b/server/src/services/zulip/adapter.ts
-@@ -0,0 +1,501 @@
+@@ -0,0 +1,522 @@
 +import {
 +  Message,
 +  parseMarkdown,
@@ -1072,6 +1177,25 @@ index 0000000..1ef8e1a
 +    });
 +  }
 +
++  /**
++   * Send a chunk after earlier ones already arrived. A retry would send those
++   * again, so a failure here must not look like a rejected message. The plain
++   * error, without the Zulip status or a cause, makes the caller record an
++   * unknown delivery instead. Long replies are split into separately recorded
++   * parts before they get here; this covers cards and other long content.
++   */
++  private async sendFollowingChunk(
++    target: ZulipThread,
++    chunk: string,
++  ): Promise<{ id: string }> {
++    try {
++      return await this.client.sendMessage(target, chunk);
++    } catch (error) {
++      const reason = error instanceof Error ? error.message : String(error);
++      throw new Error(`Zulip accepted only part of a long message: ${reason}`);
++    }
++  }
++
 +  async startTyping(): Promise<void> {
 +    // Zulip bot replies arrive quickly via standard messages; typing indicators are omitted.
 +  }
@@ -1084,7 +1208,9 @@ index 0000000..1ef8e1a
 +    const chunks = splitZulipText(postableText(message));
 +    let lastId = "";
 +    for (const chunk of chunks) {
-+      const sent = await this.client.sendMessage(target, chunk);
++      const sent = lastId
++        ? await this.sendFollowingChunk(target, chunk)
++        : await this.client.sendMessage(target, chunk);
 +      lastId = sent.id;
 +    }
 +    return {
@@ -1126,7 +1252,7 @@ index 0000000..1ef8e1a
 +    let lastId = messageId;
 +    let lastContent = editedContent;
 +    for (const chunk of overflowChunks) {
-+      const sent = await this.client.sendMessage(target, chunk);
++      const sent = await this.sendFollowingChunk(target, chunk);
 +      lastId = sent.id;
 +      lastContent = chunk;
 +    }
@@ -1693,10 +1819,10 @@ index 0000000..806936b
 +}
 diff --git a/server/src/services/zulip/credentials.ts b/server/src/services/zulip/credentials.ts
 new file mode 100644
-index 0000000..956ece8
+index 0000000..cbeb05f
 --- /dev/null
 +++ b/server/src/services/zulip/credentials.ts
-@@ -0,0 +1,61 @@
+@@ -0,0 +1,75 @@
 +import type { ChatProviderInventoryResult } from "../chat-provider-inventory.js";
 +import { ZulipClient, normalizeZulipSiteUrl } from "./client.js";
 +
@@ -1706,6 +1832,20 @@ index 0000000..956ece8
 +  botExternalId: string;
 +  botUsername: string;
 +  botLabel: string;
++}
++
++/** An address that cannot be read counts as a different site. */
++export function isSameZulipSite(
++  siteUrl: string,
++  storedSiteUrl: string | undefined,
++): boolean {
++  try {
++    return (
++      normalizeZulipSiteUrl(siteUrl) === normalizeZulipSiteUrl(storedSiteUrl ?? "")
++    );
++  } catch {
++    return false;
++  }
 +}
 +
 +export async function verifyZulipCredentials(

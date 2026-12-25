@@ -194,6 +194,7 @@ def test_delivery_validation_and_apply_enables_timer(
     )
     calls: list[list[str]] = []
     monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(cli, "_systemd_user_linger", lambda: (True, "Linger=yes"))
     monkeypatch.setattr(
         subprocess, "run", lambda cmd, check=False: calls.append(list(cmd))
     )
