@@ -231,6 +231,8 @@ def test_routes_and_service_wire_proactive_and_finish_helpers() -> None:
     assert 'ne(agents.status, "terminated")' in service
     assert "createdConversation" in service
     assert ".delete(chatConversations)" in service
+    assert "sql`not (${chatPublications.idempotencyKey} like 'proactive:%')`" in service
+    assert "publicationEligibility" in service
 
     routes = _added("server/src/routes/chat-channels.ts")
     assert '"/agents/me/chat/topics"' in routes

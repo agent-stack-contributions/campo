@@ -109,7 +109,18 @@ index 5cb8604..ebc4c59 100644
          }
          if (!optionalSlackTest) {
            if (
-@@ -39536,6 +39546,327 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -38246,6 +38256,10 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+   function publicationEligibility({ now, busyEndpointIds = [], coolingTeamsPublicationIds = [], attemptedIds = [] }: { now?: Date; busyEndpointIds?: string[]; coolingTeamsPublicationIds?: string[]; attemptedIds?: string[] } = {}) {
+     const earlierPublication = alias(chatPublications, "earlier_chat_publications");
+     return and(
+       sql`not (${unresolvedSlackPublicationCondition()})`,
++      // Proactive agent topic posts send synchronously during the API request and
++      // finalize their own row; exclude them so the background outbox worker never
++      // sweeps and double-posts an in-flight reservation.
++      sql`not (${chatPublications.idempotencyKey} like 'proactive:%')`,
+       // An explicit Board send promises both delivery and work. Keep
+       // its text/files pending until the durable wake has been accepted.
+@@ -39536,6 +39550,331 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
      };
    });
  
@@ -303,6 +314,10 @@ index 5cb8604..ebc4c59 100644
 +                conversationId = inserted.id;
 +              }
 +              const reservationKey = `proactive:${endpoint.id}:${randomUUID()}`;
++              // `publicationEligibility` excludes `proactive:%` rows so the
++              // background publication worker cannot claim and double-post this
++              // `pending` reservation while `postToZulip` runs synchronously.
++              // Re-test proactive non-pickup whenever `publicationEligibility` changes.
 +              const [pub] = await tx
 +                .insert(chatPublications)
 +                .values({
@@ -437,7 +452,7 @@ index 5cb8604..ebc4c59 100644
    return {
      voice,
      authorizeFastResponse,
-@@ -39561,6 +39892,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -39561,6 +39900,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
      inspectPhoton,
      test,
      finishSlackSetup: (endpointId: string, userId: string) => test(endpointId, { optionalSlackTestForUser: userId }),
