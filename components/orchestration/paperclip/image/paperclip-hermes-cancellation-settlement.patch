@@ -1,11 +1,65 @@
 diff --git a/packages/adapters/hermes/src/gateway/server/execute.ts b/packages/adapters/hermes/src/gateway/server/execute.ts
-index 73cf364d..35f5f332 100644
+index 73cf364d..f2b7f5e4 100644
 --- a/packages/adapters/hermes/src/gateway/server/execute.ts
 +++ b/packages/adapters/hermes/src/gateway/server/execute.ts
-@@ -867,6 +867,65 @@ async function fetchFinalStatus(input: {
+@@ -834,6 +834,8 @@ async function stopRun(input: {
+     const stopped = await fetchJson(apiUrl(input.baseUrl, `/v1/runs/${encodeURIComponent(input.runId)}/stop`), {
+       method: "POST",
+       headers: input.headers,
++      // Paperclip waits 60 seconds for a Stop. Covers the response body too.
++      signal: AbortSignal.timeout(STOP_GRACE_MS),
+     });
+     await input.ctx.onLog("stdout", `[hermes-gateway] stop requested for run ${input.runId}\n`);
+     return asRecord(stopped);
+@@ -855,6 +857,7 @@ async function fetchFinalStatus(input: {
+       const status = await fetchJson(apiUrl(input.baseUrl, `/v1/runs/${encodeURIComponent(input.runId)}`), {
+         method: "GET",
+         headers: input.headers,
++        signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
+       });
+       const record = asRecord(status);
+       const normalized = extractStatus(status);
+@@ -867,6 +870,86 @@ async function fetchFinalStatus(input: {
    return null;
  }
  
++/** Ask Hermes to stop a run. Returns its final status, or null if unconfirmed. */
++async function stopAndConfirm(input: {
++  ctx: AdapterExecutionContext;
++  baseUrl: URL;
++  headers: Record<string, string>;
++  runId: string;
++  redactText?: TextRedactor;
++}): Promise<Record<string, unknown> | null> {
++  const stopResponse = await stopRun(input);
++  const stopStatus = extractStatus(stopResponse);
++  return stopStatus && TERMINAL_STATUSES.has(stopStatus)
++    ? stopResponse
++    : await fetchFinalStatus({
++        baseUrl: input.baseUrl,
++        headers: input.headers,
++        runId: input.runId,
++        deadlineMs: STOP_GRACE_MS,
++      });
++}
++
++/** What a stopped run used. Hermes reports it only in the run's final status. */
++function spendingFromStatus(
++  status: Record<string, unknown> | null,
++): Pick<AdapterExecutionResult, "provider" | "biller" | "model" | "usage" | "costUsd"> {
++  const runtime = extractRuntime(status);
++  const model = extractModel(status);
++  const usage = parseUsage(status);
++  const costUsd = parseCostUsd(status);
++  return {
++    provider: runtime.provider ?? "hermes_gateway",
++    ...(runtime.provider ? { biller: runtime.provider } : {}),
++    ...(model ? { model } : {}),
++    ...(usage ? { usage } : {}),
++    ...(costUsd !== null ? { costUsd } : {}),
++  };
++}
++
 +async function cancelRemoteHermesRun(input: {
 +  ctx: AdapterExecutionContext;
 +  baseUrl: URL;
@@ -16,23 +70,7 @@ index 73cf364d..35f5f332 100644
 +  sessionKey: string | null;
 +  redactText?: TextRedactor;
 +}): Promise<AdapterExecutionResult> {
-+  const stopResponse = await stopRun({
-+    ctx: input.ctx,
-+    baseUrl: input.baseUrl,
-+    headers: input.headers,
-+    runId: input.runId,
-+    redactText: input.redactText,
-+  });
-+  const stopStatus = extractStatus(stopResponse);
-+  const confirmedStatus =
-+    stopStatus && TERMINAL_STATUSES.has(stopStatus)
-+      ? stopResponse
-+      : await fetchFinalStatus({
-+          baseUrl: input.baseUrl,
-+          headers: input.headers,
-+          runId: input.runId,
-+          deadlineMs: STOP_GRACE_MS,
-+        });
++  const confirmedStatus = await stopAndConfirm(input);
 +  const confirmed = confirmedStatus !== null;
 +  return {
 +    exitCode: null,
@@ -40,7 +78,7 @@ index 73cf364d..35f5f332 100644
 +    timedOut: false,
 +    errorCode: "hermes_gateway_cancelled",
 +    errorMessage: "Hermes gateway run was cancelled.",
-+    provider: "hermes_gateway",
++    ...spendingFromStatus(confirmedStatus),
 +    resultJson: {
 +      run_id: input.runId,
 +      status: extractStatus(confirmedStatus) ?? "cancellation_unconfirmed",
@@ -68,7 +106,7 @@ index 73cf364d..35f5f332 100644
  function redactErrorMessage(err: unknown, redactText: TextRedactor = sanitizeSensitiveText): string {
    if (err instanceof Error) return redactText(err.message);
    return redactText(String(err));
-@@ -1018,6 +1077,29 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
+@@ -1018,7 +1101,39 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
    await ctx.onLog("stdout", `[hermes-gateway] creating run at ${createRunUrl} (timeout=${timeoutSec}s, session=${strategy})\n`);
    await ctx.onLog("stdout", `[hermes-gateway] request headers (redacted): ${stringifyForLog(redactForLog(runHeaders, [], 0, redactText), 3_000)}\n`);
  
@@ -96,9 +134,48 @@ index 73cf364d..35f5f332 100644
 +  }
 +
    let runId: string | null = null;
++  // A Stop must not wait on a stalled create request. Hermes gets a short time
++  // to return the run ID, which a remote stop needs. Without an ID the run may
++  // still have started, so the result does not confirm that it stopped.
++  const createController = new AbortController();
++  let createTimer: ReturnType<typeof setTimeout> | null = null;
++  const onAbortDuringCreate = () => {
++    createTimer = setTimeout(() => createController.abort(), STOP_GRACE_MS);
++  };
++  ctx.signal?.addEventListener("abort", onAbortDuringCreate, { once: true });
    try {
      // This adapter has no local child process, so crossing into the first
-@@ -1047,6 +1129,18 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
+     // remote create request is its dispatch boundary. Report it before the
+@@ -1028,6 +1143,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
+       method: "POST",
+       headers: runHeaders,
+       body: JSON.stringify(body),
++      signal: createController.signal,
+     });
+     runId = extractRunId(created);
+     if (!runId) {
+@@ -1041,12 +1157,39 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
+       };
+     }
+   } catch (err) {
++    if (createController.signal.aborted) {
++      return {
++        exitCode: null,
++        signal: null,
++        timedOut: false,
++        errorCode: "hermes_gateway_cancelled",
++        errorMessage: "Hermes did not return a run ID after Stop, so the run may still have started.",
++        provider: "hermes_gateway",
++        resultJson: { status: "cancellation_unconfirmed" },
++        sessionDisplayId: sessionKey ? redactText(sessionKey) : null,
++      };
++    }
+     return errorResult(err, baseUrl, redactText);
++  } finally {
++    if (createTimer) clearTimeout(createTimer);
++    ctx.signal?.removeEventListener("abort", onAbortDuringCreate);
+   }
+ 
    await ctx.onLog("stdout", `[hermes-gateway] run created: ${runId}\n`);
  
    const state = createExecutionState(runId);
@@ -117,7 +194,7 @@ index 73cf364d..35f5f332 100644
    const controller = new AbortController();
    void consumeEvents({
      ctx,
-@@ -1073,9 +1167,40 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
+@@ -1073,25 +1216,64 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
      timeoutTimer = setTimeout(() => resolve("timeout"), timeoutMs);
    });
  
@@ -160,8 +237,35 @@ index 73cf364d..35f5f332 100644
 +  }
  
    if (outcome === "timeout") {
-     await stopRun({ ctx, baseUrl, headers: eventHeaders, runId, redactText });
-@@ -1101,11 +1226,24 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
+-    await stopRun({ ctx, baseUrl, headers: eventHeaders, runId, redactText });
+-    const finalStatus = await fetchFinalStatus({ baseUrl, headers: eventHeaders, runId, deadlineMs: STOP_GRACE_MS });
++    const finalStatus = await stopAndConfirm({ ctx, baseUrl, headers: eventHeaders, runId, redactText });
+     return {
+       exitCode: 1,
+       signal: null,
+       timedOut: true,
+       errorCode: "hermes_gateway_timeout",
+       errorMessage: `Hermes gateway run timed out after ${timeoutSec}s.`,
+-      provider: "hermes_gateway",
++      ...spendingFromStatus(finalStatus),
+       resultJson: {
+         run_id: runId,
+         status: extractStatus(finalStatus) ?? "timeout",
+         last_event: state.lastEventName,
+         final_status: redactForLog(finalStatus, [], 0, redactText),
++        // A Stop can arrive while this timeout is being cleaned up.
++        ...(ctx.signal?.aborted && finalStatus
++          ? {
++              executionCancellation: {
++                state: "acknowledged",
++                acknowledgedAt: new Date().toISOString(),
++              },
++            }
++          : {}),
+       },
+       sessionParams: {
+         hermesRunId: runId,
+@@ -1101,11 +1283,24 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
      };
    }
  
@@ -188,10 +292,10 @@ index 73cf364d..35f5f332 100644
 +  return finalResult;
  }
 diff --git a/server/src/services/agent-execution-stop.ts b/server/src/services/agent-execution-stop.ts
-index 3fad14e8..dd3cc57f 100644
+index 3fad14e8..a5882b84 100644
 --- a/server/src/services/agent-execution-stop.ts
 +++ b/server/src/services/agent-execution-stop.ts
-@@ -5,6 +5,57 @@ import { environmentLeases, heartbeatRuns, nativeRunFinalizations, type Db } fro
+@@ -5,6 +5,66 @@ import { environmentLeases, heartbeatRuns, nativeRunFinalizations, type Db } fro
  import { hasNativeLocalProcessStop } from "./native-local-process-stop.js";
  import { hasRemoteTerminationReceipt } from "./remote-execution-termination.js";
  import { isCancelledNativeStartup } from "./cancelled-native-startup.js";
@@ -209,14 +313,21 @@ index 3fad14e8..dd3cc57f 100644
 +};
 +
 +/**
-+ * Older cancelled non-conversation legacy runs (such as `hermes_gateway`
-+ * runs stopped during issue reassignment before the adapter acknowledged
-+ * `executionCancellation`) can remain in `executionStage = "dispatching"`
-+ * after a server restart. Mirror `cancelled-native-startup.ts`: accept them
-+ * as stopped only when the row is terminal with `finishedAt`, has no local
-+ * PID/group, belongs to a different server boot whose controller lease has
-+ * expired, and carries explicit control-plane stop confirmation.
++ * Runs cancelled before the Hermes adapter reported `executionCancellation`
++ * can stay in `executionStage = "dispatching"` after a server restart. They
++ * hold no proof that the remote run ended: `cancellation` and
++ * `reassignmentStopConfirmed` record only that Paperclip asked for a stop. No
++ * proof can arrive later either, and without this exception their agent could
++ * never finish pausing.
++ *
++ * Accept such a run only a full day after it was cancelled. Campo ends a run
++ * after 4 hours (`stack_hermes_gateway_timeout_seconds`), so a day leaves a
++ * wide margin, at the cost of a longer wait for those old runs. A run with any
++ * `executionCancellation` entry comes from the newer adapter and stays blocked
++ * until that adapter confirms the stop.
 + */
++const UNREPORTED_LEGACY_STOP_WAIT_MS = 24 * 60 * 60 * 1_000;
++
 +export function hasExpiredPriorBootLegacyStopProof(
 +  run: PriorBootLegacyRun,
 +  currentBootId: string,
@@ -236,6 +347,8 @@ index 3fad14e8..dd3cc57f 100644
 +  }
 +  const result = run.resultJson;
 +  if (!result || typeof result !== "object" || Array.isArray(result)) return false;
++  if (result.executionCancellation) return false;
++  if (now.getTime() - run.finishedAt.getTime() < UNREPORTED_LEGACY_STOP_WAIT_MS) return false;
 +  if (result.reassignmentStopConfirmed === true) return true;
 +  const cancellation = result.cancellation;
 +  return (
@@ -249,7 +362,7 @@ index 3fad14e8..dd3cc57f 100644
  
  /** Cancellation changes admission. Process and lease evidence controls cleanup. */
  export async function agentExecutionsHaveStopped(db: Db, agentIds: string[]) {
-@@ -56,7 +107,11 @@ export async function agentExecutionsHaveStopped(db: Db, agentIds: string[]) {
+@@ -56,7 +116,11 @@ export async function agentExecutionsHaveStopped(db: Db, agentIds: string[]) {
          !await isCancelledNativeStartup(db, run, coordinators.find(row => row.runId === run.id))) return false;
      if (run.runtimeMode === "legacy" && !run.processPid && !run.processGroupId &&
          (run.resultJson?.executionCancellation as Record<string, unknown> | undefined)?.state !== "acknowledged" &&

@@ -4,6 +4,21 @@
 
 The owner must approve the first public release.
 
+- Close gaps in the Paperclip changes that the Campo image adds:
+  - An agent can no longer read documents through a task link that it made itself.
+    Before, it could name any task in its project as a blocker and read its documents,
+    including the comments attached to them.
+  - The limits on who an agent may hire, and where, now also apply when a person
+    approves the agent's request. Before, a hire requested through a plain approval
+    skipped them.
+  - Changing the address of a Zulip connection asks for the API key again. Before,
+    Paperclip sent the saved key to the new address.
+  - A long Zulip reply that fails halfway continues at the part that failed. Before, a
+    retry could post the first parts again.
+  - A stopped or timed-out Hermes run keeps the cost, token use and model that Hermes
+    reports, and a Hermes server that doesn't answer no longer blocks a stop.
+  - Pausing an agent no longer treats a recent stop request as proof that its old run
+    ended. Runs cancelled before Campo recorded that proof count as ended after a day.
 - Simplify connected-host Zulip setup: add `zulip.internal_url` (used by Paperclip
   `/setup` and `campo host doctor` to avoid external SSO proxies) and recognize
   Cloudflare Access / Google SSO responses in `campo host doctor`.
