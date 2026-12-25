@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import socket
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -12,9 +13,21 @@ from control_plane.common.constants import validate_slug
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 # Single-label DNS hostnames match Docker Compose service aliases on the private
-# `campo_host` network (for example, `gdrive-mcp` or `paperclip`), never public domains.
-_INTERNAL_SERVICE_HOST = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
+# `campo_host` network (for example, `gdrive-mcp` or `paperclip`), never public domains
+# or trailing-hyphen/numeric IPv4 literals.
+_INTERNAL_SERVICE_HOST = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+# RFC 7230 HTTP header field-name token characters (no whitespace, colons, or CTLs).
+_HTTP_TOKEN = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
+# Pinned Hermes (`tools/mcp_tool_config.py`) expands `${VAR}` references in
+# `mcp_servers.<name>.headers` at runtime from the profile's 0600 `env_file`,
+# keeping credentials out of rendered `config.yaml`. Changing this placeholder
+# syntax breaks Hermes expansion and leaks or drops auth headers; re-verify
+# `tools/mcp_tool_config.py` before altering it.
 _ENV_VAR_REF = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}")
+# Substring matching intentionally over-matches custom `*-Token`/`*-Key` headers
+# to fail closed against inline credentials in YAML. The trade-off is that a
+# non-secret header containing one of these substrings must also use `${ENV_VAR}`.
+# Verify Hermes header redaction rules before narrowing this list.
 _SENSITIVE_HEADER_SUBSTRINGS = ("authorization", "cookie", "token", "secret", "key")
 SERVER_KEYS = frozenset({"url", "tools", "headers"})
 TOOL_KEYS = frozenset({"include", "exclude", "resources", "prompts"})
@@ -48,6 +61,21 @@ def _mapping(value: Any, allowed: frozenset[str], label: str) -> dict[str, Any]:
     return value
 
 
+def _is_internal_service_host(hostname: str) -> bool:
+    if not _INTERNAL_SERVICE_HOST.fullmatch(hostname):
+        return False
+    # Standard resolvers treat decimal, octal, or 0x-hex single-label numbers as
+    # IPv4 literals (for example, `134744072` or `0xa9fea9fe`), which would bypass
+    # the plain-HTTP restriction for public or link-local addresses.
+    if hostname.isdigit() or hostname.startswith("0x"):
+        return False
+    try:
+        socket.inet_aton(hostname)
+    except OSError:
+        return True
+    return False
+
+
 def _validate_url(value: Any, label: str, *, runtime: str = "host") -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{label}.url must be a non-empty URL")
@@ -67,7 +95,7 @@ def _validate_url(value: Any, label: str, *, runtime: str = "host") -> str:
     if (
         parsed.scheme == "http"
         and runtime == "container"
-        and _INTERNAL_SERVICE_HOST.fullmatch(hostname)
+        and _is_internal_service_host(hostname)
     ):
         return cleaned
     allowed = (
@@ -84,18 +112,22 @@ def _parse_headers(raw: Any, label: str) -> dict[str, str]:
     if not isinstance(raw, dict) or not raw:
         raise ValueError(f"{label} must be a non-empty mapping")
     headers: dict[str, str] = {}
+    seen_lower: set[str] = set()
     for raw_key, raw_value in raw.items():
         if not isinstance(raw_key, str) or not raw_key.strip():
             raise ValueError(f"{label} keys must be non-empty strings")
         key = raw_key.strip()
-        if any(ch in key for ch in ("\n", "\r", ":")):
-            raise ValueError(f"{label}.{key} is not a valid header name")
+        if not _HTTP_TOKEN.fullmatch(key):
+            raise ValueError(f"{label}.{key} is not a valid HTTP header name")
+        lower_key = key.lower()
+        if lower_key in seen_lower:
+            raise ValueError(f"{label} contains duplicate header name: {key}")
+        seen_lower.add(lower_key)
         if not isinstance(raw_value, str) or not raw_value.strip():
             raise ValueError(f"{label}.{key} must be a non-empty string")
         value = raw_value.strip()
-        if any(ch in value for ch in ("\n", "\r")):
-            raise ValueError(f"{label}.{key} must be a single line")
-        lower_key = key.lower()
+        if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
+            raise ValueError(f"{label}.{key} must not contain control characters")
         if any(
             token in lower_key for token in _SENSITIVE_HEADER_SUBSTRINGS
         ) and not _ENV_VAR_REF.search(value):

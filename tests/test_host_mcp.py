@@ -200,6 +200,91 @@ def test_container_runtime_allows_internal_service_mcp_with_env_headers(
             },
             r"\$\{ENV_VAR\}",
         ),
+        (
+            "container",
+            {"numeric": {"url": "http://134744072:8055/mcp"}},
+            "single-label internal service name",
+        ),
+        (
+            "container",
+            {"hex": {"url": "http://0xa9fea9fe:8055/mcp"}},
+            "single-label internal service name",
+        ),
+        (
+            "container",
+            {"octal": {"url": "http://017700000001:8055/mcp"}},
+            "single-label internal service name",
+        ),
+        (
+            "container",
+            {"trailing": {"url": "http://gdrive-mcp-:8055/mcp"}},
+            "single-label internal service name",
+        ),
+        (
+            "container",
+            {"gdrive": {"url": "http://gdrive-mcp:8055/mcp", "headers": {}}},
+            "non-empty mapping",
+        ),
+        (
+            "container",
+            {
+                "gdrive": {
+                    "url": "http://gdrive-mcp:8055/mcp",
+                    "headers": {"Bad Header": "ok"},
+                }
+            },
+            "valid HTTP header name",
+        ),
+        (
+            "container",
+            {
+                "gdrive": {
+                    "url": "http://gdrive-mcp:8055/mcp",
+                    "headers": {"Bad\x07Name": "ok"},
+                }
+            },
+            "valid HTTP header name",
+        ),
+        (
+            "container",
+            {
+                "gdrive": {
+                    "url": "http://gdrive-mcp:8055/mcp",
+                    "headers": {"X-Trace": "ok\x07value"},
+                }
+            },
+            "control characters",
+        ),
+        (
+            "container",
+            {
+                "gdrive": {
+                    "url": "http://gdrive-mcp:8055/mcp",
+                    "headers": {"X-Trace": "ok\x7fvalue"},
+                }
+            },
+            "control characters",
+        ),
+        (
+            "container",
+            {
+                "gdrive": {
+                    "url": "http://gdrive-mcp:8055/mcp",
+                    "headers": {"X-Trace": "one", "x-trace": "two"},
+                }
+            },
+            "duplicate header name",
+        ),
+        (
+            "container",
+            {
+                "gdrive": {
+                    "url": "http://gdrive-mcp:8055/mcp",
+                    "headers": {"X-Trace": "one", " X-Trace ": "two"},
+                }
+            },
+            "duplicate header name",
+        ),
     ],
 )
 def test_internal_mcp_and_header_validation_fail_closed(
