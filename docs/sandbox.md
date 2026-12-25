@@ -1345,9 +1345,37 @@ approve in the repository's delivery policy (`execution_verifier` in
 `docs/forgejo-delivery.md`); it must differ from the reviewer, the authors, `owner` and
 you.
 
-The VM is stateless. `campo sandbox apply` retires it, and `runner status` reports when
-a pin changed; recreate it after every release apply and pin bump. Destroy it before the
-sandbox:
+After a successful `create`, Campo remembers the repository, the three files and both
+image IDs beside the sandbox record. It stores paths, not copies, so keep the files in
+place. The VM is stateless: a release `apply` removes it and creates it again from those
+inputs when it finishes. Any other `apply` creates it again if it isn't running.
+
+Before removing the Runner VM, `apply` checks the remembered inputs and stops with
+nothing updated if it couldn't create the VM again. `preflight` reports the same
+problems, including an image archive that doesn't hold the check image pinned in
+`config/catalog/check-image.yml`.
+
+You still need to do these by hand:
+
+- Run `create` once per sandbox. For a Runner VM created by an earlier release, run it
+  once before the next release `apply`.
+- After a check image pin change, replace the image archive at the same path. Campo
+  takes the new check image ID from the pin. After a `forgejo-runner` pin change,
+  replace the binary at the same path.
+- After a base image change, run `create` again with the new `--base-image-id`.
+- After a pin change without a release `apply`, run `create` again. `runner status`
+  reports it.
+- After a host restart, run `apply` or `create` again.
+
+If a release `apply` fails after it removes the Runner VM, it doesn't create the VM
+again. The error says so and gives the `runner create` command. If an update didn't
+finish, run `recover` first.
+
+Destroy the Runner VM before the sandbox. `destroy` also forgets the inputs, so `apply`
+won't create it again. If `destroy` fails and the VM remains, Campo keeps the inputs, so
+run it again before the next `apply`. If it fails after removing the VM, Campo forgets
+the inputs, but the registrations or tokens can remain. To delete them, run
+`runner create`, then `destroy` again:
 
 ```sh
 ./campo sandbox runner destroy work             # stop the VM, delete registrations

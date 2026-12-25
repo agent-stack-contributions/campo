@@ -10,7 +10,15 @@ from typing import Any, cast
 
 import pytest
 
-from control_plane.sandbox import actions, cli, lifecycle, runner_vm, settings, testenv
+from control_plane.sandbox import (
+    actions,
+    cli,
+    lifecycle,
+    runner_memory,
+    runner_vm,
+    settings,
+    testenv,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_ID = "sha256:" + "c" * 64
@@ -394,6 +402,7 @@ def test_apply_retires_runner_vm_only_on_install_and_upgrade(
         "destroy",
         lambda _lab, path, *, withdraw: retired.append((path, withdraw)),
     )
+    monkeypatch.setattr(runner_memory, "require", lambda *_a: None)
     monkeypatch.setattr(
         lifecycle,
         "snapshot_before_update",
