@@ -99,17 +99,18 @@ def _key_matches_cert(key_path: Path, cert_path: Path) -> bool:
 def _load_or_create_ca(
     ca_key_path: Path, ca_cert_path: Path, host_name: str
 ) -> tuple[ec.EllipticCurvePrivateKey, x509.Certificate, bool]:
-    if ca_key_path.is_file() and ca_cert_path.is_file():
+    # An unreadable or mismatched pair (interrupted write, restored file) cannot
+    # sign leaves that clients trust, so fall through and issue a new CA.
+    if (
+        ca_key_path.is_file()
+        and ca_cert_path.is_file()
+        and _key_matches_cert(ca_key_path, ca_cert_path)
+    ):
         key = serialization.load_pem_private_key(
             ca_key_path.read_bytes(), password=None
         )
         cert = x509.load_pem_x509_certificate(ca_cert_path.read_bytes())
-        # A mismatched pair (interrupted write, restored file) cannot sign leaves
-        # that clients trust, so fall through and issue a new CA.
-        if (
-            isinstance(key, ec.EllipticCurvePrivateKey)
-            and key.public_key() == cert.public_key()
-        ):
+        if isinstance(key, ec.EllipticCurvePrivateKey):
             # Enforce owner-only mode on every reuse path, including leaf re-issuance.
             os.chmod(ca_key_path, 0o600)
             return key, cert, False
@@ -201,7 +202,8 @@ def ensure_internal_tls_certs(
 
     Reuses the existing CA and leaf cert when the CA was preserved, all requested
     SANs are present, the leaf verifies against the CA, it matches its private
-    key, and it is outside the renewal window. Re-issues the leaf otherwise so Paperclip keeps valid TLS.
+    key, and it is outside the renewal window. Re-issues the leaf otherwise so
+    Paperclip keeps valid TLS.
     """
     tls_dir.mkdir(parents=True, exist_ok=True)
     os.chmod(tls_dir, 0o700)
