@@ -114,6 +114,9 @@ The owner must approve the first public release.
 - Correct a teammate's model on every `campo sandbox apply` when it differs from the one
   Paperclip records. Before, this needed a change to the model settings, and one
   teammate that wasn't ready stopped the update for all others.
+- Let `campo sandbox repo sync` join rewritten history. When work merged in the sandbox
+  comes back as new commits, it lists the sandbox changes the new content lacks and
+  proposes a commit with both histories as parents. It never forces `main`.
 - Show agents whether their own Zulip reports arrived. When an agent reads its own task
   comments, Paperclip adds `chatDelivery` with the status, message ID and link. Before,
   agents couldn't check this and left tasks blocked. Other agents don't see it.
