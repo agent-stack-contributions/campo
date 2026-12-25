@@ -1,0 +1,304 @@
+"""Remember what `runner create` was given, so `apply` can create the Runner VM again.
+
+A release apply removes the Runner VM, and nothing can merge until it is back. The
+inputs are files on this host, so they are remembered in a file beside the sandbox
+record. They stay out of the record itself, which apply rewrites and older releases
+read. Its name doesn't end in `.json`, so it is never listed as a sandbox.
+"""
+
+import argparse
+import json
+import shlex
+import subprocess
+import sys
+import tarfile
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from control_plane.sandbox import (
+    runner_pins,
+    runner_vm,
+    sealed_disk,
+    settings,
+    testenv,
+)
+from control_plane.sandbox.doctor_result import Result
+
+if TYPE_CHECKING:
+    from control_plane.sandbox.cli import Sandbox
+
+FILES = ("disk", "runner_binary", "images")
+FIELDS = ("repository", *FILES, "check_image_id", "base_image_id")
+# IndexError is an empty SHA-256 file; TarError is a damaged image archive.
+ERRORS = (
+    OSError,
+    RuntimeError,
+    ValueError,
+    KeyError,
+    IndexError,
+    tarfile.TarError,
+    subprocess.SubprocessError,
+)
+
+
+def path(lab: "Sandbox") -> Path:
+    return lab.state.with_suffix(f".{lab.read()['instance_id']}.runner-inputs")
+
+
+def load(lab: "Sandbox") -> dict[str, str] | None:
+    if not lab.state.is_file() or not lab.read().get("instance_id"):
+        return None
+    if not path(lab).is_file():
+        return None
+    try:
+        value = json.loads(path(lab).read_text())
+        if not isinstance(value, dict) or not all(
+            isinstance(value.get(field), str) for field in FIELDS
+        ):
+            raise ValueError(f"expected text values for {', '.join(FIELDS)}")
+    except ValueError as error:
+        raise ValueError(
+            f"The remembered Runner inputs in {path(lab)} are invalid: {error}"
+        ) from error
+    return value
+
+
+def remember(lab: "Sandbox", args: argparse.Namespace) -> None:
+    value = {field: str(getattr(args, field)) for field in FIELDS}
+    value |= {field: str(Path(value[field]).resolve()) for field in FILES}
+    settings.atomic_json(path(lab), value)
+
+
+def remember_or_warn(lab: "Sandbox", args: argparse.Namespace) -> None:
+    """The VM is already online, so failing to save its inputs only warns."""
+    try:
+        remember(lab, args)
+    except OSError as error:
+        name = lab.name.removeprefix("campo-")
+        print(
+            f"Warning: the Runner VM is online, but its inputs weren't saved: {error}\n"
+            "The next apply may refuse or use older inputs. Fix that, then run "
+            f"./campo sandbox runner create {name} again.",
+            file=sys.stderr,
+        )
+
+
+def create_command(lab: "Sandbox") -> str:
+    """The `runner create` command, with the remembered arguments when readable."""
+    words = ["./campo", "sandbox", "runner", "create", lab.name.removeprefix("campo-")]
+    try:
+        saved = load(lab)
+    except ERRORS:
+        saved = None
+    if saved is None:
+        return f"{shlex.join(words)} with all its arguments"
+    try:
+        image = check_image(saved)
+    except ERRORS:
+        image = saved["check_image_id"]
+    words += [saved["repository"], saved["disk"]]
+    for field in ("runner_binary", "images", "check_image_id", "base_image_id"):
+        value = image if field == "check_image_id" else saved[field]
+        words += [f"--{field.replace('_', '-')}", value]
+    return shlex.join(words)
+
+
+def forget(lab: "Sandbox") -> None:
+    if lab.state.is_file() and lab.read().get("instance_id"):
+        path(lab).unlink(missing_ok=True)
+
+
+def opted_in(config: dict[str, Any]) -> list[str]:
+    return list((config.get("actions") or {}).get("repositories", []))
+
+
+def check_image(saved: dict[str, str]) -> str:
+    """The catalog's pinned check image, so a pin bump only needs a new archive."""
+    pinned = runner_pins.pinned_check_image(runner_vm.CHECK_PIN) or ""
+    wanted = pinned if runner_pins.IMAGE_ID.fullmatch(pinned) else None
+    return runner_vm.check_image_id(wanted or saved["check_image_id"])
+
+
+def verify(lab: "Sandbox", saved: dict[str, str]) -> None:
+    """Fail on anything `runner create` would refuse, before a VM is removed."""
+    for field in FILES:
+        if not Path(saved[field]).is_file():
+            raise ValueError(f"The remembered {field} is missing: {saved[field]}")
+    ids = {"campo-offline": check_image(saved), "campo-lan": saved["base_image_id"]}
+    if not runner_vm.IMAGE_ID.fullmatch(ids["campo-lan"]):
+        raise ValueError("Use a full runner base image ID such as sha256:<64 hex>.")
+    try:
+        runner_pins.image_tags(Path(saved["images"]), ids)
+    except (TypeError, AttributeError) as error:
+        # A manifest of the wrong shape.
+        raise ValueError(f"{saved['images']} is not a docker save archive.") from error
+    pin = runner_vm.runner_pin()
+    if runner_pins.sha256(Path(saved["runner_binary"])) != pin["sha256"]:
+        raise ValueError(
+            f"{saved['runner_binary']} is not forgejo-runner {pin['version']}."
+        )
+    disk = Path(saved["disk"])
+    sealed_disk.seal_digest(disk)
+    sealed_disk.check_disk(disk, runner_vm.DISK_MAX_GIB)
+    runner_vm.operation(lab, saved["repository"])
+
+
+def failed_inputs(detail: str, remediation: str) -> list[Result]:
+    return [Result("runner", "inputs", False, detail, remediation)]
+
+
+def recorded_repository(lab: "Sandbox") -> str:
+    """The repository of the current Runner VM, or "" when there is no record."""
+    if not runner_vm.exists(lab):
+        return ""
+    record = runner_vm.directory(lab) / "environment.json"
+    if not record.is_file():
+        return ""
+    try:
+        value = runner_vm.record(record.parent)
+        if not isinstance(value, dict) or not isinstance(value.get("repository"), str):
+            raise ValueError("it names no repository")
+    except ValueError as error:
+        raise ValueError(
+            f"The Runner VM record {record} is invalid: {error}"
+        ) from error
+    return str(value["repository"])
+
+
+def results(lab: "Sandbox", config: dict[str, Any]) -> list[Result]:
+    """Can apply bring the Runner back? No rows when there is no Runner to lose."""
+    name = lab.name.removeprefix("campo-")
+    create = f"./campo sandbox runner create {name}"
+    try:
+        saved = load(lab)
+    except ERRORS as error:
+        # The file can't say which repository it was for, so any Runner or
+        # opted-in repository counts.
+        if not opted_in(config) and not runner_vm.exists(lab):
+            return []
+        return failed_inputs(str(error), f"Run {create} once with all its arguments.")
+    if saved is None and not runner_vm.exists(lab):
+        return []
+    # apply reads the record to remove the VM, so it must be readable either way.
+    try:
+        alias = recorded_repository(lab)
+    except ERRORS as error:
+        return failed_inputs(str(error), f"Run {create} once with all its arguments.")
+    if saved is None:
+        if alias and alias not in opted_in(config):
+            return []
+        return failed_inputs(
+            "No Runner inputs are remembered, so apply can't recreate the Runner.",
+            f"Run {create} once with all its arguments.",
+        )
+    if saved["repository"] not in opted_in(config):
+        return []
+    try:
+        verify(lab, saved)
+    except ERRORS as error:
+        return failed_inputs(
+            str(error),
+            f"Replace the file at the same path, or run {create} with new inputs.",
+        )
+    return [Result("runner", "inputs", True, "apply can recreate the Runner VM")]
+
+
+def require(lab: "Sandbox", config: dict[str, Any]) -> None:
+    """Refuse to remove a Runner VM that apply couldn't create again."""
+    failed = [result for result in results(lab, config) if not result.ok]
+    if failed:
+        lines = "\n".join(str(result) for result in failed)
+        raise RuntimeError(
+            f"The Runner VM was not removed and the sandbox was not updated.\n{lines}\n"
+            "To apply without a Runner, run runner destroy first."
+        )
+
+
+def online(lab: "Sandbox") -> bool:
+    target = runner_vm.directory(lab)
+    return (target / "environment.json").is_file() and testenv.service_state(
+        target, "ActiveState"
+    ) == "active"
+
+
+def restore(lab: "Sandbox", config: dict[str, Any]) -> None:
+    """After apply, create the Runner VM again unless it is already running."""
+    name = lab.name.removeprefix("campo-")
+    failure = (
+        "The sandbox is updated, but the Runner VM did not come back: {}\n"
+        f"Fix that, then run {create_command(lab).replace('{', '{{').replace('}', '}}')}."
+    )
+    try:
+        saved = load(lab)
+    except ERRORS as error:
+        if not opted_in(config):
+            return
+        raise RuntimeError(failure.format(error)) from error
+    if saved is None:
+        if opted_in(config) and not runner_vm.exists(lab):
+            print(f"No Runner VM. Run ./campo sandbox runner create {name} once.")
+        return
+    if saved["repository"] not in opted_in(config):
+        return
+    try:
+        # If systemd can't say, stop here: creating would replace a VM that may be fine.
+        if online(lab):
+            return
+    except ERRORS as error:
+        raise RuntimeError(failure.format(error)) from error
+    print(f"Creating the Runner VM for {saved['repository']} again.", flush=True)
+    try:
+        args = argparse.Namespace(
+            **{field: saved[field] for field in FIELDS}
+            | {field: Path(saved[field]) for field in FILES}
+            | {"check_image_id": check_image(saved)}
+        )
+        runner_vm.create(lab, args)
+    except ERRORS as error:
+        raise RuntimeError(failure.format(error)) from error
+    remember_or_warn(lab, args)
+
+
+@contextmanager
+def report_removed(lab: "Sandbox", retiring: bool) -> Iterator[None]:
+    """When apply fails with the Runner VM gone, say so and how to create it."""
+    try:
+        yield
+    except ERRORS as error:
+        # A failed destroy can leave the VM in place.
+        if not retiring or runner_vm.exists(lab):
+            raise
+        run = f"Run {create_command(lab)}"
+        if lab.pending.exists():
+            name = lab.name.removeprefix("campo-")
+            run = f"Run ./campo sandbox recover {name}, then {create_command(lab)}"
+        raise RuntimeError(
+            f"{error}\nThe Runner VM was removed and has not been created again.\n{run}"
+        ) from error
+
+
+def dispatch(lab: "Sandbox", args: argparse.Namespace) -> None:
+    """Run a `sandbox runner` command and keep the remembered inputs in step."""
+    # Presence is enough: destroy must also clear a file that can't be read.
+    if args.runner_action == "destroy" and (
+        lab.state.is_file() and lab.read().get("instance_id") and path(lab).is_file()
+    ):
+        if not runner_vm.directory(lab).is_dir():
+            print("Forgot the Runner inputs; apply won't create a Runner VM.")
+            forget(lab)
+            return
+        try:
+            runner_vm.dispatch(lab, args)
+        except BaseException:
+            # Once the VM is gone, apply must not bring it back, even if deleting
+            # its registrations failed. While it remains, apply may replace it.
+            if not runner_vm.exists(lab):
+                forget(lab)
+            raise
+        forget(lab)
+        return
+    runner_vm.dispatch(lab, args)
+    if args.runner_action == "create":
+        remember_or_warn(lab, args)

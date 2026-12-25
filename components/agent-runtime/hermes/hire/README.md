@@ -43,8 +43,10 @@ The example gives each profile a key scoped to one project.
    reporting status through the task helper, plus read-only `list_issue_documents` and
    `get_issue_document` for inspecting evidence documents through the profile's
    `task_bridge` key. Paperclip scopes `task_bridge` reads to issues assigned to or
-   created by that profile (reading sibling-issue documents requires an explicit
-   Paperclip ACL extension), and no shell, workspace, or write access is added.
+   created by that profile. With the `reporting-line` image, the profile can also read
+   documents of a directly linked blocker, sibling, or parent issue. This works only
+   when someone else made the link, and it leaves out the comments attached to the
+   document. No shell, workspace, or write access is added.
 3. Run `docker compose --env-file /path/to/private.env up -d` from this directory. Sign
    in to Paperclip over the local bound port and create a company and reporting project.
    Update the mounted policy with those IDs, then submit a native hire with the adapter

@@ -22,6 +22,7 @@ from control_plane.sandbox import (
     packages,
     project_tools,
     release,
+    runner_memory,
     runner_vm,
     settings,
     testenv,
@@ -490,5 +491,6 @@ class Sandbox(SandboxVM):
             and self.repository_state.is_dir()
         ):
             shutil.rmtree(self.repository_state)
+        runner_memory.forget(self)
         self.state.unlink(missing_ok=True)
         self.pending.unlink(missing_ok=True)

@@ -69,6 +69,54 @@ def test_backfill_skips_own_tasks_from_real_shaped_rows():
     assert [call for call in calls if call[2] == "PATCH"] == []
 
 
+def test_backfill_stamps_an_ordinary_task_under_a_tracker():
+    """Only Campo's own tasks are skipped, not everything below a tracker."""
+
+    def child(issue_id, title, description):
+        return {
+            "id": issue_id,
+            "projectId": "proj",
+            "parentId": "t",
+            "title": title,
+            "description": description,
+            "status": "todo",
+            "assigneeAgentId": OTHER,
+        }
+
+    rows = [
+        {
+            "id": "t",
+            "projectId": "proj",
+            "title": "Delivery PR #6: thing",
+            "description": recognition.TRACKER_PREFIX + "6 of `campo-team/campo`.",
+            "status": "todo",
+            "assigneeAgentId": OTHER,
+        },
+        child(
+            "by-description",
+            "Renamed by an agent",
+            f"Pull request #6 of `campo-team/campo` is at commit `{HEAD}` "
+            "and needs an independent review.",
+        ),
+        child("by-title", f"Review PR #6 at {HEAD[:12]}", "Edited by an agent."),
+        child("ordinary", "Fix the failing docs check", "Run Vale and push once."),
+    ]
+    writes = {}
+
+    def api(path, body=None, method=None):
+        if path.startswith("/api/issues/"):
+            if method == "PATCH":
+                writes[path.rsplit("/", 1)[1]] = body
+            return {"executionPolicy": None}
+        return rows
+
+    assert board.backfill(api, mk(lead=LEAD), AGENT, LEAD) == ["ordinary"]
+    assert list(writes) == ["ordinary"]
+    assert writes["ordinary"]["executionPolicy"]["stages"][0]["participants"] == [
+        {"type": "agent", "agentId": AGENT}
+    ]
+
+
 def test_backfill_leaves_the_reconcilers_own_issues_alone():
     """A head task carries its own stage; a tracker is not a review request.
 

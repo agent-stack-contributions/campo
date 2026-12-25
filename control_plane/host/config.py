@@ -15,13 +15,29 @@ from typing import Any
 from control_plane.common.constants import validate_slug, xdg_state_dir
 from control_plane.common.model_routes import EFFORTS
 from control_plane.common.yaml_io import read_yaml
+from control_plane.host.delivery import (
+    DEFAULT_DELIVERY_INTERVAL_MINUTES as DEFAULT_DELIVERY_INTERVAL_MINUTES,
+)
+from control_plane.host.delivery import (
+    DEFAULT_DELIVERY_SLA_HOURS as DEFAULT_DELIVERY_SLA_HOURS,
+)
+from control_plane.host.delivery import (
+    MAX_DELIVERY_INTERVAL_MINUTES as MAX_DELIVERY_INTERVAL_MINUTES,
+)
+from control_plane.host.delivery import (
+    MIN_DELIVERY_INTERVAL_MINUTES as MIN_DELIVERY_INTERVAL_MINUTES,
+)
+from control_plane.host.delivery import (
+    DeliveryConfig as DeliveryConfig,
+)
+from control_plane.host.delivery import (
+    parse_delivery_config,
+)
 from control_plane.host.mcp import McpServerConfig, parse_mcp_servers
 from control_plane.host.paperclip_tools import (
     DEFAULT_PAPERCLIP_PORT as DEFAULT_PAPERCLIP_PORT,
 )
-from control_plane.host.paperclip_tools import (
-    PaperclipConfig as PaperclipConfig,
-)
+from control_plane.host.paperclip_tools import PaperclipConfig as PaperclipConfig
 from control_plane.host.paperclip_tools import (
     ProfilePaperclipConfig as ProfilePaperclipConfig,
 )
@@ -29,12 +45,10 @@ from control_plane.host.paperclip_tools import (
     parse_paperclip_config,
     parse_profile_paperclip,
 )
-from control_plane.host.zulip import (
-    ProfileZulipConfig as ProfileZulipConfig,
-)
-from control_plane.host.zulip import (
-    ZulipConfig as ZulipConfig,
-)
+from control_plane.host.scorecard import ScorecardConfig as ScorecardConfig
+from control_plane.host.scorecard import parse_scorecard_config
+from control_plane.host.zulip import ProfileZulipConfig as ProfileZulipConfig
+from control_plane.host.zulip import ZulipConfig as ZulipConfig
 from control_plane.host.zulip import (
     parse_profile_zulip,
     parse_zulip_config,
@@ -48,18 +62,6 @@ GIT_PROVIDER_KINDS = ("none", "github", "forgejo")
 MIN_PORT = 1024
 MAX_PORT = 65535
 DEFAULT_HERMES_LISTEN_HOST = "127.0.0.1"
-# Matches Campo's sandbox delivery reconciler cadence (2 minutes): intervals below
-# 1 minute risk overlapping runs or GitHub API rate-limit pressure, while intervals
-# above 60 minutes delay review wakes. Retest against GitHub API quota before lowering.
-MIN_DELIVERY_INTERVAL_MINUTES = 1
-MAX_DELIVERY_INTERVAL_MINUTES = 60
-DEFAULT_DELIVERY_INTERVAL_MINUTES = 2
-# Matches control_plane.delivery.reconcile.SLA_HOURS (24h = one business day
-# before nudging an idle PR head, and 48h / 2x SLA before escalating to the lead).
-# Shorter windows cause noisy nudges on async reviews; longer windows delay stall
-# alerts (set 0 to disable chasing). Retest tests/test_delivery.py and
-# tests/test_host_practices.py before changing this default.
-DEFAULT_DELIVERY_SLA_HOURS = 24.0
 
 
 @dataclass(frozen=True)
@@ -68,6 +70,12 @@ class ModelBinding:
     name: str
     base_url: str | None = None
     reasoning_effort: str | None = None
+
+
+@dataclass(frozen=True)
+class GitIdentity:
+    name: str
+    email: str
 
 
 @dataclass(frozen=True)
@@ -80,6 +88,7 @@ class HermesProfile:  # pylint: disable=too-many-instance-attributes
     model_key: str | None = None
     instructions: str = ""
     env_file: Path | None = None
+    git: GitIdentity | None = None
     mcp_servers: dict[str, McpServerConfig] = field(default_factory=dict)
     zulip: ProfileZulipConfig | None = None
     paperclip: ProfilePaperclipConfig | None = None
@@ -96,6 +105,9 @@ class HermesConfig:
     # plain-English, and four-lens review discipline plus native Hermes skills;
     # set false only when an operator supplies external rule files instead.
     include_campo_rules: bool = True
+    # On by default for `runtime: container` so Paperclip verifies managed
+    # `hermes_gateway` agents over strict TLS without manual proxy setup.
+    internal_tls: bool = True
 
 
 @dataclass(frozen=True)
@@ -105,19 +117,6 @@ class GitProviderConfig:
     repository: str = ""
     token_env: str | None = None
     token_file: Path | None = None
-
-
-@dataclass(frozen=True)
-class DeliveryConfig:  # pylint: disable=too-many-instance-attributes
-    enabled: bool = False
-    company_id: str = ""
-    project_id: str = ""
-    reviewer_pool: str = "reviewer"
-    lead: str = ""
-    interval_minutes: int = DEFAULT_DELIVERY_INTERVAL_MINUTES
-    sla_hours: float = DEFAULT_DELIVERY_SLA_HOURS
-    routing_file: Path | None = None
-    env_file: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -131,6 +130,7 @@ class HostConfig:  # pylint: disable=too-many-instance-attributes
     zulip: ZulipConfig = field(default_factory=ZulipConfig)
     git_provider: GitProviderConfig = field(default_factory=GitProviderConfig)
     delivery: DeliveryConfig = field(default_factory=DeliveryConfig)
+    scorecard: ScorecardConfig = field(default_factory=ScorecardConfig)
 
 
 def _mapping(value: Any, allowed: set[str], label: str) -> dict[str, Any]:
@@ -171,18 +171,16 @@ def _opt_path(
     return _path(data[key], base_dir, f"{prefix}.{key}") if key in data else None
 
 
+def _opt_text(data: dict[str, Any], key: str, prefix: str) -> str | None:
+    return _text(data[key], f"{prefix}.{key}") if key in data else None
+
+
 def _parse_model(raw: Any, label: str) -> ModelBinding:
     data = _mapping(raw, {"provider", "name", "base_url", "reasoning_effort"}, label)
     provider = _text(data.get("provider"), f"{label}.provider")
     name = _text(data.get("name"), f"{label}.name")
-    base_url = (
-        _text(data["base_url"], f"{label}.base_url") if "base_url" in data else None
-    )
-    effort = (
-        _text(data["reasoning_effort"], f"{label}.reasoning_effort")
-        if "reasoning_effort" in data
-        else None
-    )
+    base_url = _opt_text(data, "base_url", label)
+    effort = _opt_text(data, "reasoning_effort", label)
     if effort is not None and effort not in EFFORTS:
         raise ValueError(
             f"{label}.reasoning_effort must be one of {', '.join(sorted(EFFORTS))}"
@@ -221,6 +219,16 @@ def _resolve_profile_model(
     return _parse_model(raw_model, f"{label}.model"), None
 
 
+def _parse_profile_git(raw: Any, label: str) -> GitIdentity | None:
+    if raw is None:
+        return None
+    data = _mapping(raw, {"name", "email"}, label)
+    return GitIdentity(
+        name=_text(data.get("name"), f"{label}.name"),
+        email=_text(data.get("email"), f"{label}.email"),
+    )
+
+
 def _parse_profiles(
     raw: Any,
     base_dir: Path,
@@ -244,6 +252,7 @@ def _parse_profiles(
                 "model",
                 "instructions",
                 "env_file",
+                "git",
                 "mcp_servers",
                 "zulip",
                 "paperclip",
@@ -276,7 +285,7 @@ def _parse_profiles(
         ):
             raise ValueError(
                 f"{label}.paperclip.mcp_enabled conflicts with {label}.mcp_servers.paperclip; "
-                "configure only one"
+                "set paperclip.mcp_enabled: false or configure only one"
             )
         profiles.append(
             HermesProfile(
@@ -288,6 +297,7 @@ def _parse_profiles(
                 model_key=model_key,
                 instructions=instructions.strip(),
                 env_file=env_file,
+                git=_parse_profile_git(data.get("git"), f"{label}.git"),
                 mcp_servers=mcp_servers,
                 zulip=parse_profile_zulip(
                     data.get("zulip"), f"{label}.zulip", base_dir
@@ -313,6 +323,7 @@ def _parse_hermes(
             "image",
             "profiles",
             "include_campo_rules",
+            "internal_tls",
         },
         "hermes",
     )
@@ -325,10 +336,18 @@ def _parse_hermes(
     )
     if any(ch.isspace() for ch in listen_host):
         raise ValueError("hermes.listen_host must not contain whitespace")
-    image = _text(data["image"], "hermes.image") if "image" in data else None
+    image = _opt_text(data, "image", "hermes")
     include_rules = data.get("include_campo_rules", True)
     if type(include_rules) is not bool:
         raise ValueError("hermes.include_campo_rules must be true or false")
+    internal_tls_default = runtime == "container"
+    internal_tls = data.get("internal_tls", internal_tls_default)
+    if type(internal_tls) is not bool:
+        raise ValueError("hermes.internal_tls must be true or false")
+    if "internal_tls" in data and internal_tls and runtime != "container":
+        raise ValueError(
+            "hermes.internal_tls is only supported when hermes.runtime is container"
+        )
     profiles = _parse_profiles(data.get("profiles"), base_dir, models, default_model)
     return HermesConfig(
         runtime=runtime,
@@ -337,6 +356,7 @@ def _parse_hermes(
         listen_host=listen_host,
         image=image,
         include_campo_rules=include_rules,
+        internal_tls=internal_tls if runtime == "container" else False,
     )
 
 
@@ -358,72 +378,10 @@ def _parse_git_provider(raw: Any, base_dir: Path) -> GitProviderConfig:
     repo = _text(data.get("repository"), "git_provider.repository")
     if "/" not in repo:
         raise ValueError("git_provider.repository must be in owner/repo format")
-    token_env = (
-        _text(data["token_env"], "git_provider.token_env")
-        if "token_env" in data
-        else None
-    )
+    token_env = _opt_text(data, "token_env", "git_provider")
     token_file = _opt_path(data, "token_file", base_dir, "git_provider")
     return GitProviderConfig(
         kind=kind, url=url, repository=repo, token_env=token_env, token_file=token_file
-    )
-
-
-def _parse_delivery(raw: Any, base_dir: Path) -> DeliveryConfig:
-    if raw is None:
-        return DeliveryConfig()
-    data = _mapping(
-        raw,
-        {
-            "enabled",
-            "company_id",
-            "project_id",
-            "reviewer_pool",
-            "lead",
-            "interval_minutes",
-            "sla_hours",
-            "routing_file",
-            "env_file",
-        },
-        "delivery",
-    )
-    enabled = data.get("enabled", False)
-    if type(enabled) is not bool:
-        raise ValueError("delivery.enabled must be true or false")
-    if not enabled:
-        return DeliveryConfig(enabled=False)
-    company_id = _text(data.get("company_id"), "delivery.company_id")
-    project_id = _text(data.get("project_id"), "delivery.project_id")
-    reviewer_pool = validate_slug(
-        data.get("reviewer_pool", "reviewer"), "delivery.reviewer_pool"
-    )
-    lead = _text(data["lead"], "delivery.lead") if data.get("lead") else ""
-    interval = data.get("interval_minutes", DEFAULT_DELIVERY_INTERVAL_MINUTES)
-    if (
-        type(interval) is not int
-        or not MIN_DELIVERY_INTERVAL_MINUTES
-        <= interval
-        <= MAX_DELIVERY_INTERVAL_MINUTES
-    ):
-        raise ValueError(
-            "delivery.interval_minutes must be an integer between "
-            f"{MIN_DELIVERY_INTERVAL_MINUTES} and {MAX_DELIVERY_INTERVAL_MINUTES}"
-        )
-    sla = data.get("sla_hours", DEFAULT_DELIVERY_SLA_HOURS)
-    if type(sla) not in (int, float) or float(sla) < 0:
-        raise ValueError("delivery.sla_hours must be a non-negative number")
-    routing_file = _opt_path(data, "routing_file", base_dir, "delivery")
-    env_file = _opt_path(data, "env_file", base_dir, "delivery")
-    return DeliveryConfig(
-        enabled=True,
-        company_id=company_id,
-        project_id=project_id,
-        reviewer_pool=reviewer_pool,
-        lead=lead,
-        interval_minutes=interval,
-        sla_hours=float(sla),
-        routing_file=routing_file,
-        env_file=env_file,
     )
 
 
@@ -442,6 +400,7 @@ def load(path: Path) -> HostConfig:
             "zulip",
             "git_provider",
             "delivery",
+            "scorecard",
         },
         "host config",
     )
@@ -475,9 +434,21 @@ def load(path: Path) -> HostConfig:
     zulip = parse_zulip_config(data.get("zulip"))
     validate_host_zulip(zulip, hermes.profiles, paperclip)
     git_provider = _parse_git_provider(data.get("git_provider"), base_dir)
-    delivery = _parse_delivery(data.get("delivery"), base_dir)
+    delivery = parse_delivery_config(
+        data.get("delivery"),
+        base_dir,
+        paperclip=paperclip,
+        git_provider=git_provider,
+    )
     if delivery.enabled and git_provider.kind == "none":
         raise ValueError("delivery.enabled requires git_provider.kind to be configured")
+    scorecard = parse_scorecard_config(
+        data.get("scorecard"),
+        base_dir,
+        paperclip=paperclip,
+        git_provider=git_provider,
+        delivery=delivery,
+    )
     return HostConfig(
         name=name,
         state_dir=state_dir,
@@ -488,4 +459,5 @@ def load(path: Path) -> HostConfig:
         zulip=zulip,
         git_provider=git_provider,
         delivery=delivery,
+        scorecard=scorecard,
     )
