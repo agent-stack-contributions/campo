@@ -20,6 +20,8 @@ The owner must approve the first public release.
 - `campo sandbox apply` keeps these timers stopped until it finishes. Before, the VM
   restart during an update started them, so agents could get new work halfway through
   and the update stopped because it needs idle agents to change model settings.
+- The Runner VM cleans up processes that tests leave behind. Before, a long
+  `campo/check` could reach the process limit and fail its last tests.
 - Close gaps in the Paperclip changes that the Campo image adds:
   - An agent can no longer read documents through a task link that it made itself.
     Before, it could name any task in its project as a blocker and read its documents,
