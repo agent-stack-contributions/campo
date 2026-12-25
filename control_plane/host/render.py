@@ -38,9 +38,15 @@ from control_plane.host.hermes_units import (
 from control_plane.host.hermes_units import (
     systemd_unit_name as systemd_unit_name,
 )
+from control_plane.host.hiring import (
+    apply_hire_policy_to_paperclip,
+    hire_tls_upstreams,
+    render_hiring,
+)
 from control_plane.host.internal_tls import (
     INTERNAL_CA_DIGEST_LABEL,
     INTERNAL_CA_MOUNT_PATH,
+    TlsProxyExtras,
     ca_cert_digest,
     render_internal_tls,
 )
@@ -215,6 +221,7 @@ def paperclip_compose(
                 **server_service.get("labels", {}),
                 INTERNAL_CA_DIGEST_LABEL: ca_cert_digest(ca_cert_path),
             }
+        apply_hire_policy_to_paperclip(server_service, config, config.state_dir)
     return compose
 
 
@@ -344,6 +351,16 @@ def _render_scorecard_assets(
     return [sc_svc, sc_tmr], web_dir
 
 
+def _prepare_skills_dir(config: HostConfig) -> tuple[Path | None, str | None]:
+    if not config.hermes.include_campo_rules:
+        return None, None
+    skills_root = write_host_skills(config.state_dir / "skills")
+    skills_dir = (
+        str(skills_root) if config.hermes.runtime == "host" else CONTAINER_SKILLS_DIR
+    )
+    return skills_root, skills_dir
+
+
 def render_all(
     config: HostConfig,
     *,
@@ -365,8 +382,12 @@ def render_all(
         f"PAPERCLIP_DB_PASSWORD={db_password}\n"
         f"PAPERCLIP_DATABASE_URL=postgresql://paperclip:{db_password}@db:5432/paperclip\n",
     )
+    net_name = host_network_name(config.name)
+    hire_compose_path, hire_policy_file = render_hiring(config, images, net_name)
     tls_compose_path, tls_ca_cert, internal_hermes_urls = render_internal_tls(
-        config, host_network_name(config.name)
+        config,
+        net_name,
+        extras=TlsProxyExtras(extra_upstreams=hire_tls_upstreams(config)),
     )
 
     compose_path = paperclip_dir / "compose.yaml"
@@ -378,15 +399,7 @@ def render_all(
         encoding="utf-8",
     )
 
-    skills_root: Path | None = None
-    skills_dir: str | None = None
-    if config.hermes.include_campo_rules:
-        skills_root = write_host_skills(config.state_dir / "skills")
-        skills_dir = (
-            str(skills_root)
-            if config.hermes.runtime == "host"
-            else CONTAINER_SKILLS_DIR
-        )
+    skills_root, skills_dir = _prepare_skills_dir(config)
 
     hermes_root = config.state_dir / "hermes"
     hermes_root.mkdir(parents=True, exist_ok=True)
@@ -449,10 +462,8 @@ def render_all(
     delivery_routing_file: Path | None = None
     if config.delivery.enabled:
         unit_dir.mkdir(parents=True, exist_ok=True)
-        delivery_routing_file = (
-            config.delivery.routing_file
-            if config.delivery.routing_file is not None
-            else write_default_routing(config)
+        delivery_routing_file = config.delivery.routing_file or write_default_routing(
+            config
         )
         svc_name = delivery_service_name(config.name)
         tmr_name = delivery_timer_name(config.name)
@@ -482,6 +493,8 @@ def render_all(
         "web_dir": str(web_dir) if web_dir else None,
         "tls_compose": str(tls_compose_path) if tls_compose_path else None,
         "tls_ca_cert": str(tls_ca_cert) if tls_ca_cert else None,
+        "hire_compose": str(hire_compose_path) if hire_compose_path else None,
+        "hire_policy": str(hire_policy_file) if hire_policy_file else None,
         "internal_hermes_urls": internal_hermes_urls,
         "images": images,
     }
