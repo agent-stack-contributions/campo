@@ -31,6 +31,10 @@ TERMINAL = ("done", "cancelled")
 # Single-issue reads can take about half a second each. A bounded pool keeps
 # reports with several hundred open tasks below the 20-second guest limit
 # without sending an unbounded burst of requests to Paperclip.
+# Lower values can exceed the 20-second timeout in instance.py, and status then
+# prints "unavailable or incomplete". Higher values put more simultaneous load
+# on Paperclip. Before changing it, time `campo sandbox status` with several
+# hundred open tasks.
 MAX_CONCURRENT_READS = 32
 
 
