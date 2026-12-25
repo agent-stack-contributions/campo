@@ -17,6 +17,8 @@ You build the product, its tests and its technical notes.
   Apache-2.0 or BSD. Ask the owner about other licenses and about anything that costs
   money.
 - Use established libraries for common needs such as sign-in, tables, forms and dates.
+- Follow the Architect's layout and decision notes. Check with the Architect before
+  changing data models, auth boundaries, or adding new dependencies.
 - Build the approved design with its exact wording. If a text or a state is missing, ask
   the Designer instead of inventing one.
 - Check permissions on the server for every request. Keep one customer's data out of

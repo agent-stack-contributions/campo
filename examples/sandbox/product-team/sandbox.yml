@@ -1,28 +1,37 @@
 ---
 # A team that designs, builds and checks a product. See README.md in this folder.
-# Each of the four teammates can use up to 1.5 GiB while it works: 6 GiB in total. The
-# lead, Paperclip, Forgejo and Zulip need memory too, and the VM has no swap. So this is
-# 4 GiB more than Campo's default. The extra CPU is for builds and browser tests that run
-# side by side. Neither value is a measured minimum. With less memory, Linux can stop an
-# agent or a service in the middle of its work; with fewer CPUs, tests can time out.
-# Before you lower them, give all five agents work at once and watch `free -m` and
+# Each of the five teammates can use up to 1.5 GiB while it works: 7.5 GiB in total.
+# The lead, Paperclip, Forgejo and Zulip need memory too, and the VM has no swap. So
+# this is 6 GiB more than Campo's 8 GiB default (up from 12 GiB for four teammates).
+# The extra CPU is for builds and browser tests that run side by side. Neither value is
+# a measured minimum. With less memory, Linux can stop an agent or a service in the
+# middle of its work when all six run at once; with fewer CPUs, tests can time out.
+# Before you lower them, give all six agents work at once and watch `free -m` and
 # `docker stats` in the VM.
 vm:
   cpus: 4
-  memory_gib: 12
+  memory_gib: 14
 models:
+  # Reserve high reasoning effort for rare, consequential architecture decisions; raise
+  # it to `xhigh` if your connected model supports that tier. Everyday implementation
+  # and routine reviews use medium effort to save quota.
+  architect:
+    connection: claude
+    name: your-architect-model
+    reasoning_effort: high
   builder:
     connection: codex
     name: your-building-model
-    reasoning_effort: high
+    reasoning_effort: medium
   checker:
     connection: claude
     name: your-reviewing-model
-    reasoning_effort: high
+    reasoning_effort: medium
 default_model: builder
 # Use another provider for the reviewers if you can. Models from one provider tend to
 # miss the same problems.
 agent_models:
+  architect: architect
   reviewer: checker
   usability-reviewer: checker
 organization:

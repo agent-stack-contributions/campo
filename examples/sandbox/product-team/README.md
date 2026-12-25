@@ -5,13 +5,14 @@ who want something people enjoy using, not only something that passes its tests.
 
 ## The team
 
-| Agent              | Responsible for                                  | Doesn't                |
-| ------------------ | ------------------------------------------------ | ---------------------- |
-| Product Lead       | Tasks, order of work, questions to the owner     | Write product code     |
-| Designer           | Screens and every word in them                   | Approve its own design |
-| Engineer           | App, tests and technical notes                   | Merge its own work     |
-| Reviewer           | Whether it works: rules, permissions, tests      | Fix what it reviews    |
-| Usability Reviewer | Whether a person can use it, judged by trying to | Redesign the screens   |
+| Agent              | Responsible for                                   | Doesn't                 |
+| ------------------ | ------------------------------------------------- | ----------------------- |
+| Product Lead       | Tasks, order of work, questions to the owner      | Write product code      |
+| Architect          | Stack, layout, data model, trust boundaries, ADRs | Routine PRs or features |
+| Designer           | Screens and every word in them                    | Approve its own design  |
+| Engineer           | App, tests and technical notes                    | Merge its own work      |
+| Reviewer           | Whether it works: rules, permissions, tests       | Fix what it reviews     |
+| Usability Reviewer | Whether a person can use it, judged by trying to  | Redesign the screens    |
 
 You approve the scope, each screen's design, purchases, real data and going live. Expect
 to look at every screen yourself in the beginning. Compare what you find with the
@@ -55,12 +56,16 @@ Use these names for `--role`:
 | Agent              | `--role`             |
 | ------------------ | -------------------- |
 | Product Lead       | `lead`               |
+| Architect          | `architecture`       |
 | Designer           | `designer`           |
 | Engineer           | `engineering`        |
 | Reviewer           | `reviewer`           |
 | Usability Reviewer | `usability-reviewer` |
 
-1. Choose the Designer and the Engineer first. They make what the others check.
+1. Choose the Architect, Designer and Engineer first. Reserve higher reasoning effort
+   for the Architect, who runs rarely on foundational choices (stack, layout, schema,
+   trust boundaries). Everyday building and routine PR review run well on `medium`
+   effort without burning subscription quota.
 2. Then choose each reviewer from a different provider than the agent whose work it
    checks: the Reviewer from another provider than the Engineer, and the Usability
    Reviewer from another provider than the Designer. Models from one provider tend to
@@ -77,8 +82,9 @@ tried only the highest effort. Your own first tasks tell you more. See
 
 - **One or two agents** are enough for a small change, a script or a prototype you'll
   throw away. Keep the Engineer and the Reviewer.
-- **All five** pay off when other people will use the result.
-- **More than five** rarely helps at the start. Add a specialist when the same kind of
+- **All six** pay off when other people will use the result and the codebase will grow
+  beyond a quick prototype.
+- **More than six** rarely helps at the start. Add a specialist when the same kind of
   problem comes up twice, for example security or data migration.
 
 Remove an agent by deleting its folder and its entry in `team/.paperclip.yaml`. Then
