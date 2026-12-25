@@ -19,6 +19,10 @@ from control_plane.host.delivery import (
     delivery_timer_unit,
     write_default_routing,
 )
+from control_plane.host.git_auth import (
+    apply_container_git_auth,
+    ensure_auth_scripts_if_needed,
+)
 from control_plane.host.hermes_units import (
     git_identity_env as _git_identity_env,
 )
@@ -243,6 +247,7 @@ def hermes_container_compose(
     hermes_root: Path,
     *,
     skills_root: Path | None = None,
+    git_auth_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Render Docker Compose when `hermes.runtime: container` is selected."""
     image = config.hermes.image or images["hermes_managed"]
@@ -276,6 +281,7 @@ def hermes_container_compose(
         volumes = [f"{profile_dir}:/opt/data"]
         if skills_root is not None:
             volumes.append(f"{skills_root}:{CONTAINER_SKILLS_DIR}:ro")
+        apply_container_git_auth(config, profile, env, volumes, git_auth_dir)
         svc: dict[str, Any] = {
             "image": image,
             "command": ["gateway", "run"],
@@ -428,7 +434,11 @@ def render_all(
         hermes_compose_path.write_text(
             yaml.safe_dump(
                 hermes_container_compose(
-                    config, images, hermes_root, skills_root=skills_root
+                    config,
+                    images,
+                    hermes_root,
+                    skills_root=skills_root,
+                    git_auth_dir=ensure_auth_scripts_if_needed(config),
                 ),
                 sort_keys=False,
             ),

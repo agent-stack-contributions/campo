@@ -1,0 +1,231 @@
+"""Runtime-read GitHub auth mounts and wrappers for container-mode Hermes agents.
+
+Mounts `git_provider.token_file` read-only at `/run/secrets/github.token` and
+provides host-scoped `campo-git-askpass` plus a `gh` wrapper that reads the file
+only when `git` or `gh` runs, keeping raw tokens out of container environment
+variables.
+"""
+
+from __future__ import annotations
+
+import os
+import shlex
+import stat
+from pathlib import Path
+from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
+
+from control_plane.common.constants import CheckResult
+
+if TYPE_CHECKING:
+    from control_plane.host.config import HermesProfile, HostConfig
+
+CONTAINER_GITHUB_TOKEN_PATH = "/run/secrets/github.token"  # noqa: S105 -- container mount path
+CONTAINER_GIT_AUTH_BIN = "/opt/campo-git-auth/bin"
+# Includes `/opt/hermes/.venv/bin` (from `nousresearch/hermes-agent` base image)
+# ahead of system bins so `hermes` and Python CLIs remain resolvable alongside
+# `/usr/local/bin/{claude,pueue,uv,gh,paperclip-mcp-server}`. Retest `which hermes`
+# and `which gh` inside a managed container whenever bumping `HERMES_BASE_IMAGE`.
+CONTAINER_GIT_PATH = (
+    f"{CONTAINER_GIT_AUTH_BIN}:/opt/hermes/.venv/bin:"
+    "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+)
+
+
+def _github_host(git_url: str) -> str:
+    """Resolve the Git HTTPS host from `git_provider.url` (default `github.com`)."""
+    host = (urlsplit(git_url).hostname or "").lower()
+    if not host or host == "api.github.com":
+        return "github.com"
+    return host
+
+
+def _askpass_script(git_host: str, token_path: str) -> str:
+    quoted_host = shlex.quote(git_host.lower())
+    quoted_token = shlex.quote(token_path)
+    return f"""#!/bin/sh
+set -eu
+prompt=${{1:-}}
+allowed_host={quoted_host}
+token_file={quoted_token}
+first_quoted=$(printf '%s' "$prompt" | sed -nE "s/^[^']*'([^']+)'.*/\\1/p")
+case "$first_quoted" in
+    https://*) ;;
+    *)
+        printf 'campo-git-askpass: refusing credentials for non-HTTPS or unquoted prompt\\n' >&2
+        exit 1
+        ;;
+esac
+prompt_host=$(printf '%s' "$first_quoted" | sed -nE 's#^https://([^/@[:space:]]+@)?([^/:[:space:]]+)(:[0-9]+)?(/.*)?$#\\2#p' | tr '[:upper:]' '[:lower:]')
+if [ -z "$prompt_host" ] || [ "$prompt_host" != "$allowed_host" ]; then
+    printf 'campo-git-askpass: refusing credentials for unmatched host prompt\\n' >&2
+    exit 1
+fi
+case "$prompt" in
+    *Username*) printf '%s\\n' "x-access-token" ;;
+    *)
+        if [ ! -r "$token_file" ]; then
+            printf 'campo-git-askpass: token file not readable: %s\\n' "$token_file" >&2
+            exit 1
+        fi
+        tr -d '\\r\\n' < "$token_file"
+        printf '\\n'
+        ;;
+esac
+"""
+
+
+def _gh_wrapper_script(token_path: str, wrapper_dir: str) -> str:
+    quoted_wrapper = shlex.quote(wrapper_dir)
+    quoted_token = shlex.quote(token_path)
+    return f"""#!/bin/sh
+set -eu
+wrapper_dir={quoted_wrapper}
+token_file={quoted_token}
+clean_path=""
+old_ifs=$IFS
+IFS=:
+for entry in ${{PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}}; do
+    if [ "$entry" = "$wrapper_dir" ] || [ -z "$entry" ]; then
+        continue
+    fi
+    if [ -z "$clean_path" ]; then
+        clean_path=$entry
+    else
+        clean_path="$clean_path:$entry"
+    fi
+done
+IFS=$old_ifs
+real_gh=$(PATH="$clean_path" command -v gh || true)
+if [ -z "$real_gh" ]; then
+    printf 'gh binary not found on PATH\\n' >&2
+    exit 127
+fi
+if [ -z "${{GH_TOKEN:-}}" ]; then
+    if [ ! -r "$token_file" ]; then
+        printf 'gh wrapper: token file not readable: %s\\n' "$token_file" >&2
+        exit 1
+    fi
+    GH_TOKEN=$(tr -d '\\r\\n' < "$token_file")
+    export GH_TOKEN
+fi
+exec "$real_gh" "$@"
+"""
+
+
+def git_auth_bin_dir(state_dir: Path) -> Path:
+    """Return the host directory holding container `campo-git-askpass` and `gh`."""
+    return state_dir / "git-auth" / "bin"
+
+
+def container_git_auth_enabled(config: HostConfig) -> bool:
+    """Return True when container-mode Hermes should mount GitHub credentials."""
+    return (
+        config.hermes.runtime == "container"
+        and config.git_provider.kind == "github"
+        and config.git_provider.token_file is not None
+    )
+
+
+def write_container_git_auth_scripts(
+    state_dir: Path,
+    *,
+    git_host: str = "github.com",
+    token_path: str = CONTAINER_GITHUB_TOKEN_PATH,
+    wrapper_dir: str = CONTAINER_GIT_AUTH_BIN,
+) -> Path:
+    """Write executable `0755` host-scoped `campo-git-askpass` and `gh` wrappers."""
+    bin_dir = git_auth_bin_dir(state_dir)
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(bin_dir, 0o755)  # noqa: S103 -- traversed read-only by container UID
+    for name, body in (
+        ("campo-git-askpass", _askpass_script(git_host, token_path)),
+        ("gh", _gh_wrapper_script(token_path, wrapper_dir)),
+    ):
+        target = bin_dir / name
+        target.write_text(body, encoding="utf-8")
+        os.chmod(target, 0o755)  # noqa: S103 -- executed read-only by container UID
+    return bin_dir
+
+
+def apply_container_git_auth(
+    config: HostConfig,
+    profile: HermesProfile,
+    env: dict[str, str],
+    volumes: list[str],
+    auth_bin_dir: Path | None,
+) -> None:
+    """Mount read-only GitHub token file and wrapper scripts when permitted."""
+    if (
+        auth_bin_dir is None
+        or not container_git_auth_enabled(config)
+        or not profile.git_access
+        or config.git_provider.token_file is None
+    ):
+        return
+    volumes.append(f"{config.git_provider.token_file}:{CONTAINER_GITHUB_TOKEN_PATH}:ro")
+    volumes.append(f"{auth_bin_dir}:{CONTAINER_GIT_AUTH_BIN}:ro")
+    env["GIT_ASKPASS"] = f"{CONTAINER_GIT_AUTH_BIN}/campo-git-askpass"
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    env["PATH"] = CONTAINER_GIT_PATH
+
+
+def doctor_container_git_auth(config: HostConfig) -> list[CheckResult]:
+    """Verify `git_provider.token_file` mode `0600` and container UID compatibility."""
+    if not container_git_auth_enabled(config) or config.git_provider.token_file is None:
+        return []
+    token_file = config.git_provider.token_file
+    if not token_file.is_file():
+        return []
+    info = token_file.stat()
+    mode = stat.S_IMODE(info.st_mode)
+    mode_ok = mode == 0o600
+    checks = [
+        CheckResult(
+            "git_provider:github:mode",
+            f"token permissions ({token_file.name})",
+            mode_ok,
+            f"0600 ({token_file.name})"
+            if mode_ok
+            else f"insecure mode {oct(mode)} ({token_file})",
+            "" if mode_ok else f"Run `chmod 0600 {token_file}`.",
+        )
+    ]
+    from control_plane.host.render import _profile_host_ids
+
+    for profile in config.hermes.profiles:
+        if not profile.git_access:
+            continue
+        pdir = config.state_dir / "hermes" / profile.id
+        host_ids = _profile_host_ids(pdir)
+        # Fallback UID 10000 matches the `managed` target in
+        # components/agent-runtime/hermes/image/hermes.Dockerfile, which inherits
+        # `hermes:x:10000:10000` from the upstream `nousresearch/hermes-agent` base
+        # image (unlike `standing`, which remaps `hermes` to UID 1000) when the
+        # profile directory does not exist yet. A mismatch prevents Hermes from
+        # reading the 0600 token mount. Verify `id -u hermes` inside the pinned
+        # image before changing this fallback.
+        container_uid = host_ids[0] if host_ids is not None else 10000
+        if info.st_uid != container_uid:
+            checks.append(
+                CheckResult(
+                    f"git_provider:github:owner:{profile.id}",
+                    f"token owner ({token_file.name})",
+                    False,
+                    f"token UID {info.st_uid} != container UID {container_uid}",
+                    f"Ensure {token_file} is owned by UID {container_uid} so Hermes can read it.",
+                )
+            )
+    return checks
+
+
+def ensure_auth_scripts_if_needed(config: HostConfig) -> Path | None:
+    """Create helper scripts when any container profile enables GitHub access."""
+    if not container_git_auth_enabled(config):
+        return None
+    if not any(p.git_access for p in config.hermes.profiles):
+        return None
+    return write_container_git_auth_scripts(
+        config.state_dir,
+        git_host=_github_host(config.git_provider.url),
+    )
