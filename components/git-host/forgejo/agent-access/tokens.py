@@ -14,6 +14,15 @@ else:
     _prefix = f"{__package__}." if __package__ else ""
     Refusal = import_module(f"{_prefix}policy").Refusal
 
+# Approved repository/role constraint (owner decision for CAM-841): the two
+# managed teams for the approved repository only, and nothing above this.
+# repo.actions is read-only for both roles; the team's other units cap the
+# rest. Exceeding UNITS (an extra unit, a higher level, or a malformed
+# level) is excess access, not drift to repair: apply refuses instead of
+# silently downgrading. Before changing any entry here, re-check the
+# approved policy, run the targeted Forgejo-access tests, and re-test
+# against real Forgejo (the in-process double cannot prove effective
+# repo.actions access).
 UNITS = {
     "developer": {"repo.code": "write", "repo.pulls": "write", "repo.actions": "read"},
     "reviewer": {"repo.code": "read", "repo.pulls": "write", "repo.actions": "read"},
@@ -71,10 +80,16 @@ def _units_grant_less(live: Any, desired: dict[str, str]) -> bool:
     A missing unit counts as "none". An unlisted unit, a higher level, or
     an unknown level is more (or unknowable) access, not less.
     """
-    if not isinstance(live, dict):
+    if not isinstance(live, dict) or not all(
+        isinstance(level, str) and level in _UNIT_LEVELS for level in desired.values()
+    ):
         return False
     if any(
-        key not in desired or level not in _UNIT_LEVELS for key, level in live.items()
+        not isinstance(key, str)
+        or not isinstance(level, str)
+        or key not in desired
+        or level not in _UNIT_LEVELS
+        for key, level in live.items()
     ):
         return False
     return all(
@@ -107,21 +122,42 @@ def check_teams(reconciler: "Reconciler") -> None:
     _check_negative_probe(reconciler)
 
 
-def sync_teams(reconciler: "Reconciler") -> None:
-    """Bring the two managed teams in line with UNITS during apply.
+def _rollback_patched(
+    reconciler: "Reconciler",
+    patched: list[tuple[str, str, dict[str, Any]]],
+) -> bool:
+    """Best-effort restore of teams already PATCHed by sync_teams().
 
-    Only teams named in the approved policy are touched, and only their
-    units_map, set to exactly UNITS. A team granting less than UNITS
-    (for example one still missing repo.actions) is repaired and then
-    re-read. A team granting more than UNITS -- an unlisted unit or a
-    higher level -- stops apply with an error instead of being quietly
-    downgraded, as check_teams() always has.
-
-    Every managed team and the negative probe are preflighted before
-    any PATCH, so a refusal for a later team or for the probe cannot
-    leave an earlier team already mutated.
+    Only a team still holding exactly the value apply set is restored, so
+    a concurrent change made after our PATCH is never overwritten. Returns
+    True when every patched team was restored (or already held its
+    snapshot); False if any restore could not be confirmed.
     """
-    planned: list[tuple[str, str]] = []
+    complete = True
+    for path, role, snapshot in reversed(patched):
+        try:
+            _, team = reconciler.forge.call("GET", path)
+        except Refusal:
+            complete = False
+            continue
+        if team.get("units_map") == UNITS[role]:
+            try:
+                reconciler.forge.call(
+                    "PATCH", path, {"units_map": dict(snapshot)}, ok=(200,)
+                )
+            except Refusal:
+                complete = False
+        elif team.get("units_map") != snapshot:
+            # Someone changed the team after apply; leave their value alone.
+            complete = False
+    return complete
+
+
+def _plan_repairs(
+    reconciler: "Reconciler",
+) -> list[tuple[str, str, str, dict[str, Any]]]:
+    """Preflight every managed team; return the repairs needed, unmutated."""
+    planned: list[tuple[str, str, str, dict[str, Any]]] = []
     for repository, roles in team_map(reconciler).items():
         for role, team_id in roles.items():
             path, team = _team_state(reconciler, repository, role, team_id)
@@ -131,15 +167,76 @@ def sync_teams(reconciler: "Reconciler") -> None:
                 raise Refusal(
                     "Forgejo team does not match approved repository and role"
                 )
-            planned.append((path, role))
+            planned.append((path, repository, role, dict(team["units_map"])))
+    return planned
+
+
+def _apply_repairs(
+    reconciler: "Reconciler",
+    planned: list[tuple[str, str, str, dict[str, Any]]],
+) -> None:
+    """PATCH each planned team, re-validating first and rolling back on failure."""
+    patched: list[tuple[str, str, dict[str, Any]]] = []
+    try:
+        for path, repository, role, _snapshot in planned:
+            # Re-validate just before mutating: a concurrent change after
+            # preflight must refuse, not be downgraded by this PATCH.
+            _, fresh = _team_state(
+                reconciler, repository, role, int(path.rsplit("/", 1)[1])
+            )
+            if fresh.get("units_map") == UNITS[role]:
+                continue
+            if not _units_grant_less(fresh.get("units_map"), UNITS[role]):
+                raise Refusal(
+                    "Forgejo team does not match approved repository and role"
+                )
+            snapshot = dict(fresh["units_map"])
+            reconciler.forge.call(
+                "PATCH", path, {"units_map": dict(UNITS[role])}, ok=(200,)
+            )
+            _, team = reconciler.forge.call("GET", path)
+            if team.get("units_map") != UNITS[role]:
+                raise Refusal(
+                    "Forgejo team does not match approved repository and role"
+                )
+            patched.append((path, role, snapshot))
+    except Refusal:
+        if patched and not _rollback_patched(reconciler, patched):
+            raise Refusal(
+                "Forgejo team sync failed and rollback could not be confirmed; "
+                "re-run apply"
+            ) from None
+        raise
+
+
+def sync_teams(reconciler: "Reconciler") -> None:
+    """Bring the two managed teams in line with UNITS during apply.
+
+    Only teams named in the approved policy are touched, and only their
+    units_map, set to exactly UNITS. A team granting less than UNITS
+    (for example one still missing repo.actions) is repaired and then
+    re-read. A team granting more than UNITS -- an unlisted unit, a
+    higher level, or a malformed level -- stops apply with an error
+    instead of being quietly downgraded, as check_teams() always has.
+
+    Every managed team and the negative probe are preflighted before
+    any PATCH, so a refusal for a later team or for the probe cannot
+    leave an earlier team already mutated. Each team is also re-read
+    immediately before its PATCH, so a concurrent excess grant added
+    after preflight is refused (and earlier PATCHes rolled back) rather
+    than silently downgraded by the exact-UNITS PATCH.
+
+    Forgejo has no multi-team transaction, so a mid-apply failure can
+    still leave teams patched for a moment. On failure, already-patched
+    teams are rolled back best-effort to their preflight snapshot (only
+    while they still hold the applied value); re-running apply is
+    idempotent and converges the remaining teams. If rollback cannot be
+    confirmed, apply refuses with that stated, rather than reporting a
+    clean refusal while a team is left in the applied state.
+    """
+    planned = _plan_repairs(reconciler)
     _check_negative_probe(reconciler)
-    for path, role in planned:
-        reconciler.forge.call(
-            "PATCH", path, {"units_map": dict(UNITS[role])}, ok=(200,)
-        )
-        _, team = reconciler.forge.call("GET", path)
-        if team.get("units_map") != UNITS[role]:
-            raise Refusal("Forgejo team does not match approved repository and role")
+    _apply_repairs(reconciler, planned)
 
 
 def managed_tokens(reconciler: "Reconciler") -> list[dict[str, Any]]:
@@ -236,6 +333,23 @@ def check_repair_grant(reconciler: "Reconciler") -> None:
                 )
 
 
+def _pre_sync_gate(reconciler: "Reconciler", *, repair_only: bool) -> bool:
+    """Validate/retire before any team mutation; True if enroll must return.
+
+    Repair checks and empty-grants retirement must refuse (or retire)
+    without first PATCHing teams. This also covers the direct
+    enroll_credential() lead path, which bypasses Reconciler.enroll()'s
+    empty-grants guard.
+    """
+    if repair_only:
+        check_repair_grant(reconciler)
+        return False
+    if not expected(reconciler):
+        retire(reconciler)
+        return True
+    return False
+
+
 def enroll(
     reconciler: "Reconciler",
     load: Callable[[], str | None],
@@ -244,13 +358,10 @@ def enroll(
     repair_only: bool = False,
 ) -> None:
     e = reconciler.e
-    sync_teams(reconciler)
-    if repair_only:
-        check_repair_grant(reconciler)
-    elif not expected(reconciler):
-        retire(reconciler)
+    if _pre_sync_gate(reconciler, repair_only=repair_only):
         return
-    else:
+    sync_teams(reconciler)
+    if not repair_only:
         reconciler.account(create=True)
     rows = managed_tokens(reconciler)
     name = e.token_name

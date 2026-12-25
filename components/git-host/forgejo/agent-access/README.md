@@ -20,6 +20,21 @@ still missing `repo.actions` is repaired on the next apply. A team granting more
 the table -- an extra unit or a higher level -- stops apply with an error instead of
 being downgraded. Actions is read-only, on the approved repository only.
 
+## Existing tools and why the unit comparison is custom
+
+Checked before writing the comparison and PATCH in `tokens.py`: Forgejo's
+REST API (`PATCH /api/v1/teams/{id}` with `units_map`, and the team
+`units_map`/`permission` fields it returns), and the Python standard
+library only -- this repository pins no Forgejo client library, and
+adding one for two calls would not change the access model. Forgejo
+offers no bulk, atomic, or compare-and-swap team update, and its team
+permission alone does not express per-unit levels, so the code must
+compare each live `units_map` against the approved `UNITS` itself and
+PATCH only teams that grant strictly less. The comparison and the
+preflight/re-read/rollback ordering are therefore custom, kept in
+`tokens.py`, and exercised by the synthetic Forgejo-access tests plus
+the native Forgejo hire test rather than by a library.
+
 Use dedicated teams. A team already managed by the static delivery recipe rejects
 members outside its configured list. Forgejo combines access from all teams, so keep the
 plugin's accounts out of unrelated teams.

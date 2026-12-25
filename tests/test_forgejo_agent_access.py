@@ -51,6 +51,8 @@ class Fixture:
             "2": {"repo.code": "read", "repo.pulls": "write"},
         }
         self.team_patches = []
+        self.patch_fail_teams = set()
+        self.on_patch = None
         self._extra = {
             "drift": False,
             "scopes": list(MODULE["SCOPES"]),
@@ -167,14 +169,19 @@ class Fixture:
         repository, permission = self.teams[team]
         if not parts:
             if method == "PATCH":
+                if team in self.patch_fail_teams:
+                    return 503, {}
+                if self.on_patch is not None:
+                    self.on_patch(self, team)
                 self.team_patches.append((team, dict(data.get("units_map", {}))))
                 if data.get("units_map") is not None:
                     self.team_units[team] = dict(data["units_map"])
+            units = self.team_units.get(team, {})
             return 200, {
                 "permission": permission,
                 "includes_all_repositories": self.drift,
                 "can_create_org_repo": False,
-                "units_map": dict(self.team_units.get(team, {})),
+                "units_map": dict(units) if isinstance(units, dict) else units,
             }
         if parts[0].startswith("repos?"):
             return 200, (
