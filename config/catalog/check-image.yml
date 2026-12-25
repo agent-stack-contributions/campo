@@ -6,7 +6,7 @@
 # `tree` is the same on every machine. `image_id` also depends on the BuildKit version,
 # so record the ID from the host whose image the Runner uses.
 check_image:
-  image_id: sha256:0b50d3ead62ccc4191b960e2e960357c77e85065fdf20e1b39b81a0dfa644c9b
+  image_id: sha256:df99a285855c4a0c1847a5114dda40c61e067e17ebe008c7a0bd93c7fe0940cb
   tree: sha256:262d83b84fcbbb0e7db7fcdcc195dfabe0fc86eb1ba0076ccca86e7bdef93dd2
   inputs:
     mise.toml: sha256:176cf636e11228e78a5d2ec042f5d762549b2a89c20cad6bf3072b37014d48f0
