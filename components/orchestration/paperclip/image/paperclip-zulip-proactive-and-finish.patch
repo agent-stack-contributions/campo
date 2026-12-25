@@ -1,16 +1,38 @@
 diff --git a/server/src/routes/chat-channels.ts b/server/src/routes/chat-channels.ts
-index 6395e5e..a5c0bac 100644
+index 6395e5e..50306ac 100644
 --- a/server/src/routes/chat-channels.ts
 +++ b/server/src/routes/chat-channels.ts
-@@ -63,6 +63,17 @@ type ChatWebhookRouteOptions = {
+@@ -26,6 +26,11 @@ import {
+   updateChatEndpointSchema,
+   type ChatProvider,
+ } from "@paperclipai/shared";
++import {
++  ZULIP_MAX_PROACTIVE_BODY_CHARS,
++  ZULIP_MAX_STREAM_NAME_CHARS,
++  ZULIP_MAX_TOPIC_CHARS,
++} from "../services/zulip/proactive.js";
+ import { validate } from "../middleware/validate.js";
+ import {
+   chatChannelService,
+@@ -63,6 +68,27 @@ type ChatWebhookRouteOptions = {
  const CHAT_WEBHOOK_RATE_LIMIT_WINDOW_MS = 60_000;
  const CHAT_WEBHOOK_RATE_LIMIT_MAX_REQUESTS = 600;
  
 +const startAgentChatTopicSchema = z
 +  .object({
-+    stream: z.string().trim().min(1).max(100).refine((v) => !/[\r\n]/.test(v), "Single line required"),
-+    topic: z.string().trim().min(1).max(60).refine((v) => !/[\r\n]/.test(v), "Single line required"),
-+    body: z.string().trim().min(1).max(8_000),
++    stream: z
++      .string()
++      .trim()
++      .min(1)
++      .max(ZULIP_MAX_STREAM_NAME_CHARS)
++      .refine((v) => !/[\r\n]/.test(v), "Single line required"),
++    topic: z
++      .string()
++      .trim()
++      .min(1)
++      .max(ZULIP_MAX_TOPIC_CHARS)
++      .refine((v) => !/[\r\n]/.test(v), "Single line required"),
++    body: z.string().trim().min(1).max(ZULIP_MAX_PROACTIVE_BODY_CHARS),
 +    issueId: z.string().uuid(),
 +  })
 +  .strict();
@@ -20,7 +42,7 @@ index 6395e5e..a5c0bac 100644
  function endpointId(req: ExpressRequest): string {
    return req.params.endpointId as string;
  }
-@@ -151,6 +162,22 @@ export function chatChannelRoutes(db: Db, options: ChatChannelRouteOptions) {
+@@ -151,6 +177,22 @@ export function chatChannelRoutes(db: Db, options: ChatChannelRouteOptions) {
      return true;
    }
  
@@ -44,18 +66,24 @@ index 6395e5e..a5c0bac 100644
      assertBoard(req);
      const companyId = req.params.companyId as string;
 diff --git a/server/src/services/chat-channels.ts b/server/src/services/chat-channels.ts
-index 5cb8604..5df92b7 100644
+index 5cb8604..2a1cadb 100644
 --- a/server/src/services/chat-channels.ts
 +++ b/server/src/services/chat-channels.ts
-@@ -1,6 +1,7 @@
+@@ -1,6 +1,13 @@
  import { dueChatAction, nextChatActionAt, SLACK_COMMAND_POST_STALE_MS, SLACK_COMMAND_EXPLICIT_RETRY_STALE_MS, SLACK_COMMAND_ADMISSION_STALE_MS, PROVIDER_EFFECT_STALE_MS } from "./chat-action-work.js";
  import type { ScheduledChatAction } from "./chat-work-notifications.js";
  import { notifyChatDeliveryWork, notifyChatPublicationWork, notifyChatEndpointWork, notifyChatActionWork, notifyChatVerificationWork } from "./chat-work-notifications.js";
 +import { encodeZulipThreadId, zulipConversationUrl } from "./zulip/adapter.js";
++import {
++  ProactiveTopicError,
++  canFinishZulipSetup,
++  isAgentInReportingLine,
++  startAgentZulipTopicWithDeps,
++} from "./zulip/proactive.js";
  import { isSameZulipSite, prepareZulipInventory, verifyZulipCredentials } from "./zulip/credentials.js";
  import { handleZulipFatalError } from "./zulip/receiver.js";
  import { syncSpekoVoiceTools } from "./voice/speko-agent-tools.js";
-@@ -253,6 +254,7 @@ import {
+@@ -253,6 +260,7 @@ import {
    conflict,
    forbidden,
    notFound,
@@ -63,21 +91,13 @@ index 5cb8604..5df92b7 100644
    unprocessable,
  } from "../errors.js";
  import { logger } from "../middleware/logger.js";
-@@ -10081,11 +10083,21 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -10081,11 +10089,13 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
            : null;
          const optionalSlackTest = Boolean(finishOptions?.optionalSlackTestForUser);
          if (optionalSlackTest) {
 -          if (!["slack", "github"].includes(endpoint.provider) || !endpoint.setup.webhookVerifiedAt || !endpoint.providerAccountId) {
 -            throw conflict("Verify the connection before finishing setup");
-+          // Zulip uses a leased event queue with no webhook URL; `/setup` has
-+          // already verified the bot credentials live against Zulip, and `/finish`
-+          // is restricted to board operators (`assertEndpointManagementAccess`).
-+          // Unlinked humans remain blocked because `allowUnlinkedPeople` stays false.
-+          const isZulipFinish =
-+            endpoint.provider === "zulip" &&
-+            Boolean(endpoint.providerAccountId) &&
-+            Boolean(endpoint.setup.testStartedAt);
-+          if (!isZulipFinish) {
++          if (!canFinishZulipSetup(endpoint)) {
 +            if (!["slack", "github"].includes(endpoint.provider) || !endpoint.setup.webhookVerifiedAt || !endpoint.providerAccountId) {
 +              throw conflict("Verify the connection before finishing setup");
 +            }
@@ -89,7 +109,7 @@ index 5cb8604..5df92b7 100644
          }
          if (!optionalSlackTest) {
            if (
-@@ -39536,6 +39548,172 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -39536,6 +39546,276 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
      };
    });
  
@@ -98,171 +118,275 @@ index 5cb8604..5df92b7 100644
 +    agentId: string,
 +    input: { stream: string; topic: string; body: string; issueId: string },
 +  ) {
-+    const cleanedStream = input.stream.trim().replace(/^#/, "");
-+    const cleanedTopic = input.topic.trim();
-+    const cleanedBody = input.body.trim();
-+    if (!cleanedStream || !cleanedTopic || !cleanedBody) {
-+      throw badRequest("stream, topic, and body must be non-empty");
-+    }
-+    const endpoint = await db
-+      .select()
-+      .from(chatEndpoints)
-+      .where(
-+        and(
-+          eq(chatEndpoints.companyId, companyId),
-+          eq(chatEndpoints.assignedAgentId, agentId),
-+          eq(chatEndpoints.provider, "zulip"),
-+          eq(chatEndpoints.status, "active"),
-+        ),
-+      )
-+      .limit(1)
-+      .then((rows) => rows[0] ?? null);
-+    if (!endpoint) {
-+      throw conflict("No active Zulip endpoint is assigned to this agent");
-+    }
-+    const resources = await db
-+      .select()
-+      .from(chatEndpointResources)
-+      .where(
-+        and(
-+          eq(chatEndpointResources.companyId, companyId),
-+          eq(chatEndpointResources.endpointId, endpoint.id),
-+          eq(chatEndpointResources.availability, "available"),
-+          eq(chatEndpointResources.enabled, true),
-+        ),
-+      );
-+    const normalizedTarget = cleanedStream.toLowerCase();
-+    const resource = resources.find((row) => {
-+      const label = row.label.trim().replace(/^#/, "").toLowerCase();
-+      return row.providerResourceId === cleanedStream || label === normalizedTarget;
-+    });
-+    if (!resource) {
-+      throw forbidden(`Zulip stream #${cleanedStream} is not enabled for this agent`);
-+    }
-+    const streamId = Number(resource.providerResourceId);
-+    if (!Number.isSafeInteger(streamId) || streamId <= 0) {
-+      throw badRequest("Invalid Zulip stream identifier");
-+    }
-+    const issue = await db
-+      .select({ id: issues.id })
-+      .from(issues)
-+      .where(and(eq(issues.id, input.issueId), eq(issues.companyId, companyId)))
-+      .limit(1)
-+      .then((rows) => rows[0] ?? null);
-+    if (!issue) {
-+      throw notFound("Issue not found in this company");
-+    }
-+    const maxTopics = Math.max(1, endpoint.maxAgentHandoffs || 12);
-+    const windowSeconds = Math.max(60, endpoint.agentHandoffWindowSeconds || 900);
-+    const windowStart = new Date(Date.now() - windowSeconds * 1000);
-+    const recentCount = await db
-+      .select({ count: sql<number>`count(*)::int` })
-+      .from(chatPublications)
-+      .where(
-+        and(
-+          eq(chatPublications.companyId, companyId),
-+          eq(chatPublications.endpointId, endpoint.id),
-+          like(chatPublications.idempotencyKey, "proactive:%"),
-+          gte(chatPublications.createdAt, windowStart),
-+        ),
-+      )
-+      .then((rows) => Number(rows[0]?.count ?? 0));
-+    if (recentCount >= maxTopics) {
-+      throw tooManyRequests(
-+        `Proactive Zulip topic limit (${maxTopics} per ${windowSeconds}s) reached`,
-+      );
-+    }
-+    const threadId = encodeZulipThreadId({
-+      kind: "stream",
-+      streamId,
-+      topic: cleanedTopic,
-+    });
-+    const channelId = `zulip:stream:${streamId}`;
-+    const safePayload = projectSafeChatPublication({
-+      classification: "external",
-+      source: "agent_comment",
-+      text: cleanedBody,
-+    });
-+    const sent = await (await runtimeFor(endpoint)).thread(threadId).post(safePayload.text);
-+    if (!sent) {
-+      throw conflict("Zulip did not accept the opening topic message");
-+    }
-+    const now = new Date();
-+    const providerUrl = endpoint.providerAccountId
-+      ? zulipConversationUrl(endpoint.providerAccountId, threadId, sent.id)
-+      : null;
-+    const conversation = await db.transaction(async (tx) => {
-+      await tx
-+        .insert(chatConversations)
-+        .values({
-+          companyId,
-+          endpointId: endpoint.id,
-+          resourceId: resource.id,
-+          issueId: issue.id,
-+          externalConversationId: channelId,
-+          externalThreadId: threadId,
-+          sessionGeneration: 1,
-+          externalLabel: `${resource.label} > ${cleanedTopic}`,
-+          providerUrl,
-+          isDirectMessage: false,
-+          communicationGuidance: buildChatCommunicationGuidance({
-+            provider: endpoint.provider,
-+            isDirectMessage: false,
-+            communicationInstructions: endpoint.communicationInstructions,
-+          }),
-+          state: "active",
-+          lastActivityAt: now,
-+        })
-+        .onConflictDoNothing();
-+      const row = await tx
-+        .select({ id: chatConversations.id })
-+        .from(chatConversations)
-+        .where(
-+          and(
-+            eq(chatConversations.companyId, companyId),
-+            eq(chatConversations.endpointId, endpoint.id),
-+            eq(chatConversations.externalConversationId, channelId),
-+            eq(chatConversations.externalThreadId, threadId),
-+            eq(chatConversations.sessionGeneration, 1),
-+          ),
-+        )
-+        .limit(1)
-+        .then((rows) => rows[0] ?? null);
-+      if (!row) {
-+        throw conflict("Failed to record Zulip conversation for topic");
-+      }
-+      await tx.insert(chatPublications).values({
++    try {
++      return await startAgentZulipTopicWithDeps(
++        {
++          findActiveEndpoint: async (cid, aid) => {
++            const row = await db
++              .select()
++              .from(chatEndpoints)
++              .where(
++                and(
++                  eq(chatEndpoints.companyId, cid),
++                  eq(chatEndpoints.assignedAgentId, aid),
++                  eq(chatEndpoints.provider, "zulip"),
++                  eq(chatEndpoints.status, "active"),
++                ),
++              )
++              .limit(1)
++              .then((rows) => rows[0] ?? null);
++            return row;
++          },
++          findEnabledResources: (cid, endpointId) =>
++            db
++              .select({
++                id: chatEndpointResources.id,
++                providerResourceId: chatEndpointResources.providerResourceId,
++                label: chatEndpointResources.label,
++                availability: chatEndpointResources.availability,
++                enabled: chatEndpointResources.enabled,
++              })
++              .from(chatEndpointResources)
++              .where(
++                and(
++                  eq(chatEndpointResources.companyId, cid),
++                  eq(chatEndpointResources.endpointId, endpointId),
++                  eq(chatEndpointResources.availability, "available"),
++                  eq(chatEndpointResources.enabled, true),
++                ),
++              ),
++          findIssue: (cid, issueId) =>
++            db
++              .select({
++                id: issues.id,
++                companyId: issues.companyId,
++                status: issues.status,
++                assigneeAgentId: issues.assigneeAgentId,
++                createdByAgentId: issues.createdByAgentId,
++              })
++              .from(issues)
++              .where(and(eq(issues.id, issueId), eq(issues.companyId, cid)))
++              .limit(1)
++              .then((rows) => rows[0] ?? null),
++          canPublishPublicly: async (issue) => {
++            const fullIssue = await db
++              .select()
++              .from(issues)
++              .where(and(eq(issues.id, issue.id), eq(issues.companyId, issue.companyId)))
++              .limit(1)
++              .then((rows) => rows[0] ?? null);
++            if (!fullIssue) return false;
++            return canActorReadIssuePrivacy(db, { type: "none" }, fullIssue);
++          },
++          authorizeAgentIssue: async (cid, aid, issue) => {
++            const decision = await authorizationService(db).decide({
++              actor: { type: "agent", companyId: cid, agentId: aid },
++              action: "issue:comment",
++              resource: { type: "issue", companyId: cid, issueId: issue.id },
++            });
++            if (!decision.allowed) return false;
++            if (issue.createdByAgentId === aid) return true;
++            const companyAgents = await db
++              .select({ id: agents.id, reportsTo: agents.reportsTo })
++              .from(agents)
++              .where(eq(agents.companyId, cid));
++            const byId = new Map(companyAgents.map((a) => [a.id, a]));
++            return isAgentInReportingLine(aid, issue.assigneeAgentId, byId);
++          },
++          sanitizeBody: (text) =>
++            projectSafeChatPublication({
++              classification: "external",
++              source: "agent_comment",
++              text,
++            }),
++          encodeThreadId: (streamId, topic) =>
++            encodeZulipThreadId({ kind: "stream", streamId, topic }),
++          reserveSlot: async ({
++            companyId: cid,
++            endpoint,
++            resource,
++            issue,
++            channelId,
++            threadId,
++            topic,
++            payload,
++            maxTopics,
++            windowSeconds,
++          }) =>
++            db.transaction(async (tx) => {
++              await tx.execute(
++                sql`select pg_advisory_xact_lock(hashtextextended(${`zulip-proactive:${endpoint.id}`}, 0))`,
++              );
++              const existing = await tx
++                .select({
++                  id: chatConversations.id,
++                  issueId: chatConversations.issueId,
++                  state: chatConversations.state,
++                })
++                .from(chatConversations)
++                .where(
++                  and(
++                    eq(chatConversations.companyId, cid),
++                    eq(chatConversations.endpointId, endpoint.id),
++                    eq(chatConversations.externalConversationId, channelId),
++                    eq(chatConversations.externalThreadId, threadId),
++                  ),
++                )
++                .orderBy(desc(chatConversations.sessionGeneration))
++                .limit(1)
++                .then((rows) => rows[0] ?? null);
++              if (existing) {
++                if (existing.state !== "active") {
++                  throw new ProactiveTopicError(
++                    409,
++                    `Zulip topic is already bound to an inactive conversation (${existing.state})`,
++                  );
++                }
++                if (existing.issueId !== issue.id) {
++                  throw new ProactiveTopicError(
++                    409,
++                    "Zulip topic is already linked to a different Paperclip issue",
++                  );
++                }
++              }
++              const windowStart = new Date(Date.now() - windowSeconds * 1000);
++              const recentCount = await tx
++                .select({ count: sql<number>`count(*)::int` })
++                .from(chatPublications)
++                .where(
++                  and(
++                    eq(chatPublications.companyId, cid),
++                    eq(chatPublications.endpointId, endpoint.id),
++                    like(chatPublications.idempotencyKey, "proactive:%"),
++                    inArray(chatPublications.state, ["pending", "published"]),
++                    gte(chatPublications.createdAt, windowStart),
++                  ),
++                )
++                .then((rows) => Number(rows[0]?.count ?? 0));
++              if (recentCount >= maxTopics) {
++                throw new ProactiveTopicError(
++                  429,
++                  `Proactive Zulip topic limit (${maxTopics} per ${windowSeconds}s) reached`,
++                );
++              }
++              let conversationId = existing?.id ?? null;
++              if (!conversationId) {
++                const now = new Date();
++                const [inserted] = await tx
++                  .insert(chatConversations)
++                  .values({
++                    companyId: cid,
++                    endpointId: endpoint.id,
++                    resourceId: resource.id,
++                    issueId: issue.id,
++                    externalConversationId: channelId,
++                    externalThreadId: threadId,
++                    sessionGeneration: 1,
++                    externalLabel: `${resource.label} > ${topic}`,
++                    providerUrl: null,
++                    isDirectMessage: false,
++                    communicationGuidance: buildChatCommunicationGuidance({
++                      provider: endpoint.provider,
++                      isDirectMessage: false,
++                      communicationInstructions: endpoint.communicationInstructions,
++                    }),
++                    state: "active",
++                    lastActivityAt: now,
++                  })
++                  .returning({ id: chatConversations.id });
++                conversationId = inserted.id;
++              }
++              const reservationKey = `proactive:${endpoint.id}:${randomUUID()}`;
++              const [pub] = await tx
++                .insert(chatPublications)
++                .values({
++                  companyId: cid,
++                  endpointId: endpoint.id,
++                  conversationId,
++                  issueId: issue.id,
++                  commentId: null,
++                  idempotencyKey: reservationKey,
++                  payload: payload as typeof chatPublications.$inferInsert.payload,
++                  state: "pending",
++                  attempts: 1,
++                })
++                .returning({ id: chatPublications.id });
++              return {
++                conversationId,
++                publicationId: pub.id,
++                idempotencyKey: reservationKey,
++              };
++            }),
++          postToZulip: async (endpoint, threadId, text) => {
++            const ep = await endpointRecord(endpoint.id);
++            if (!ep) throw notFound("Chat endpoint not found");
++            const sent = await (await runtimeFor(ep.endpoint)).thread(threadId).post(text);
++            return sent ? { id: sent.id } : null;
++          },
++          markPublished: async ({
++            publicationId,
++            conversationId,
++            endpoint,
++            threadId,
++            messageId,
++          }) => {
++            const now = new Date();
++            const providerUrl = endpoint.providerAccountId
++              ? zulipConversationUrl(endpoint.providerAccountId, threadId, messageId)
++              : null;
++            await db.transaction(async (tx) => {
++              await tx
++                .update(chatPublications)
++                .set({
++                  state: "published",
++                  providerMessageId: messageId,
++                  providerUrl,
++                  publishedAt: now,
++                  updatedAt: now,
++                })
++                .where(eq(chatPublications.id, publicationId));
++              await tx
++                .update(chatConversations)
++                .set({
++                  providerUrl,
++                  lastActivityAt: now,
++                  updatedAt: now,
++                })
++                .where(eq(chatConversations.id, conversationId));
++            });
++          },
++          markFailed: async (publicationId, errorMessage) => {
++            await db
++              .update(chatPublications)
++              .set({
++                state: "failed",
++                redactedError: redactSensitiveText(errorMessage),
++                updatedAt: new Date(),
++              })
++              .where(eq(chatPublications.id, publicationId));
++          },
++        },
 +        companyId,
-+        endpointId: endpoint.id,
-+        conversationId: row.id,
-+        issueId: issue.id,
-+        commentId: null,
-+        idempotencyKey: `proactive:${endpoint.id}:${sent.id}`,
-+        payload: safePayload,
-+        state: "published",
-+        providerMessageId: sent.id,
-+        providerUrl,
-+        attempts: 1,
-+        publishedAt: now,
-+      });
-+      return row;
-+    });
-+    return {
-+      conversationId: conversation.id,
-+      endpointId: endpoint.id,
-+      issueId: issue.id,
-+      stream: resource.label,
-+      topic: cleanedTopic,
-+      threadId,
-+      messageId: sent.id,
-+    };
++        agentId,
++        input,
++      );
++    } catch (error) {
++      if (error instanceof ProactiveTopicError) {
++        if (error.status === 400) throw badRequest(error.message);
++        if (error.status === 403) throw forbidden(error.message);
++        if (error.status === 404) throw notFound(error.message);
++        if (error.status === 409) throw conflict(error.message);
++        if (error.status === 429) throw tooManyRequests(error.message);
++      }
++      throw error;
++    }
 +  }
 +
 +
    return {
      voice,
      authorizeFastResponse,
-@@ -39561,6 +39739,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -39561,6 +39841,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
      inspectPhoton,
      test,
      finishSlackSetup: (endpointId: string, userId: string) => test(endpointId, { optionalSlackTestForUser: userId }),
@@ -270,3 +394,365 @@ index 5cb8604..5df92b7 100644
      setupTestStatus,
      handleWebhook,
      listResources,
+diff --git a/server/src/services/zulip/proactive.ts b/server/src/services/zulip/proactive.ts
+new file mode 100644
+index 0000000..bf35604
+--- /dev/null
++++ b/server/src/services/zulip/proactive.ts
+@@ -0,0 +1,356 @@
++// Pure, testable helpers for Zulip `/finish` activation and proactive
++// agent-initiated Zulip topic creation. Kept isolated from Express/Drizzle so
++// Campo's required Node-based unit tests execute the real patched logic.
++
++// Zulip enforces a 100-character limit on channel (stream) names and a
++// 60-character limit on topics (`MAX_TOPIC_NAME_LENGTH`).
++export const ZULIP_MAX_STREAM_NAME_CHARS = 100;
++export const ZULIP_MAX_TOPIC_CHARS = 60;
++// Reserves generous headroom below Paperclip's `ZULIP_PART_CHARS` and
++// `MAX_ZULIP_MESSAGE_CHARS` (9,500) chunk limit so proactive opening messages
++// land as a single Zulip message without multi-part splitting. Re-check
++// `server/src/services/zulip/adapter.ts` before raising this limit.
++export const ZULIP_MAX_PROACTIVE_BODY_CHARS = 8_000;
++// Proactive topics reuse `chat_endpoints.maxAgentHandoffs` and
++// `agentHandoffWindowSeconds` so operators configure one per-endpoint burst
++// budget. Proactive `idempotencyKey LIKE 'proactive:%'` rows are counted
++// separately from reactive handoffs so normal chat replies cannot starve a
++// lead's opening message (and vice versa). An explicit `0` disables proactive
++// posting instead of falling back to 12; `null`/`undefined` use 12 per 900s,
++// with a 60s window floor matching the endpoint validator. Re-test
++// `tests/test_paperclip_zulip_proactive.py` before altering these bounds.
++export const DEFAULT_PROACTIVE_LIMIT = 12;
++export const DEFAULT_PROACTIVE_WINDOW_SECONDS = 900;
++export const MIN_PROACTIVE_WINDOW_SECONDS = 60;
++
++export const CLOSED_ISSUE_STATUSES: ReadonlySet<string> = new Set([
++  "done",
++  "cancelled",
++]);
++
++const UUID_RE =
++  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
++
++export class ProactiveTopicError extends Error {
++  status: number;
++  constructor(status: number, message: string) {
++    super(message);
++    this.name = "ProactiveTopicError";
++    this.status = status;
++  }
++}
++
++export interface ZulipFinishCandidate {
++  provider: string;
++  providerAccountId?: string | null;
++  setup?: { testStartedAt?: string | null } | null;
++}
++
++export function canFinishZulipSetup(endpoint: ZulipFinishCandidate): boolean {
++  // Zulip uses a leased event queue with no webhook URL; `/setup` has already
++  // verified the bot credentials live against Zulip, and `/finish` requires
++  // board-owner access (`assertEndpointManagementAccess`). Unlinked humans
++  // stay blocked because `allowUnlinkedPeople` remains false.
++  return (
++    endpoint.provider === "zulip" &&
++    Boolean(endpoint.providerAccountId) &&
++    Boolean(endpoint.setup?.testStartedAt)
++  );
++}
++
++export function resolveProactiveRateLimit(
++  maxAgentHandoffs: number | null | undefined,
++  windowSeconds: number | null | undefined,
++): { enabled: boolean; maxTopics: number; windowSeconds: number } {
++  if (typeof maxAgentHandoffs === "number" && maxAgentHandoffs <= 0) {
++    return {
++      enabled: false,
++      maxTopics: 0,
++      windowSeconds: DEFAULT_PROACTIVE_WINDOW_SECONDS,
++    };
++  }
++  const maxTopics =
++    typeof maxAgentHandoffs === "number" && Number.isFinite(maxAgentHandoffs)
++      ? Math.max(1, Math.floor(maxAgentHandoffs))
++      : DEFAULT_PROACTIVE_LIMIT;
++  const resolvedWindow =
++    typeof windowSeconds === "number" && Number.isFinite(windowSeconds)
++      ? Math.max(MIN_PROACTIVE_WINDOW_SECONDS, Math.floor(windowSeconds))
++      : DEFAULT_PROACTIVE_WINDOW_SECONDS;
++  return { enabled: true, maxTopics, windowSeconds: resolvedWindow };
++}
++
++export interface AgentHierarchyNode {
++  id: string;
++  reportsTo: string | null;
++}
++
++export function isAgentInReportingLine(
++  actorAgentId: string,
++  targetAgentId: string | null,
++  agentsById: ReadonlyMap<string, AgentHierarchyNode>,
++): boolean {
++  const actor = agentsById.get(actorAgentId);
++  if (!actor) return false;
++  // Company root (no manager) oversees all company issues.
++  if (actor.reportsTo === null) return true;
++  if (!targetAgentId) return false;
++  if (targetAgentId === actorAgentId) return true;
++  const visited = new Set<string>();
++  let currentId: string | null = targetAgentId;
++  while (currentId && !visited.has(currentId)) {
++    visited.add(currentId);
++    const node = agentsById.get(currentId);
++    if (!node) return false;
++    if (node.reportsTo === actorAgentId) return true;
++    currentId = node.reportsTo;
++  }
++  return false;
++}
++
++export interface ProactiveEndpoint {
++  id: string;
++  companyId: string;
++  provider: string;
++  status: string;
++  providerAccountId: string | null;
++  communicationInstructions: string | null;
++  maxAgentHandoffs: number | null;
++  agentHandoffWindowSeconds: number | null;
++}
++
++export interface ProactiveResource {
++  id: string;
++  providerResourceId: string;
++  label: string;
++  availability: string;
++  enabled: boolean;
++}
++
++export interface ProactiveIssue {
++  id: string;
++  companyId: string;
++  status: string;
++  assigneeAgentId: string | null;
++  createdByAgentId: string | null;
++}
++
++export interface ProactiveTopicInput {
++  stream: string;
++  topic: string;
++  body: string;
++  issueId: string;
++}
++
++export interface ProactiveReservation {
++  conversationId: string;
++  publicationId: string;
++  idempotencyKey: string;
++}
++
++export interface ProactiveDeps {
++  findActiveEndpoint: (
++    companyId: string,
++    agentId: string,
++  ) => Promise<ProactiveEndpoint | null>;
++  findEnabledResources: (
++    companyId: string,
++    endpointId: string,
++  ) => Promise<ProactiveResource[]>;
++  findIssue: (
++    companyId: string,
++    issueId: string,
++  ) => Promise<ProactiveIssue | null>;
++  canPublishPublicly: (issue: ProactiveIssue) => Promise<boolean>;
++  authorizeAgentIssue: (
++    companyId: string,
++    agentId: string,
++    issue: ProactiveIssue,
++  ) => Promise<boolean>;
++  sanitizeBody: (text: string) => { text: string };
++  reserveSlot: (params: {
++    companyId: string;
++    endpoint: ProactiveEndpoint;
++    resource: ProactiveResource;
++    issue: ProactiveIssue;
++    channelId: string;
++    threadId: string;
++    topic: string;
++    payload: { text: string };
++    maxTopics: number;
++    windowSeconds: number;
++  }) => Promise<ProactiveReservation>;
++  postToZulip: (
++    endpoint: ProactiveEndpoint,
++    threadId: string,
++    text: string,
++  ) => Promise<{ id: string } | null>;
++  markPublished: (params: {
++    publicationId: string;
++    conversationId: string;
++    endpoint: ProactiveEndpoint;
++    threadId: string;
++    messageId: string;
++  }) => Promise<void>;
++  markFailed: (publicationId: string, errorMessage: string) => Promise<void>;
++  encodeThreadId: (streamId: number, topic: string) => string;
++}
++
++export async function startAgentZulipTopicWithDeps(
++  deps: ProactiveDeps,
++  companyId: string,
++  agentId: string,
++  input: ProactiveTopicInput,
++): Promise<{
++  conversationId: string;
++  endpointId: string;
++  issueId: string;
++  stream: string;
++  topic: string;
++  threadId: string;
++  messageId: string;
++}> {
++  const cleanedStream = input.stream.trim().replace(/^#/, "");
++  const cleanedTopic = input.topic.trim();
++  const cleanedBody = input.body.trim();
++  if (!cleanedStream || /[\r\n]/.test(cleanedStream)) {
++    throw new ProactiveTopicError(400, "stream must be a single non-empty line");
++  }
++  if (cleanedStream.length > ZULIP_MAX_STREAM_NAME_CHARS) {
++    throw new ProactiveTopicError(400, "stream exceeds Zulip name length limit");
++  }
++  if (!cleanedTopic || /[\r\n]/.test(cleanedTopic)) {
++    throw new ProactiveTopicError(400, "topic must be a single non-empty line");
++  }
++  if (cleanedTopic.length > ZULIP_MAX_TOPIC_CHARS) {
++    throw new ProactiveTopicError(400, "topic exceeds Zulip length limit");
++  }
++  if (!cleanedBody || cleanedBody.length > ZULIP_MAX_PROACTIVE_BODY_CHARS) {
++    throw new ProactiveTopicError(
++      400,
++      `body must be between 1 and ${ZULIP_MAX_PROACTIVE_BODY_CHARS} characters`,
++    );
++  }
++  if (!UUID_RE.test(input.issueId)) {
++    throw new ProactiveTopicError(400, "issueId must be a valid UUID");
++  }
++
++  const endpoint = await deps.findActiveEndpoint(companyId, agentId);
++  if (!endpoint) {
++    throw new ProactiveTopicError(
++      409,
++      "No active Zulip endpoint is assigned to this agent",
++    );
++  }
++
++  const limit = resolveProactiveRateLimit(
++    endpoint.maxAgentHandoffs,
++    endpoint.agentHandoffWindowSeconds,
++  );
++  if (!limit.enabled) {
++    throw new ProactiveTopicError(
++      403,
++      "Proactive Zulip topic posting is disabled for this endpoint",
++    );
++  }
++
++  const resources = await deps.findEnabledResources(companyId, endpoint.id);
++  const target = cleanedStream.toLowerCase();
++  const resource = resources.find((row) => {
++    const label = row.label.trim().replace(/^#/, "").toLowerCase();
++    return (
++      row.availability === "available" &&
++      row.enabled === true &&
++      (row.providerResourceId === cleanedStream || label === target)
++    );
++  });
++  if (!resource) {
++    throw new ProactiveTopicError(
++      403,
++      `Zulip stream #${cleanedStream} is not enabled for this agent`,
++    );
++  }
++  const streamId = Number(resource.providerResourceId);
++  if (!Number.isSafeInteger(streamId) || streamId <= 0) {
++    throw new ProactiveTopicError(400, "Invalid Zulip stream identifier");
++  }
++
++  const issue = await deps.findIssue(companyId, input.issueId);
++  if (!issue) {
++    throw new ProactiveTopicError(404, "Issue not found in this company");
++  }
++  if (CLOSED_ISSUE_STATUSES.has(issue.status)) {
++    throw new ProactiveTopicError(
++      409,
++      `Cannot start a Zulip topic for closed issue status ${issue.status}`,
++    );
++  }
++  if (!(await deps.canPublishPublicly(issue))) {
++    throw new ProactiveTopicError(
++      403,
++      "Private issues cannot be posted to shared Zulip streams",
++    );
++  }
++  if (!(await deps.authorizeAgentIssue(companyId, agentId, issue))) {
++    throw new ProactiveTopicError(
++      403,
++      "Agent is not authorized to start a Zulip topic on this issue",
++    );
++  }
++
++  const safePayload = deps.sanitizeBody(cleanedBody);
++  const threadId = deps.encodeThreadId(streamId, cleanedTopic);
++  const channelId = `zulip:stream:${streamId}`;
++  // Reserve the conversation binding and rolling rate-limit slot before posting
++  // to Zulip so mismatched existing topics fail closed and concurrent calls
++  // cannot overshoot `maxTopics`.
++  const reservation = await deps.reserveSlot({
++    companyId,
++    endpoint,
++    resource,
++    issue,
++    channelId,
++    threadId,
++    topic: cleanedTopic,
++    payload: safePayload,
++    maxTopics: limit.maxTopics,
++    windowSeconds: limit.windowSeconds,
++  });
++
++  let sent: { id: string } | null;
++  try {
++    sent = await deps.postToZulip(endpoint, threadId, safePayload.text);
++  } catch (error) {
++    const message = error instanceof Error ? error.message : String(error);
++    await deps.markFailed(reservation.publicationId, message);
++    throw error;
++  }
++  if (!sent) {
++    await deps.markFailed(
++      reservation.publicationId,
++      "Zulip did not accept the opening topic message",
++    );
++    throw new ProactiveTopicError(
++      409,
++      "Zulip did not accept the opening topic message",
++    );
++  }
++
++  await deps.markPublished({
++    publicationId: reservation.publicationId,
++    conversationId: reservation.conversationId,
++    endpoint,
++    threadId,
++    messageId: sent.id,
++  });
++
++  return {
++    conversationId: reservation.conversationId,
++    endpointId: endpoint.id,
++    issueId: issue.id,
++    stream: resource.label,
++    topic: cleanedTopic,
++    threadId,
++    messageId: sent.id,
++  };
++}
