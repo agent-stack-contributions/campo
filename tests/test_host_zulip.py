@@ -191,6 +191,10 @@ def test_host_zulip_renders_host_systemd_and_container_compose(
             lambda d: d["zulip"].update(chatmode="whisper"),
             "zulip.chatmode must be one of",
         ),
+        (
+            lambda d: d["zulip"].update(proxy_upstream="http://zulip:80"),
+            "proxy_upstream is only supported when zulip.ingress is paperclip",
+        ),
     ],
 )
 def test_host_zulip_validation_rejects_bad_configs(

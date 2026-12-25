@@ -299,6 +299,11 @@ def _plan_payload(config: HostConfig) -> dict[str, Any]:
                 if config.zulip.internal_url is not None
                 else {}
             ),
+            **(
+                {"proxy_upstream": config.zulip.proxy_upstream}
+                if config.zulip.proxy_upstream is not None
+                else {}
+            ),
         },
         "git_provider": {
             "kind": config.git_provider.kind,

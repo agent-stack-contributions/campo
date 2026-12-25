@@ -48,6 +48,7 @@ HOST_ZULIP_KEYS = _COMMON_ZULIP_KEYS | {
     "ingress",
     "url",
     "internal_url",
+    "proxy_upstream",
 }
 PROFILE_ZULIP_KEYS = _COMMON_ZULIP_KEYS | {"email", "env_file"}
 
@@ -65,6 +66,9 @@ class ZulipConfig:  # pylint: disable=too-many-instance-attributes
     # Optional internal origin reachable by Paperclip and `campo host doctor` without
     # traversing an external SSO proxy such as Cloudflare Access.
     internal_url: str | None = None
+    # Optional upstream (e.g. `http://zulip:80`) terminated on port 443 of the
+    # internal TLS proxy under `zulip.url`'s hostname to keep the public Host header.
+    proxy_upstream: str | None = None
     streams: tuple[str, ...] = ()
     allowed_users: tuple[str, ...] = ()
     dm_policy: str = "allowlist"
@@ -192,32 +196,37 @@ def _opt_int_range(
     )
 
 
+def _opt_url(data: dict[str, Any], key: str) -> str | None:
+    return _http_url(data[key], f"zulip.{key}") if data.get(key) is not None else None
+
+
 def parse_zulip_config(raw: Any) -> ZulipConfig:
     """Parse and validate top-level `zulip:` host settings."""
     if raw is None:
         return ZulipConfig()
     data = _mapping(raw, HOST_ZULIP_KEYS, "zulip")
-    enabled = _bool_field(data.get("enabled", False), "zulip.enabled")
-    if not enabled:
+    if not _bool_field(data.get("enabled", False), "zulip.enabled"):
         return ZulipConfig(enabled=False)
     ingress = _choice(
         data.get("ingress", "paperclip"), ZULIP_INGRESS_MODES, "zulip.ingress"
     )
     url = _http_url(data.get("url"), "zulip.url")
-    internal_url = (
-        _http_url(data["internal_url"], "zulip.internal_url")
-        if data.get("internal_url") is not None
-        else None
-    )
+    internal_url = _opt_url(data, "internal_url")
+    proxy_upstream = _opt_url(data, "proxy_upstream")
     if internal_url is not None and ingress != "paperclip":
         raise ValueError(
             "zulip.internal_url is only supported when zulip.ingress is paperclip"
+        )
+    if proxy_upstream is not None and ingress != "paperclip":
+        raise ValueError(
+            "zulip.proxy_upstream is only supported when zulip.ingress is paperclip"
         )
     return ZulipConfig(
         enabled=True,
         ingress=ingress,
         url=url,
         internal_url=internal_url,
+        proxy_upstream=proxy_upstream,
         streams=_stream_list(data.get("streams", []), "zulip.streams"),
         allowed_users=_email_list(data.get("allowed_users", []), "zulip.allowed_users"),
         dm_policy=_choice(
@@ -479,10 +488,8 @@ def profile_zulip_env(
             streams=pz.streams if pz.streams is not None else zulip.streams,
             allowed_users=allowed_users,
             group_allow_from=tuple(group_allow),
-            chatmode=pz.chatmode if pz.chatmode is not None else zulip.chatmode,
-            dm_policy=pz.dm_policy if pz.dm_policy is not None else zulip.dm_policy,
-            home_channel=(
-                pz.home_channel if pz.home_channel is not None else zulip.home_channel
-            ),
+            chatmode=pz.chatmode or zulip.chatmode,
+            dm_policy=pz.dm_policy or zulip.dm_policy,
+            home_channel=pz.home_channel or zulip.home_channel,
         )
     )

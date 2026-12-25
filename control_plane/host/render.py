@@ -46,7 +46,7 @@ from control_plane.host.hiring import (
 from control_plane.host.internal_tls import (
     INTERNAL_CA_DIGEST_LABEL,
     INTERNAL_CA_MOUNT_PATH,
-    TlsProxyExtras,
+    build_tls_proxy_extras,
     ca_cert_digest,
     render_internal_tls,
 )
@@ -387,7 +387,7 @@ def render_all(
     tls_compose_path, tls_ca_cert, internal_hermes_urls = render_internal_tls(
         config,
         net_name,
-        extras=TlsProxyExtras(extra_upstreams=hire_tls_upstreams(config)),
+        extras=build_tls_proxy_extras(config, hire_tls_upstreams(config)),
     )
 
     compose_path = paperclip_dir / "compose.yaml"

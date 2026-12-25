@@ -4,6 +4,11 @@
 
 The owner must approve the first public release.
 
+- Preserve `verifying` Zulip chat endpoints with matching `siteUrl` and `botEmail`
+  during `campo host apply` instead of resetting in-progress setup tests, and add
+  `zulip.proxy_upstream` so container-mode hosts serve a co-located Zulip server's
+  public HTTPS hostname on the internal TLS proxy (port `443`) while keeping its
+  expected `Host` header.
 - Close gaps in the Paperclip changes that the Campo image adds:
   - An agent can no longer read documents through a task link that it made itself.
     Before, it could name any task in its project as a blocker and read its documents,

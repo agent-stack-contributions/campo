@@ -2,17 +2,57 @@
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import stat
-from typing import Any
-from urllib.parse import quote
+from typing import TYPE_CHECKING, Any
+from urllib.parse import quote, urlsplit
 
 from control_plane.clients.http import ClientError
 from control_plane.clients.paperclip import Call, paperclip_owner
 from control_plane.common.constants import CheckResult
-from control_plane.host.config import HermesProfile, HostConfig
 from control_plane.host.paperclip_tools import check_env_file_key, read_env_file_value
-from control_plane.host.zulip import resolve_paperclip_agent_mentions
+from control_plane.host.zulip import ZulipConfig, resolve_paperclip_agent_mentions
+
+if TYPE_CHECKING:
+    from control_plane.host.config import HermesProfile, HostConfig
+
+
+def validate_zulip_proxy_upstream(
+    zulip: ZulipConfig, *, runtime: str, internal_tls: bool
+) -> None:
+    """Validate `zulip.proxy_upstream` against host runtime and TLS settings."""
+    if not zulip.enabled or zulip.proxy_upstream is None:
+        return
+    if zulip.ingress != "paperclip":
+        raise ValueError(
+            "zulip.proxy_upstream is only supported when zulip.ingress is paperclip"
+        )
+    if runtime != "container" or not internal_tls:
+        raise ValueError(
+            "zulip.proxy_upstream requires hermes.runtime: 'container' with "
+            "hermes.internal_tls: true"
+        )
+    if zulip.internal_url is not None:
+        raise ValueError(
+            "zulip.proxy_upstream cannot be combined with zulip.internal_url"
+        )
+    parsed = urlsplit(zulip.url)
+    if parsed.scheme != "https" or not parsed.hostname:
+        raise ValueError(
+            "zulip.proxy_upstream requires an https:// zulip.url with a hostname"
+        )
+    if parsed.port not in (None, 443):
+        raise ValueError(
+            "zulip.proxy_upstream requires zulip.url to use HTTPS port 443"
+        )
+    try:
+        ipaddress.ip_address(parsed.hostname)
+    except ValueError:
+        return
+    raise ValueError(
+        "zulip.proxy_upstream requires zulip.url to use a DNS hostname, not an IP address"
+    )
 
 
 def _zulip_profiles(config: HostConfig) -> list[HermesProfile]:
@@ -180,14 +220,15 @@ def sync_zulip_endpoints(config: HostConfig, call: Call) -> list[dict[str, Any]]
 
         # Paperclip's /setup contract allows `configure` only from `draft`; `reconnect`
         # updates credentials and resets non-draft endpoints (`verifying`, `attention`,
-        # or identity changes on `active`) back to `verifying` (restarting the Zulip
-        # queue until re-tested). Because GET /chat-endpoints never returns stored API
-        # keys, active endpoints with matching siteUrl and botEmail skip /setup so
-        # routine `campo host apply` runs do not disrupt live queues; rotate active keys
-        # by reconnecting in the Paperclip UI.
+        # or identity changes on `active`) back to `verifying` (wiping `testStartedAt`
+        # and restarting the Zulip queue until re-tested). Because GET /chat-endpoints
+        # never returns stored API keys, `active` and `verifying` endpoints with
+        # matching siteUrl and botEmail skip /setup so routine `campo host apply` runs
+        # do not disrupt live queues or in-progress setup tests; rotate active keys by
+        # reconnecting in the Paperclip UI.
         site_url = config.zulip.internal_url or config.zulip.url
         same_identity = (
-            current.get("status") == "active"
+            current.get("status") in ("active", "verifying")
             and current.get("providerAccountId") == site_url
             and current.get("botUsername") == pz.email
         )
@@ -233,10 +274,16 @@ def sync_host_zulip_if_configured(config: HostConfig) -> list[dict[str, Any]]:
         return []
     creds = resolve_owner_credentials(config)
     if creds is None:
+        hint = (
+            f"in {config.delivery.env_file} (0600) or the environment"
+            if config.delivery.env_file is not None
+            else "in your 0600 delivery.env_file or the environment"
+        )
         print(
             "Paperclip Zulip endpoints were not synced automatically: set "
-            "PAPERCLIP_OWNER_EMAIL and PAPERCLIP_OWNER_PASSWORD to register bot "
-            "credentials cleanly, or configure Zulip endpoints in the Paperclip UI."
+            f"PAPERCLIP_OWNER_EMAIL and PAPERCLIP_OWNER_PASSWORD {hint} so "
+            "`campo host apply` registers every profile's Zulip bot automatically, "
+            "or configure Zulip endpoints in the Paperclip UI."
         )
         return []
     email, password = creds
