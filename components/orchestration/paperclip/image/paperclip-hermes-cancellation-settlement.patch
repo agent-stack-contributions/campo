@@ -295,10 +295,10 @@ index 73cf364d..6e332342 100644
 +  return finalResult;
  }
 diff --git a/server/src/services/agent-execution-stop.ts b/server/src/services/agent-execution-stop.ts
-index 3fad14e8..be4bb088 100644
+index 3fad14e8..e4a9bcf7 100644
 --- a/server/src/services/agent-execution-stop.ts
 +++ b/server/src/services/agent-execution-stop.ts
-@@ -5,6 +5,69 @@ import { environmentLeases, heartbeatRuns, nativeRunFinalizations, type Db } fro
+@@ -5,6 +5,71 @@ import { environmentLeases, heartbeatRuns, nativeRunFinalizations, type Db } fro
  import { hasNativeLocalProcessStop } from "./native-local-process-stop.js";
  import { hasRemoteTerminationReceipt } from "./remote-execution-termination.js";
  import { isCancelledNativeStartup } from "./cancelled-native-startup.js";
@@ -328,7 +328,9 @@ index 3fad14e8..be4bb088 100644
 + * wide margin, at the cost of a longer wait for those old runs.
 + *
 + * A run with an `executionCancellation` entry or a `status` in its result comes
-+ * from an adapter that answered, and stays blocked until a stop is confirmed.
++ * from an adapter that answered, so this exception never covers it. The caller
++ * still accepts a confirmed stop, or the `settled` stage that Paperclip sets once
++ * the adapter has returned, even if Hermes did not confirm the stop.
 + * The `status` check matters for adapter versions that reported an unconfirmed
 + * stop only as `status: "cancellation_unconfirmed"`, without an entry.
 + */
@@ -368,7 +370,7 @@ index 3fad14e8..be4bb088 100644
  
  /** Cancellation changes admission. Process and lease evidence controls cleanup. */
  export async function agentExecutionsHaveStopped(db: Db, agentIds: string[]) {
-@@ -56,7 +119,11 @@ export async function agentExecutionsHaveStopped(db: Db, agentIds: string[]) {
+@@ -56,7 +121,11 @@ export async function agentExecutionsHaveStopped(db: Db, agentIds: string[]) {
          !await isCancelledNativeStartup(db, run, coordinators.find(row => row.runId === run.id))) return false;
      if (run.runtimeMode === "legacy" && !run.processPid && !run.processGroupId &&
          (run.resultJson?.executionCancellation as Record<string, unknown> | undefined)?.state !== "acknowledged" &&

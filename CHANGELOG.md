@@ -18,8 +18,9 @@ The owner must approve the first public release.
     retry could post the first parts again.
   - A stopped or timed-out Hermes run keeps the cost, token use and model that Hermes
     reports, and a Hermes server that doesn't answer no longer blocks a stop.
-  - Pausing an agent no longer treats a recent stop request as proof that its old run
-    ended. Runs cancelled before Campo recorded that proof count as ended after a day.
+  - After a Paperclip restart, pausing an agent no longer treats a recent stop request
+    as proof that an interrupted run ended. Such runs from before Campo recorded that
+    proof count as ended after a day.
 - Bundle pinned GitHub CLI (`gh` `2.108.0`) and locked `@paperclipai/mcp-server`
   (`2026.1221.0`) inside the `hermes-managed` container image so fresh connected-host
   deployments need no extra runtime installs or bind mounts.
