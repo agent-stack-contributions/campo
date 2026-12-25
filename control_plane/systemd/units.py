@@ -91,7 +91,15 @@ def render_service(spec: ServiceSpec) -> str:
     )
     for env_key, env_val in spec.environment:
         clean_key = _single_line(env_key, "Environment key")
-        service_pairs.append(("Environment", f"{clean_key}={env_val}"))
+        clean_val = _single_line(env_val, f"Environment.{clean_key}")
+        # Systemd splits unquoted Environment= assignments on whitespace; quote
+        # values containing spaces, single/double quotes, or backslashes so
+        # multi-word or punctuated entries (such as GIT_AUTHOR_NAME) stay intact.
+        if any(ch.isspace() or ch in ('"', "'", "\\") for ch in clean_val):
+            escaped = clean_val.replace("\\", "\\\\").replace('"', '\\"')
+            service_pairs.append(("Environment", f'"{clean_key}={escaped}"'))
+        else:
+            service_pairs.append(("Environment", f"{clean_key}={clean_val}"))
     for env_file in spec.environment_files:
         service_pairs.append(("EnvironmentFile", env_file))
     service_pairs.append(("ExecStart", spec.exec_start))
