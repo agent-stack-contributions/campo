@@ -240,6 +240,8 @@ def _parse_profiles(
     base_dir: Path,
     models: dict[str, ModelBinding],
     default_model: str | None,
+    *,
+    runtime: str = "host",
 ) -> tuple[HermesProfile, ...]:
     if not isinstance(raw, list) or not raw:
         raise ValueError("hermes.profiles must be a non-empty list")
@@ -285,7 +287,9 @@ def _parse_profiles(
         model_binding, model_key = _resolve_profile_model(
             data.get("model"), label, models, default_model
         )
-        mcp_servers = parse_mcp_servers(data.get("mcp_servers"), f"{label}.mcp_servers")
+        mcp_servers = parse_mcp_servers(
+            data.get("mcp_servers"), f"{label}.mcp_servers", runtime=runtime
+        )
         profile_paperclip = parse_profile_paperclip(
             data.get("paperclip"), f"{label}.paperclip"
         )
@@ -360,7 +364,9 @@ def _parse_hermes(
         raise ValueError(
             "hermes.internal_tls is only supported when hermes.runtime is container"
         )
-    profiles = _parse_profiles(data.get("profiles"), base_dir, models, default_model)
+    profiles = _parse_profiles(
+        data.get("profiles"), base_dir, models, default_model, runtime=runtime
+    )
     return HermesConfig(
         runtime=runtime,
         executable=executable,
