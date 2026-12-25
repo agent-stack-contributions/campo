@@ -4,6 +4,11 @@
 
 The owner must approve the first public release.
 
+- Automatically provision a private per-deployment CA and internal `nginx` TLS proxy
+  (`hermes-tls-proxy`, with no published host ports) on container-mode connected hosts.
+  Configure Paperclip with `NODE_EXTRA_CA_CERTS` so managed `hermes_gateway` agents
+  verify over strict TLS (`https://hermes-tls-proxy:<port>`); set
+  `hermes.internal_tls: false` to opt out.
 - Bundle pinned GitHub CLI (`gh` `2.108.0`) and locked `@paperclipai/mcp-server`
   (`2026.1221.0`) inside the `hermes-managed` container image so fresh connected-host
   deployments need no extra runtime installs or bind mounts.
