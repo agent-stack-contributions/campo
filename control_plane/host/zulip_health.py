@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import urllib.error
 import urllib.parse
@@ -123,6 +124,39 @@ def zulip_server_health(url: str, *, timeout: float = 3.0) -> tuple[bool, str]:
         return False, f"HTTP {exc.code}"
     except (urllib.error.URLError, OSError) as exc:
         return False, str(exc)
+
+
+def evaluate_zulip_receiver_health(
+    endpoint: dict[str, Any], *, max_poll_age_seconds: int = 180
+) -> tuple[bool, str]:
+    """Check persisted Zulip event-poll liveness separately from lease renewal."""
+    health = endpoint.get("receiverHealth")
+    if not isinstance(health, dict):
+        return True, ""
+    if health.get("pollStale") is True:
+        last_ok = health.get("lastPollOkAt") or "never"
+        last_err = health.get("lastPollError")
+        suffix = f" ({last_err})" if last_err else ""
+        return False, f"event poll stale (lastPollOkAt={last_ok}){suffix}"
+    last_ok_raw = health.get("lastPollOkAt")
+    if isinstance(last_ok_raw, str) and last_ok_raw.strip():
+        try:
+            parsed = dt.datetime.fromisoformat(last_ok_raw.replace("Z", "+00:00"))
+            age_s = (
+                dt.datetime.now(dt.UTC) - parsed.astimezone(dt.UTC)
+            ).total_seconds()
+            if age_s > max_poll_age_seconds:
+                return (
+                    False,
+                    f"event poll stale ({int(age_s)}s since lastPollOkAt)",
+                )
+        except ValueError:
+            return False, f"event poll timestamp unreadable ({last_ok_raw})"
+    failures = health.get("consecutiveFailures")
+    last_err = health.get("lastPollError")
+    if isinstance(failures, int) and failures >= 3 and last_err:
+        return False, f"event poll failing ({failures}x): {last_err}"
+    return True, ""
 
 
 def doctor_zulip_profiles(config: HostConfig) -> list[CheckResult]:

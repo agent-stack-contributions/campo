@@ -1,0 +1,802 @@
+diff --git a/packages/shared/src/types/chat-channels.ts b/packages/shared/src/types/chat-channels.ts
+index 91e98bb..de289b9 100644
+--- a/packages/shared/src/types/chat-channels.ts
++++ b/packages/shared/src/types/chat-channels.ts
+@@ -284,10 +284,22 @@ export interface ChatEndpoint {
+   lastActivityAt?: string | null;
+   lastPublicationAt?: string | null;
+   activatedAt?: string | null;
++  receiverHealth?: ZulipReceiverHealth | null;
+   createdAt: string;
+   updatedAt: string;
+ }
+ 
++export interface ZulipReceiverHealth {
++  lastIngestedMessageId: number | null;
++  lastPollAttemptAt: string | null;
++  lastPollOkAt: string | null;
++  lastIngestAt: string | null;
++  lastPollError: string | null;
++  consecutiveFailures: number;
++  queueRegisteredAt?: string | null;
++  pollStale: boolean;
++}
++
+ export interface ChatEndpointResource {
+   id: string;
+   companyId: string;
+diff --git a/server/src/services/chat-channels.ts b/server/src/services/chat-channels.ts
+index 5cb8604..632c3ad 100644
+--- a/server/src/services/chat-channels.ts
++++ b/server/src/services/chat-channels.ts
+@@ -2,7 +2,12 @@ import { dueChatAction, nextChatActionAt, SLACK_COMMAND_POST_STALE_MS, SLACK_COM
+ import type { ScheduledChatAction } from "./chat-work-notifications.js";
+ import { notifyChatDeliveryWork, notifyChatPublicationWork, notifyChatEndpointWork, notifyChatActionWork, notifyChatVerificationWork } from "./chat-work-notifications.js";
+ import { isSameZulipSite, prepareZulipInventory, verifyZulipCredentials } from "./zulip/credentials.js";
+-import { handleZulipFatalError } from "./zulip/receiver.js";
++import {
++  ZULIP_RECEIVER_STATE_KEY,
++  computeZulipReceiverHealth,
++  handleZulipFatalError,
++  normalizeZulipReceiverState,
++} from "./zulip/receiver.js";
+ import { syncSpekoVoiceTools } from "./voice/speko-agent-tools.js";
+ import { configureSpekoSessionTools } from "./voice/speko-tool-setup.js";
+ import { voiceSessionService } from "./voice/voice-session-service.js";
+@@ -5892,6 +5897,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+ 
+   function serializeEndpoint(
+     row: Awaited<ReturnType<typeof endpointRecord>>,
++    zulipReceiverState?: unknown,
+   ): ChatEndpoint {
+     if (!row) throw notFound("Chat endpoint not found");
+     const endpoint = row.endpoint;
+@@ -5948,11 +5954,40 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+       lastActivityAt: iso(endpoint.lastEventAt),
+       lastPublicationAt: iso(endpoint.lastPublicationAt),
+       activatedAt: iso(endpoint.activatedAt),
++      ...(endpoint.provider === "zulip"
++        ? {
++            receiverHealth: computeZulipReceiverHealth(
++              zulipReceiverState,
++              endpoint,
++            ),
++          }
++        : {}),
+       createdAt: endpoint.createdAt.toISOString(),
+       updatedAt: endpoint.updatedAt.toISOString(),
+     };
+   }
+ 
++  async function loadZulipReceiverStates(
++    companyId: string,
++    endpointIds: string[],
++  ): Promise<Map<string, unknown>> {
++    if (endpointIds.length === 0) return new Map();
++    const rows = await db
++      .select({
++        endpointId: chatSdkState.endpointId,
++        value: chatSdkState.value,
++      })
++      .from(chatSdkState)
++      .where(
++        and(
++          eq(chatSdkState.companyId, companyId),
++          inArray(chatSdkState.endpointId, endpointIds),
++          eq(chatSdkState.stateKey, ZULIP_RECEIVER_STATE_KEY),
++        ),
++      );
++    return new Map(rows.map((row) => [row.endpointId, row.value]));
++  }
++
+   async function list(companyId: string) {
+     const rows = await db
+       .select({
+@@ -5984,11 +6019,22 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+         ),
+       )
+       .orderBy(desc(chatEndpoints.updatedAt));
+-    return rows.map((row) => serializeEndpoint(row));
++    const zulipIds = rows
++      .filter((row) => row.endpoint.provider === "zulip")
++      .map((row) => row.endpoint.id);
++    const zulipStates = await loadZulipReceiverStates(companyId, zulipIds);
++    return rows.map((row) =>
++      serializeEndpoint(row, zulipStates.get(row.endpoint.id)),
++    );
+   }
+ 
+   async function get(endpointId: string) {
+-    const result = serializeEndpoint(await endpointRecord(endpointId));
++    const row = await endpointRecord(endpointId);
++    const zulipStates =
++      row?.endpoint.provider === "zulip"
++        ? await loadZulipReceiverStates(row.endpoint.companyId, [row.endpoint.id])
++        : new Map<string, unknown>();
++    const result = serializeEndpoint(row, zulipStates.get(endpointId));
+     if (result.provider === "slack") {
+       const [registration] = await db.select().from(chatSlackRegistrations).where(eq(chatSlackRegistrations.endpointId, endpointId));
+       result.setup.slackRegistration = registration ? slackRegistrationProjection(registration) : undefined;
+@@ -7987,6 +8033,82 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+                 record.endpoint.provider === "zulip"
+                   ? () => ensureDiscordGatewayRuntimeIsCurrent(record.endpoint.id, context)
+                   : undefined,
++              onZulipLoadState:
++                record.endpoint.provider === "zulip"
++                  ? async () => {
++                      const [row] = await db
++                        .select({ value: chatSdkState.value })
++                        .from(chatSdkState)
++                        .where(
++                          and(
++                            eq(chatSdkState.companyId, record.endpoint.companyId),
++                            eq(chatSdkState.endpointId, record.endpoint.id),
++                            eq(chatSdkState.stateKey, ZULIP_RECEIVER_STATE_KEY),
++                          ),
++                        )
++                        .limit(1);
++                      return row ? normalizeZulipReceiverState(row.value) : null;
++                    }
++                  : undefined,
++              onZulipSaveState:
++                record.endpoint.provider === "zulip"
++                  ? async (state) => {
++                      const now = new Date();
++                      await db
++                        .insert(chatSdkState)
++                        .values({
++                          companyId: record.endpoint.companyId,
++                          endpointId: record.endpoint.id,
++                          stateKey: ZULIP_RECEIVER_STATE_KEY,
++                          version: 1,
++                          value: state,
++                          updatedAt: now,
++                        })
++                        .onConflictDoUpdate({
++                          target: [chatSdkState.endpointId, chatSdkState.stateKey],
++                          set: {
++                            value: state,
++                            version: sql`${chatSdkState.version} + 1`,
++                            updatedAt: now,
++                          },
++                        });
++                    }
++                  : undefined,
++              onZulipCatchUpAllowed:
++                record.endpoint.provider === "zulip"
++                  ? async (raw) => {
++                      const [currentEndpoint] = await db
++                        .select()
++                        .from(chatEndpoints)
++                        .where(
++                          and(
++                            eq(chatEndpoints.id, record.endpoint.id),
++                            eq(chatEndpoints.companyId, record.endpoint.companyId),
++                          ),
++                        )
++                        .limit(1);
++                      if (!currentEndpoint) return false;
++                      if (raw.type === "private") {
++                        return currentEndpoint.allowDirectMessages;
++                      }
++                      if (typeof raw.stream_id !== "number") return false;
++                      const [resource] = await db
++                        .select()
++                        .from(chatEndpointResources)
++                        .where(
++                          and(
++                            eq(chatEndpointResources.companyId, currentEndpoint.companyId),
++                            eq(chatEndpointResources.endpointId, currentEndpoint.id),
++                            eq(
++                              chatEndpointResources.providerResourceId,
++                              String(raw.stream_id),
++                            ),
++                          ),
++                        )
++                        .limit(1);
++                      return nonDirectDestinationAllowed(currentEndpoint, resource);
++                    }
++                  : undefined,
+               onZulipFatalError:
+                 record.endpoint.provider === "zulip"
+                   ? (status, description) =>
+diff --git a/server/src/services/chat-sdk-runtime.ts b/server/src/services/chat-sdk-runtime.ts
+index 37e6af0..2c8d3c5 100644
+--- a/server/src/services/chat-sdk-runtime.ts
++++ b/server/src/services/chat-sdk-runtime.ts
+@@ -489,6 +489,9 @@ export interface ChatSdkRuntimeCallbacks {
+     event: ChatSdkCallbackEvent<TelegramGenerationStoppedProof>,
+   ): Promise<void> | void;
+   onZulipAssertOwned?(): Promise<boolean>;
++  onZulipLoadState?(): Promise<import("./zulip/receiver.js").ZulipReceiverState | null>;
++  onZulipSaveState?(state: import("./zulip/receiver.js").ZulipReceiverState): Promise<void>;
++  onZulipCatchUpAllowed?(raw: import("./zulip/client.js").ZulipRawMessage): Promise<boolean>;
+   onZulipFatalError?(status: number, description: string): Promise<void> | void;
+   onDiscordRootMentionAdmission?(
+     event: DiscordRootMentionAdmissionEvent,
+@@ -2342,6 +2345,9 @@ export class ChatSdkEndpointRuntime {
+           if (this.retired) return false;
+           return assertOwned ? await assertOwned() : true;
+         },
++        loadState: this.runtimeOptions.callbacks.onZulipLoadState,
++        saveState: this.runtimeOptions.callbacks.onZulipSaveState,
++        isCatchUpMessageAllowed: this.runtimeOptions.callbacks.onZulipCatchUpAllowed,
+         onMessage: async (raw, flags, options) => {
+           await adapter.dispatchMessage(raw, flags, options);
+         },
+diff --git a/server/src/services/zulip/client.ts b/server/src/services/zulip/client.ts
+index 3629326..f093890 100644
+--- a/server/src/services/zulip/client.ts
++++ b/server/src/services/zulip/client.ts
+@@ -130,6 +130,31 @@ export interface ZulipFetchedMessage {
+   flags: string[];
+ }
+ 
++export interface ZulipMessagesPage {
++  messages: Array<{ message: ZulipRawMessage; flags: string[] }>;
++  foundNewest: boolean;
++}
++
++function isValidZulipRawMessage(
++  candidate: unknown,
++): candidate is ZulipRawMessage & { flags?: unknown } {
++  if (!candidate || typeof candidate !== "object") return false;
++  const msg = candidate as Partial<ZulipRawMessage> & { flags?: unknown };
++  return (
++    typeof msg.id === "number" &&
++    Number.isSafeInteger(msg.id) &&
++    typeof msg.sender_id === "number" &&
++    Number.isSafeInteger(msg.sender_id) &&
++    typeof msg.sender_email === "string" &&
++    typeof msg.sender_full_name === "string" &&
++    typeof msg.timestamp === "number" &&
++    (msg.type === "stream" || msg.type === "private") &&
++    (typeof msg.display_recipient === "string" ||
++      Array.isArray(msg.display_recipient)) &&
++    typeof msg.content === "string"
++  );
++}
++
+ export type ZulipMessageTarget =
+   | { kind: "stream"; streamId: number; topic: string }
+   | { kind: "direct"; userIds: number[] };
+@@ -406,21 +431,7 @@ export class ZulipClient {
+     const candidate = data.message as
+       | (Partial<ZulipRawMessage> & { flags?: unknown })
+       | undefined;
+-    if (
+-      !candidate ||
+-      typeof candidate !== "object" ||
+-      typeof candidate.id !== "number" ||
+-      !Number.isSafeInteger(candidate.id) ||
+-      typeof candidate.sender_id !== "number" ||
+-      !Number.isSafeInteger(candidate.sender_id) ||
+-      typeof candidate.sender_email !== "string" ||
+-      typeof candidate.sender_full_name !== "string" ||
+-      typeof candidate.timestamp !== "number" ||
+-      (candidate.type !== "stream" && candidate.type !== "private") ||
+-      (typeof candidate.display_recipient !== "string" &&
+-        !Array.isArray(candidate.display_recipient)) ||
+-      typeof candidate.content !== "string"
+-    ) {
++    if (!isValidZulipRawMessage(candidate)) {
+       throw new ZulipApiError(
+         "Zulip /messages/:id response did not return a valid message",
+         502,
+@@ -434,12 +445,87 @@ export class ZulipClient {
+       ? candidate.flags.filter((flag): flag is string => typeof flag === "string")
+       : [];
+     return {
+-      message: { ...(candidate as ZulipRawMessage), content: rawContent },
++      message: { ...candidate, content: rawContent },
+       rawContent,
+       flags,
+     };
+   }
+ 
++  async getMessagesSince(
++    anchorMessageId: number,
++    options?: {
++      numAfter?: number;
++      signal?: AbortSignal;
++      timeoutMs?: number;
++    },
++  ): Promise<ZulipMessagesPage> {
++    const numAfter = Math.max(1, Math.min(options?.numAfter ?? 100, 100));
++    const data = await this.request<{
++      result: string;
++      messages?: unknown;
++      found_newest?: unknown;
++    }>("/api/v1/messages", {
++      method: "GET",
++      query: {
++        anchor: String(anchorMessageId),
++        num_before: "0",
++        num_after: String(numAfter),
++        include_anchor: "false",
++        apply_markdown: "false",
++      },
++      timeoutMs: options?.timeoutMs ?? 20_000,
++      signal: options?.signal,
++    });
++    const rawList = Array.isArray(data.messages) ? data.messages : [];
++    const messages: Array<{ message: ZulipRawMessage; flags: string[] }> = [];
++    for (const candidate of rawList) {
++      if (!isValidZulipRawMessage(candidate)) continue;
++      const flags = Array.isArray(candidate.flags)
++        ? candidate.flags.filter((flag): flag is string => typeof flag === "string")
++        : [];
++      messages.push({ message: candidate, flags });
++    }
++    messages.sort((a, b) => a.message.id - b.message.id);
++    return {
++      messages,
++      foundNewest: data.found_newest === true,
++    };
++  }
++
++  async getLatestMessageId(
++    signal?: AbortSignal,
++    timeoutMs = 15_000,
++  ): Promise<number | null> {
++    const data = await this.request<{
++      result: string;
++      messages?: unknown;
++    }>("/api/v1/messages", {
++      method: "GET",
++      query: {
++        anchor: "newest",
++        num_before: "1",
++        num_after: "0",
++        apply_markdown: "false",
++      },
++      timeoutMs,
++      signal,
++    });
++    const rawList = Array.isArray(data.messages) ? data.messages : [];
++    let maxId: number | null = null;
++    for (const candidate of rawList) {
++      if (
++        candidate &&
++        typeof candidate === "object" &&
++        typeof (candidate as { id?: unknown }).id === "number" &&
++        Number.isSafeInteger((candidate as { id: number }).id)
++      ) {
++        const id = (candidate as { id: number }).id;
++        if (maxId === null || id > maxId) maxId = id;
++      }
++    }
++    return maxId;
++  }
++
+   async sendMessage(
+     target: ZulipMessageTarget,
+     content: string,
+diff --git a/server/src/services/zulip/receiver.ts b/server/src/services/zulip/receiver.ts
+index f661be3..877dc8d 100644
+--- a/server/src/services/zulip/receiver.ts
++++ b/server/src/services/zulip/receiver.ts
+@@ -13,6 +13,97 @@ import {
+ 
+ const ZULIP_RECEIVER_INITIAL_BACKOFF_MS = 1_000;
+ const ZULIP_RECEIVER_MAX_BACKOFF_MS = 30_000;
++// Hard per-poll abort ceiling above Zulip's ~90s long-poll heartbeat window
++// (and client's 95s request timeout) so a wedged socket cannot sit silently
++// while lease renewal keeps reporting the endpoint healthy.
++export const ZULIP_POLL_TIMEOUT_MS = 105_000;
++// Bound restart catch-up so long outages never flood the team with obsolete
++// history or starve live queue polling.
++export const ZULIP_MAX_CATCH_UP_MESSAGES = 300;
++export const ZULIP_MAX_CATCH_UP_AGE_MS = 24 * 60 * 60_000;
++// Empty heartbeat polls arrive roughly every 60s; throttling DB writes to >=15s
++// keeps liveness timestamps fresh without excessive write churn on fast tests.
++const ZULIP_HEARTBEAT_PERSIST_INTERVAL_MS = 15_000;
++// Consider an active endpoint's receiver stale when no successful event poll
++// completes within two Zulip heartbeat windows (180s).
++export const ZULIP_POLL_STALE_AFTER_MS = 180_000;
++export const ZULIP_RECEIVER_STATE_KEY = "zulip:receiver:state";
++
++export interface ZulipReceiverState {
++  lastIngestedMessageId: number | null;
++  lastPollAttemptAt: string | null;
++  lastPollOkAt: string | null;
++  lastIngestAt: string | null;
++  lastPollError: string | null;
++  consecutiveFailures: number;
++  queueRegisteredAt: string | null;
++}
++
++export interface ZulipReceiverHealthView extends ZulipReceiverState {
++  pollStale: boolean;
++}
++
++export function emptyZulipReceiverState(): ZulipReceiverState {
++  return {
++    lastIngestedMessageId: null,
++    lastPollAttemptAt: null,
++    lastPollOkAt: null,
++    lastIngestAt: null,
++    lastPollError: null,
++    consecutiveFailures: 0,
++    queueRegisteredAt: null,
++  };
++}
++
++export function normalizeZulipReceiverState(raw: unknown): ZulipReceiverState {
++  if (!raw || typeof raw !== "object") return emptyZulipReceiverState();
++  const obj = raw as Record<string, unknown>;
++  const asIso = (value: unknown): string | null =>
++    typeof value === "string" && Number.isFinite(Date.parse(value))
++      ? value
++      : null;
++  const msgId = obj.lastIngestedMessageId;
++  const failures = obj.consecutiveFailures;
++  return {
++    lastIngestedMessageId:
++      typeof msgId === "number" && Number.isSafeInteger(msgId) && msgId > 0
++        ? msgId
++        : null,
++    lastPollAttemptAt: asIso(obj.lastPollAttemptAt),
++    lastPollOkAt: asIso(obj.lastPollOkAt),
++    lastIngestAt: asIso(obj.lastIngestAt),
++    lastPollError:
++      typeof obj.lastPollError === "string" && obj.lastPollError.trim()
++        ? redactSensitiveText(obj.lastPollError.trim()).slice(0, 300)
++        : null,
++    consecutiveFailures:
++      typeof failures === "number" && Number.isSafeInteger(failures) && failures >= 0
++        ? failures
++        : 0,
++    queueRegisteredAt: asIso(obj.queueRegisteredAt),
++  };
++}
++
++export function computeZulipReceiverHealth(
++  rawState: unknown,
++  endpoint: {
++    status: string;
++    activatedAt: Date | null;
++    updatedAt: Date;
++  },
++  nowMs = Date.now(),
++  staleAfterMs = ZULIP_POLL_STALE_AFTER_MS,
++): ZulipReceiverHealthView {
++  const state = normalizeZulipReceiverState(rawState);
++  let pollStale = false;
++  if (endpoint.status === "active") {
++    const referenceMs = state.lastPollOkAt
++      ? Date.parse(state.lastPollOkAt)
++      : (endpoint.activatedAt ?? endpoint.updatedAt).getTime();
++    pollStale = Number.isFinite(referenceMs) && nowMs - referenceMs > staleAfterMs;
++  }
++  return { ...state, pollStale };
++}
+ 
+ export interface ZulipReceiverOptions {
+   client: ZulipClient;
+@@ -26,14 +117,24 @@ export interface ZulipReceiverOptions {
+     options?: { editedMention?: boolean },
+   ) => Promise<void>;
+   onFatalError?: (status: number, message: string) => void | Promise<void>;
++  loadState?: () => Promise<ZulipReceiverState | null>;
++  saveState?: (state: ZulipReceiverState) => Promise<void>;
++  isCatchUpMessageAllowed?: (raw: ZulipRawMessage) => Promise<boolean>;
++  pollTimeoutMs?: number;
++  maxCatchUpMessages?: number;
++  maxCatchUpAgeMs?: number;
++  now?: () => number;
+ }
+ 
+ /**
+- * Lease-guarded Zulip long-polling event queue receiver.
++ * Lease-guarded Zulip long-polling event queue receiver with durable message
++ * watermarks, bounded restart catch-up, and per-poll timeout enforcement.
+  *
+  * Zulip streams events via `POST /api/v1/register` + `GET /api/v1/events`,
+  * requiring no inbound HTTPS webhook URL. `lastEventId` advances only after
+- * Paperclip's inbound callback resolves for each event.
++ * Paperclip's inbound callback resolves for each event; `lastIngestedMessageId`
++ * persists in `chat_sdk_state` so reconnects can catch up missed messages
++ * without depending on lease renewal alone for health.
+  */
+ export class ZulipReceiver {
+   private readonly client: ZulipClient;
+@@ -50,6 +151,17 @@ export class ZulipReceiver {
+     status: number,
+     message: string,
+   ) => void | Promise<void>;
++  private readonly loadState?: () => Promise<ZulipReceiverState | null>;
++  private readonly saveState?: (state: ZulipReceiverState) => Promise<void>;
++  private readonly isCatchUpMessageAllowed?: (
++    raw: ZulipRawMessage,
++  ) => Promise<boolean>;
++  private readonly pollTimeoutMs: number;
++  private readonly maxCatchUpMessages: number;
++  private readonly maxCatchUpAgeMs: number;
++  private readonly now: () => number;
++  private state: ZulipReceiverState = emptyZulipReceiverState();
++  private lastPersistedPollOkMs = 0;
+   private abortController: AbortController | null = null;
+   private task: Promise<void> | null = null;
+ 
+@@ -61,6 +173,125 @@ export class ZulipReceiver {
+     this.assertOwned = options.assertOwned;
+     this.onMessage = options.onMessage;
+     this.onFatalError = options.onFatalError;
++    this.loadState = options.loadState;
++    this.saveState = options.saveState;
++    this.isCatchUpMessageAllowed = options.isCatchUpMessageAllowed;
++    this.pollTimeoutMs = options.pollTimeoutMs ?? ZULIP_POLL_TIMEOUT_MS;
++    this.maxCatchUpMessages =
++      options.maxCatchUpMessages ?? ZULIP_MAX_CATCH_UP_MESSAGES;
++    this.maxCatchUpAgeMs = options.maxCatchUpAgeMs ?? ZULIP_MAX_CATCH_UP_AGE_MS;
++    this.now = options.now ?? (() => Date.now());
++  }
++
++  private async persistState(force = false): Promise<void> {
++    if (!this.saveState) return;
++    if (!force) {
++      const nowMs = this.now();
++      if (nowMs - this.lastPersistedPollOkMs < ZULIP_HEARTBEAT_PERSIST_INTERVAL_MS) {
++        return;
++      }
++      this.lastPersistedPollOkMs = nowMs;
++    } else {
++      this.lastPersistedPollOkMs = this.now();
++    }
++    try {
++      await this.saveState({ ...this.state });
++    } catch (error) {
++      logger.warn(
++        {
++          endpointId: this.endpointId,
++          error: redactSensitiveText(
++            error instanceof Error ? error.message : String(error),
++          ),
++        },
++        "Failed to persist Zulip receiver state",
++      );
++    }
++  }
++
++  private advanceMessageWatermark(messageId: number | undefined): boolean {
++    if (
++      typeof messageId !== "number" ||
++      !Number.isSafeInteger(messageId) ||
++      messageId <= 0
++    ) {
++      return false;
++    }
++    if (
++      this.state.lastIngestedMessageId === null ||
++      messageId > this.state.lastIngestedMessageId
++    ) {
++      this.state.lastIngestedMessageId = messageId;
++      this.state.lastIngestAt = new Date(this.now()).toISOString();
++      return true;
++    }
++    return false;
++  }
++
++  private async catchUpMissedMessages(signal: AbortSignal): Promise<void> {
++    if (this.state.lastIngestedMessageId === null) {
++      const latestId = await this.client.getLatestMessageId(signal);
++      if (signal.aborted) return;
++      if (latestId !== null && this.advanceMessageWatermark(latestId)) {
++        await this.persistState(true);
++      }
++      return;
++    }
++
++    let anchor = this.state.lastIngestedMessageId;
++    let seenCount = 0;
++    const cutoffSeconds = (this.now() - this.maxCatchUpAgeMs) / 1_000;
++    while (!signal.aborted && seenCount < this.maxCatchUpMessages) {
++      const remaining = this.maxCatchUpMessages - seenCount;
++      const page = await this.client.getMessagesSince(anchor, {
++        numAfter: Math.min(100, remaining),
++        signal,
++      });
++      if (signal.aborted) return;
++      if (page.messages.length === 0) break;
++
++      let advanced = false;
++      for (const entry of page.messages) {
++        if (signal.aborted) return;
++        const stillOwned = await this.assertOwned();
++        if (!stillOwned || signal.aborted) return;
++        const raw = entry.message;
++        seenCount += 1;
++        anchor = Math.max(anchor, raw.id);
++
++        if (String(raw.sender_id) !== this.botUserId && raw.timestamp >= cutoffSeconds) {
++          const allowed = this.isCatchUpMessageAllowed
++            ? await this.isCatchUpMessageAllowed(raw)
++            : true;
++          if (allowed) {
++            try {
++              await this.onMessage(raw, entry.flags);
++            } catch (dispatchError) {
++              if (signal.aborted) return;
++              logger.warn(
++                {
++                  endpointId: this.endpointId,
++                  messageId: raw.id,
++                  error: redactSensitiveText(
++                    dispatchError instanceof Error
++                      ? dispatchError.message
++                      : String(dispatchError),
++                  ),
++                },
++                "Zulip catch-up message dispatch failed; advancing watermark past poison message",
++              );
++            }
++          }
++        }
++        if (this.advanceMessageWatermark(raw.id)) {
++          advanced = true;
++        }
++      }
++      if (advanced) {
++        await this.persistState(true);
++      }
++      if (page.foundNewest) break;
++    }
+   }
+ 
+   start(): void {
+@@ -163,6 +394,23 @@ export class ZulipReceiver {
+   }
+ 
+   private async run(signal: AbortSignal): Promise<void> {
++    if (this.loadState) {
++      try {
++        const loaded = await this.loadState();
++        if (loaded) this.state = normalizeZulipReceiverState(loaded);
++      } catch (error) {
++        logger.warn(
++          {
++            endpointId: this.endpointId,
++            error: redactSensitiveText(
++              error instanceof Error ? error.message : String(error),
++            ),
++          },
++          "Failed to load persisted Zulip receiver state; starting fresh",
++        );
++      }
++    }
++
+     let queueId: string | null = null;
+     let lastEventId = -1;
+     let failureStreak = 0;
+@@ -178,11 +426,57 @@ export class ZulipReceiver {
+           if (signal.aborted) return;
+           queueId = registered.queueId;
+           lastEventId = registered.lastEventId;
++          this.state.queueRegisteredAt = new Date(this.now()).toISOString();
++          await this.persistState(true);
++          // Register first so live events buffer cleanly while catch-up runs;
++          // downstream chatDeliveries/chatMessageLinks deduplicate any overlap.
++          await this.catchUpMissedMessages(signal).catch((catchUpError) => {
++            if (signal.aborted) return;
++            logger.warn(
++              {
++                endpointId: this.endpointId,
++                error: redactSensitiveText(
++                  catchUpError instanceof Error
++                    ? catchUpError.message
++                    : String(catchUpError),
++                ),
++              },
++              "Zulip restart catch-up failed; continuing with live event queue",
++            );
++          });
++          if (signal.aborted) return;
+         }
+ 
+-        const events = await this.client.getEvents(queueId, lastEventId, signal);
++        const attemptIso = new Date(this.now()).toISOString();
++        this.state.lastPollAttemptAt = attemptIso;
++        const pollAbort = new AbortController();
++        let pollTimedOut = false;
++        const pollTimer = setTimeout(() => {
++          pollTimedOut = true;
++          pollAbort.abort();
++        }, this.pollTimeoutMs);
++        pollTimer.unref?.();
++        const combinedSignal = AbortSignal.any([signal, pollAbort.signal]);
++        let events: ZulipRawEvent[];
++        try {
++          events = await this.client.getEvents(queueId, lastEventId, combinedSignal);
++        } catch (pollError) {
++          if (pollTimedOut && !signal.aborted) {
++            queueId = null;
++            throw new Error("Zulip event poll timed out");
++          }
++          throw pollError;
++        } finally {
++          clearTimeout(pollTimer);
++        }
+         if (signal.aborted) return;
+         badQueueStreak = 0;
++        const hadError =
++          this.state.lastPollError !== null || this.state.consecutiveFailures > 0;
++        this.state.lastPollOkAt = new Date(this.now()).toISOString();
++        this.state.lastPollError = null;
++        this.state.consecutiveFailures = 0;
++        let watermarkAdvanced = false;
+ 
+         for (const event of events) {
+           if (signal.aborted) return;
+@@ -216,6 +510,13 @@ export class ZulipReceiver {
+                 "Zulip message dispatch failed; advancing event cursor past poison event",
+               );
+             }
++            if (this.advanceMessageWatermark(event.message.id)) {
++              watermarkAdvanced = true;
++            }
++          } else if (event.type === "message" && event.message) {
++            if (this.advanceMessageWatermark(event.message.id)) {
++              watermarkAdvanced = true;
++            }
+           } else if (event.type === "update_message") {
+             try {
+               await this.handleUpdateMessage(event, signal);
+@@ -243,11 +544,15 @@ export class ZulipReceiver {
+                 "Zulip edited-mention dispatch failed; advancing event cursor past poison event",
+               );
+             }
++            if (this.advanceMessageWatermark(event.message_id)) {
++              watermarkAdvanced = true;
++            }
+           }
+           if (event.id > lastEventId) {
+             lastEventId = event.id;
+           }
+         }
++        await this.persistState(hadError || watermarkAdvanced);
+         // Reset backoff only after the entire event batch has been processed.
+         failureStreak = 0;
+       } catch (error) {
+@@ -256,6 +561,9 @@ export class ZulipReceiver {
+           if (error.code === "BAD_EVENT_QUEUE_ID") {
+             queueId = null;
+             badQueueStreak = Math.min(badQueueStreak + 1, 8);
++            this.state.consecutiveFailures = badQueueStreak;
++            this.state.lastPollError = "Zulip event queue expired";
++            await this.persistState(true);
+             if (badQueueStreak > 1) {
+               const delayMs = Math.min(
+                 ZULIP_RECEIVER_MAX_BACKOFF_MS,
+@@ -270,6 +578,9 @@ export class ZulipReceiver {
+             continue;
+           }
+           if (error.status === 401 || error.status === 403) {
++            this.state.consecutiveFailures += 1;
++            this.state.lastPollError = redactSensitiveText(error.message).slice(0, 300);
++            await this.persistState(true);
+             await this.onFatalError?.(
+               error.status,
+               redactSensitiveText(error.message),
+@@ -277,6 +588,9 @@ export class ZulipReceiver {
+             return;
+           }
+           failureStreak = Math.min(failureStreak + 1, 8);
++          this.state.consecutiveFailures = failureStreak;
++          this.state.lastPollError = redactSensitiveText(error.message).slice(0, 300);
++          await this.persistState(true);
+           const delayMs = error.retryAfterSeconds
+             ? error.retryAfterSeconds * 1_000
+             : Math.min(
+@@ -297,6 +611,11 @@ export class ZulipReceiver {
+         }
+ 
+         failureStreak = Math.min(failureStreak + 1, 8);
++        this.state.consecutiveFailures = failureStreak;
++        this.state.lastPollError = redactSensitiveText(
++          error instanceof Error ? error.message : String(error),
++        ).slice(0, 300);
++        await this.persistState(true);
+         const delayMs = Math.min(
+           ZULIP_RECEIVER_MAX_BACKOFF_MS,
+           ZULIP_RECEIVER_INITIAL_BACKOFF_MS * 2 ** (failureStreak - 1),

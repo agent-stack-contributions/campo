@@ -1,0 +1,485 @@
+diff --git a/server/src/services/chat-channels.ts b/server/src/services/chat-channels.ts
+index 632c3ad..4a95c98 100644
+--- a/server/src/services/chat-channels.ts
++++ b/server/src/services/chat-channels.ts
+@@ -802,7 +802,7 @@ const CAPABILITIES: Record<ChatProvider, ChatAdapterCapabilities> = {
+     directMessages: true,
+     nativeStreaming: false,
+     messageEdits: true,
+-    messageDeletes: false,
++    messageDeletes: true,
+     reactions: true,
+     files: false,
+     cards: false,
+@@ -34770,17 +34770,113 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+     }
+   }
+ 
++  async function clearPublicWorkingPlaceholders(input: {
++    endpoint: EndpointRow;
++    conversation: ConversationRow;
++    issueId: string;
++    extraMessageId?: string | null;
++  }): Promise<void> {
++    const publishedProgress = await db
++      .select({
++        id: chatPublications.id,
++        payload: chatPublications.payload,
++        publicationMessageId: chatPublications.providerMessageId,
++        linkMessageId: chatMessageLinks.providerMessageId,
++      })
++      .from(chatPublications)
++      .leftJoin(
++        chatMessageLinks,
++        and(
++          eq(chatMessageLinks.companyId, chatPublications.companyId),
++          eq(chatMessageLinks.endpointId, chatPublications.endpointId),
++          eq(chatMessageLinks.conversationId, chatPublications.conversationId),
++          eq(chatMessageLinks.direction, "outbound"),
++          eq(chatMessageLinks.publicationId, chatPublications.id),
++        ),
++      )
++      .where(
++        and(
++          eq(chatPublications.companyId, input.endpoint.companyId),
++          eq(chatPublications.endpointId, input.endpoint.id),
++          eq(chatPublications.conversationId, input.conversation.id),
++          eq(chatPublications.issueId, input.issueId),
++          eq(chatPublications.state, "published"),
++          sql`${chatPublications.payload}->>'progressState' in ('queued', 'working')`,
++          sql`coalesce(${chatPublications.payload}->>'placeholderCleared', 'false') <> 'true'`,
++        ),
++      );
++    const targets = new Map<string, string | null>();
++    if (input.extraMessageId) {
++      targets.set(input.extraMessageId, null);
++    }
++    for (const row of publishedProgress) {
++      const msgId = row.publicationMessageId ?? row.linkMessageId;
++      if (msgId) {
++        targets.set(msgId, row.id);
++      }
++    }
++    if (targets.size === 0) return;
++
++    const endpointRuntime = await runtimeFor(input.endpoint).catch(() => null);
++    const thread = endpointRuntime?.thread(input.conversation.externalThreadId);
++    if (!thread) return;
++    for (const [providerMessageId, publicationId] of targets) {
++      let cleared = false;
++      if (CAPABILITIES[input.endpoint.provider].messageDeletes) {
++        try {
++          await thread.adapter.deleteMessage(
++            thread.id,
++            providerMessageId,
++          );
++          cleared = true;
++        } catch {
++          cleared = false;
++        }
++      }
++      if (!cleared && CAPABILITIES[input.endpoint.provider].messageEdits) {
++        try {
++          // Neutral placeholder replacement: zero task text, zero link, zero
++          // disclosure that the task became private.
++          await thread.adapter.editMessage(thread.id, providerMessageId, {
++            markdown: "—",
++          });
++          cleared = true;
++        } catch {
++          cleared = false;
++        }
++      }
++      if (cleared && publicationId) {
++        await db
++          .update(chatPublications)
++          .set({
++            payload: sql`jsonb_set(${chatPublications.payload}, '{placeholderCleared}', 'true'::jsonb, true)`,
++            updatedAt: new Date(),
++          })
++          .where(eq(chatPublications.id, publicationId));
++      }
++    }
++  }
++
+   async function claimPublicationTransportAuthorization(input: {
+     credentialLease: CredentialMutationLeaseGuard;
+     endpoint: EndpointRow;
+     publication: typeof chatPublications.$inferSelect;
+     runtimeContext: LifecycleRuntimeFence;
+-  }): Promise<{
+-    authorizationActionId: string | null;
+-    conversation: ConversationRow;
+-    endpoint: EndpointRow;
+-    preparedText: string | null;
+-  } | null> {
++  }): Promise<
++    | {
++        kind: "authorized";
++        authorizationActionId: string | null;
++        conversation: ConversationRow;
++        endpoint: EndpointRow;
++        preparedText: string | null;
++      }
++    | {
++        kind: "suppressed_private_issue";
++        conversation: ConversationRow;
++        endpoint: EndpointRow;
++      }
++    | { kind: "unauthorized" }
++  > {
+     return db.transaction(async (tx) => {
+       await input.credentialLease.assertOwned(tx);
+       const currentPublication = await tx
+@@ -34795,12 +34891,22 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+         )
+         .for("update")
+         .then((rows) => rows[0] ?? null);
+-      if (!currentPublication) return null;
++      if (!currentPublication) return { kind: "unauthorized" as const };
++      const [issueVisibilityRow] = await tx
++        .select({ visibility: issues.visibility })
++        .from(issues)
++        .where(
++          and(
++            eq(issues.companyId, input.publication.companyId),
++            eq(issues.id, input.publication.issueId),
++          ),
++        )
++        .limit(1);
+       try {
+         if (
+           !(await authorizeRetainedChatSourcePublication(tx, input.publication))
+         )
+-          return null;
++          return { kind: "unauthorized" as const };
+       } catch (error) {
+         if (error instanceof NativeChatReviewPresentationContentionError)
+           throw error;
+@@ -34816,7 +34922,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+           attachmentFailureFence.credentialFingerprint !==
+             input.runtimeContext.credentialFingerprint)
+       ) {
+-        return null;
++        return { kind: "unauthorized" as const };
+       }
+       const endpoint = await runtimeCallbackEndpoint(
+         tx,
+@@ -34843,6 +34949,18 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+             .for("update")
+             .then((rows) => rows[0] ?? null)
+         : null;
++      if (
++        endpoint &&
++        conversation &&
++        issueVisibilityRow?.visibility === "private" &&
++        !conversation.isDirectMessage
++      ) {
++        return {
++          kind: "suppressed_private_issue" as const,
++          conversation,
++          endpoint,
++        };
++      }
+       const resource =
+         endpoint && conversation?.resourceId && !conversation.isDirectMessage
+           ? await tx
+@@ -34925,18 +35043,18 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+         (isTaskControl && !authorizationAction?.principalId) ||
+         !destinationAllowed
+       ) {
+-        return null;
++        return { kind: "unauthorized" as const };
+       }
+       let authorizationActionId: string | null = null;
+       if (endpoint.provider === "slack") {
+         const credentials = await resolveCredentials(endpoint, tx);
+-        if (!await authorizeSlackBoardPublication(tx, endpoint, conversation, input.publication, credentials.botToken ?? "", fetchImpl)) return null;
++        if (!await authorizeSlackBoardPublication(tx, endpoint, conversation, input.publication, credentials.botToken ?? "", fetchImpl)) return { kind: "unauthorized" as const };
+       }
+       if (
+         input.publication.idempotencyKey.startsWith("wake:") &&
+         !(await authorizeInboundWakePublication(tx, input.publication))
+       )
+-        return null;
++        return { kind: "unauthorized" as const };
+       // A native response alongside an older completion review has its own
+       // narrow authorization. Recheck that exact proof, review and original
+       // requester at the transport claim, including file publications whose
+@@ -34987,7 +35105,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+                 "nonblocking",
+               ))
+             )
+-              return null;
++              return { kind: "unauthorized" as const };
+           } catch (error) {
+             if (isExternalChatWaitAuthorizationContention(error))
+               throw new NativeChatReviewPresentationContentionError();
+@@ -35000,14 +35118,14 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+         input.publication,
+         endpoint,
+       );
+-      if (preparedText === false) return null;
++      if (preparedText === false) return { kind: "unauthorized" as const };
+       if (authorizationAction?.principalId) {
+         const authorization = await lockCurrentPrincipalAuthorization(
+           tx,
+           endpoint,
+           authorizationAction.principalId,
+         );
+-        if (!authorization.allowed) return null;
++        if (!authorization.allowed) return { kind: "unauthorized" as const };
+         const [claimedAuthorization] = await tx
+           .update(chatActions)
+           .set({
+@@ -35027,7 +35145,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+             ),
+           )
+           .returning({ id: chatActions.id });
+-        if (!claimedAuthorization) return null;
++        if (!claimedAuthorization) return { kind: "unauthorized" as const };
+         authorizationActionId = claimedAuthorization.id;
+       }
+       if (preparedText !== null) {
+@@ -35048,6 +35166,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+       // remains held so reconnect and reach mutations linearize after this
+       // committed authorization snapshot and transport attempt.
+       return {
++        kind: "authorized" as const,
+         authorizationActionId,
+         conversation,
+         endpoint,
+@@ -38362,7 +38481,71 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+                   publication,
+                   runtimeContext: currentPublicationRuntimeContext,
+                 });
+-              if (!authorizationClaim) {
++              if (authorizationClaim.kind === "suppressed_private_issue") {
++                await db.transaction(async (tx) => {
++                  await credentialLease.assertOwned(tx);
++                  await notifyChatPublicationWork(tx);
++                  await tx
++                    .update(chatPublications)
++                    .set({
++                      state: "cancelled",
++                      nextAttemptAt: null,
++                      redactedError:
++                        "Publication suppressed because task visibility is private",
++                      updatedAt: new Date(),
++                    })
++                    .where(
++                      and(
++                        eq(chatPublications.id, publication.id),
++                        eq(chatPublications.state, "streaming"),
++                        eq(chatPublications.attempts, publication.attempts + 1),
++                      ),
++                    );
++                  await tx
++                    .update(chatActions)
++                    .set({
++                      status: "cancelled",
++                      result: {
++                        code: "chat_publication_suppressed_private_issue",
++                      },
++                      updatedAt: new Date(),
++                    })
++                    .where(
++                      and(
++                        eq(chatActions.endpointId, publication.endpointId),
++                        eq(
++                          chatActions.providerActionId,
++                          `task-control-authorization:${publication.id}`,
++                        ),
++                        eq(chatActions.status, "issued"),
++                      ),
++                    );
++                  await logActivity(tx as unknown as Db, {
++                    companyId: publication.companyId,
++                    actorType: "system",
++                    actorId: "chat_publication_worker",
++                    action: "chat.publication_suppressed_private",
++                    entityType: "issue",
++                    entityId: publication.issueId,
++                    issueId: publication.issueId,
++                    details: {
++                      code: "chat_publication_suppressed_private_issue",
++                      endpointId: authorizationClaim.endpoint.id,
++                      conversationId: authorizationClaim.conversation.id,
++                      publicationId: publication.id,
++                    },
++                  });
++                  await credentialLease.assertOwned(tx);
++                });
++                await clearPublicWorkingPlaceholders({
++                  endpoint: authorizationClaim.endpoint,
++                  conversation: authorizationClaim.conversation,
++                  issueId: publication.issueId,
++                  extraMessageId: replaceProviderMessageId,
++                });
++                return;
++              }
++              if (authorizationClaim.kind !== "authorized") {
+                 await db.transaction(async (tx) => {
+                   await credentialLease.assertOwned(tx);
+                   await notifyChatPublicationWork(tx);
+diff --git a/server/src/services/chat-run-publications.ts b/server/src/services/chat-run-publications.ts
+index c281259..ceb133c 100644
+--- a/server/src/services/chat-run-publications.ts
++++ b/server/src/services/chat-run-publications.ts
+@@ -959,6 +959,13 @@ export async function enqueueChatRunMilestones(
+         ),
+       )
+       .innerJoin(agents, eq(agents.id, heartbeatRuns.agentId))
++      .innerJoin(
++        issues,
++        and(
++          eq(issues.companyId, chatConversations.companyId),
++          eq(issues.id, chatConversations.issueId),
++        ),
++      )
+       .leftJoin(
+         chatPublications,
+         and(
+@@ -1112,6 +1119,9 @@ export async function enqueueChatRunMilestones(
+           ),
+           gte(heartbeatRuns.updatedAt, since),
+           isNull(chatPublications.id),
++          // Never emit progress, completion, or task links to a non-DM channel
++          // once a task becomes private.
++          sql`(${issues.visibility} <> 'private' or ${chatConversations.isDirectMessage} = true)`,
+           pageCursor
+             ? or(
+                 gt(heartbeatRuns.updatedAt, pageCursor.updatedAt),
+diff --git a/server/src/services/issues.ts b/server/src/services/issues.ts
+index 73a5b73..336ef94 100644
+--- a/server/src/services/issues.ts
++++ b/server/src/services/issues.ts
+@@ -1185,7 +1185,8 @@ export type ChatPublicationDenialReason =
+   | "chat_destination_control_boundary_closed"
+   | "chat_destination_resource_disabled"
+   | "chat_destination_principal_revoked"
+-  | "chat_destination_peer_agent_revoked";
++  | "chat_destination_peer_agent_revoked"
++  | "chat_destination_issue_private";
+ 
+ export type ChatPublicationDenial = {
+   companyId: string;
+@@ -2161,6 +2162,7 @@ async function resolveChatOriginPublicationBindingsDetailedInternal(
+     hasControl: boolean;
+     conversation: typeof chatConversations.$inferSelect;
+     endpoint: typeof chatEndpoints.$inferSelect;
++    issueVisibility: string;
+   }> = await dbOrTx
+     .select({
+       companyId: chatConversations.companyId,
+@@ -2169,6 +2171,7 @@ async function resolveChatOriginPublicationBindingsDetailedInternal(
+       hasControl: sql<boolean>`exists (select 1 from chat_publications control where control.company_id = ${chatConversations.companyId} and control.endpoint_id = ${chatConversations.endpointId} and control.conversation_id = ${chatConversations.id} and control.state = 'published' and (control.idempotency_key like 'control:new:%' or control.idempotency_key like 'control:close:%'))`,
+       conversation: chatConversations,
+       endpoint: chatEndpoints,
++      issueVisibility: issues.visibility,
+     })
+     .from(chatMessageLinks)
+     .innerJoin(
+@@ -2179,6 +2182,13 @@ async function resolveChatOriginPublicationBindingsDetailedInternal(
+         eq(chatConversations.id, chatMessageLinks.conversationId),
+       ),
+     )
++    .innerJoin(
++      issues,
++      and(
++        eq(issues.companyId, chatConversations.companyId),
++        eq(issues.id, chatConversations.issueId),
++      ),
++    )
+     .innerJoin(
+       chatEndpoints,
+       and(
+@@ -2219,6 +2229,10 @@ async function resolveChatOriginPublicationBindingsDetailedInternal(
+         reason,
+       });
+     };
++    if (row.issueVisibility === "private" && !conversation.isDirectMessage) {
++      deny("chat_destination_issue_private");
++      continue;
++    }
+     if (endpoint.assignedAgentId !== lineageAgentId) {
+       deny("chat_destination_endpoint_reassigned");
+       continue;
+@@ -12314,12 +12328,40 @@ export function issueService(db: Db) {
+               privacy_root_issue_id = ${updated.privacyRootIssueId ?? updated.id},
+               privacy_parent_issue_id = coalesce(i.privacy_parent_issue_id, i.parent_id), updated_at = now()
+             from descendants d where i.id = d.id and i.id <> ${updated.id} returning i.id`);
++          const privatizedIds = [
++            updated.id,
++            ...protectedRows.map((row: { id: string }) => row.id),
++          ];
+           if (protectedRows.length) {
+             const descendants = await tx.select().from(issues).where(inArray(issues.id, protectedRows.map((row: { id: string }) => row.id)));
+             for (const descendant of descendants) await ensureAssignmentIssueAccessGrant(tx, descendant, null, {
+               agentId: actorAgentId ?? null, userId: actorUserId ?? null,
+             });
+           }
++          // Cancel queued/retrying public channel publications immediately so
++          // private task prose or links never escape after visibility narrows.
++          await tx
++            .update(chatPublications)
++            .set({
++              state: "cancelled",
++              nextAttemptAt: null,
++              redactedError:
++                "Publication suppressed because task visibility is private",
++              updatedAt: new Date(),
++            })
++            .where(
++              and(
++                eq(chatPublications.companyId, updated.companyId),
++                inArray(chatPublications.issueId, privatizedIds),
++                inArray(chatPublications.state, ["pending", "retry"]),
++                sql`exists (
++                  select 1 from chat_conversations c
++                  where c.id = ${chatPublications.conversationId}
++                    and c.company_id = ${chatPublications.companyId}
++                    and c.is_direct_message = false
++                )`,
++              ),
++            );
+         }
+         await ensureAssignmentIssueAccessGrant(tx, updated, receiptExisting, {
+           agentId: actorAgentId ?? null,
+diff --git a/server/src/services/zulip/adapter.ts b/server/src/services/zulip/adapter.ts
+index 7c18865..e5760d2 100644
+--- a/server/src/services/zulip/adapter.ts
++++ b/server/src/services/zulip/adapter.ts
+@@ -451,8 +451,12 @@ export class ZulipChatAdapter implements Adapter<ZulipThread, ZulipRawMessage> {
+     };
+   }
+ 
+-  async deleteMessage(): Promise<never> {
+-    throw new Error("Zulip message deletion is not supported");
++  async deleteMessage(_threadId: string, messageId: string): Promise<void> {
++    const numericId = Number(messageId);
++    if (!Number.isSafeInteger(numericId) || numericId <= 0) {
++      throw new Error("Invalid Zulip message ID for delete");
++    }
++    await this.client.deleteMessage(numericId);
+   }
+ 
+   async addReaction(
+diff --git a/server/src/services/zulip/client.ts b/server/src/services/zulip/client.ts
+index f093890..c6a45d3 100644
+--- a/server/src/services/zulip/client.ts
++++ b/server/src/services/zulip/client.ts
+@@ -576,6 +576,13 @@ export class ZulipClient {
+     });
+   }
+ 
++  async deleteMessage(messageId: number, timeoutMs = 15_000): Promise<void> {
++    await this.request(`/api/v1/messages/${messageId}`, {
++      method: "DELETE",
++      timeoutMs,
++    });
++  }
++
+   async addReaction(
+     messageId: number,
+     emojiName: string,
