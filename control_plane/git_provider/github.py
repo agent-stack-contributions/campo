@@ -7,7 +7,6 @@ requiring self-hosted Forgejo.
 """
 
 import re
-import sys
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -117,7 +116,7 @@ def normalize_workflow_run(raw: Row, sha: str) -> Row:
 
 
 def _is_permission_403(response: Response) -> bool:
-    """Return True only for token-scope HTTP 403s, never rate-limit or other errors."""
+    """Return True only for explicit token-scope HTTP 403s, not SSO/IP/rate errors."""
     if response.status != 403:
         return False
     headers = {key.lower(): str(value) for key, value in response.headers.items()}
@@ -133,8 +132,7 @@ def _is_permission_403(response: Response) -> bool:
     ):
         return False
     return (
-        "x-accepted-github-permissions" in headers
-        or "not accessible by personal access token" in message
+        "not accessible by personal access token" in message
         or "not accessible by integration" in message
     )
 
@@ -154,7 +152,6 @@ class GitHubProvider:
         if max_pages < 1:
             raise ValueError("max_pages must be at least 1.")
         self.max_pages = max_pages
-        self._warned_check_runs_fallback = False
         if client is not None:
             self.client = client
             return
@@ -198,15 +195,8 @@ class GitHubProvider:
             if next_url is None:
                 return items
             response = self.client.request("GET", next_url)
-            if _is_permission_403(response):
-                if not self._warned_check_runs_fallback:
-                    self._warned_check_runs_fallback = True
-                    print(
-                        "GitHub check runs and Actions runs are inaccessible with "
-                        "the current token; falling back to legacy commit statuses.",
-                        file=sys.stderr,
-                    )
-                return []
+            # Fail closed on HTTP 403/5xx/malformed bodies so unreadable Actions
+            # status can never be masked by a passing legacy commit status.
             if response.status != 200 or not isinstance(response.data, dict):
                 raise ClientError("GET", next_url, response.status)
             runs = response.data.get("workflow_runs") or []
@@ -231,9 +221,14 @@ class GitHubProvider:
                 return items
             response = self.client.request("GET", next_url)
             # GitHub fine-grained personal access tokens cannot be granted
-            # `checks:read`. Fall back to Actions workflow runs (if granted) or
-            # legacy commit statuses; `delivery.states.check` never treats an
-            # empty status list as passing CI.
+            # `checks:read`, so fall back to Actions workflow runs when GitHub
+            # explicitly reports a token-scope refusal. Trade-off: non-Actions
+            # GitHub App check runs are omitted and contexts use workflow names
+            # instead of job-level check names, which breaks repos whose required
+            # checks expect job names or third-party check apps (use a GitHub App
+            # token there). Retest tests/test_git_provider.py,
+            # tests/test_github_check_runs_fallback.py, and
+            # tests/test_delivery_checks.py before changing this workaround.
             if _is_permission_403(response):
                 return self._paginate_workflow_runs(owner, repo, sha)
             if response.status != 200 or not isinstance(response.data, dict):

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from control_plane.clients.http import ClientError, Response
+from control_plane.clients.http import ClientError, PageCapExceeded, Response
 from control_plane.git_provider.github import GitHubProvider
 
 SHA = "a" * 40
@@ -106,9 +106,9 @@ def test_check_runs_pat_403_falls_back_to_workflow_runs() -> None:
     assert all(row["commit_id"] == SHA for row in statuses)
 
 
-def test_both_check_and_actions_403_returns_legacy_statuses_and_warns_once(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
+def test_both_check_and_actions_403_fail_closed_even_with_passing_legacy_status() -> (
+    None
+):
     provider = GitHubProvider(
         client=_FakeClient(  # type: ignore[arg-type]
             {
@@ -127,16 +127,8 @@ def test_both_check_and_actions_403_returns_legacy_statuses_and_warns_once(
         )
     )
 
-    first = provider.list_statuses("simienlabs", "app", SHA)
-    second = provider.list_statuses("simienlabs", "app", SHA)
-    assert [(row["context"], row["status"]) for row in first] == [
-        ("legacy/ci", "success")
-    ]
-    assert first == second
-
-    warnings = capsys.readouterr().err.strip().splitlines()
-    assert len(warnings) == 1
-    assert "falling back to legacy commit statuses" in warnings[0]
+    with pytest.raises(ClientError):
+        provider.list_statuses("simienlabs", "app", SHA)
 
 
 @pytest.mark.parametrize(
@@ -157,6 +149,30 @@ def test_both_check_and_actions_403_returns_legacy_statuses_and_warns_once(
             {"message": "Secondary rate limit exceeded"},
             {"x-accepted-github-permissions": "checks=read"},
         ),
+        Response(
+            403,
+            {
+                "message": "Resource protected by organization SAML enforcement. "
+                "You must grant your Personal Access token access to this organization."
+            },
+            {"x-accepted-github-permissions": "checks=read"},
+        ),
+        Response(
+            403,
+            {
+                "message": "Although you appear to have the correct authorization "
+                "credentials, the organization has an IP allow list enabled."
+            },
+            {"x-accepted-github-permissions": "checks=read"},
+        ),
+        Response(
+            403,
+            {
+                "message": "Although you appear to have the correct authorization "
+                "credentials, the organization has enabled OAuth App access restrictions."
+            },
+            {"x-accepted-github-permissions": "checks=read"},
+        ),
         Response(401, {"message": "Bad credentials"}, {}),
         Response(500, {"message": "Internal error"}, {}),
     ],
@@ -169,6 +185,112 @@ def test_check_runs_non_permission_errors_still_raise(response: Response) -> Non
                     200, {"statuses": []}, {}
                 ),
                 f"/repos/simienlabs/app/commits/{SHA}/check-runs?per_page=100": (
+                    response
+                ),
+            }
+        )
+    )
+
+    with pytest.raises(ClientError):
+        provider.list_statuses("simienlabs", "app", SHA)
+
+
+def test_workflow_runs_follows_link_pagination() -> None:
+    page1 = f"/repos/simienlabs/app/actions/runs?head_sha={SHA}&per_page=100"
+    page2 = f"/repos/simienlabs/app/actions/runs?head_sha={SHA}&per_page=100&page=2"
+    provider = GitHubProvider(
+        client=_FakeClient(  # type: ignore[arg-type]
+            {
+                f"/repos/simienlabs/app/commits/{SHA}/status": Response(
+                    200, {"statuses": []}, {}
+                ),
+                f"/repos/simienlabs/app/commits/{SHA}/check-runs?per_page=100": (
+                    _pat_403("checks=read")
+                ),
+                page1: Response(
+                    200,
+                    {
+                        "workflow_runs": [
+                            {
+                                "name": "CI",
+                                "status": "completed",
+                                "conclusion": "success",
+                            }
+                        ]
+                    },
+                    {"link": f'<https://api.github.com{page2}>; rel="next"'},
+                ),
+                page2: Response(
+                    200,
+                    {
+                        "workflow_runs": [
+                            {
+                                "name": "Lint",
+                                "status": "completed",
+                                "conclusion": "success",
+                            }
+                        ]
+                    },
+                    {},
+                ),
+            }
+        )
+    )
+
+    statuses = provider.list_statuses("simienlabs", "app", SHA)
+    assert [(row["context"], row["status"]) for row in statuses] == [
+        ("CI", "success"),
+        ("Lint", "success"),
+    ]
+
+
+def test_workflow_runs_enforces_page_cap() -> None:
+    page1 = f"/repos/simienlabs/app/actions/runs?head_sha={SHA}&per_page=100"
+    page2 = f"/repos/simienlabs/app/actions/runs?head_sha={SHA}&per_page=100&page=2"
+    provider = GitHubProvider(
+        max_pages=1,
+        client=_FakeClient(  # type: ignore[arg-type]
+            {
+                f"/repos/simienlabs/app/commits/{SHA}/status": Response(
+                    200, {"statuses": []}, {}
+                ),
+                f"/repos/simienlabs/app/commits/{SHA}/check-runs?per_page=100": (
+                    _pat_403("checks=read")
+                ),
+                page1: Response(
+                    200,
+                    {"workflow_runs": []},
+                    {"link": f'<https://api.github.com{page2}>; rel="next"'},
+                ),
+            }
+        ),
+    )
+
+    with pytest.raises(PageCapExceeded):
+        provider.list_statuses("simienlabs", "app", SHA)
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        Response(502, {"message": "Bad gateway"}, {}),
+        Response(200, ["not-a-dict"], {}),
+        Response(200, {"workflow_runs": "not-a-list"}, {}),
+    ],
+)
+def test_workflow_runs_rejects_5xx_and_malformed_responses(
+    response: Response,
+) -> None:
+    provider = GitHubProvider(
+        client=_FakeClient(  # type: ignore[arg-type]
+            {
+                f"/repos/simienlabs/app/commits/{SHA}/status": Response(
+                    200, {"statuses": []}, {}
+                ),
+                f"/repos/simienlabs/app/commits/{SHA}/check-runs?per_page=100": (
+                    _pat_403("checks=read")
+                ),
+                f"/repos/simienlabs/app/actions/runs?head_sha={SHA}&per_page=100": (
                     response
                 ),
             }
