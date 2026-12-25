@@ -21,6 +21,18 @@ The owner must approve the first public release.
   - After a Paperclip restart, pausing an agent no longer treats a recent stop request
     as proof that an interrupted run ended. Such runs from before Campo recorded that
     proof count as ended after a day.
+- Add a gated `Architect` role (focused on layout, stack, schema, auth boundaries, and
+  milestone checks rather than routine pull requests) and effort-tiered model defaults
+  to `examples/sandbox/product-team/` and `examples/host/connected-vm.yml`.
+- Show all reasoning-effort levels per model by default in the Priors role benchmark
+  mixes (`config/catalog/role-mixtures.yml`), remove `var=best` from their `builder_url`
+  links, and make `campo advisory priors fetch` pass `default_filters.variants` to
+  Priors.
+- Automatically provision a private per-deployment CA and internal `nginx` TLS proxy
+  (`hermes-tls-proxy`, with no published host ports) on container-mode connected hosts.
+  Configure Paperclip with `NODE_EXTRA_CA_CERTS` so managed `hermes_gateway` agents
+  verify over strict TLS (`https://hermes-tls-proxy:<port>`); set
+  `hermes.internal_tls: false` to opt out.
 - Bundle pinned GitHub CLI (`gh` `2.108.0`) and locked `@paperclipai/mcp-server`
   (`2026.1221.0`) inside the `hermes-managed` container image so fresh connected-host
   deployments need no extra runtime installs or bind mounts.

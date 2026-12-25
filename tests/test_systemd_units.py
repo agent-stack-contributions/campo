@@ -102,3 +102,24 @@ def test_render_unit_rejects_multiline_values(bad_field: str, value: str) -> Non
     call = calls[bad_field]
     with pytest.raises(ValueError, match="single line"):
         call()
+
+
+def test_render_service_quotes_environment_values_safely() -> None:
+    text = render_service(
+        ServiceSpec(
+            description="Quoted env",
+            exec_start="/usr/bin/true",
+            environment=(
+                ("PLAIN", "simple"),
+                ("SPACED", "Jane Doe"),
+                ("SINGLE", "O'Brien"),
+                ("DOUBLE", 'say "hi"'),
+                ("SLASH", r"a\b"),
+            ),
+        )
+    )
+    assert "Environment=PLAIN=simple\n" in text
+    assert 'Environment="SPACED=Jane Doe"\n' in text
+    assert 'Environment="SINGLE=O\'Brien"\n' in text
+    assert 'Environment="DOUBLE=say \\"hi\\""\n' in text
+    assert 'Environment="SLASH=a\\\\b"\n' in text
