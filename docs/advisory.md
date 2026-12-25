@@ -318,10 +318,12 @@ comes from real results. The catalog file records the last coverage check and th
 for each replacement.
 
 Each mix ranks `(model, reasoning_effort)` variants by subscription cost per task rather
-than raw token prices. Open and inspect a mix on Priors through its `builder_url` when
-planning new hires or comparing models. Keep external priors for hiring, tier
-assignment, and model-refresh decisions rather than automatic per-request switching, so
-live per-identity scorecards stay cleanly attributed.
+than raw token prices, and includes all reasoning-effort levels per model by default
+(`default_filters.variants: all`) so operators can compare effort tiers directly against
+cost. Open and inspect a mix on Priors through its `builder_url` when planning new hires
+or comparing models. Keep external priors for hiring, tier assignment, and model-refresh
+decisions rather than automatic per-request switching, so live per-identity scorecards
+stay cleanly attributed.
 
 On connected hosts, operators can grant Lead or Architecture profiles query access to
 the live Priors index through `hermes.profiles[].mcp_servers` (see

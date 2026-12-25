@@ -47,6 +47,7 @@ def test_role_mixtures_cover_expected_roles_weights_and_builder_urls() -> None:
         "product-design",
         "usability-review",
     }
+    assert filters["variants"] == "all"
 
     seen_roles: set[str] = set()
     for mix in mixtures.values():
@@ -58,12 +59,14 @@ def test_role_mixtures_cover_expected_roles_weights_and_builder_urls() -> None:
         assert parsed.netloc == "mypriors.com"
         encoded = parse_qs(parsed.query)["i"][0]
         weight_spec = ",".join(f"{bid}:{w}" for bid, w in mix["weights"].items())
-        expected = (
-            f"{mix['name']}|{weight_spec}"
-            f"|strict={mix['strictness']}"
-            f"|var={filters['variants']}"
-            f"|after={filters['released_after']}"
-        )
+        parts = [f"{mix['name']}", weight_spec, f"strict={mix['strictness']}"]
+        # Priors omits `var` when showing all effort levels and `costbasis` on subscription.
+        if filters["variants"] == "best":
+            parts.append("var=best")
+        parts.append(f"after={filters['released_after']}")
+        if filters["cost_basis"] == "api":
+            parts.append("costbasis=api")
+        expected = "|".join(parts)
         assert encoded == expected
         # Confirm urlencode compatibility with Priors index links.
         assert f"i={quote_plus(expected, safe=':,=')}" in mix["builder_url"]

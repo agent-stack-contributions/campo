@@ -24,7 +24,7 @@ provider: mypriors
 provider_url: https://mypriors.com
 default_filters:
   released_after: "2025-11-24"
-  variants: best
+  variants: all
   cost_basis: subscription
 mixtures:
   engineering:
@@ -142,6 +142,7 @@ def test_fetch_mypriors_normalizes_validates_and_writes_atomically(
     assert calls[0][0] == "/api/tools/data_status"
     assert calls[1][1]["index"]["releasedAfter"] == "2025-11-24"
     assert calls[1][1]["index"]["costBasis"] == "subscription"
+    assert calls[1][1]["efforts"] == "all"
     assert calls[1][1]["top"] == 25
 
     snapshot = priors.load_snapshot(out_path)
@@ -359,3 +360,40 @@ def test_custom_provider_and_validation_errors(
     with pytest.raises(SystemExit) as exc:
         cli.main(["priors", "fetch", "--mixtures", str(_sample_catalog(tmp_path))])
     assert exc.value.code == 1
+
+
+def test_fetch_mypriors_honors_variants_filter_and_rejects_invalid(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    efforts_seen: list[str] = []
+
+    class FakeClient:
+        def __init__(self, origin: str, **kwargs: Any) -> None:
+            pass
+
+        def call(self, path: str, body: Any = None, method: str | None = None) -> Any:
+            if path == "/api/tools/data_status":
+                return {"date": "2026-12-25"}
+            efforts_seen.append(body["efforts"])
+            return {"settings": {"costBasis": body["index"]["costBasis"]}, "rows": []}
+
+    monkeypatch.setattr(priors, "JsonClient", FakeClient)
+    best_path = _sample_catalog(tmp_path)
+    best_path.write_text(
+        best_path.read_text(encoding="utf-8").replace(
+            "variants: all", "variants: best"
+        ),
+        encoding="utf-8",
+    )
+    priors.fetch_snapshot(mixtures_path=best_path, top=5)
+    assert efforts_seen == ["best", "best"]
+
+    bad_path = tmp_path / "bad-variants.yml"
+    bad_path.write_text(
+        best_path.read_text(encoding="utf-8").replace(
+            "variants: best", "variants: invalid"
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match=r"default_filters\.variants"):
+        priors.fetch_snapshot(mixtures_path=bad_path, top=5)
