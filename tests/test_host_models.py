@@ -84,8 +84,12 @@ def test_host_config_supports_models_catalog_default_and_canonical_slugs(
 
 def test_host_example_connected_vm_loads_and_renders(tmp_path: Path) -> None:
     loaded = config.load(REPO_ROOT / "examples" / "host" / "connected-vm.yml")
-    assert loaded.default_model == "codex"
-    assert [p.model_key for p in loaded.hermes.profiles] == ["codex", "claude-opus"]
+    assert loaded.default_model == "codex-medium"
+    assert [p.model_key for p in loaded.hermes.profiles] == [
+        "claude-opus-high",
+        "claude-opus-xhigh",
+        "codex-medium",
+    ]
     overridden = config.HostConfig(
         name=loaded.name,
         state_dir=tmp_path / "rendered",
@@ -101,8 +105,9 @@ def test_host_example_connected_vm_loads_and_renders(tmp_path: Path) -> None:
         overridden, systemd_dir=tmp_path / "systemd", repo_root=REPO_ROOT
     )
     assert Path(rendered["paperclip_compose"]).is_file()
-    assert len(rendered["systemd_units"]) == 2
+    assert len(rendered["systemd_units"]) == 3
     assert (overridden.state_dir / "hermes" / "lead" / "config.yaml").is_file()
+    assert (overridden.state_dir / "hermes" / "architect" / "config.yaml").is_file()
     assert (overridden.state_dir / "hermes" / "reviewer" / "config.yaml").is_file()
     # Verify rendered Hermes config contains the expected provider and model.
     lead_cfg = yaml.safe_load(
@@ -110,5 +115,20 @@ def test_host_example_connected_vm_loads_and_renders(tmp_path: Path) -> None:
             encoding="utf-8"
         )
     )
-    assert lead_cfg["model"]["provider"] == "openai-codex"
-    assert lead_cfg["model"]["default"] == "gpt-5.4"
+    assert lead_cfg["model"]["provider"] == "claude-subscription"
+    assert lead_cfg["model"]["default"] == "claude-opus-5-6"
+    assert lead_cfg["model"]["reasoning_effort"] == "high"
+    arch_cfg = yaml.safe_load(
+        (overridden.state_dir / "hermes" / "architect" / "config.yaml").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert arch_cfg["model"]["reasoning_effort"] == "xhigh"
+    rev_cfg = yaml.safe_load(
+        (overridden.state_dir / "hermes" / "reviewer" / "config.yaml").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert rev_cfg["model"]["provider"] == "openai-codex"
+    assert rev_cfg["model"]["default"] == "gpt-6.3-astra"
+    assert rev_cfg["model"]["reasoning_effort"] == "medium"

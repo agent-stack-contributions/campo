@@ -44,14 +44,25 @@ def test_the_product_team_loads_as_a_complete_seed(monkeypatch):
     assert seed.keys() == {"lead_instructions", "peers"}
     assert seed["lead_instructions"].startswith("You lead delivery.")
     peers = {peer["id"]: peer for peer in seed["peers"]}
-    assert peers.keys() == {"designer", "engineer", "reviewer", "usability-reviewer"}
+    assert peers.keys() == {
+        "architect",
+        "designer",
+        "engineer",
+        "reviewer",
+        "usability-reviewer",
+    }
     for peer in peers.values():
         assert peer["reports_to"] == "lead"
         assert peer["can_hire"] is False
         assert "---" not in peer["instructions"]
+    assert peers["architect"]["role"] == "architecture"
     # A code review sent to the qa pool must not reach the usability reviewer.
     assert peers["reviewer"]["role"] != peers["usability-reviewer"]["role"]
-    assert loaded["agent_models"].keys() == {"reviewer", "usability-reviewer"}
+    assert loaded["agent_models"].keys() == {
+        "architect",
+        "reviewer",
+        "usability-reviewer",
+    }
     # Saved state holds the resolved team, so it no longer needs the package folder.
     assert settings.applied(loaded) == loaded
 

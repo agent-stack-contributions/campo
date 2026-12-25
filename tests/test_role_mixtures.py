@@ -86,7 +86,14 @@ def test_every_product_team_role_has_exactly_one_mixture() -> None:
     # The product team README tells people to run `priors show --role` with these names.
     # A role in two mixtures would print two rankings without saying which one to use.
     mixtures = _load_catalog()["mixtures"].values()
-    for role in ("lead", "designer", "engineering", "reviewer", "usability-reviewer"):
+    for role in (
+        "lead",
+        "architecture",
+        "designer",
+        "engineering",
+        "reviewer",
+        "usability-reviewer",
+    ):
         assert sum(role in mix["roles"] for mix in mixtures) == 1, role
 
 

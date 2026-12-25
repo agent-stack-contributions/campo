@@ -6,6 +6,12 @@ agents:
     role: ceo
     permissions:
       canCreateAgents: false
+  architect:
+    role: cto
+    permissions:
+      canCreateAgents: false
+    metadata:
+      campoRole: architecture
   designer:
     role: designer
     permissions:

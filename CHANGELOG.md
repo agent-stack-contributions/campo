@@ -4,6 +4,10 @@
 
 The owner must approve the first public release.
 
+- Add a gated `Architect` role (focused on layout, stack, schema, auth boundaries, and
+  milestone checks rather than routine pull requests) and effort-tiered model defaults
+  to `examples/sandbox/product-team/` and `examples/host/connected-vm.yml`.
+
 - Automatically provision a private per-deployment CA and internal `nginx` TLS proxy
   (`hermes-tls-proxy`, with no published host ports) on container-mode connected hosts.
   Configure Paperclip with `NODE_EXTRA_CA_CERTS` so managed `hermes_gateway` agents
