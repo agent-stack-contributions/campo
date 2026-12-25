@@ -10,7 +10,12 @@ import re
 from typing import Any
 from urllib.parse import urlsplit
 
-from control_plane.clients.http import ClientError, JsonClient, PageCapExceeded
+from control_plane.clients.http import (
+    ClientError,
+    JsonClient,
+    PageCapExceeded,
+    Response,
+)
 from control_plane.git_provider.protocol import Row
 
 DEFAULT_ORIGIN = "https://api.github.com"
@@ -78,24 +83,58 @@ def normalize_commit_status(raw: Row, sha: str) -> Row:
     }
 
 
+def _map_run_status(raw_status: Any, raw_conclusion: Any) -> str:
+    run_status = str(raw_status or "").lower()
+    conclusion = str(raw_conclusion or "").lower()
+    if run_status != "completed":
+        return "pending"
+    if conclusion in _SUCCESS_CONCLUSIONS:
+        return "success"
+    if conclusion in _FAILURE_CONCLUSIONS:
+        return "failure"
+    return "error"
+
+
 def normalize_check_run(raw: Row, sha: str) -> Row:
     """Map a GitHub Actions / Checks API run onto a canonical commit status row."""
-    run_status = str(raw.get("status") or "").lower()
-    conclusion = str(raw.get("conclusion") or "").lower()
-    if run_status != "completed":
-        mapped = "pending"
-    elif conclusion in _SUCCESS_CONCLUSIONS:
-        mapped = "success"
-    elif conclusion in _FAILURE_CONCLUSIONS:
-        mapped = "failure"
-    else:
-        mapped = "error"
     return {
         "context": raw.get("name"),
-        "status": mapped,
+        "status": _map_run_status(raw.get("status"), raw.get("conclusion")),
         "commit_id": sha,
         "created_at": raw.get("completed_at") or raw.get("started_at"),
     }
+
+
+def normalize_workflow_run(raw: Row, sha: str) -> Row:
+    """Map a GitHub Actions workflow run onto a canonical commit status row."""
+    return {
+        "context": raw.get("name"),
+        "status": _map_run_status(raw.get("status"), raw.get("conclusion")),
+        "commit_id": sha,
+        "created_at": raw.get("updated_at") or raw.get("run_started_at"),
+    }
+
+
+def _is_permission_403(response: Response) -> bool:
+    """Return True only for explicit token-scope HTTP 403s, not SSO/IP/rate errors."""
+    if response.status != 403:
+        return False
+    headers = {key.lower(): str(value) for key, value in response.headers.items()}
+    message = (
+        str(response.data.get("message") or "").lower()
+        if isinstance(response.data, dict)
+        else ""
+    )
+    if (
+        headers.get("x-ratelimit-remaining") == "0"
+        or "retry-after" in headers
+        or "rate limit" in message
+    ):
+        return False
+    return (
+        "not accessible by personal access token" in message
+        or "not accessible by integration" in message
+    )
 
 
 class GitHubProvider:
@@ -148,6 +187,31 @@ class GitHubProvider:
             f"GET {path.split('?')[0]} needs more than {self.max_pages} pages."
         )
 
+    def _paginate_workflow_runs(self, owner: str, repo: str, sha: str) -> list[Row]:
+        path = f"/repos/{owner}/{repo}/actions/runs?head_sha={sha}"
+        next_url: str | None = f"{path}&per_page={DEFAULT_PER_PAGE}"
+        items: list[Row] = []
+        for _ in range(self.max_pages):
+            if next_url is None:
+                return items
+            response = self.client.request("GET", next_url)
+            # Fail closed on HTTP 403/5xx/malformed bodies so unreadable Actions
+            # status can never be masked by a passing legacy commit status.
+            if response.status != 200 or not isinstance(response.data, dict):
+                raise ClientError("GET", next_url, response.status)
+            runs = response.data.get("workflow_runs") or []
+            if not isinstance(runs, list):
+                raise ClientError("GET", next_url, response.status)
+            items.extend(
+                normalize_workflow_run(row, sha)
+                for row in runs
+                if isinstance(row, dict)
+            )
+            next_url = _next_path(response.headers.get("link", ""), self.client.origin)
+            if next_url is None:
+                return items
+        raise PageCapExceeded(f"GET {path} needs more than {self.max_pages} pages.")
+
     def _paginate_check_runs(self, owner: str, repo: str, sha: str) -> list[Row]:
         path = f"/repos/{owner}/{repo}/commits/{sha}/check-runs"
         next_url: str | None = f"{path}?per_page={DEFAULT_PER_PAGE}"
@@ -156,6 +220,17 @@ class GitHubProvider:
             if next_url is None:
                 return items
             response = self.client.request("GET", next_url)
+            # GitHub fine-grained personal access tokens cannot be granted
+            # `checks:read`, so fall back to Actions workflow runs when GitHub
+            # explicitly reports a token-scope refusal. Trade-off: non-Actions
+            # GitHub App check runs are omitted and contexts use workflow names
+            # instead of job-level check names, which breaks repos whose required
+            # checks expect job names or third-party check apps (use a GitHub App
+            # token there). Retest tests/test_git_provider.py,
+            # tests/test_github_check_runs_fallback.py, and
+            # tests/test_delivery_checks.py before changing this workaround.
+            if _is_permission_403(response):
+                return self._paginate_workflow_runs(owner, repo, sha)
             if response.status != 200 or not isinstance(response.data, dict):
                 raise ClientError("GET", next_url, response.status)
             runs = response.data.get("check_runs") or []
