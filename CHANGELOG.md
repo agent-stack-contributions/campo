@@ -13,6 +13,10 @@ The owner must approve the first public release.
   `zulip.proxy_upstream` so container-mode hosts serve a co-located Zulip server's
   public HTTPS hostname on the internal TLS proxy (port `443`) while keeping its
   expected `Host` header.
+- Fix the timers that merge approved pull requests and sync them with Paperclip. They
+  could stay idle after `campo sandbox apply` until the next restart of the VM, although
+  systemd showed them as active. The timers for the scorecard and for pull request sync
+  on a connected host had the same settings.
 - Close gaps in the Paperclip changes that the Campo image adds:
   - An agent can no longer read documents through a task link that it made itself.
     Before, it could name any task in its project as a blocker and read its documents,

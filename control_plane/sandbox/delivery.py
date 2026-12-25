@@ -143,7 +143,7 @@ def units(options: Options) -> dict[str, str]:
     """The oneshot service and the timer that starts it, as systemd reads them.
 
     `Type=oneshot` is what keeps two runs from overlapping: the timer skips an
-    activation while the previous one is still going. `OnBootSec` gives the cycle
+    activation while the previous one is still going. `OnActiveSec` gives the cycle
     its first tick, which `OnUnitActiveSec` alone cannot.
     """
     service = render_service(
@@ -168,10 +168,9 @@ def units(options: Options) -> dict[str, str]:
     timer = render_timer(
         TimerSpec(
             description="Wake the Campo delivery reconciler",
-            on_boot_sec="2min",
+            on_active_sec="2min",
             on_unit_active_sec="2min",
             randomized_delay_sec="20s",
-            persistent=True,
             unit=SERVICE,
         )
     )

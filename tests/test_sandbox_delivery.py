@@ -151,7 +151,10 @@ def test_the_timer_is_armed_with_a_oneshot_and_left_alone_when_unchanged(
     timer = (tmp_path / TIMER).read_text()
     assert "OnUnitActiveSec=2min" in timer
     assert "RandomizedDelaySec=20s" in timer
-    assert "Persistent=true" in timer
+    # With these two, a timer started long after the boot never runs. See TimerSpec.
+    assert "OnActiveSec=2min" in timer
+    assert "OnBootSec" not in timer
+    assert "Persistent" not in timer
     assert f"Unit={SERVICE}" in timer
     assert ["sudo", "systemctl", "daemon-reload"] in calls
     assert ["sudo", "systemctl", "enable", "--now", TIMER] in calls
