@@ -89,9 +89,9 @@ class HermesProfile:  # pylint: disable=too-many-instance-attributes
     instructions: str = ""
     env_file: Path | None = None
     git: GitIdentity | None = None
-    # None defaults to enabled when container mode has github.token_file; set
-    # false explicitly for least-privilege non-coding roles.
-    git_access: bool | None = None
+    # Defaults to False (fail closed) so non-coding profiles never receive the
+    # host GitHub token file; opt in explicitly with `git_access: true`.
+    git_access: bool = False
     mcp_servers: dict[str, McpServerConfig] = field(default_factory=dict)
     zulip: ProfileZulipConfig | None = None
     paperclip: ProfilePaperclipConfig | None = None
@@ -278,7 +278,7 @@ def _parse_profiles(
         raw_git_access = data.get("git_access")
         if raw_git_access is not None and not isinstance(raw_git_access, bool):
             raise ValueError(f"{label}.git_access must be a boolean")
-        git_access: bool | None = raw_git_access
+        git_access = raw_git_access if raw_git_access is not None else False
         model_binding, model_key = _resolve_profile_model(
             data.get("model"), label, models, default_model
         )

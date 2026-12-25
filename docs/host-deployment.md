@@ -123,10 +123,11 @@ without printing secret values.
 Connected hosts don't install Forgejo. Set `git_provider` to `kind: github` (or
 `forgejo` for an existing server) and supply a scoped token via `GITHUB_TOKEN` or a
 `0600` `token_file`. Under `hermes.runtime: container` with `kind: github` and a
-`token_file`, `./campo host apply` mounts the token without write access at
-`/run/secrets/github.token` alongside a `campo-git-askpass` helper and `gh` wrapper so
-agents access private repositories without raw tokens in container environment
-variables. Set `git_access: false` on a profile to opt out for non-coding roles.
+`token_file`, set `git_access: true` on each profile that should access GitHub;
+`./campo host apply` then mounts the token without write access at
+`/run/secrets/github.token` alongside a host-scoped `campo-git-askpass` helper and `gh`
+wrapper so raw tokens stay out of container environment variables. Profiles default to
+`git_access: false` (fail closed).
 
 Live scorecards and pull-request review sync use the same Git host adapter:
 

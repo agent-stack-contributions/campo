@@ -39,6 +39,7 @@ def _host_with_github(tmp_path: Path, *, mode: int = 0o600) -> dict[str, Any]:
                     "role": "engineer",
                     "port": 8642,
                     "model": {"provider": "openai-codex", "name": "gpt-5.4"},
+                    "git_access": True,
                 },
                 {
                     "id": "designer",
@@ -46,7 +47,6 @@ def _host_with_github(tmp_path: Path, *, mode: int = 0o600) -> dict[str, Any]:
                     "role": "designer",
                     "port": 8643,
                     "model": {"provider": "openai-codex", "name": "gpt-5.4"},
-                    "git_access": False,
                 },
             ],
         },
@@ -86,7 +86,9 @@ def test_render_mounts_github_token_ro_and_respects_git_access_opt_out(
 
     des = compose["services"]["hermes-designer"]
     assert token_mount not in des["volumes"]
+    assert bin_mount not in des["volumes"]
     assert "GIT_ASKPASS" not in des["environment"]
+    assert "PATH" not in des["environment"]
 
 
 def test_askpass_and_gh_wrapper_scope_host_and_fail_loudly(tmp_path: Path) -> None:
@@ -127,14 +129,18 @@ def test_askpass_and_gh_wrapper_scope_host_and_fail_loudly(tmp_path: Path) -> No
     )
     assert pw_proc.stdout.strip() == "ghp_unit_test_tok"
 
-    # Non-matching or spoofed host prompts MUST fail without leaking the token.
+    # Non-matching, plaintext HTTP, or embedded-URL spoof prompts MUST fail without leaking the token.
     for spoof in (
         "Password for 'https://evil.example.net':",
         "Password for 'https://evilgithub.com':",
         "Password for 'https://github.com.evil.test':",
         "Password for 'https://evil.test/github.com':",
         "Password for 'https://github.com@evil.test':",
+        "Password for 'http://github.com':",
+        "Password for 'http://evil.test/?next=https://github.com':",
+        "Password for 'https://evil.test/?next=https://github.com':",
         "Password with no url github.com",
+        "Password for https://github.com:",
     ):
         evil_proc = subprocess.run(  # noqa: S603 -- generated askpass script
             [askpass, spoof],

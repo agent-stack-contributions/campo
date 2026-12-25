@@ -30,9 +30,9 @@ The owner must approve the first public release.
   Priors.
 
 - Mount `git_provider.token_file` with no write access alongside `campo-git-askpass` and
-  a `gh` wrapper in container-mode Hermes agents so private GitHub access works without
-  putting raw tokens in container environment variables. Set `git_access: false` per
-  profile to opt out.
+  a `gh` wrapper in container-mode Hermes agents that opt in with `git_access: true`
+  (defaults to `false`, fail closed) so private GitHub access works without putting raw
+  tokens in container environment variables.
 
 - Automatically provision a private per-deployment CA and internal `nginx` TLS proxy
   (`hermes-tls-proxy`, with no published host ports) on container-mode connected hosts.

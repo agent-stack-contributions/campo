@@ -48,7 +48,15 @@ set -eu
 prompt=${{1:-}}
 allowed_host={quoted_host}
 token_file={quoted_token}
-prompt_host=$(printf '%s' "$prompt" | sed -nE 's#.*https://([^/@[:space:]"'"'"']+@)?([^/:[:space:]"'"'"']+).*#\\2#p' | tr '[:upper:]' '[:lower:]')
+first_quoted=$(printf '%s' "$prompt" | sed -nE "s/^[^']*'([^']+)'.*/\\1/p")
+case "$first_quoted" in
+    https://*) ;;
+    *)
+        printf 'campo-git-askpass: refusing credentials for non-HTTPS or unquoted prompt\\n' >&2
+        exit 1
+        ;;
+esac
+prompt_host=$(printf '%s' "$first_quoted" | sed -nE 's#^https://([^/@[:space:]]+@)?([^/:[:space:]]+)(:[0-9]+)?(/.*)?$#\\2#p' | tr '[:upper:]' '[:lower:]')
 if [ -z "$prompt_host" ] || [ "$prompt_host" != "$allowed_host" ]; then
     printf 'campo-git-askpass: refusing credentials for unmatched host prompt\\n' >&2
     exit 1
@@ -151,7 +159,7 @@ def apply_container_git_auth(
     if (
         auth_bin_dir is None
         or not container_git_auth_enabled(config)
-        or profile.git_access is False
+        or not profile.git_access
         or config.git_provider.token_file is None
     ):
         return
@@ -186,10 +194,17 @@ def doctor_container_git_auth(config: HostConfig) -> list[CheckResult]:
     from control_plane.host.render import _profile_host_ids
 
     for profile in config.hermes.profiles:
-        if profile.git_access is False:
+        if not profile.git_access:
             continue
         pdir = config.state_dir / "hermes" / profile.id
         host_ids = _profile_host_ids(pdir)
+        # Fallback UID 10000 matches the `managed` target in
+        # components/agent-runtime/hermes/image/hermes.Dockerfile, which inherits
+        # `hermes:x:10000:10000` from the upstream `nousresearch/hermes-agent` base
+        # image (unlike `standing`, which remaps `hermes` to UID 1000) when the
+        # profile directory does not exist yet. A mismatch prevents Hermes from
+        # reading the 0600 token mount. Verify `id -u hermes` inside the pinned
+        # image before changing this fallback.
         container_uid = host_ids[0] if host_ids is not None else 10000
         if info.st_uid != container_uid:
             checks.append(
@@ -208,7 +223,7 @@ def ensure_auth_scripts_if_needed(config: HostConfig) -> Path | None:
     """Create helper scripts when any container profile enables GitHub access."""
     if not container_git_auth_enabled(config):
         return None
-    if not any(p.git_access is not False for p in config.hermes.profiles):
+    if not any(p.git_access for p in config.hermes.profiles):
         return None
     return write_container_git_auth_scripts(
         config.state_dir,
