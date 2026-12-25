@@ -23,7 +23,9 @@ default_filters:
   # scores, while newer dates drop still-active models. Recheck Priors data_status and
   # model coverage before changing this cutoff or updating builder_url filters.
   released_after: "2025-11-24"
-  variants: best
+  # Keep every reasoning-effort variant visible so operators can compare capability
+  # and subscription cost across effort levels instead of collapsing each model to one.
+  variants: all
   cost_basis: subscription
 
 # Coverage check of 2026-12-24 for the first four mixes, over the 20 best-ranked models
@@ -66,7 +68,7 @@ mixtures:
       vals-programbench-v1:12,arena-agent:12,workability:8,\
       aa-mlcr-aa:8,\
       aa-omniscience-v1-1-software-engineering:8\
-      %7Cstrict=60%7Cvar=best%7Cafter=2025-11-24"
+      %7Cstrict=60%7Cafter=2025-11-24"
 
   architecture-review:
     name: Campo Architecture and Review
@@ -90,7 +92,7 @@ mixtures:
       aa-mlcr-aa:12,\
       vals-programbench-v1:12,arena-agent:12,aa-omniscience-v1-1:10,\
       aa-omniscience-v1-1-software-engineering:10\
-      %7Cstrict=60%7Cvar=best%7Cafter=2025-11-24"
+      %7Cstrict=60%7Cafter=2025-11-24"
 
   ops-enterprise:
     name: Campo Ops and Enterprise
@@ -113,7 +115,7 @@ mixtures:
       aa-automationbench-aa:24,aa-briefcase:16,aa-gdp-pdf:14,\
       aa-gdpval-aa:12,arena-agent:12,aa-terminalbench-v4-1:10,\
       workability:6,aa-omniscience-v1-1:6\
-      %7Cstrict=60%7Cvar=best%7Cafter=2025-11-24"
+      %7Cstrict=60%7Cafter=2025-11-24"
 
   data-science-research:
     name: Campo Data Science and Research
@@ -136,7 +138,7 @@ mixtures:
       aa-terminalbench-science:24,vals-excel-modeling-v1.1:14,aa-hle-diamond:14,\
       aa-critpt-v2-hard:12,aa-frontierphysics:10,aa-omniscience-v1-1-science:10,\
       aa-mlcr-aa:8,aa-gdp-pdf:8\
-      %7Cstrict=55%7Cvar=best%7Cafter=2025-11-24"
+      %7Cstrict=55%7Cafter=2025-11-24"
 
   product-design:
     name: Campo Product Design
@@ -168,7 +170,7 @@ mixtures:
     builder_url: "https://mypriors.com/builder?i=Campo+Product+Design%7C\
       arena-webdev:35,frontier-design:25,vals-vibe-code-v1-1-1:15,\
       arena-agent:15,arena-vision:10\
-      %7Cstrict=60%7Cvar=best%7Cafter=2025-11-24"
+      %7Cstrict=60%7Cafter=2025-11-24"
 
   usability-review:
     name: Campo Usability Review
@@ -202,4 +204,4 @@ mixtures:
     builder_url: "https://mypriors.com/builder?i=Campo+Usability+Review%7C\
       aa-gdp-pdf:20,arena-agent:20,roboflow-visual-reasoning:20,\
       arena-vision:15,aa-omniscience-v1-1:15,humanitys-sixth-sense:10\
-      %7Cstrict=60%7Cvar=best%7Cafter=2025-11-24"
+      %7Cstrict=60%7Cafter=2025-11-24"
