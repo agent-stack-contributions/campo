@@ -286,3 +286,37 @@ def test_run_doctor_reports_target_count_when_repository_omitted(
     assert len(provider_checks) == 1
     assert provider_checks[0].check == "credentials (2 target(s))"
     assert provider_checks[0].ok is True
+
+
+def test_multi_target_host_can_opt_out_with_delivery_disabled(tmp_path: Path) -> None:
+    raw = _base_host(tmp_path)
+    raw["delivery"] = {
+        "enabled": False,
+        "targets": [
+            {"project_id": "proj-a", "repository": "org/repo-a"},
+            {"project_id": "proj-b", "repository": "org/repo-b"},
+        ],
+    }
+    cfg = config.load(_write_yaml(tmp_path / "host.yml", raw))
+
+    assert cfg.delivery.enabled is False
+    assert len(cfg.delivery.targets) == 2
+    assert cfg.scorecard.enabled is False
+
+
+def test_multi_target_host_auto_disables_without_company_id(tmp_path: Path) -> None:
+    raw = _base_host(tmp_path)
+    paperclip = dict(raw["paperclip"])  # type: ignore[call-overload]
+    paperclip.pop("company_id")
+    raw["paperclip"] = paperclip
+    raw["delivery"] = {
+        "targets": [
+            {"project_id": "proj-a", "repository": "org/repo-a"},
+            {"project_id": "proj-b", "repository": "org/repo-b"},
+        ],
+    }
+    cfg = config.load(_write_yaml(tmp_path / "host.yml", raw))
+
+    assert cfg.delivery.enabled is False
+    assert len(cfg.delivery.targets) == 2
+    assert cfg.scorecard.enabled is False

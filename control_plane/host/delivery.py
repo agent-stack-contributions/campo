@@ -124,6 +124,16 @@ def _validate_delivery_target_fields(
         )
 
 
+def _parse_optional_targets(
+    data: dict[str, Any], reviewer_pool: str, lead: str
+) -> tuple[DeliveryTarget, ...]:
+    if "targets" not in data or data["targets"] is None:
+        return ()
+    return parse_delivery_targets(
+        data["targets"], default_reviewer_pool=reviewer_pool, default_lead=lead
+    )
+
+
 def parse_delivery_config(
     raw: Any,
     base_dir: Path,
@@ -152,13 +162,18 @@ def parse_delivery_config(
             "delivery",
         )
     )
+    reviewer_pool = validate_slug(
+        data.get("reviewer_pool", "reviewer"), "delivery.reviewer_pool"
+    )
+    lead = _text(data["lead"], "delivery.lead") if data.get("lead") else ""
+    targets = _parse_optional_targets(data, reviewer_pool, lead)
     # Respect an explicit opt-out before reading or validating placeholder IDs.
     if "enabled" in data:
         enabled = data["enabled"]
         if type(enabled) is not bool:
             raise ValueError("delivery.enabled must be true or false")
         if not enabled:
-            return DeliveryConfig(enabled=False)
+            return DeliveryConfig(enabled=False, targets=targets)
     company_id = (
         _text(data["company_id"], "delivery.company_id")
         if "company_id" in data and data["company_id"] is not None
@@ -169,22 +184,7 @@ def parse_delivery_config(
         if "project_id" in data and data["project_id"] is not None
         else (paperclip.project_id or "")
     )
-    reviewer_pool = validate_slug(
-        data.get("reviewer_pool", "reviewer"), "delivery.reviewer_pool"
-    )
-    lead = _text(data["lead"], "delivery.lead") if data.get("lead") else ""
-    targets = (
-        parse_delivery_targets(
-            data["targets"],
-            default_reviewer_pool=reviewer_pool,
-            default_lead=lead,
-        )
-        if "targets" in data and data["targets"] is not None
-        else ()
-    )
-    # Turn pull-request review sync on automatically when the host already names a
-    # Git repository and Paperclip company/project (or explicit `delivery.targets`);
-    # explicit `enabled: false` opts out.
+    # Auto-enable when Git repo and Paperclip company/project (or targets) are set.
     if "enabled" not in data:
         has_single = bool(git_provider.repository) and bool(project_id)
         enabled = (
@@ -193,7 +193,7 @@ def parse_delivery_config(
             and (bool(targets) or has_single)
         )
         if not enabled:
-            return DeliveryConfig(enabled=False)
+            return DeliveryConfig(enabled=False, targets=targets)
     _validate_delivery_target_fields(
         company_id=company_id,
         project_id=project_id,
