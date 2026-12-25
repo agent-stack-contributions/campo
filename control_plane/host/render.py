@@ -34,6 +34,12 @@ from control_plane.host.hermes_units import (
 from control_plane.host.hermes_units import (
     systemd_unit_name as systemd_unit_name,
 )
+from control_plane.host.internal_tls import (
+    INTERNAL_CA_DIGEST_LABEL,
+    INTERNAL_CA_MOUNT_PATH,
+    ca_cert_digest,
+    render_internal_tls,
+)
 from control_plane.host.paperclip_tools import profile_paperclip_env
 from control_plane.host.practices import compose_soul, write_host_skills
 from control_plane.host.scorecard import (
@@ -80,7 +86,12 @@ def host_network_name(host_name: str) -> str:
     return f"campo-host-{host_name}"
 
 
-def paperclip_compose(config: HostConfig, images: dict[str, str]) -> dict[str, Any]:
+def paperclip_compose(
+    config: HostConfig,
+    images: dict[str, str],
+    *,
+    ca_cert_path: Path | None = None,
+) -> dict[str, Any]:
     """Build Paperclip Docker Compose referencing host.docker.internal for host Hermes."""
     port = config.paperclip.port
     image = config.paperclip.image or images["paperclip"]
@@ -187,6 +198,19 @@ def paperclip_compose(config: HostConfig, images: dict[str, str]) -> dict[str, A
             "default": {},
             "campo_host": {"name": host_network_name(config.name)},
         }
+        if ca_cert_path is not None:
+            server_service["volumes"].append(
+                f"{ca_cert_path}:{INTERNAL_CA_MOUNT_PATH}:ro"
+            )
+            server_service["environment"]["NODE_EXTRA_CA_CERTS"] = (
+                INTERNAL_CA_MOUNT_PATH
+            )
+            # Label forces Docker Compose to recreate Paperclip when ca.crt rotates
+            # because Node reads NODE_EXTRA_CA_CERTS only at process startup.
+            server_service["labels"] = {
+                **server_service.get("labels", {}),
+                INTERNAL_CA_DIGEST_LABEL: ca_cert_digest(ca_cert_path),
+            }
     return compose
 
 
@@ -335,9 +359,16 @@ def render_all(
         f"PAPERCLIP_DB_PASSWORD={db_password}\n"
         f"PAPERCLIP_DATABASE_URL=postgresql://paperclip:{db_password}@db:5432/paperclip\n",
     )
+    tls_compose_path, tls_ca_cert, internal_hermes_urls = render_internal_tls(
+        config, host_network_name(config.name)
+    )
+
     compose_path = paperclip_dir / "compose.yaml"
     compose_path.write_text(
-        yaml.safe_dump(paperclip_compose(config, images), sort_keys=False),
+        yaml.safe_dump(
+            paperclip_compose(config, images, ca_cert_path=tls_ca_cert),
+            sort_keys=False,
+        ),
         encoding="utf-8",
     )
 
@@ -439,5 +470,8 @@ def render_all(
         ),
         "scorecard_units": scorecard_units,
         "web_dir": str(web_dir) if web_dir else None,
+        "tls_compose": str(tls_compose_path) if tls_compose_path else None,
+        "tls_ca_cert": str(tls_ca_cert) if tls_ca_cert else None,
+        "internal_hermes_urls": internal_hermes_urls,
         "images": images,
     }

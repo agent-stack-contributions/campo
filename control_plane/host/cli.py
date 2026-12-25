@@ -31,6 +31,10 @@ from control_plane.host.env_checks import (
 from control_plane.host.env_checks import (
     git_token_present as _git_token_present,
 )
+from control_plane.host.internal_tls import (
+    INTERNAL_TLS_PROXY_HOST,
+    doctor_internal_tls,
+)
 from control_plane.host.paperclip_tools import (
     doctor_paperclip_profiles,
     resolve_tool_preset,
@@ -203,6 +207,7 @@ def run_doctor(config: HostConfig) -> list[CheckResult]:
         if linger_check is not None:
             results.append(linger_check)
     results.extend(doctor_scorecard(config))
+    results.extend(doctor_internal_tls(config))
     return results
 
 
@@ -242,7 +247,10 @@ def _plan_payload(config: HostConfig) -> dict[str, Any]:
                 else None
             ),
             **(
-                {"network": host_network_name(config.name)}
+                {
+                    "network": host_network_name(config.name),
+                    "internal_tls": config.hermes.internal_tls,
+                }
                 if config.hermes.runtime == "container"
                 else {}
             ),
@@ -253,6 +261,12 @@ def _plan_payload(config: HostConfig) -> dict[str, Any]:
                     "role": p.role,
                     "port": p.port,
                     "model": f"{p.model.provider}/{p.model.name}",
+                    **(
+                        {"internal_url": f"https://{INTERNAL_TLS_PROXY_HOST}:{p.port}"}
+                        if config.hermes.runtime == "container"
+                        and config.hermes.internal_tls
+                        else {}
+                    ),
                     **({"model_key": p.model_key} if p.model_key is not None else {}),
                     **(
                         {
@@ -329,6 +343,19 @@ def _apply_live(config: HostConfig, rendered: dict[str, Any]) -> None:
                 "compose",
                 "-f",
                 rendered["hermes_compose"],
+                "up",
+                "-d",
+                "--wait",
+            ],
+            check=True,
+        )
+    if rendered.get("tls_compose"):
+        subprocess.run(  # noqa: S603 -- fixed docker compose command
+            [
+                docker,
+                "compose",
+                "-f",
+                rendered["tls_compose"],
                 "up",
                 "-d",
                 "--wait",
