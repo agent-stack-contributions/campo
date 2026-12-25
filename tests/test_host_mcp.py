@@ -132,3 +132,166 @@ def test_host_profile_mcp_servers_reject_invalid_entries(
     raw["hermes"]["profiles"][0]["mcp_servers"] = bad_mcp
     with pytest.raises(ValueError, match=match):
         config.load(_write_yaml(tmp_path / "bad-mcp.yml", raw))
+
+
+def test_container_runtime_allows_internal_service_mcp_with_env_headers(
+    tmp_path: Path,
+) -> None:
+    raw = _sample_host(tmp_path)
+    raw["hermes"]["runtime"] = "container"
+    raw["hermes"]["profiles"][0]["mcp_servers"] = {
+        "gdrive": {
+            "url": "http://gdrive-mcp:8055/mcp",
+            "headers": {"Authorization": "Bearer ${GDRIVE_MCP_TOKEN}"},
+            "tools": {
+                "include": ["drive_list_drives", "drive_search", "drive_read_file"],
+                "resources": False,
+                "prompts": False,
+            },
+        }
+    }
+    cfg = config.load(_write_yaml(tmp_path / "container-mcp.yml", raw))
+    render.render_all(cfg, systemd_dir=tmp_path / "systemd", repo_root=REPO_ROOT)
+
+    lead_cfg = yaml.safe_load(
+        (cfg.state_dir / "hermes" / "lead" / "config.yaml").read_text(encoding="utf-8")
+    )
+    assert lead_cfg["mcp_servers"]["gdrive"] == {
+        "url": "http://gdrive-mcp:8055/mcp",
+        "headers": {"Authorization": "Bearer ${GDRIVE_MCP_TOKEN}"},
+        "tools": {
+            "include": ["drive_list_drives", "drive_search", "drive_read_file"],
+            "resources": False,
+            "prompts": False,
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    ("runtime", "bad_mcp", "match"),
+    [
+        (
+            "host",
+            {"gdrive": {"url": "http://gdrive-mcp:8055/mcp"}},
+            "loopback host",
+        ),
+        (
+            "container",
+            {"remote": {"url": "http://example.com/mcp"}},
+            "single-label internal service name",
+        ),
+        (
+            "container",
+            {
+                "gdrive": {
+                    "url": "http://gdrive-mcp:8055/mcp",
+                    "headers": {"Authorization": "Bearer raw-literal-secret"},
+                }
+            },
+            r"\$\{ENV_VAR\}",
+        ),
+        (
+            "container",
+            {
+                "gdrive": {
+                    "url": "http://gdrive-mcp:8055/mcp",
+                    "headers": {"X-API-Key": "raw-literal-key"},
+                }
+            },
+            r"\$\{ENV_VAR\}",
+        ),
+        (
+            "container",
+            {"numeric": {"url": "http://134744072:8055/mcp"}},
+            "single-label internal service name",
+        ),
+        (
+            "container",
+            {"hex": {"url": "http://0xa9fea9fe:8055/mcp"}},
+            "single-label internal service name",
+        ),
+        (
+            "container",
+            {"octal": {"url": "http://017700000001:8055/mcp"}},
+            "single-label internal service name",
+        ),
+        (
+            "container",
+            {"trailing": {"url": "http://gdrive-mcp-:8055/mcp"}},
+            "single-label internal service name",
+        ),
+        (
+            "container",
+            {"gdrive": {"url": "http://gdrive-mcp:8055/mcp", "headers": {}}},
+            "non-empty mapping",
+        ),
+        (
+            "container",
+            {
+                "gdrive": {
+                    "url": "http://gdrive-mcp:8055/mcp",
+                    "headers": {"Bad Header": "ok"},
+                }
+            },
+            "valid HTTP header name",
+        ),
+        (
+            "container",
+            {
+                "gdrive": {
+                    "url": "http://gdrive-mcp:8055/mcp",
+                    "headers": {"Bad\x07Name": "ok"},
+                }
+            },
+            "valid HTTP header name",
+        ),
+        (
+            "container",
+            {
+                "gdrive": {
+                    "url": "http://gdrive-mcp:8055/mcp",
+                    "headers": {"X-Trace": "ok\x07value"},
+                }
+            },
+            "control characters",
+        ),
+        (
+            "container",
+            {
+                "gdrive": {
+                    "url": "http://gdrive-mcp:8055/mcp",
+                    "headers": {"X-Trace": "ok\x7fvalue"},
+                }
+            },
+            "control characters",
+        ),
+        (
+            "container",
+            {
+                "gdrive": {
+                    "url": "http://gdrive-mcp:8055/mcp",
+                    "headers": {"X-Trace": "one", "x-trace": "two"},
+                }
+            },
+            "duplicate header name",
+        ),
+        (
+            "container",
+            {
+                "gdrive": {
+                    "url": "http://gdrive-mcp:8055/mcp",
+                    "headers": {"X-Trace": "one", " X-Trace ": "two"},
+                }
+            },
+            "duplicate header name",
+        ),
+    ],
+)
+def test_internal_mcp_and_header_validation_fail_closed(
+    tmp_path: Path, runtime: str, bad_mcp: Any, match: str
+) -> None:
+    raw = _sample_host(tmp_path)
+    raw["hermes"]["runtime"] = runtime
+    raw["hermes"]["profiles"][0]["mcp_servers"] = bad_mcp
+    with pytest.raises(ValueError, match=match):
+        config.load(_write_yaml(tmp_path / "bad-internal-mcp.yml", raw))

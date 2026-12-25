@@ -240,6 +240,8 @@ def _parse_profiles(
     base_dir: Path,
     models: dict[str, ModelBinding],
     default_model: str | None,
+    *,
+    runtime: str = "host",
 ) -> tuple[HermesProfile, ...]:
     if not isinstance(raw, list) or not raw:
         raise ValueError("hermes.profiles must be a non-empty list")
@@ -277,15 +279,15 @@ def _parse_profiles(
         instructions = data.get("instructions", "")
         if not isinstance(instructions, str):
             raise ValueError(f"{label}.instructions must be a string")
-        env_file = _opt_path(data, "env_file", base_dir, label)
-        raw_git_access = data.get("git_access")
-        if raw_git_access is not None and not isinstance(raw_git_access, bool):
+        git_access = False if data.get("git_access") is None else data["git_access"]
+        if type(git_access) is not bool:
             raise ValueError(f"{label}.git_access must be a boolean")
-        git_access = raw_git_access if raw_git_access is not None else False
         model_binding, model_key = _resolve_profile_model(
             data.get("model"), label, models, default_model
         )
-        mcp_servers = parse_mcp_servers(data.get("mcp_servers"), f"{label}.mcp_servers")
+        mcp_servers = parse_mcp_servers(
+            data.get("mcp_servers"), f"{label}.mcp_servers", runtime=runtime
+        )
         profile_paperclip = parse_profile_paperclip(
             data.get("paperclip"), f"{label}.paperclip"
         )
@@ -307,7 +309,7 @@ def _parse_profiles(
                 model=model_binding,
                 model_key=model_key,
                 instructions=instructions.strip(),
-                env_file=env_file,
+                env_file=_opt_path(data, "env_file", base_dir, label),
                 git=_parse_profile_git(data.get("git"), f"{label}.git"),
                 git_access=git_access,
                 mcp_servers=mcp_servers,
@@ -352,15 +354,16 @@ def _parse_hermes(
     include_rules = data.get("include_campo_rules", True)
     if type(include_rules) is not bool:
         raise ValueError("hermes.include_campo_rules must be true or false")
-    internal_tls_default = runtime == "container"
-    internal_tls = data.get("internal_tls", internal_tls_default)
+    internal_tls = data.get("internal_tls", runtime == "container")
     if type(internal_tls) is not bool:
         raise ValueError("hermes.internal_tls must be true or false")
     if "internal_tls" in data and internal_tls and runtime != "container":
         raise ValueError(
             "hermes.internal_tls is only supported when hermes.runtime is container"
         )
-    profiles = _parse_profiles(data.get("profiles"), base_dir, models, default_model)
+    profiles = _parse_profiles(
+        data.get("profiles"), base_dir, models, default_model, runtime=runtime
+    )
     return HermesConfig(
         runtime=runtime,
         executable=executable,

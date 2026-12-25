@@ -2,15 +2,34 @@
 
 from __future__ import annotations
 
+import re
+import socket
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlparse
 
 from control_plane.common.constants import validate_slug
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
-SERVER_KEYS = frozenset({"url", "tools"})
+# Single-label DNS hostnames match Docker Compose service aliases on the private
+# `campo_host` network (for example, `gdrive-mcp` or `paperclip`), never public domains
+# or trailing-hyphen/numeric IPv4 literals.
+_INTERNAL_SERVICE_HOST = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+# RFC 7230 HTTP header field-name token characters (no whitespace, colons, or CTLs).
+_HTTP_TOKEN = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
+# Pinned Hermes (`tools/mcp_tool_config.py`) expands `${VAR}` references in
+# `mcp_servers.<name>.headers` at runtime from the profile's 0600 `env_file`,
+# keeping credentials out of rendered `config.yaml`. Changing this placeholder
+# syntax breaks Hermes expansion and leaks or drops auth headers; re-verify
+# `tools/mcp_tool_config.py` before altering it.
+_ENV_VAR_REF = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}")
+# Substring matching intentionally over-matches custom `*-Token`/`*-Key` headers
+# to fail closed against inline credentials in YAML. The trade-off is that a
+# non-secret header containing one of these substrings must also use `${ENV_VAR}`.
+# Verify Hermes header redaction rules before narrowing this list.
+_SENSITIVE_HEADER_SUBSTRINGS = ("authorization", "cookie", "token", "secret", "key")
+SERVER_KEYS = frozenset({"url", "tools", "headers"})
 TOOL_KEYS = frozenset({"include", "exclude", "resources", "prompts"})
 
 
@@ -26,10 +45,11 @@ class McpToolsFilter:
 
 @dataclass(frozen=True)
 class McpServerConfig:
-    """Declarative remote or local HTTP MCP endpoint attached to a Hermes profile."""
+    """Declarative remote or internal HTTP MCP endpoint attached to a Hermes profile."""
 
     url: str
     tools: McpToolsFilter | None = None
+    headers: dict[str, str] = field(default_factory=dict)
 
 
 def _mapping(value: Any, allowed: frozenset[str], label: str) -> dict[str, Any]:
@@ -41,7 +61,22 @@ def _mapping(value: Any, allowed: frozenset[str], label: str) -> dict[str, Any]:
     return value
 
 
-def _validate_url(value: Any, label: str) -> str:
+def _is_internal_service_host(hostname: str) -> bool:
+    if not _INTERNAL_SERVICE_HOST.fullmatch(hostname):
+        return False
+    # Standard resolvers treat decimal, octal, or 0x-hex single-label numbers as
+    # IPv4 literals (for example, `134744072` or `0xa9fea9fe`), which would bypass
+    # the plain-HTTP restriction for public or link-local addresses.
+    if hostname.isdigit() or hostname.startswith("0x"):
+        return False
+    try:
+        socket.inet_aton(hostname)
+    except OSError:
+        return True
+    return False
+
+
+def _validate_url(value: Any, label: str, *, runtime: str = "host") -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{label}.url must be a non-empty URL")
     cleaned = value.strip()
@@ -50,15 +85,57 @@ def _validate_url(value: Any, label: str) -> str:
     parsed = urlparse(cleaned)
     if parsed.username is not None or parsed.password is not None:
         raise ValueError(f"{label}.url must not embed credentials")
-    # Restrict plain HTTP to loopback listeners so remote MCP calls stay encrypted;
-    # keep non-HTTPS remote endpoints blocked unless transport security is explicitly waived.
-    if parsed.scheme == "https" and parsed.hostname:
+    hostname = (parsed.hostname or "").lower()
+    # Restrict plain HTTP to loopback listeners (and single-label private Docker
+    # service names in container mode) so remote MCP calls stay encrypted over HTTPS.
+    if parsed.scheme == "https" and hostname:
         return cleaned
-    if parsed.scheme == "http" and (parsed.hostname or "").lower() in LOOPBACK_HOSTS:
+    if parsed.scheme == "http" and hostname in LOOPBACK_HOSTS:
         return cleaned
-    raise ValueError(
-        f"{label}.url must use https:// (or http:// only on a loopback host)"
+    if (
+        parsed.scheme == "http"
+        and runtime == "container"
+        and _is_internal_service_host(hostname)
+    ):
+        return cleaned
+    allowed = (
+        "https:// (or http:// on loopback or a single-label internal service name)"
+        if runtime == "container"
+        else "https:// (or http:// only on a loopback host)"
     )
+    raise ValueError(f"{label}.url must use {allowed}")
+
+
+def _parse_headers(raw: Any, label: str) -> dict[str, str]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict) or not raw:
+        raise ValueError(f"{label} must be a non-empty mapping")
+    headers: dict[str, str] = {}
+    seen_lower: set[str] = set()
+    for raw_key, raw_value in raw.items():
+        if not isinstance(raw_key, str) or not raw_key.strip():
+            raise ValueError(f"{label} keys must be non-empty strings")
+        key = raw_key.strip()
+        if not _HTTP_TOKEN.fullmatch(key):
+            raise ValueError(f"{label}.{key} is not a valid HTTP header name")
+        lower_key = key.lower()
+        if lower_key in seen_lower:
+            raise ValueError(f"{label} contains duplicate header name: {key}")
+        seen_lower.add(lower_key)
+        if not isinstance(raw_value, str) or not raw_value.strip():
+            raise ValueError(f"{label}.{key} must be a non-empty string")
+        value = raw_value.strip()
+        if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
+            raise ValueError(f"{label}.{key} must not contain control characters")
+        if any(
+            token in lower_key for token in _SENSITIVE_HEADER_SUBSTRINGS
+        ) and not _ENV_VAR_REF.search(value):
+            raise ValueError(
+                f"{label}.{key} must reference an ${{ENV_VAR}} placeholder instead of a literal secret"
+            )
+        headers[key] = value
+    return headers
 
 
 def _tool_list(raw: Any, label: str) -> tuple[str, ...]:
@@ -105,7 +182,9 @@ def _parse_tools(raw: Any, label: str) -> McpToolsFilter | None:
     )
 
 
-def parse_mcp_servers(raw: Any, label: str) -> dict[str, McpServerConfig]:
+def parse_mcp_servers(
+    raw: Any, label: str, *, runtime: str = "host"
+) -> dict[str, McpServerConfig]:
     """Validate optional `mcp_servers` mapping on a connected-host Hermes profile."""
     if raw is None:
         return {}
@@ -116,9 +195,10 @@ def parse_mcp_servers(raw: Any, label: str) -> dict[str, McpServerConfig]:
         name = validate_slug(raw_name, f"{label} key")
         item_label = f"{label}.{name}"
         data = _mapping(entry, SERVER_KEYS, item_label)
-        url = _validate_url(data.get("url"), item_label)
+        url = _validate_url(data.get("url"), item_label, runtime=runtime)
         tools = _parse_tools(data.get("tools"), f"{item_label}.tools")
-        parsed[name] = McpServerConfig(url=url, tools=tools)
+        headers = _parse_headers(data.get("headers"), f"{item_label}.headers")
+        parsed[name] = McpServerConfig(url=url, tools=tools, headers=headers)
     return parsed
 
 
@@ -127,6 +207,8 @@ def render_mcp_servers(servers: Mapping[str, McpServerConfig]) -> dict[str, Any]
     rendered: dict[str, Any] = {}
     for name, server in servers.items():
         entry: dict[str, Any] = {"url": server.url}
+        if server.headers:
+            entry["headers"] = dict(server.headers)
         if server.tools is not None:
             tools_cfg: dict[str, Any] = {}
             if server.tools.include:
