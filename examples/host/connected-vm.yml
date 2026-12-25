@@ -15,29 +15,28 @@ name: dev-vm
 
 # Named model bindings shared across profiles (same `models:` catalog pattern
 # as sandbox YAML). Reserve high reasoning effort for rare, high-leverage decisions
-# (architecture, stack, schema, trust boundaries); everyday coordination, coding, and
-# routine PR review use lighter effort tiers to save subscription quota.
+# (architecture, stack, schema, trust boundaries); raise it to `xhigh` when your
+# connected model supports that tier. Everyday coordination and routine PR reviews
+# use `medium` effort to save subscription quota.
 models:
-  claude-opus-xhigh:
+  claude-architect:
     # Use `claude-subscription-directsdk-experimental` with `CLAUDE_CODE_OAUTH_TOKEN`
     # in the profile's 0600 `env_file` when running `hermes.runtime: container`.
     provider: claude-subscription
-    name: claude-opus-5-6
-    reasoning_effort: xhigh
-  claude-opus-high:
-    provider: claude-subscription
-    name: claude-opus-5-6
+    name: your-architect-model
     reasoning_effort: high
-  claude-sonnet-low:
+  claude-lead:
     provider: claude-subscription
-    name: claude-sonnet-5-6
-    reasoning_effort: low
-  codex-medium:
+    name: your-lead-model
+    reasoning_effort: medium
+  codex-reviewer:
     provider: openai-codex
-    name: gpt-6.3-astra
+    name: your-reviewing-model
     reasoning_effort: medium
 
-default_model: codex-medium
+# Default to a non-reviewer provider so profiles omitting `model:` keep
+# cross-provider review independence against `reviewer`.
+default_model: claude-lead
 
 paperclip:
   port: 3100
@@ -69,7 +68,7 @@ hermes:
       name: Lead Engineer
       role: lead
       port: 8642
-      model: claude-opus-high
+      model: claude-lead
       instructions: >-
         Break goals into clear Paperclip tasks, involve the Architect for kickoff
         layout, stack, schema, and auth decisions, and send routine pull requests
@@ -105,7 +104,7 @@ hermes:
       name: Architect
       role: architecture
       port: 8643
-      model: claude-opus-xhigh
+      model: claude-architect
       instructions: >-
         Own repository layout, tech stack and library choices (preferring existing
         proven libraries), data model and schema, auth and trust boundaries, and short
@@ -116,7 +115,7 @@ hermes:
       name: Independent Reviewer
       role: reviewer
       port: 8644
-      model: codex-medium
+      model: codex-reviewer
       instructions: >-
         Review pull requests against repository standards, check tests and security
         boundaries, and request changes when evidence is incomplete.

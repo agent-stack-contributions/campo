@@ -84,11 +84,11 @@ def test_host_config_supports_models_catalog_default_and_canonical_slugs(
 
 def test_host_example_connected_vm_loads_and_renders(tmp_path: Path) -> None:
     loaded = config.load(REPO_ROOT / "examples" / "host" / "connected-vm.yml")
-    assert loaded.default_model == "codex-medium"
+    assert loaded.default_model == "claude-lead"
     assert [p.model_key for p in loaded.hermes.profiles] == [
-        "claude-opus-high",
-        "claude-opus-xhigh",
-        "codex-medium",
+        "claude-lead",
+        "claude-architect",
+        "codex-reviewer",
     ]
     overridden = config.HostConfig(
         name=loaded.name,
@@ -116,19 +116,20 @@ def test_host_example_connected_vm_loads_and_renders(tmp_path: Path) -> None:
         )
     )
     assert lead_cfg["model"]["provider"] == "claude-subscription"
-    assert lead_cfg["model"]["default"] == "claude-opus-5-6"
-    assert lead_cfg["model"]["reasoning_effort"] == "high"
+    assert lead_cfg["model"]["default"] == "your-lead-model"
+    assert lead_cfg["model"]["reasoning_effort"] == "medium"
     arch_cfg = yaml.safe_load(
         (overridden.state_dir / "hermes" / "architect" / "config.yaml").read_text(
             encoding="utf-8"
         )
     )
-    assert arch_cfg["model"]["reasoning_effort"] == "xhigh"
+    assert arch_cfg["model"]["default"] == "your-architect-model"
+    assert arch_cfg["model"]["reasoning_effort"] == "high"
     rev_cfg = yaml.safe_load(
         (overridden.state_dir / "hermes" / "reviewer" / "config.yaml").read_text(
             encoding="utf-8"
         )
     )
     assert rev_cfg["model"]["provider"] == "openai-codex"
-    assert rev_cfg["model"]["default"] == "gpt-6.3-astra"
+    assert rev_cfg["model"]["default"] == "your-reviewing-model"
     assert rev_cfg["model"]["reasoning_effort"] == "medium"
