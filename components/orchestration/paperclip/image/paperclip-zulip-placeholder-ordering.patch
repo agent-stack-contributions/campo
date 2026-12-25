@@ -1,16 +1,19 @@
 diff --git a/server/src/services/chat-channels.ts b/server/src/services/chat-channels.ts
-index 5cb8604..4d46d5f 100644
+index 5cb8604..c8e39ca 100644
 --- a/server/src/services/chat-channels.ts
 +++ b/server/src/services/chat-channels.ts
-@@ -2,6 +2,7 @@ import { dueChatAction, nextChatActionAt, SLACK_COMMAND_POST_STALE_MS, SLACK_COM
+@@ -2,6 +2,10 @@ import { dueChatAction, nextChatActionAt, SLACK_COMMAND_POST_STALE_MS, SLACK_COM
  import type { ScheduledChatAction } from "./chat-work-notifications.js";
  import { notifyChatDeliveryWork, notifyChatPublicationWork, notifyChatEndpointWork, notifyChatActionWork, notifyChatVerificationWork } from "./chat-work-notifications.js";
  import { isSameZulipSite, prepareZulipInventory, verifyZulipCredentials } from "./zulip/credentials.js";
-+import { replaceZulipPlaceholder } from "./zulip/placeholder.js";
++import {
++  isZulipDeleteRejectionError,
++  replaceZulipPlaceholder,
++} from "./zulip/placeholder.js";
  import { handleZulipFatalError } from "./zulip/receiver.js";
  import { syncSpekoVoiceTools } from "./voice/speko-agent-tools.js";
  import { configureSpekoSessionTools } from "./voice/speko-tool-setup.js";
-@@ -797,7 +798,7 @@ const CAPABILITIES: Record<ChatProvider, ChatAdapterCapabilities> = {
+@@ -797,7 +801,7 @@ const CAPABILITIES: Record<ChatProvider, ChatAdapterCapabilities> = {
      directMessages: true,
      nativeStreaming: false,
      messageEdits: true,
@@ -19,7 +22,7 @@ index 5cb8604..4d46d5f 100644
      reactions: true,
      files: false,
      cards: false,
-@@ -1994,7 +1995,10 @@ async function attemptProviderPublication<T>(
+@@ -1994,7 +1998,10 @@ async function attemptProviderPublication<T>(
    return await send();
  }
  
@@ -31,7 +34,7 @@ index 5cb8604..4d46d5f 100644
  
  async function editOrPostProviderPublication<T>(
    edit: () => Promise<T>,
-@@ -34471,16 +34475,46 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -34471,16 +34478,47 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
      }
      return await attemptProviderPublication(async () =>
        input.replaceProviderMessageId
@@ -51,6 +54,7 @@ index 5cb8604..4d46d5f 100644
 +              isResourceUnavailableError: (error) =>
 +                classifyChatPublicationError(error, 1).kind ===
 +                "resource_unavailable",
++              isNonRetryableDeleteRejection: isZulipDeleteRejectionError,
 +              deletePlaceholder: () =>
 +                thread.adapter.deleteMessage(
 +                  thread.id,
@@ -88,7 +92,7 @@ index 5cb8604..4d46d5f 100644
          : await thread.post({ markdown: text }),
      );
    }
-@@ -38574,7 +38608,8 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -38574,7 +38612,8 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
                    }
                    if (
                      replaceProviderMessageId &&
@@ -98,7 +102,7 @@ index 5cb8604..4d46d5f 100644
                    ) {
                      await tx
                        .update(chatPublications)
-@@ -38597,23 +38632,25 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -38597,23 +38636,25 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
                            eq(chatPublications.state, "published"),
                          ),
                        );
@@ -180,18 +184,78 @@ index 3629326..082c553 100644
      emojiName: string,
 diff --git a/server/src/services/zulip/placeholder.ts b/server/src/services/zulip/placeholder.ts
 new file mode 100644
-index 0000000..b593d59
+index 0000000..e2f259d
 --- /dev/null
 +++ b/server/src/services/zulip/placeholder.ts
-@@ -0,0 +1,42 @@
+@@ -0,0 +1,105 @@
 +export interface ReplaceZulipPlaceholderInput<T> {
 +  isProgressUpdate: boolean;
 +  isResourceUnavailableError: (error: unknown) => boolean;
++  isNonRetryableDeleteRejection: (error: unknown) => boolean;
 +  deletePlaceholder: () => Promise<void>;
 +  editOrPost: () => Promise<T>;
 +  postFinal: () => Promise<T>;
 +  beforeDeletePost?: () => Promise<void>;
 +  onPlaceholderDeleted?: () => void;
++}
++
++const ZULIP_DELETE_REJECTION_RE =
++  /(permission to delete|time limit for deleting)/i;
++
++function errorRecords(error: unknown): Record<string, unknown>[] {
++  const out: Record<string, unknown>[] = [];
++  const seen = new Set<unknown>();
++  let current: unknown = error;
++  for (let depth = 0; depth < 5 && current && typeof current === "object"; depth += 1) {
++    if (seen.has(current)) break;
++    seen.add(current);
++    const rec = current as Record<string, unknown>;
++    out.push(rec);
++    current = rec.cause;
++  }
++  return out;
++}
++
++/**
++ * Detect a definite Zulip rejection caused by delete permissions or an expired
++ * delete window (`zerver/openapi/zulip.yaml`: HTTP 400 `BAD_REQUEST` with the
++ * documented message). Only these non-retryable rejections may fall back to
++ * editing the placeholder in place; 401, 403, 429, 5xx, timeouts, and network
++ * errors must rethrow so Paperclip retries cleanly without editing out of order
++ * or skipping `supersededByProviderMessageId` updates after a server-side delete.
++ */
++export function isZulipDeleteRejectionError(error: unknown): boolean {
++  return errorRecords(error).some((value) => {
++    const name = typeof value.name === "string" ? value.name : "";
++    const adapter =
++      typeof value.adapter === "string" ? value.adapter.toLowerCase() : "";
++    if (name !== "ZulipApiError" && adapter !== "zulip") return false;
++    const response =
++      value.response && typeof value.response === "object"
++        ? (value.response as Record<string, unknown>)
++        : null;
++    const details =
++      value.details && typeof value.details === "object"
++        ? (value.details as Record<string, unknown>)
++        : null;
++    const status =
++      typeof value.status === "number"
++        ? value.status
++        : typeof value.statusCode === "number"
++          ? value.statusCode
++          : typeof response?.status === "number"
++            ? response.status
++            : typeof details?.providerStatus === "number"
++              ? details.providerStatus
++              : null;
++    const code = typeof value.code === "string" ? value.code : "";
++    const message = typeof value.message === "string" ? value.message : "";
++    return (
++      status === 400 &&
++      code === "BAD_REQUEST" &&
++      ZULIP_DELETE_REJECTION_RE.test(message)
++    );
++  });
 +}
 +
 +/**
@@ -203,10 +267,10 @@ index 0000000..b593d59
 + * - Non-progress final replies delete the placeholder *before* posting a fresh
 + *   message at finish time. Deleting first prevents duplicate replies on retry
 + *   and eliminates stranded "X is working..." placeholders.
-+ * - If deletion fails for any reason other than already-deleted (404/410) —
-+ *   for example when a realm restricts deletions or the delete window passed —
-+ *   fall back to `editOrPost`, which reuses Paperclip's existing edit-window
-+ *   fallback and rethrows ambiguous transport errors without duplicating.
++ * - Already-deleted placeholders (404/410) proceed straight to posting.
++ * - Only non-retryable delete rejections (permission or delete-window failures)
++ *   fall back to `editOrPost`; transient or ambiguous errors (429, 5xx,
++ *   timeouts, auth failures) rethrow so retries run cleanly.
 + */
 +export async function replaceZulipPlaceholder<T>(
 +  input: ReplaceZulipPlaceholderInput<T>,
@@ -218,8 +282,11 @@ index 0000000..b593d59
 +  try {
 +    await input.deletePlaceholder();
 +  } catch (error) {
-+    if (!input.isResourceUnavailableError(error)) {
++    if (input.isNonRetryableDeleteRejection(error)) {
 +      return await input.editOrPost();
++    }
++    if (!input.isResourceUnavailableError(error)) {
++      throw error;
 +    }
 +  }
 +  const result = await input.postFinal();

@@ -96,6 +96,7 @@ def test_zulip_client_adapter_and_chat_channels_wiring() -> None:
     assert "Invalid Zulip message ID for delete" in patch
     assert "messageDeletes: true," in patch
     assert "replaceZulipPlaceholder({" in patch
+    assert "isNonRetryableDeleteRejection: isZulipDeleteRejectionError" in patch
     assert 'fallbackState.reason === "placeholder_deleted"' in patch
     assert 'action: "chat.publication_edit_window_superseded"' in patch
 
@@ -107,8 +108,25 @@ def test_replace_zulip_placeholder_behavior() -> None:
         "server/src/services/zulip/placeholder.ts",
     )
     script = """
-const { replaceZulipPlaceholder } = await import(urls["placeholder.ts"]);
+const { isZulipDeleteRejectionError, replaceZulipPlaceholder } = await import(urls["placeholder.ts"]);
 const cases = {};
+
+function zulipErr(status, code, message) {
+  return Object.assign(new Error(message), { name: "ZulipApiError", status, code });
+}
+
+// Classifier checks
+cases.classifier = {
+  perm: isZulipDeleteRejectionError(zulipErr(400, "BAD_REQUEST", "You don't have permission to delete this message")),
+  window: isZulipDeleteRejectionError(zulipErr(400, "BAD_REQUEST", "The time limit for deleting this message has passed")),
+  other400: isZulipDeleteRejectionError(zulipErr(400, "BAD_REQUEST", "Invalid message id")),
+  rate429: isZulipDeleteRejectionError(zulipErr(429, "RATE_LIMIT_HIT", "Rate limit exceeded")),
+  auth401: isZulipDeleteRejectionError(zulipErr(401, "UNAUTHORIZED", "Invalid API key")),
+  auth403: isZulipDeleteRejectionError(zulipErr(403, "BAD_REQUEST", "You don't have permission to delete this message")),
+  srv503: isZulipDeleteRejectionError(zulipErr(503, "INTERNAL", "Service unavailable")),
+  nonZulip: isZulipDeleteRejectionError(Object.assign(new Error("permission to delete"), { name: "Error", status: 400, code: "BAD_REQUEST" })),
+  wrapped: isZulipDeleteRejectionError(new Error("outer", { cause: zulipErr(400, "BAD_REQUEST", "The time limit for deleting this message has passed") })),
+};
 
 // 1. Non-progress reply deletes placeholder before posting and marks deleted.
 {
@@ -116,6 +134,7 @@ const cases = {};
   const res = await replaceZulipPlaceholder({
     isProgressUpdate: false,
     isResourceUnavailableError: () => false,
+    isNonRetryableDeleteRejection: isZulipDeleteRejectionError,
     beforeDeletePost: async () => { events.push("before"); },
     deletePlaceholder: async () => { events.push("delete"); },
     editOrPost: async () => { events.push("editOrPost"); return { id: "edited" }; },
@@ -133,6 +152,7 @@ const cases = {};
     await replaceZulipPlaceholder({
       isProgressUpdate: false,
       isResourceUnavailableError: () => false,
+      isNonRetryableDeleteRejection: isZulipDeleteRejectionError,
       beforeDeletePost: async () => { events.push("before"); throw new Error("changed"); },
       deletePlaceholder: async () => { events.push("delete"); },
       editOrPost: async () => { events.push("editOrPost"); return { id: "edited" }; },
@@ -151,6 +171,7 @@ const cases = {};
   const res = await replaceZulipPlaceholder({
     isProgressUpdate: false,
     isResourceUnavailableError: (err) => err && err.status === 404,
+    isNonRetryableDeleteRejection: isZulipDeleteRejectionError,
     deletePlaceholder: async () => { events.push("delete404"); throw { status: 404 }; },
     editOrPost: async () => { events.push("editOrPost"); return { id: "edited" }; },
     postFinal: async () => { events.push("post"); return { id: "posted" }; },
@@ -159,13 +180,14 @@ const cases = {};
   cases.alreadyDeleted = { events, res };
 }
 
-// 4. Realm disallows delete (400) -> falls back to editOrPost.
+// 4. Delete permission rejection (400 BAD_REQUEST) -> falls back to editOrPost.
 {
   const events = [];
   const res = await replaceZulipPlaceholder({
     isProgressUpdate: false,
     isResourceUnavailableError: () => false,
-    deletePlaceholder: async () => { events.push("delete400"); throw { status: 400 }; },
+    isNonRetryableDeleteRejection: isZulipDeleteRejectionError,
+    deletePlaceholder: async () => { events.push("deletePerm"); throw zulipErr(400, "BAD_REQUEST", "You don't have permission to delete this message"); },
     editOrPost: async () => { events.push("edit"); return { id: "edited" }; },
     postFinal: async () => { events.push("post"); return { id: "posted" }; },
     onPlaceholderDeleted: () => { events.push("marked"); },
@@ -173,13 +195,14 @@ const cases = {};
   cases.deleteForbiddenEdit = { events, res };
 }
 
-// 5. Delete fails AND edit fails with edit-window-expired fallback -> posts once.
+// 5. Delete window expired AND editOrPost falls back -> posts once.
 {
   const events = [];
   const res = await replaceZulipPlaceholder({
     isProgressUpdate: false,
     isResourceUnavailableError: () => false,
-    deletePlaceholder: async () => { events.push("delete400"); throw { status: 400 }; },
+    isNonRetryableDeleteRejection: isZulipDeleteRejectionError,
+    deletePlaceholder: async () => { events.push("deleteWindow"); throw zulipErr(400, "BAD_REQUEST", "The time limit for deleting this message has passed"); },
     editOrPost: async () => { events.push("editFallbackPost"); return { id: "fallback" }; },
     postFinal: async () => { events.push("post"); return { id: "posted" }; },
     onPlaceholderDeleted: () => { events.push("marked"); },
@@ -187,7 +210,7 @@ const cases = {};
   cases.editWindowFallback = { events, res };
 }
 
-// 6. Delete fails AND editOrPost throws 500 -> rethrows without posting again.
+// 6. Delete rejected AND editOrPost throws 500 -> rethrows without posting again.
 {
   const events = [];
   let threw = false;
@@ -195,7 +218,8 @@ const cases = {};
     await replaceZulipPlaceholder({
       isProgressUpdate: false,
       isResourceUnavailableError: () => false,
-      deletePlaceholder: async () => { events.push("delete400"); throw { status: 400 }; },
+      isNonRetryableDeleteRejection: isZulipDeleteRejectionError,
+      deletePlaceholder: async () => { events.push("deletePerm"); throw zulipErr(400, "BAD_REQUEST", "You don't have permission to delete this message"); },
       editOrPost: async () => { events.push("edit500"); throw { status: 500 }; },
       postFinal: async () => { events.push("post"); return { id: "posted" }; },
       onPlaceholderDeleted: () => { events.push("marked"); },
@@ -206,12 +230,42 @@ const cases = {};
   cases.editServerError = { events, threw };
 }
 
-// 7. Progress updates stay in place and never call deletePlaceholder.
+// 7. Transient/ambiguous delete errors rethrow without calling editOrPost or postFinal.
+cases.rethrowTransient = {};
+for (const [label, err] of [
+  ["rate429", zulipErr(429, "RATE_LIMIT_HIT", "Rate limit exceeded")],
+  ["srv503", zulipErr(503, "INTERNAL", "Service unavailable")],
+  ["timeout", Object.assign(new Error("timed out"), { name: "AbortError" })],
+  ["network", new TypeError("fetch failed")],
+  ["auth401", zulipErr(401, "UNAUTHORIZED", "Invalid API key")],
+  ["auth403", zulipErr(403, "BAD_REQUEST", "You don't have permission to delete this message")],
+  ["other400", zulipErr(400, "BAD_REQUEST", "Invalid message id")],
+]) {
+  const events = [];
+  let threwSame = false;
+  try {
+    await replaceZulipPlaceholder({
+      isProgressUpdate: false,
+      isResourceUnavailableError: () => false,
+      isNonRetryableDeleteRejection: isZulipDeleteRejectionError,
+      deletePlaceholder: async () => { events.push("delete"); throw err; },
+      editOrPost: async () => { events.push("editOrPost"); return { id: "edited" }; },
+      postFinal: async () => { events.push("post"); return { id: "posted" }; },
+      onPlaceholderDeleted: () => { events.push("marked"); },
+    });
+  } catch (caught) {
+    threwSame = caught === err;
+  }
+  cases.rethrowTransient[label] = { events, threwSame };
+}
+
+// 8. Progress updates stay in place and never call deletePlaceholder.
 {
   const events = [];
   const res = await replaceZulipPlaceholder({
     isProgressUpdate: true,
     isResourceUnavailableError: () => false,
+    isNonRetryableDeleteRejection: isZulipDeleteRejectionError,
     beforeDeletePost: async () => { events.push("before"); },
     deletePlaceholder: async () => { events.push("delete"); },
     editOrPost: async () => { events.push("editOrPost"); return { id: "edited" }; },
@@ -224,6 +278,17 @@ const cases = {};
 return cases;
 """
     cases = _run_node(script, {"placeholder.ts": placeholder_ts})
+    assert cases["classifier"] == {
+        "perm": True,
+        "window": True,
+        "other400": False,
+        "rate429": False,
+        "auth401": False,
+        "auth403": False,
+        "srv503": False,
+        "nonZulip": False,
+        "wrapped": True,
+    }
     assert cases["happy"] == {
         "events": ["before", "delete", "post", "marked"],
         "res": {"id": "posted"},
@@ -234,16 +299,28 @@ return cases;
         "res": {"id": "posted"},
     }
     assert cases["deleteForbiddenEdit"] == {
-        "events": ["delete400", "edit"],
+        "events": ["deletePerm", "edit"],
         "res": {"id": "edited"},
     }
     assert cases["editWindowFallback"] == {
-        "events": ["delete400", "editFallbackPost"],
+        "events": ["deleteWindow", "editFallbackPost"],
         "res": {"id": "fallback"},
     }
     assert cases["editServerError"] == {
-        "events": ["delete400", "edit500"],
+        "events": ["deletePerm", "edit500"],
         "threw": True,
+    }
+    assert cases["rethrowTransient"] == {
+        label: {"events": ["delete"], "threwSame": True}
+        for label in (
+            "rate429",
+            "srv503",
+            "timeout",
+            "network",
+            "auth401",
+            "auth403",
+            "other400",
+        )
     }
     assert cases["progressUpdate"] == {
         "events": ["editOrPost"],
