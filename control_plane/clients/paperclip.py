@@ -3,15 +3,18 @@
 Paperclip lists aren't paged the way Forgejo's are, so this has no `paginate`.
 """
 
+import http.cookiejar
 import os
 import time
 from collections.abc import Callable, Mapping
 from http import HTTPStatus
 from typing import Any
+from urllib.parse import urlsplit
 
 from control_plane.clients.http import ClientError, JsonClient
 
 Call = Callable[..., Any]
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 # Better Auth rate-limits POST /api/auth/sign-in/email to 3 requests per 10s.
 # Three attempts cover short bursts while capping any server-supplied wait.
@@ -44,8 +47,44 @@ class PaperclipClient(JsonClient):
         super().__init__(origin, auth_header="Bearer " + token, **options)
 
 
+def _origin_header(url: str) -> str:
+    parsed = urlsplit(url.strip())
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError("Expected an http or https origin.")
+    return f"{parsed.scheme}://{parsed.netloc}"
+
+
+class _LoopbackSecureCookiePolicy(http.cookiejar.DefaultCookiePolicy):
+    """Allow returning `Secure` session cookies only to the pinned loopback host.
+
+    When Paperclip runs behind an external HTTPS reverse proxy
+    (`PAPERCLIP_AUTH_PUBLIC_BASE_URL=https://...`), Better Auth enforces an
+    `Origin` header matching that public HTTPS origin and marks session cookies
+    `Secure`. Python's `DefaultCookiePolicy` otherwise refuses to send those
+    cookies back over `http://127.0.0.1:<port>` even though loopback is a local
+    trustworthy context (RFC 6265 / W3C Secure Contexts).
+    """
+
+    def __init__(self, loopback_host: str) -> None:
+        super().__init__()
+        self._loopback_host = loopback_host
+
+    def return_ok_secure(self, cookie: Any, request: Any) -> bool:
+        if (
+            request.type == "http"
+            and urlsplit(request.full_url).hostname == self._loopback_host
+        ):
+            return True
+        return super().return_ok_secure(cookie, request)
+
+
 def paperclip_owner(
-    origin: str, email: str, password: str, *, timeout: float = 15
+    origin: str,
+    email: str,
+    password: str,
+    *,
+    public_origin: str | None = None,
+    timeout: float = 15,
 ) -> Call:
     """Return a Paperclip caller signed in with the board-owner cookie session.
 
@@ -55,11 +94,23 @@ def paperclip_owner(
     instead.
     """
     base = origin.rstrip("/")
+    parsed_base = urlsplit(base)
+    header_origin = (
+        _origin_header(public_origin) if public_origin else _origin_header(base)
+    )
+    cookie_policy: http.cookiejar.CookiePolicy | None = None
+    if (
+        parsed_base.scheme == "http"
+        and parsed_base.hostname in _LOOPBACK_HOSTS
+        and header_origin.startswith("https://")
+    ):
+        cookie_policy = _LoopbackSecureCookiePolicy(parsed_base.hostname)
     client = JsonClient(
         base,
-        headers={"Origin": base},
+        headers={"Origin": header_origin},
         timeout=timeout,
         cookies=True,
+        cookie_policy=cookie_policy,
     )
     payload = {"email": email, "password": password}
     for attempt in range(SIGN_IN_RATE_LIMIT_MAX_ATTEMPTS):
@@ -82,7 +133,10 @@ def paperclip_from_env(*, timeout: float = 15) -> Call:
     email = os.environ.get("PAPERCLIP_OWNER_EMAIL", "").strip()
     password = os.environ.get("PAPERCLIP_OWNER_PASSWORD", "").strip()
     if email and password:
-        return paperclip_owner(origin, email, password, timeout=timeout)
+        public_origin = os.environ.get("PAPERCLIP_PUBLIC_URL", "").strip() or None
+        return paperclip_owner(
+            origin, email, password, public_origin=public_origin, timeout=timeout
+        )
     run_id = os.environ.get("PAPERCLIP_RUN_ID", "").strip()
     headers = {"X-Paperclip-Run-Id": run_id} if run_id else None
     client = PaperclipClient(

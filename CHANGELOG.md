@@ -4,6 +4,10 @@
 
 The owner must approve the first public release.
 
+- Send the configured HTTPS `paperclip.public_url` as the `Origin` header and replay
+  Paperclip's `Secure` session cookie on loopback HTTP (`127.0.0.1`, `localhost`, `::1`)
+  when `campo host apply`, `campo host doctor`, and the PR review sync timer sign in as
+  the Paperclip board owner behind a reverse proxy.
 - Preserve `verifying` Zulip chat endpoints with matching `siteUrl` and `botEmail`
   during `campo host apply` instead of resetting in-progress setup tests, and add
   `zulip.proxy_upstream` so container-mode hosts serve a co-located Zulip server's

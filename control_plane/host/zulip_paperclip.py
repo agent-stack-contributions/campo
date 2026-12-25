@@ -288,7 +288,9 @@ def sync_host_zulip_if_configured(config: HostConfig) -> list[dict[str, Any]]:
         return []
     email, password = creds
     origin = f"http://127.0.0.1:{config.paperclip.port}"
-    call = paperclip_owner(origin, email, password)
+    call = paperclip_owner(
+        origin, email, password, public_origin=config.paperclip.public_url
+    )
     synced = sync_zulip_endpoints(config, call)
     for item in synced:
         print(
@@ -449,7 +451,9 @@ def doctor_paperclip_zulip(config: HostConfig) -> list[CheckResult]:
     email, password = creds
     origin = f"http://127.0.0.1:{config.paperclip.port}"
     try:
-        call = paperclip_owner(origin, email, password)
+        call = paperclip_owner(
+            origin, email, password, public_origin=config.paperclip.public_url
+        )
         by_company: dict[str, list[dict[str, Any]]] = {}
         for profile in profiles:
             company_id, agent_id = _profile_company_and_agent(config, profile)

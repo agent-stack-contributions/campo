@@ -351,7 +351,8 @@ def test_paperclip_from_env_prefers_owner_session_and_falls_back_to_bearer(
 
     seen: list[tuple[str, str, object, object]] = []
 
-    def fake_owner(origin, email, password, *, timeout=15):
+    def fake_owner(origin, email, password, *, public_origin=None, timeout=15):
+        del public_origin, timeout
         seen.append(("owner", origin, email, password))
         return lambda path, body=None, method=None: {"mode": "owner"}
 
