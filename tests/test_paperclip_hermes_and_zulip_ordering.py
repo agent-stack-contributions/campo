@@ -384,3 +384,89 @@ return {{
             "text": "A" * 3500,
         }
         assert "finalResponse" not in fail_data["resultJson"]
+
+
+def test_zulip_delete_methods_and_invalid_message_400() -> None:
+    """Test adapter ID validation, client DELETE/timeout, and 400 Invalid message(s)."""
+    patch = ZULIP_PATCH.read_text(encoding="utf-8")
+    placeholder_ts = _extract_added_file(
+        patch, "server/src/services/zulip/placeholder.ts"
+    )
+    adapter_m = re.search(
+        r"^\+(  async deleteMessage\(_threadId: string, messageId: string\): Promise<void> \{.*?^[+ ]  \})",
+        patch,
+        flags=re.MULTILINE | re.DOTALL,
+    )
+    client_m = re.search(
+        r"^\+(  async deleteMessage\(messageId: number, timeoutMs = 15_000\): Promise<void> \{.*?^\+  \})",
+        patch,
+        flags=re.MULTILINE | re.DOTALL,
+    )
+    assert adapter_m
+    assert client_m
+    adapter_method = "\n".join(line[1:] for line in adapter_m.group(1).splitlines())
+    client_method = "\n".join(line[1:] for line in client_m.group(1).splitlines())
+    wrapper_ts = (
+        f"export class ZulipChatAdapter {{\n  client: any;\n  constructor(client: any) {{ this.client = client; }}\n{adapter_method}\n}}\n"
+        f"export class ZulipClient {{\n  calls: any[] = [];\n"
+        f"  async request(path: string, opts: any) {{ this.calls.push({{ path, opts }}); }}\n{client_method}\n}}\n"
+    )
+    script = """
+const { isZulipDeleteRejectionError, isZulipMessageNotFoundError, replaceZulipPlaceholder } =
+  await import(urls["placeholder.ts"]);
+const { ZulipChatAdapter, ZulipClient } = await import(urls["methods.ts"]);
+
+const client = new ZulipClient();
+await client.deleteMessage(42);
+await client.deleteMessage(99, 5000);
+const adapter = new ZulipChatAdapter(client);
+await adapter.deleteMessage("zulip:stream:1:dG9waWM", "77");
+const badIds = [];
+for (const bad of ["", "abc", "0", "-5", "1.5", "9007199254740993"]) {
+  let threw = false;
+  try { await adapter.deleteMessage("t", bad); } catch (e) { threw = /Invalid Zulip message ID/.test(e.message); }
+  badIds.push(threw);
+}
+
+const err400 = Object.assign(new Error("Invalid message(s)"), { name: "ZulipApiError", status: 400, code: "BAD_REQUEST" });
+const events = [];
+const res = await replaceZulipPlaceholder({
+  isProgressUpdate: false,
+  isResourceUnavailableError: () => false,
+  isNonRetryableDeleteRejection: isZulipDeleteRejectionError,
+  deletePlaceholder: async () => { events.push("delete400"); throw err400; },
+  editOrPost: async () => { events.push("edit"); return { id: "edited" }; },
+  postFinal: async () => { events.push("post"); return { id: "posted" }; },
+  onPlaceholderDeleted: () => { events.push("marked"); },
+});
+return {
+  clientCalls: client.calls,
+  badIds,
+  notFound400: isZulipMessageNotFoundError(err400),
+  deleteRej400: isZulipDeleteRejectionError(err400),
+  events,
+  res,
+};
+"""
+    out = _run_node(
+        script, {"placeholder.ts": placeholder_ts, "methods.ts": wrapper_ts}
+    )
+    assert out["clientCalls"] == [
+        {
+            "path": "/api/v1/messages/42",
+            "opts": {"method": "DELETE", "timeoutMs": 15000},
+        },
+        {
+            "path": "/api/v1/messages/99",
+            "opts": {"method": "DELETE", "timeoutMs": 5000},
+        },
+        {
+            "path": "/api/v1/messages/77",
+            "opts": {"method": "DELETE", "timeoutMs": 15000},
+        },
+    ]
+    assert out["badIds"] == [True] * 6
+    assert out["notFound400"] is True
+    assert out["deleteRej400"] is False
+    assert out["events"] == ["delete400", "post", "marked"]
+    assert out["res"] == {"id": "posted"}

@@ -187,7 +187,7 @@ new file mode 100644
 index 0000000..e2f259d
 --- /dev/null
 +++ b/server/src/services/zulip/placeholder.ts
-@@ -0,0 +1,105 @@
+@@ -0,0 +1,122 @@
 +export interface ReplaceZulipPlaceholderInput<T> {
 +  isProgressUpdate: boolean;
 +  isResourceUnavailableError: (error: unknown) => boolean;
@@ -201,6 +201,10 @@ index 0000000..e2f259d
 +
 +const ZULIP_DELETE_REJECTION_RE =
 +  /(permission to delete|time limit for deleting)/i;
++// Zulip DELETE /api/v1/messages/{id} returns HTTP 400 BAD_REQUEST with
++// "Invalid message(s)" (not 404/410) when a message was already deleted.
++// Match the exact documented wording so unrelated 400s still rethrow.
++const ZULIP_MESSAGE_NOT_FOUND_RE = /\binvalid message\(s\)/i;
 +
 +function errorRecords(error: unknown): Record<string, unknown>[] {
 +  const out: Record<string, unknown>[] = [];
@@ -216,15 +220,7 @@ index 0000000..e2f259d
 +  return out;
 +}
 +
-+/**
-+ * Detect a definite Zulip rejection caused by delete permissions or an expired
-+ * delete window (`zerver/openapi/zulip.yaml`: HTTP 400 `BAD_REQUEST` with the
-+ * documented message). Only these non-retryable rejections may fall back to
-+ * editing the placeholder in place; 401, 403, 429, 5xx, timeouts, and network
-+ * errors must rethrow so Paperclip retries cleanly without editing out of order
-+ * or skipping `supersededByProviderMessageId` updates after a server-side delete.
-+ */
-+export function isZulipDeleteRejectionError(error: unknown): boolean {
++function isZulipBadRequestMatching(error: unknown, pattern: RegExp): boolean {
 +  return errorRecords(error).some((value) => {
 +    const name = typeof value.name === "string" ? value.name : "";
 +    const adapter =
@@ -250,12 +246,29 @@ index 0000000..e2f259d
 +              : null;
 +    const code = typeof value.code === "string" ? value.code : "";
 +    const message = typeof value.message === "string" ? value.message : "";
-+    return (
-+      status === 400 &&
-+      code === "BAD_REQUEST" &&
-+      ZULIP_DELETE_REJECTION_RE.test(message)
-+    );
++    return status === 400 && code === "BAD_REQUEST" && pattern.test(message);
 +  });
++}
++
++/**
++ * Detect a definite Zulip rejection caused by delete permissions or an expired
++ * delete window (`zerver/openapi/zulip.yaml`: HTTP 400 `BAD_REQUEST` with the
++ * documented message). Only these non-retryable rejections may fall back to
++ * editing the placeholder in place; 401, 403, 429, 5xx, timeouts, and network
++ * errors must rethrow so Paperclip retries cleanly without editing out of order
++ * or skipping `supersededByProviderMessageId` updates after a server-side delete.
++ */
++export function isZulipDeleteRejectionError(error: unknown): boolean {
++  return isZulipBadRequestMatching(error, ZULIP_DELETE_REJECTION_RE);
++}
++
++/**
++ * Detect Zulip's already-deleted response: HTTP 400 `BAD_REQUEST` with
++ * `"Invalid message(s)"`. Treating it as already deleted ensures retrying after
++ * a server-side placeholder delete still posts the final reply.
++ */
++export function isZulipMessageNotFoundError(error: unknown): boolean {
++  return isZulipBadRequestMatching(error, ZULIP_MESSAGE_NOT_FOUND_RE);
 +}
 +
 +/**
@@ -267,7 +280,8 @@ index 0000000..e2f259d
 + * - Non-progress final replies delete the placeholder *before* posting a fresh
 + *   message at finish time. Deleting first prevents duplicate replies on retry
 + *   and eliminates stranded "X is working..." placeholders.
-+ * - Already-deleted placeholders (404/410) proceed straight to posting.
++ * - Already-deleted placeholders (HTTP 404/410 or Zulip HTTP 400 `BAD_REQUEST`
++ *   `"Invalid message(s)"`) proceed straight to posting.
 + * - Only non-retryable delete rejections (permission or delete-window failures)
 + *   fall back to `editOrPost`; transient or ambiguous errors (429, 5xx,
 + *   timeouts, auth failures) rethrow so retries run cleanly.
@@ -285,7 +299,10 @@ index 0000000..e2f259d
 +    if (input.isNonRetryableDeleteRejection(error)) {
 +      return await input.editOrPost();
 +    }
-+    if (!input.isResourceUnavailableError(error)) {
++    if (
++      !isZulipMessageNotFoundError(error) &&
++      !input.isResourceUnavailableError(error)
++    ) {
 +      throw error;
 +    }
 +  }
