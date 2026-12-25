@@ -143,6 +143,22 @@ def _rollback_patched(
             complete = False
             continue
         if team.get("units_map") == UNITS[role]:
+            # Re-check immediately before the restore PATCH: a concurrent
+            # excess grant landing between the first GET and the PATCH
+            # must be preserved, not overwritten by the snapshot. If the
+            # re-check sees anything other than UNITS, leave the team
+            # alone and report the rollback unconfirmed. Forgejo has no
+            # conditional/CAS team update, so the window between this
+            # re-check and the PATCH cannot be closed; the read-back
+            # below still catches writes landing after the PATCH.
+            try:
+                _, fresh = reconciler.forge.call("GET", path)
+            except Refusal:
+                complete = False
+                continue
+            if fresh.get("units_map") != UNITS[role]:
+                complete = False
+                continue
             try:
                 reconciler.forge.call(
                     "PATCH", path, {"units_map": dict(snapshot)}, ok=(200,)
@@ -186,7 +202,7 @@ def _plan_repairs(
     return planned
 
 
-def _apply_repairs(reconciler: "Reconciler") -> None:
+def _apply_repairs(reconciler: "Reconciler") -> list[tuple[str, str, dict[str, Any]]]:
     """PATCH each team needing repair, re-validating every team first.
 
     Every managed team is re-read here -- including teams that were
@@ -472,7 +488,14 @@ def enroll(
     store: Callable[[str], None],
     *,
     repair_only: bool = False,
+    post_sync: Callable[[], None] | None = None,
 ) -> None:
+    # post_sync runs inside the same rollback guard as the credential
+    # issuance (e.g. the git-config file write): a failure there must
+    # restore the patched teams too, rather than leaving a synced team
+    # and a stored token with no git-config. A retry re-syncs the
+    # teams and reuses the already-stored credential, so the partial
+    # state is recoverable by re-running enroll.
     e = reconciler.e
     if _pre_sync_gate(reconciler, repair_only=repair_only):
         return
@@ -493,6 +516,8 @@ def enroll(
     patched = sync_teams(reconciler)
     try:
         _enroll_after_sync(reconciler, load, store, repair_only=repair_only)
+        if post_sync is not None:
+            post_sync()
     except Refusal:
         # A post-sync failure must not leave a partial apply behind:
         # roll the patched teams back to their snapshots and report it
@@ -505,9 +530,16 @@ def enroll(
                 "rollback could not be confirmed; re-run apply"
             ) from None
         raise
-    except Exception:
+    except Exception as exc:
         # Same partial-apply protection for non-Refusal failures (e.g.
-        # the credential store); do not mask the original error.
-        if patched:
-            _rollback_patched(reconciler, patched)
+        # the credential store). If rollback cannot be confirmed, that
+        # is the failure the caller must act on: report it explicitly
+        # (keeping the original error as the cause) instead of masking
+        # it behind the original error. When rollback is confirmed,
+        # re-raise the original error unchanged.
+        if patched and not _rollback_patched(reconciler, patched):
+            raise Refusal(
+                "Forgejo team sync succeeded but a later step failed and "
+                "rollback could not be confirmed; re-run apply"
+            ) from exc
         raise

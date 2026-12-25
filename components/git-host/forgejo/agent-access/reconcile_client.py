@@ -193,7 +193,7 @@ class Reconciler:
     def check_team(self) -> None:
         tokens.check_teams(self)
 
-    def sync_teams(self):
+    def sync_teams(self) -> list[tuple[str, str, dict[str, Any]]]:
         return tokens.sync_teams(self)
 
     def managed_tokens(self) -> list[dict[str, Any]]:
@@ -218,17 +218,24 @@ class Reconciler:
         if self.e.version == 2 and not self.e.grants:
             self.retire()
             return
-        self.enroll_credential(loaded, store)
-        hermes.call(
-            "POST",
-            "/api/fs/write-text?profile=" + self.e.profile,
-            {"path": self.git_config_path, "content": self.git_config},
-        )
+
+        def write_git_config() -> None:
+            hermes.call(
+                "POST",
+                "/api/fs/write-text?profile=" + self.e.profile,
+                {"path": self.git_config_path, "content": self.git_config},
+            )
+
+        self.enroll_credential(loaded, store, post_sync=write_git_config)
 
     def enroll_credential(
-        self, load: Callable[[], str | None], store: Callable[[str], None]
+        self,
+        load: Callable[[], str | None],
+        store: Callable[[str], None],
+        *,
+        post_sync: Callable[[], None] | None = None,
     ) -> None:
-        tokens.enroll(self, load, store)
+        tokens.enroll(self, load, store, post_sync=post_sync)
 
     def retire_forgejo(self) -> None:
         tokens.retire(self)

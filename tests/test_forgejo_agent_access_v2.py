@@ -559,3 +559,89 @@ def test_v2_existing_account_auth_failure_refuses_before_patch(forge_service):  
     with pytest.raises(Refusal, match="401"):
         updated.enroll()
     assert len(fixture.team_patches) == patches_before
+
+
+def test_v2_rollback_recheck_preserves_concurrent_before_patch(forge_service):  # noqa: F811
+    # Review 731 finding 1: an excess grant lands between rollback's
+    # first GET (still UNITS) and its restore PATCH. The re-check GET
+    # must see it, skip the restore, and report unconfirmed instead of
+    # overwriting the concurrent value with the snapshot.
+    fixture, updated = v2_union_reconciler(forge_service)
+    fixture.patch_fail_teams = {"2"}
+    excess = {
+        "repo.code": "write",
+        "repo.pulls": "write",
+        "repo.actions": "read",
+        "repo.admin": "read",
+    }
+    rollback_gets = {"count": 0}
+
+    def inject_on_recheck(fixture, team):
+        if team != "1" or fixture._patch_attempts.get("2", 0) < 1:
+            return
+        rollback_gets["count"] += 1
+        if rollback_gets["count"] == 2:
+            # Second rollback GET (the re-check): land the excess now,
+            # before its response is built.
+            fixture.team_units["1"] = dict(excess)
+
+    fixture.on_team_get = inject_on_recheck
+    with pytest.raises(Refusal, match="rollback could not be confirmed"):
+        updated.enroll()
+    fixture.on_team_get = None
+    fixture.patch_fail_teams = set()
+    assert fixture.team_units["1"] == excess
+    assert fixture.team_units["2"] == {"repo.code": "read", "repo.pulls": "write"}
+    assert not fixture.accounts
+    # The concurrent excess is visible to the next preflight, which
+    # refuses rather than downgrading it.
+    with pytest.raises(Refusal, match="approved repository"):
+        updated.enroll()
+
+
+def test_v2_post_sync_store_failure_unconfirmed_rollback_is_reported(forge_service):  # noqa: F811
+    # Review 731 finding 2: the credential store raises RuntimeError and
+    # every rollback restore is a no-op. The failure must surface as an
+    # unconfirmed-rollback Refusal (with the store error as cause), not
+    # re-raise the store error while teams stay patched.
+    fixture, updated = v2_union_reconciler(forge_service)
+
+    def interrupt(_value):
+        raise RuntimeError("fixture interrupted before install")
+
+    fixture.noop_patch_attempts = {("1", 2), ("2", 2), ("3", 2), ("4", 2)}
+    with pytest.raises(Refusal, match="rollback could not be confirmed") as info:
+        updated.enroll_credential(lambda: None, interrupt)
+    assert isinstance(info.value.__cause__, RuntimeError)
+    assert all(
+        fixture.team_units[team].get("repo.actions") == "read"
+        for team in ("1", "2", "3", "4")
+    )
+
+
+def test_v2_git_config_write_failure_rolls_back(forge_service):  # noqa: F811
+    # Review 731 finding 3: the final git-config write fails after the
+    # credential was issued and stored. Teams must roll back, and a
+    # retry (reusing the stored credential) must converge.
+    fixture, updated = v2_union_reconciler(forge_service)
+    original = {
+        "1": {"repo.code": "write", "repo.pulls": "write"},
+        "2": {"repo.code": "read", "repo.pulls": "write"},
+        "3": {},
+        "4": {},
+    }
+    fixture.fs_write_failure = True
+    with pytest.raises(Refusal, match="503"):
+        updated.enroll()
+    assert {
+        team: dict(fixture.team_units.get(team, {})) for team in original
+    } == original
+    fixture.fs_write_failure = False
+    updated.enroll()
+    assert all(
+        fixture.team_units[team].get("repo.actions") == "read" for team in original
+    )
+    assert (
+        fixture.files[(updated.e.profile, updated.git_config_path)]
+        == updated.git_config
+    )

@@ -63,6 +63,10 @@ class Fixture:
         self.get_fail_once_after_patch = set()
         # (team, 1-based PATCH attempt ordinal) -> return 200 without applying.
         self.noop_patch_attempts = set()
+        # Called (fixture, team) before a team GET response is built, so
+        # a test can land a concurrent write between two client GETs.
+        self.on_team_get = None
+        self.fs_write_failure = False
         self._patch_attempts = {}
         self._extra = {
             "drift": False,
@@ -108,6 +112,8 @@ class Fixture:
                 for name, row in self.profiles.items()
             ]
         if method == "POST" and path.startswith("/api/fs/write-text?profile="):
+            if self.fs_write_failure:
+                return 503, {}
             self.files[path.split("=", 1)[1], data["path"]] = data["content"]
             return 200, {"ok": True}
         _, env = self.profiles[data["profile"]]
@@ -208,6 +214,8 @@ class Fixture:
             if method == "GET" and team in self.get_fail_once_after_patch:
                 self.get_fail_once_after_patch.discard(team)
                 return 503, {}
+            if method == "GET" and self.on_team_get is not None:
+                self.on_team_get(self, team)
             if method == "PATCH":
                 result = self._patch_team(team, data)
                 if result is not None:
