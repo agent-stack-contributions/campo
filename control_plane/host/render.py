@@ -9,7 +9,6 @@ import yaml
 
 from control_plane.catalog.pins import REPO_ROOT
 from control_plane.catalog.pins import pinned_images as pinned_images
-from control_plane.chat.zulip import apply_zulip_config
 from control_plane.common.constants import xdg_config_dir
 from control_plane.common.yaml_io import write_private_once
 from control_plane.host.config import HermesProfile, HostConfig
@@ -20,12 +19,22 @@ from control_plane.host.delivery import (
     delivery_timer_unit,
     write_default_routing,
 )
-from control_plane.host.mcp import render_mcp_servers
-from control_plane.host.paperclip_tools import (
-    PaperclipConfig,
-    profile_paperclip_env,
-    render_paperclip_mcp_entry,
+from control_plane.host.hermes_units import (
+    git_identity_env as _git_identity_env,
 )
+from control_plane.host.hermes_units import (
+    hermes_profile_config as hermes_profile_config,
+)
+from control_plane.host.hermes_units import (
+    hermes_systemd_unit as _render_hermes_systemd_unit,
+)
+from control_plane.host.hermes_units import (
+    paperclip_api_url as _paperclip_api_url,
+)
+from control_plane.host.hermes_units import (
+    systemd_unit_name as systemd_unit_name,
+)
+from control_plane.host.paperclip_tools import profile_paperclip_env
 from control_plane.host.practices import compose_soul, write_host_skills
 from control_plane.host.scorecard import (
     scorecard_service_name,
@@ -35,7 +44,6 @@ from control_plane.host.scorecard import (
     write_initial_web_assets,
 )
 from control_plane.host.zulip import profile_zulip_env
-from control_plane.systemd import ServiceSpec, render_service
 
 CONTAINER_SKILLS_DIR = "/opt/campo-skills"
 # Matches Campo's sandbox worker safety limits (control_plane/sandbox/worker_limits.py
@@ -65,17 +73,6 @@ def _profile_host_ids(profile_dir: Path) -> tuple[int, int] | None:
 def host_network_name(host_name: str) -> str:
     """Return the shared Docker bridge name joining Paperclip and container Hermes."""
     return f"campo-host-{host_name}"
-
-
-def _git_identity_env(profile: HermesProfile) -> dict[str, str]:
-    if profile.git is None:
-        return {}
-    return {
-        "GIT_AUTHOR_NAME": profile.git.name,
-        "GIT_COMMITTER_NAME": profile.git.name,
-        "GIT_AUTHOR_EMAIL": profile.git.email,
-        "GIT_COMMITTER_EMAIL": profile.git.email,
-    }
 
 
 def paperclip_compose(config: HostConfig, images: dict[str, str]) -> dict[str, Any]:
@@ -188,69 +185,11 @@ def paperclip_compose(config: HostConfig, images: dict[str, str]) -> dict[str, A
     return compose
 
 
-def _paperclip_api_url(paperclip: PaperclipConfig, runtime: str) -> str:
-    host = "127.0.0.1" if runtime == "host" else "paperclip"
-    return f"http://{host}:{paperclip.port}"
-
-
-def hermes_profile_config(
-    profile: HermesProfile,
-    *,
-    skills_dir: str | None = None,
-    paperclip: PaperclipConfig | None = None,
-    runtime: str = "host",
-    zulip_ingress: str = "paperclip",
-) -> dict[str, Any]:
-    """Minimal Hermes config.yaml keeping Hermes defaults and explicit model binding."""
-    model: dict[str, Any] = {
-        "provider": profile.model.provider,
-        "default": profile.model.name,
-    }
-    if profile.model.base_url:
-        model["base_url"] = profile.model.base_url
-    if profile.model.reasoning_effort:
-        model["reasoning_effort"] = profile.model.reasoning_effort
-    cfg: dict[str, Any] = {"model": model, "gateway": {"standalone": True}}
-    if skills_dir:
-        # Depends on Hermes `skills.external_dirs` support (verified on the pinned
-        # CAMPO_HERMES_MANAGED_IMAGE in components/build/pins.env). If absent in a
-        # different Hermes version, skills silently stop loading; verify with
-        # `hermes skills list` and `tools.skills_tool.skill_view` before bumping Hermes.
-        cfg["skills"] = {"external_dirs": [skills_dir]}
-    mcp_servers = render_mcp_servers(profile.mcp_servers) if profile.mcp_servers else {}
-    if profile.paperclip is not None and profile.paperclip.mcp_enabled:
-        effective_paperclip = paperclip or PaperclipConfig()
-        mcp_servers["paperclip"] = render_paperclip_mcp_entry(
-            _paperclip_api_url(effective_paperclip, runtime),
-            effective_paperclip,
-            profile.paperclip,
-            profile.role,
-        )
-    if mcp_servers:
-        # Depends on Hermes `mcp_servers` and `tools` filtering support
-        # (verified via mcp_tool_config and mcp_security on the pinned image).
-        cfg["mcp_servers"] = mcp_servers
-    # Only enable Hermes's direct Zulip plugin under legacy `ingress: hermes`. Enabling
-    # it alongside Paperclip's native Zulip receiver double-polls the same bot account
-    # and produces duplicate replies.
-    if (
-        profile.zulip is not None
-        and profile.zulip.enabled
-        and zulip_ingress == "hermes"
-    ):
-        apply_zulip_config(cfg)
-    return cfg
-
-
 def _zulip_env_map(config: HostConfig, profile: HermesProfile) -> dict[str, str]:
     if not config.zulip.enabled or config.zulip.ingress != "hermes":
         return {}
     resolved = profile_zulip_env(config.zulip, profile, config.hermes.profiles)
     return resolved if resolved else {"ZULIP_SITE": config.zulip.url}
-
-
-def systemd_unit_name(host_name: str, profile_id: str) -> str:
-    return f"campo-hermes-{host_name}-{profile_id}.service"
 
 
 def hermes_systemd_unit(
@@ -260,46 +199,12 @@ def hermes_systemd_unit(
     gateway_env: Path,
 ) -> str:
     """Render a user systemd unit for one native host Hermes identity."""
-    environment = [
-        ("HERMES_HOME", str(profile_dir)),
-        ("API_SERVER_HOST", config.hermes.listen_host),
-        ("API_SERVER_PORT", str(profile.port)),
-        ("PAPERCLIP_API_URL", _paperclip_api_url(config.paperclip, "host")),
-    ]
-    for key, value in profile_paperclip_env(
-        config.paperclip, profile.paperclip
-    ).items():
-        environment.append((key, value))
-    for key, value in _zulip_env_map(config, profile).items():
-        environment.append((key, value))
-    for key, value in _git_identity_env(profile).items():
-        environment.append((key, value))
-    env_files = [str(gateway_env)]
-    if profile.env_file is not None:
-        env_files.append(f"-{profile.env_file}")
-    # Systemd requires an absolute path in ExecStart; wrap bare command names with
-    # /usr/bin/env so the unit passes `systemd-analyze verify` while resolving PATH.
-    exe = config.hermes.executable
-    exec_start = (
-        f"{exe} gateway run"
-        if Path(exe).is_absolute()
-        else f"/usr/bin/env {exe} gateway run"
-    )
-    return render_service(
-        ServiceSpec(
-            description=(
-                f"Campo Hermes identity {profile.name} ({config.name}/{profile.id})"
-            ),
-            service_type="simple",
-            after=("network-online.target",),
-            working_directory=profile_dir,
-            environment=tuple(environment),
-            environment_files=tuple(env_files),
-            exec_start=exec_start,
-            restart="on-failure",
-            restart_sec=5,
-            wanted_by="default.target",
-        )
+    return _render_hermes_systemd_unit(
+        config,
+        profile,
+        profile_dir,
+        gateway_env,
+        zulip_env=_zulip_env_map(config, profile),
     )
 
 
