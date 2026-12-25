@@ -67,17 +67,15 @@ def test_render_timer_renders_timer_and_install_sections() -> None:
         TimerSpec(
             description="Periodic check",
             unit="check.service",
-            on_boot_sec="2min",
             on_active_sec="1s",
             on_unit_active_sec="15min",
             accuracy_sec="1s",
             randomized_delay_sec="20s",
-            persistent=True,
         )
     )
     assert "[Unit]\nDescription=Periodic check\n\n[Timer]\n" in text
-    assert "OnBootSec=2min\nOnActiveSec=1s\nOnUnitActiveSec=15min\n" in text
-    assert "AccuracySec=1s\nRandomizedDelaySec=20s\nPersistent=true\n" in text
+    assert "OnActiveSec=1s\nOnUnitActiveSec=15min\n" in text
+    assert "AccuracySec=1s\nRandomizedDelaySec=20s\n" in text
     assert "Unit=check.service\n\n[Install]\nWantedBy=timers.target\n" in text
 
 

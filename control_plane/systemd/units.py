@@ -30,16 +30,21 @@ class ServiceSpec:  # pylint: disable=too-many-instance-attributes
 
 @dataclass(frozen=True)
 class TimerSpec:  # pylint: disable=too-many-instance-attributes
-    """Declarative fields for a systemd `.timer` unit."""
+    """Declarative fields for a systemd `.timer` unit.
+
+    `on_active_sec` is required and counts from the start of the timer. `OnBootSec` and
+    `Persistent` are left out on purpose. `campo sandbox apply` can start a timer long
+    after the boot. If systemd then also remembers an earlier run, which is all that
+    `Persistent` does without `OnCalendar`, it skips the first run. `OnUnitActiveSec`
+    waits for that run forever, while the timer still shows as active.
+    """
 
     description: str
     unit: str
+    on_active_sec: str
     on_unit_active_sec: str
-    on_boot_sec: str | None = None
-    on_active_sec: str | None = None
     accuracy_sec: str | None = None
     randomized_delay_sec: str | None = None
-    persistent: bool = False
     wanted_by: str = "timers.target"
 
 
@@ -129,12 +134,10 @@ def render_timer(spec: TimerSpec) -> str:
     """Render a systemd `.timer` unit from a `TimerSpec`."""
     timer_pairs = _optional_pairs(
         [
-            ("OnBootSec", spec.on_boot_sec),
             ("OnActiveSec", spec.on_active_sec),
             ("OnUnitActiveSec", spec.on_unit_active_sec),
             ("AccuracySec", spec.accuracy_sec),
             ("RandomizedDelaySec", spec.randomized_delay_sec),
-            ("Persistent", "true" if spec.persistent else None),
             ("Unit", spec.unit),
         ]
     )
