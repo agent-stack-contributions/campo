@@ -32,6 +32,7 @@ from control_plane.host.env_checks import (
     git_token_present as _git_token_present,
 )
 from control_plane.host.git_auth import doctor_container_git_auth
+from control_plane.host.hiring import doctor_hiring
 from control_plane.host.internal_tls import (
     INTERNAL_TLS_PROXY_HOST,
     doctor_internal_tls,
@@ -210,6 +211,7 @@ def run_doctor(config: HostConfig) -> list[CheckResult]:
             results.append(linger_check)
     results.extend(doctor_scorecard(config))
     results.extend(doctor_internal_tls(config))
+    results.extend(doctor_hiring(config))
     return results
 
 
@@ -311,6 +313,10 @@ def _plan_payload(config: HostConfig) -> dict[str, Any]:
             "enabled": config.scorecard.enabled,
             "interval_minutes": config.scorecard.interval_minutes,
         },
+        "hiring": {
+            "enabled": config.hiring.enabled,
+            "slots": config.hiring.slots if config.hiring.enabled else 0,
+        },
     }
 
 
@@ -319,6 +325,12 @@ def _require_bin(name: str) -> str:
     if not found:
         raise RuntimeError(f"Required executable `{name}` was not found on PATH.")
     return found
+
+
+def _compose_up(docker: str, compose_file: str) -> None:
+    subprocess.run(  # noqa: S603 -- fixed docker compose command
+        [docker, "compose", "-f", compose_file, "up", "-d", "--wait"], check=True
+    )
 
 
 def _apply_live(config: HostConfig, rendered: dict[str, Any]) -> None:
@@ -351,19 +363,10 @@ def _apply_live(config: HostConfig, rendered: dict[str, Any]) -> None:
             ],
             check=True,
         )
+    if rendered.get("hire_compose"):
+        _compose_up(docker, rendered["hire_compose"])
     if rendered.get("tls_compose"):
-        subprocess.run(  # noqa: S603 -- fixed docker compose command
-            [
-                docker,
-                "compose",
-                "-f",
-                rendered["tls_compose"],
-                "up",
-                "-d",
-                "--wait",
-            ],
-            check=True,
-        )
+        _compose_up(docker, rendered["tls_compose"])
     delivery_timers = [
         unit for unit in rendered.get("delivery_units", []) if unit.endswith(".timer")
     ]

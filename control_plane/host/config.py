@@ -33,6 +33,8 @@ from control_plane.host.delivery import (
 from control_plane.host.delivery import (
     parse_delivery_config,
 )
+from control_plane.host.hiring import HiringConfig as HiringConfig
+from control_plane.host.hiring import parse_hiring_config
 from control_plane.host.mcp import McpServerConfig, parse_mcp_servers
 from control_plane.host.paperclip_tools import (
     DEFAULT_PAPERCLIP_PORT as DEFAULT_PAPERCLIP_PORT,
@@ -134,13 +136,13 @@ class HostConfig:  # pylint: disable=too-many-instance-attributes
     git_provider: GitProviderConfig = field(default_factory=GitProviderConfig)
     delivery: DeliveryConfig = field(default_factory=DeliveryConfig)
     scorecard: ScorecardConfig = field(default_factory=ScorecardConfig)
+    hiring: HiringConfig = field(default_factory=HiringConfig)
 
 
 def _mapping(value: Any, allowed: set[str], label: str) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise ValueError(f"{label} must be a mapping")
-    extra = sorted(set(value) - allowed)
-    if extra:
+    if extra := sorted(set(value) - allowed):
         raise ValueError(f"{label} has unknown keys: {', '.join(extra)}")
     return value
 
@@ -410,6 +412,7 @@ def load(path: Path) -> HostConfig:
             "git_provider",
             "delivery",
             "scorecard",
+            "hiring",
         },
         "host config",
     )
@@ -458,6 +461,13 @@ def load(path: Path) -> HostConfig:
         git_provider=git_provider,
         delivery=delivery,
     )
+    hiring = parse_hiring_config(
+        data.get("hiring"),
+        base_dir,
+        runtime=hermes.runtime,
+        internal_tls=hermes.internal_tls,
+        reserved_ports={p.port for p in hermes.profiles} | {paperclip.port},
+    )
     return HostConfig(
         name=name,
         state_dir=state_dir,
@@ -469,4 +479,5 @@ def load(path: Path) -> HostConfig:
         git_provider=git_provider,
         delivery=delivery,
         scorecard=scorecard,
+        hiring=hiring,
     )
