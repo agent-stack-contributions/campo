@@ -2,6 +2,9 @@
 
 from typing import Any
 
+import pytest
+
+from control_plane.clients.http import ClientError
 from control_plane.delivery import merge
 from tests.test_autonomous_merge import (
     CONF,
@@ -85,20 +88,30 @@ def test_a_merge_closes_a_reviewed_tracker_and_its_open_review_tasks():
 class FailingBoard(Board):
     """A board whose PATCH to one issue raises, as a transport error would."""
 
-    def __init__(self, fail_id):
+    def __init__(self, fail_id, error=None):
         super().__init__()
         self.fail_id = fail_id
+        self.error = error or RuntimeError(f"cannot close {fail_id}")
 
     def __call__(self, path, body=None, method=None):
         if method == "PATCH" and path.endswith(self.fail_id):
-            raise RuntimeError(f"cannot close {self.fail_id}")
+            raise self.error
         return super().__call__(path, body, method)
 
 
-def test_a_failing_child_does_not_stop_the_remaining_review_tasks():
+@pytest.mark.parametrize(
+    "error",
+    [
+        RuntimeError("cannot close"),
+        ClientError("PATCH", "/api/issues/review-mid", 500),
+        OSError("connection reset"),
+    ],
+    ids=["runtime", "client", "network"],
+)
+def test_a_failing_child_does_not_stop_the_remaining_review_tasks(error):
     forge = Forge([pull()], [approval()], GREEN, SAFE)
     forge.main_statuses = GREEN
-    board = FailingBoard("review-mid")
+    board = FailingBoard("review-mid", error)
     board.issues.update(
         tracker_and_reviews("review-first", "review-mid", "review-last").issues
     )
@@ -109,3 +122,23 @@ def test_a_failing_child_does_not_stop_the_remaining_review_tasks():
     assert board.issues["review-first"]["status"] == "done"
     assert board.issues["review-mid"]["status"] == "in_review"
     assert board.issues["review-last"]["status"] == "done"
+
+
+class UnlistableBoard(Board):
+    """A board that can't list the tasks under a tracker."""
+
+    def __call__(self, path, body=None, method=None):
+        if "parentId=tracker-7" in path:
+            raise ClientError("GET", path, 500)
+        return super().__call__(path, body, method)
+
+
+def test_the_tracker_closes_even_if_its_review_tasks_cannot_be_listed():
+    forge = Forge([pull()], [approval()], GREEN, SAFE)
+    forge.main_statuses = GREEN
+    board = UnlistableBoard()
+    board.issues.update(tracker_and_reviews("review-7").issues)
+    result = merge.run(forge, board, CONF, NOW)
+    assert "review tasks of tracker-7" in result[f"PR-7@{HEAD}:tracker"]
+    assert board.issues["tracker"]["status"] == "done"
+    assert board.issues["review-7"]["status"] == "in_review"

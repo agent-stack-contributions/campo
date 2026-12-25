@@ -81,9 +81,9 @@ code is 1 when any head failed.
 
 The sandbox installs it as a guest `oneshot` service and timer,
 `campo-delivery-reconcile.service` and `campo-delivery-reconcile.timer`
-(`OnUnitActiveSec=2min`, `RandomizedDelaySec=20s`, `Persistent=true`). `Type=oneshot` is
-what stops two runs overlapping: the timer skips an activation while the previous one is
-still going. Configure it in the sandbox YAML:
+(`OnActiveSec=2min`, `OnUnitActiveSec=2min`, `RandomizedDelaySec=20s`). `Type=oneshot`
+is what stops two runs overlapping: the timer skips an activation while the previous one
+is still going. Configure it in the sandbox YAML:
 
 ```yaml
 delivery:
@@ -113,7 +113,8 @@ each run and stamps the ones that lack a usable stage. It skips its own delivery
 trackers and review tasks (Paperclip drops `idempotencyKey` from issue list responses
 and truncates long descriptions, so Campo recognizes them by the tracker description
 prefix, the exact description opening `board.provide` and `provide_requested` write for
-each review task, and the parent link) and issues already in review. The same
+each review task, or a `Review PR` title under a tracker) and issues already in review.
+Any other task under a tracker gets a review stage like ordinary work. The same
 recognition picks the primary review task and a requested reviewer's extra task when
 nudging or closing a head. An issue already assigned to the reviewer gets the lead
 instead, because a stage participant may not be the issue's own assignee.
@@ -122,8 +123,10 @@ Paperclip turns a `done` request on an issue with a pending review stage back in
 `in_review`, so a merged pull request's tracker and its open `Review PR` children would
 stay open. After a merge, `campo-merge` closes both; if Paperclip keeps the first
 `PATCH` in `in_review`, `campo-merge` repeats the close with `executionPolicy: null` for
-that finished issue. If closing one task fails, `campo-merge` reports the failure on the
-tracker and still closes the remaining tasks. Ordinary work keeps its review stages.
+that finished issue. If closing one task fails, `campo-merge` still closes the remaining
+tasks and names the failure in its result, which the timer writes to its log. It doesn't
+try again, so someone has to close that task. Ordinary work keeps its review stages.
+When a person merges a pull request instead, someone still has to close its tracker.
 
 ## Router phase
 

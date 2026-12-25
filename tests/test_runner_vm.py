@@ -115,6 +115,31 @@ def test_every_job_sees_the_docs_check_switch():
     assert all(c["runner"]["envs"][actions.DOCS_SWITCH] == "off" for c in configs)
 
 
+def test_only_the_network_lane_learns_the_package_proxy():
+    proxy = {
+        "port": 18443,
+        "ca": "synthetic certificate",
+        "npm_path": "/repository/campo-npm/",
+        "pypi_path": "/repository/campo-pypi/simple/",
+        "minimum_age_days": 3,
+    }
+    seed = runner_vm.seed_config(
+        3000, RUNNERS, {"tags": TAGS, "ids": IDS}, "f" * 64, proxy
+    )
+    envs = {
+        Path(item["path"]).stem: json.loads(item["content"])["runner"]["envs"]
+        for item in seed["write_files"]
+        if item["path"].endswith(".yml")
+    }
+    assert envs["campo-offline"] == {actions.DOCS_SWITCH: "on"}
+    assert envs["campo-lan"] == {
+        actions.DOCS_SWITCH: "on",
+        "PIP_INDEX_URL": "https://192.168.5.2:18443/repository/campo-pypi/simple/",
+        "npm_config_registry": "https://192.168.5.2:18443/repository/campo-npm/",
+        "CAMPO_PACKAGES_CA": "synthetic certificate",
+    }
+
+
 def test_the_seed_has_no_login_and_verifies_before_starting():
     seed = runner_vm.seed_config(
         3000, RUNNERS, {"tags": TAGS, "ids": IDS}, "f" * 64, None
