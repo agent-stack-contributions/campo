@@ -17,6 +17,9 @@ The owner must approve the first public release.
   could stay idle after `campo sandbox apply` until the next restart of the VM, although
   systemd showed them as active. The timers for the scorecard and for pull request sync
   on a connected host had the same settings.
+- `campo sandbox apply` keeps these timers stopped until it finishes. Before, the VM
+  restart during an update started them, so agents could get new work halfway through
+  and the update stopped because it needs idle agents to change model settings.
 - Close gaps in the Paperclip changes that the Campo image adds:
   - An agent can no longer read documents through a task link that it made itself.
     Before, it could name any task in its project as a blocker and read its documents,

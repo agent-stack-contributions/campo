@@ -83,7 +83,9 @@ The sandbox installs it as a guest `oneshot` service and timer,
 `campo-delivery-reconcile.service` and `campo-delivery-reconcile.timer`
 (`OnActiveSec=2min`, `OnUnitActiveSec=2min`, `RandomizedDelaySec=20s`). `Type=oneshot`
 is what stops two runs overlapping: the timer skips an activation while the previous one
-is still going. Configure it in the sandbox YAML:
+is still going. `campo sandbox apply` stops the timer while it changes the sandbox and
+starts it at the end, so agents get no new work halfway through. Configure it in the
+sandbox YAML:
 
 ```yaml
 delivery:

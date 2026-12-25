@@ -5,7 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from control_plane.sandbox import delivery, settings
+from control_plane.sandbox import delivery, install, settings
 
 REVISION = "a" * 40
 AGENT = "11111111-2222-4333-8444-555555555555"
@@ -404,3 +404,28 @@ def test_review_policy_emits_only_paperclip_accepted_stage_types():
         }
     ]
     assert all(stage["type"] in {"review", "approval"} for stage in stages)
+
+
+@pytest.mark.parametrize(
+    ("mode", "restarted"), [("upgrade", False), ("vault", False), ("model", True)]
+)
+def test_an_apply_keeps_the_timers_stopped(tmp_path, monkeypatch, mode, restarted):
+    calls = []
+    monkeypatch.setattr(install, "run", lambda *args: calls.append(args))
+    with delivery.paused(mode, tmp_path):
+        pass
+    assert calls == []  # A sandbox without timers has nothing to stop.
+
+    timers = (TIMER, "campo-delivery-merge.timer")
+    for name in timers:
+        (tmp_path / name).touch()
+    stop = ("sudo", "systemctl", "stop", *timers)
+    with delivery.paused(mode, tmp_path):
+        assert calls == [stop]
+    assert calls == [stop]  # The apply starts them itself, with its new settings.
+
+    with pytest.raises(RuntimeError), delivery.paused(mode, tmp_path):
+        raise RuntimeError
+    start = ("sudo", "systemctl", "start", *timers)
+    # A failed update restores a snapshot, and that waits for idle agents.
+    assert calls[1:] == ([stop, start] if restarted else [stop])
