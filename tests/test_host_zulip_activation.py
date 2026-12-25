@@ -211,19 +211,23 @@ def test_try_activate_falls_back_to_test_and_tolerates_incomplete_round_trip() -
     ) == ("active", False)
 
 
-def test_try_activate_propagates_unexpected_server_error() -> None:
-    def fake_call(path: str, body: Any = None, method: str | None = None) -> Any:
-        if path.endswith("/finish"):
-            raise ClientError("POST", path, 500)
-        raise AssertionError(f"Unexpected call: {method} {path}")
+def test_try_activate_propagates_forbidden_and_unexpected_server_error() -> None:
+    for status in (403, 500):
 
-    with pytest.raises(ClientError):
-        zulip_activation.try_activate_verifying_endpoint(
-            fake_call, "ep-1", operator_email=None
-        )
+        def fake_call(
+            path: str, body: Any = None, method: str | None = None, code: int = status
+        ) -> Any:
+            if path.endswith("/finish"):
+                raise ClientError("POST", path, code)
+            raise AssertionError(f"Unexpected call: {method} {path}")
+
+        with pytest.raises(ClientError):
+            zulip_activation.try_activate_verifying_endpoint(
+                fake_call, "ep-1", operator_email=None
+            )
 
 
-def test_activate_zulip_endpoints_skips_active_and_updates_verifying() -> None:
+def test_activate_zulip_endpoints_links_active_without_touching_resources() -> None:
     synced: list[dict[str, Any]] = [
         {
             "profile": "lead",
@@ -244,8 +248,10 @@ def test_activate_zulip_endpoints_skips_active_and_updates_verifying() -> None:
             "action": "unchanged",
         },
     ]
+    calls: list[str] = []
 
     def fake_call(path: str, body: Any = None, method: str | None = None) -> Any:
+        calls.append(f"{method or 'GET'} {path}")
         if path == "/api/chat-endpoints/ep-1/resources" and method is None:
             return [{"id": "r1", "availability": "available", "enabled": False}]
         if path == "/api/chat-endpoints/ep-1/resources" and method == "PUT":
@@ -254,6 +260,20 @@ def test_activate_zulip_endpoints_skips_active_and_updates_verifying() -> None:
             return []
         if path == "/api/chat-endpoints/ep-1/finish":
             return {"status": "active"}
+        if path == "/api/chat-endpoints/ep-2/principals":
+            return [
+                {
+                    "id": "link-2",
+                    "principalId": "prin-2",
+                    "externalDetail": "@owner@example.com",
+                    "status": "pending",
+                }
+            ]
+        if path == "/api/chat-endpoints/ep-2/principals/prin-2/link-intent":
+            return {"token": "tok-2"}
+        if path == "/api/chat-identity-links/confirm":
+            assert body == {"token": "tok-2"}
+            return {"status": "linked"}
         raise AssertionError(f"Unexpected call: {method} {path}")
 
     zulip_activation.activate_zulip_endpoints(
@@ -262,8 +282,9 @@ def test_activate_zulip_endpoints_skips_active_and_updates_verifying() -> None:
     assert synced[0]["status"] == "active"
     assert synced[0]["action"] == "created+configure+resources+activated"
     assert synced[1]["status"] == "active"
-    assert synced[1]["action"] == "unchanged"
+    assert synced[1]["action"] == "unchanged+linked"
     assert synced[2]["status"] == "attention"
+    assert not any("/ep-2/resources" in c for c in calls)
 
 
 def _write_zulip_host_yaml(tmp_path: Path) -> Any:

@@ -138,12 +138,15 @@ def try_activate_verifying_endpoint(
         else False
     )
     # Paperclip's `/finish` route skips the manual test-message handshake on
-    # builds that include Zulip in its allowlist; older builds respond HTTP 409
-    # or 403, in which case fall back to completing an existing test round-trip.
+    # builds that include Zulip in its allowlist; older builds throw HTTP 409
+    # Conflict ("Verify the connection before finishing setup"), while real
+    # authorization rejections return HTTP 403 Forbidden. Narrow the fallback
+    # to 409 so permission errors never look like an incomplete setup test;
+    # re-check Paperclip `chat-channels.ts` `test()` before changing this.
     try:
         finished = call(_ep_path(endpoint_id, "/finish"), {})
     except ClientError as exc:
-        if exc.status not in (403, 409):
+        if exc.status != 409:
             raise
     else:
         status = finished.get("status") if isinstance(finished, dict) else None
@@ -180,14 +183,23 @@ def activate_zulip_endpoints(
     *,
     operator_email: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Enable initial streams and try activating `verifying` endpoints in place."""
+    """Enable initial streams, link the operator, and activate `verifying` endpoints."""
     for item in synced:
         endpoint_id = item.get("endpoint_id")
         if not isinstance(endpoint_id, str) or not endpoint_id:
             continue
-        # Only touch `verifying` endpoints: `active` endpoints are already
-        # configured by operators and must not have streams re-enabled silently.
-        if item.get("status") != "verifying":
+        status = item.get("status")
+        if status == "active":
+            # On Paperclip builds supporting Zulip `/finish`, a fresh endpoint
+            # can become `active` before any Zulip message creates a pending
+            # principal. Keep running operator linking on `active` endpoints
+            # while leaving stream resources untouched so operator disables persist.
+            if operator_email and link_operator_principal(
+                call, endpoint_id, operator_email
+            ):
+                item["action"] = f"{item.get('action', 'unchanged')}+linked"
+            continue
+        if status != "verifying":
             continue
         if sync_endpoint_resources(call, endpoint_id):
             item["action"] = f"{item.get('action', 'unchanged')}+resources"
