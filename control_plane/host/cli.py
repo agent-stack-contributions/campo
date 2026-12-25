@@ -38,6 +38,10 @@ from control_plane.host.internal_tls import (
     INTERNAL_TLS_PROXY_HOST,
     doctor_internal_tls,
 )
+from control_plane.host.paperclip_agents import (
+    doctor_routing_groups,
+    sync_host_paperclip_agents_if_configured,
+)
 from control_plane.host.paperclip_tools import (
     doctor_paperclip_profiles,
     resolve_tool_preset,
@@ -209,6 +213,7 @@ def run_doctor(config: HostConfig) -> list[CheckResult]:
                 ),
             )
         )
+        results.extend(doctor_routing_groups(config))
     if config.hermes.runtime == "host" or config.delivery.enabled:
         linger_check = check_systemd_linger()
         if linger_check is not None:
@@ -387,6 +392,7 @@ def _apply_live(config: HostConfig, rendered: dict[str, Any]) -> None:
             )
         linger_ok, linger_detail = _systemd_user_linger()
         warn_if_linger_disabled(linger_ok, linger_detail)
+    sync_host_paperclip_agents_if_configured(config)
     if config.zulip.enabled and config.zulip.ingress == "paperclip":
         sync_host_zulip_if_configured(config)
 
