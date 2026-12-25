@@ -5,7 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from control_plane.sandbox import delivery, settings
+from control_plane.sandbox import delivery, install, settings
 
 REVISION = "a" * 40
 AGENT = "11111111-2222-4333-8444-555555555555"
@@ -151,7 +151,10 @@ def test_the_timer_is_armed_with_a_oneshot_and_left_alone_when_unchanged(
     timer = (tmp_path / TIMER).read_text()
     assert "OnUnitActiveSec=2min" in timer
     assert "RandomizedDelaySec=20s" in timer
-    assert "Persistent=true" in timer
+    # With these two, a timer started long after the boot never runs. See TimerSpec.
+    assert "OnActiveSec=2min" in timer
+    assert "OnBootSec" not in timer
+    assert "Persistent" not in timer
     assert f"Unit={SERVICE}" in timer
     assert ["sudo", "systemctl", "daemon-reload"] in calls
     assert ["sudo", "systemctl", "enable", "--now", TIMER] in calls
@@ -401,3 +404,33 @@ def test_review_policy_emits_only_paperclip_accepted_stage_types():
         }
     ]
     assert all(stage["type"] in {"review", "approval"} for stage in stages)
+
+
+@pytest.mark.parametrize(
+    ("mode", "restarted_on_error"),
+    [("upgrade", False), ("vault", False), ("model", True)],
+)
+def test_an_apply_keeps_the_timers_stopped(
+    tmp_path, monkeypatch, mode, restarted_on_error
+):
+    calls = []
+    monkeypatch.setattr(install, "run", lambda *args: calls.append(args))
+    with delivery.paused(mode, tmp_path):
+        pass
+    assert calls == []  # A sandbox without timers has nothing to stop.
+
+    timers = (TIMER, "campo-delivery-merge.timer")
+    for name in timers:
+        (tmp_path / name).touch()
+    stop = ("sudo", "systemctl", "stop", *timers)
+    start = ("sudo", "systemctl", "start", *timers)
+    with delivery.paused(mode, tmp_path):
+        assert calls == [stop]
+    # Normal exit restarts still-present units so unchanged timers stay active.
+    assert calls == [stop, start]
+
+    calls.clear()
+    with pytest.raises(RuntimeError), delivery.paused(mode, tmp_path):
+        raise RuntimeError
+    # A failed update restores a snapshot, and that waits for idle agents.
+    assert calls == ([stop, start] if restarted_on_error else [stop])

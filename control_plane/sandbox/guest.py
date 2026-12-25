@@ -439,7 +439,8 @@ def main(mode: str, request: dict[str, Any]) -> None:
             else:
                 install.require_installed()
             save_policies(request)
-            apply_sandbox(mode, request, image=image)
+            with delivery.paused(mode):
+                apply_sandbox(mode, request, image=image)
             worker_parking.finish(install.PRIVATE, request)
         case "resume":
             verify_model(request.get("model"))
@@ -486,12 +487,8 @@ def apply_sandbox(
         access_check.apply(install.PRIVATE, request["ports"]["forgejo"])
     current = inventory()
     if request.get("board") or (install.PRIVATE / board.ENABLED).is_file():
-        board.apply(
-            request.get("board", False),
-            current,
-            tools_for(install.ROOT),
-            request["ports"]["forgejo"],
-        )
+        port = request["ports"]["forgejo"]
+        board.apply(request.get("board", False), current, tools_for(install.ROOT), port)
     tool_delivery.reconcile(install.PRIVATE, request)
     delivery.apply_guest(request, install.PRIVATE, current)
 
