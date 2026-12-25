@@ -53,6 +53,12 @@ class Fixture:
         self.team_patches = []
         self.patch_fail_teams = set()
         self.on_patch = None
+        self.after_patch = None
+        # Teams whose next GET after a PATCH returns 503 (once).
+        self.get_fail_once_after_patch = set()
+        # (team, 1-based PATCH attempt ordinal) -> return 200 without applying.
+        self.noop_patch_attempts = set()
+        self._patch_attempts = {}
         self._extra = {
             "drift": False,
             "scopes": list(MODULE["SCOPES"]),
@@ -164,18 +170,33 @@ class Fixture:
             return self._team(method, path, data)
         return 404, {}
 
+    def _patch_team(self, team, data):
+        self._patch_attempts[team] = self._patch_attempts.get(team, 0) + 1
+        if team in self.patch_fail_teams:
+            return 503, {}
+        if self.on_patch is not None:
+            self.on_patch(self, team)
+        self.team_patches.append((team, dict(data.get("units_map", {}))))
+        if (
+            data.get("units_map") is not None
+            and (team, self._patch_attempts[team]) not in self.noop_patch_attempts
+        ):
+            self.team_units[team] = dict(data["units_map"])
+        if self.after_patch is not None:
+            self.after_patch(self, team)
+        return None
+
     def _team(self, method, path, data):
         _, _, team, *parts = path.split("/")
         repository, permission = self.teams[team]
         if not parts:
+            if method == "GET" and team in self.get_fail_once_after_patch:
+                self.get_fail_once_after_patch.discard(team)
+                return 503, {}
             if method == "PATCH":
-                if team in self.patch_fail_teams:
-                    return 503, {}
-                if self.on_patch is not None:
-                    self.on_patch(self, team)
-                self.team_patches.append((team, dict(data.get("units_map", {}))))
-                if data.get("units_map") is not None:
-                    self.team_units[team] = dict(data["units_map"])
+                result = self._patch_team(team, data)
+                if result is not None:
+                    return result
             units = self.team_units.get(team, {})
             return 200, {
                 "permission": permission,

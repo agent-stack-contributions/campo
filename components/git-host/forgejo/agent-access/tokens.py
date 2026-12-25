@@ -129,9 +129,11 @@ def _rollback_patched(
     """Best-effort restore of teams already PATCHed by sync_teams().
 
     Only a team still holding exactly the value apply set is restored, so
-    a concurrent change made after our PATCH is never overwritten. Returns
-    True when every patched team was restored (or already held its
-    snapshot); False if any restore could not be confirmed.
+    a concurrent change made after our PATCH is never overwritten. A
+    restore counts only after a read-back shows the snapshot, not on the
+    PATCH's 200 alone. Returns True when every patched team was restored
+    (or already held its snapshot); False if any restore could not be
+    confirmed.
     """
     complete = True
     for path, role, snapshot in reversed(patched):
@@ -146,6 +148,16 @@ def _rollback_patched(
                     "PATCH", path, {"units_map": dict(snapshot)}, ok=(200,)
                 )
             except Refusal:
+                complete = False
+                continue
+            # A 200 alone does not prove the restore landed. Read the team
+            # back and only count it complete if it now holds the snapshot.
+            try:
+                _, restored = reconciler.forge.call("GET", path)
+            except Refusal:
+                complete = False
+                continue
+            if restored.get("units_map") != snapshot:
                 complete = False
         elif team.get("units_map") != snapshot:
             # Someone changed the team after apply; leave their value alone.
@@ -171,35 +183,42 @@ def _plan_repairs(
     return planned
 
 
-def _apply_repairs(
-    reconciler: "Reconciler",
-    planned: list[tuple[str, str, str, dict[str, Any]]],
-) -> None:
-    """PATCH each planned team, re-validating first and rolling back on failure."""
+def _apply_repairs(reconciler: "Reconciler") -> None:
+    """PATCH each team needing repair, re-validating every team first.
+
+    Every managed team is re-read here -- including teams that were
+    already exact at preflight -- so an excess grant landing after
+    preflight is refused when its team's turn comes, not silently
+    skipped. The current team is recorded in ``patched`` before its
+    verification GET, so a failed or mismatched verification rolls it
+    back too. A PATCH that returns 200 but is followed by a read-back
+    showing anything other than UNITS (a concurrent write landing
+    after our PATCH) is likewise a failure: rollback preserves such a
+    concurrent value and the caller reports the rollback unconfirmed.
+    """
     patched: list[tuple[str, str, dict[str, Any]]] = []
     try:
-        for path, repository, role, _snapshot in planned:
-            # Re-validate just before mutating: a concurrent change after
-            # preflight must refuse, not be downgraded by this PATCH.
-            _, fresh = _team_state(
-                reconciler, repository, role, int(path.rsplit("/", 1)[1])
-            )
-            if fresh.get("units_map") == UNITS[role]:
-                continue
-            if not _units_grant_less(fresh.get("units_map"), UNITS[role]):
-                raise Refusal(
-                    "Forgejo team does not match approved repository and role"
+        for repository, roles in team_map(reconciler).items():
+            for role, team_id in roles.items():
+                path, fresh = _team_state(reconciler, repository, role, team_id)
+                if fresh.get("units_map") == UNITS[role]:
+                    continue
+                if not _units_grant_less(fresh.get("units_map"), UNITS[role]):
+                    raise Refusal(
+                        "Forgejo team does not match approved repository and role"
+                    )
+                snapshot = dict(fresh["units_map"])
+                reconciler.forge.call(
+                    "PATCH", path, {"units_map": dict(UNITS[role])}, ok=(200,)
                 )
-            snapshot = dict(fresh["units_map"])
-            reconciler.forge.call(
-                "PATCH", path, {"units_map": dict(UNITS[role])}, ok=(200,)
-            )
-            _, team = reconciler.forge.call("GET", path)
-            if team.get("units_map") != UNITS[role]:
-                raise Refusal(
-                    "Forgejo team does not match approved repository and role"
-                )
-            patched.append((path, role, snapshot))
+                # Track before verification: a GET failure or mismatch
+                # after a successful PATCH must still roll this team back.
+                patched.append((path, role, snapshot))
+                _, team = reconciler.forge.call("GET", path)
+                if team.get("units_map") != UNITS[role]:
+                    raise Refusal(
+                        "Forgejo team does not match approved repository and role"
+                    )
     except Refusal:
         if patched and not _rollback_patched(reconciler, patched):
             raise Refusal(
@@ -221,22 +240,36 @@ def sync_teams(reconciler: "Reconciler") -> None:
 
     Every managed team and the negative probe are preflighted before
     any PATCH, so a refusal for a later team or for the probe cannot
-    leave an earlier team already mutated. Each team is also re-read
-    immediately before its PATCH, so a concurrent excess grant added
-    after preflight is refused (and earlier PATCHes rolled back) rather
-    than silently downgraded by the exact-UNITS PATCH.
+    leave an earlier team already mutated. Each team is then re-read
+    again immediately before its PATCH -- including teams that were
+    already exact at preflight -- and read back after its PATCH, so an
+    excess grant added after preflight is refused rather than silently
+    downgraded, and a failed verification rolls the current team back
+    too.
+
+    Concurrency policy: Forgejo exposes no conditional (CAS/etag)
+    update for a team, so a single PATCH is last-writer-wins. The
+    re-check and read-back narrow the race and detect a concurrent
+    write that lands after our PATCH, but a write landing just before
+    our PATCH applies can still be overwritten by that PATCH; no
+    sequence of GETs can eliminate that window without a conditional
+    update. Such a case is therefore detected only on retry/check,
+    not prevented here -- this is a refusal-and-convergence policy,
+    not atomicity.
 
     Forgejo has no multi-team transaction, so a mid-apply failure can
     still leave teams patched for a moment. On failure, already-patched
-    teams are rolled back best-effort to their preflight snapshot (only
-    while they still hold the applied value); re-running apply is
-    idempotent and converges the remaining teams. If rollback cannot be
-    confirmed, apply refuses with that stated, rather than reporting a
-    clean refusal while a team is left in the applied state.
+    teams (including the one whose verification failed) are rolled
+    back best-effort to their pre-PATCH snapshot, only while they
+    still hold the applied value, and each restore is confirmed by
+    read-back; re-running apply is idempotent and converges the
+    remaining teams. If rollback cannot be confirmed, apply refuses
+    with that stated, rather than reporting a clean refusal while a
+    team is left in the applied state.
     """
-    planned = _plan_repairs(reconciler)
+    _plan_repairs(reconciler)
     _check_negative_probe(reconciler)
-    _apply_repairs(reconciler, planned)
+    _apply_repairs(reconciler)
 
 
 def managed_tokens(reconciler: "Reconciler") -> list[dict[str, Any]]:

@@ -369,3 +369,97 @@ def test_v2_concurrent_excess_grant_is_refused_not_downgraded(forge_service):  #
     assert fixture.team_units["1"] == {"repo.code": "write", "repo.pulls": "write"}
     assert fixture.team_units["2"]["repo.admin"] == "read"
     assert not fixture.accounts
+
+
+def test_v2_verification_get_failure_rolls_back_current_team(forge_service):  # noqa: F811
+    # Review 729 finding 1: PATCH succeeds, verification GET 503s. The
+    # current team must be rolled back, not left at the applied UNITS.
+    fixture, updated = v2_union_reconciler(forge_service)
+    original = {team: dict(units) for team, units in fixture.team_units.items()}
+    fixture.get_fail_once_after_patch = {"1"}
+    with pytest.raises(Refusal, match="503"):
+        updated.enroll()
+    assert fixture.team_units == original
+    assert not fixture.accounts
+    fixture.get_fail_once_after_patch = set()
+    updated.enroll()
+    assert fixture.team_units["1"]["repo.actions"] == "read"
+
+
+def test_v2_verification_mismatch_preserves_concurrent_and_refuses(forge_service):  # noqa: F811
+    # A concurrent excess lands after our PATCH, before the read-back.
+    # Verification must refuse, and rollback must preserve the concurrent
+    # value rather than overwrite it with the snapshot.
+    fixture, updated = v2_union_reconciler(forge_service)
+
+    def add_excess_after_patch(fixture, team):
+        if team == "1":
+            fixture.team_units["1"] = {
+                "repo.code": "write",
+                "repo.pulls": "write",
+                "repo.actions": "read",
+                "repo.admin": "read",
+            }
+
+    fixture.after_patch = add_excess_after_patch
+    with pytest.raises(Refusal, match="rollback could not be confirmed"):
+        updated.enroll()
+    fixture.after_patch = None
+    assert fixture.team_units["1"]["repo.admin"] == "read"
+    assert fixture.team_units["2"] == {"repo.code": "read", "repo.pulls": "write"}
+    assert not fixture.accounts
+
+
+def test_v2_excess_on_already_compliant_team_is_refused(forge_service):  # noqa: F811
+    # Review 729 finding 2, second case: team 2 is already exact at
+    # preflight, so preflight plans no repair for it. An excess grant
+    # landing while team 1 is repaired must be caught when team 2 is
+    # re-read in the apply phase.
+    fixture, updated = v2_union_reconciler(forge_service)
+    fixture.team_units["2"] = {
+        "repo.code": "read",
+        "repo.pulls": "write",
+        "repo.actions": "read",
+    }
+    fixture.team_units["3"] = {
+        "repo.code": "write",
+        "repo.pulls": "write",
+        "repo.actions": "read",
+    }
+    fixture.team_units["4"] = {
+        "repo.code": "read",
+        "repo.pulls": "write",
+        "repo.actions": "read",
+    }
+
+    def add_excess(fixture, team):
+        if team == "1":
+            fixture.team_units["2"] = {
+                "repo.code": "read",
+                "repo.pulls": "write",
+                "repo.actions": "read",
+                "repo.admin": "read",
+            }
+
+    fixture.on_patch = add_excess
+    with pytest.raises(Refusal, match="approved repository"):
+        updated.enroll()
+    fixture.on_patch = None
+    # Team 1 rolled back; the concurrent excess on team 2 was preserved.
+    assert fixture.team_units["1"] == {"repo.code": "write", "repo.pulls": "write"}
+    assert fixture.team_units["2"]["repo.admin"] == "read"
+    assert not fixture.accounts
+
+
+def test_v2_unconfirmed_rollback_patch_is_reported(forge_service):  # noqa: F811
+    # Review 729 finding 3: team 2 fails, team 1's rollback PATCH returns
+    # 200 without applying. The read-back must catch it and the refusal
+    # must say rollback could not be confirmed.
+    fixture, updated = v2_union_reconciler(forge_service)
+    fixture.patch_fail_teams = {"2"}
+    fixture.noop_patch_attempts = {("1", 2)}
+    with pytest.raises(Refusal, match="rollback could not be confirmed"):
+        updated.enroll()
+    assert fixture.team_units["1"]["repo.actions"] == "read"  # not restored
+    assert fixture.team_units["2"] == {"repo.code": "read", "repo.pulls": "write"}
+    assert not fixture.accounts
