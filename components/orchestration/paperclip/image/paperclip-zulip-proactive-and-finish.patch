@@ -66,7 +66,7 @@ index 6395e5e..50306ac 100644
      assertBoard(req);
      const companyId = req.params.companyId as string;
 diff --git a/server/src/services/chat-channels.ts b/server/src/services/chat-channels.ts
-index 5cb8604..2a1cadb 100644
+index 5cb8604..ebc4c59 100644
 --- a/server/src/services/chat-channels.ts
 +++ b/server/src/services/chat-channels.ts
 @@ -1,6 +1,13 @@
@@ -109,7 +109,7 @@ index 5cb8604..2a1cadb 100644
          }
          if (!optionalSlackTest) {
            if (
-@@ -39536,6 +39546,276 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -39536,6 +39546,327 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
      };
    });
  
@@ -189,7 +189,12 @@ index 5cb8604..2a1cadb 100644
 +            const companyAgents = await db
 +              .select({ id: agents.id, reportsTo: agents.reportsTo })
 +              .from(agents)
-+              .where(eq(agents.companyId, cid));
++              .where(
++                and(
++                  eq(agents.companyId, cid),
++                  ne(agents.status, "terminated"),
++                ),
++              );
 +            const byId = new Map(companyAgents.map((a) => [a.id, a]));
 +            return isAgentInReportingLine(aid, issue.assigneeAgentId, byId);
 +          },
@@ -270,6 +275,7 @@ index 5cb8604..2a1cadb 100644
 +                );
 +              }
 +              let conversationId = existing?.id ?? null;
++              const createdConversation = conversationId === null;
 +              if (!conversationId) {
 +                const now = new Date();
 +                const [inserted] = await tx
@@ -315,6 +321,7 @@ index 5cb8604..2a1cadb 100644
 +                conversationId,
 +                publicationId: pub.id,
 +                idempotencyKey: reservationKey,
++                createdConversation,
 +              };
 +            }),
 +          postToZulip: async (endpoint, threadId, text) => {
@@ -355,15 +362,59 @@ index 5cb8604..2a1cadb 100644
 +                .where(eq(chatConversations.id, conversationId));
 +            });
 +          },
-+          markFailed: async (publicationId, errorMessage) => {
-+            await db
-+              .update(chatPublications)
-+              .set({
-+                state: "failed",
-+                redactedError: redactSensitiveText(errorMessage),
-+                updatedAt: new Date(),
-+              })
-+              .where(eq(chatPublications.id, publicationId));
++          markFailed: async ({
++            companyId: cid,
++            endpointId,
++            publicationId,
++            conversationId,
++            createdConversation,
++            errorMessage,
++          }) => {
++            await db.transaction(async (tx) => {
++              await tx.execute(
++                sql`select pg_advisory_xact_lock(hashtextextended(${`zulip-proactive:${endpointId}`}, 0))`,
++              );
++              await tx
++                .update(chatPublications)
++                .set({
++                  state: "failed",
++                  redactedError: redactSensitiveText(errorMessage),
++                  updatedAt: new Date(),
++                })
++                .where(eq(chatPublications.id, publicationId));
++              if (!createdConversation) return;
++              const remaining = await tx
++                .select({ count: sql<number>`count(*)::int` })
++                .from(chatPublications)
++                .where(
++                  and(
++                    eq(chatPublications.companyId, cid),
++                    eq(chatPublications.conversationId, conversationId),
++                    ne(chatPublications.id, publicationId),
++                    inArray(chatPublications.state, [
++                      "pending",
++                      "streaming",
++                      "published",
++                      "retry",
++                    ]),
++                  ),
++                )
++                .then((rows) => Number(rows[0]?.count ?? 0));
++              if (remaining === 0) {
++                // `chat_publications.conversation_id` cascades on delete, so
++                // removing a newly created conversation whose first Zulip post
++                // failed clears the orphaned binding and lets retries reuse the
++                // topic cleanly.
++                await tx
++                  .delete(chatConversations)
++                  .where(
++                    and(
++                      eq(chatConversations.id, conversationId),
++                      eq(chatConversations.companyId, cid),
++                    ),
++                  );
++              }
++            });
 +          },
 +        },
 +        companyId,
@@ -386,7 +437,7 @@ index 5cb8604..2a1cadb 100644
    return {
      voice,
      authorizeFastResponse,
-@@ -39561,6 +39841,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -39561,6 +39892,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
      inspectPhoton,
      test,
      finishSlackSetup: (endpointId: string, userId: string) => test(endpointId, { optionalSlackTestForUser: userId }),
@@ -396,10 +447,10 @@ index 5cb8604..2a1cadb 100644
      listResources,
 diff --git a/server/src/services/zulip/proactive.ts b/server/src/services/zulip/proactive.ts
 new file mode 100644
-index 0000000..bf35604
+index 0000000..8c162b9
 --- /dev/null
 +++ b/server/src/services/zulip/proactive.ts
-@@ -0,0 +1,356 @@
+@@ -0,0 +1,382 @@
 +// Pure, testable helpers for Zulip `/finish` activation and proactive
 +// agent-initiated Zulip topic creation. Kept isolated from Express/Drizzle so
 +// Campo's required Node-based unit tests execute the real patched logic.
@@ -494,9 +545,16 @@ index 0000000..bf35604
 +): boolean {
 +  const actor = agentsById.get(actorAgentId);
 +  if (!actor) return false;
-+  // Company root (no manager) oversees all company issues.
-+  if (actor.reportsTo === null) return true;
-+  if (!targetAgentId) return false;
++  if (!targetAgentId) {
++    // Restrict unassigned-issue fallback to a sole company root so multiple
++    // managerless agents cannot gain company-wide topic access.
++    if (actor.reportsTo !== null) return false;
++    let rootCount = 0;
++    for (const node of agentsById.values()) {
++      if (node.reportsTo === null) rootCount += 1;
++    }
++    return rootCount === 1;
++  }
 +  if (targetAgentId === actorAgentId) return true;
 +  const visited = new Set<string>();
 +  let currentId: string | null = targetAgentId;
@@ -548,6 +606,7 @@ index 0000000..bf35604
 +  conversationId: string;
 +  publicationId: string;
 +  idempotencyKey: string;
++  createdConversation: boolean;
 +}
 +
 +export interface ProactiveDeps {
@@ -594,7 +653,14 @@ index 0000000..bf35604
 +    threadId: string;
 +    messageId: string;
 +  }) => Promise<void>;
-+  markFailed: (publicationId: string, errorMessage: string) => Promise<void>;
++  markFailed: (params: {
++    companyId: string;
++    endpointId: string;
++    publicationId: string;
++    conversationId: string;
++    createdConversation: boolean;
++    errorMessage: string;
++  }) => Promise<void>;
 +  encodeThreadId: (streamId: number, topic: string) => string;
 +}
 +
@@ -724,14 +790,25 @@ index 0000000..bf35604
 +    sent = await deps.postToZulip(endpoint, threadId, safePayload.text);
 +  } catch (error) {
 +    const message = error instanceof Error ? error.message : String(error);
-+    await deps.markFailed(reservation.publicationId, message);
++    await deps.markFailed({
++      companyId,
++      endpointId: endpoint.id,
++      publicationId: reservation.publicationId,
++      conversationId: reservation.conversationId,
++      createdConversation: reservation.createdConversation,
++      errorMessage: message,
++    });
 +    throw error;
 +  }
 +  if (!sent) {
-+    await deps.markFailed(
-+      reservation.publicationId,
-+      "Zulip did not accept the opening topic message",
-+    );
++    await deps.markFailed({
++      companyId,
++      endpointId: endpoint.id,
++      publicationId: reservation.publicationId,
++      conversationId: reservation.conversationId,
++      createdConversation: reservation.createdConversation,
++      errorMessage: "Zulip did not accept the opening topic message",
++    });
 +    throw new ProactiveTopicError(
 +      409,
 +      "Zulip did not accept the opening topic message",

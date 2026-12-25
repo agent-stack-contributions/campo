@@ -79,10 +79,25 @@ const org = new Map([
   ["cycB", { id: "cycB", reportsTo: "cycA" }],
 ]);
 assert.equal(mod.isAgentInReportingLine("ceo", "peer", org), true);
+assert.equal(mod.isAgentInReportingLine("ceo", null, org), true);
 assert.equal(mod.isAgentInReportingLine("lead", "lead", org), true);
 assert.equal(mod.isAgentInReportingLine("lead", "eng", org), true);
 assert.equal(mod.isAgentInReportingLine("lead", "peer", org), false);
 assert.equal(mod.isAgentInReportingLine("cycA", "peer", org), false);
+
+// Multiple managerless agents must not oversee each other's or unassigned issues.
+const multiRootOrg = new Map([
+  ["rootA", { id: "rootA", reportsTo: null }],
+  ["reportA", { id: "reportA", reportsTo: "rootA" }],
+  ["rootB", { id: "rootB", reportsTo: null }],
+  ["reportB", { id: "reportB", reportsTo: "rootB" }],
+]);
+assert.equal(mod.isAgentInReportingLine("rootA", "rootA", multiRootOrg), true);
+assert.equal(mod.isAgentInReportingLine("rootA", "reportA", multiRootOrg), true);
+assert.equal(mod.isAgentInReportingLine("rootA", "rootB", multiRootOrg), false);
+assert.equal(mod.isAgentInReportingLine("rootA", "reportB", multiRootOrg), false);
+assert.equal(mod.isAgentInReportingLine("rootA", null, multiRootOrg), false);
+assert.equal(mod.isAgentInReportingLine("rootB", null, multiRootOrg), false);
 
 const ISSUE_ID = "11111111-1111-4111-8111-111111111111";
 function baseDeps(overrides = {}) {
@@ -101,10 +116,10 @@ function baseDeps(overrides = {}) {
     canPublishPublicly: async () => true,
     authorizeAgentIssue: async () => true,
     sanitizeBody: (text) => ({ text: `[safe] ${text}` }),
-    reserveSlot: async () => { events.push("reserve"); return { conversationId: "conv-1", publicationId: "pub-1", idempotencyKey: "proactive:ep-1:1" }; },
+    reserveSlot: async () => { events.push("reserve"); return { conversationId: "conv-1", publicationId: "pub-1", idempotencyKey: "proactive:ep-1:1", createdConversation: true }; },
     postToZulip: async (_ep, _tid, text) => { events.push(`post:${text}`); return { id: "99" }; },
     markPublished: async () => { events.push("published"); },
-    markFailed: async (_id, msg) => { events.push(`failed:${msg}`); },
+    markFailed: async ({ createdConversation, errorMessage }) => { events.push(`failed:${createdConversation}:${errorMessage}`); },
     encodeThreadId: (streamId, topic) => `zulip:stream:${streamId}:${topic}`,
     ...overrides,
   };
@@ -153,13 +168,32 @@ for (const [label, overrides, expectedStatus] of [
   assert.equal(deps.events.some((ev) => ev.startsWith("post:")), false, `${label} must not post`);
 }
 
-// Post failure marks the reservation failed
+// Post failure on a newly created conversation marks failed with createdConversation=true
 {
   const deps = baseDeps({
     postToZulip: async () => { throw new Error("zulip down"); },
   });
   await assert.rejects(() => mod.startAgentZulipTopicWithDeps(deps, "co-1", "lead", okInput), /zulip down/);
-  assert.deepEqual(deps.events, ["reserve", "failed:zulip down"]);
+  assert.deepEqual(deps.events, ["reserve", "failed:true:zulip down"]);
+}
+
+// Null response on a newly created conversation also marks failed with createdConversation=true
+{
+  const deps = baseDeps({
+    postToZulip: async () => null,
+  });
+  await assert.rejects(() => mod.startAgentZulipTopicWithDeps(deps, "co-1", "lead", okInput), (e) => e.status === 409);
+  assert.deepEqual(deps.events, ["reserve", "failed:true:Zulip did not accept the opening topic message"]);
+}
+
+// Post failure on an existing conversation passes createdConversation=false so it is preserved
+{
+  const deps = baseDeps({
+    postToZulip: async () => { throw new Error("timeout"); },
+  });
+  deps.reserveSlot = async () => { deps.events.push("reserve"); return { conversationId: "conv-existing", publicationId: "pub-2", idempotencyKey: "proactive:ep-1:2", createdConversation: false }; };
+  await assert.rejects(() => mod.startAgentZulipTopicWithDeps(deps, "co-1", "lead", okInput), /timeout/);
+  assert.deepEqual(deps.events, ["reserve", "failed:false:timeout"]);
 }
 
 // Input bounds validation
@@ -194,6 +228,9 @@ def test_routes_and_service_wire_proactive_and_finish_helpers() -> None:
     assert "canActorReadIssuePrivacy(" in service
     assert "authorizationService(db).decide(" in service
     assert "isAgentInReportingLine(" in service
+    assert 'ne(agents.status, "terminated")' in service
+    assert "createdConversation" in service
+    assert ".delete(chatConversations)" in service
 
     routes = _added("server/src/routes/chat-channels.ts")
     assert '"/agents/me/chat/topics"' in routes
