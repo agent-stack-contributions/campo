@@ -40,69 +40,89 @@ def _extract_link_token(intent: Any) -> str | None:
 
 
 def sync_endpoint_resources(call: Call, endpoint_id: str) -> bool:
-    """Enable every available Zulip stream discovered on a Paperclip endpoint."""
+    """Enable available Zulip streams only when none are enabled yet.
+
+    Scoping auto-enabling to initial setup (zero enabled resources) avoids
+    silently re-enabling streams an operator intentionally disabled in Paperclip.
+    The trade-off is that streams added after initial setup stay opt-in in the
+    Paperclip UI instead of being forced onto every bot during `campo host apply`.
+    """
     resources = call(_ep_path(endpoint_id, "/resources"))
     if not isinstance(resources, list) or not resources:
         return False
-    needs_update = any(
-        isinstance(row, dict)
-        and isinstance(row.get("id"), str)
-        and row.get("availability") == "available"
-        and row.get("enabled") is False
-        for row in resources
-    )
-    if not needs_update:
-        return False
-    payload = [
-        {
-            "id": row["id"],
-            "enabled": (
-                True
-                if row.get("availability") == "available"
-                else bool(row.get("enabled"))
-            ),
-        }
+    valid = [
+        row
         for row in resources
         if isinstance(row, dict) and isinstance(row.get("id"), str)
+    ]
+    if not valid or any(row.get("enabled") is True for row in valid):
+        return False
+    if not any(row.get("availability") == "available" for row in valid):
+        return False
+    payload = [
+        {"id": row["id"], "enabled": row.get("availability") == "available"}
+        for row in valid
     ]
     call(_ep_path(endpoint_id, "/resources"), {"resources": payload}, method="PUT")
     return True
 
 
+def _is_matching_pending_operator(principal: Any, target_email: str) -> bool:
+    if not isinstance(principal, dict):
+        return False
+    if principal.get("isBot") is True:
+        return False
+    if str(principal.get("kind") or "").strip().lower() == "bot":
+        return False
+    if principal.get("status") != "pending" or principal.get("paperclipUserId"):
+        return False
+    # For Zulip, Paperclip populates `externalDetail` as `"@" + sender_email`
+    # from the Zulip server's authenticated message event (`sender_email` cannot
+    # be forged by another user). Requiring the leading `@` plus an email `@`
+    # rejects plain handles or changed display formats; if Paperclip alters the
+    # format of `externalDetail`, auto-linking stops closed instead of matching
+    # the wrong principal.
+    raw_detail = principal.get("externalDetail")
+    if not isinstance(raw_detail, str):
+        return False
+    detail = raw_detail.strip()
+    if not detail.startswith("@"):
+        return False
+    stripped = detail[1:].strip().lower()
+    return "@" in stripped and stripped == target_email
+
+
 def link_operator_principal(call: Call, endpoint_id: str, operator_email: str) -> bool:
-    """Link the Paperclip operator's matching Zulip principal if seen and unlinked."""
+    """Link the Paperclip operator's unique pending non-bot Zulip principal."""
     target = operator_email.strip().lower()
-    if not target:
+    if not target or "@" not in target:
         return False
     principals = call(_ep_path(endpoint_id, "/principals"))
     if not isinstance(principals, list):
         return False
-    for principal in principals:
-        if not isinstance(principal, dict):
-            continue
-        detail = str(principal.get("externalDetail") or "").strip().lstrip("@").lower()
-        if detail != target:
-            continue
-        if principal.get("status") == "linked" or principal.get("paperclipUserId"):
-            return False
-        # Once a pending link intent exists, Paperclip places the link-row UUID
-        # in `id` and keeps the stable principal UUID in `principalId`. Always
-        # prefer `principalId` so re-running link-intent never returns HTTP 404.
-        principal_id = principal.get("principalId") or principal.get("id")
-        if not isinstance(principal_id, str) or not principal_id.strip():
-            return False
-        intent = call(
-            _ep_path(
-                endpoint_id, f"/principals/{quote(principal_id, safe='')}/link-intent"
-            ),
-            {},
-        )
-        token = _extract_link_token(intent)
-        if not token:
-            return False
-        call("/api/chat-identity-links/confirm", {"token": token})
-        return True
-    return False
+    matches = [p for p in principals if _is_matching_pending_operator(p, target)]
+    if len(matches) != 1:
+        # Fail closed when zero or multiple pending principals match so owner
+        # authority is never attached to an ambiguous identity.
+        return False
+    principal = matches[0]
+    # Once a pending link intent exists, Paperclip places the link-row UUID
+    # in `id` and keeps the stable principal UUID in `principalId`. Always
+    # prefer `principalId` so re-running link-intent never returns HTTP 404.
+    principal_id = principal.get("principalId") or principal.get("id")
+    if not isinstance(principal_id, str) or not principal_id.strip():
+        return False
+    intent = call(
+        _ep_path(
+            endpoint_id, f"/principals/{quote(principal_id, safe='')}/link-intent"
+        ),
+        {},
+    )
+    token = _extract_link_token(intent)
+    if not token:
+        return False
+    call("/api/chat-identity-links/confirm", {"token": token})
+    return True
 
 
 def try_activate_verifying_endpoint(
@@ -139,6 +159,14 @@ def try_activate_verifying_endpoint(
     try:
         tested = call(_ep_path(endpoint_id, "/test"), {})
     except ClientError as exc:
+        # Paperclip records `messageReceivedAt` on the first `@`-mention, but
+        # `POST /test` still returns HTTP 409 (`chat_test_follow_up_missing` or
+        # `chat_test_round_trip_incomplete`) until both an unmentioned follow-up
+        # (`subscribed_message`) and the agent's published reply complete.
+        # Swallowing 409 here keeps `campo host apply` idempotent while a test
+        # round-trip is in flight instead of aborting apply; 5xx/auth errors
+        # still propagate. Re-check Paperclip `chat-channels.ts` `test()` before
+        # narrowing or removing this handler.
         if exc.status == 409:
             return None, linked
         raise
@@ -152,23 +180,24 @@ def activate_zulip_endpoints(
     *,
     operator_email: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Enable discovered streams and try activating verifying endpoints in place."""
+    """Enable initial streams and try activating `verifying` endpoints in place."""
     for item in synced:
         endpoint_id = item.get("endpoint_id")
         if not isinstance(endpoint_id, str) or not endpoint_id:
             continue
-        if item.get("status") not in ("verifying", "active"):
+        # Only touch `verifying` endpoints: `active` endpoints are already
+        # configured by operators and must not have streams re-enabled silently.
+        if item.get("status") != "verifying":
             continue
         if sync_endpoint_resources(call, endpoint_id):
             item["action"] = f"{item.get('action', 'unchanged')}+resources"
-        if item.get("status") == "verifying":
-            new_status, linked = try_activate_verifying_endpoint(
-                call, endpoint_id, operator_email=operator_email
-            )
-            if linked:
-                item["action"] = f"{item.get('action', 'unchanged')}+linked"
-            if new_status is not None:
-                item["status"] = new_status
-                if new_status == "active":
-                    item["action"] = f"{item.get('action', 'unchanged')}+activated"
+        new_status, linked = try_activate_verifying_endpoint(
+            call, endpoint_id, operator_email=operator_email
+        )
+        if linked:
+            item["action"] = f"{item.get('action', 'unchanged')}+linked"
+        if new_status is not None:
+            item["status"] = new_status
+            if new_status == "active":
+                item["action"] = f"{item.get('action', 'unchanged')}+activated"
     return synced
