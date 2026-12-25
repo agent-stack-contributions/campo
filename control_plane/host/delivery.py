@@ -14,6 +14,11 @@ from typing import TYPE_CHECKING, Any
 
 from control_plane.common.constants import CheckResult, validate_slug
 from control_plane.common.yaml_io import atomic_write_text
+from control_plane.host.delivery_targets import (
+    DeliveryTarget,
+    parse_delivery_targets,
+    write_targets_json,
+)
 from control_plane.routing import config as routing_config
 from control_plane.systemd import ServiceSpec, TimerSpec, render_service, render_timer
 
@@ -50,6 +55,7 @@ class DeliveryConfig:  # pylint: disable=too-many-instance-attributes
     sla_hours: float = DEFAULT_DELIVERY_SLA_HOURS
     routing_file: Path | None = None
     env_file: Path | None = None
+    targets: tuple[DeliveryTarget, ...] = ()
 
 
 def _mapping(value: Any, allowed: set[str], label: str) -> dict[str, Any]:
@@ -79,6 +85,55 @@ def _opt_path(
     return resolved if resolved.is_absolute() else (base_dir / resolved).resolve()
 
 
+def _parse_cadence(data: dict[str, Any]) -> tuple[int, float]:
+    interval = data.get("interval_minutes", DEFAULT_DELIVERY_INTERVAL_MINUTES)
+    if (
+        type(interval) is not int
+        or not MIN_DELIVERY_INTERVAL_MINUTES
+        <= interval
+        <= MAX_DELIVERY_INTERVAL_MINUTES
+    ):
+        raise ValueError(
+            "delivery.interval_minutes must be an integer between "
+            f"{MIN_DELIVERY_INTERVAL_MINUTES} and {MAX_DELIVERY_INTERVAL_MINUTES}"
+        )
+    sla = data.get("sla_hours", DEFAULT_DELIVERY_SLA_HOURS)
+    if type(sla) not in (int, float) or float(sla) < 0:
+        raise ValueError("delivery.sla_hours must be a non-negative number")
+    return interval, float(sla)
+
+
+def _validate_delivery_target_fields(
+    *,
+    company_id: str,
+    project_id: str,
+    targets: tuple[DeliveryTarget, ...],
+    git_provider: GitProviderConfig,
+) -> None:
+    if not company_id:
+        raise ValueError(
+            "delivery.company_id must be a non-empty string (or set paperclip.company_id)"
+        )
+    if not targets and not project_id:
+        raise ValueError(
+            "delivery.project_id must be a non-empty string (or set paperclip.project_id or delivery.targets)"
+        )
+    if not targets and git_provider.kind != "none" and not git_provider.repository:
+        raise ValueError(
+            "git_provider.repository is required when delivery.targets is not set"
+        )
+
+
+def _parse_optional_targets(
+    data: dict[str, Any], reviewer_pool: str, lead: str
+) -> tuple[DeliveryTarget, ...]:
+    if "targets" not in data or data["targets"] is None:
+        return ()
+    return parse_delivery_targets(
+        data["targets"], default_reviewer_pool=reviewer_pool, default_lead=lead
+    )
+
+
 def parse_delivery_config(
     raw: Any,
     base_dir: Path,
@@ -102,17 +157,23 @@ def parse_delivery_config(
                 "sla_hours",
                 "routing_file",
                 "env_file",
+                "targets",
             },
             "delivery",
         )
     )
+    reviewer_pool = validate_slug(
+        data.get("reviewer_pool", "reviewer"), "delivery.reviewer_pool"
+    )
+    lead = _text(data["lead"], "delivery.lead") if data.get("lead") else ""
+    targets = _parse_optional_targets(data, reviewer_pool, lead)
     # Respect an explicit opt-out before reading or validating placeholder IDs.
     if "enabled" in data:
         enabled = data["enabled"]
         if type(enabled) is not bool:
             raise ValueError("delivery.enabled must be true or false")
         if not enabled:
-            return DeliveryConfig(enabled=False)
+            return DeliveryConfig(enabled=False, targets=targets)
     company_id = (
         _text(data["company_id"], "delivery.company_id")
         if "company_id" in data and data["company_id"] is not None
@@ -123,43 +184,23 @@ def parse_delivery_config(
         if "project_id" in data and data["project_id"] is not None
         else (paperclip.project_id or "")
     )
-    # Turn pull-request review sync on automatically when the host already names a
-    # Git repository and Paperclip company/project; explicit `enabled: false` opts out.
+    # Auto-enable when Git repo and Paperclip company/project (or targets) are set.
     if "enabled" not in data:
+        has_single = bool(git_provider.repository) and bool(project_id)
         enabled = (
             git_provider.kind != "none"
-            and bool(git_provider.repository)
             and bool(company_id)
-            and bool(project_id)
+            and (bool(targets) or has_single)
         )
         if not enabled:
-            return DeliveryConfig(enabled=False)
-    if not company_id:
-        raise ValueError(
-            "delivery.company_id must be a non-empty string (or set paperclip.company_id)"
-        )
-    if not project_id:
-        raise ValueError(
-            "delivery.project_id must be a non-empty string (or set paperclip.project_id)"
-        )
-    reviewer_pool = validate_slug(
-        data.get("reviewer_pool", "reviewer"), "delivery.reviewer_pool"
+            return DeliveryConfig(enabled=False, targets=targets)
+    _validate_delivery_target_fields(
+        company_id=company_id,
+        project_id=project_id,
+        targets=targets,
+        git_provider=git_provider,
     )
-    lead = _text(data["lead"], "delivery.lead") if data.get("lead") else ""
-    interval = data.get("interval_minutes", DEFAULT_DELIVERY_INTERVAL_MINUTES)
-    if (
-        type(interval) is not int
-        or not MIN_DELIVERY_INTERVAL_MINUTES
-        <= interval
-        <= MAX_DELIVERY_INTERVAL_MINUTES
-    ):
-        raise ValueError(
-            "delivery.interval_minutes must be an integer between "
-            f"{MIN_DELIVERY_INTERVAL_MINUTES} and {MAX_DELIVERY_INTERVAL_MINUTES}"
-        )
-    sla = data.get("sla_hours", DEFAULT_DELIVERY_SLA_HOURS)
-    if type(sla) not in (int, float) or float(sla) < 0:
-        raise ValueError("delivery.sla_hours must be a non-negative number")
+    interval, sla = _parse_cadence(data)
     return DeliveryConfig(
         enabled=True,
         company_id=company_id,
@@ -167,9 +208,10 @@ def parse_delivery_config(
         reviewer_pool=reviewer_pool,
         lead=lead,
         interval_minutes=interval,
-        sla_hours=float(sla),
+        sla_hours=sla,
         routing_file=_opt_path(data, "routing_file", base_dir, "delivery"),
         env_file=_opt_path(data, "env_file", base_dir, "delivery"),
+        targets=targets,
     )
 
 
@@ -244,6 +286,33 @@ def delivery_timer_name(host_name: str) -> str:
 def default_routing_path(config: HostConfig) -> Path:
     """Return the path where generated default routing settings are stored."""
     return config.state_dir / "delivery" / "routing.json"
+
+
+def delivery_targets_path(config: HostConfig) -> Path:
+    """Return the path where rendered multi-target PR sync entries are stored."""
+    return config.state_dir / "delivery" / "targets.json"
+
+
+def write_delivery_targets(config: HostConfig) -> Path:
+    """Write `<state_dir>/delivery/targets.json` atomically with mode 0600."""
+    return write_targets_json(delivery_targets_path(config), config.delivery.targets)
+
+
+def effective_delivery_targets(config: HostConfig) -> tuple[DeliveryTarget, ...]:
+    """Resolve explicit `delivery.targets` or the single legacy repo/project pair."""
+    delivery = config.delivery
+    if delivery.targets:
+        return delivery.targets
+    if config.git_provider.repository and delivery.project_id:
+        return (
+            DeliveryTarget(
+                project_id=delivery.project_id,
+                repository=config.git_provider.repository,
+                reviewer_pool=delivery.reviewer_pool,
+                lead=delivery.lead,
+            ),
+        )
+    return ()
 
 
 def default_routing_config(config: HostConfig) -> dict[str, Any]:
@@ -324,36 +393,57 @@ def delivery_service_unit(
     *,
     routing_file: Path | None = None,
 ) -> str:
-    """Render a oneshot user systemd service running `delivery.reconcile`."""
+    """Render a oneshot user systemd service running PR sync for one or more targets."""
     delivery: DeliveryConfig = config.delivery
     gp = config.git_provider
     python_bin = _python_executable(repo_root)
-    argv = [
-        python_bin,
-        "-m",
-        "control_plane.delivery.reconcile",
-        "--git-provider",
-        gp.kind,
-        "--git-url",
-        gp.url,
-        "--repository",
-        gp.repository,
-        "--company-id",
-        delivery.company_id,
-        "--project-id",
-        delivery.project_id,
-        "--reviewer-pool",
-        delivery.reviewer_pool,
-        "--sla-hours",
-        str(delivery.sla_hours),
-    ]
-    if gp.token_file is not None:
-        argv.extend(["--git-token-file", str(gp.token_file)])
-    if delivery.lead:
-        argv.extend(["--lead", delivery.lead])
+    targets = effective_delivery_targets(config)
     effective_routing = (
         routing_file if routing_file is not None else delivery.routing_file
     )
+    if len(targets) > 1:
+        argv = [
+            python_bin,
+            "-m",
+            "control_plane.host.delivery_targets",
+            "--targets-json",
+            str(delivery_targets_path(config)),
+            "--git-provider",
+            gp.kind,
+            "--git-url",
+            gp.url,
+            "--company-id",
+            delivery.company_id,
+            "--sla-hours",
+            str(delivery.sla_hours),
+        ]
+    else:
+        single = targets[0] if targets else None
+        argv = [
+            python_bin,
+            "-m",
+            "control_plane.delivery.reconcile",
+            "--git-provider",
+            gp.kind,
+            "--git-url",
+            gp.url,
+            "--repository",
+            single.repository if single else gp.repository,
+            "--company-id",
+            delivery.company_id,
+            "--project-id",
+            single.project_id if single else delivery.project_id,
+            "--reviewer-pool",
+            single.reviewer_pool if single else delivery.reviewer_pool,
+            "--sla-hours",
+            str(delivery.sla_hours),
+        ]
+        if single is not None and single.lead:
+            argv.extend(["--lead", single.lead])
+        elif delivery.lead:
+            argv.extend(["--lead", delivery.lead])
+    if gp.token_file is not None:
+        argv.extend(["--git-token-file", str(gp.token_file)])
     if effective_routing is not None:
         argv.extend(["--routing", str(effective_routing)])
 
@@ -386,3 +476,23 @@ def delivery_timer_unit(config: HostConfig) -> str:
             on_unit_active_sec=f"{interval}min",
         )
     )
+
+
+def render_delivery_assets(
+    config: HostConfig, unit_dir: Path, repo_root: Path
+) -> tuple[list[str], Path | None]:
+    """Write routing, multi-target manifest (when needed), and systemd PR sync units."""
+    if not config.delivery.enabled:
+        return [], None
+    unit_dir.mkdir(parents=True, exist_ok=True)
+    routing_file = config.delivery.routing_file or write_default_routing(config)
+    if len(config.delivery.targets) > 1:
+        write_targets_json(delivery_targets_path(config), config.delivery.targets)
+    svc_name = delivery_service_name(config.name)
+    tmr_name = delivery_timer_name(config.name)
+    (unit_dir / svc_name).write_text(
+        delivery_service_unit(config, repo_root, routing_file=routing_file),
+        encoding="utf-8",
+    )
+    (unit_dir / tmr_name).write_text(delivery_timer_unit(config), encoding="utf-8")
+    return [svc_name, tmr_name], routing_file
