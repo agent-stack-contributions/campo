@@ -4,6 +4,23 @@
 
 The owner must approve the first public release.
 
+- Close gaps in the Paperclip changes that the Campo image adds:
+  - An agent can no longer read documents through a task link that it made itself.
+    Before, it could name any task in its project as a blocker and read its documents,
+    including the comments attached to them. Its reporting key also can't move a task
+    under another parent.
+  - The limits on who an agent may hire, and where, now also apply when a person
+    approves the agent's request. Before, a hire requested through a plain approval
+    skipped them.
+  - Changing the address of a Zulip connection asks for the API key again. Before,
+    Paperclip sent the saved key to the new address.
+  - A long Zulip reply that fails halfway continues at the part that failed. Before, a
+    retry could post the first parts again.
+  - A stopped or timed-out Hermes run keeps the cost, token use and model that Hermes
+    reports, and a Hermes server that doesn't answer no longer blocks a stop.
+  - After a Paperclip restart, pausing an agent no longer treats a recent stop request
+    as proof that an interrupted run ended. Such runs from before Campo recorded that
+    proof count as ended after a day.
 - Add a gated `Architect` role (focused on layout, stack, schema, auth boundaries, and
   milestone checks rather than routine pull requests) and effort-tiered model defaults
   to `examples/sandbox/product-team/` and `examples/host/connected-vm.yml`.

@@ -84,11 +84,11 @@ local site when your browser prompts.
 Paperclip starts with the **Campo Sandbox** company and an empty task list. With a model
 configured, a new sandbox creates the **Sandbox** project and its lead, **Campo Agent**.
 Managers can hire within their own reporting line. Paperclip's company settings control
-reporting depth and direct reports. Campo starts an isolated Hermes worker when a hire
-needs one and tears down the worker slot's containers when you run
-`campo sandbox staff remove`, freeing its ports for later hires while keeping its
-profile archive for audit. Each worker has its own profile store and credentials. To
-talk to the lead, send **Campo Agent** a direct message in Zulip.
+reporting depth and direct reports, also for a hire that you approve yourself. Campo
+starts an isolated Hermes worker when a hire needs one and tears down the worker slot's
+containers when you run `campo sandbox staff remove`, freeing its ports for later hires
+while keeping its profile archive for audit. Each worker has its own profile store and
+credentials. To talk to the lead, send **Campo Agent** a direct message in Zulip.
 
 Import your [project repository](#import-and-export-repositories-with-forgejo) before
 hiring teammates who need access to it. Create a task in the **Sandbox** project, assign

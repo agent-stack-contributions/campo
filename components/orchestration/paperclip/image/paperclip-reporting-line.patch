@@ -136,6 +136,94 @@ index 47cf59ae..4f8ce5a0 100644
    updateCompanyBrandingSchema,
    type CreateCompany,
    type UpdateCompany,
+diff --git a/server/src/lib/agent-records.ts b/server/src/lib/agent-records.ts
+index e69fe3ae..6565938e 100644
+--- a/server/src/lib/agent-records.ts
++++ b/server/src/lib/agent-records.ts
+@@ -84,13 +84,15 @@ export type CreateAgentData = Omit<typeof agents.$inferInsert, "companyId" | "li
+ export type AgentConfigurationRecord = typeof agents.$inferSelect;
+ export const AGENT_CONFIGURATION_FIELDS = [...CONFIG_REVISION_FIELDS, "permissions"] as const;
+ export type AgentConfigurationPatch = Partial<Pick<typeof agents.$inferInsert, typeof AGENT_CONFIGURATION_FIELDS[number]>>;
+-export type AgentHireRecord = Pick<typeof agents.$inferSelect, "id" | "companyId" | "reportsTo" | "adapterType" | "adapterConfig" | "permissions" | "metadata" | "status">;
++export type AgentHireRecord = Pick<typeof agents.$inferSelect, "id" | "companyId" | "reportsTo" | "lifecycleState" | "adapterType" | "adapterConfig" | "permissions" | "metadata" | "status">;
+ 
+ export interface CreateAgentOptions {
+   managedHermesApproverUserId?: string;
+   responsibleUserId?: string | null;
+   createdByUserId?: string | null;
+   createdByAgentId?: string | null;
++  /** Agent that asked for this hire when a board user approves it later. */
++  requestedByAgentId?: string | null;
+   aiConnectionInstall?: { connectionId: string; memberConnectionIds?: string[]; createdByUserId: string | null };
+   allowBuiltInAgentMetadata?: boolean;
+   claudeLogin?: ClaudeLoginContext;
+diff --git a/server/src/modules/agent-lifecycle/adapters/approvals.ts b/server/src/modules/agent-lifecycle/adapters/approvals.ts
+index ba0fad68..d9e1568b 100644
+--- a/server/src/modules/agent-lifecycle/adapters/approvals.ts
++++ b/server/src/modules/agent-lifecycle/adapters/approvals.ts
+@@ -45,10 +45,11 @@ export function hireApprovalService(db: Db, effects: LifecycleEffects) {
+         applied = result.applied;
+       }
+       const payload = approval?.payload ?? {};
++      const requestedByAgentId = approval?.requestedByAgentId ?? null;
+       let agentId = typeof target === "string" ? target : typeof payload.agentId === "string" ? payload.agentId : null;
+       if (applied && status === "approved") {
+         if (agentId) {
+-          const activated = await records.activatePendingApproval(agentId, approval ? payload : null, approval ? approval.requestedByUserId : userId, userId);
++          const activated = await records.activatePendingApproval(agentId, approval ? payload : null, approval ? approval.requestedByUserId : userId, userId, requestedByAgentId);
+           if (!approval) applied = activated?.activated ?? false;
+         } else {
+           const created = await records.create(companyId, {
+@@ -56,7 +57,8 @@ export function hireApprovalService(db: Db, effects: LifecycleEffects) {
+             appearance: payload.appearance == null ? undefined : agentAppearanceSchema.parse(payload.appearance),
+             role: String(payload.role ?? "general"),
+             title: typeof payload.title === "string" ? payload.title : null,
+-            reportsTo: typeof payload.reportsTo === "string" ? payload.reportsTo : null,
++            reportsTo: payload.reportsTo === undefined && requestedByAgentId ? undefined
++              : typeof payload.reportsTo === "string" ? payload.reportsTo : null,
+             capabilities: typeof payload.capabilities === "string" ? payload.capabilities : null,
+             adapterType: String(payload.adapterType ?? "process"),
+             adapterConfig:
+@@ -73,7 +75,7 @@ export function hireApprovalService(db: Db, effects: LifecycleEffects) {
+             spentMonthlyCents: 0,
+             permissions: undefined,
+             lastHeartbeatAt: null,
+-          }, { createdByUserId: approval!.requestedByAgentId ? null : approval!.requestedByUserId, responsibleUserId: approval!.requestedByUserId, managedHermesApproverUserId: userId });
++          }, { requestedByAgentId, createdByUserId: requestedByAgentId ? null : approval!.requestedByUserId, responsibleUserId: approval!.requestedByUserId, managedHermesApproverUserId: userId });
+           agentId = created.id;
+         }
+         if (approval && agentId && typeof payload.budgetMonthlyCents === "number" && payload.budgetMonthlyCents > 0) {
+diff --git a/server/src/modules/agent-lifecycle/adapters/effects.ts b/server/src/modules/agent-lifecycle/adapters/effects.ts
+index 582c881f..31ab7529 100644
+--- a/server/src/modules/agent-lifecycle/adapters/effects.ts
++++ b/server/src/modules/agent-lifecycle/adapters/effects.ts
+@@ -19,6 +19,6 @@ export interface LifecycleEffects {
+   clearPrimary(db: Db, companyId: string, agentId: string): Promise<unknown>;
+   prepareHire(db: Db, companyId: string, data: CreateAgentData, options?: CreateAgentOptions): Promise<CreateAgentData>;
+   initializeHire(db: Db, agent: AgentHireRecord, options?: CreateAgentOptions): Promise<void>;
+-  prepareHireApproval(db: Db, agent: AgentHireRecord, payload?: Record<string, unknown> | null, approverUserId?: string | null): Promise<AgentConfigurationPatch>;
++  prepareHireApproval(db: Db, agent: AgentHireRecord, payload?: Record<string, unknown> | null, approverUserId?: string | null, requestedByAgentId?: string | null): Promise<AgentConfigurationPatch>;
+   completeHireApproval(db: Db, agent: AgentHireRecord, previous: AgentHireRecord): Promise<void>;
+ }
+diff --git a/server/src/modules/agent-lifecycle/adapters/records.ts b/server/src/modules/agent-lifecycle/adapters/records.ts
+index b51575d8..c297a5d8 100644
+--- a/server/src/modules/agent-lifecycle/adapters/records.ts
++++ b/server/src/modules/agent-lifecycle/adapters/records.ts
+@@ -84,12 +84,12 @@ export function agentRecords(db: Db, effects: LifecycleEffects) {
+       return rows;
+     },
+ 
+-    activatePendingApproval: async (id: string, approvedPayload?: Record<string, unknown> | null, requestedByUserId?: string | null, approverUserId?: string | null) => {
++    activatePendingApproval: async (id: string, approvedPayload?: Record<string, unknown> | null, requestedByUserId?: string | null, approverUserId?: string | null, requestedByAgentId?: string | null) => {
+       const activatedAgent = await db.transaction(async (tx) => {
+         const txDb = tx as unknown as Db;
+         const existing = await agentRecordQueries(txDb).getById(id);
+         if (!existing || existing.status !== "pending_approval") return null;
+-        const patch = await effects.prepareHireApproval(txDb, existing, approvedPayload, approverUserId);
++        const patch = await effects.prepareHireApproval(txDb, existing, approvedPayload, approverUserId, requestedByAgentId);
+         const updated = await tx
+           .update(agents)
+           .set({ ...patch, status: "paused", lifecycleState: "preparing", lifecycleVersion: existing.lifecycleVersion + 1, lifecycleError: null, lifecycleOperation: sql`jsonb_build_object('id', ${randomUUID()}::text, 'hostComplete', false, 'completedPluginIds', '[]'::jsonb, 'attempts', 0, 'responsibleUserId', coalesce(nullif(${agents.lifecycleOperation}->'responsibleUserId', 'null'::jsonb), to_jsonb(${requestedByUserId ?? null}::text)))`, updatedAt: new Date() })
 diff --git a/server/src/routes/agents.ts b/server/src/routes/agents.ts
 index 4b60dcd2..1d56740c 100644
 --- a/server/src/routes/agents.ts
@@ -149,6 +237,24 @@ index 4b60dcd2..1d56740c 100644
              capabilities: normalizedHireInput.capabilities ?? null,
              adapterType: requestedAdapterType,
              adapterConfig: requestedAdapterConfig,
+diff --git a/server/src/routes/approvals.ts b/server/src/routes/approvals.ts
+index d10a4bb0..825c9423 100644
+--- a/server/src/routes/approvals.ts
++++ b/server/src/routes/approvals.ts
+@@ -254,8 +254,11 @@ export function approvalRoutes(
+       ...approvalInput,
+       payload: normalizedPayload,
+       requestedByUserId: actor.actorType === "user" ? actor.actorId : null,
+-      requestedByAgentId:
+-        approvalInput.requestedByAgentId ?? (actor.actorType === "agent" ? actor.actorId : null),
++      // An agent's hire is limited by its own reporting line, so it cannot name
++      // another agent as the requester.
++      requestedByAgentId: approvalInput.type === "hire_agent" && actor.actorType === "agent"
++        ? actor.actorId
++        : approvalInput.requestedByAgentId ?? (actor.actorType === "agent" ? actor.actorId : null),
+       status: "pending",
+       decisionNote: null,
+       decidedByUserId: null,
 diff --git a/server/src/routes/companies.ts b/server/src/routes/companies.ts
 index 8de78282..e2cc9020 100644
 --- a/server/src/routes/companies.ts
@@ -185,26 +291,45 @@ index 03f69064..84f2177c 100644
    if (existing.status === "pending_approval" && !options?.allowPendingApprovalConfigUpdate) {
      const changedFields = changedPendingApprovalConfigFields(agentRecordQueries(db).normalizeAgentRow(existing), data);
 diff --git a/server/src/services/agent-hiring.ts b/server/src/services/agent-hiring.ts
-index 47921b08..6dde33ae 100644
+index e6ca6ba9..3e25be6b 100644
 --- a/server/src/services/agent-hiring.ts
 +++ b/server/src/services/agent-hiring.ts
-@@ -15,6 +15,7 @@ import { secretService, assertClaudeOAuthBindingInvariant } from "./secrets.js";
+@@ -16,6 +16,7 @@ import { secretService, assertClaudeOAuthBindingInvariant } from "./secrets.js";
  import { agentCredentialService } from "./agent-credentials.js";
  import { agentIdentityService } from "./agent-identity.js";
  import { initializePrimaryAgent } from "./primary-agent.js";
-+import { reportingLineForHire } from "./reporting-line-hiring.js";
++import { assertReportingLineMove, reportingLineForHire } from "./reporting-line-hiring.js";
  
  async function authorizeManagedHermesProfile(
    db: Db,
-@@ -48,6 +49,8 @@ async function authorizeManagedHermesProfile(
+@@ -49,6 +50,9 @@ async function authorizeManagedHermesProfile(
  }
  
  export async function prepareAgentHire(db: Db, companyId: string, data: CreateAgentData, options?: CreateAgentOptions): Promise<CreateAgentData> {
-+  const reportsTo = await reportingLineForHire(db, companyId, data, options?.createdByAgentId);
++  const reportsTo = await reportingLineForHire(db, companyId, data,
++    options?.createdByAgentId ?? options?.requestedByAgentId);
 +  if (reportsTo !== undefined) data = { ...data, reportsTo };
    if (options?.createdByAgentId && data.reportsTo === undefined
        && usesManagedHermesProfile(data.adapterType ?? "process", data.adapterConfig ?? {})) {
      data.reportsTo = options.createdByAgentId;
+@@ -124,9 +128,16 @@ export async function initializeAgentHire(txDb: Db, created: AgentHireRecord, op
+   }
+ }
+ 
+-export async function prepareAgentHireApproval(txDb: Db, existing: AgentHireRecord, approvedPayload?: Record<string, unknown> | null, approverUserId?: string | null): Promise<AgentConfigurationPatch> {
++export async function prepareAgentHireApproval(txDb: Db, existing: AgentHireRecord, approvedPayload?: Record<string, unknown> | null, approverUserId?: string | null,
++  requestedByAgentId?: string | null): Promise<AgentConfigurationPatch> {
+   const approvedPatch = approvedPayload ? configPatchFromApprovalPayload(approvedPayload) : {};
+   const patch = { ...approvedPatch } as AgentConfigurationPatch;
++  // The team may have changed, and the request may have been edited, since the
++  // agent asked. Check the limits again before the hire becomes active.
++  await assertReportingLineMove(txDb, existing, patch.reportsTo, requestedByAgentId);
++  await reportingLineForHire(txDb, existing.companyId, {
++    id: existing.id, reportsTo: patch.reportsTo === undefined ? existing.reportsTo : patch.reportsTo,
++  }, requestedByAgentId);
+   const hasApprovedAdapterConfig = Object.prototype.hasOwnProperty.call(patch, "adapterConfig") && isPlainRecord(patch.adapterConfig);
+   if (
+     Object.prototype.hasOwnProperty.call(patch, "adapterConfig") &&
 diff --git a/server/src/services/companies.ts b/server/src/services/companies.ts
 index 149b30b4..a4377374 100644
 --- a/server/src/services/companies.ts
@@ -228,7 +353,7 @@ index 149b30b4..a4377374 100644
          const { logoAssetId, ...companyPatch } = data;
 diff --git a/server/src/services/reporting-line-hiring.ts b/server/src/services/reporting-line-hiring.ts
 new file mode 100644
-index 00000000..0dcbb1b6
+index 00000000..d5965766
 --- /dev/null
 +++ b/server/src/services/reporting-line-hiring.ts
 @@ -0,0 +1,105 @@
@@ -303,7 +428,7 @@ index 00000000..0dcbb1b6
 +  if (reports.length >= maximum) throw conflict("Maximum direct reports exceeded");
 +}
 +
-+export async function reportingLineForHire(db: Db, companyId: string, hire: CreateAgentData, actorId: string | null | undefined) {
++export async function reportingLineForHire(db: Db, companyId: string, hire: Pick<CreateAgentData, "id" | "reportsTo">, actorId: string | null | undefined) {
 +  if (!actorId) return hire.reportsTo;
 +  const policy = await enabledHiringPolicy(db, companyId);
 +  if (!policy) return hire.reportsTo;
@@ -316,7 +441,7 @@ index 00000000..0dcbb1b6
 +}
 +
 +export async function assertReportingLineMove(
-+  db: Db, current: AgentConfigurationRecord, managerId: string | null | undefined, actorId: string | null | undefined,
++  db: Db, current: Pick<AgentConfigurationRecord, "id" | "companyId" | "reportsTo" | "lifecycleState">, managerId: string | null | undefined, actorId: string | null | undefined,
 +) {
 +  if (!actorId || managerId === undefined || managerId === current.reportsTo) return;
 +  const policy = await enabledHiringPolicy(db, current.companyId);
