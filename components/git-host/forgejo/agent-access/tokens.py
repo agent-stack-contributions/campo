@@ -139,9 +139,7 @@ def sync_teams(reconciler: "Reconciler") -> None:
         )
         _, team = reconciler.forge.call("GET", path)
         if team.get("units_map") != UNITS[role]:
-            raise Refusal(
-                "Forgejo team does not match approved repository and role"
-            )
+            raise Refusal("Forgejo team does not match approved repository and role")
 
 
 def managed_tokens(reconciler: "Reconciler") -> list[dict[str, Any]]:
