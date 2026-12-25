@@ -77,7 +77,9 @@ git_provider:
     return host_yml
 
 
-def _fake_paperclip(initial_meta: dict[str, Any] | None):
+def _fake_paperclip(
+    initial_meta: dict[str, Any] | None,
+) -> tuple[Any, list[tuple[str, str, Any]], dict[str, Any]]:
     state: dict[str, Any] = {"metadata": initial_meta}
     calls: list[tuple[str, str, Any]] = []
 
