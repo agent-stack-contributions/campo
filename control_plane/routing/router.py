@@ -137,22 +137,7 @@ def gather(api: Call, place: Place, routing: Mapping[str, Any], now: datetime) -
     # a standby that is itself paused or cooling must not be handed work.
     pooled = [agent for rows in members.values() for agent in rows]
     config = routing["cooldown"]
-
-    def fetch(offset: int, limit: int) -> list[dict[str, Any]]:
-        query = urlencode({"limit": limit, "offset": offset})
-        return api(f"/api/companies/{company}/heartbeat-runs?{query}") or []
-
-    # `availability.lookback` caps pagination at MAX_PAGES * PAGE_SIZE (5,000)
-    # runs. If a company exceeds that inside `cooldown.max_hours`, the ledger
-    # may miss a recent 429/quota failure, so hold routing rather than risk
-    # assigning work to a cooling quota group.
-    runs, truncated = availability.lookback(fetch, now, config["max_hours"])
-    if truncated:
-        raise RuntimeError(
-            "heartbeat-run lookback truncated at "
-            f"{availability.MAX_PAGES * availability.PAGE_SIZE} runs; "
-            "holding routing rather than routing on an incomplete cooldown ledger"
-        )
+    runs = availability.company_runs(api, company, config, now)
     groups = routing["groups"]
     cooling = availability.cooldowns(
         runs, availability.groups_of(pooled, groups), config, now
@@ -469,17 +454,19 @@ def run(
     # reads below already reflects the pauses and resumes this tick, and the
     # pool/standby selection routes around a member whose endpoint just went
     # down or came back.
+    runs = availability.company_runs(api, place.company, routing["cooldown"], moment)
+    groups = availability.groups_of(agents, routing["groups"])
     reconciled = pauses.reconcile_pauses(
         api,
         agents,
         moment,
         routing.get("local", {}),
         availability.models_probe(),
+        runs=runs,
+        agent_groups=groups,
     )
     for who, action in reconciled.items():
         done[f"availability:{who}"] = action
-    # `gather` reads the agents again so it sees the pauses this pass just
-    # wrote; the extra read is the cost of routing on the fresh ledger.
     facts = gather(api, place, routing, moment)
     if score_path is not None:
         facts.context.scores = identity_score.read(score_path, moment)

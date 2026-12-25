@@ -8,7 +8,7 @@ import pytest
 
 from control_plane.clients.forgejo import ForgejoClient
 from control_plane.delivery import merge
-from control_plane.sandbox import delivery, merger
+from control_plane.sandbox import delivery, merger, sync_join
 
 ROOT = Path(__file__).resolve().parents[1]
 HEAD = "b" * 40
@@ -118,8 +118,8 @@ def test_each_rule_holds_a_head_back(name, arguments):
 
 
 def test_the_sync_prefix_matches_the_branch_repo_sync_opens():
-    source = (ROOT / "control_plane/sandbox/forge.py").read_text()
-    assert f'branch = f"{merge.SYNC_PREFIX}{{head}}"' in source
+    for name in (sync_join.branch_name(HEAD), sync_join.branch_name(HEAD, HEAD)):
+        assert name.startswith(merge.SYNC_PREFIX)
 
 
 def test_an_ordinary_branch_named_like_sync_elsewhere_still_lands():

@@ -32,10 +32,9 @@ def merge_units(options: Any, environment: Path) -> dict[str, str]:
     timer = render_timer(
         TimerSpec(
             description="Wake the Campo merge service",
-            on_boot_sec="3min",
+            on_active_sec="3min",
             on_unit_active_sec="2min",
             randomized_delay_sec="20s",
-            persistent=True,
             unit=MERGE_SERVICE,
         )
     )

@@ -157,8 +157,8 @@ class Repository:
                 f"{self.route}/actions/runners/{runner['id']}", method="DELETE"
             )
 
-    def check_state(self, head: str) -> str:
-        """The latest `campo/check` state on this exact commit; missing is pending.
+    def latest_check(self, head: str) -> str | None:
+        """The latest `campo/check` state on this exact commit, or None without one.
 
         The statuses are read from the head commit's own route, and a later status
         replaces an earlier one, so a success on another commit or one that a newer
@@ -169,7 +169,11 @@ class Repository:
         # belongs to `head`; a Forgejo status carries no own `sha` to re-check.
         mine = [row for row in rows if row.get("context") == actions.CHECK]
         latest = max(mine, key=lambda row: row.get("id", 0), default=None)
-        return str(latest["status"]) if latest else "pending"
+        return str(latest["status"]) if latest else None
+
+    def check_state(self, head: str) -> str:
+        """The latest `campo/check` state on this exact commit; missing is pending."""
+        return self.latest_check(head) or "pending"
 
     def protect(self, *, create: bool = False) -> None:
         endpoint = self.route + "/branch_protections/main"

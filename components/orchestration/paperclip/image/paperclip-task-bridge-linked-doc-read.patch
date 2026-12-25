@@ -1,5 +1,5 @@
 diff --git a/server/src/routes/issues.ts b/server/src/routes/issues.ts
-index b15bee33..2cada5e4 100644
+index b15bee33..1aaaccef 100644
 --- a/server/src/routes/issues.ts
 +++ b/server/src/routes/issues.ts
 @@ -4993,7 +4993,7 @@ export function issueRoutes(
@@ -47,8 +47,35 @@ index b15bee33..2cada5e4 100644
      const keyParsed = issueDocumentKeySchema.safeParse(
        String(req.params.key ?? "")
          .trim()
+@@ -10343,7 +10354,12 @@ export function issueRoutes(
+       res.status(404).json({ error: "Document not found" });
+       return;
+     }
+-    if (!shouldIncludeDocumentAnnotations(req)) {
++    // Annotations quote the discussion on the issue, so they need issue read
++    // access. A task bridge key may hold document access alone.
++    if (
++      !shouldIncludeDocumentAnnotations(req) ||
++      !(await decideIssueAccess(req, issue, "issue:read")).allowed
++    ) {
+       res.json(doc);
+       return;
+     }
+@@ -13549,6 +13565,12 @@ export function issueRoutes(
+       );
+       if (!existing) return;
+       if (!(await assertIssueReadAllowed(req, res, existing))) return;
++      // A task's parent opens the documents of that parent and its children to a
++      // task bridge key, and the issue row does not record who chose the parent.
++      // So a bridge key cannot choose one. It may still clear the link.
++      if (isTaskBridgeKeyActor(req) && req.body.parentId && req.body.parentId !== existing.parentId) {
++        throw forbidden("Task bridge keys cannot move a task under another parent");
++      }
+       if (req.body.parentId) {
+         const parent = await svc.getById(req.body.parentId);
+         if (!parent || parent.companyId !== existing.companyId || !(await assertIssueReadAllowed(req, res, parent))) {
 diff --git a/server/src/services/authorization.ts b/server/src/services/authorization.ts
-index 20aa11ed..8626a3f1 100644
+index 20aa11ed..788d6da9 100644
 --- a/server/src/services/authorization.ts
 +++ b/server/src/services/authorization.ts
 @@ -1,4 +1,4 @@
@@ -81,7 +108,7 @@ index 20aa11ed..8626a3f1 100644
      action === "project:read" ||
      action === "runtime:manage" ||
      action === "secrets:read" ||
-@@ -1354,6 +1357,68 @@ export function authorizationService(db: Db | DbTransaction) {
+@@ -1354,6 +1357,81 @@ export function authorizationService(db: Db | DbTransaction) {
      return originKind === "task_bridge" && originId === input.keyId;
    }
  
@@ -95,6 +122,9 @@ index 20aa11ed..8626a3f1 100644
 +    // non-cancelled issue (direct blocker, direct sibling, or direct parent)
 +    // so reviewers can inspect evidence documents without widening write,
 +    // comment, or metadata access beyond issueMatchesTaskBridgeWriteBoundary.
++    // The actor must not have made the link itself. Otherwise a key could name
++    // any issue as a blocker of its own issue, or create a child below it, and
++    // then read its documents.
 +    if (!input.resource.issueId) return false;
 +    const target = await loadIssue(input.resource.issueId);
 +    if (!target || target.companyId !== input.resource.companyId) return false;
@@ -125,7 +155,13 @@ index 20aa11ed..8626a3f1 100644
 +    const directParentOrSibling = await db
 +      .select({ id: issues.id })
 +      .from(issues)
-+      .where(and(ownIssuePredicate, parentOrSiblingPredicate))
++      .where(
++        and(
++          ownIssuePredicate,
++          parentOrSiblingPredicate,
++          or(isNull(issues.createdByAgentId), ne(issues.createdByAgentId, input.actorAgentId)),
++        ),
++      )
 +      .limit(1)
 +      .then((rows) => rows.length > 0);
 +    if (directParentOrSibling) return true;
@@ -139,6 +175,10 @@ index 20aa11ed..8626a3f1 100644
 +          eq(issueRelations.companyId, target.companyId),
 +          eq(issueRelations.type, "blocks"),
 +          eq(issueRelations.issueId, target.id),
++          or(
++            isNull(issueRelations.createdByAgentId),
++            ne(issueRelations.createdByAgentId, input.actorAgentId),
++          ),
 +          ownIssuePredicate,
 +        ),
 +      )
@@ -150,7 +190,7 @@ index 20aa11ed..8626a3f1 100644
    async function decideTaskBridgeAccess(input: {
      actorAgentId: string;
      action: AuthorizationAction;
-@@ -1423,6 +1488,25 @@ export function authorizationService(db: Db | DbTransaction) {
+@@ -1423,6 +1501,25 @@ export function authorizationService(db: Db | DbTransaction) {
          : denyBridge("Task bridge key can only access assigned or bridge-created issues.");
      }
  
@@ -176,7 +216,7 @@ index 20aa11ed..8626a3f1 100644
      return denyBridge("Task bridge key cannot use this API action.");
    }
  
-@@ -2568,6 +2652,7 @@ export function authorizationService(db: Db | DbTransaction) {
+@@ -2568,6 +2665,7 @@ export function authorizationService(db: Db | DbTransaction) {
      const userDecision = snapshot.userExists && snapshot.activeMembership
        ? await decideBase({
            ...input,
@@ -184,7 +224,7 @@ index 20aa11ed..8626a3f1 100644
            actor: {
              type: "board",
              userId: responsibleUserId,
-@@ -2625,12 +2710,16 @@ export function authorizationService(db: Db | DbTransaction) {
+@@ -2625,12 +2723,16 @@ export function authorizationService(db: Db | DbTransaction) {
      resource: AuthorizationResource;
      scope?: Record<string, unknown> | null;
    }): Promise<AuthorizationDecision> {
@@ -206,7 +246,7 @@ index 20aa11ed..8626a3f1 100644
        && intersectedDecision.allowed
        && intersectedDecision.reason !== "allow_instance_admin"
        && intersectedDecision.reason !== "allow_local_board"
-@@ -2661,9 +2750,9 @@ export function authorizationService(db: Db | DbTransaction) {
+@@ -2661,9 +2763,9 @@ export function authorizationService(db: Db | DbTransaction) {
        }
      }
      if (
@@ -219,3 +259,51 @@ index 20aa11ed..8626a3f1 100644
        || !intersectedDecision.allowed
        || intersectedDecision.reason === "allow_instance_admin"
        || intersectedDecision.reason === "allow_local_board"
+diff --git a/server/src/services/issues.ts b/server/src/services/issues.ts
+index 1e84cec6..122c4e6c 100644
+--- a/server/src/services/issues.ts
++++ b/server/src/services/issues.ts
+@@ -8308,8 +8308,11 @@ export function issueService(db: Db) {
+       await assertNoBlockingCycles(companyId, issueId, deduped, dbOrTx);
+     }
+ 
+-    await dbOrTx
+-      .delete(issueRelations)
++    // Keep unchanged links and who made them. Document access for task bridge
++    // keys depends on that, so an edit must not claim another actor's link.
++    const existingLinks: { blockerIssueId: string }[] = await dbOrTx
++      .select({ blockerIssueId: issueRelations.issueId })
++      .from(issueRelations)
+       .where(
+         and(
+           eq(issueRelations.companyId, companyId),
+@@ -8317,11 +8320,27 @@ export function issueService(db: Db) {
+           eq(issueRelations.type, "blocks"),
+         ),
+       );
++    const linked = new Set(existingLinks.map((row) => row.blockerIssueId));
++    const removed = [...linked].filter((id) => !deduped.includes(id));
++    const added = deduped.filter((id) => !linked.has(id));
+ 
+-    if (deduped.length === 0) return;
++    if (removed.length > 0) {
++      await dbOrTx
++        .delete(issueRelations)
++        .where(
++          and(
++            eq(issueRelations.companyId, companyId),
++            eq(issueRelations.relatedIssueId, issueId),
++            eq(issueRelations.type, "blocks"),
++            inArray(issueRelations.issueId, removed),
++          ),
++        );
++    }
++
++    if (added.length === 0) return;
+ 
+     await dbOrTx.insert(issueRelations).values(
+-      deduped.map((blockerIssueId) => ({
++      added.map((blockerIssueId) => ({
+         companyId,
+         issueId: blockerIssueId,
+         relatedIssueId: issueId,

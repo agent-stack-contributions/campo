@@ -28,20 +28,26 @@ def request(
         return None
     api, managed = session
     project = api.object(f"/api/projects/{managed['projectId']}")
+    report = pull.get("join_report", "")
+    change = (
+        f"join incoming history into `main` of `{alias}` (now `{base}`) with the "
+        f"joining commit `{head}`"
+        if report
+        else f"fast-forward `main` of `{alias}` from `{base}` to `{head}`"
+    )
     issue: dict[str, Any] = api.call(
         f"/api/companies/{managed['companyId']}/issues",
         {
             "title": f"Review the {alias} sync to {head[:12]}",
             "description": (
-                f"The owner proposes to fast-forward `main` of `{alias}` from "
-                f"`{base}` to `{head}` with Forgejo pull request "
-                f"#{pull['number']}. The commits come from the owner's own "
+                f"The owner proposes to {change} with Forgejo pull request "
+                f"#{pull['number']}. The incoming commits come from the owner's own "
                 "checkout outside the sandbox.\n\n"
                 "Review the pull request in Forgejo, or ask a teammate to. "
                 "Approve it or request changes there. Don't merge it: the owner's "
                 "next `campo sandbox repo sync` merges an approved pull request and "
                 "records the new base. Note anything the team should act on after "
-                "the update."
+                "the update." + (f"\n\n{report}" if report else "")
             ),
             "projectId": managed["projectId"],
             "assigneeAgentId": project["leadAgentId"],

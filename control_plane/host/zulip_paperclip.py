@@ -185,9 +185,10 @@ def sync_zulip_endpoints(config: HostConfig, call: Call) -> list[dict[str, Any]]
         # keys, active endpoints with matching siteUrl and botEmail skip /setup so
         # routine `campo host apply` runs do not disrupt live queues; rotate active keys
         # by reconnecting in the Paperclip UI.
+        site_url = config.zulip.internal_url or config.zulip.url
         same_identity = (
             current.get("status") == "active"
-            and current.get("providerAccountId") == config.zulip.url
+            and current.get("providerAccountId") == site_url
             and current.get("botUsername") == pz.email
         )
         if same_identity:
@@ -203,7 +204,7 @@ def sync_zulip_endpoints(config: HostConfig, call: Call) -> list[dict[str, Any]]
                 {
                     "action": setup_action,
                     "credentials": {
-                        "siteUrl": config.zulip.url,
+                        "siteUrl": site_url,
                         "botEmail": pz.email,
                         "apiKey": api_key,
                     },
