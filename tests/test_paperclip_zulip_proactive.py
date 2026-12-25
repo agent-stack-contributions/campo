@@ -220,6 +220,7 @@ console.log("ALL_PROACTIVE_NODE_TESTS_OK");
 def test_routes_and_service_wire_proactive_and_finish_helpers() -> None:
     service = _added("server/src/services/chat-channels.ts")
     assert "if (!canFinishZulipSetup(endpoint))" in service
+    assert "if (optionalSlackTest && !canFinishZulipSetup(endpoint))" in service
     assert "startAgentZulipTopicWithDeps(" in service
     assert "pg_advisory_xact_lock" in service
     assert 'inArray(chatPublications.state, ["pending", "published"])' in service
