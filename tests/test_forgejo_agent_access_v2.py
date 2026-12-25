@@ -463,3 +463,99 @@ def test_v2_unconfirmed_rollback_patch_is_reported(forge_service):  # noqa: F811
     assert fixture.team_units["1"]["repo.actions"] == "read"  # not restored
     assert fixture.team_units["2"] == {"repo.code": "read", "repo.pulls": "write"}
     assert not fixture.accounts
+
+
+def test_v2_failed_after_commit_patch_rolls_back_and_retry_converges(forge_service):  # noqa: F811
+    # Review 730 finding 1: team 2's PATCH applies but returns 503. The
+    # ambiguous failure must still roll team 2 (and team 1) back, and a
+    # retry must converge.
+    fixture, updated = v2_union_reconciler(forge_service)
+    original = {
+        team: dict(fixture.team_units.get(team, {})) for team in ("1", "2", "3", "4")
+    }
+    fixture.fail_after_commit_teams = {"2"}
+    with pytest.raises(Refusal, match="503"):
+        updated.enroll()
+    assert {team: fixture.team_units.get(team, {}) for team in original} == original
+    assert not fixture.accounts
+    fixture.fail_after_commit_teams = set()
+    updated.enroll()
+    assert all(
+        fixture.team_units[team].get("repo.actions") == "read" for team in original
+    )
+
+
+def test_v2_rollback_concurrent_after_patch_is_unconfirmed(forge_service):  # noqa: F811
+    # Review 730 finding 2: an excess grant lands after team 1's rollback
+    # PATCH but before its read-back. Rollback must not claim success;
+    # the concurrent value is preserved and the refusal says so.
+    fixture, updated = v2_union_reconciler(forge_service)
+    fixture.patch_fail_teams = {"2"}
+    excess = {
+        "repo.code": "write",
+        "repo.pulls": "write",
+        "repo.actions": "read",
+        "repo.admin": "read",
+    }
+    # Attempt 1 is the apply PATCH; attempt 2 is the rollback restore.
+    fixture.inject_after_patch_attempts = {("1", 2): excess}
+    with pytest.raises(Refusal, match="rollback could not be confirmed"):
+        updated.enroll()
+    assert fixture.team_units["1"] == excess
+    assert fixture.team_units["2"] == {"repo.code": "read", "repo.pulls": "write"}
+    assert not fixture.accounts
+
+
+def test_v2_post_sync_account_failure_rolls_back_patched_teams(forge_service):  # noqa: F811
+    # Review 730 finding 3: account authentication fails after sync.
+    # Pre-sync validation only sees a missing account here, so the
+    # post-sync rollback guard must restore the patched teams.
+    fixture, updated = v2_union_reconciler(forge_service)
+    original = {
+        team: dict(fixture.team_units.get(team, {})) for team in ("1", "2", "3", "4")
+    }
+    fixture.fail_account_auth = True
+    with pytest.raises(Refusal, match="401"):
+        updated.enroll()
+    assert {team: fixture.team_units.get(team, {}) for team in original} == original
+    fixture.fail_account_auth = False
+    updated.enroll()
+    assert all(
+        fixture.team_units[team].get("repo.actions") == "read" for team in original
+    )
+
+
+def test_v2_post_sync_store_failure_rolls_back_patched_teams(forge_service):  # noqa: F811
+    # A non-Refusal failure after sync (credential store) must also not
+    # leave a partial apply behind.
+    fixture, updated = v2_union_reconciler(forge_service)
+    original = {
+        team: dict(fixture.team_units.get(team, {})) for team in ("1", "2", "3", "4")
+    }
+
+    def interrupt(_value):
+        raise RuntimeError("fixture interrupted before install")
+
+    with pytest.raises(RuntimeError, match="fixture interrupted"):
+        updated.enroll_credential(lambda: None, interrupt)
+    assert {team: fixture.team_units.get(team, {}) for team in original} == original
+    env: dict[str, str] = {}
+    updated.enroll_credential(
+        lambda: env.get(KEY), lambda value: env.update({KEY: value})
+    )
+    assert all(
+        fixture.team_units[team].get("repo.actions") == "read" for team in original
+    )
+
+
+def test_v2_existing_account_auth_failure_refuses_before_patch(forge_service):  # noqa: F811
+    # Pre-sync validation: with an existing account that no longer
+    # authenticates, enroll must refuse before PATCHing any team.
+    fixture, updated = v2_union_reconciler(forge_service)
+    updated.enroll()
+    assert fixture.team_patches
+    patches_before = len(fixture.team_patches)
+    fixture.fail_account_auth = True
+    with pytest.raises(Refusal, match="401"):
+        updated.enroll()
+    assert len(fixture.team_patches) == patches_before

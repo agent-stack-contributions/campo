@@ -193,8 +193,8 @@ class Reconciler:
     def check_team(self) -> None:
         tokens.check_teams(self)
 
-    def sync_teams(self) -> None:
-        tokens.sync_teams(self)
+    def sync_teams(self):
+        return tokens.sync_teams(self)
 
     def managed_tokens(self) -> list[dict[str, Any]]:
         return tokens.managed_tokens(self)

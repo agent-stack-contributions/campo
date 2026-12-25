@@ -101,9 +101,28 @@ def test_agent_credential_with_git_and_pr_api(forge, service, tmp_path):  # noqa
             b"disposable native contract test seed",
         )
         reconciler[role].enroll()
+    # Teams were created without repo.actions; enroll must have repaired
+    # both to exactly UNITS, and the issued token must effectively be
+    # able to read Actions on the approved repository.
+    for role, code in (("developer", "write"), ("reviewer", "read")):
+        _, team = reconciler[role].forge.call(
+            "GET", f"/api/v1/teams/{teams[role]}", ok=(200,)
+        )
+        assert team["units_map"] == {
+            "repo.code": code,
+            "repo.pulls": "write",
+            "repo.actions": "read",
+        }
     dev, rev = reconciler["developer"], reconciler["reviewer"]
     dev_token = hermes_fixture.profiles[dev.e.profile][1][KEY]
     rev_token = hermes_fixture.profiles[rev.e.profile][1][KEY]
+    status, _ = dev.forge.call(
+        "GET",
+        repo + "/actions/workflows",
+        ok=(200,),
+        authorization="token " + dev_token,
+    )
+    assert status == 200
     assert dev_token != rev_token
     dev.enroll()
     assert hermes_fixture.profiles[dev.e.profile][1][KEY] == dev_token
@@ -278,6 +297,15 @@ def test_union_credential_migrates_without_revoking_before_install(
     assert new.usable(load())
     assert not old.usable(previous)
     assert len(new.managed_tokens()) == 1
+    for _target, roles in teams.items():
+        for role, team_id in roles.items():
+            code = "write" if role == "developer" else "read"
+            _, team = api.call("GET", f"/api/v1/teams/{team_id}", ok=(200,))
+            assert team["units_map"] == {
+                "repo.code": code,
+                "repo.pulls": "write",
+                "repo.actions": "read",
+            }
     # An authenticated account with only an unrelated repository must see neither target.
     unauthorized = replace(v2, agent=REVIEWER, grants={}, negative=(a, b, *v2.negative))
     denied = Reconciler(api, None, unauthorized, seed)

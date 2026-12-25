@@ -52,6 +52,11 @@ class Fixture:
         }
         self.team_patches = []
         self.patch_fail_teams = set()
+        # Teams whose PATCH applies but then returns 503 (failed-after-commit).
+        self.fail_after_commit_teams = set()
+        # (team, 1-based PATCH attempt) -> units_map injected after that PATCH applies.
+        self.inject_after_patch_attempts = {}
+        self.fail_account_auth = False
         self.on_patch = None
         self.after_patch = None
         # Teams whose next GET after a PATCH returns 503 (once).
@@ -128,6 +133,8 @@ class Fixture:
         if self.accounts.get(login) != password:
             return 401, {}
         if path == "/user":
+            if self.fail_account_auth:
+                return 401, {}
             return 200, {"login": login, "is_admin": False}
         route = f"/users/{login}/tokens"
         if method == "GET" and path.split("?")[0] == route:
@@ -182,6 +189,14 @@ class Fixture:
             and (team, self._patch_attempts[team]) not in self.noop_patch_attempts
         ):
             self.team_units[team] = dict(data["units_map"])
+        if team in self.fail_after_commit_teams:
+            # The write landed, but the caller sees a 503.
+            return 503, {}
+        injected = self.inject_after_patch_attempts.get(
+            (team, self._patch_attempts[team])
+        )
+        if injected is not None:
+            self.team_units[team] = dict(injected)
         if self.after_patch is not None:
             self.after_patch(self, team)
         return None

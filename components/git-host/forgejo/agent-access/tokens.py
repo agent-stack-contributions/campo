@@ -148,9 +148,12 @@ def _rollback_patched(
                     "PATCH", path, {"units_map": dict(snapshot)}, ok=(200,)
                 )
             except Refusal:
-                complete = False
-                continue
-            # A 200 alone does not prove the restore landed. Read the team
+                # Ambiguous restore: it may have committed before the
+                # error. Fall through to the read-back below and count
+                # it only if the snapshot is actually confirmed.
+                pass
+            # A 200 alone does not prove the restore landed, and a
+            # failed PATCH may still have committed. Read the team
             # back and only count it complete if it now holds the snapshot.
             try:
                 _, restored = reconciler.forge.call("GET", path)
@@ -208,9 +211,19 @@ def _apply_repairs(reconciler: "Reconciler") -> None:
                         "Forgejo team does not match approved repository and role"
                     )
                 snapshot = dict(fresh["units_map"])
-                reconciler.forge.call(
-                    "PATCH", path, {"units_map": dict(UNITS[role])}, ok=(200,)
-                )
+                try:
+                    reconciler.forge.call(
+                        "PATCH", path, {"units_map": dict(UNITS[role])}, ok=(200,)
+                    )
+                except Refusal:
+                    # Ambiguous failure: Forgejo may have committed the
+                    # PATCH before returning 503 or dropping the
+                    # connection. Record the team tentatively; the
+                    # rollback below re-reads it and restores it only if
+                    # it holds UNITS, leaves a concurrent value alone,
+                    # and reports unconfirmed if it cannot tell.
+                    patched.append((path, role, snapshot))
+                    raise
                 # Track before verification: a GET failure or mismatch
                 # after a successful PATCH must still roll this team back.
                 patched.append((path, role, snapshot))
@@ -226,9 +239,10 @@ def _apply_repairs(reconciler: "Reconciler") -> None:
                 "re-run apply"
             ) from None
         raise
+    return patched
 
 
-def sync_teams(reconciler: "Reconciler") -> None:
+def sync_teams(reconciler: "Reconciler") -> list[tuple[str, str, dict[str, Any]]]:
     """Bring the two managed teams in line with UNITS during apply.
 
     Only teams named in the approved policy are touched, and only their
@@ -259,17 +273,21 @@ def sync_teams(reconciler: "Reconciler") -> None:
 
     Forgejo has no multi-team transaction, so a mid-apply failure can
     still leave teams patched for a moment. On failure, already-patched
-    teams (including the one whose verification failed) are rolled
-    back best-effort to their pre-PATCH snapshot, only while they
-    still hold the applied value, and each restore is confirmed by
-    read-back; re-running apply is idempotent and converges the
-    remaining teams. If rollback cannot be confirmed, apply refuses
-    with that stated, rather than reporting a clean refusal while a
-    team is left in the applied state.
+    teams (including the one whose verification failed, and any team
+    whose PATCH outcome was ambiguous) are rolled back best-effort to
+    their pre-PATCH snapshot, only while they still hold the applied
+    value, and each restore is confirmed by read-back; re-running apply
+    is idempotent and converges the remaining teams. If rollback cannot
+    be confirmed, apply refuses with that stated, rather than reporting
+    a clean refusal while a team is left in the applied state.
+
+    Returns the (path, role, snapshot) triples for teams actually
+    PATCHed, so a caller whose later step fails can roll those teams
+    back the same way instead of leaving a partial apply behind.
     """
     _plan_repairs(reconciler)
     _check_negative_probe(reconciler)
-    _apply_repairs(reconciler)
+    return _apply_repairs(reconciler)
 
 
 def managed_tokens(reconciler: "Reconciler") -> list[dict[str, Any]]:
@@ -383,17 +401,14 @@ def _pre_sync_gate(reconciler: "Reconciler", *, repair_only: bool) -> bool:
     return False
 
 
-def enroll(
+def _enroll_after_sync(
     reconciler: "Reconciler",
     load: Callable[[], str | None],
     store: Callable[[str], None],
     *,
-    repair_only: bool = False,
+    repair_only: bool,
 ) -> None:
     e = reconciler.e
-    if _pre_sync_gate(reconciler, repair_only=repair_only):
-        return
-    sync_teams(reconciler)
     if not repair_only:
         reconciler.account(create=True)
     rows = managed_tokens(reconciler)
@@ -449,3 +464,50 @@ def enroll(
     if not hmac.compare_digest(load() or "", issued["sha1"]):
         raise Refusal("Hermes did not retain the issued credential")
     revoke(reconciler, rows)
+
+
+def enroll(
+    reconciler: "Reconciler",
+    load: Callable[[], str | None],
+    store: Callable[[str], None],
+    *,
+    repair_only: bool = False,
+) -> None:
+    e = reconciler.e
+    if _pre_sync_gate(reconciler, repair_only=repair_only):
+        return
+    if not repair_only:
+        # Read-only refusable validation before any team mutation: an
+        # existing account must authenticate, and a v1 name conflict
+        # must refuse, without first PATCHing teams. (repair_only
+        # already ran check_repair_grant() in the gate above.)
+        # account(create=False) returns False when the account is
+        # missing (its tokens cannot be listed yet) and validates
+        # authentication when it exists.
+        if reconciler.account(create=False):
+            rows = managed_tokens(reconciler)
+            if e.version == 1 and any(t["name"] != e.token_name for t in rows):
+                raise Refusal(
+                    "Existing enrollment differs; retire the original grant before changing it"
+                )
+    patched = sync_teams(reconciler)
+    try:
+        _enroll_after_sync(reconciler, load, store, repair_only=repair_only)
+    except Refusal:
+        # A post-sync failure must not leave a partial apply behind:
+        # roll the patched teams back to their snapshots and report it
+        # if that cannot be confirmed. Re-running enroll re-syncs and
+        # converges; if rollback was unconfirmed a concurrent value may
+        # stand, which the next preflight refuses on excess.
+        if patched and not _rollback_patched(reconciler, patched):
+            raise Refusal(
+                "Forgejo team sync succeeded but a later step failed and "
+                "rollback could not be confirmed; re-run apply"
+            ) from None
+        raise
+    except Exception:
+        # Same partial-apply protection for non-Refusal failures (e.g.
+        # the credential store); do not mask the original error.
+        if patched:
+            _rollback_patched(reconciler, patched)
+        raise
