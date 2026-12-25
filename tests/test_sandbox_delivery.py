@@ -407,9 +407,12 @@ def test_review_policy_emits_only_paperclip_accepted_stage_types():
 
 
 @pytest.mark.parametrize(
-    ("mode", "restarted"), [("upgrade", False), ("vault", False), ("model", True)]
+    ("mode", "restarted_on_error"),
+    [("upgrade", False), ("vault", False), ("model", True)],
 )
-def test_an_apply_keeps_the_timers_stopped(tmp_path, monkeypatch, mode, restarted):
+def test_an_apply_keeps_the_timers_stopped(
+    tmp_path, monkeypatch, mode, restarted_on_error
+):
     calls = []
     monkeypatch.setattr(install, "run", lambda *args: calls.append(args))
     with delivery.paused(mode, tmp_path):
@@ -420,12 +423,14 @@ def test_an_apply_keeps_the_timers_stopped(tmp_path, monkeypatch, mode, restarte
     for name in timers:
         (tmp_path / name).touch()
     stop = ("sudo", "systemctl", "stop", *timers)
+    start = ("sudo", "systemctl", "start", *timers)
     with delivery.paused(mode, tmp_path):
         assert calls == [stop]
-    assert calls == [stop]  # The apply starts them itself, with its new settings.
+    # Normal exit restarts still-present units so unchanged timers stay active.
+    assert calls == [stop, start]
 
+    calls.clear()
     with pytest.raises(RuntimeError), delivery.paused(mode, tmp_path):
         raise RuntimeError
-    start = ("sudo", "systemctl", "start", *timers)
     # A failed update restores a snapshot, and that waits for idle agents.
-    assert calls[1:] == ([stop, start] if restarted else [stop])
+    assert calls == ([stop, start] if restarted_on_error else [stop])
