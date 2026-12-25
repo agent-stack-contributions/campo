@@ -371,3 +371,35 @@ def test_ensure_internal_tls_repairs_insecure_key_modes_and_labels_ca_rotation(
     )
     label2 = pc2["services"]["server"]["labels"][internal_tls.INTERNAL_CA_DIGEST_LABEL]
     assert label2 != label1
+
+
+@pytest.mark.parametrize("stem", ["ca", "server"])
+def test_internal_tls_replaces_mismatched_key_and_cert(
+    tmp_path: Path, stem: str
+) -> None:
+    cfg = config.load(_write_yaml(tmp_path / "host.yml", _container_host(tmp_path)))
+    tdir = internal_tls.internal_tls_dir(cfg.state_dir)
+    sans = internal_tls.tls_dns_names(cfg)
+    internal_tls.ensure_internal_tls_certs(tdir, host_name=cfg.name, dns_names=sans)
+
+    # A valid key from another pair, as left by a restore or interrupted write.
+    other = ec.generate_private_key(ec.SECP256R1())
+    (tdir / f"{stem}.key").write_bytes(
+        other.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    broken = internal_tls.doctor_internal_tls(cfg)[0]
+    assert broken.ok is False
+    assert f"{stem}.key and {stem}.crt" in broken.detail
+
+    internal_tls.ensure_internal_tls_certs(tdir, host_name=cfg.name, dns_names=sans)
+    for name in ("ca", "server"):
+        key = serialization.load_pem_private_key(
+            (tdir / f"{name}.key").read_bytes(), password=None
+        )
+        cert = x509.load_pem_x509_certificate((tdir / f"{name}.crt").read_bytes())
+        assert key.public_key() == cert.public_key()
+    assert internal_tls.doctor_internal_tls(cfg)[0].ok is True

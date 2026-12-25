@@ -86,6 +86,16 @@ def _write_cert(path: Path, cert: x509.Certificate) -> None:
     os.chmod(path, 0o644)
 
 
+def _key_matches_cert(key_path: Path, cert_path: Path) -> bool:
+    """Return True if both files parse and hold the two halves of one key pair."""
+    try:
+        key = serialization.load_pem_private_key(key_path.read_bytes(), password=None)
+        cert = x509.load_pem_x509_certificate(cert_path.read_bytes())
+    except (ValueError, TypeError):
+        return False
+    return key.public_key() == cert.public_key()
+
+
 def _load_or_create_ca(
     ca_key_path: Path, ca_cert_path: Path, host_name: str
 ) -> tuple[ec.EllipticCurvePrivateKey, x509.Certificate, bool]:
@@ -94,7 +104,12 @@ def _load_or_create_ca(
             ca_key_path.read_bytes(), password=None
         )
         cert = x509.load_pem_x509_certificate(ca_cert_path.read_bytes())
-        if isinstance(key, ec.EllipticCurvePrivateKey):
+        # A mismatched pair (interrupted write, restored file) cannot sign leaves
+        # that clients trust, so fall through and issue a new CA.
+        if (
+            isinstance(key, ec.EllipticCurvePrivateKey)
+            and key.public_key() == cert.public_key()
+        ):
             # Enforce owner-only mode on every reuse path, including leaf re-issuance.
             os.chmod(ca_key_path, 0o600)
             return key, cert, False
@@ -185,8 +200,8 @@ def ensure_internal_tls_certs(
     """Ensure a private CA and leaf cert covering `dns_names` exist in `tls_dir`.
 
     Reuses the existing CA and leaf cert when the CA was preserved, all requested
-    SANs are present, the leaf verifies against the CA, and it is outside the
-    renewal window. Re-issues the leaf otherwise so Paperclip keeps valid TLS.
+    SANs are present, the leaf verifies against the CA, it matches its private
+    key, and it is outside the renewal window. Re-issues the leaf otherwise so Paperclip keeps valid TLS.
     """
     tls_dir.mkdir(parents=True, exist_ok=True)
     os.chmod(tls_dir, 0o700)
@@ -203,6 +218,7 @@ def ensure_internal_tls_certs(
         not ca_created
         and server_key_path.is_file()
         and _leaf_cert_valid(server_cert_path, ca_cert, set(required))
+        and _key_matches_cert(server_key_path, server_cert_path)
     ):
         os.chmod(ca_key_path, 0o600)
         os.chmod(server_key_path, 0o600)
@@ -453,13 +469,21 @@ def doctor_internal_tls(config: HostConfig) -> list[CheckResult]:
             problems.append(f"missing {key_name}")
         elif stat.S_IMODE(key_path.stat().st_mode) != 0o600:
             problems.append(f"{key_name} mode != 0600")
+    for stem in ("ca", "server"):
+        key_path, cert_path = tdir / f"{stem}.key", tdir / f"{stem}.crt"
+        if (
+            key_path.is_file()
+            and cert_path.is_file()
+            and not _key_matches_cert(key_path, cert_path)
+        ):
+            problems.append(f"{stem}.key and {stem}.crt unreadable or not a pair")
     tls_ok = not problems
     return [
         CheckResult(
             "tls",
             "internal TLS proxy certs",
             tls_ok,
-            "CA, leaf cert, and 0600 keys present"
+            "CA, leaf cert, and matching 0600 keys present"
             if tls_ok
             else f"{', '.join(problems)} in {tdir}",
             "" if tls_ok else "Run `campo host apply` to provision internal TLS.",
