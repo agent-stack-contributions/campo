@@ -94,6 +94,7 @@ def test_each_lane_runs_one_label_and_offline_has_no_network():
             "--tmpfs=/tmp:rw,exec,nosuid,nodev,size=1g"
             in config["container"]["options"]
         )
+        assert "--init" in config["container"]["options"].split()
     assert "ubuntu" not in json.dumps(configs)
 
 

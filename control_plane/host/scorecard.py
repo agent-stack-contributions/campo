@@ -208,9 +208,8 @@ def scorecard_timer_unit(config: HostConfig) -> str:
         TimerSpec(
             description=f"Refresh Campo scorecard every {interval} min ({config.name})",
             unit=scorecard_service_name(config.name),
-            on_boot_sec="2min",
+            on_active_sec="2min",
             on_unit_active_sec=f"{interval}min",
-            persistent=True,
         )
     )
 

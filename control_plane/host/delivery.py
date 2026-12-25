@@ -382,8 +382,7 @@ def delivery_timer_unit(config: HostConfig) -> str:
         TimerSpec(
             description=f"Run Campo pull-request sync every {interval} min ({config.name})",
             unit=delivery_service_name(config.name),
-            on_boot_sec="1min",
+            on_active_sec="1min",
             on_unit_active_sec=f"{interval}min",
-            persistent=True,
         )
     )
