@@ -62,10 +62,23 @@ def test_profile_git_identity_validation_and_host_unit_env(tmp_path: Path) -> No
     unit_text = (unit_dir / "campo-hermes-dev-vm-lead.service").read_text(
         encoding="utf-8"
     )
-    assert "Environment=GIT_AUTHOR_NAME=Lead Bot" in unit_text
-    assert "Environment=GIT_COMMITTER_NAME=Lead Bot" in unit_text
+    assert 'Environment="GIT_AUTHOR_NAME=Lead Bot"' in unit_text
+    assert 'Environment="GIT_COMMITTER_NAME=Lead Bot"' in unit_text
     assert "Environment=GIT_AUTHOR_EMAIL=lead-bot@example.com" in unit_text
     assert "Environment=GIT_COMMITTER_EMAIL=lead-bot@example.com" in unit_text
+
+    quoted_raw = _host_dict(tmp_path, runtime="host")
+    quoted_raw["hermes"]["profiles"][0]["git"] = {
+        "name": 'Ada "QA" O\'Brien\\Lab',
+        "email": "ada@example.com",
+    }
+    quoted_cfg = config.load(_write_yaml(tmp_path / "git-quoted.yml", quoted_raw))
+    quoted_dir = tmp_path / "units-quoted"
+    render.render_all(quoted_cfg, systemd_dir=quoted_dir, repo_root=REPO_ROOT)
+    quoted_text = (quoted_dir / "campo-hermes-dev-vm-lead.service").read_text(
+        encoding="utf-8"
+    )
+    assert 'Environment="GIT_AUTHOR_NAME=Ada \\"QA\\" O\'Brien\\\\Lab"' in quoted_text
 
     bad = _host_dict(tmp_path, runtime="host")
     bad["hermes"]["profiles"][0]["git"] = {"name": "Lead Bot", "extra": "x"}
@@ -118,6 +131,22 @@ def test_doctor_checks_profile_env_and_claude_oauth_token_without_leaking(
         "CLAUDE_CODE_OAUTH_TOKEN missing"
         in results_missing["hermes:reviewer:env"].detail
     )
+
+
+def test_doctor_flags_container_claude_profile_without_env_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    raw = _host_dict(tmp_path, runtime="container")
+    cfg = config.load(_write_yaml(tmp_path / "no-env.yml", raw))
+
+    monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(cli, "_http_health", lambda _url: (True, "HTTP 200 (ok)"))
+    monkeypatch.setattr(cli, "_tcp_open", lambda _host, _port: True)
+
+    results = {r.component: r for r in cli.run_doctor(cfg)}
+    assert results["hermes:reviewer:env"].ok is False
+    assert "env_file missing" in results["hermes:reviewer:env"].detail
+    assert "CLAUDE_CODE_OAUTH_TOKEN" in results["hermes:reviewer:env"].fix
 
 
 def test_profile_host_ids_never_emits_root_or_out_of_range(

@@ -12,6 +12,11 @@ from control_plane.host.paperclip_tools import check_env_file_key
 if TYPE_CHECKING:
     from control_plane.host.config import HostConfig
 
+# Pinned Hermes `claude-subscription-directsdk-experimental` plugin reads
+# `CLAUDE_CODE_OAUTH_TOKEN` inside container runtimes. The legacy
+# `claude-subscription` name runs against host-local interactive CLI auth and is
+# intentionally not matched here. Re-verify both names in the pinned
+# `CAMPO_HERMES_MANAGED_IMAGE` before upgrading Hermes.
 CLAUDE_SUBSCRIPTION_PROVIDER = "claude-subscription-directsdk-experimental"
 CLAUDE_OAUTH_TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"  # noqa: S105 -- env var name
 
@@ -39,6 +44,22 @@ def doctor_profile_env_files(config: HostConfig) -> list[CheckResult]:
     for profile in config.hermes.profiles:
         env_file = profile.env_file
         if env_file is None:
+            if (
+                config.hermes.runtime == "container"
+                and profile.model.provider == CLAUDE_SUBSCRIPTION_PROVIDER
+            ):
+                checks.append(
+                    CheckResult(
+                        f"hermes:{profile.id}:env",
+                        f"credentials ({CLAUDE_OAUTH_TOKEN_ENV})",
+                        False,
+                        f"env_file missing for containerized {CLAUDE_SUBSCRIPTION_PROVIDER}",
+                        (
+                            f"Set hermes.profiles[{profile.id}].env_file to a 0600 file "
+                            f"holding {CLAUDE_OAUTH_TOKEN_ENV}=<token>."
+                        ),
+                    )
+                )
             continue
         if profile.model.provider == CLAUDE_SUBSCRIPTION_PROVIDER:
             ok, detail, fix = check_env_file_key(
