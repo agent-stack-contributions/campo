@@ -459,6 +459,14 @@ def load(path: Path) -> HostConfig:
     )
     if delivery.enabled and git_provider.kind == "none":
         raise ValueError("delivery.enabled requires git_provider.kind to be configured")
+    if (
+        git_provider.kind != "none"
+        and not git_provider.repository
+        and not delivery.targets
+    ):
+        raise ValueError(
+            "git_provider.repository must be a non-empty string unless delivery.targets is set"
+        )
     scorecard = parse_scorecard_config(
         data.get("scorecard"),
         base_dir,

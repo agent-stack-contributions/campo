@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -181,3 +182,107 @@ def test_run_targets_isolates_failures_and_returns_nonzero(
     assert "org/broken" in calls[0]
     assert "org/healthy" in calls[1]
     assert "org/broken" in capsys.readouterr().err
+
+
+def test_omitted_repository_without_delivery_targets_fails_fast(
+    tmp_path: Path,
+) -> None:
+    raw = _base_host(tmp_path)
+    with pytest.raises(ValueError, match=r"git_provider\.repository"):
+        config.load(_write_yaml(tmp_path / "host.yml", raw))
+
+
+def test_delivery_targets_main_loads_rendered_json_and_forwards_flags(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    token_file = tmp_path / "github.token"
+    token_file.write_text("dummy-token\n", encoding="utf-8")
+    token_file.chmod(0o600)
+    routing_file = tmp_path / "routing.json"
+    routing_file.write_text("{}\n", encoding="utf-8")
+    raw = _base_host(tmp_path)
+    raw["git_provider"] = {"kind": "github", "token_file": str(token_file)}
+    raw["delivery"] = {
+        "routing_file": str(routing_file),
+        "targets": [
+            {"project_id": "proj-a", "repository": "org/repo-a"},
+            {"project_id": "proj-b", "repository": "org/repo-b", "reviewer_pool": "qa"},
+        ],
+    }
+    cfg = config.load(_write_yaml(tmp_path / "host.yml", raw))
+    render.render_all(cfg, systemd_dir=tmp_path / "systemd", repo_root=REPO_ROOT)
+    targets_path = delivery.delivery_targets_path(cfg)
+
+    commands: list[list[str]] = []
+
+    def fake_run(cmd: list[str], *, check: bool) -> object:
+        assert check is False
+        commands.append(cmd)
+
+        class _Proc:
+            returncode = 1 if "org/repo-b" in cmd else 0
+
+        return _Proc()
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    with pytest.raises(SystemExit) as excinfo:
+        delivery_targets.main(
+            [
+                "--targets-json",
+                str(targets_path),
+                "--git-provider",
+                "github",
+                "--git-url",
+                "https://api.github.com",
+                "--company-id",
+                "company-1",
+                "--sla-hours",
+                "12",
+                "--git-token-file",
+                str(token_file),
+                "--routing",
+                str(routing_file),
+            ]
+        )
+    assert excinfo.value.code == 1
+    assert len(commands) == 2
+    for cmd in commands:
+        assert "--git-token-file" in cmd
+        assert str(token_file) in cmd
+        assert "--routing" in cmd
+        assert str(routing_file) in cmd
+        assert "--sla-hours" in cmd
+        assert "12.0" in cmd
+    assert "org/repo-a" in commands[0]
+    assert "org/repo-b" in commands[1]
+    assert "org/repo-b" in capsys.readouterr().err
+
+
+def test_run_doctor_reports_target_count_when_repository_omitted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token_file = tmp_path / "github.token"
+    token_file.write_text("dummy-token\n", encoding="utf-8")
+    token_file.chmod(0o600)
+    raw = _base_host(tmp_path)
+    raw["git_provider"] = {"kind": "github", "token_file": str(token_file)}
+    raw["delivery"] = {
+        "targets": [
+            {"project_id": "proj-a", "repository": "org/repo-a"},
+            {"project_id": "proj-b", "repository": "org/repo-b"},
+        ],
+    }
+    cfg = config.load(_write_yaml(tmp_path / "host.yml", raw))
+
+    monkeypatch.setattr(shutil, "which", lambda _name: "/usr/bin/tool")
+    monkeypatch.setattr(cli, "_http_health", lambda _url: (True, "HTTP 200 (ok)"))
+    monkeypatch.setattr(cli, "_tcp_open", lambda _host, _port: True)
+    monkeypatch.setattr(cli, "_doctor_profile_env_files", lambda _cfg: [])
+    monkeypatch.setattr(cli, "_doctor_paperclip_profiles", lambda _cfg: [])
+    monkeypatch.setattr(cli, "check_systemd_linger", lambda: None)
+
+    checks = cli.run_doctor(cfg)
+    provider_checks = [c for c in checks if c.component == "git_provider:github"]
+    assert len(provider_checks) == 1
+    assert provider_checks[0].check == "credentials (2 target(s))"
+    assert provider_checks[0].ok is True
