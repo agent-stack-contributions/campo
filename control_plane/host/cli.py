@@ -2,7 +2,6 @@
 
 import argparse
 import json
-import os
 import shutil
 import socket
 import subprocess
@@ -20,11 +19,23 @@ from control_plane.host.delivery import (
     systemd_user_linger,
     warn_if_linger_disabled,
 )
+from control_plane.host.env_checks import (
+    CLAUDE_OAUTH_TOKEN_ENV as CLAUDE_OAUTH_TOKEN_ENV,
+)
+from control_plane.host.env_checks import (
+    CLAUDE_SUBSCRIPTION_PROVIDER as CLAUDE_SUBSCRIPTION_PROVIDER,
+)
+from control_plane.host.env_checks import (
+    doctor_profile_env_files as _doctor_profile_env_files,
+)
+from control_plane.host.env_checks import (
+    git_token_present as _git_token_present,
+)
 from control_plane.host.paperclip_tools import (
     doctor_paperclip_profiles,
     resolve_tool_preset,
 )
-from control_plane.host.render import pinned_images, render_all
+from control_plane.host.render import host_network_name, pinned_images, render_all
 from control_plane.host.scorecard import doctor_scorecard
 from control_plane.host.zulip_health import doctor_zulip_profiles, zulip_server_health
 from control_plane.host.zulip_paperclip import sync_host_zulip_if_configured
@@ -51,22 +62,6 @@ def _tcp_open(host: str, port: int) -> bool:
             return True
     except OSError:
         return False
-
-
-def _git_token_present(config: HostConfig) -> tuple[bool, str]:
-    gp = config.git_provider
-    if gp.token_file is not None:
-        if (
-            gp.token_file.is_file()
-            and gp.token_file.read_text(encoding="utf-8").strip()
-        ):
-            return True, f"token file present ({gp.token_file.name})"
-        return False, f"token file missing or empty ({gp.token_file})"
-    if gp.token_env is not None:
-        if os.environ.get(gp.token_env):
-            return True, f"env {gp.token_env} is set"
-        return False, f"env {gp.token_env} is unset"
-    return False, "no token_env or token_file configured"
 
 
 _systemd_user_linger = systemd_user_linger
@@ -133,6 +128,7 @@ def run_doctor(config: HostConfig) -> list[CheckResult]:
                 ),
             )
         )
+    results.extend(_doctor_profile_env_files(config))
     results.extend(_doctor_paperclip_profiles(config))
     if config.zulip.enabled:
         z = config.zulip
@@ -244,6 +240,11 @@ def _plan_payload(config: HostConfig) -> dict[str, Any]:
                 config.hermes.image or images["hermes_managed"]
                 if config.hermes.runtime == "container"
                 else None
+            ),
+            **(
+                {"network": host_network_name(config.name)}
+                if config.hermes.runtime == "container"
+                else {}
             ),
             "profiles": [
                 {

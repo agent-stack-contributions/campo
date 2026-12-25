@@ -19,6 +19,9 @@ The owner must approve the first public release.
     reports, and a Hermes server that doesn't answer no longer blocks a stop.
   - Pausing an agent no longer treats a recent stop request as proof that its old run
     ended. Runs cancelled before Campo recorded that proof count as ended after a day.
+- Bundle pinned GitHub CLI (`gh` `2.108.0`) and locked `@paperclipai/mcp-server`
+  (`2026.1221.0`) inside the `hermes-managed` container image so fresh connected-host
+  deployments need no extra runtime installs or bind mounts.
 - Simplify connected-host Zulip setup: add `zulip.internal_url` (used by Paperclip
   `/setup` and `campo host doctor` to avoid external SSO proxies) and recognize
   Cloudflare Access / Google SSO responses in `campo host doctor`.
@@ -43,6 +46,12 @@ The owner must approve the first public release.
 - Fix the scorecard for teams with more than 100 finished tasks or 100 runs. Before, it
   left out the rest without saying so. It also counts each pull request once and no
   longer counts the estimated price of a subscription run as money spent.
+- Connect containerized connected-host Hermes agents (`hermes.runtime: container`) to
+  Paperclip over a private Docker network (`campo-host-<name>`) while keeping
+  Paperclip's PostgreSQL database isolated. Added default memory (`1536m`), PID (`512`),
+  and `no-new-privileges` limits, optional per-profile `git` author/committer settings,
+  and `campo host doctor` checks for `0600` profile credential files (including
+  `CLAUDE_CODE_OAUTH_TOKEN` for Claude subscriptions).
 - Compare models for a designer and a usability reviewer with
   `campo advisory priors show SNAPSHOT --role designer` or `--role usability-reviewer`.
   Fetch a new snapshot first; older ones don't have these roles. The
