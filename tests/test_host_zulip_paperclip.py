@@ -229,7 +229,7 @@ def test_doctor_paperclip_zulip_probes_env_and_live_endpoints(
     monkeypatch.setattr(
         zulip_paperclip,
         "paperclip_owner",
-        lambda _o, _e, _p: (
+        lambda _o, _e, _p, **_k: (
             lambda _path: [
                 {
                     "provider": "zulip",
@@ -247,7 +247,7 @@ def test_doctor_paperclip_zulip_probes_env_and_live_endpoints(
     monkeypatch.setattr(
         zulip_paperclip,
         "paperclip_owner",
-        lambda _o, _e, _p: (
+        lambda _o, _e, _p, **_k: (
             lambda _path: [
                 {
                     "provider": "zulip",
@@ -265,7 +265,7 @@ def test_doctor_paperclip_zulip_probes_env_and_live_endpoints(
     assert active["zulip:lead"].ok is True
     assert active["zulip:lead"].detail == "status=active, agent_mentions=on (12/15m)"
 
-    def fail_owner(_o: str, _e: str, _p: str) -> Any:
+    def fail_owner(_o: str, _e: str, _p: str, **_k: Any) -> Any:
         raise ClientError("POST", "/api/auth/sign-in/email", 401)
 
     monkeypatch.setattr(zulip_paperclip, "paperclip_owner", fail_owner)

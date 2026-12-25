@@ -365,6 +365,7 @@ def delivery_service_unit(
             working_directory=repo_root,
             environment=(
                 ("PAPERCLIP_API_URL", f"http://127.0.0.1:{config.paperclip.port}"),
+                ("PAPERCLIP_PUBLIC_URL", config.paperclip.public_url),
             ),
             environment_files=env_files,
             exec_start=shlex.join(argv),

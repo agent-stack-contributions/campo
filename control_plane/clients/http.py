@@ -69,6 +69,7 @@ class JsonClient:
         timeout: float = 15,
         cafile: str | None = None,
         cookies: bool = False,
+        cookie_policy: http.cookiejar.CookiePolicy | None = None,
     ) -> None:
         if urlsplit(origin).scheme not in ("http", "https"):
             raise ValueError("Expected an http or https origin.")
@@ -79,7 +80,9 @@ class JsonClient:
             self.headers["Authorization"] = auth_header
         handlers: list[Any] = [ProxyHandler({}), NoRedirect()]
         if cookies:
-            handlers.append(HTTPCookieProcessor(http.cookiejar.CookieJar()))
+            handlers.append(
+                HTTPCookieProcessor(http.cookiejar.CookieJar(policy=cookie_policy))
+            )
         if cafile:
             handlers.append(
                 HTTPSHandler(context=ssl.create_default_context(cafile=cafile))
