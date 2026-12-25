@@ -89,6 +89,9 @@ class HermesProfile:  # pylint: disable=too-many-instance-attributes
     instructions: str = ""
     env_file: Path | None = None
     git: GitIdentity | None = None
+    # None defaults to enabled when container mode has github.token_file; set
+    # false explicitly for least-privilege non-coding roles.
+    git_access: bool | None = None
     mcp_servers: dict[str, McpServerConfig] = field(default_factory=dict)
     zulip: ProfileZulipConfig | None = None
     paperclip: ProfilePaperclipConfig | None = None
@@ -253,6 +256,7 @@ def _parse_profiles(
                 "instructions",
                 "env_file",
                 "git",
+                "git_access",
                 "mcp_servers",
                 "zulip",
                 "paperclip",
@@ -271,6 +275,10 @@ def _parse_profiles(
         if not isinstance(instructions, str):
             raise ValueError(f"{label}.instructions must be a string")
         env_file = _opt_path(data, "env_file", base_dir, label)
+        raw_git_access = data.get("git_access")
+        if raw_git_access is not None and not isinstance(raw_git_access, bool):
+            raise ValueError(f"{label}.git_access must be a boolean")
+        git_access: bool | None = raw_git_access
         model_binding, model_key = _resolve_profile_model(
             data.get("model"), label, models, default_model
         )
@@ -298,6 +306,7 @@ def _parse_profiles(
                 instructions=instructions.strip(),
                 env_file=env_file,
                 git=_parse_profile_git(data.get("git"), f"{label}.git"),
+                git_access=git_access,
                 mcp_servers=mcp_servers,
                 zulip=parse_profile_zulip(
                     data.get("zulip"), f"{label}.zulip", base_dir

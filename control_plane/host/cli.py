@@ -31,6 +31,7 @@ from control_plane.host.env_checks import (
 from control_plane.host.env_checks import (
     git_token_present as _git_token_present,
 )
+from control_plane.host.git_auth import doctor_container_git_auth
 from control_plane.host.internal_tls import (
     INTERNAL_TLS_PROXY_HOST,
     doctor_internal_tls,
@@ -167,6 +168,7 @@ def run_doctor(config: HostConfig) -> list[CheckResult]:
                 else "Set the configured token_env or create the 0600 token_file.",
             )
         )
+        results.extend(doctor_container_git_auth(config))
     if config.delivery.enabled:
         if config.delivery.env_file is not None:
             env_ok = config.delivery.env_file.is_file()
