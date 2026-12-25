@@ -120,6 +120,22 @@ assert.equal(
   false,
 );
 
+// Earlier versions of that adapter gave an unconfirmed stop only as a status.
+assert.equal(
+  fn(
+    {
+      ...base,
+      resultJson: {
+        ...base.resultJson, run_id: "remote-run-1", status: "cancellation_unconfirmed",
+        last_event: null, final_status: null,
+      },
+    },
+    "current-boot",
+    now,
+  ),
+  false,
+);
+
 // Negative cases (fail closed).
 assert.equal(fn(base, "old-boot", now), false, "same boot must fail closed");
 assert.equal(fn({ ...base, controllerLeaseExpiresAt: future }, "current-boot", now), false);
@@ -225,7 +241,7 @@ assert.deepEqual(
 // Unconfirmed stop (null final status) fails closed without acknowledgement.
 const unconfirmed = await makeHelper({ status: "stopping" }, null)(args);
 assert.equal(unconfirmed.errorCode, "hermes_gateway_cancelled");
-assert.equal(unconfirmed.resultJson.executionCancellation, undefined);
+assert.equal(unconfirmed.resultJson.executionCancellation.state, "requested");
 assert.equal(unconfirmed.provider, "hermes_gateway");
 assert.equal("costUsd" in unconfirmed, false);
 """
@@ -238,4 +254,8 @@ def test_stop_requests_have_deadlines_and_timeouts_confirm_a_late_stop() -> None
     assert "signal: AbortSignal.timeout(STOP_GRACE_MS)," in added
     assert "signal: AbortSignal.timeout(Math.max(1, deadline - Date.now()))," in added
     assert "signal: createController.signal," in added
-    assert "...(ctx.signal?.aborted && finalStatus" in added
+    assert (
+        "...(ctx.signal?.aborted ? cancellationRecord(finalStatus !== null) : {}),"
+        in added
+    )
+    assert 'status: "cancellation_unconfirmed", ...cancellationRecord(false)' in added

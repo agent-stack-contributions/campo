@@ -72,6 +72,14 @@ def test_key_cannot_open_documents_through_a_link_its_agent_made() -> None:
     assert "+      added.map((blockerIssueId) => ({" in issues
 
 
+def test_key_cannot_choose_the_parent_of_its_task() -> None:
+    routes = _patch_section("server/src/routes/issues.ts")
+    guard = routes.index("+      if (isTaskBridgeKeyActor(req) && req.body.parentId &&")
+    denial = "Task bridge keys cannot move a task under another parent"
+    # The check runs before the route looks up the named parent.
+    assert guard < routes.index(denial) < routes.index("if (req.body.parentId) {")
+
+
 def test_document_annotations_need_issue_read_access() -> None:
     routes = _patch_section("server/src/routes/issues.ts")
     assert (

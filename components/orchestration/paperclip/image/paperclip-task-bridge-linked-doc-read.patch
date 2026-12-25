@@ -1,5 +1,5 @@
 diff --git a/server/src/routes/issues.ts b/server/src/routes/issues.ts
-index b15bee33..ad9a0cdf 100644
+index b15bee33..1aaaccef 100644
 --- a/server/src/routes/issues.ts
 +++ b/server/src/routes/issues.ts
 @@ -4993,7 +4993,7 @@ export function issueRoutes(
@@ -61,6 +61,19 @@ index b15bee33..ad9a0cdf 100644
        res.json(doc);
        return;
      }
+@@ -13549,6 +13565,12 @@ export function issueRoutes(
+       );
+       if (!existing) return;
+       if (!(await assertIssueReadAllowed(req, res, existing))) return;
++      // A task's parent opens the documents of that parent and its children to a
++      // task bridge key, and the issue row does not record who chose the parent.
++      // So a bridge key cannot choose one. It may still clear the link.
++      if (isTaskBridgeKeyActor(req) && req.body.parentId && req.body.parentId !== existing.parentId) {
++        throw forbidden("Task bridge keys cannot move a task under another parent");
++      }
+       if (req.body.parentId) {
+         const parent = await svc.getById(req.body.parentId);
+         if (!parent || parent.companyId !== existing.companyId || !(await assertIssueReadAllowed(req, res, parent))) {
 diff --git a/server/src/services/authorization.ts b/server/src/services/authorization.ts
 index 20aa11ed..788d6da9 100644
 --- a/server/src/services/authorization.ts

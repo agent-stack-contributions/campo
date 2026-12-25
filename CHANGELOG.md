@@ -7,7 +7,8 @@ The owner must approve the first public release.
 - Close gaps in the Paperclip changes that the Campo image adds:
   - An agent can no longer read documents through a task link that it made itself.
     Before, it could name any task in its project as a blocker and read its documents,
-    including the comments attached to them.
+    including the comments attached to them. Its reporting key also can't move a task
+    under another parent.
   - The limits on who an agent may hire, and where, now also apply when a person
     approves the agent's request. Before, a hire requested through a plain approval
     skipped them.
