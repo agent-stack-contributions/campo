@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 import yaml
 from cryptography import x509
@@ -387,6 +388,23 @@ class TlsProxyExtras:
     extra_dns_names: Sequence[str] = ()
     aliases: Sequence[str] = ()
     zulip_upstream: tuple[str, str] | None = None
+
+
+def build_tls_proxy_extras(
+    config: HostConfig, extra_upstreams: Sequence[tuple[int, str, int]] = ()
+) -> TlsProxyExtras:
+    """Build TLS proxy extras, adding Zulip port-443 termination when configured."""
+    z = config.zulip
+    if z.enabled and z.ingress == "paperclip" and z.proxy_upstream:
+        hostname = urlsplit(z.url).hostname
+        if hostname:
+            return TlsProxyExtras(
+                extra_upstreams=extra_upstreams,
+                extra_dns_names=(hostname,),
+                aliases=(hostname,),
+                zulip_upstream=(hostname, z.proxy_upstream),
+            )
+    return TlsProxyExtras(extra_upstreams=extra_upstreams)
 
 
 def render_internal_tls(

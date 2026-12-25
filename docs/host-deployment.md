@@ -230,6 +230,7 @@ zulip:
   ingress: paperclip
   url: https://zulip.example.internal
   # internal_url: https://zulip.internal.local  # skip external SSO proxy
+  # proxy_upstream: http://zulip:80  # terminate public zulip.url hostname on internal TLS proxy port 443
   chatmode: oncall
   dm_policy: allowlist
 ```

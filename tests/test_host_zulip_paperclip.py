@@ -387,7 +387,8 @@ def test_sync_zulip_endpoints_onmessage_disabled_dm_and_reconnect_states(
         result = zulip_paperclip.sync_zulip_endpoints(cfg, fake_call)
         return calls, result
 
-    # 1. Re-applying a `verifying` endpoint sends `reconnect` and passes onmessage/disabled DM.
+    # 1. Re-applying a `verifying` endpoint with matching siteUrl + botEmail leaves it
+    # unchanged so in-progress setup tests and queues are not reset.
     calls_v, res_v = _run_case(
         {
             "id": "ep-1",
@@ -409,8 +410,22 @@ def test_sync_zulip_endpoints_onmessage_disabled_dm_and_reconnect_states(
             "agentHandoffWindowSeconds": 900,
         },
     ) in calls_v
-    assert res_v[0]["action"] == "reconnect"
+    assert res_v[0]["action"] == "unchanged"
     assert res_v[0]["status"] == "verifying"
+    assert not any(path.endswith("/setup") for _, path, _ in calls_v)
+
+    # 1b. A `verifying` endpoint whose siteUrl or botEmail changed still sends `reconnect`.
+    _, res_v_changed = _run_case(
+        {
+            "id": "ep-1",
+            "provider": "zulip",
+            "assignedAgentId": "agent-lead",
+            "status": "verifying",
+            "providerAccountId": "https://old-zulip.example.internal",
+            "botUsername": "lead-bot@zulip.example.internal",
+        }
+    )
+    assert res_v_changed[0]["action"] == "reconnect"
 
     # 2. `attention` endpoint sends `reconnect`.
     _, res_a = _run_case(

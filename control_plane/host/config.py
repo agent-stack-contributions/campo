@@ -56,6 +56,7 @@ from control_plane.host.zulip import (
     parse_zulip_config,
     validate_host_zulip,
 )
+from control_plane.host.zulip_paperclip import validate_zulip_proxy_upstream
 
 HERMES_RUNTIMES = ("host", "container")
 GIT_PROVIDER_KINDS = ("none", "github", "forgejo")
@@ -445,6 +446,9 @@ def load(path: Path) -> HostConfig:
         )
     zulip = parse_zulip_config(data.get("zulip"))
     validate_host_zulip(zulip, hermes.profiles, paperclip)
+    validate_zulip_proxy_upstream(
+        zulip, runtime=hermes.runtime, internal_tls=hermes.internal_tls
+    )
     git_provider = _parse_git_provider(data.get("git_provider"), base_dir)
     delivery = parse_delivery_config(
         data.get("delivery"),

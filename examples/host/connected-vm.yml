@@ -143,6 +143,7 @@ zulip:
   # internal_url: https://zulip.internal.local
   # chatmode: oncall
   # dm_policy: allowlist
+  # proxy_upstream: http://zulip:80  # terminate public HTTPS hostname on hermes-tls-proxy (port 443)
   # allow_agent_mentions: true  # enabled by default for both ingress modes
   # Only supported with `ingress: paperclip` (defaults shown; profiles may override):
   # max_agent_handoffs: 12
