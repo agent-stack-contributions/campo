@@ -33,6 +33,9 @@ The owner must approve the first public release.
   Configure Paperclip with `NODE_EXTRA_CA_CERTS` so managed `hermes_gateway` agents
   verify over strict TLS (`https://hermes-tls-proxy:<port>`); set
   `hermes.internal_tls: false` to opt out.
+- Bump bundled Claude Code CLI to `2.1.358` and the Hermes Claude Subscription DirectSDK
+  plugin to `4ee5f2e9` so container-mode connected hosts support `claude-opus-5-6` and
+  `claude-sonnet-5-6` with native 1M context.
 - Bundle pinned GitHub CLI (`gh` `2.108.0`) and locked `@paperclipai/mcp-server`
   (`2026.1221.0`) inside the `hermes-managed` container image so fresh connected-host
   deployments need no extra runtime installs or bind mounts.
