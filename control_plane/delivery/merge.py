@@ -418,21 +418,8 @@ def run(
             # The merge is already a fact; a failed sweep must not undo the
             # report, so it is recorded separately and never raises.
             try:
-                removed = [
-                    outcome
-                    for outcome in scratch.sweep(
-                        scratch_root,
-                        fetch=forge.call,
-                        slug=conf.slug,
-                        numbers={pull["number"]},
-                        apply=True,
-                    )
-                    if outcome.action == "removed"
-                ]
-                done[f"{key}:scratch"] = (
-                    f"removed {len(removed)} scratch copy/copies"
-                    if removed
-                    else "no scratch copy removed"
+                done[f"{key}:scratch"] = scratch.report_sweep(
+                    forge.call, conf.slug, pull["number"], scratch_root
                 )
             except (RuntimeError, OSError, ValueError) as error:
                 done[f"{key}:scratch"] = f"failed: {error}"
@@ -451,6 +438,10 @@ def main() -> None:
     parser.add_argument("--project-id", required=True)
     parser.add_argument("--lead", required=True, help="agent told when main is red")
     parser.add_argument("--main-check-timeout", type=float, default=MAIN_CHECK_TIMEOUT)
+    # Opt-in only (no default): the sweep runs only after this merge, only
+    # for this pull request, and a failure is recorded separately. A default
+    # would sweep other pull requests' copies on every pass. Test:
+    # test_merge_run_removes_only_the_merged_pull_requests_copy.
     parser.add_argument(
         "--scratch-root",
         default=None,
