@@ -384,3 +384,89 @@ def test_egress_and_code_output_combined_post_pass_audit(
     assert caplog.records[0].getMessage() == (
         "tool_output_secret_redacted category=api_key,env_dump source=execute_code count=2"
     )
+
+
+def test_code_literals_url_values_and_brace_templates() -> None:
+    mod = _load_code_literals_module()
+    redact = mod.redact_code_literal_secrets_with_counts
+
+    safe_urls = [
+        'api_key = "https://example.com/callback?auth=true"',
+        'api_key = "https://example.com/callback?token=placeholder"',
+        'sas_token = "https://acct.blob.core.windows.net/c/f?sv=2024&sig="',
+        'connection_string = "https://{user}:{pw}@db.example.com/api"',
+        'connection_string = "https://svcuser:{pw}@db.example.com/api"',
+        'api_key = "https://example.com/api?token={tok}"',
+        'api_key = "https://example.com/api?token={{tok}}"',
+        'api_key = "https://example.com/api?token=${TOKEN}"',
+        'connection_string = "https://user:password@db.example.com/api"',
+        'api_key = "https://example.com/callback?auth=read-only"',
+    ]
+    for line in safe_urls:
+        out, counts = redact(line)
+        assert out == line, f"unexpectedly redacted safe URL: {line!r} -> {out!r}"
+        assert counts == {}, (line, counts)
+
+    # Path templates must not exempt a real query secret, and real userinfo stays redacted.
+    for leaky, forbidden, expected_cat in [
+        (
+            'api_key = "https://example.com/api/{tenant}?token=REAL999xyz=="',
+            "REAL999xyz",
+            "api_key",
+        ),
+        (
+            'connection_string = "https://svcuser:S3cr3tPass!@db.example.com/api"',
+            "S3cr3tPass!",
+            "connection_string",
+        ),
+    ]:
+        out, counts = redact(leaky)
+        assert forbidden not in out, leaky
+        assert counts == {expected_cat: 1}, (leaky, counts)
+
+
+def test_code_literals_preserves_inline_and_ellipsis_masks_without_double_count() -> (
+    None
+):
+    mod = _load_code_literals_module()
+    redact = mod.redact_code_literal_secrets_with_counts
+
+    already_masked = [
+        'connection_string = "https://user:***@db.example.com/api"',
+        'sas_token = "https://acct.blob.core.windows.net/c/f?sv=2024&sig=***"',
+        'connection_string = "postgres://svcuser:***@db.local:5432/app"',
+        'connection_string = "Server=db.local;Password=***;Encrypt=true"',
+        'sas_token = "sv=2024-05-01&sig=***"',
+        'api_key = "sk-pro...EFGH"',
+        'api_key = "ghp_ab...1234"',
+        'access_token = "Bearer eyJhbG...wxyz"',
+        'api_key = "«redacted:sk-…»"',
+    ]
+    for line in already_masked:
+        out, counts = redact(line)
+        assert out == line, f"overwrote already-masked value: {line!r} -> {out!r}"
+        assert counts == {}, (line, counts)
+
+    # Real secrets embedding '***' mid-word or long non-ellipsis bodies still redact.
+    for leaky, forbidden in [
+        ('password = "p@ss***word123"', "word123"),
+        ('password = "mySecret...moreDataHere123"', "moreDataHere123"),
+    ]:
+        out, counts = redact(leaky)
+        assert forbidden not in out, leaky
+        assert counts == {"credential": 1}, (leaky, counts)
+
+
+def test_code_literals_keeps_prefixed_keys_and_headers_excluded() -> None:
+    mod = _load_code_literals_module()
+    redact = mod.redact_code_literal_secrets_with_counts
+
+    excluded = [
+        "CONFIG = {'BRAVE_API_KEY': 'fixture-value-1234567890'}",
+        'DB_PASSWORD = "fixture-value-1234567890"',
+        'x-api-key = "fixture-value-1234567890"',
+    ]
+    for line in excluded:
+        out, counts = redact(line)
+        assert out == line, line
+        assert counts == {}, (line, counts)
