@@ -368,6 +368,10 @@ def _evaluate_endpoint_check(
             else "Inspect endpoint health in Paperclip and re-run `campo host apply`."
         )
         return CheckResult(f"zulip:{profile.id}", label, False, f"status={status}", fix)
+    from control_plane.host.zulip_health import check_zulip_receiver_health
+
+    if poll_check := check_zulip_receiver_health(profile.id, label, status, endpoint):
+        return poll_check
     if profile.zulip is None:
         return CheckResult(f"zulip:{profile.id}", label, True, f"status={status}", "")
     expected_mentions, expected_handoffs, expected_window_s = (
