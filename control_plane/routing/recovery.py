@@ -14,7 +14,7 @@ from typing import Any
 from uuid import NAMESPACE_URL, uuid5
 
 from control_plane.clients.http import ClientError
-from control_plane.routing import availability, limits
+from control_plane.routing import limits
 
 Call = Any
 CAUSE = "legacy_execution_requires_reconciliation"
@@ -42,8 +42,8 @@ def owner_caller(call: Call | None) -> Call | None:
 
 def _run_time(run: Mapping[str, Any]) -> datetime:
     return (
-        availability.moment(run.get("finishedAt"))
-        or availability.moment(run.get("startedAt"))
+        limits.moment(run.get("finishedAt"))
+        or limits.moment(run.get("startedAt"))
         or datetime.min.replace(tzinfo=UTC)
     )
 
