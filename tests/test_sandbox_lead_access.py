@@ -385,7 +385,9 @@ def board_apply_sandbox(tmp_path, monkeypatch):
         calls.append(origin)
         return Mock(
             git_config="",
-            enroll_credential=lambda read, store: read() or store("restored"),
+            enroll_credential=lambda read, store, **_kwargs: (
+                read() or store("restored")
+            ),
         )
 
     monkeypatch.setattr(install, "PRIVATE", private)
