@@ -106,13 +106,15 @@ sandbox and Runner VMs.
    ./campo sandbox repo add rehearsal campo "$PWD" --ref HEAD
    ```
 
-5. Start the Runner with your own files and image IDs. It runs `campo/check` once on the
-   imported `main`. Wait for that check to pass in Forgejo.
+5. Start the Runner with your own files and image IDs. Keep the three files outside the
+   Campo checkout, because `sandbox update` refuses a checkout with untracked files. The
+   Runner runs `campo/check` once on the imported `main`. Wait for that check to pass in
+   Forgejo.
 
    ```sh
-   ./campo sandbox runner create rehearsal campo campo-test.qcow2 \
-     --runner-binary forgejo-runner-13.2.0-linux-amd64 \
-     --images runner-images.tar \
+   ./campo sandbox runner create rehearsal campo "$HOME/campo-cache/campo-test.qcow2" \
+     --runner-binary "$HOME/campo-cache/forgejo-runner-13.2.0-linux-amd64" \
+     --images "$HOME/campo-cache/runner-images.tar" \
      --check-image-id sha256:<check image ID> \
      --base-image-id sha256:<runner base image ID>
    ```
