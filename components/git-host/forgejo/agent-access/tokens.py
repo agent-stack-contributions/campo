@@ -176,6 +176,11 @@ def _rollback_patched(
             except Refusal:
                 complete = False
                 continue
+            # Report the difference by marking the rollback
+            # unconfirmed: the caller turns this False into a Refusal
+            # stating the rollback could not be confirmed, instead of
+            # reporting a clean refusal while the team still differs
+            # from its snapshot.
             if restored.get("units_map") != snapshot:
                 complete = False
         elif team.get("units_map") != snapshot:
@@ -243,10 +248,17 @@ def _apply_repairs(reconciler: "Reconciler") -> list[tuple[str, str, dict[str, A
                 # Track before verification: a GET failure or mismatch
                 # after a successful PATCH must still roll this team back.
                 patched.append((path, role, snapshot))
+                # Read the team again after the change and report any
+                # difference: a 200 PATCH is not proof the intended
+                # units_map landed, and a concurrent write after the
+                # PATCH shows up here as a mismatch (see the accepted
+                # gap in sync_teams()).
                 _, team = reconciler.forge.call("GET", path)
                 if team.get("units_map") != UNITS[role]:
                     raise Refusal(
-                        "Forgejo team does not match approved repository and role"
+                        f"Forgejo team {path} differs after PATCH: "
+                        f"expected {UNITS[role]!r}, "
+                        f"read back {team.get('units_map')!r}"
                     )
     except Refusal:
         if patched and not _rollback_patched(reconciler, patched):
@@ -277,15 +289,20 @@ def sync_teams(reconciler: "Reconciler") -> list[tuple[str, str, dict[str, Any]]
     downgraded, and a failed verification rolls the current team back
     too.
 
-    Concurrency policy: Forgejo exposes no conditional (CAS/etag)
-    update for a team, so a single PATCH is last-writer-wins. The
-    re-check and read-back narrow the race and detect a concurrent
-    write that lands after our PATCH, but a write landing just before
-    our PATCH applies can still be overwritten by that PATCH; no
-    sequence of GETs can eliminate that window without a conditional
-    update. Such a case is therefore detected only on retry/check,
-    not prevented here -- this is a refusal-and-convergence policy,
-    not atomicity.
+    Concurrency policy (accepted gap, owner decision 2026-12-26 on
+    review 748): Forgejo exposes no conditional (CAS/etag) update for
+    a team, so a single PATCH is last-writer-wins, and only one apply
+    runs at a time. The GET-to-PATCH window is therefore accepted:
+    the team is read again after every change and any difference
+    from the expected value is reported (as a Refusal naming the
+    expected and actual units_map) and rolled back best-effort,
+    rather than silently accepted. The re-check and read-back narrow
+    the race and detect a concurrent write that lands after our
+    PATCH, but a write landing just before our PATCH applies can
+    still be overwritten by that PATCH; no sequence of GETs can
+    eliminate that window without a conditional update. Such a case
+    is therefore detected only on retry/check, not prevented here --
+    this is a refusal-and-convergence policy, not atomicity.
 
     Forgejo has no multi-team transaction, so a mid-apply failure can
     still leave teams patched for a moment. On failure, already-patched
