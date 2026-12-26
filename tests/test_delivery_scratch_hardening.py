@@ -106,13 +106,16 @@ def test_nested_bare_repo_with_unpushed_branch_is_kept(tmp_path):
         slug=SLUG,
         apply=True,
     )
-    assert outer.exists()  # bare repo has no .git entry to find it by
+    # Review 819: any bare repo is kept, even a fully published one --
+    # loose files or nested checkouts inside it cannot be proven safe.
+    assert outer.exists()
     assert bare.exists()
-    assert not published_outer.exists()
+    assert published_outer.exists()
     by_number = {outcome.number: outcome for outcome in outcomes}
     assert by_number[34].action == "kept"
-    assert "not published" in by_number[34].reason
-    assert by_number[35].action == "removed"
+    assert "bare" in by_number[34].reason
+    assert by_number[35].action == "kept"
+    assert "bare" in by_number[35].reason
 
 
 def test_linked_worktree_outside_the_copy_is_kept(tmp_path):

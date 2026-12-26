@@ -1,10 +1,8 @@
 """Remove per-pull-request scratch copies once that pull request merges.
 
-Copies named ``pr-<number>`` under one scratch root are removed only
-when Forgejo reports the pull request merged and every git checkout
-under the copy proves, via git, that all local refs, HEAD and the
-stash are published with no uncommitted, ignored, hidden or
-submodule work. Every doubt keeps the copy.
+A ``pr-<number>`` copy is removed only when Forgejo reports it merged
+and every git checkout proves all local refs, HEAD and the stash are
+published. Every doubt keeps the copy.
 """
 
 import argparse
@@ -31,10 +29,9 @@ from control_plane.delivery.scratch_config import (
 Fetch = Callable[[str], Any]
 
 IN_USE = ".campo-in-use"
-# Only a name tying a copy to one pull request may be swept. Existing
-# copies are not all named this way; widening would guess which untied
-# directories are safe, risking work CAM-950 says must not be touched.
-# Before changing it, re-run test_pull_number_only_accepts_pr_names.
+# Only a name tying a copy to one PR may be swept; widening would guess
+# which untied directories are safe. Re-run
+# test_pull_number_only_accepts_pr_names before changing it.
 NAME = re.compile(r"pr-([0-9]+)(?:-[A-Za-z0-9._-]+)?\Z")
 
 
@@ -68,9 +65,10 @@ def pull_number(name: str) -> int | None:
 def _git(path: Path, *args: str) -> subprocess.CompletedProcess[str] | None:
     """Run one fixed git command, None when it cannot run at all.
 
-    Callers must run _config_audit first; -c overrides, a fresh
-    token-free env and a 10s timeout do not stop copy-controlled
-    programs. Re-run real-git tests before changing the timeout.
+    Run _config_audit first: -c overrides, a fresh token-free env and
+    a 10s timeout do not stop copy-controlled programs. timeout=10
+    bounds one local git call; on expiry it is caught as None,
+    keeping the copy. Re-run real-git tests before changing it.
     """
     git = shutil.which("git")
     if git is None:
@@ -108,6 +106,7 @@ def _git(path: Path, *args: str) -> subprocess.CompletedProcess[str] | None:
             capture_output=True,
             text=True,
             env=env,
+            # 10s: see docstring; on expiry the copy is kept.
             timeout=10,
             check=False,
         )
@@ -153,7 +152,7 @@ def _hidden_or_ignored(path: Path) -> str | None:
 
 
 def _dirty_or_stash(path: Path) -> str | None:
-    """Why cleanliness or the stash is unproven, or None when both are clear."""
+    """Why cleanliness/stash is unproven, or None when both are clear."""
     reason = _hidden_or_ignored(path)
     if reason:
         return reason
@@ -190,7 +189,7 @@ def _published_shas(
 
 
 def _check_one_ref(path: Path, refname: str, published: list[str]) -> str | None:
-    """Why one local ref is unpublished, or None when it is published."""
+    """Why one local ref is unpublished, or None when published."""
     resolved = _git(path, "rev-parse", "--verify", "-q", f"{refname}^{{commit}}")
     if resolved is None:
         return f"git rev-parse could not run for {refname}, so it is unproven"
@@ -215,10 +214,8 @@ def _check_head(path: Path, published: list[str]) -> str | None:
 
 
 def _check_refs(path: Path, published: list[str]) -> str | None:
-    """Why any local ref or HEAD is unpublished, or None when all are.
+    """Why any local ref or HEAD is unpublished (all non-remote refs)."""
 
-    Every local ref outside ``refs/remotes`` counts, not just branches.
-    """
     done = _git(path, "for-each-ref", "--format=%(refname)")
     if done is None:
         return "git for-each-ref could not run, so local refs are unproven"
@@ -263,10 +260,12 @@ def _check_checkout(path: Path, head_sha: str | None) -> str | None:
         reason = _dirty_or_stash(path)
         if reason:
             return reason
-    elif bare.stdout.strip() != "true":
+    elif bare.stdout.strip() == "true":
+        # Bare (incl. .git with core.bare=true): no worktree to prove,
+        # loose files/nested checkouts may hide inside. Keep.
+        return "bare repository, so its contents are unproven"
+    else:
         return "git did not prove whether the checkout is bare"
-    # A bare repo has no worktree or stash to check; its refs are checked
-    # below, same as any other checkout.
     reason = _linked_worktree_reason(path)
     if reason:
         return reason
@@ -279,12 +278,9 @@ def _check_checkout(path: Path, head_sha: str | None) -> str | None:
 def _find_checkouts(root: Path) -> tuple[list[Path], bool, bool]:
     """Every checkout under `root`, without following symlinks.
 
-    Returns (checkouts, any ``.git`` entry is a symlink, traversal hit
-    an error). Checkouts are directories containing a ``.git`` entry or
-    bare-repo directories. ``.git`` interiors are never descended into,
-    and bare repos are not descended into either. A traversal error
-    fails closed: the caller must keep the copy before deleting
-    anything, rather than skip a hidden checkout and delete partly.
+    Returns (checkouts, any ``.git`` entry is a symlink, traversal
+    error). Neither ``.git`` interiors nor bare repos are descended
+    into; a traversal error fails closed, keeping the copy.
     """
     checkouts: list[Path] = []
     symlinked_git = False
@@ -383,8 +379,7 @@ def sweep(
 ) -> list[Outcome]:
     """Judge every direct child of `root`; delete only merged, idle copies.
 
-    Dry-run unless `apply` is true. When `numbers` is given, only those pull
-    requests are considered -- the rest are reported kept, not even looked up.
+    Dry-run unless `apply`; `numbers` limits which PRs are considered.
     """
     if root.is_symlink() or not root.is_dir():
         raise ValueError(f"scratch root {root} is not a directory")
@@ -434,9 +429,8 @@ def sweep(
 def report_sweep(fetch: Fetch, slug: str, number: int, root: Path) -> str:
     """One-line summary of an applied sweep for one pull request.
 
-    Removal failures are surfaced explicitly: a partial ``rmtree`` leaves
-    a damaged copy, and counting only "removed" would misreport that as
-    nothing removed.
+    Removal failures surface explicitly: a partial ``rmtree`` leaves a
+    damaged copy that "no scratch copy removed" would misreport.
     """
     outcomes = sweep(root, fetch=fetch, slug=slug, numbers={number}, apply=True)
     failed = next(
@@ -448,7 +442,9 @@ def report_sweep(fetch: Fetch, slug: str, number: int, root: Path) -> str:
         None,
     )
     if failed:
-        return f"removal failed: {failed.reason}"
+        # "failed:" prefix: merge.main exits non-zero only on values
+        # starting with "failed", so "removal failed" alone would pass.
+        return f"failed: {failed.reason}"
     removed = [outcome for outcome in outcomes if outcome.action == "removed"]
     if removed:
         return f"removed {len(removed)} scratch copy/copies"
@@ -456,6 +452,11 @@ def report_sweep(fetch: Fetch, slug: str, number: int, root: Path) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # --root: only direct pr-<number> children; wrong root sweeps the
+    # wrong copies. --repository/--git-url: merged proof comes only
+    # from this Forgejo. --token-env: token by name, never on the
+    # command line; missing var fails closed (return 2).
+    # --number: repeatable allowlist. --apply: without it, dry run.
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", required=True, help="scratch root to sweep")
     parser.add_argument("--repository", required=True, help="owner/repo")

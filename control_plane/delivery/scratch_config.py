@@ -74,12 +74,11 @@ def _config_key_allowed(section: str, subsection: str | None, key: str) -> bool:
     """
     section = section.lower()
     key = key.lower()
-    if section == "gc" and subsection is None:
-        return True
-    if section == "advice":
-        return True
-    if section in {"diff", "merge"} and subsection is None:
-        return key not in {"tool", "driver", "textconv"}
+    # gc.*, advice.* and top-level diff/merge keys (diff.external, merge.tool,
+    # ...) name or may name programs, and no git command here needs them.
+    # Deny all three rather than allowlisting harmless-looking values.
+    if section in {"gc", "advice", "diff", "merge"} and subsection is None:
+        return False
     if subsection is None:
         allowed = _SAFE_SINGLE.get((section, False))
     else:
@@ -93,6 +92,11 @@ def _git_config_entries(path: Path) -> list[str] | str:
     Runs outside the copy in a fresh temporary directory with a
     token-free environment and --no-includes, so listing the file
     cannot execute copy-controlled programs or read other files.
+
+    timeout=10 bounds one parser call on an untrusted file: a local
+    ``git config --list`` finishes in well under a second, and a
+    hang past 10s raises TimeoutExpired, which the caller treats
+    as unproven and keeps the copy.
     """
     git = shutil.which("git")
     if git is None:
@@ -122,6 +126,7 @@ def _git_config_entries(path: Path) -> list[str] | str:
                 capture_output=True,
                 env=env,
                 cwd=neutral,
+                # 10s: see docstring; on expiry the copy is kept.
                 timeout=10,
                 check=False,
             )
