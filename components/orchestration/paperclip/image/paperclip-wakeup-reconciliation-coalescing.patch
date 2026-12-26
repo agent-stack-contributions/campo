@@ -1,5 +1,107 @@
+diff --git a/server/src/__tests__/wakeup-reconciliation-postgres.test.ts b/server/src/__tests__/wakeup-reconciliation-postgres.test.ts
+new file mode 100644
+index 000000000..14f624474
+--- /dev/null
++++ b/server/src/__tests__/wakeup-reconciliation-postgres.test.ts
+@@ -0,0 +1,96 @@
++import { randomUUID } from "node:crypto";
++import { eq } from "drizzle-orm";
++import { afterAll, beforeAll, describe, expect, it } from "vitest";
++import {
++  agentWakeupRequests,
++  agents,
++  companies,
++  createDb,
++  heartbeatRuns,
++  issues,
++} from "@paperclipai/db";
++import {
++  getEmbeddedPostgresTestSupport,
++  startEmbeddedPostgresTestDatabase,
++} from "./helpers/embedded-postgres.js";
++import { cancelObsoleteIssueWakeupsAndRuns } from "../services/heartbeat/wakeup-reconciliation.js";
++import { issueService } from "../services/issues.js";
++
++// The conditions here are raw SQL, so only a real driver shows whether their
++// parameters (such as dates) can be sent.
++const support = await getEmbeddedPostgresTestSupport();
++const describePostgres = support.supported ? describe : describe.skip;
++
++describePostgres("cancel wakeups of finished tasks in PostgreSQL", () => {
++  let db!: ReturnType<typeof createDb>;
++  let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | null = null;
++
++  beforeAll(async () => {
++    tempDb = await startEmbeddedPostgresTestDatabase("paperclip-wakeup-reconciliation-");
++    db = createDb(tempDb.connectionString);
++  }, 60_000);
++
++  afterAll(async () => {
++    await tempDb?.cleanup();
++  });
++
++  async function seed() {
++    const companyId = randomUUID();
++    const agentId = randomUUID();
++    const issueId = randomUUID();
++    const prefix = `W${companyId.slice(0, 5).toUpperCase()}`;
++    await db.insert(companies).values({ id: companyId, name: prefix, issuePrefix: prefix });
++    await db.insert(agents).values({ id: agentId, companyId, name: "Agent", role: "engineer", status: "idle" });
++    await db.insert(issues).values({
++      id: issueId, companyId, identifier: `${prefix}-1`, title: "Task", status: "in_progress",
++      priority: "medium", assigneeAgentId: agentId,
++    });
++    return { companyId, agentId, issueId };
++  }
++
++  async function wakeAndRun(ids: Awaited<ReturnType<typeof seed>>, at: Date) {
++    const wakeId = randomUUID();
++    const runId = randomUUID();
++    await db.insert(agentWakeupRequests).values({
++      id: wakeId, companyId: ids.companyId, agentId: ids.agentId, source: "automation",
++      reason: "issue_commented", payload: { issueId: ids.issueId }, status: "queued", requestedAt: at,
++    });
++    await db.insert(heartbeatRuns).values({
++      id: runId, companyId: ids.companyId, agentId: ids.agentId, invocationSource: "automation",
++      status: "queued", wakeupRequestId: wakeId, contextSnapshot: { issueId: ids.issueId }, createdAt: at,
++    });
++    return { wakeId, runId };
++  }
++
++  async function statuses(ids: { wakeId: string; runId: string }) {
++    const [wake] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, ids.wakeId));
++    const [run] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, ids.runId));
++    return [wake?.status, run?.status];
++  }
++
++  it("cancels only what was queued before the task finished", async () => {
++    const ids = await seed();
++    const terminalAt = new Date("2026-12-20T12:00:00.123Z");
++    const before = await wakeAndRun(ids, new Date(terminalAt.getTime() - 60_000));
++    const after = await wakeAndRun(ids, new Date(terminalAt.getTime() + 60_000));
++
++    const result = await cancelObsoleteIssueWakeupsAndRuns(db, {
++      companyId: ids.companyId, issueId: ids.issueId, reasonCode: "issue_completed",
++      reasonText: "Task is done", terminalAt,
++    });
++
++    expect(result).toEqual({ cancelledWakeups: 1, cancelledRuns: 1 });
++    expect(await statuses(before)).toEqual(["cancelled", "cancelled"]);
++    expect(await statuses(after)).toEqual(["queued", "queued"]);
++  });
++
++  it.each(["done", "cancelled"] as const)("lets a task move to %s", async (status) => {
++    const ids = await seed();
++    const queued = await wakeAndRun(ids, new Date(Date.now() - 60_000));
++
++    const updated = await issueService(db).update(ids.issueId, { status });
++
++    expect(updated?.status).toBe(status);
++    expect(await statuses(queued)).toEqual(["cancelled", "cancelled"]);
++  });
++});
 diff --git a/server/src/modules/run-dispatch/adapters/postgres.ts b/server/src/modules/run-dispatch/adapters/postgres.ts
-index 623b146..baa5a67 100644
+index 623b146c6..baa5a67f8 100644
 --- a/server/src/modules/run-dispatch/adapters/postgres.ts
 +++ b/server/src/modules/run-dispatch/adapters/postgres.ts
 @@ -1,3 +1,4 @@
@@ -55,7 +157,7 @@ index 623b146..baa5a67 100644
          companyId: input.companyId, issueId, agentId: input.agentId,
          reason: wakeReason, contextSnapshot: context,
 diff --git a/server/src/modules/run-dispatch/domain/policy.ts b/server/src/modules/run-dispatch/domain/policy.ts
-index 87e3c4e..41d4516 100644
+index 87e3c4e84..41d4516cf 100644
 --- a/server/src/modules/run-dispatch/domain/policy.ts
 +++ b/server/src/modules/run-dispatch/domain/policy.ts
 @@ -155,6 +155,8 @@ export type QueuedRunFacts = {
@@ -86,7 +188,7 @@ index 87e3c4e..41d4516 100644
    if (statusOutcome === "terminal") {
      return {
 diff --git a/server/src/services/heartbeat/queue.ts b/server/src/services/heartbeat/queue.ts
-index a402bc5..0e0a6c3 100644
+index a402bc59d..0e0a6c374 100644
 --- a/server/src/services/heartbeat/queue.ts
 +++ b/server/src/services/heartbeat/queue.ts
 @@ -1,5 +1,10 @@
@@ -335,7 +437,7 @@ index a402bc5..0e0a6c3 100644
  
      publishLiveEvent({
 diff --git a/server/src/services/heartbeat/run-preparation.ts b/server/src/services/heartbeat/run-preparation.ts
-index ba6e8d6..42c7dd1 100644
+index ba6e8d6d0..42c7dd1da 100644
 --- a/server/src/services/heartbeat/run-preparation.ts
 +++ b/server/src/services/heartbeat/run-preparation.ts
 @@ -113,7 +113,11 @@ import {
@@ -374,7 +476,7 @@ index ba6e8d6..42c7dd1 100644
    const payloadCommentIds = Array.isArray(existingWake.commentIds)
 diff --git a/server/src/services/heartbeat/wakeup-reconciliation-policy.ts b/server/src/services/heartbeat/wakeup-reconciliation-policy.ts
 new file mode 100644
-index 0000000..2b032fa
+index 000000000..2b032fad2
 --- /dev/null
 +++ b/server/src/services/heartbeat/wakeup-reconciliation-policy.ts
 @@ -0,0 +1,307 @@
@@ -687,16 +789,17 @@ index 0000000..2b032fa
 +}
 diff --git a/server/src/services/heartbeat/wakeup-reconciliation.ts b/server/src/services/heartbeat/wakeup-reconciliation.ts
 new file mode 100644
-index 0000000..eb03bfe
+index 000000000..bf39c9b59
 --- /dev/null
 +++ b/server/src/services/heartbeat/wakeup-reconciliation.ts
-@@ -0,0 +1,380 @@
+@@ -0,0 +1,382 @@
 +import {
 +  and,
 +  eq,
 +  gte,
 +  inArray,
 +  isNotNull,
++  lte,
 +  not,
 +  or,
 +  sql,
@@ -818,7 +921,7 @@ index 0000000..eb03bfe
 +  if (isTerminal) {
 +    wakeConditions.push(not(isPreservedOnTerminalSql()!));
 +    if (input.terminalAt) {
-+      wakeConditions.push(sql`${agentWakeupRequests.requestedAt} <= ${input.terminalAt}`);
++      wakeConditions.push(lte(agentWakeupRequests.requestedAt, input.terminalAt));
 +    }
 +  } else {
 +    if (keptAgents.length > 0) {
@@ -876,12 +979,13 @@ index 0000000..eb03bfe
 +  if (isTerminal) {
 +    runConditions.push(not(isPreservedRunOnTerminalSql()!));
 +    if (input.terminalAt) {
-+      runConditions.push(sql`${heartbeatRuns.createdAt} <= ${input.terminalAt}`);
++      runConditions.push(lte(heartbeatRuns.createdAt, input.terminalAt));
++      // Raw SQL has no column type to encode a Date with, and the driver rejects one.
 +      runConditions.push(sql`not exists (
 +        select 1 from agent_wakeup_requests w
 +        where w.company_id = ${heartbeatRuns.companyId}
 +          and w.status not in ('cancelled', 'failed')
-+          and w.requested_at > ${input.terminalAt}
++          and w.requested_at > ${input.terminalAt.toISOString()}::timestamptz
 +          and (w.id = ${heartbeatRuns.wakeupRequestId} or w.run_id = ${heartbeatRuns.id})
 +      )`);
 +    }
@@ -1072,7 +1176,7 @@ index 0000000..eb03bfe
 +  return { cancelledWakeups, cancelledRuns };
 +}
 diff --git a/server/src/services/issues.ts b/server/src/services/issues.ts
-index 38a1a79..9b89144 100644
+index 38a1a7942..9b8914450 100644
 --- a/server/src/services/issues.ts
 +++ b/server/src/services/issues.ts
 @@ -204,6 +204,11 @@ import {
