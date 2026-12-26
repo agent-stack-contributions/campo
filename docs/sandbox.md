@@ -1126,8 +1126,8 @@ settings that would change and the age of the newest Paperclip database backup. 
 fetches the commit into the Git data of your Campo checkout. It doesn't check the commit
 out, and it doesn't change the sandbox.
 
-Files that can affect the host are protected and come first in the list. The command
-refuses the update and exits with an error when:
+The list starts with protected files, which are the ones that can affect the host. The
+command refuses the update and exits with an error when:
 
 - a protected file differs from the version in your Campo checkout. Read the change,
   then update the checkout
