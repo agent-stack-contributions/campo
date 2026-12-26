@@ -10,7 +10,7 @@ import subprocess
 import tarfile
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from control_plane.sandbox import lifecycle
 from control_plane.sandbox.handoff import git, oid
@@ -182,8 +182,10 @@ def backup_age(lab: "Sandbox") -> str:
     return f"{minutes // 60} h {minutes % 60} min old"
 
 
-def show(lab: "Sandbox", alias: str, file: Path, checkout: Path = ROOT) -> str | None:
-    """Print one update and return its commit, or None when nothing is new.
+def show(
+    lab: "Sandbox", alias: str, file: Path, checkout: Path = ROOT
+) -> tuple[str, dict[str, Any] | None] | None:
+    """Print one update and return its commit and settings, or None if nothing is new.
 
     Raise after printing everything if the update must be refused.
     """
@@ -194,6 +196,7 @@ def show(lab: "Sandbox", alias: str, file: Path, checkout: Path = ROOT) -> str |
         return None
     host = oid(git(checkout, "rev-parse", "--verify", "HEAD"))
     refusals = []
+    shown = None
 
     print(f"Update {lab.name} to {alias} main\n  from {applied}\n  to   {commit}")
     show_commits(checkout, applied, commit)
@@ -228,7 +231,7 @@ def show(lab: "Sandbox", alias: str, file: Path, checkout: Path = ROOT) -> str |
 
     print("\nSettings:")
     try:
-        lifecycle.review(lab, file, revision=commit)
+        shown = lifecycle.review(lab, file, revision=commit)
     except UNREADABLE as error:
         print("could not be compared")
         refusals.append(
@@ -240,7 +243,7 @@ def show(lab: "Sandbox", alias: str, file: Path, checkout: Path = ROOT) -> str |
         reasons = "\n".join(f"- {refusal}" for refusal in refusals)
         raise RuntimeError(f"Update refused. Nothing was changed.\n{reasons}")
     print(f"\nNo reason to refuse {commit}.")
-    return commit
+    return commit, shown
 
 
 def confirmed(commit: str) -> bool:
@@ -256,11 +259,11 @@ def run(lab: "Sandbox", alias: str, file: Path, checkout: Path = ROOT) -> None:
 
     `main` isn't fetched again, so work merged after the display waits for the next run.
     """
-    commit = show(lab, alias, file, checkout)
-    if commit is None:
+    update = show(lab, alias, file, checkout)
+    if update is None:
         return
+    commit, shown = update
     previous = oid(lab.read()["revision"])
-    shown = lifecycle.sandbox_settings(lab, file, commit)
     if not confirmed(commit):
         raise RuntimeError("The commit ID didn't match. Nothing was changed.")
     # The check can turn red while the prompt waits. `apply` repeats the idle check

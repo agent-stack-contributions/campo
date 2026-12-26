@@ -184,6 +184,20 @@ def test_settings_edited_during_the_prompt_are_not_applied(host, monkeypatch):
     assert not host.steps.mock_calls
 
 
+def test_settings_edited_after_the_display_are_not_applied(host, monkeypatch):
+    def edit(_lab):
+        host.file.write_text(f'revision: "{host.applied}"\nvm: {{memory_gib: 24}}\n')
+        return "1 h 0 min old"
+
+    monkeypatch.setattr(update, "backup_age", edit)
+    answer(monkeypatch, lambda: host.new)
+
+    with pytest.raises(RuntimeError, match=r"changed while the prompt waited"):
+        run(host)
+
+    assert not host.steps.mock_calls
+
+
 def test_failed_journal_removal_still_names_the_new_version(host):
     host.sandbox.pending.write_text("{}")
 

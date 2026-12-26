@@ -58,7 +58,6 @@ def default_access(lab: "Sandbox") -> dict[str, Any] | None:
 def sandbox_settings(
     lab: "Sandbox", file: Path, revision: str | None = None
 ) -> dict[str, Any]:
-    """Load a YAML file. `revision` replaces the one from the file."""
     loaded = settings.load(
         file.absolute(),
         default_revision=lambda: default_revision(lab),
@@ -67,15 +66,17 @@ def sandbox_settings(
     return loaded | {"revision": settings.revision(revision)} if revision else loaded
 
 
-def review(lab: "Sandbox", file: Path | None, revision: str | None = None) -> None:
-    """Show applied settings or a diff. `revision` replaces the one from the file."""
+def review(
+    lab: "Sandbox", file: Path | None, revision: str | None = None
+) -> dict[str, Any] | None:
+    """Show applied settings or a diff. Return the file's settings that were shown."""
     if file is None:
         if not lab.state.exists():
             raise RuntimeError(
                 "No applied configuration. Give review a YAML file to preview."
             )
         print(settings.document(settings.export(lab.read())), end="")
-        return
+        return None
     before = settings.applied(lab.read()) if lab.state.exists() else None
     proposed = sandbox_settings(lab, file, revision)
     delta = settings.difference(before, proposed)
@@ -83,6 +84,7 @@ def review(lab: "Sandbox", file: Path | None, revision: str | None = None) -> No
         delta or "No YAML settings changed (apply also checks the private key file).",
         end="" if delta else "\n",
     )
+    return proposed
 
 
 def operation(lab: "Sandbox", desired: dict[str, Any]) -> tuple[str, dict[str, Any]]:

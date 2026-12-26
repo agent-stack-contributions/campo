@@ -102,7 +102,7 @@ def show(lab):
 def test_shows_everything_for_an_accepted_update(lab, capsys):
     new = commit(lab.forgejo, "Improve the guide", {INSIDE: "new\n"})
 
-    assert show(lab) == new
+    assert show(lab)[0] == new
 
     output = capsys.readouterr().out
     assert "Commits (1):" in output
@@ -131,7 +131,7 @@ def test_protected_file_identical_to_the_host_checkout_is_accepted(lab, capsys):
     git(lab.host, "pull", "--ff-only", str(lab.forgejo), "main")
     new = commit(lab.forgejo, "Inside", {INSIDE: "new\n"})
 
-    assert show(lab) == new
+    assert show(lab)[0] == new
     assert f"{PROTECTED} [protected]" in capsys.readouterr().out
 
 
@@ -246,7 +246,9 @@ def test_settings_file_is_loaded_with_the_new_revision(lab, real_settings, capsy
     new = commit(lab.forgejo, "Inside", {INSIDE: "new\n"})
     real_settings.write_text(f"revision: {'b' * 40}\nvm:\n  cpus: 5\n")
 
-    assert update.show(lab.sandbox, "campo", real_settings, lab.host) == new
+    shown = update.show(lab.sandbox, "campo", real_settings, lab.host)
+    assert shown is not None
+    assert shown[0] == new
 
     output = capsys.readouterr().out
     assert f'-  "revision": "{lab.applied}"' in output
