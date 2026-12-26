@@ -1112,10 +1112,10 @@ failed update keeps its bundle so a retry can reuse it.
 For an upgrade already interrupted by an older Campo version, use the recovery
 instructions at the revision that started it. That upgrade used a backup you prepared.
 
-### Check merged work before applying it
+### Apply merged work
 
-If the sandbox works on Campo itself, compare its merged `main` with the running
-version. Import the repository as `campo`, or name it with `--repo`:
+If the sandbox works on Campo itself, update it from its merged `main`. Import the
+repository as `campo`, or name it with `--repo`:
 
 ```sh
 ./campo sandbox update work "$HOME/.config/campo/sandboxes/work.yml"
@@ -1124,7 +1124,7 @@ version. Import the repository as `campo`, or name it with `--repo`:
 The command prints the new commits, the changed files, the `campo/check` result, the
 settings that would change and the age of the newest Paperclip database backup. It
 fetches the commit into the Git data of your Campo checkout. It doesn't check the commit
-out, and it doesn't change the sandbox.
+out, and it changes nothing in the sandbox until you confirm.
 
 The list starts with protected files, which are the ones that can affect the host. The
 command refuses the update and exits with an error when:
@@ -1137,7 +1137,16 @@ command refuses the update and exits with an error when:
 - the settings file is missing or invalid
 - `main` doesn't contain both the running version and your checkout's commit
 
-To apply an accepted commit, set `revision` to its full ID and run `sandbox apply`.
+When the command finds no reason to refuse, it asks for the commit ID. Type the full ID.
+Any other answer stops the command without changing the sandbox. After a match, Campo
+reads `campo/check` again and applies that commit as `sandbox apply` does, with its idle
+check, snapshot and [restore after a failure](#troubleshoot-a-failed-update). Work
+merged while you read waits for the next run. Other `campo sandbox` commands that change
+something wait until you answer.
+
+The output names the version the sandbox is on. The commit you confirm replaces the
+`revision` in your YAML file for this run. If the file sets `revision`, set it to the
+same commit, or the next `sandbox apply` goes back.
 
 ### Troubleshoot a failed update
 

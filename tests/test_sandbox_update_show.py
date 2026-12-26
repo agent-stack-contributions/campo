@@ -80,7 +80,9 @@ def lab(tmp_path, monkeypatch):
     monkeypatch.setattr(sandbox, "guest", guest)
     fixture.real_settings = lifecycle.sandbox_settings, settings.applied
     monkeypatch.setattr(
-        lifecycle, "sandbox_settings", lambda _lab, _file: {"revision": applied}
+        lifecycle,
+        "sandbox_settings",
+        lambda _lab, _file, revision: {"revision": revision},
     )
     monkeypatch.setattr(
         settings, "applied", lambda state: {"revision": state["revision"]}
@@ -100,7 +102,7 @@ def show(lab):
 def test_shows_everything_for_an_accepted_update(lab, capsys):
     new = commit(lab.forgejo, "Improve the guide", {INSIDE: "new\n"})
 
-    assert show(lab) == new
+    assert show(lab)[0] == new
 
     output = capsys.readouterr().out
     assert "Commits (1):" in output
@@ -129,7 +131,7 @@ def test_protected_file_identical_to_the_host_checkout_is_accepted(lab, capsys):
     git(lab.host, "pull", "--ff-only", str(lab.forgejo), "main")
     new = commit(lab.forgejo, "Inside", {INSIDE: "new\n"})
 
-    assert show(lab) == new
+    assert show(lab)[0] == new
     assert f"{PROTECTED} [protected]" in capsys.readouterr().out
 
 
@@ -244,7 +246,9 @@ def test_settings_file_is_loaded_with_the_new_revision(lab, real_settings, capsy
     new = commit(lab.forgejo, "Inside", {INSIDE: "new\n"})
     real_settings.write_text(f"revision: {'b' * 40}\nvm:\n  cpus: 5\n")
 
-    assert update.show(lab.sandbox, "campo", real_settings, lab.host) == new
+    shown = update.show(lab.sandbox, "campo", real_settings, lab.host)
+    assert shown is not None
+    assert shown[0] == new
 
     output = capsys.readouterr().out
     assert f'-  "revision": "{lab.applied}"' in output
@@ -335,7 +339,7 @@ def test_missing_backup_information_is_named(
 
 def test_command_line_reaches_the_update(lab, monkeypatch, tmp_path):
     seen = []
-    monkeypatch.setattr(update, "show", lambda *args: seen.append(args[1:]))
+    monkeypatch.setattr(update, "run", lambda *args: seen.append(args[1:]))
     args = argparse.Namespace(
         action="update", repo="campo", file=tmp_path, name="fixture"
     )

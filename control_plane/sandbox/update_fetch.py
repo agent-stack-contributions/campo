@@ -1,6 +1,6 @@
 """Bring the sandbox's Forgejo `main` into the host checkout as Git data only.
 
-The planned `campo sandbox update` command compares and applies this commit. Fetching
+The `campo sandbox update` command compares and applies this commit. Fetching
 never checks it out: files, index, branches and hooks of the host checkout stay as they
 are, and nothing from the commit runs.
 """

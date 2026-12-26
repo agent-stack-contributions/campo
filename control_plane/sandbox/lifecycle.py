@@ -55,32 +55,36 @@ def default_access(lab: "Sandbox") -> dict[str, Any] | None:
     return settings.browser_access(access, lab.state.parent) if access else None
 
 
-def sandbox_settings(lab: "Sandbox", file: Path) -> dict[str, Any]:
-    return settings.load(
+def sandbox_settings(
+    lab: "Sandbox", file: Path, revision: str | None = None
+) -> dict[str, Any]:
+    loaded = settings.load(
         file.absolute(),
         default_revision=lambda: default_revision(lab),
         default_access=lambda: default_access(lab),
     )
+    return loaded | {"revision": settings.revision(revision)} if revision else loaded
 
 
-def review(lab: "Sandbox", file: Path | None, revision: str | None = None) -> None:
-    """Show applied settings or a diff. `revision` replaces the one from the file."""
+def review(
+    lab: "Sandbox", file: Path | None, revision: str | None = None
+) -> dict[str, Any] | None:
+    """Show applied settings or a diff. Return the file's settings that were shown."""
     if file is None:
         if not lab.state.exists():
             raise RuntimeError(
                 "No applied configuration. Give review a YAML file to preview."
             )
         print(settings.document(settings.export(lab.read())), end="")
-        return
+        return None
     before = settings.applied(lab.read()) if lab.state.exists() else None
-    proposed = sandbox_settings(lab, file)
-    if revision:
-        proposed["revision"] = settings.revision(revision)
+    proposed = sandbox_settings(lab, file, revision)
     delta = settings.difference(before, proposed)
     print(
         delta or "No YAML settings changed (apply also checks the private key file).",
         end="" if delta else "\n",
     )
+    return proposed
 
 
 def operation(lab: "Sandbox", desired: dict[str, Any]) -> tuple[str, dict[str, Any]]:
@@ -380,8 +384,14 @@ def fail_update(
     ) from error
 
 
-def apply(lab: "Sandbox", file: Path, *, keep_failed: bool = False) -> None:
-    desired = sandbox_settings(lab, file)
+def apply(
+    lab: "Sandbox",
+    file: Path,
+    *,
+    keep_failed: bool = False,
+    shown: dict[str, Any] | None = None,
+) -> None:
+    desired = shown or sandbox_settings(lab, file)
     # Writable folders, including the vault, belong to one sandbox at a time.
     vault.require_mounts(
         vault.folders(desired, lab.state.parent), lab.state.parent, lab.name

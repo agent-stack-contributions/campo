@@ -115,7 +115,7 @@ def main() -> None:
         "review": "Show applied settings or compare a YAML file",
         "preflight": "Check this host and a YAML file before apply, changing nothing",
         "apply": "Create or update a sandbox from YAML",
-        "update": "Show what applying merged work would change, changing nothing",
+        "update": "Show merged work and apply it after you confirm the commit",
         "recover": "Restore an interrupted upgrade",
         "status": "Show VM and apply status",
         "doctor": "Check credentials, review gate and tooling without changing anything",
@@ -427,6 +427,8 @@ def dispatch_existing(lab: Sandbox, args: argparse.Namespace) -> None:
             # Stream directly to stdout. Capturing would unnecessarily retain the secrets.
             lab.guest("cat", GUEST + "/private/credentials.txt")
         case "update":
-            update.show(lab, args.repo, args.file)
+            # It applies the commit, so it takes the same image source as `apply`.
+            lab.image_source = image_source()
+            update.run(lab, args.repo, args.file)
         case "destroy":
             confirmed_destroy(lab, args)

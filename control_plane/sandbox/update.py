@@ -1,15 +1,16 @@
-"""Show what applying the sandbox's merged work would change, and refuse unsafe updates.
+"""Show the sandbox's merged work, refuse unsafe updates and apply a confirmed commit.
 
-This is the read-only half of `campo sandbox update`. It stores the fetched commit as
-Git data and changes nothing else. Commit subjects, paths and the check result come
-from inside the sandbox, so they are shown as evidence and never trusted.
+`show` stores the fetched commit as Git data and changes nothing else. `run` changes the
+sandbox only after the owner types that commit's ID. Commit subjects, paths and the check
+result come from inside the sandbox, so they are shown as evidence and never trusted.
 """
 
 import re
 import subprocess
+import tarfile
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from control_plane.sandbox import lifecycle
 from control_plane.sandbox.handoff import git, oid
@@ -181,8 +182,10 @@ def backup_age(lab: "Sandbox") -> str:
     return f"{minutes // 60} h {minutes % 60} min old"
 
 
-def show(lab: "Sandbox", alias: str, file: Path, checkout: Path = ROOT) -> str | None:
-    """Print one update and return its commit, or None when nothing is new.
+def show(
+    lab: "Sandbox", alias: str, file: Path, checkout: Path = ROOT
+) -> tuple[str, dict[str, Any] | None] | None:
+    """Print one update and return its commit and settings, or None if nothing is new.
 
     Raise after printing everything if the update must be refused.
     """
@@ -193,6 +196,7 @@ def show(lab: "Sandbox", alias: str, file: Path, checkout: Path = ROOT) -> str |
         return None
     host = oid(git(checkout, "rev-parse", "--verify", "HEAD"))
     refusals = []
+    shown = None
 
     print(f"Update {lab.name} to {alias} main\n  from {applied}\n  to   {commit}")
     show_commits(checkout, applied, commit)
@@ -227,7 +231,7 @@ def show(lab: "Sandbox", alias: str, file: Path, checkout: Path = ROOT) -> str |
 
     print("\nSettings:")
     try:
-        lifecycle.review(lab, file, revision=commit)
+        shown = lifecycle.review(lab, file, revision=commit)
     except UNREADABLE as error:
         print("could not be compared")
         refusals.append(
@@ -238,5 +242,60 @@ def show(lab: "Sandbox", alias: str, file: Path, checkout: Path = ROOT) -> str |
     if refusals:
         reasons = "\n".join(f"- {refusal}" for refusal in refusals)
         raise RuntimeError(f"Update refused. Nothing was changed.\n{reasons}")
-    print(f"\nNo reason to refuse {commit}. Nothing was changed.")
-    return commit
+    print(f"\nNo reason to refuse {commit}.")
+    return commit, shown
+
+
+def confirmed(commit: str) -> bool:
+    """Only the whole ID counts, so that a yes by habit applies nothing."""
+    try:
+        return input("\nType the commit ID to apply it: ").strip() == commit
+    except EOFError:
+        return False
+
+
+def run(lab: "Sandbox", alias: str, file: Path, checkout: Path = ROOT) -> None:
+    """Show one update, and apply exactly that commit after the owner confirms it.
+
+    `main` isn't fetched again, so work merged after the display waits for the next run.
+    """
+    update = show(lab, alias, file, checkout)
+    if update is None:
+        return
+    commit, shown = update
+    previous = oid(lab.read()["revision"])
+    if not confirmed(commit):
+        raise RuntimeError("The commit ID didn't match. Nothing was changed.")
+    # The check can turn red while the prompt waits. `apply` repeats the idle check
+    # itself, before it touches the Runner VM or takes the snapshot.
+    require_passing_check(lab, alias, commit)
+    if lifecycle.sandbox_settings(lab, file, commit) != shown:
+        raise RuntimeError(
+            f"{file} changed while the prompt waited. Nothing was changed. "
+            "Run the command again to see the new settings."
+        )
+    try:
+        lifecycle.apply(lab, file, shown=shown)
+    except (*lifecycle.UPGRADE_ERRORS, tarfile.TarError) as error:
+        raise RuntimeError(
+            f"{error}\n{after_failure(lab, previous, commit)}"
+        ) from error
+    print(
+        f"\n{lab.name} now runs {commit}.\n"
+        f"If {file} sets `revision`, set it to this commit, or the next `sandbox apply` "
+        "goes back to the one in the file."
+    )
+
+
+def after_failure(lab: "Sandbox", previous: str, commit: str) -> str:
+    """Name the version the sandbox is on, from the host's own record."""
+    # The record comes first: removing the journal can fail after it was written.
+    if lab.read()["revision"] == commit:
+        return f"{lab.name} now runs {commit}."
+    if lab.pending.exists():
+        name = lab.name.removeprefix("campo-")
+        return (
+            f"The update to {commit} is incomplete. Run `./campo sandbox recover "
+            f"{name}` to restore the previous version, {previous}."
+        )
+    return f"{lab.name} is on the previous version, {previous}."

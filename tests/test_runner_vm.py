@@ -389,7 +389,7 @@ def test_apply_retires_runner_vm_only_on_install_and_upgrade(
     class Stop(RuntimeError):
         pass
 
-    monkeypatch.setattr(lifecycle, "sandbox_settings", lambda _lab, _file: {})
+    monkeypatch.setattr(lifecycle, "sandbox_settings", lambda *_args: {})
     monkeypatch.setattr(lifecycle, "clear_completed", lambda _lab: None)
     monkeypatch.setattr(
         lifecycle, "operation", lambda _lab, _desired: (mode, {"revision": "abc123"})

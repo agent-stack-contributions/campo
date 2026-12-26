@@ -236,7 +236,7 @@ def test_update_refusal_precedes_runner_and_snapshot_changes(
     lab.state.write_text(json.dumps({"instance_id": "abc"}))
     destroy = Mock()
     snapshot = Mock()
-    monkeypatch.setattr(lifecycle, "sandbox_settings", lambda _lab, _file: {})
+    monkeypatch.setattr(lifecycle, "sandbox_settings", lambda *_args: {})
     monkeypatch.setattr(vault, "require_mounts", lambda *_args: None)
     monkeypatch.setattr(tool_preflight, "check", lambda _desired: {})
     monkeypatch.setattr(
