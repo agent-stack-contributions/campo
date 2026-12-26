@@ -1,23 +1,10 @@
 """Remove per-pull-request scratch copies once that pull request merges.
 
-Agents make a local copy for each pull request they work or review. Those
-copies are named ``pr-<number>`` or ``pr-<number>-<suffix>`` directly under
-one scratch root, and nothing else under that root is ever touched.
-
-A copy is removed only when all of these hold:
-
-* its name ties it to a pull request number;
-* Forgejo reports that pull request as merged (``merged is True`` -- a
-  closed-but-unmerged pull request does not qualify);
-* it is not in use: no ``.campo-in-use`` marker, and every git checkout
-  under it -- at the top level or nested below the copy -- proves that
-  each local branch tip, HEAD (including a detached HEAD) and the stash
-  is already published, in the merged pull request's head commit or in
-  a remote ref, with no uncommitted changes.
-
-Every doubt keeps the copy: an unknown pull-request state, a failed lookup,
-a symlink, a name outside the pattern, or git that cannot prove a checkout
-is clean and fully published. Deletion itself is therefore never guessed at.
+Copies named ``pr-<number>`` under one scratch root are removed only
+when Forgejo reports the pull request merged and every git checkout
+under the copy proves, via git, that all local refs, HEAD and the
+stash are published with no uncommitted, ignored, hidden or
+submodule work. Every doubt keeps the copy.
 """
 
 import argparse
@@ -33,6 +20,11 @@ from pathlib import Path
 from typing import Any
 
 from control_plane.clients.forgejo import ForgejoClient
+from control_plane.delivery.scratch_config import (
+    _config_audit,
+    _is_bare_candidate,
+    _submodule_reason,
+)
 
 # One JSON call to Forgejo: (path) -> parsed body.
 Fetch = Callable[[str], Any]
@@ -73,15 +65,11 @@ def pull_number(name: str) -> int | None:
 
 
 def _git(path: Path, *args: str) -> subprocess.CompletedProcess[str] | None:
-    """Run one fixed git command, returning None when it cannot run at all.
+    """Run one fixed git command, None when it cannot run at all.
 
-    Scratch copies are untrusted input: a copy's ``.git/config`` may set
-    ``core.fsmonitor`` or hooks, and the caller may have tokens and
-    ``GIT_DIR``/``GIT_WORK_TREE`` set. So git runs with ``-c`` overrides
-    (outranking repo config), no pager/index locks, a fresh minimal
-    environment, and a 10s timeout: raising it delays merges behind a
-    hung copy, lowering it keeps slow-but-provable copies. Re-run the
-    real-git tests before changing the timeout.
+    Callers must run _config_audit first; -c overrides, a fresh
+    token-free env and a 10s timeout do not stop copy-controlled
+    programs. Re-run real-git tests before changing the timeout.
     """
     git = shutil.which("git")
     if git is None:
@@ -139,8 +127,35 @@ def _published(path: Path, sha: str, published: list[str]) -> str | None:
     return f"commit {sha} is not published in the merged head or a remote ref"
 
 
+def _hidden_or_ignored(path: Path) -> str | None:
+    """Why index-hidden, ignored or submodule work keeps this checkout."""
+    done = _git(path, "ls-files", "-v")
+    if done is None or done.returncode != 0:
+        return "git ls-files could not prove tracked files are not hidden"
+    for line in done.stdout.splitlines():
+        if line and (line[0] == "S" or line[0].islower()):
+            return "tracked file hidden by assume-unchanged or skip-worktree"
+    done = _git(path, "ls-files", "--stage")
+    if done is None or done.returncode != 0:
+        return "git ls-files --stage could not prove there are no submodules"
+    for line in done.stdout.splitlines():
+        if line.split(maxsplit=1)[0] == "160000":
+            return "checkout has a submodule gitlink"
+    done = _git(
+        path, "status", "--porcelain", "--untracked-files=all", "--ignored=matching"
+    )
+    if done is None or done.returncode != 0:
+        return "git status --ignored could not prove there are no ignored files"
+    if any(line.startswith("!!") for line in done.stdout.splitlines()):
+        return "ignored file in the checkout may be the only copy"
+    return None
+
+
 def _dirty_or_stash(path: Path) -> str | None:
     """Why cleanliness or the stash is unproven, or None when both are clear."""
+    reason = _hidden_or_ignored(path)
+    if reason:
+        return reason
     done = _git(path, "status", "--porcelain", "--untracked-files=all")
     if done is None:
         return "git status could not run, so cleanliness is unproven"
@@ -201,11 +216,7 @@ def _check_head(path: Path, published: list[str]) -> str | None:
 def _check_refs(path: Path, published: list[str]) -> str | None:
     """Why any local ref or HEAD is unpublished, or None when all are.
 
-    Every local ref outside ``refs/remotes`` counts -- branches, tags,
-    notes, stash and any other local namespace -- not just ``refs/heads``:
-    a commit reachable only from a local tag is still unpublished work.
-    Annotated tags are peeled to their commit; a ref that does not
-    resolve to a commit is doubt, not proof.
+    Every local ref outside ``refs/remotes`` counts, not just branches.
     """
     done = _git(path, "for-each-ref", "--format=%(refname)")
     if done is None:
@@ -222,12 +233,7 @@ def _check_refs(path: Path, published: list[str]) -> str | None:
 
 
 def _linked_worktree_reason(path: Path) -> str | None:
-    """Why linked worktrees keep this repo, or None when there are none.
-
-    Deleting a main checkout orphans every linked worktree's admin entry
-    (and vice versa), so a repo with more than one worktree is never
-    swept, even when every commit is published.
-    """
+    """Why linked worktrees keep this repo, or None when there are none."""
     done = _git(path, "worktree", "list", "--porcelain")
     if done is None:
         return "git worktree list could not run, so linked worktrees are unproven"
@@ -243,6 +249,12 @@ def _linked_worktree_reason(path: Path) -> str | None:
 
 def _check_checkout(path: Path, head_sha: str | None) -> str | None:
     """Why this one checkout must be kept, or None when git proves it safe."""
+    reason = _config_audit(path)
+    if reason:
+        return reason
+    reason = _submodule_reason(path)
+    if reason:
+        return reason
     bare = _git(path, "rev-parse", "--is-bare-repository")
     if bare is None or bare.returncode != 0:
         return "git rev-parse --is-bare-repository could not prove the checkout"
@@ -261,23 +273,6 @@ def _check_checkout(path: Path, head_sha: str | None) -> str | None:
     if reason or published is None:
         return reason
     return _check_refs(path, published)
-
-
-def _is_bare_candidate(path: Path) -> bool:
-    """Filesystem shape of a bare repo: HEAD, objects/ and refs/.
-
-    A bare repo has no ``.git`` entry, so ``.git``-only detection misses
-    it. This is only a candidate check; ``_check_checkout`` confirms it
-    with git itself before trusting it.
-    """
-    try:
-        return (
-            (path / "HEAD").is_file()
-            and (path / "objects").is_dir()
-            and (path / "refs").is_dir()
-        )
-    except OSError:
-        return False
 
 
 def _find_checkouts(root: Path) -> tuple[list[Path], bool, bool]:

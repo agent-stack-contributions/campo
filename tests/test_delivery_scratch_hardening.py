@@ -1,6 +1,5 @@
 """Review 810 hardening: untrusted copies, local refs, bare/linked repos."""
 
-
 from control_plane.delivery import scratch
 from control_plane.delivery.scratch import Outcome
 from tests.test_delivery_scratch import (
@@ -32,9 +31,10 @@ def test_repo_fsmonitor_hook_never_runs_and_inherited_git_env_is_ignored(
         tmp_path, fetch=merged_fetch(30, head), slug=SLUG, apply=True
     )
     assert not marker.exists()  # repo-controlled fsmonitor must not run
-    assert not checkout.exists()
+    assert checkout.exists()  # config outside allowlist: keep, do not run git
     by_number = {outcome.number: outcome for outcome in outcomes}
-    assert by_number[30].action == "removed"
+    assert by_number[30].action == "kept"
+    assert "allowlist" in by_number[30].reason
 
 
 def test_commit_reachable_only_from_a_local_tag_is_kept(tmp_path):
