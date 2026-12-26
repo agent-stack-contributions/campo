@@ -105,6 +105,9 @@ def lab(tmp_path, monkeypatch):
         "manage",
     ):
         monkeypatch.setattr(sandbox, name, lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        "control_plane.sandbox.update_idle.probe", lambda *_args, **_kwargs: None
+    )
     monkeypatch.setattr(sandbox, "instance_status", lambda: None)
     monkeypatch.setattr(sandbox, "checkout_revision", lambda: OLD)
     monkeypatch.setattr(
