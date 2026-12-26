@@ -391,7 +391,7 @@ def test_unified_campo_and_advisory_help():
         text=True,
         check=True,
     ).stdout
-    assert "{sandbox,host,advisory}" in root_help
+    assert "{sandbox,host,advisory,discuss}" in root_help
     advisory_help = subprocess.run(  # noqa: S603 -- fixed local Campo entrypoint
         [sys.executable, "-S", str(ROOT / "campo"), "advisory", "--help"],
         cwd=ROOT,

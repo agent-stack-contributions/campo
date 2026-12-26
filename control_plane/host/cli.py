@@ -7,11 +7,11 @@ import socket
 import subprocess
 import urllib.error
 import urllib.request
-from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
 from control_plane.common.constants import CheckResult
+from control_plane.host.cli_output import print_doctor, print_plan
 from control_plane.host.config import HostConfig, load
 from control_plane.host.delivery import (
     check_systemd_linger,
@@ -20,6 +20,10 @@ from control_plane.host.delivery import (
     warn_if_linger_disabled,
 )
 from control_plane.host.delivery_targets import build_plan_sections, format_repo_label
+from control_plane.host.discussions_health import (
+    build_discussions_plan,
+    doctor_discussions,
+)
 from control_plane.host.env_checks import (
     CLAUDE_OAUTH_TOKEN_ENV as CLAUDE_OAUTH_TOKEN_ENV,
 )
@@ -76,6 +80,8 @@ def _tcp_open(host: str, port: int) -> bool:
 
 
 _systemd_user_linger = systemd_user_linger
+_print_plan = print_plan
+_print_doctor = print_doctor
 
 
 def _doctor_paperclip_profiles(config: HostConfig) -> list[CheckResult]:
@@ -214,10 +220,15 @@ def run_doctor(config: HostConfig) -> list[CheckResult]:
             )
         )
         results.extend(doctor_routing_groups(config))
-    if config.hermes.runtime == "host" or config.delivery.enabled:
+    if (
+        config.hermes.runtime == "host"
+        or config.delivery.enabled
+        or config.zulip.discussions.enabled
+    ):
         linger_check = check_systemd_linger()
         if linger_check is not None:
             results.append(linger_check)
+    results.extend(doctor_discussions(config))
     results.extend(doctor_scorecard(config))
     results.extend(doctor_internal_tls(config))
     results.extend(doctor_hiring(config))
@@ -314,6 +325,7 @@ def _plan_payload(config: HostConfig) -> dict[str, Any]:
                 else {}
             ),
         },
+        "discussions": build_discussions_plan(config),
         **build_plan_sections(config.git_provider, config.delivery),
         "scorecard": {
             "enabled": config.scorecard.enabled,
@@ -381,6 +393,7 @@ def _apply_live(config: HostConfig, rendered: dict[str, Any]) -> None:
     ]
     units_to_enable.extend(delivery_timers)
     units_to_enable.extend(scorecard_timers)
+    units_to_enable.extend(rendered.get("discussions_units", []))
     if units_to_enable:
         systemctl = _require_bin("systemctl")
         subprocess.run(  # noqa: S603 -- fixed systemctl command
@@ -427,53 +440,6 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _print_plan(payload: dict[str, Any], *, as_json: bool) -> None:
-    if as_json:
-        print(json.dumps(payload, indent=2, sort_keys=True))
-        return
-    print(f"Host: {payload['name']} ({payload['state_dir']})")
-    pc = payload["paperclip"]
-    print(f"Paperclip: {pc['public_url']} (port {pc['port']}, image {pc['image']})")
-    hm = payload["hermes"]
-    print(
-        f"Hermes: runtime={hm['runtime']} listen_host={hm['listen_host']} "
-        f"campo_rules={hm['include_campo_rules']}"
-    )
-    for prof in hm["profiles"]:
-        model_label = (
-            f"{prof['model_key']} ({prof['model']})"
-            if prof.get("model_key")
-            else prof["model"]
-        )
-        print(f"  - {prof['id']} ({prof['role']}, port {prof['port']}): {model_label}")
-    if payload["zulip"]["enabled"]:
-        print(
-            f"Zulip: {payload['zulip']['url']} (ingress={payload['zulip']['ingress']})"
-        )
-    if payload["git_provider"]["kind"] != "none":
-        gp = payload["git_provider"]
-        print(f"Git provider: {gp['kind']} ({gp['repository']})")
-    if payload["delivery"]["enabled"]:
-        dl = payload["delivery"]
-        print(
-            f"Delivery: pool={dl['reviewer_pool']} every {dl['interval_minutes']} min"
-        )
-    if payload["scorecard"]["enabled"]:
-        sc = payload["scorecard"]
-        print(f"Scorecard: every {sc['interval_minutes']} min")
-
-
-def _print_doctor(results: list[CheckResult], *, as_json: bool) -> None:
-    if as_json:
-        print(json.dumps([asdict(r) for r in results], indent=2, sort_keys=True))
-        return
-    for r in results:
-        mark = "OK" if r.ok else "FAIL"
-        print(f"[{mark}] {r.component} | {r.check}: {r.detail}")
-        if not r.ok and r.fix:
-            print(f"       fix: {r.fix}")
-
-
 def main(argv: list[str] | None = None) -> None:
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -486,7 +452,7 @@ def main(argv: list[str] | None = None) -> None:
         getattr(args, "format", "text") == "json"
     )
     if args.action == "plan":
-        _print_plan(_plan_payload(config), as_json=as_json)
+        print_plan(_plan_payload(config), as_json=as_json)
         return
     if args.action == "apply":
         rendered = render_all(config)
@@ -495,6 +461,6 @@ def main(argv: list[str] | None = None) -> None:
         print(json.dumps(rendered, indent=2, sort_keys=True))
         return
     results = run_doctor(config)
-    _print_doctor(results, as_json=as_json)
+    print_doctor(results, as_json=as_json)
     if any(not r.ok for r in results):
         raise SystemExit(1)

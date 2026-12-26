@@ -27,12 +27,9 @@ from control_plane.host.delivery import (
 from control_plane.host.delivery import (
     MIN_DELIVERY_INTERVAL_MINUTES as MIN_DELIVERY_INTERVAL_MINUTES,
 )
-from control_plane.host.delivery import (
-    DeliveryConfig as DeliveryConfig,
-)
-from control_plane.host.delivery import (
-    parse_delivery_config,
-)
+from control_plane.host.delivery import DeliveryConfig as DeliveryConfig
+from control_plane.host.delivery import parse_delivery_config
+from control_plane.host.discussions import validate_host_discussions
 from control_plane.host.hiring import HiringConfig as HiringConfig
 from control_plane.host.hiring import parse_hiring_config
 from control_plane.host.mcp import McpServerConfig, parse_mcp_servers
@@ -448,11 +445,12 @@ def load(path: Path) -> HostConfig:
         raise ValueError(
             f"hermes profile port cannot collide with paperclip.port ({paperclip.port})"
         )
-    zulip = parse_zulip_config(data.get("zulip"))
+    zulip = parse_zulip_config(data.get("zulip"), base_dir)
     validate_host_zulip(zulip, hermes.profiles, paperclip)
     validate_zulip_proxy_upstream(
         zulip, runtime=hermes.runtime, internal_tls=hermes.internal_tls
     )
+    validate_host_discussions(zulip, hermes.profiles, models)
     git_provider = _parse_git_provider(data.get("git_provider"), base_dir)
     delivery = parse_delivery_config(
         data.get("delivery"),

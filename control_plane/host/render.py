@@ -13,6 +13,7 @@ from control_plane.common.constants import xdg_config_dir
 from control_plane.common.yaml_io import write_private_once
 from control_plane.host.config import HermesProfile, HostConfig
 from control_plane.host.delivery import render_delivery_assets
+from control_plane.host.discussions import render_discussions_assets
 from control_plane.host.git_auth import (
     apply_container_git_auth,
     ensure_auth_scripts_if_needed,
@@ -455,7 +456,9 @@ def render_all(
     delivery_units, delivery_routing_file = render_delivery_assets(
         config, unit_dir, repo_root
     )
-
+    discussions_units, discussions_runtime = render_discussions_assets(
+        config, unit_dir, repo_root
+    )
     scorecard_units, web_dir = _render_scorecard_assets(config, unit_dir, repo_root)
 
     return {
@@ -468,6 +471,10 @@ def render_all(
         "delivery_units": delivery_units,
         "delivery_routing_file": (
             str(delivery_routing_file) if delivery_routing_file else None
+        ),
+        "discussions_units": discussions_units,
+        "discussions_runtime": (
+            str(discussions_runtime) if discussions_runtime else None
         ),
         "scorecard_units": scorecard_units,
         "web_dir": str(web_dir) if web_dir else None,
