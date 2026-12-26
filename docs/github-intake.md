@@ -20,7 +20,7 @@ It picks up an issue when either rule holds.
 
 The quiet time exists because someone can edit an issue after a maintainer reads it and
 before the label lands. GitHub doesn't record what the maintainer read. A recent
-change by a non-maintainer therefore refuses the label. Wait and read the issue again. Then remove
+change by a non-maintainer refuses the label. Wait and read the issue again. Then remove
 and apply the label.
 
 This has a limit. A maintainer may label from a page loaded more than `quiet_hours` ago.
