@@ -1,8 +1,9 @@
 """Parse the sandbox `routing:` block.
 
 The YAML owns the routing pools, the catalog they draw on, the cooldown
-defaults and the escalation deadline. Seniority and the fixed model stay in
-Paperclip metadata, so no agent ID, name or identity appears here.
+defaults, the escalation deadline and the provider-limit recovery switch.
+Seniority and the fixed model stay in Paperclip metadata, so no agent ID, name or
+identity appears here.
 """
 
 import json
@@ -72,11 +73,17 @@ def parse(
     if value is None:
         return None
     raw = yaml_io.mapping(
-        value, {"enabled", "pools", "cooldown", "escalate_after_hours"}, "routing"
+        value,
+        {"enabled", "pools", "cooldown", "escalate_after_hours", "recovery"},
+        "routing",
     )
     enabled = raw.get("enabled", True)
     if type(enabled) is not bool:
         raise ValueError("routing.enabled must be true or false.")
+    # False leaves provider-limit holds with the Board owner.
+    recovery = raw.get("recovery", True)
+    if type(recovery) is not bool:
+        raise ValueError("routing.recovery must be true or false.")
     pools = pool_settings(raw.get("pools", {}), catalog, identities, enabled)
     cooldown = cooldown_settings(raw.get("cooldown", {}))
     hours = raw.get("escalate_after_hours", DEFAULT_ESCALATE_AFTER_HOURS)
@@ -89,6 +96,7 @@ def parse(
         raise ValueError("routing.enabled needs at least one pool.")
     return {
         "enabled": enabled,
+        "recovery": recovery,
         "pools": pools,
         "cooldown": cooldown,
         "escalate_after_hours": hours,
