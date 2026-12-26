@@ -86,7 +86,7 @@ index 87e3c4e..41d4516 100644
    if (statusOutcome === "terminal") {
      return {
 diff --git a/server/src/services/heartbeat/queue.ts b/server/src/services/heartbeat/queue.ts
-index a402bc5..c4443b9 100644
+index a402bc5..0e0a6c3 100644
 --- a/server/src/services/heartbeat/queue.ts
 +++ b/server/src/services/heartbeat/queue.ts
 @@ -1,5 +1,10 @@
@@ -133,7 +133,7 @@ index a402bc5..c4443b9 100644
  
      const coalescedTargetRun = filterZombieCoalesceTarget(
        rawCoalescedTarget,
-@@ -4641,10 +4651,166 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
+@@ -4641,10 +4651,167 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
      }
  
      const queueOutcome = await db.transaction(async (tx) => {
@@ -184,11 +184,12 @@ index a402bc5..c4443b9 100644
 +          const supersededRetries = lockedRetries.filter(
 +            (retry) => retry.id !== target.id,
 +          );
-+          // Merge older superseded retries into the target first (oldest ->
-+          // newest), then apply the newest incoming wake last so singular
-+          // fields always reflect the latest wake while keeping all IDs.
++          // Merge target and superseded retries together (oldest -> newest,
++          // target winning equal-timestamp ties), then apply the newest
++          // incoming wake last so singular fields reflect the latest wake
++          // while preserving every accumulated ID.
 +          const mergedContext = mergeCoalescedTargetWithRetries(
-+            target.contextSnapshot,
++            target,
 +            supersededRetries,
 +            enrichedContextSnapshot,
 +            (existing, incoming) =>
@@ -300,7 +301,7 @@ index a402bc5..c4443b9 100644
        const dailyCapBlock = await getHeartbeatDailyCapBlock(
          agent,
          policy,
-@@ -4687,6 +4853,10 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
+@@ -4687,6 +4854,10 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
          return { kind: "skipped" as const };
        }
  
@@ -311,7 +312,7 @@ index a402bc5..c4443b9 100644
        const wakeupRequest = await tx
          .insert(agentWakeupRequests)
          .values({
-@@ -4696,7 +4866,10 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
+@@ -4696,7 +4867,10 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
            source,
            triggerDetail,
            reason,
@@ -323,7 +324,7 @@ index a402bc5..c4443b9 100644
            status: "queued",
            requestedByActorType: opts.requestedByActorType ?? null,
            requestedByActorId: opts.requestedByActorId ?? null,
-@@ -4736,6 +4909,9 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
+@@ -4736,6 +4910,9 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
      });
  
      if (queueOutcome.kind === "skipped") return null;
@@ -373,7 +374,7 @@ index ba6e8d6..42c7dd1 100644
    const payloadCommentIds = Array.isArray(existingWake.commentIds)
 diff --git a/server/src/services/heartbeat/wakeup-reconciliation-policy.ts b/server/src/services/heartbeat/wakeup-reconciliation-policy.ts
 new file mode 100644
-index 0000000..d15667b
+index 0000000..2b032fa
 --- /dev/null
 +++ b/server/src/services/heartbeat/wakeup-reconciliation-policy.ts
 @@ -0,0 +1,307 @@
@@ -658,7 +659,7 @@ index 0000000..d15667b
 + * the target and older superseded retries.
 + */
 +export function mergeCoalescedTargetWithRetries(
-+  targetSnapshot: unknown,
++  target: { contextSnapshot: unknown; createdAt: Date | string },
 +  supersededRetries: Array<{ contextSnapshot: unknown; createdAt: Date | string }>,
 +  incomingSnapshot: Record<string, unknown>,
 +  mergeFn: (
@@ -666,21 +667,21 @@ index 0000000..d15667b
 +    incoming: Record<string, unknown>,
 +  ) => Record<string, unknown>,
 +): Record<string, unknown> {
-+  const ordered = [...supersededRetries].sort((a, b) => {
-+    const aMs = a.createdAt instanceof Date ? a.createdAt.getTime() : Date.parse(a.createdAt);
-+    const bMs = b.createdAt instanceof Date ? b.createdAt.getTime() : Date.parse(b.createdAt);
-+    return (Number.isFinite(aMs) ? aMs : 0) - (Number.isFinite(bMs) ? bMs : 0);
-+  });
-+  let merged: Record<string, unknown> =
-+    targetSnapshot && typeof targetSnapshot === "object"
-+      ? { ...(targetSnapshot as Record<string, unknown>) }
-+      : {};
-+  for (const retry of ordered) {
-+    const retryObj =
-+      retry.contextSnapshot && typeof retry.contextSnapshot === "object"
-+        ? (retry.contextSnapshot as Record<string, unknown>)
++  const toMs = (value: Date | string): number => {
++    const ms = value instanceof Date ? value.getTime() : Date.parse(value);
++    return Number.isFinite(ms) ? ms : 0;
++  };
++  // Place target after superseded retries so target wins equal-timestamp ties.
++  const ordered = [...supersededRetries, target].sort(
++    (a, b) => toMs(a.createdAt) - toMs(b.createdAt),
++  );
++  let merged: Record<string, unknown> = {};
++  for (const entry of ordered) {
++    const entryObj =
++      entry.contextSnapshot && typeof entry.contextSnapshot === "object"
++        ? (entry.contextSnapshot as Record<string, unknown>)
 +        : {};
-+    merged = mergeFn(merged, retryObj);
++    merged = mergeFn(merged, entryObj);
 +  }
 +  return mergeFn(merged, incomingSnapshot);
 +}

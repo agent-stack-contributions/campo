@@ -21,10 +21,10 @@ const cleared = [];
 
 const res = await p.clearPublicPlaceholderMessages({
   targets: [
-    { providerMessageId: "m-del", publicationId: "pub-1" },
-    { providerMessageId: "m-gone", publicationId: "pub-2" },
-    { providerMessageId: "m-edit", publicationId: "pub-3" },
-    { providerMessageId: "m-fail", publicationId: "pub-4" },
+    { providerMessageId: "m-del", publicationIds: ["pub-1"] },
+    { providerMessageId: "m-gone", publicationIds: ["pub-2"] },
+    { providerMessageId: "m-edit", publicationIds: ["pub-3"] },
+    { providerMessageId: "m-fail", publicationIds: ["pub-4"] },
   ],
   canDelete: true,
   canEdit: true,
@@ -98,7 +98,7 @@ const p = await import(urls["privacy.ts"]);
 const nowMs = Date.parse("2026-12-26T12:00:00Z");
 const failed = [];
 await p.clearPublicPlaceholderMessages({
-  targets: [{ providerMessageId: "m-fail", publicationId: "pub-fail" }],
+  targets: [{ providerMessageId: "m-fail", publicationIds: ["pub-fail"] }],
   canDelete: true,
   canEdit: true,
   deleteMessage: async () => { throw new Error("boom"); },
@@ -249,6 +249,97 @@ return { cleared, backedOff };
     out = run_node(script, {"privacy.ts": privacy_ts})
     assert out["cleared"] == ["pub-missing"]
     assert out["backedOff"] == ["pub-real"]
+
+
+def test_placeholder_shared_provider_message_id_updates_all_publications_in_node() -> (
+    None
+):
+    privacy_ts = extract_added_file(
+        "paperclip-privacy-suppression-placeholder-clear.patch",
+        "server/src/services/chat-privacy-suppression.ts",
+    )
+    script = """
+const p = await import(urls["privacy.ts"]);
+const deleteCalls = [];
+const clearedOk = [];
+const failedEdit = [];
+const failedThread = [];
+const rows = [
+  { id: "pub-a", publicationMessageId: "msg-shared", linkMessageId: null },
+  { id: "pub-b", publicationMessageId: "msg-shared", linkMessageId: null },
+  { id: "pub-c", publicationMessageId: null, linkMessageId: "msg-shared" },
+];
+const part = p.partitionProgressPlaceholderRows(rows, "msg-shared");
+await p.executePlaceholderCleanupWithRuntime({
+  rows,
+  resolveThread: async () => ({
+    id: "t1",
+    adapter: {
+      deleteMessage: async (_t, id) => { deleteCalls.push(id); },
+      editMessage: async () => {},
+    },
+  }),
+  canDelete: true,
+  canEdit: true,
+  isAlreadyDeleted: () => false,
+  markCleared: async (id) => { clearedOk.push(id); },
+  onClearFailed: async (id) => { failedEdit.push(id); },
+});
+await p.executePlaceholderCleanupWithRuntime({
+  rows,
+  resolveThread: async () => null,
+  canDelete: true,
+  canEdit: true,
+  isAlreadyDeleted: () => false,
+  markCleared: async () => {},
+  onClearFailed: async (id) => { failedThread.push(id); },
+});
+return { part, deleteCalls, clearedOk, failedEdit, failedThread };
+"""
+    out = run_node(script, {"privacy.ts": privacy_ts})
+    assert out["part"]["targets"] == [
+        {
+            "providerMessageId": "msg-shared",
+            "publicationIds": ["pub-a", "pub-b", "pub-c"],
+        }
+    ]
+    assert out["deleteCalls"] == ["msg-shared"]
+    assert out["clearedOk"] == ["pub-a", "pub-b", "pub-c"]
+    assert out["failedEdit"] == []
+    assert out["failedThread"] == ["pub-a", "pub-b", "pub-c"]
+
+
+def test_secret_redaction_password_only_redis_and_quoted_spaces_in_node() -> None:
+    helpers_ts = extract_added_file(
+        "paperclip-secret-redaction-boundaries.patch",
+        "server/src/secret-redaction-helpers.ts",
+    )
+    script = """
+const h = await import(urls["helpers.ts"]);
+return {
+  redisPwOnly: h.applyExtraSecretPatterns("redis://:S3cr3tPass@cache.internal:6379/0", new Set()),
+  redissPwOnly: h.applyExtraSecretPatterns("rediss://:MyRedisPass123!@redis.local:6380", new Set()),
+  redisPlaceholder: h.applyExtraSecretPatterns("redis://:${REDIS_PASS}@cache.internal:6379/0", new Set()),
+  yamlDqSpace: h.applyExtraSecretPatterns('client_secret: "multi word secret value"', new Set()),
+  yamlSqSpace: h.applyExtraSecretPatterns("api_key: 'multi word key value'", new Set()),
+  yamlShortQuoted: h.applyExtraSecretPatterns('password: "is required"', new Set()),
+  yamlPlaceholderQuoted: h.applyExtraSecretPatterns('password: "<your password here>"', new Set()),
+  envDqSpace: h.applyExtraSecretPatterns('API_KEY="my multi word key"', new Set()),
+  envSqSpace: h.applyExtraSecretPatterns("PASSWORD='my multi word pass'", new Set()),
+  envPlaceholderQuoted: h.applyExtraSecretPatterns('API_KEY="placeholder"', new Set()),
+};
+"""
+    out = run_node(script, {"helpers.ts": helpers_ts})
+    assert out["redisPwOnly"] == "redis://:***REDACTED***@cache.internal:6379/0"
+    assert out["redissPwOnly"] == "rediss://:***REDACTED***@redis.local:6380"
+    assert out["redisPlaceholder"] == "redis://:${REDIS_PASS}@cache.internal:6379/0"
+    assert out["yamlDqSpace"] == 'client_secret: "***REDACTED***"'
+    assert out["yamlSqSpace"] == "api_key: '***REDACTED***'"
+    assert out["yamlShortQuoted"] == 'password: "is required"'
+    assert out["yamlPlaceholderQuoted"] == 'password: "<your password here>"'
+    assert out["envDqSpace"] == 'API_KEY="***REDACTED***"'
+    assert out["envSqSpace"] == "PASSWORD='***REDACTED***'"
+    assert out["envPlaceholderQuoted"] == 'API_KEY="placeholder"'
 
 
 def test_audit_flusher_memoizes_in_flight_promise_in_node() -> None:

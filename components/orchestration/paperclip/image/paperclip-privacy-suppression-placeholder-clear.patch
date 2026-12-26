@@ -389,10 +389,10 @@ index 4369c17..6a11466 100644
      await processPendingInteractionWakeups(limit);
 diff --git a/server/src/services/chat-privacy-suppression.ts b/server/src/services/chat-privacy-suppression.ts
 new file mode 100644
-index 0000000..690983c
+index 0000000..a05623f
 --- /dev/null
 +++ b/server/src/services/chat-privacy-suppression.ts
-@@ -0,0 +1,252 @@
+@@ -0,0 +1,260 @@
 +export const NEUTRAL_PRIVATE_PLACEHOLDER_MARKDOWN = "—";
 +
 +export function isPublicChannelPrivateIssue(input: {
@@ -404,7 +404,7 @@ index 0000000..690983c
 +
 +export interface PlaceholderClearTarget {
 +  providerMessageId: string;
-+  publicationId: string | null;
++  publicationIds: string[];
 +}
 +
 +export interface ClearPublicPlaceholdersResult {
@@ -463,11 +463,15 @@ index 0000000..690983c
 +      }
 +    }
 +    methods.push({ providerMessageId: target.providerMessageId, method: outcome });
-+    if (outcome !== "failed" && target.publicationId) {
-+      await input.markCleared(target.publicationId);
-+      clearedPublicationIds.push(target.publicationId);
-+    } else if (outcome === "failed" && target.publicationId && input.onClearFailed) {
-+      await input.onClearFailed(target.publicationId);
++    if (outcome !== "failed") {
++      for (const pubId of target.publicationIds) {
++        await input.markCleared(pubId);
++        clearedPublicationIds.push(pubId);
++      }
++    } else if (input.onClearFailed) {
++      for (const pubId of target.publicationIds) {
++        await input.onClearFailed(pubId);
++      }
 +    }
 +  }
 +
@@ -535,23 +539,27 @@ index 0000000..690983c
 +  targets: PlaceholderClearTarget[];
 +  missingMessagePublicationIds: string[];
 +} {
-+  const targetMap = new Map<string, string | null>();
++  const targetMap = new Map<string, string[]>();
 +  const missingMessagePublicationIds: string[] = [];
 +  if (extraMessageId) {
-+    targetMap.set(extraMessageId, null);
++    targetMap.set(extraMessageId, []);
 +  }
 +  for (const row of rows) {
 +    const msgId = row.publicationMessageId ?? row.linkMessageId;
 +    if (msgId) {
-+      targetMap.set(msgId, row.id);
++      const existing = targetMap.get(msgId) ?? [];
++      if (!existing.includes(row.id)) {
++        existing.push(row.id);
++      }
++      targetMap.set(msgId, existing);
 +    } else {
 +      missingMessagePublicationIds.push(row.id);
 +    }
 +  }
 +  const targets = [...targetMap.entries()].map(
-+    ([providerMessageId, publicationId]) => ({
++    ([providerMessageId, publicationIds]) => ({
 +      providerMessageId,
-+      publicationId,
++      publicationIds,
 +    }),
 +  );
 +  return { targets, missingMessagePublicationIds };
@@ -608,8 +616,8 @@ index 0000000..690983c
 +  }
 +  if (!thread) {
 +    for (const target of targets) {
-+      if (target.publicationId) {
-+        await input.onClearFailed(target.publicationId);
++      for (const pubId of target.publicationIds) {
++        await input.onClearFailed(pubId);
 +      }
 +    }
 +    return {

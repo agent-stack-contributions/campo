@@ -12,24 +12,42 @@ def test_coalesced_retry_merge_order_newest_wins_in_node() -> None:
     )
     script = """
 const p = await import(urls["policy.ts"]);
-const target = { completedChildIssueId: "c1", wakeReason: "issue_children_completed", note: "target" };
+const target = {
+  createdAt: "2026-12-26T10:03:00Z",
+  contextSnapshot: {
+    completedChildIssueId: "c3",
+    commentId: "cmt-newest",
+    wakeReason: "issue_children_completed",
+    note: "target",
+  },
+};
 const olderRetry = {
   createdAt: "2026-12-26T10:01:00Z",
-  contextSnapshot: { completedChildIssueId: "c2", wakeReason: "retry_old", note: "old" },
+  contextSnapshot: {
+    completedChildIssueId: "c1",
+    commentId: "cmt-old",
+    wakeReason: "retry_old",
+    note: "old",
+  },
 };
-const newerRetry = {
+const midRetry = {
   createdAt: "2026-12-26T10:02:00Z",
-  contextSnapshot: { completedChildIssueId: "c3", wakeReason: "retry_new", note: "mid" },
+  contextSnapshot: {
+    completedChildIssueId: "c2",
+    commentId: "cmt-mid",
+    wakeReason: "retry_new",
+    note: "mid",
+  },
 };
-const newestIncoming = {
-  completedChildIssueId: "c4",
+// Incoming omits commentId and completedChildIssueId so the newer target wins.
+const incomingWithoutSingular = {
   wakeReason: "issue_commented",
   note: "newest",
 };
 const merged = p.mergeCoalescedTargetWithRetries(
   target,
-  [newerRetry, olderRetry],
-  newestIncoming,
+  [midRetry, olderRetry],
+  incomingWithoutSingular,
   (existing, incoming) => p.mergeCoalescedWakeFields({ ...existing, ...incoming }, existing, incoming),
 );
 const nullIdemCancelled = p.shouldCancelWakeupOnReconciliation({
@@ -45,12 +63,13 @@ return { merged, nullIdemCancelled };
     res = run_node(script, {"policy.ts": policy_ts})
     assert res["nullIdemCancelled"] is True
     assert res["merged"]["note"] == "newest"
-    assert res["merged"]["completedChildIssueId"] == "c4"
-    assert res["merged"]["completedChildIssueIds"] == ["c1", "c2", "c3", "c4"]
+    assert res["merged"]["commentId"] == "cmt-newest"
+    assert res["merged"]["completedChildIssueId"] == "c3"
+    assert res["merged"]["completedChildIssueIds"] == ["c1", "c2", "c3"]
     assert res["merged"]["coalescedWakeReasons"] == [
-        "issue_children_completed",
         "retry_old",
         "retry_new",
+        "issue_children_completed",
         "issue_commented",
     ]
 
