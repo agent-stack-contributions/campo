@@ -42,6 +42,10 @@ def _run_git(
                 "--no-optional-locks",
                 "--no-pager",
                 "-c",
+                # core.ignorecase=true hides untracked A.txt beside tracked
+                # a.txt from status; force case-sensitive listing so it is seen.
+                "core.ignorecase=false",
+                "-c",
                 "core.fsmonitor=false",
                 "-c",
                 "core.hooksPath=/dev/null",
@@ -438,3 +442,59 @@ def _is_bare_candidate(path: Path) -> bool:
         )
     except OSError:
         return False
+
+
+def _alternates_file_reason(path: Path, objects_dir: Path, target: Path) -> str | None:
+    """Why one ``objects/info/alternates`` file keeps `target`, or None."""
+    try:
+        if path.is_symlink():
+            return f"{path} is a symlink, so it is unproven"
+        if not path.is_file():
+            return None
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return f"could not read {path}, so it is unproven"
+    for raw in text.split("\n"):
+        line = raw.strip()
+        if not line:
+            continue
+        entry = Path(line)
+        # Relative alternates entries resolve against the objects
+        # directory holding this file (verified against git 2.47.3).
+        base = entry if entry.is_absolute() else objects_dir / entry
+        try:
+            resolved = base.resolve()
+        except OSError:
+            return f"could not resolve alternates entry {line!r}, so it is unproven"
+        if resolved == target or target in resolved.parents:
+            return (
+                "another repository under the scratch root borrows objects "
+                f"from this copy via {path}, so removing it would corrupt it"
+            )
+    return None
+
+
+def _alternates_borrower_reason(root: Path, candidate: Path) -> str | None:
+    """Why a repo under `root` borrows objects from `candidate`, or None.
+
+    ``git clone --shared``/``--reference`` record the source's ``objects``
+    in the borrower's ``objects/info/alternates``; deleting the source
+    breaks the borrower. Borrowers outside `root` cannot be found (PR body).
+    """
+    target, stack = candidate.resolve(), [root]
+    while stack:
+        try:
+            entries = list(stack.pop().iterdir())
+        except OSError:
+            return "could not traverse the scratch root for alternates borrowers, so it is unproven"
+        for entry in entries:
+            if entry.is_symlink() or not entry.is_dir():
+                continue
+            if entry.name == "objects":
+                reason = _alternates_file_reason(
+                    entry / "info" / "alternates", entry, target
+                )
+                if reason:
+                    return reason
+            stack.append(entry)
+    return None

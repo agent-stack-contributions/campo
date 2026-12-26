@@ -18,9 +18,11 @@ from typing import Any
 
 from control_plane.clients.forgejo import ForgejoClient
 from control_plane.delivery.scratch_config import (
+    _alternates_borrower_reason,
     _config_audit,
     _git,
     _git_lines,
+    _gitdir_and_common,
     _is_bare_candidate,
     _loose_reason,
     _parse_published_shas,
@@ -217,6 +219,33 @@ def _linked_worktree_reason(path: Path) -> str | None:
     return None
 
 
+def _grafts_reason(path: Path) -> str | None:
+    """Why an info/grafts file keeps this checkout, or None.
+
+    A grafts file rewrites parentage, so ancestry no longer proves publication.
+    """
+    if (located := _gitdir_and_common(path)) is None:
+        return "could not locate the checkout's git directory, so it is unproven"
+    gitdir, common = located
+    if any((d / "info" / "grafts").exists() for d in (gitdir, common)):
+        return "checkout has an info/grafts file, so ancestry is unproven"
+    return None
+
+
+def _bare_or_dirty(path: Path) -> str | None:
+    """Why bare-ness or cleanliness keeps this checkout, or None."""
+    bare = _git(path, "rev-parse", "--is-bare-repository")
+    if bare is None or bare.returncode != 0:
+        return "git rev-parse --is-bare-repository could not prove the checkout"
+    if bare.stdout.strip() == "false":
+        return _dirty_or_stash(path)
+    if bare.stdout.strip() == "true":
+        # Bare (incl. .git with core.bare=true): no worktree to prove,
+        # loose files/nested checkouts may hide inside. Keep.
+        return "bare repository, so its contents are unproven"
+    return "git did not prove whether the checkout is bare"
+
+
 def _check_checkout(path: Path, head_sha: str | None) -> str | None:
     """Why this one checkout must be kept, or None when git proves it safe."""
     reason = _config_audit(path)
@@ -225,19 +254,9 @@ def _check_checkout(path: Path, head_sha: str | None) -> str | None:
     reason = _submodule_reason(path)
     if reason:
         return reason
-    bare = _git(path, "rev-parse", "--is-bare-repository")
-    if bare is None or bare.returncode != 0:
-        return "git rev-parse --is-bare-repository could not prove the checkout"
-    if bare.stdout.strip() == "false":
-        reason = _dirty_or_stash(path)
-        if reason:
-            return reason
-    elif bare.stdout.strip() == "true":
-        # Bare (incl. .git with core.bare=true): no worktree to prove,
-        # loose files/nested checkouts may hide inside. Keep.
-        return "bare repository, so its contents are unproven"
-    else:
-        return "git did not prove whether the checkout is bare"
+    reason = _grafts_reason(path) or _bare_or_dirty(path)
+    if reason:
+        return reason
     reason = _linked_worktree_reason(path)
     if reason:
         return reason
@@ -341,6 +360,11 @@ def _remove(path: Path, number: int, *, apply: bool) -> Outcome:
     return Outcome(str(path), number, "removed", f"pull request #{number} is merged")
 
 
+def _keep_reason(root: Path, child: Path, head_sha: str | None) -> str | None:
+    """Why an otherwise merged copy must be kept, or None when safe."""
+    return _unpublished(child, head_sha) or _alternates_borrower_reason(root, child)
+
+
 def sweep(
     root: Path,
     *,
@@ -394,7 +418,7 @@ def sweep(
         if not merged:
             outcomes.append(Outcome(str(child), number, "kept", reason))
             continue
-        unpublished = _unpublished(child, head_sha)
+        unpublished = _keep_reason(root, child, head_sha)
         if unpublished:
             outcomes.append(Outcome(str(child), number, "kept", unpublished))
             continue
