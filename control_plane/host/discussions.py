@@ -48,6 +48,8 @@ DISCUSSIONS_KEYS = frozenset(
         "moderator_poster_profile",
         "zulip_api_url",
         "streams",
+        "allowed_users",
+        "paperclip_env_file",
         "default_mode",
         "default_min_rounds",
         "default_max_turns",
@@ -71,6 +73,8 @@ class DiscussionsConfig:  # pylint: disable=too-many-instance-attributes
     moderator_poster_profile: str | None = None
     zulip_api_url: str | None = None
     streams: tuple[str, ...] = ()
+    allowed_users: tuple[str, ...] = ()
+    paperclip_env_file: Path | None = None
     default_mode: str = DEFAULT_MODE
     default_min_rounds: int = DEFAULT_MIN_ROUNDS
     default_max_turns: int = DEFAULT_MAX_TURNS
@@ -147,6 +151,23 @@ def _streams(raw: Any) -> tuple[str, ...]:
     return tuple(items)
 
 
+def _email_list(raw: Any) -> tuple[str, ...]:
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        raise ValueError("zulip.discussions.allowed_users must be a list of emails")
+    cleaned: list[str] = []
+    for idx, entry in enumerate(raw):
+        addr = _single_line(entry, f"zulip.discussions.allowed_users[{idx}]").lower()
+        if "@" not in addr or any(ch.isspace() for ch in addr) or "," in addr:
+            raise ValueError(
+                f"zulip.discussions.allowed_users[{idx}] must be a valid email address"
+            )
+        if addr not in cleaned:
+            cleaned.append(addr)
+    return tuple(cleaned)
+
+
 def parse_discussions_config(
     raw: Any, base_dir: Path | None = None
 ) -> DiscussionsConfig:
@@ -194,6 +215,8 @@ def parse_discussions_config(
         moderator_poster_profile=_opt_str(data, "moderator_poster_profile"),
         zulip_api_url=_opt_url(data, "zulip_api_url"),
         streams=_streams(data.get("streams")),
+        allowed_users=_email_list(data.get("allowed_users")),
+        paperclip_env_file=_opt_path(data, "paperclip_env_file", base_dir),
         default_mode=default_mode,
         default_min_rounds=default_min,
         default_max_turns=default_max,
@@ -259,6 +282,11 @@ def validate_host_discussions(
         raise ValueError(
             "zulip.discussions requires at least "
             f"{MIN_ROUNDTABLE_PARTICIPANTS} Zulip-enabled hermes profiles"
+        )
+    if not (disc.streams or zulip.streams):
+        raise ValueError(
+            "zulip.discussions.enabled requires zulip.discussions.streams "
+            "(or zulip.streams under ingress: hermes) to be non-empty"
         )
     if disc.moderator_poster_profile is not None:
         if not any(p.id == disc.moderator_poster_profile for p in zulip_profiles):
@@ -354,6 +382,10 @@ def discussions_runtime_manifest(config: HostConfig) -> dict[str, Any]:
             }
         )
     poster_id = disc.moderator_poster_profile or participants[0]["id"]
+    # Fall back to delivery.env_file when paperclip_env_file is omitted so hosts
+    # that already share Paperclip owner credentials for PR delivery do not have
+    # to duplicate the same 0600 file path in YAML.
+    pc_env = disc.paperclip_env_file or config.delivery.env_file
     return {
         "host_name": config.name,
         "state_dir": str(config.state_dir / "discussions"),
@@ -361,16 +393,14 @@ def discussions_runtime_manifest(config: HostConfig) -> dict[str, Any]:
         "zulip_api_url": zulip_api,
         "zulip_host_header": extract_host_header(config.zulip.url, zulip_api),
         "streams": list(disc.streams or config.zulip.streams),
-        "human_emails": list(config.zulip.allowed_users),
+        "human_emails": list(disc.allowed_users or config.zulip.allowed_users),
         "moderator_poster_profile": poster_id,
         "moderator": resolve_moderator_target(config),
         "paperclip": {
             "api_url": f"http://127.0.0.1:{config.paperclip.port}",
             "public_url": config.paperclip.public_url,
             "company_id": config.paperclip.company_id or "",
-            "env_file": (
-                str(config.delivery.env_file) if config.delivery.env_file else None
-            ),
+            "env_file": str(pc_env) if pc_env is not None else None,
         },
         "policy": {
             "default_mode": disc.default_mode,

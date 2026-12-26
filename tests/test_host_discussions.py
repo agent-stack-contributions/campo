@@ -133,6 +133,7 @@ def test_discussions_rejects_unknown_moderator_model(tmp_path: Path) -> None:
         """  discussions:
     enabled: true
     moderator_model: nonexistent
+    streams: [strategy]
 """,
     )
     with pytest.raises(ValueError, match="must name a key in models"):
@@ -145,9 +146,54 @@ def test_discussions_rejects_invalid_round_bounds(tmp_path: Path) -> None:
         """  discussions:
     enabled: true
     moderator_model: fast-mod
+    streams: [strategy]
     default_max_turns: 25
     hard_max_turns: 20
 """,
     )
     with pytest.raises(ValueError, match="default_max_turns"):
         load(cfg)
+
+
+def test_discussions_requires_streams_and_supports_allowed_users_and_paperclip_env(
+    tmp_path: Path,
+) -> None:
+    no_streams = _write_host_yaml(
+        tmp_path,
+        """  discussions:
+    enabled: true
+    moderator_model: fast-mod
+""",
+    )
+    with pytest.raises(ValueError, match="streams"):
+        load(no_streams)
+
+    pc_env = _write_env(
+        tmp_path / "pc-owner.env",
+        "PAPERCLIP_OWNER_EMAIL=owner@example.com\nPAPERCLIP_OWNER_PASSWORD=secret-fixture\n",
+    )
+    cfg = _write_host_yaml(
+        tmp_path,
+        f"""  discussions:
+    enabled: true
+    moderator_model: fast-mod
+    streams: [strategy]
+    allowed_users: [Stefan@Example.com]
+    paperclip_env_file: {pc_env}
+""",
+    )
+    config = load(cfg)
+    assert config.zulip.discussions.allowed_users == ("stefan@example.com",)
+    rendered = render_all(config, systemd_dir=tmp_path / "units")
+    manifest = json.loads(
+        Path(rendered["discussions_runtime"]).read_text(encoding="utf-8")
+    )
+    assert manifest["human_emails"] == ["stefan@example.com"]
+    assert manifest["paperclip"]["env_file"] == str(pc_env)
+    doctor_items = [
+        item for item in run_doctor(config) if item.component == "discussions"
+    ]
+    assert any(
+        item.check == "paperclip env (PAPERCLIP_OWNER_EMAIL)" and item.ok
+        for item in doctor_items
+    )

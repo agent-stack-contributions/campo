@@ -41,14 +41,14 @@ class DiscussionStore:
         return path
 
     def load_watcher_state(self) -> dict[str, Any]:
-        """Return the watcher cursor and active topic mapping."""
+        """Return per-stream watcher cursors and active topic mappings."""
         path = self._watcher_path()
         if not path.is_file():
-            return {"last_message_id": None, "topics": {}, "trigger_ids": []}
+            return {"stream_cursors": {}, "topics": {}, "trigger_ids": []}
         data = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
-            return {"last_message_id": None, "topics": {}, "trigger_ids": []}
-        data.setdefault("last_message_id", None)
+            return {"stream_cursors": {}, "topics": {}, "trigger_ids": []}
+        data.setdefault("stream_cursors", {})
         data.setdefault("topics", {})
         data.setdefault("trigger_ids", [])
         return data

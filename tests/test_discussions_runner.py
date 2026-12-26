@@ -197,7 +197,12 @@ class _FakeServices:  # pylint: disable=too-many-instance-attributes
 
 
 def _make_runner(
-    tmp_path: Path, port: int, *, policy: RoundtablePolicy | None = None
+    tmp_path: Path,
+    port: int,
+    *,
+    policy: RoundtablePolicy | None = None,
+    human_emails: frozenset[str] | None = None,
+    enable_paperclip: bool = True,
 ) -> tuple[RoundtableRunner, DiscussionStore]:
     base = f"http://127.0.0.1:{port}"
     participants = [
@@ -214,6 +219,17 @@ def _make_runner(
     ]
     store = DiscussionStore(tmp_path / "discussions")
     dummy_cred = os.environ.get("FAKE_OWNER_PASS", "test-fixture-value")
+    poster = (
+        PaperclipCrossPoster(
+            api_url=base,
+            public_url="https://paperclip.example",
+            company_id="comp-1",
+            email="stefan@example.com",
+            password=dummy_cred,
+        )
+        if enable_paperclip
+        else None
+    )
     runner = RoundtableRunner(
         RunnerServices(
             zulip=ZulipDiscussionClient(base),
@@ -235,14 +251,12 @@ def _make_runner(
                 turn_timeout_seconds=10,
             ),
             moderator_poster_auth=ZulipBotAuth("chief@chat.example", "z-chief"),
-            human_emails=frozenset({"stefan@example.com"}),
-            paperclip_poster=PaperclipCrossPoster(
-                api_url=base,
-                public_url="https://paperclip.example",
-                company_id="comp-1",
-                email="stefan@example.com",
-                password=dummy_cred,
+            human_emails=(
+                frozenset({"stefan@example.com"})
+                if human_emails is None
+                else human_emails
             ),
+            paperclip_poster=poster,
         ),
     )
     return runner, store

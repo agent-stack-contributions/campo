@@ -151,6 +151,26 @@ def deserialize_spec(data: dict[str, Any]) -> RoundtableSpec:
     )
 
 
+def build_turn_log(
+    phase: str,
+    speaker_id: str,
+    res: Any,
+    timestamp: str,
+) -> dict[str, Any]:
+    """Format one participant turn event for `turns.jsonl`."""
+    return {
+        "event": "turn",
+        "phase": phase,
+        "speaker_id": speaker_id,
+        "status": res.status,
+        "run_id": res.run_id,
+        "duration_ms": res.duration_ms,
+        "usage": res.usage,
+        "error": res.error,
+        "timestamp": timestamp,
+    }
+
+
 def build_decision_log(
     request: ModeratorRequest,
     outcome: ModeratorOutcome,

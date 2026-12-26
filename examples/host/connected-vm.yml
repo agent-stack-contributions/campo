@@ -156,6 +156,8 @@ zulip:
   #   enabled: true
   #   moderator_model: claude-lead  # references a key in `models:` bound to a profile
   #   streams: [strategy, architecture]
+  #   allowed_users: [you@example.com]  # required for human pause/stop/wrap up under paperclip ingress
+  #   # paperclip_env_file: ~/.config/campo/delivery.env  # defaults to delivery.env_file
   #   default_mode: handoff
   #   default_min_rounds: 2
   #   default_max_turns: 12

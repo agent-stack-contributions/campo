@@ -21,6 +21,7 @@ from control_plane.discussions.moderator import ModeratorBackend, ModeratorReque
 from control_plane.discussions.prompts import (
     _fallback_synthesis,
     build_decision_log,
+    build_turn_log,
     deserialize_spec,
     deserialize_transcript,
     replay_discussion,
@@ -105,6 +106,11 @@ class RoundtableRunner:
         self._bot_emails = frozenset(
             item.info.zulip_email.lower() for item in participants
         ) | {options.moderator_poster_auth.email.lower()}
+        self._lead_bot_emails = frozenset(
+            item.info.zulip_email.lower()
+            for item in participants
+            if item.info.role == "lead"
+        )
         self._bot_names = tuple(item.info.name for item in participants)
 
     @property
@@ -136,34 +142,24 @@ class RoundtableRunner:
         )
 
     def is_human_message(self, message: dict[str, Any]) -> bool:
-        """Return True when a Zulip message originates from an allowed human."""
+        """Return True only when a message comes from an explicitly allowed human."""
         sender = str(message.get("sender_email") or "").strip().lower()
         if not sender or sender in self._bot_emails or message.get("is_me_message"):
             return False
-        if self.options.human_emails:
-            return sender in self.options.human_emails
-        return True
+        # Fail closed when human_emails is empty so arbitrary non-bot accounts
+        # cannot issue pause/stop/wrap-up overrides or inject transcript lines.
+        return sender in self.options.human_emails
+
+    def is_lead_bot_message(self, message: dict[str, Any]) -> bool:
+        """Return True when a message comes from a configured `lead`-role bot."""
+        sender = str(message.get("sender_email") or "").strip().lower()
+        return bool(sender) and sender in self._lead_bot_emails
 
     def _log_turn(
-        self,
-        did: str,
-        phase: str,
-        speaker_id: str,
-        res: ParticipantTurnResult,
+        self, did: str, phase: str, speaker_id: str, res: ParticipantTurnResult
     ) -> None:
         self.store.append_turn_log(
-            did,
-            {
-                "event": "turn",
-                "phase": phase,
-                "speaker_id": speaker_id,
-                "status": res.status,
-                "run_id": res.run_id,
-                "duration_ms": res.duration_ms,
-                "usage": res.usage,
-                "error": res.error,
-                "timestamp": _utc_now(),
-            },
+            did, build_turn_log(phase, speaker_id, res, _utc_now())
         )
 
     def _ingest_human_updates(self, state: dict[str, Any]) -> str | None:
@@ -216,17 +212,19 @@ class RoundtableRunner:
             str(state["topic"]),
         )
         names = ", ".join(self._participants[p].info.name for p in spec.participants)
-        # Do not advance `last_message_id` on bot posts; only `_ingest_human_updates`
-        # advances the cursor after inspecting intervening messages so a human override
-        # sent while a Hermes turn runs is never skipped over.
-        self._post_moderator(
+        # When started directly (`trigger_message_id` is None), anchor the cursor
+        # at the opener message so historical topic messages (including old `stop`
+        # commands) never hijack the new run. After anchoring, bot replies do not
+        # advance `last_message_id` so mid-turn human overrides are never skipped.
+        opener_id = self._post_moderator(
             stream,
             topic,
-            f"Starting moderated `{spec.mode}` roundtable (participants: {names}, "
+            f"Starting moderated `{spec.mode}` roundtable ({names}, "
             f"min rounds: {spec.min_rounds}, max turns: {spec.max_turns}). "
-            "Phase 1 collects independent opening views before cross-examination. "
-            "Human controls: reply `pause`, `stop`, or `wrap up`.",
+            "Human controls: `pause`, `stop`, or `wrap up`.",
         )
+        if int(state.get("last_message_id") or 0) == 0:
+            state["last_message_id"] = opener_id
         prompt = round_one_prompt(
             stream, topic, str(state["opening_prompt"]), spec.mode
         )
@@ -402,7 +400,13 @@ class RoundtableRunner:
         )
         self._log_turn(did, "synthesis", rt.info.id, res)
         issue_note = ""
-        if spec.issue_ref and self.options.paperclip_poster is not None:
+        if spec.issue_ref and self.options.paperclip_poster is None:
+            issue_note = (
+                f" (Could not cross-post to {spec.issue_ref}: Paperclip owner "
+                "credentials are not configured; set "
+                "zulip.discussions.paperclip_env_file or delivery.env_file.)"
+            )
+        elif spec.issue_ref and self.options.paperclip_poster is not None:
             comment = (
                 f"Roundtable synthesis from Zulip `#{stream} > {topic}`:\n\n{text}"
             )

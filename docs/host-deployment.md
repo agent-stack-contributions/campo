@@ -289,6 +289,8 @@ zulip:
     enabled: true
     moderator_model: claude-sonnet-low
     streams: [strategy, architecture]
+    allowed_users: [you@example.com]
+    # paperclip_env_file: ~/.config/campo/delivery.env  # defaults to delivery.env_file
     default_mode: handoff
     default_min_rounds: 2
     default_max_turns: 12
@@ -298,7 +300,13 @@ zulip:
 
 `./campo host apply` writes a secret-free `runtime.json` (`0600`) and enables a
 `campo-discussions-<host>.service` user systemd unit that watches the configured
-streams. Start a group discussion by posting
+streams. Set `zulip.discussions.streams` explicitly under `ingress: paperclip` (where
+Campo rejects `zulip.streams`). Set `zulip.discussions.allowed_users` to the operator
+email addresses permitted to start discussions and send `pause`, `stop`, or `wrap up`;
+when omitted (and `zulip.allowed_users` is empty), human controls fail closed. Paperclip
+issue cross-posting uses `paperclip_env_file` (falling back to `delivery.env_file` when
+omitted) and prints a warning in Zulip if a topic requests `issue=` without credentials.
+Start a group discussion by posting
 `[roundtable mode=explore min_rounds=2 max_turns=12 participants=Name1,Name2 issue=KEY]`
 in a Zulip topic or by running `./campo discuss start`. Routine topics stay in fast
 `handoff` mode.

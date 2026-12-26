@@ -58,6 +58,17 @@ def doctor_discussions(config: HostConfig) -> list[CheckResult]:
             ),
         )
         checks.append(CheckResult("discussions", "moderator env file", ok, detail, fix))
+    pc_env = disc.paperclip_env_file or config.delivery.env_file
+    if pc_env is not None:
+        for key in ("PAPERCLIP_OWNER_EMAIL", "PAPERCLIP_OWNER_PASSWORD"):
+            ok, detail, fix = check_env_file_key(
+                pc_env,
+                key,
+                fix_hint=f"Add {key}=... to 0600 {pc_env} for Paperclip cross-posting.",
+            )
+            checks.append(
+                CheckResult("discussions", f"paperclip env ({key})", ok, detail, fix)
+            )
     zulip_api = resolve_zulip_api_url(config)
     z_ok, z_detail = _probe_http(
         f"{zulip_api.rstrip('/')}/api/v1/server_settings",
