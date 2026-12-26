@@ -103,9 +103,12 @@ telemetry views.
 
 Campo scrubs known credential shapes and unambiguous literal secrets at the earliest
 boundary it controls so raw keys stay out of model context, transcripts, and chat
-replies. When `agent/redact.py` replaces a value, it logs a warning with the redaction
-category, source (`terminal`, `execute_code`, `file_read`, `code_file`, `secret_file`,
-`egress`, or `tool_output`), and replacement count without repeating the secret itself.
+replies. When `agent/redact.py` replaces values in `redact_sensitive_text`,
+`redact_terminal_output`, `redact_code_output`, or `redact_for_egress`, it logs one
+warning per call with the redaction categories, source (`terminal`, `execute_code`,
+`file_read`, `code_file`, `secret_file`, `egress`, or `tool_output`), and a count (exact
+match counts for code-literal matches plus one per modified pattern pass, including
+terminal diagnostic `repr` masking) without repeating the secret itself.
 
 - **Covered before model input (Hermes):** Hermes runs `agent/redact.py` on output from
   `read_file`, `search_files`, `terminal`, `execute_code`, and Model Context Protocol

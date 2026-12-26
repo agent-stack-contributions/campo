@@ -222,8 +222,45 @@ def test_architecture_docs_cover_redaction_boundaries() -> None:
     assert "search_files" in doc
     assert "terminal" in doc
     assert "execute_code" in doc
+    assert "redact_code_output" in doc
     assert "file_read" in doc
     assert "codex_local" in doc
     assert "claude_local" in doc
-    assert "replacement count" in doc
+    assert "diagnostic `repr` masking" in doc
+    assert "one per modified pattern pass" in doc
     assert "can't intercept those tool outputs" in doc
+
+
+def test_code_literals_placeholder_anchors_and_jwk_not_exempt() -> None:
+    mod = _load_code_literals_module()
+    redact = mod.redact_code_literal_secrets_with_counts
+
+    # Valid full-value placeholders stay intact.
+    for safe in [
+        'password = "<your-password-here>"',
+        'api_key = "${API_KEY}"',
+        'api_key = "{api_key}"',
+        'api_key = "$ENV{API_KEY}"',
+        'password = os.getenv("DB_PASS")',
+    ]:
+        out, counts = redact(safe)
+        assert out == safe, f"unexpectedly redacted safe placeholder: {safe!r}"
+        assert counts == {}
+
+    # Secrets merely starting with placeholder syntax or JSON/JWK objects must be redacted.
+    for leaky in [
+        'password = "<tag>RealS3cr3t!1"',
+        'api_key = "${var}RealS3cr3t!1"',
+        'api_key = "{prefix}RealS3cr3t!1"',
+        'private_key = \'{"kty":"RSA","d":"SuperSecretPrivateKeyExponent123"}\'',
+    ]:
+        out, counts = redact(leaky)
+        assert "RealS3cr3t" not in out, leaky
+        assert "SuperSecretPrivateKeyExponent123" not in out, leaky
+        assert sum(counts.values()) == 1, (leaky, counts)
+
+
+def test_terminal_diagnostic_repr_audit_wiring() -> None:
+    patch = (HERMES_IMAGE / PATCH_NAME).read_text(encoding="utf-8")
+    assert "_extra_audit_counts" in patch
+    assert 'extra_audit = {"diagnostic_repr": 1}' in patch
