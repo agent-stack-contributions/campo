@@ -226,16 +226,11 @@ def delete_old_snapshot(lab: "Sandbox", value: str) -> None:
 def snapshot_before_update(
     lab: "Sandbox", target: dict[str, Any], journal: dict[str, Any]
 ) -> None:
+    """Stop the old sandbox and save the snapshot used for rollback."""
     old = lab.read()
-    if journal["mode"] == "upgrade":
-        archive = upgrade.inputs(lab, target)
-        if archive:
-            journal["bundle"] = str(archive)
-    else:
-        lab.boot(old)
-        # Ubuntu's unattended upgrades can delay shutdown past the snapshot timeout.
-        # A timeout here leaves the old mount in place. Rehearse detach with the
-        # update service enabled, after any active package updates finish.
+    # Ubuntu's unattended upgrades can delay shutdown past the snapshot timeout.
+    # A timeout here leaves the old mount in place. Rehearse detach with the
+    # update service enabled, after any active package updates finish.
     print("Saving a recovery snapshot of the sandbox.", flush=True)
     lab.shutdown_for_snapshot()
     tag = snapshot_tag("campo-" + uuid4().hex)
@@ -424,9 +419,14 @@ def apply(lab: "Sandbox", file: Path, *, keep_failed: bool = False) -> None:
     if retiring:
         runner_memory.require(lab, target)
     with runner_memory.report_removed(lab, retiring):
-        if retiring:
-            runner_vm.destroy(lab, runner_vm.directory(lab), withdraw=False)
-            print("Runner VM retired for this release.")
+        # Stage and preflight the release before retiring the Runner VM. A disk
+        # refusal must leave both the old sandbox and its Runner in place. The
+        # builder and Runner can overlap; watch host memory on the next live upgrade.
+        if mode in SNAPSHOT_MODES:
+            upgrade.prepare_update(lab, target, journal)
+        # Retire while the sandbox is still running so destroy can unregister the
+        # Runner. A failed Runner stop therefore cannot strand a stopped sandbox.
+        runner_memory.retire(lab, retiring)
         if mode in SNAPSHOT_MODES:
             snapshot_before_update(lab, target, journal)
         else:

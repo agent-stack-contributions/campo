@@ -18,6 +18,7 @@ from control_plane.sandbox import (
     runner_vm,
     settings,
     testenv,
+    upgrade,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -407,9 +408,11 @@ def test_apply_retires_runner_vm_only_on_install_and_upgrade(
         lambda _lab, path, *, withdraw: retired.append((path, withdraw)),
     )
     monkeypatch.setattr(runner_memory, "require", lambda *_a: None)
+    monkeypatch.setattr(upgrade, "prepare_update", lambda *_a, **_k: None)
+    monkeypatch.setattr(lifecycle, "snapshot_before_update", lambda *_a, **_k: None)
     monkeypatch.setattr(
         lifecycle,
-        "snapshot_before_update",
+        "activate",
         lambda *_a, **_k: (_ for _ in ()).throw(Stop()),
     )
     monkeypatch.setattr(
