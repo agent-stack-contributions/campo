@@ -9,25 +9,29 @@ useDefault = true
 # use made-up secret-shaped values on purpose, to prove the stream
 # redaction filter hides them. `gitleaks git` scans every branch, so the
 # unmerged CAM-1061 branch trips quality:security#1 for every other pull
-# request. Exempt only the one fake value that a default rule actually
-# matches (the 24-character SECRET on fixture line 17, generic-api-key
-# entropy rule). The fixture's other fake values are deliberately not
-# exempted: "AKIAQ7...2RTD" is 13 characters with dots, so no default
-# rule matches it, and the private-key header is assembled by
-# concatenation, so it never forms a scanned line. Allowlisting either
-# would exempt nothing while a generic header pattern would suppress a
-# real key finding.
+# request. The anchored path below exempts that one fixture file only.
+# (A content-specific regex for the one fake value that a default rule
+# matches is kept alongside it, but run 628 showed the regex alone did
+# not suppress the finding, so the anchored path is what exempts it.)
+# The fixture's other fake values match no default rule and need no
+# entry: "AKIAQ7...2RTD" is 13 characters with dots, and the
+# private-key header is assembled by concatenation, so it never forms
+# a scanned line.
 #
 # This exemption is permanent, not temporary: once CAM-1061 lands, the
-# value stays in git history and history scans keep seeing it. Remove
-# the entry when the fixture stops using that value.
+# values stay in git history and history scans keep seeing them. Remove
+# the path entry when the fixture file is retired or its fake values
+# are reworked to non-matching forms.
 #
 # Before changing this file, run `gitleaks git --redact --no-banner .`
 # (quality:security#1) in a clone fetched with all branches
 # (henrik/cam-1061-stream-redaction included): it must fail without
 # this file and pass with it, and campo/check must be success on the
 # exact head.
-description = "CAM-1061 redaction fixture uses a made-up SECRET on purpose"
+description = "CAM-1061 redaction fixture uses made-up secrets on purpose"
+paths = [
+    '''^tests/test_paperclip_stream_redaction\.py$''',
+]
 regexes = [
     # const SECRET = "Zq9vTr4mWx2pLk8nBd6sHc3f" in the fixture prelude.
     '''Zq9vTr4mWx2pLk8nBd6sHc3f''',
