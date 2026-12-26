@@ -348,8 +348,9 @@ def verify_revoked_lead_repair(tmp_path, monkeypatch, new, load, store):
 
 def test_new_team_two_units_then_patch_adds_repo_actions_keeps_permission(forge):
     """Creation with the two pre-repo.actions units keeps the repo.code
-    permission, and a units_map-only PATCH (as sync_teams sends) adds
-    repo.actions without changing that permission. Unproven until run
+    permission, and a name + units_map PATCH (as sync_teams sends, since
+    EditTeamOption requires name) adds repo.actions without changing
+    that permission. Unproven until run
     against real Forgejo; this test is the evidence for review 772."""
     for role, code in (("developer", "write"), ("reviewer", "read")):
         create = {
@@ -385,7 +386,7 @@ def test_new_team_two_units_then_patch_adds_repo_actions_keeps_permission(forge)
             "owner",
             "PATCH",
             f"/teams/{team['id']}",
-            {"units_map": dict(agent_tokens.UNITS[role])},
+            {"name": team["name"], "units_map": dict(agent_tokens.UNITS[role])},
         )
         assert status == 200, patched
         assert patched["units_map"] == agent_tokens.UNITS[role], patched

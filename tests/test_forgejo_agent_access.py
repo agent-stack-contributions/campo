@@ -51,6 +51,13 @@ class Fixture:
             "2": {"repo.code": "read", "repo.pulls": "write"},
         }
         self.team_patches = []
+        self.team_patch_bodies = []
+        self.team_names = {
+            "1": "fixture-developers",
+            "2": "fixture-reviewers",
+            "3": "fixture-second-developers",
+            "4": "fixture-second-reviewers",
+        }
         self.patch_fail_teams = set()
         # Teams whose PATCH applies but then returns 503 (failed-after-commit).
         self.fail_after_commit_teams = set()
@@ -184,6 +191,13 @@ class Fixture:
         return 404, {}
 
     def _patch_team(self, team, data):
+        # Live Forgejo EditTeamOption requires name; reject nameless or
+        # misnamed PATCHes instead of accepting them like before.
+        if not isinstance(data, dict) or data.get("name") != self.team_names.get(
+            team, f"fixture-team-{team}"
+        ):
+            return 400, {}
+        self.team_patch_bodies.append((team, dict(data)))
         self._patch_attempts[team] = self._patch_attempts.get(team, 0) + 1
         if team in self.patch_fail_teams:
             return 503, {}
@@ -222,6 +236,7 @@ class Fixture:
                     return result
             units = self.team_units.get(team, {})
             return 200, {
+                "name": self.team_names.get(team, f"fixture-team-{team}"),
                 "permission": permission,
                 "includes_all_repositories": self.drift,
                 "can_create_org_repo": False,
@@ -450,6 +465,12 @@ def test_apply_adds_repo_actions_read_only_and_only_once(service):
         ("2", {"repo.code": "read", "repo.pulls": "write", "repo.actions": "read"}),
     ]
     assert fixture.team_units["2"]["repo.code"] == "read"
+    # Every PATCH carried the team's current name: live Forgejo's
+    # EditTeamOption requires it (review 774).
+    assert [(team, body["name"]) for team, body in fixture.team_patch_bodies] == [
+        ("1", "fixture-developers"),
+        ("2", "fixture-reviewers"),
+    ]
     # Already in line: a second apply is a no-op for team units.
     dev.enroll()
     rev.enroll()

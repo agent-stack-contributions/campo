@@ -144,12 +144,15 @@ def _rollback_patched(
             except Refusal:
                 complete = False
                 continue
-            if fresh.get("units_map") != UNITS[role]:
+            if fresh.get("units_map") != UNITS[role] or not fresh.get("name"):
                 complete = False
                 continue
             try:
                 reconciler.forge.call(
-                    "PATCH", path, {"units_map": dict(snapshot)}, ok=(200,)
+                    "PATCH",
+                    path,
+                    {"name": fresh["name"], "units_map": dict(snapshot)},
+                    ok=(200,),
                 )
             except Refusal:
                 # Ambiguous restore: it may have committed before the
@@ -244,10 +247,15 @@ def _apply_repairs(reconciler: "Reconciler") -> list[tuple[str, str, dict[str, A
                     raise Refusal(
                         "Forgejo team does not match approved repository and role"
                     )
+                if not fresh.get("name"):
+                    raise Refusal(f"Forgejo team {path} has no name; cannot PATCH it")
                 snapshot = dict(fresh["units_map"])
                 try:
                     reconciler.forge.call(
-                        "PATCH", path, {"units_map": dict(UNITS[role])}, ok=(200,)
+                        "PATCH",
+                        path,
+                        {"name": fresh["name"], "units_map": dict(UNITS[role])},
+                        ok=(200,),
                     )
                 except Refusal:
                     # Ambiguous failure: Forgejo may have committed the

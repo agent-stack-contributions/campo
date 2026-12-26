@@ -244,3 +244,23 @@ def test_v2_final_sweep_catches_excess_on_already_passed_team(forge_service):  #
     assert fixture.team_units["1"]["repo.actions"] == "read"
     assert fixture.team_units["4"]["repo.actions"] == "read"
     assert not fixture.accounts
+
+
+def test_v2_rollback_restore_patch_carries_team_name(forge_service):  # noqa: F811
+    # Review 774: the rollback restore PATCH must also carry the
+    # required team name, not just units_map.
+    fixture, updated = v2_union_reconciler(forge_service)
+    fixture.patch_fail_teams = {"2"}
+    with pytest.raises(Refusal):
+        updated.enroll()
+    assert fixture.team_patch_bodies
+    assert all(
+        body.get("name") == fixture.team_names.get(team, f"fixture-team-{team}")
+        for team, body in fixture.team_patch_bodies
+    )
+    # Team 1 was applied then restored to its two-unit snapshot.
+    restores = [body for team, body in fixture.team_patch_bodies if team == "1"]
+    assert restores[-1]["units_map"] == {
+        "repo.code": "write",
+        "repo.pulls": "write",
+    }
