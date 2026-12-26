@@ -13,6 +13,7 @@ from control_plane.sandbox import (
     diagnostics,
     install,
     lifecycle,
+    restore,
     settings,
     upgrade,
 )
@@ -62,7 +63,7 @@ def lab(tmp_path, monkeypatch):
     ):
         monkeypatch.setattr(sandbox, name, lambda *args, **kwargs: None)
     monkeypatch.setattr(lifecycle, "shutdown_for_snapshot", lambda _lab: None)
-    monkeypatch.setattr(lifecycle, "shutdown_for_restore", lambda _lab: None)
+    monkeypatch.setattr(restore, "shutdown_for_restore", lambda _lab: None)
     monkeypatch.setattr(sandbox, "instance_status", lambda: "Running")
     monkeypatch.setattr(sandbox, "guest", lambda *args, **kwargs: b"")
     return sandbox
@@ -242,7 +243,7 @@ def test_verification_failure_restores_snapshot_and_can_retry(
     )
     # A restore cancels runs instead of quiescing; record it the same way.
     monkeypatch.setattr(
-        lifecycle, "shutdown_for_restore", lambda _lab: calls.append("shutdown")
+        restore, "shutdown_for_restore", lambda _lab: calls.append("shutdown")
     )
     monkeypatch.setattr(lab, "resume", lambda config: calls.append(config["revision"]))
 
