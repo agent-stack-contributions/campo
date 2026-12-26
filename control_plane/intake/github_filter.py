@@ -103,10 +103,7 @@ def refusal(issue: Any, policy: Policy) -> str | None:
         return "missing_field"
 
 
-def _decide(issue: Any, policy: Policy) -> str | None:
-    number, title, body = issue["number"], issue["title"], issue["body"]
-    if not (type(number) is int and isinstance(title, str) and isinstance(body, str)):
-        return "missing_field"
+def _body_edits(issue: Any, policy: Policy) -> list[Change]:
     edits = [
         Change(
             _time(edit["editedAt"]),
@@ -114,9 +111,21 @@ def _decide(issue: Any, policy: Policy) -> str | None:
         )
         for edit in _nodes(issue["userContentEdits"])
     ]
-    last_edited = issue["lastEditedAt"]
-    if last_edited is not None and not edits:
+    if issue["lastEditedAt"] is not None:
+        latest = _time(issue["lastEditedAt"])
+        if not edits:
+            raise KeyError("userContentEdits")
+        # A latest edit that the history does not list has an unknown editor.
+        if latest not in [edit.at for edit in edits]:
+            edits.append(Change(latest, by_maintainer=False))
+    return edits
+
+
+def _decide(issue: Any, policy: Policy) -> str | None:
+    number, title, body = issue["number"], issue["title"], issue["body"]
+    if not (type(number) is int and isinstance(title, str) and isinstance(body, str)):
         return "missing_field"
+    edits = _body_edits(issue, policy)
     events = _nodes(issue["timelineItems"])
     renames = [
         Change(
@@ -149,10 +158,7 @@ def _decide(issue: Any, policy: Policy) -> str | None:
         if _time(event["createdAt"]) == approved
     ):
         return "label_not_by_maintainer"
-    changed = [change.at for change in changes]
-    if last_edited is not None:
-        changed.append(_time(last_edited))
-    if any(at >= approved for at in changed):
+    if any(change.at >= approved for change in changes):
         return "edited_after_approval"
     # A stranger can edit after the maintainer reads and before the label lands.
     # GitHub does not record what was read, so a recent stranger change refuses.

@@ -29,6 +29,9 @@ MAX_PAGES = 100
 DEFAULT_QUIET_HOURS = 24
 # Never zero: zero would accept a stranger's edit made just before the label.
 MIN_QUIET_HOURS = 1
+# One year. A longer wait only switches the label rule off, and a very large number
+# overflows the date arithmetic.
+MAX_QUIET_HOURS = 8760
 TRIAGE = Path(__file__).with_name("triage.md")
 
 Call = Callable[..., Any]
@@ -78,8 +81,13 @@ def parse_config(data: Any) -> Config:
     paperclip = data.get("paperclip")
     if not isinstance(label, str) or not label.strip():
         raise Refused("bad_config: approval_label is required")
-    if type(quiet) not in (int, float) or not quiet >= MIN_QUIET_HOURS:
-        raise Refused(f"bad_config: quiet_hours must be at least {MIN_QUIET_HOURS}")
+    if type(quiet) not in (int, float) or not (
+        MIN_QUIET_HOURS <= quiet <= MAX_QUIET_HOURS
+    ):
+        raise Refused(
+            "bad_config: quiet_hours must be from "
+            f"{MIN_QUIET_HOURS} to {MAX_QUIET_HOURS}"
+        )
     if not isinstance(repository, str) or not re.fullmatch(
         r"[\w.-]+/[\w.-]+", repository
     ):
@@ -157,8 +165,15 @@ def _save(path: Path, state: dict[str, Any]) -> None:
     temporary.replace(path)
 
 
+def _reply(value: Any, key: str) -> dict[str, Any]:
+    """Return a Paperclip reply that names its `key`, or fail this delivery."""
+    if not isinstance(value, dict) or not isinstance(value.get(key), str):
+        raise TypeError(f"unexpected Paperclip reply: no {key}")
+    return value
+
+
 def _update(paperclip: Call, task: str, fields: dict[str, str]) -> None:
-    current = paperclip(f"/api/issues/{task}")
+    current = _reply(paperclip(f"/api/issues/{task}"), "status")
     change = {
         **fields,
         "comment": "The approved GitHub issue text changed. The description is updated.",
@@ -166,7 +181,7 @@ def _update(paperclip: Call, task: str, fields: dict[str, str]) -> None:
     # A closed or waiting task goes back to the Lead. Running work is left alone.
     if current["status"] in ("done", "cancelled", "blocked"):
         change["status"] = "todo"
-    paperclip(f"/api/issues/{task}", change, "PATCH")
+    _reply(paperclip(f"/api/issues/{task}", change, "PATCH"), "id")
 
 
 def deliver(paperclip: Call, config: Config, issue: Any, state: dict[str, Any]) -> str:
@@ -193,7 +208,8 @@ def deliver(paperclip: Call, config: Config, issue: Any, state: dict[str, Any]) 
         }
         if config.project_id:
             payload["projectId"] = config.project_id
-        created = paperclip(f"/api/companies/{config.company_id}/issues", payload)
+        path = f"/api/companies/{config.company_id}/issues"
+        created = _reply(paperclip(path, payload), "id")
         task, outcome = created["id"], "created"
         # The key may have returned a task made from earlier text.
         if created.get("description") != fields["description"]:

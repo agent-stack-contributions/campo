@@ -24,7 +24,11 @@ before the label lands. GitHub does not record what the maintainer read, so a re
 change by a non-maintainer refuses the label. Wait, read the issue again, then remove
 and apply the label. The limit of this: a maintainer who labels from a page loaded more
 than `quiet_hours` ago can still approve text they did not see. Reload the issue before
-you label it.
+you label it. `quiet_hours` may be from 1 to 8760 (one year): a longer wait would only
+switch the label rule off.
+
+A last-edit time that the edit history does not list counts as a change by a
+non-maintainer.
 
 Anything unclear means no task: an empty maintainer list, an API error, a history too
 long for one page, or a missing field.
@@ -107,5 +111,6 @@ checked against the real service.
       stale approvals dismissed, no force push, no bypass for Apps. Unverified: how
       branch protection treats App reviews.
 - [ ] Before switching on, check on a test issue that `userContentEdits`, `lastEditedAt`
-      and the label and rename events look as the filter expects. Unverified: none of
-      this query has run against real GitHub.
+      and the label and rename events look as the filter expects, and that
+      `lastEditedAt` equals the newest `editedAt` (if not, edited issues are refused).
+      Unverified: none of this query has run against real GitHub.

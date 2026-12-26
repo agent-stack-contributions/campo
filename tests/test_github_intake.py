@@ -78,15 +78,22 @@ class Stand:
 
     def __init__(self):
         self.issues, self.tasks, self.writes = [], {}, []
-        self.reply = None
-        self.status = 200
+        # "graphql" or an HTTP method, to the (status, reply) it gets instead.
+        self.faults = {}
 
     def answer(self, method, path, body):
         if path == "/graphql":
             listing = {"data": {"repository": {"issues": page(self.issues)}}}
-            return self.status, self.reply or listing
+            return self.faults.get("graphql", (200, listing))
         self.writes.append((method, path, body)) if method != "GET" else None
+        if method in self.faults:
+            return self.faults[method]
         if method == "POST":
+            # A repeated idempotency key returns the first task, unchanged.
+            key = body["idempotencyKey"]
+            for made in self.tasks.values():
+                if made["idempotencyKey"] == key:
+                    return 200, made
             task = f"task-{len(self.tasks) + 1}"
             self.tasks[task] = {"id": task, **body}
             return 201, self.tasks[task]
@@ -197,6 +204,14 @@ REFUSED = {
         issue(author=MAINTAINER, lastEditedAt=EARLY),
         "missing_field",
     ),
+    "last edit not in the history, shortly before the label": (
+        approved(edits=[edit(STRANGER)], lastEditedAt="2026-01-10T11:59:00Z"),
+        "edited_shortly_before_approval",
+    ),
+    "last edit of a maintainer issue not in the history": (
+        issue(author=MAINTAINER, edits=[edit(MAINTAINER)], lastEditedAt=LATER),
+        "edited_by_non_maintainer",
+    ),
     "truncated edit history": (
         approved(userContentEdits=page([], more=True)),
         "truncated_history",
@@ -266,11 +281,11 @@ def test_old_stranger_edit_read_by_a_maintainer_is_approved(stand):
 )
 def test_bad_listing_picks_up_nothing(stand, capsys, status, reply, reason):
     stand.issues = [approved()]
-    stand.status, stand.reply = status, reply
+    stand.faults = {"graphql": (status, reply)}
     assert stand.poll() == 1
     assert f"reason={reason}" in capsys.readouterr().err
     assert stand.writes == []
-    stand.status, stand.reply = 200, None
+    stand.faults = {}
     assert stand.poll() == 0
     assert len(stand.tasks) == 1
 
@@ -282,6 +297,9 @@ def test_bad_listing_picks_up_nothing(stand, capsys, status, reply, reason):
         ({"maintainer_ids": None}, "empty_allowlist"),
         ({"maintainer_ids": [MAINTAINER, FILER]}, "bad_config"),
         ({"quiet_hours": 0}, "bad_config"),
+        ({"quiet_hours": float("inf")}, "bad_config"),
+        ({"quiet_hours": float("nan")}, "bad_config"),
+        ({"quiet_hours": 1e12}, "bad_config"),
     ],
 )
 def test_unsafe_settings_pick_up_nothing(stand, capsys, change, reason):
@@ -315,6 +333,48 @@ def test_reapproved_text_updates_the_same_task(stand):
     assert [m for m, _, _ in stand.writes] == ["POST", "PATCH"]
     assert "New answer" in stand.tasks["task-1"]["description"]
     assert stand.tasks["task-1"]["status"] == "todo"
+
+
+@pytest.mark.parametrize("lost", ["PATCH", "state save"])
+def test_failure_after_the_post_converges_to_one_task(stand, tmp_path, lost):
+    state = tmp_path / "s"
+    blocker = state / "github-intake.tmp"
+    # The task is made, but the state is not saved: a directory is in the way.
+    blocker.mkdir(parents=True)
+    stand.issues = [approved()]
+    assert stand.poll() == 1
+    blocker.rmdir()
+    assert not (state / "github-intake.json").exists()
+    stand.issues = [approved(body="New text")]
+    if lost == "PATCH":
+        stand.faults = {"PATCH": (500, {"message": "no"})}
+        assert stand.poll() == 1
+        assert not (state / "github-intake.json").exists()
+        stand.faults = {}
+    else:
+        blocker.mkdir()
+        assert stand.poll() == 1
+        blocker.rmdir()
+    assert stand.poll() == 0
+    assert stand.poll() == 0
+    assert list(stand.tasks) == ["task-1"]
+    assert "New text" in stand.tasks["task-1"]["description"]
+
+
+@pytest.mark.parametrize("reply", [None, [], "no", 1, {}])
+@pytest.mark.parametrize("method", ["POST", "GET", "PATCH"])
+def test_unexpected_paperclip_reply_is_retried(stand, capsys, method, reply):
+    stand.issues = [approved()]
+    if method != "POST":
+        assert stand.poll() == 0
+        stand.issues = [approved(body="New text")]
+    stand.faults = {method: (200, reply)}
+    assert stand.poll() == 1
+    assert "failed reason=paperclip_error" in capsys.readouterr().out
+    stand.faults = {}
+    assert stand.poll() == 0
+    assert list(stand.tasks) == ["task-1"]
+    assert stand.issues[0]["body"] in stand.tasks["task-1"]["description"]
 
 
 def test_issue_text_cannot_leave_its_quote(stand):
