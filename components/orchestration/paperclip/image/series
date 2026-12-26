@@ -27,3 +27,6 @@ paperclip-blocked-wake-dispatch.patch reporting-line
 paperclip-comment-chat-receipt.patch reporting-line
 paperclip-task-activity-index.patch reporting-line
 paperclip-chat-replies-after-waits.patch reporting-line
+paperclip-zulip-proactive-and-finish.patch reporting-line
+paperclip-hermes-full-response.patch reporting-line
+paperclip-zulip-placeholder-ordering.patch reporting-line
