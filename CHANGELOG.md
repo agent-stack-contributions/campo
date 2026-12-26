@@ -45,6 +45,9 @@ The owner must approve the first public release.
 - Run the tests inside the Paperclip patches on every pull request that changes them.
   Before, CI built the image without running them, so a patch that broke Paperclip could
   reach `main`.
+- Fix the Hermes image build, whose result changed when GitHub repacked a Git repository
+  that the image contains. The image checks then failed on every pull request that
+  changed an image.
 - Fix the timers that merge approved pull requests and sync them with Paperclip. They
   could stay idle after `campo sandbox apply` until the next restart of the VM, although
   systemd showed them as active. The timers for the scorecard and for pull request sync
