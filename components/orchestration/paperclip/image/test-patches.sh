@@ -99,6 +99,12 @@ done < "$work/files" > "$work/tests"
 # Paperclip limits its server tests to one worker because a process shares state between
 # files. Separate processes with their own Paperclip home are safe to run side by side.
 export PARTS="$parts"
+# Vitest colors its summary on GitHub even in a file, and the checks below read that text.
+unset FORCE_COLOR
+export NO_COLOR=1
+# The first test in a file also pays for loading the server modules. On a GitHub runner
+# that takes just over the 15 seconds that Paperclip allows for a test, so the command
+# below allows 60. A test that hangs still fails.
 # shellcheck disable=SC2016 # The inner shell expands these.
 xargs -P "${TEST_JOBS:-$(getconf _NPROCESSORS_ONLN)}" -n 1 sh -c '
     name=$(printf %s "$1" | tr -c "[:alnum:]" -)
@@ -107,7 +113,8 @@ xargs -P "${TEST_JOBS:-$(getconf _NPROCESSORS_ONLN)}" -n 1 sh -c '
     run() {
         case $1 in
             *"#"*)
-                # Tests that belong to the other parts count as skipped.
+                # Tests that belong to the other parts count as skipped, so the check
+                # after all runs compares the totals instead.
                 skipped="^ *Test Files .*skipped"
                 node scripts/run-vitest-stable.mjs --mode general --group general-chat \
                     --shard-index "${1##*#}" --shard-count "$PARTS" > "$log" 2>&1 || return 1
@@ -117,7 +124,8 @@ xargs -P "${TEST_JOBS:-$(getconf _NPROCESSORS_ONLN)}" -n 1 sh -c '
                 PAPERCLIP_HOME=$WORK/home/$name \
                     PAPERCLIP_CONFIG=$WORK/home/$name/config.json \
                     PAPERCLIP_INSTANCE_ID=patch-tests \
-                    node_modules/.bin/vitest run "$1" > "$log" 2>&1 || return 1
+                    node_modules/.bin/vitest run --testTimeout=60000 "$1" \
+                    > "$log" 2>&1 || return 1
                 ;;
         esac
         if grep -Eq "$skipped" "$log"; then
@@ -143,4 +151,23 @@ xargs -P "${TEST_JOBS:-$(getconf _NPROCESSORS_ONLN)}" -n 1 sh -c '
     printf "%s %s (%ss)\n" "$result" "$1" "$(($(date +%s) - start))"
     exit "$status"
 ' sh < "$work/tests"
+# Each chat part reports "<passed> passed | <skipped> skipped (<all tests in the file>)".
+# Without skipped or todo tests, the passed tests of all parts add up to the whole file.
+if grep -Fqx "$chat" "$work/files"; then
+    chat_logs=$work/logs/$(printf %s "$chat" | tr -c '[:alnum:]' -)
+    cat "$chat_logs"-[0-9]* | awk '
+        /^ *Tests / {
+            parts++
+            for (i = 2; i <= NF; i++) if ($i ~ /^passed/) passed += $(i - 1)
+            all = $NF
+            gsub(/[()]/, "", all)
+        }
+        END {
+            printf "Chat tests: %d of %d passed in %d parts\n", passed, all, parts
+            exit !(all > 0 && passed == all && parts == ENVIRON["PARTS"])
+        }' || {
+        echo "Skipped tests are not allowed here: $chat" >&2
+        exit 1
+    }
+fi
 printf 'All %s patched test files passed\n' "$(wc -l < "$work/files" | tr -d ' ')"
