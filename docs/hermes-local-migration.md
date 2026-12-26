@@ -14,7 +14,9 @@ lock. Only the owner can waive it.
 
 ## Status
 
-The refusal is not switched on yet. This note describes what it will ask you to do.
+In Campo's `reporting-line` Paperclip image built with this change, every hermes_local run
+and connection test fails with `hermes_local_refused`, whichever Hermes version you have.
+Agents keep failing until you move them.
 
 ## Why hermes_local is refused
 
