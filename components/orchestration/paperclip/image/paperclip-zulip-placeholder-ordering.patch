@@ -2,9 +2,9 @@ diff --git a/server/src/services/chat-channels.ts b/server/src/services/chat-cha
 index 5cb8604..c8e39ca 100644
 --- a/server/src/services/chat-channels.ts
 +++ b/server/src/services/chat-channels.ts
-@@ -2,6 +2,10 @@ import { dueChatAction, nextChatActionAt, SLACK_COMMAND_POST_STALE_MS, SLACK_COM
- import type { ScheduledChatAction } from "./chat-work-notifications.js";
- import { notifyChatDeliveryWork, notifyChatPublicationWork, notifyChatEndpointWork, notifyChatActionWork, notifyChatVerificationWork } from "./chat-work-notifications.js";
+@@ -9,6 +9,10 @@ import {
+   startAgentZulipTopicWithDeps,
+ } from "./zulip/proactive.js";
  import { isSameZulipSite, prepareZulipInventory, verifyZulipCredentials } from "./zulip/credentials.js";
 +import {
 +  isZulipDeleteRejectionError,
