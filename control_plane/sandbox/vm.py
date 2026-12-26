@@ -19,7 +19,10 @@ from control_plane.sandbox.host_command import COMMAND_TIMEOUT, execute
 from control_plane.sandbox.host_command import command as command
 from control_plane.sandbox.preflight import FIRST_BOOT_FREE
 from control_plane.sandbox.release import GUEST, ROOT, revision_directory
-from control_plane.sandbox.update_idle import run_guest
+from control_plane.sandbox.shutdown import (
+    drain_command,
+    shutdown_for_snapshot,
+)
 
 REPO = ROOT
 SANDBOX_NAME = r"[a-z][a-z0-9-]{0,15}"
@@ -340,7 +343,7 @@ class SandboxVM:
         elif self.pending.exists() and not self.state.exists():
             self.finish_guest_boot()
         if status is not None:
-            self._drain_command("resume")
+            drain_command(self, "resume")
 
     def start_lima(self, *args: str) -> None:
         waits = self.install_waits
@@ -382,35 +385,10 @@ class SandboxVM:
         # Use the group for the drain, then restart so future CLI calls use a fresh login.
         self.stale_docker_group = not has_group
         try:
-            self.shutdown_for_snapshot()
+            shutdown_for_snapshot(self)
             self.start_lima(self.name)
         finally:
             self.stale_docker_group = False
-
-    def _drain_command(
-        self, action: str, *args: str, capture_stderr: bool = False
-    ) -> None:
-        run_guest(self, action, *args, capture_stderr=capture_stderr)
-
-    def quiesce(self) -> None:
-        """Wait for all live Paperclip runs to finish, or refuse a planned halt."""
-        if self.drain_options.force:
-            print(
-                "Skipping Paperclip drain (--force); active work may be interrupted.",
-                flush=True,
-            )
-            return
-        try:
-            self._drain_command("drain", str(self.drain_options.timeout))
-        except subprocess.SubprocessError as error:
-            raise RuntimeError(
-                "Paperclip drain not confirmed. Sandbox left running. "
-                "Retry with --drain-timeout or use --force to stop anyway."
-            ) from error
-
-    def shutdown_for_snapshot(self) -> None:
-        self.quiesce()
-        self.poweroff()
 
     def poweroff(self) -> None:
         """Let the guest stop Docker and its services before the VM halts."""
@@ -448,7 +426,7 @@ class SandboxVM:
         if not edits:
             return
         if self.instance_status() == "Running":
-            self.shutdown_for_snapshot()
+            shutdown_for_snapshot(self)
         self.run("edit", "--tty=false", "--set", " | ".join(edits), self.name)
 
     @property

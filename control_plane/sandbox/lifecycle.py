@@ -29,6 +29,7 @@ from control_plane.sandbox.health import (
     endpoint_key,
     fallback_primary,
 )
+from control_plane.sandbox.shutdown import shutdown_for_restore, shutdown_for_snapshot
 
 if TYPE_CHECKING:
     from control_plane.sandbox.cli import Sandbox
@@ -236,7 +237,7 @@ def snapshot_before_update(
     # A timeout here leaves the old mount in place. Rehearse detach with the
     # update service enabled, after any active package updates finish.
     print("Saving a recovery snapshot of the sandbox.", flush=True)
-    lab.shutdown_for_snapshot()
+    shutdown_for_snapshot(lab)
     tag = snapshot_tag("campo-" + uuid4().hex)
     try:
         lab.run("snapshot", "create", lab.name, "--tag", tag)
@@ -470,7 +471,14 @@ def recover_snapshot(lab: "Sandbox", tag: str) -> None:
     old = lab.read()
     raw = lab.read_raw()
     if lab.instance_status() == "Running":
-        lab.shutdown_for_snapshot()
+        # A restore cancels live runs and proceeds even if Paperclip does
+        # not answer; work written since the snapshot is discarded.
+        print(
+            "Restoring the previous snapshot. Live Paperclip runs are "
+            "cancelled and work since the snapshot is discarded.",
+            flush=True,
+        )
+        shutdown_for_restore(lab)
     lab.run("snapshot", "apply", lab.name, "--tag", snapshot_tag(tag))
     # Boot replays the guest's saved container start order before checking ports.
     lab.boot(old, resize=True)

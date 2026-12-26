@@ -4,7 +4,6 @@ import json
 import ssl
 import subprocess
 import time
-from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -15,6 +14,7 @@ from control_plane.sandbox import (
     health,
     lifecycle,
     settings,
+    update_idle,
     vm,
 )
 
@@ -55,7 +55,7 @@ def restoring_sandbox(tmp_path, monkeypatch):
     def guest(*args, **kwargs):
         if args[:3] == ("python3", "-u", "-"):
             assert args[3] == "resume"
-            assert kwargs["data"] == Path(drain_guest.__file__).read_bytes()
+            assert kwargs["data"] == update_idle.guest_payload()
             drain_guest.main(args[3], tmp_path / "paperclip-password")
         else:
             assert args[0] == "cat"

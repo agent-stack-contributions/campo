@@ -31,6 +31,7 @@ from control_plane.sandbox import (
 from control_plane.sandbox.health import check_forwarded
 from control_plane.sandbox.host_command import COMMAND_TIMEOUT
 from control_plane.sandbox.release import GUEST, entrypoint
+from control_plane.sandbox.shutdown import quiesce
 from control_plane.sandbox.vm import SandboxVM, command, lima_mounts
 
 # Snapshot boot starts saved containers directly, including older containers
@@ -379,7 +380,7 @@ class Sandbox(SandboxVM):
     def stop(self) -> None:
         status = self.instance_status()
         if status == "Running":
-            self.quiesce()
+            quiesce(self)
             self.poweroff()
             self.unpublish_access()
         elif status in (None, "Stopped"):

@@ -4,6 +4,11 @@
 
 The owner must approve the first public release.
 
+- `campo sandbox recover` and a failed update's restore now cancel live Paperclip runs
+  and continue, instead of waiting for them or refusing when Paperclip doesn't answer.
+  They wait at most a minute for cancelled runs to stop, then apply the snapshot anyway.
+  The restore still discards work written since the snapshot.
+
 - Add `campo sandbox update NAME FILE`. It shows what applying the sandbox's merged
   Campo work would change, and refuses when a protected file differs from the host
   checkout. It applies the commit after you type its full ID.

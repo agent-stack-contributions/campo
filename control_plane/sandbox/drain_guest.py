@@ -1,6 +1,7 @@
 """Check live Paperclip runs from inside the VM, including older guests.
 
-The host sends this standard-library-only script over Lima stdin. The owner
+The host sends this standard-library-only script over Lima stdin, bundled
+with drain_guest_common.py by update_idle.guest_payload. The owner
 password and its session cookie stay inside the VM.
 """
 
@@ -10,199 +11,41 @@ import re
 import subprocess
 import sys
 import time
-from http import HTTPStatus
-from http.client import HTTPConnection, HTTPException
-from http.cookies import SimpleCookie
+from http.client import HTTPException
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-# Poll slowly enough not to load Paperclip while agents finish writing results.
-POLL_SECONDS = 2
-# A stuck API call must not consume the whole drain window.
-REQUEST_SECONDS = 5
-# Bound local Docker discovery separately, so a wedged daemon cannot stall a stop.
-DOCKER_SECONDS = 10
-# Allow older containers the same shutdown budget as newly deployed Compose stacks.
-STOP_GRACE_SECONDS = 120
-# A zero wait permits one API sweep so we can refuse rather than guess.
-PROBE_SECONDS = 15
-# Better Auth rate-limits POST /api/auth/sign-in/email to 3 requests per 10s.
-SIGN_IN_MAX_ATTEMPTS = 3
-SIGN_IN_DEFAULT_WAIT_SECONDS = 11.0
-SIGN_IN_MAX_WAIT_SECONDS = 15.0
-PROJECT = "label=com.docker.compose.project=campo-sandbox-paperclip"
-# Both halves of a research slot's HAProxy relay carry the slot uid.
-RELAY_PATTERN = r"slot-[0-9]+-relay(-server)?"
-DOCKER_BIN = Path("/usr/bin/docker")
-
-
-class DrainError(RuntimeError):
-    """The host must not halt the guest if it cannot confirm the drain."""
-
-
-class RateLimitError(DrainError):
-    """Raised when Paperclip returns HTTP 429 with an optional Retry-After delay."""
-
-    def __init__(self, message: str, retry_after: float) -> None:
-        super().__init__(message)
-        self.retry_after = retry_after
-
-
-def retry_delay(headers: list[tuple[str, str]]) -> float:
-    lowered = {name.lower(): value for name, value in headers}
-    for name in ("retry-after", "x-retry-after"):
-        raw = lowered.get(name, "").strip()
-        if not raw:
-            continue
-        try:
-            seconds = float(raw)
-        except ValueError:
-            continue
-        if seconds >= 0:
-            return min(seconds, SIGN_IN_MAX_WAIT_SECONDS)
-    return SIGN_IN_DEFAULT_WAIT_SECONDS
-
-
-def docker(*args: str, timeout: int = DOCKER_SECONDS) -> str:
-    return subprocess.check_output(  # noqa: S603 -- fixed Docker commands
-        [str(DOCKER_BIN), *args], text=True, timeout=timeout
-    ).strip()
-
-
-def containers(service: str) -> list[str]:
-    return docker(
-        "ps",
-        "--quiet",
-        "--filter",
-        PROJECT,
-        "--filter",
-        f"label=com.docker.compose.service={service}",
-    ).splitlines()
-
-
-def paperclip_port(server: str) -> int:
-    ports = json.loads(
-        docker("inspect", "--format", "{{json .NetworkSettings.Ports}}", server)
-    )
-    loopback = [
-        int(binding["HostPort"])
-        for bindings in ports.values()
-        for binding in bindings or []
-        if binding["HostIp"] == "127.0.0.1"
-    ]
-    if len(loopback) != 1:
-        raise DrainError("Could not find the Paperclip loopback port.")
-    return loopback[0]
-
-
-class Paperclip:
-    def __init__(self, port: int, deadline: float) -> None:
-        self.port = port
-        self.deadline = deadline
-        self.cookies = SimpleCookie()
-
-    def call(self, path: str, body: dict[str, str] | None = None) -> Any:
-        remaining = self.deadline - time.monotonic()
-        if remaining <= 0:
-            raise TimeoutError
-        client = HTTPConnection(
-            "127.0.0.1", self.port, timeout=min(remaining, REQUEST_SECONDS)
-        )
-        headers = {
-            "Origin": f"http://127.0.0.1:{self.port}",
-            "Content-Type": "application/json",
-            "Cookie": "; ".join(
-                morsel.OutputString(attrs=[]) for morsel in self.cookies.values()
-            ),
-        }
-        try:
-            client.request(
-                "GET" if body is None else "POST",
-                path,
-                None if body is None else json.dumps(body),
-                headers,
-            )
-            with client.getresponse() as response:
-                if not 200 <= response.status < 300:
-                    if response.status == HTTPStatus.TOO_MANY_REQUESTS:
-                        raise RateLimitError(
-                            f"Paperclip returned HTTP {response.status} for {path}.",
-                            retry_delay(response.getheaders()),
-                        )
-                    raise DrainError(
-                        f"Paperclip returned HTTP {response.status} for {path}."
-                    )
-                for name, value in response.getheaders():
-                    if name.lower() == "set-cookie":
-                        self.cookies.load(value)
-                return json.loads(response.read())
-        finally:
-            client.close()
-
-
-# Keep _run_issue_id and _stale_queued_run in sync with
-# control_plane/sandbox/managed_models.py. This file is sent over Lima stdin and
-# cannot import that module; tests/test_sandbox_idle.py checks both copies.
-def _run_issue_id(run: dict[str, Any]) -> str | None:
-    context = run.get("contextSnapshot")
-    context_id = context.get("issueId") if isinstance(context, dict) else None
-    for value in (
-        run.get("issueId"),
-        run.get("nativeIssueId"),
-        context_id,
-        run.get("taskId"),
-        run.get("issueIdentifier"),
-    ):
-        if isinstance(value, str) and value:
-            return value
-    return None
-
-
-def _stale_queued_run(api: Paperclip, run: dict[str, Any]) -> bool:
-    """Only a queued run on a terminal issue is safe to ignore."""
-    if run.get("status") != "queued":
-        return False
-    issue_id = _run_issue_id(run)
-    if issue_id is None:
-        return False
-    encoded_issue_id = quote(issue_id, safe="")
-    try:
-        issue = api.call(f"/api/issues/{encoded_issue_id}")
-    except DrainError as error:
-        run_id = run.get("id") or run.get("runId") or "<unknown>"
-        raise DrainError(
-            "Wait for active Paperclip runs before draining; "
-            f"could not verify run {run_id} issue {issue_id}: {error}"
-        ) from error
-    return isinstance(issue, dict) and issue.get("status") in {"cancelled", "done"}
-
-
-def has_live_runs(api: Paperclip) -> bool:
-    companies = api.call("/api/companies")
-    if not isinstance(companies, list):
-        raise DrainError("Paperclip did not return a company list.")
-    active = False
-    for company in companies:
-        endpoint = f"/api/companies/{quote(company['id'], safe='')}/live-runs"
-        runs = api.call(endpoint)
-        if not isinstance(runs, list):
-            raise DrainError("Paperclip did not return a live-run list.")
-        active_runs = []
-        for run in runs:
-            if not isinstance(run, dict):
-                raise DrainError("Paperclip returned an invalid live run.")
-            if _stale_queued_run(api, run):
-                continue
-            active_runs.append(run)
-            label = {
-                "run": run.get("id", run.get("runId")),
-                "issue": run.get("issueIdentifier") or run.get("issueId"),
-                "agent": run.get("agentName") or run.get("agentId"),
-            }
-            print("Active Paperclip run: " + json.dumps(label))
-        active = active or bool(active_runs)
-    return active
+from control_plane.sandbox.drain_guest_common import (
+    DOCKER_BIN,
+    DOCKER_SECONDS,
+    POLL_SECONDS,
+    PROBE_SECONDS,
+    PROJECT,
+    RELAY_PATTERN,
+    REQUEST_SECONDS,
+    SIGN_IN_MAX_ATTEMPTS,
+    STOP_GRACE_SECONDS,
+    _collect_live_runs,
+    _run_label,
+    containers,
+    docker,
+    paperclip_port,
+)
+from control_plane.sandbox.drain_guest_common import (
+    SIGN_IN_DEFAULT_WAIT_SECONDS as SIGN_IN_DEFAULT_WAIT_SECONDS,
+)
+from control_plane.sandbox.drain_guest_common import (
+    SIGN_IN_MAX_WAIT_SECONDS as SIGN_IN_MAX_WAIT_SECONDS,
+)
+from control_plane.sandbox.drain_guest_common import DrainError as DrainError
+from control_plane.sandbox.drain_guest_common import Paperclip as Paperclip
+from control_plane.sandbox.drain_guest_common import RateLimitError as RateLimitError
+from control_plane.sandbox.drain_guest_common import (
+    collect_live_runs as collect_live_runs,
+)
+from control_plane.sandbox.drain_guest_common import has_live_runs as has_live_runs
+from control_plane.sandbox.drain_guest_common import retry_delay as retry_delay
 
 
 def _saved_team_policy(password_file: Path) -> dict[str, Any] | None:
@@ -319,6 +162,110 @@ def require_active_agents(api: Paperclip, password_file: Path) -> None:
     _require_secretary(api, password_file, agents)
 
 
+def _sign_in(api: Paperclip, login: dict[str, str], deadline: float) -> None:
+    for attempt in range(SIGN_IN_MAX_ATTEMPTS):
+        try:
+            api.call("/api/auth/sign-in/email", login)
+            return
+        except RateLimitError as error:
+            remaining = deadline - time.monotonic()
+            if attempt + 1 >= SIGN_IN_MAX_ATTEMPTS or remaining <= error.retry_after:
+                raise
+            time.sleep(error.retry_after)
+
+
+def _cancel_one(api: Paperclip, run: dict[str, Any], cancelled: set[str]) -> None:
+    run_id = run.get("id") or run.get("runId")
+    if not isinstance(run_id, str) or not run_id or run_id in cancelled:
+        return
+    print("Cancelling live Paperclip run: " + json.dumps(_run_label(run)), flush=True)
+    try:
+        api.call(f"/api/heartbeat-runs/{quote(run_id, safe='')}/cancel", method="POST")
+    except TimeoutError as error:
+        # The request may have reached Paperclip before the client gave up,
+        # so do not claim the cancel failed: the next sweep decides whether
+        # the run is still live. Not marked cancelled, so it is rechecked.
+        print(
+            f"Cancel request for Paperclip run {run_id} timed out after "
+            f"{REQUEST_SECONDS} seconds; the run may have stopped: {error}",
+            flush=True,
+        )
+    except Exception as error:
+        # Not marked cancelled: retry on a later sweep until the deadline.
+        print(f"Could not cancel Paperclip run {run_id}: {error}", flush=True)
+    else:
+        cancelled.add(run_id)
+
+
+def _cancel_deadline_message(
+    *, complete: bool, live: list[dict[str, Any]], cancelled: set[str], wait: int
+) -> str:
+    if not complete:
+        detail = (
+            f"Paperclip did not complete a final live-run check after {wait} seconds"
+        )
+        if cancelled:
+            detail += f" (cancelled {len(cancelled)} run(s))"
+        return detail + "; restoring anyway."
+    return (
+        f"Paperclip still has {len(live)} live run(s) after "
+        f"{wait} seconds; restoring anyway."
+    )
+
+
+def cancel_live_runs(port: int, password_file: Path, timeout: int = 60) -> None:
+    """Best-effort cancel of live runs for a restore; never raises.
+
+    A restore must continue when a run will not stop and when Paperclip
+    does not answer at all, so every Paperclip failure here is reported
+    and swallowed: the host powers the guest off and applies the snapshot
+    regardless.
+    """
+    wait = max(timeout, 1)
+    deadline = time.monotonic() + wait
+    try:
+        api = Paperclip(port, deadline)
+        _sign_in(
+            api,
+            {
+                "email": "owner@example.test",
+                "password": password_file.read_text().strip(),
+            },
+            deadline,
+        )
+        cancelled: set[str] = set()
+        while True:
+            try:
+                live, complete = _collect_live_runs(api, best_effort=True)
+            except Exception as error:
+                # A failed sweep is retried like a failed cancel until
+                # the deadline, instead of ending the whole attempt.
+                live, complete = [], False
+                print(f"Could not list live Paperclip runs: {error}", flush=True)
+            for run in live:
+                _cancel_one(api, run, cancelled)
+            if complete and not live:
+                return
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                print(
+                    _cancel_deadline_message(
+                        complete=complete, live=live, cancelled=cancelled, wait=wait
+                    ),
+                    flush=True,
+                )
+                return
+            time.sleep(min(POLL_SECONDS, remaining))
+    except Exception as error:
+        # Sign-in (or the password file) failed before any sweep: give up
+        # at once, as before. Sweeps inside the loop never reach here.
+        print(
+            f"Paperclip did not answer for run cancellation ({error}); "
+            "restoring without cancelling runs.",
+            flush=True,
+        )
+
+
 def drain(
     port: int, password_file: Path, timeout: int, *, check_agents: bool = False
 ) -> None:
@@ -336,18 +283,7 @@ def drain(
         "password": password_file.read_text().strip(),
     }
     try:
-        for attempt in range(SIGN_IN_MAX_ATTEMPTS):
-            try:
-                api.call("/api/auth/sign-in/email", login)
-                break
-            except RateLimitError as error:
-                remaining = deadline - time.monotonic()
-                if (
-                    attempt + 1 >= SIGN_IN_MAX_ATTEMPTS
-                    or remaining <= error.retry_after
-                ):
-                    raise
-                time.sleep(error.retry_after)
+        _sign_in(api, login, deadline)
         while True:
             active = has_live_runs(api)
             if check_agents:
@@ -448,8 +384,37 @@ def stop_services(marker: Path, server: str) -> None:
         raise
 
 
-def main(action: str, password_file: Path, timeout: int = 0) -> None:
-    os.umask(0o077)
+def _cancel_action(password_file: Path, timeout: int) -> None:
+    """Cancel live runs best-effort; every failure leaves the restore free.
+
+    A leftover stop marker, missing Docker, no running server, or a dead
+    Paperclip all leave the host free to power off and apply the snapshot.
+    """
+    # Deliberately do not resume() a leftover stop marker here: starting
+    # containers (10s per container) before the deadline starts would
+    # exceed the cancel budget and could start work the snapshot then
+    # discards. containers("server") only finds a running server, and
+    # the snapshot replaces the disk, including the marker.
+    try:
+        if not DOCKER_BIN.is_file() or not password_file.is_file():
+            return
+        servers = containers("server")
+        if len(servers) != 1:
+            print(
+                f"Expected one Paperclip server, found {len(servers)}; "
+                "restoring without cancelling runs.",
+                flush=True,
+            )
+            return
+        cancel_live_runs(paperclip_port(servers[0]), password_file, timeout)
+    except Exception as error:
+        print(
+            f"Could not cancel live Paperclip runs ({error}); restoring anyway.",
+            flush=True,
+        )
+
+
+def _drain_action(action: str, password_file: Path, timeout: int) -> None:
     marker = password_file.with_name("quiesced-containers.json")
     try:
         if action == "resume":
@@ -494,6 +459,14 @@ def main(action: str, password_file: Path, timeout: int = 0) -> None:
                 "Could not restart the saved Paperclip containers."
             ) from None
         raise SystemExit("Could not verify that Paperclip has no live runs.") from None
+
+
+def main(action: str, password_file: Path, timeout: int = 0) -> None:
+    os.umask(0o077)
+    if action == "cancel":
+        _cancel_action(password_file, timeout)
+        return
+    _drain_action(action, password_file, timeout)
 
 
 if __name__ == "__main__":

@@ -17,7 +17,7 @@ def lab(tmp_path, monkeypatch):
     sandbox = cli.Sandbox("unused-lima", tmp_path, "campo-test")
     for name in ("boot", "check_ready", "validate_revision", "stage_source", "urls"):
         monkeypatch.setattr(sandbox, name, lambda *args, **kwargs: None)
-    monkeypatch.setattr(sandbox, "shutdown_for_snapshot", lambda: None)
+    monkeypatch.setattr(lifecycle, "shutdown_for_snapshot", lambda _lab: None)
     monkeypatch.setattr(
         "control_plane.sandbox.update_idle.probe", lambda *_args, **_kwargs: None
     )
