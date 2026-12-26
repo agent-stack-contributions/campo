@@ -1,8 +1,10 @@
 """Rollback and post-sync recovery tests for Forgejo agent-access v2."""
 
+import http.client
+
 import pytest
 
-from tests.test_forgejo_agent_access import KEY, Refusal
+from tests.test_forgejo_agent_access import KEY, Api, Refusal
 from tests.test_forgejo_agent_access import service as forge_service  # noqa: F401 -- pytest fixture
 from tests.test_forgejo_agent_access_v2 import v2_union_reconciler
 
@@ -264,3 +266,53 @@ def test_v2_rollback_restore_patch_carries_team_name(forge_service):  # noqa: F8
         "repo.code": "write",
         "repo.pulls": "write",
     }
+
+
+def test_v2_truncated_apply_patch_response_rolls_back(forge_service):  # noqa: F811
+    # Review 785 finding 1: team 2's PATCH commits, then the response
+    # is truncated (IncompleteRead). Api.call must convert it to
+    # Refusal so _apply_repairs rolls teams 1 and 2 back, instead of
+    # leaking HTTPException and leaving both patched.
+    fixture, updated = v2_union_reconciler(forge_service)
+    original = {
+        team: dict(fixture.team_units.get(team, {})) for team in ("1", "2", "3", "4")
+    }
+    fixture.corrupt_patch_attempts = {("2", 1)}
+    with pytest.raises(Refusal, match="could not be completed"):
+        updated.enroll()
+    assert {team: fixture.team_units.get(team, {}) for team in original} == original
+    assert not fixture.accounts
+
+
+def test_v2_truncated_rollback_patch_response_is_confirmed_by_read_back(
+    forge_service,  # noqa: F811
+):
+    # Review 785 finding 1 (rollback): team 2 fails, then team 1's
+    # rollback restore commits but its response is truncated. The
+    # read-back must confirm the snapshot, so the original 503 is
+    # reported and no team is left patched.
+    fixture, updated = v2_union_reconciler(forge_service)
+    original = {
+        team: dict(fixture.team_units.get(team, {})) for team in ("1", "2", "3", "4")
+    }
+    fixture.patch_fail_teams = {"2"}
+    fixture.corrupt_patch_attempts = {("1", 2)}  # attempt 1 = apply, 2 = rollback
+    with pytest.raises(Refusal, match="503"):
+        updated.enroll()
+    assert {team: fixture.team_units.get(team, {}) for team in original} == original
+    assert not fixture.accounts
+
+
+def test_api_call_converts_bad_status_line_to_refusal(forge_service):  # noqa: F811
+    # Review 785 finding 1: a garbled status line is HTTPException,
+    # not OSError/ValueError; it must become Refusal, not leak.
+    _, origin = forge_service
+
+    class GarbledOpener:
+        def open(self, *args, **kwargs):
+            raise http.client.BadStatusLine("garbled status line")
+
+    api = Api(origin, "Authorization", "token synthetic-operator")
+    api.opener = GarbledOpener()
+    with pytest.raises(Refusal, match="could not be completed"):
+        api.call("GET", "/api/v1/teams/1")

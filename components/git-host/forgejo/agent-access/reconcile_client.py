@@ -2,6 +2,7 @@
 
 import base64
 import hmac
+import http.client
 import json
 import os
 from collections.abc import Callable, Iterator
@@ -86,7 +87,12 @@ class Api:
             if error.code in ok:
                 return error.code, None
             raise Refusal(f"{method} request failed (HTTP {error.code})") from None
-        except (OSError, ValueError):
+        except (http.client.HTTPException, OSError, ValueError):
+            # HTTPException covers a dropped/garbled response (for
+            # example IncompleteRead or BadStatusLine) after the server
+            # may have committed the request. Converting it to Refusal
+            # lets callers run their rollback instead of leaking a raw
+            # transport error that skips it.
             raise Refusal(f"{method} request could not be completed") from None
 
     def pages(

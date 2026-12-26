@@ -70,6 +70,10 @@ class Fixture:
         self.get_fail_once_after_patch = set()
         # (team, 1-based PATCH attempt ordinal) -> return 200 without applying.
         self.noop_patch_attempts = set()
+        # (team, attempt) -> apply, then send a truncated body with an
+        # inflated Content-Length (client sees IncompleteRead).
+        self.corrupt_patch_attempts = set()
+        self._corrupt_next_response = False
         # Called (fixture, team) before a team GET response is built, so
         # a test can land a concurrent write between two client GETs.
         self.on_team_get = None
@@ -209,6 +213,8 @@ class Fixture:
             and (team, self._patch_attempts[team]) not in self.noop_patch_attempts
         ):
             self.team_units[team] = dict(data["units_map"])
+            if (team, self._patch_attempts[team]) in self.corrupt_patch_attempts:
+                self._corrupt_next_response = True
         if team in self.fail_after_commit_teams:
             # The write landed, but the caller sees a 503.
             return 503, {}
@@ -307,10 +313,18 @@ def service():
             status, response = fixture.request(
                 self.command, self.path, json.loads(raw) if raw else None, self.headers
             )
+            body = json.dumps(response).encode() if response is not None else b""
+            if fixture._corrupt_next_response:
+                fixture._corrupt_next_response = False
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(body) * 2 + 10))
+                self.end_headers()
+                self.wfile.write(body[: len(body) // 2])
+                self.close_connection = True
+                return
             self.send_response(status)
             self.end_headers()
-            if response is not None:
-                self.wfile.write(json.dumps(response).encode())
+            self.wfile.write(body)
 
         do_GET = do_POST = do_PUT = do_DELETE = do_PATCH = dispatch
 
