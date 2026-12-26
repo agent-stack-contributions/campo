@@ -29,7 +29,12 @@ from control_plane.sandbox.health import (
     endpoint_key,
     fallback_primary,
 )
-from control_plane.sandbox.shutdown import shutdown_for_restore, shutdown_for_snapshot
+from control_plane.sandbox.restore import SNAPSHOT_MODES as SNAPSHOT_MODES
+from control_plane.sandbox.restore import clear_completed as clear_completed
+from control_plane.sandbox.restore import recover as recover
+from control_plane.sandbox.restore import recover_snapshot as recover_snapshot
+from control_plane.sandbox.restore import snapshot_tag as snapshot_tag
+from control_plane.sandbox.shutdown import shutdown_for_snapshot
 
 if TYPE_CHECKING:
     from control_plane.sandbox.cli import Sandbox
@@ -201,13 +206,6 @@ UPGRADE_ERRORS = (
     KeyError,
     subprocess.SubprocessError,
 )
-SNAPSHOT_MODES = {"upgrade", "vault"}
-
-
-def snapshot_tag(value: str) -> str:
-    if not re.fullmatch(r"campo-[0-9a-f]{32}", value):
-        raise ValueError("Invalid Campo upgrade snapshot name.")
-    return value
 
 
 def delete_old_snapshot(lab: "Sandbox", value: str) -> None:
@@ -457,52 +455,3 @@ def apply(
         tidy.after_apply(lab, target, journal.get("bundle"))
         print_apply_result(lab, target, mode)
     runner_memory.restore(lab, target)
-
-
-def clear_completed(lab: "Sandbox") -> None:
-    # A process can exit after the atomic state publish but before journal removal.
-    if lab.state.exists() and lab.pending.exists():
-        pending = json.loads(lab.pending.read_text())
-        if pending.get("publish_ready") and pending["target"] == lab.read():
-            lab.pending.unlink()
-
-
-def recover_snapshot(lab: "Sandbox", tag: str) -> None:
-    old = lab.read()
-    raw = lab.read_raw()
-    if lab.instance_status() == "Running":
-        # A restore cancels live runs and proceeds even if Paperclip does
-        # not answer; work written since the snapshot is discarded.
-        print(
-            "Restoring the previous snapshot. Live Paperclip runs are "
-            "cancelled and work since the snapshot is discarded.",
-            flush=True,
-        )
-        shutdown_for_restore(lab)
-    lab.run("snapshot", "apply", lab.name, "--tag", snapshot_tag(tag))
-    # Boot replays the guest's saved container start order before checking ports.
-    lab.boot(old, resize=True)
-    lab.resume(old)
-    lab.check_ready(old, restoring=True)
-    if old.get("access"):
-        lab.publish_access(old)
-    # A recovery is not an apply: keep the saved layout until one succeeds.
-    settings.atomic_json(lab.state, raw | {"recovery_snapshot": tag})
-    lab.pending.unlink()
-
-
-def recover(lab: "Sandbox") -> None:
-    clear_completed(lab)
-    if not lab.state.exists() or not lab.pending.exists():
-        raise RuntimeError("No interrupted update to recover.")
-    pending = json.loads(lab.pending.read_text())
-    if pending["mode"] not in SNAPSHOT_MODES:
-        raise RuntimeError(
-            "This was not an upgrade. Retry apply with the reviewed YAML."
-        )
-    if not pending.get("snapshot"):
-        raise RuntimeError(
-            "Use the Campo version that started this upgrade to restore its backup."
-        )
-    recover_snapshot(lab, pending["snapshot"])
-    lab.urls()
