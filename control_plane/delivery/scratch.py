@@ -9,12 +9,15 @@ A copy is removed only when all of these hold:
 * its name ties it to a pull request number;
 * Forgejo reports that pull request as merged (``merged is True`` -- a
   closed-but-unmerged pull request does not qualify);
-* it is not in use: no ``.campo-in-use`` marker, and, when it is a git
-  checkout, no uncommitted changes.
+* it is not in use: no ``.campo-in-use`` marker, and every git checkout
+  under it -- at the top level or nested below the copy -- proves that
+  each local branch tip, HEAD (including a detached HEAD) and the stash
+  is already published, in the merged pull request's head commit or in
+  a remote ref, with no uncommitted changes.
 
 Every doubt keeps the copy: an unknown pull-request state, a failed lookup,
-a symlink, a name outside the pattern, or git that cannot prove the checkout
-is clean. Deletion itself is therefore never guessed at.
+a symlink, a name outside the pattern, or git that cannot prove a checkout
+is clean and fully published. Deletion itself is therefore never guessed at.
 """
 
 import argparse
@@ -65,43 +68,173 @@ def pull_number(name: str) -> int | None:
     return number if number > 0 else None
 
 
-def _in_use(path: Path) -> str | None:
-    """Why a copy is in use, or None when nothing says it is."""
-    if (path / IN_USE).exists():
-        return f"marked in use by {IN_USE}"
+def _git(path: Path, *args: str) -> subprocess.CompletedProcess[str] | None:
+    """Run one fixed git command, returning None when it cannot run at all."""
     git = shutil.which("git")
-    if (path / ".git").exists():
-        if git is None:
-            return "git is not installed, so cleanliness is unproven"
-        try:
-            done = subprocess.run(  # noqa: S603 -- fixed git command on a local path
-                [git, "-C", str(path), "status", "--porcelain"],
-                capture_output=True,
-                text=True,
-                timeout=10,
-                check=False,
-            )
-        except (OSError, subprocess.SubprocessError):
-            return "git status could not run, so cleanliness is unproven"
-        if done.returncode != 0:
-            return "git status failed, so cleanliness is unproven"
-        if done.stdout.strip():
-            return "uncommitted changes in the checkout"
+    if git is None:
+        return None
+    try:
+        return subprocess.run(  # noqa: S603 -- fixed git command on a local path
+            [git, "-C", str(path), *args],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _published(path: Path, sha: str, published: list[str]) -> str | None:
+    """None when `sha` is, or is an ancestor of, a published commit."""
+    if sha in published:
+        return None
+    for candidate in published:
+        done = _git(path, "merge-base", "--is-ancestor", sha, candidate)
+        if done is None or done.returncode not in (0, 1):
+            return "git could not prove a commit is published, so it is unproven"
+        if done.returncode == 0:
+            return None
+    return f"commit {sha} is not published in the merged head or a remote ref"
+
+
+def _dirty_or_stash(path: Path) -> str | None:
+    """Why cleanliness or the stash is unproven, or None when both are clear."""
+    done = _git(path, "status", "--porcelain")
+    if done is None:
+        return "git status could not run, so cleanliness is unproven"
+    if done.returncode != 0:
+        return "git status failed, so cleanliness is unproven"
+    if done.stdout.strip():
+        return "uncommitted changes in the checkout"
+    done = _git(path, "stash", "list")
+    if done is None:
+        return "git stash list could not run, so the stash is unproven"
+    if done.returncode != 0:
+        return "git stash list failed, so the stash is unproven"
+    if done.stdout.strip():
+        return "the checkout has stash entries that are not proven published"
     return None
 
 
-def _merged(fetch: Fetch, slug: str, number: int) -> tuple[bool, str]:
+def _published_shas(
+    path: Path, head_sha: str | None
+) -> tuple[list[str] | None, str | None]:
+    """Remote-ref shas plus the merged head, or a keep reason on doubt."""
+    done = _git(path, "for-each-ref", "--format=%(objectname)", "refs/remotes")
+    if done is None:
+        return None, "git for-each-ref could not run, so remote refs are unproven"
+    if done.returncode != 0:
+        return None, "git for-each-ref failed, so remote refs are unproven"
+    published = [line.strip() for line in done.stdout.splitlines() if line.strip()]
+    if head_sha:
+        published.append(head_sha)
+    return published, None
+
+
+def _check_refs(path: Path, published: list[str]) -> str | None:
+    """Why a local branch or HEAD is unpublished, or None when all are."""
+    done = _git(path, "for-each-ref", "--format=%(objectname)", "refs/heads")
+    if done is None:
+        return "git for-each-ref could not run, so local branches are unproven"
+    if done.returncode != 0:
+        return "git for-each-ref failed, so local branches are unproven"
+    for line in done.stdout.splitlines():
+        if line.strip():
+            reason = _published(path, line.strip(), published)
+            if reason:
+                return reason
+    done = _git(path, "rev-parse", "--verify", "-q", "HEAD")
+    if done is None:
+        return "git rev-parse could not run, so HEAD is unproven"
+    if done.returncode == 0:
+        return _published(path, done.stdout.strip(), published)
+    # A symbolic HEAD that does not resolve yet is an unborn branch: no
+    # commit exists there. Anything else failing to resolve is doubt.
+    sym = _git(path, "symbolic-ref", "-q", "HEAD")
+    if sym is None or sym.returncode != 0:
+        return "HEAD could not be resolved or proven published"
+    return None
+
+
+def _check_checkout(path: Path, head_sha: str | None) -> str | None:
+    """Why this one checkout must be kept, or None when git proves it safe."""
+    reason = _dirty_or_stash(path)
+    if reason:
+        return reason
+    published, reason = _published_shas(path, head_sha)
+    if reason or published is None:
+        return reason
+    return _check_refs(path, published)
+
+
+def _find_checkouts(root: Path) -> tuple[list[Path], bool]:
+    """Every checkout under `root`, without following symlinks.
+
+    Returns the checkout directories and whether any ``.git`` entry is a
+    symlink, which is doubt in its own right. ``.git`` interiors are
+    never descended into.
+    """
+    checkouts: list[Path] = []
+    symlinked_git = False
+    stack = [root]
+    while stack:
+        current = stack.pop()
+        try:
+            entries = list(current.iterdir())
+        except OSError:
+            continue
+        for entry in entries:
+            if entry.name == ".git":
+                if entry.is_symlink():
+                    symlinked_git = True
+                checkouts.append(current)
+            elif entry.is_dir() and not entry.is_symlink():
+                stack.append(entry)
+    return checkouts, symlinked_git
+
+
+def _unpublished(path: Path, head_sha: str | None) -> str | None:
+    """Why any git checkout under `path` must be kept, or None when safe."""
+    checkouts, symlinked_git = _find_checkouts(path)
+    if not checkouts:
+        return None
+    if symlinked_git:
+        return "a .git entry is a symlink, so the checkout is unproven"
+    if shutil.which("git") is None:
+        return "git is not installed, so the checkout is unproven"
+    for checkout in checkouts:
+        reason = _check_checkout(checkout, head_sha)
+        if reason:
+            return reason
+    return None
+
+
+def _in_use(path: Path) -> str | None:
+    """Why a copy is in use, before any pull-request lookup, or None."""
+    if (path / IN_USE).exists():
+        return f"marked in use by {IN_USE}"
+    return None
+
+
+def _merged(fetch: Fetch, slug: str, number: int) -> tuple[bool, str, str | None]:
     """Whether Forgejo reports this pull request merged, failing closed."""
     try:
         row = fetch(f"/repos/{slug}/pulls/{number}")
     except (RuntimeError, OSError, ValueError, KeyError, TypeError) as error:
-        return False, f"could not verify pull request #{number}: {error}"
+        return False, f"could not verify pull request #{number}: {error}", None
     if not isinstance(row, dict):
-        return False, f"unexpected reply for pull request #{number}"
+        return False, f"unexpected reply for pull request #{number}", None
     if row.get("merged") is True:
-        return True, f"pull request #{number} is merged"
+        head = row.get("head") or {}
+        sha = head.get("sha") if isinstance(head, dict) else None
+        return (
+            True,
+            f"pull request #{number} is merged",
+            sha if isinstance(sha, str) and sha else None,
+        )
     state = row.get("state")
-    return False, f"pull request #{number} is {state!r}, not merged"
+    return False, f"pull request #{number} is {state!r}, not merged", None
 
 
 def _remove(path: Path, number: int, *, apply: bool) -> Outcome:
@@ -162,9 +295,13 @@ def sweep(
         if busy:
             outcomes.append(Outcome(str(child), number, "kept", busy))
             continue
-        merged, reason = _merged(fetch, slug, number)
+        merged, reason, head_sha = _merged(fetch, slug, number)
         if not merged:
             outcomes.append(Outcome(str(child), number, "kept", reason))
+            continue
+        unpublished = _unpublished(child, head_sha)
+        if unpublished:
+            outcomes.append(Outcome(str(child), number, "kept", unpublished))
             continue
         outcomes.append(_remove(child, number, apply=apply))
     return outcomes

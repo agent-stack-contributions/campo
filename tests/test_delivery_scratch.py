@@ -43,6 +43,30 @@ def git(directory, *args):
     )
 
 
+def git_out(directory, *args):
+    binary = shutil.which("git")
+    assert binary is not None
+    done = subprocess.run(  # noqa: S603 -- fixed git fixture command
+        [binary, *args], cwd=directory, check=True, capture_output=True, text=True
+    )
+    return done.stdout.strip()
+
+
+def commit(directory, filename, text, message):
+    git(directory, "config", "user.name", "Test")
+    git(directory, "config", "user.email", "test@example.com")
+    (directory / filename).write_text(text)
+    git(directory, "add", filename)
+    git(directory, "commit", "-qm", message)
+    return git_out(directory, "rev-parse", "HEAD")
+
+
+def merged_fetch(number, head_sha):
+    return fake_fetch(
+        {number: {"state": "closed", "merged": True, "head": {"sha": head_sha}}}
+    )
+
+
 def test_pull_number_only_accepts_pr_names():
     assert scratch.pull_number("pr-42") == 42
     assert scratch.pull_number("pr-42-review") == 42
@@ -238,3 +262,146 @@ def test_merge_run_removes_only_the_merged_pull_requests_copy(tmp_path, monkeypa
     assert result[f"PR-7@{HEAD}:scratch"] == "removed 1 scratch copy/copies"
     assert not (tmp_path / "pr-7").exists()
     assert (tmp_path / "pr-8").exists()
+
+
+def test_unpushed_commit_is_kept_but_published_head_is_removed(tmp_path):
+    unpublished = make(tmp_path, "pr-20")
+    git(unpublished, "init", "-q")
+    base = commit(unpublished, "a.txt", "one\n", "one")
+    tip = commit(unpublished, "b.txt", "two\n", "two")
+    published = make(tmp_path, "pr-21")
+    git(published, "init", "-q")
+    head = commit(published, "a.txt", "one\n", "one")
+    outcomes = scratch.sweep(
+        tmp_path,
+        fetch=fake_fetch(
+            {
+                20: {
+                    "state": "closed",
+                    "merged": True,
+                    "head": {"sha": base},  # only the ancestor is published
+                },
+                21: {
+                    "state": "closed",
+                    "merged": True,
+                    "head": {"sha": head},
+                },
+            }
+        ),
+        slug=SLUG,
+        apply=True,
+    )
+    assert unpublished.exists()  # clean, but its only commit was never published
+    assert not published.exists()
+    by_number = {outcome.number: outcome for outcome in outcomes}
+    assert by_number[20].action == "kept"
+    assert "not published" in by_number[20].reason
+    assert by_number[21].action == "removed"
+    assert tip != base
+
+
+def test_branch_published_only_via_a_remote_ref_is_removed(tmp_path):
+    remote = tmp_path / "origin.git"
+    git(tmp_path, "init", "-q", "--bare", str(remote))
+    checkout = make(tmp_path, "pr-22")
+    git(checkout, "init", "-q")
+    commit(checkout, "a.txt", "one\n", "one")
+    git(checkout, "remote", "add", "origin", str(remote))
+    git(checkout, "push", "-q", "origin", "HEAD:main")
+    git(checkout, "fetch", "-q", "origin")
+    outcomes = scratch.sweep(
+        tmp_path,
+        fetch=merged_fetch(22, "0" * 40),  # head sha alone does not publish it
+        slug=SLUG,
+        apply=True,
+    )
+    assert not checkout.exists()
+    by_number = {outcome.number: outcome for outcome in outcomes}
+    assert by_number[22].action == "removed"
+
+
+def test_unpublished_branch_other_than_head_is_kept(tmp_path):
+    checkout = make(tmp_path, "pr-23")
+    git(checkout, "init", "-q")
+    head = commit(checkout, "a.txt", "one\n", "one")
+    git(checkout, "checkout", "-qb", "side")
+    commit(checkout, "b.txt", "side\n", "side")
+    git(checkout, "checkout", "-q", "master")
+    outcomes = scratch.sweep(
+        tmp_path, fetch=merged_fetch(23, head), slug=SLUG, apply=True
+    )
+    assert checkout.exists()
+    assert outcomes[0].action == "kept"
+    assert "not published" in outcomes[0].reason
+
+
+def test_detached_head_is_checked(tmp_path):
+    unpushed = make(tmp_path, "pr-24")
+    git(unpushed, "init", "-q")
+    first = commit(unpushed, "a.txt", "one\n", "one")
+    commit(unpushed, "b.txt", "two\n", "two")
+    git(unpushed, "checkout", "-q", "--detach", "HEAD")
+    published = make(tmp_path, "pr-25")
+    git(published, "init", "-q")
+    head = commit(published, "a.txt", "one\n", "one")
+    git(published, "checkout", "-q", "--detach", "HEAD")
+    outcomes = scratch.sweep(
+        tmp_path,
+        fetch=fake_fetch(
+            {
+                24: {"state": "closed", "merged": True, "head": {"sha": first}},
+                25: {"state": "closed", "merged": True, "head": {"sha": head}},
+            }
+        ),
+        slug=SLUG,
+        apply=True,
+    )
+    assert unpushed.exists()
+    assert not published.exists()
+    by_number = {outcome.number: outcome for outcome in outcomes}
+    assert by_number[24].action == "kept"
+    assert "not published" in by_number[24].reason
+
+
+def test_stash_is_kept_even_when_every_branch_is_published(tmp_path):
+    checkout = make(tmp_path, "pr-26")
+    git(checkout, "init", "-q")
+    head = commit(checkout, "a.txt", "one\n", "one")
+    (checkout / "a.txt").write_text("work in progress\n")
+    git(checkout, "stash", "-qm", "wip")
+    assert git_out(checkout, "status", "--porcelain") == ""
+    outcomes = scratch.sweep(
+        tmp_path, fetch=merged_fetch(26, head), slug=SLUG, apply=True
+    )
+    assert checkout.exists()
+    assert outcomes[0].action == "kept"
+    assert "stash" in outcomes[0].reason
+
+
+def test_nested_checkout_with_unpushed_commit_is_kept(tmp_path):
+    outer = make(tmp_path, "pr-27")
+    nested = outer / "inner"
+    nested.mkdir()
+    git(nested, "init", "-q")
+    base = commit(nested, "a.txt", "one\n", "one")
+    commit(nested, "b.txt", "two\n", "two")
+    outcomes = scratch.sweep(
+        tmp_path, fetch=merged_fetch(27, base), slug=SLUG, apply=True
+    )
+    assert outer.exists()
+    assert nested.exists()
+    assert outcomes[0].action == "kept"
+    assert "not published" in outcomes[0].reason
+
+
+def test_nested_checkout_fully_published_is_removed_with_its_parent(tmp_path):
+    outer = make(tmp_path, "pr-28")
+    nested = outer / "inner"
+    nested.mkdir()
+    git(nested, "init", "-q")
+    head = commit(nested, "a.txt", "one\n", "one")
+    outcomes = scratch.sweep(
+        tmp_path, fetch=merged_fetch(28, head), slug=SLUG, apply=True
+    )
+    assert not outer.exists()
+    assert outcomes[0].action == "removed"
