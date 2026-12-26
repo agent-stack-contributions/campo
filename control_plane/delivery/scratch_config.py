@@ -2,17 +2,14 @@
 
 A copy's config may define filters, fsmonitor, hooks or includes
 that execute programs, and those programs can read a token from a
-parent process's /proc environ even when git itself is given a
-clean environment. So config is allowlisted before any git
-command runs on the checkout.
+parent process's /proc environ even with a clean git environment.
+So config is allowlisted before any git command runs on it.
 
 Parsing is done by git itself, not by hand: `git config --file
-<path> --no-includes --list -z` run from a fresh directory
-outside the copy. Hand-parsing (for example splitlines(), which
-also splits on U+2028 and form feed while git splits only on
-newline) disagreed with git and let a `clean` driver hide under
-a fake section. Listing one named file with --no-includes runs
-no filters, hooks or includes and reads no other config file.
+<path> --no-includes --list -z` from a fresh directory outside
+the copy. Hand-parsing (splitlines() also splits on U+2028/form
+feed; git splits only on newline) disagreed with git and hid a
+`clean` driver. Listing one named file runs no filters/hooks.
 """
 
 import os
@@ -30,7 +27,6 @@ def _run_git(
     cwd: Path | None = None,
 ) -> subprocess.CompletedProcess[str] | None:
     """One git invocation with `target` (--git-dir/--work-tree) set.
-
     `cwd` is the audited checkout, so work-tree commands (ls-files,
     status) see the whole checkout, not just a subdirectory of the
     caller's working directory.
@@ -74,9 +70,11 @@ def _run_git(
 
 def _git(path: Path, *args: str) -> subprocess.CompletedProcess[str] | None:
     """Run one fixed git command, None when it cannot run at all.
-
     Run _config_audit first: overrides, a token-free env and the 10s
     timeout do not stop copy-controlled programs; expiry keeps the copy.
+    Before raising it, time worst-case local git calls (status,
+    for-each-ref) on a large checkout; before lowering it, verify
+    slow-disk timings still finish, since expiry only keeps the copy.
 
     The audited git directory is passed explicitly (--git-dir, and
     --work-tree for non-bare checkouts) instead of letting git discover
@@ -237,15 +235,15 @@ def _config_key_allowed(section: str, subsection: str | None, key: str) -> bool:
 
 def _git_config_entries(path: Path) -> list[str] | str:
     """Keys in one config file, via git's own parser, or a keep reason.
-
     Runs outside the copy in a fresh temporary directory with a
     token-free environment and --no-includes, so listing the file
     cannot execute copy-controlled programs or read other files.
-
     timeout=10 bounds one parser call on an untrusted file: a local
     ``git config --list`` finishes in well under a second, and a
     hang past 10s raises TimeoutExpired, which the caller treats
-    as unproven and keeps the copy.
+    as unproven and keeps the copy. Before raising it, time
+    ``git config --list`` on the largest config seen; before
+    lowering it, verify large/malformed configs still parse.
     """
     git = shutil.which("git")
     if git is None:

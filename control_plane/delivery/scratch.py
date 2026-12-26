@@ -1,8 +1,6 @@
 """Remove per-pull-request scratch copies once that pull request merges.
-
-A ``pr-<number>`` copy is removed only when Forgejo reports it merged
-and every git checkout proves all local refs, HEAD and the stash are
-published. Every doubt keeps the copy.
+A ``pr-<number>`` copy needs a merged PR and every checkout proving
+refs, HEAD and stash published; every doubt keeps the copy.
 """
 
 import argparse
@@ -219,16 +217,32 @@ def _linked_worktree_reason(path: Path) -> str | None:
     return None
 
 
-def _grafts_reason(path: Path) -> str | None:
-    """Why an info/grafts file keeps this checkout, or None.
-
-    A grafts file rewrites parentage, so ancestry no longer proves publication.
+def _state_file_reason(path: Path) -> str | None:
+    """Why grafts or an in-progress operation keeps this checkout, or None.
+    Grafts rewrite parentage; markers hold work status/stash miss (e.g. autostash).
     """
     if (located := _gitdir_and_common(path)) is None:
         return "could not locate the checkout's git directory, so it is unproven"
     gitdir, common = located
-    if any((d / "info" / "grafts").exists() for d in (gitdir, common)):
-        return "checkout has an info/grafts file, so ancestry is unproven"
+    markers = (
+        "rebase-merge",
+        "rebase-apply",
+        "sequencer",
+        "MERGE_HEAD",
+        "MERGE_AUTOSTASH",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+    )
+    for base in (gitdir, common):
+        try:
+            if (base / "info" / "grafts").exists():
+                return "checkout has an info/grafts file, so ancestry is unproven"
+            for marker in markers:
+                entry = base / marker
+                if entry.is_symlink() or entry.exists():
+                    return f"checkout has in-progress operation state {marker}"
+        except OSError:
+            return "could not inspect the checkout's git directory, so it is unproven"
     return None
 
 
@@ -240,24 +254,20 @@ def _bare_or_dirty(path: Path) -> str | None:
     if bare.stdout.strip() == "false":
         return _dirty_or_stash(path)
     if bare.stdout.strip() == "true":
-        # Bare (incl. .git with core.bare=true): no worktree to prove,
-        # loose files/nested checkouts may hide inside. Keep.
+        # Bare (incl. core.bare=true): loose/nested work may hide inside.
         return "bare repository, so its contents are unproven"
     return "git did not prove whether the checkout is bare"
 
 
 def _check_checkout(path: Path, head_sha: str | None) -> str | None:
     """Why this one checkout must be kept, or None when git proves it safe."""
-    reason = _config_audit(path)
-    if reason:
-        return reason
-    reason = _submodule_reason(path)
-    if reason:
-        return reason
-    reason = _grafts_reason(path) or _bare_or_dirty(path)
-    if reason:
-        return reason
-    reason = _linked_worktree_reason(path)
+    reason = (
+        _config_audit(path)
+        or _submodule_reason(path)
+        or _state_file_reason(path)
+        or _bare_or_dirty(path)
+        or _linked_worktree_reason(path)
+    )
     if reason:
         return reason
     published, reason = _published_shas(path, head_sha)
@@ -268,10 +278,8 @@ def _check_checkout(path: Path, head_sha: str | None) -> str | None:
 
 def _find_checkouts(root: Path) -> tuple[list[Path], bool, bool]:
     """Every checkout under `root`, without following symlinks.
-
-    Returns (checkouts, symlinked ``.git``, traversal error); neither
-    ``.git`` interiors nor bare repos are descended into, and a
-    traversal error fails closed, keeping the copy.
+    Returns (checkouts, symlinked ``.git``, traversal error); no descent
+    into ``.git`` interiors or bare repos; traversal errors fail closed.
     """
     checkouts: list[Path] = []
     symlinked_git = False
@@ -323,9 +331,7 @@ def _unpublished(path: Path, head_sha: str | None) -> str | None:
 
 def _in_use(path: Path) -> str | None:
     """Why a copy is in use, before any pull-request lookup, or None."""
-    if (path / IN_USE).exists():
-        return f"marked in use by {IN_USE}"
-    return None
+    return f"marked in use by {IN_USE}" if (path / IN_USE).exists() else None
 
 
 def _merged(fetch: Fetch, slug: str, number: int) -> tuple[bool, str, str | None]:
@@ -374,17 +380,14 @@ def sweep(
     apply: bool = False,
 ) -> list[Outcome]:
     """Judge every direct child of `root`; delete only merged, idle copies.
-
     Dry-run unless `apply`; `numbers` limits which PRs are considered.
     """
     if root.is_symlink() or not root.is_dir():
         raise ValueError(f"scratch root {root} is not a directory")
-    # Resolve once: a relative root would make the config audit's
-    # --file paths relative to its neutral cwd and fail safe on
-    # every copy, so the CLI would remove nothing.
+    # Resolve once: a relative root makes config-audit --file paths
+    # relative to its neutral cwd and fails safe on every copy.
     root = root.resolve()
     wanted = None if numbers is None else set(numbers)
-    resolved_root = root.resolve()
     outcomes: list[Outcome] = []
     for child in sorted(root.iterdir(), key=lambda entry: entry.name):
         if child.is_symlink() or not child.is_dir():
@@ -394,7 +397,7 @@ def sweep(
                 )
             )
             continue
-        if child.resolve().parent != resolved_root:
+        if child.resolve().parent != root:
             outcomes.append(
                 Outcome(str(child), None, "kept", "resolves outside the scratch root")
             )
@@ -428,7 +431,6 @@ def sweep(
 
 def report_sweep(fetch: Fetch, slug: str, number: int, root: Path) -> str:
     """One-line summary of an applied sweep for one pull request.
-
     Removal failures surface explicitly: a partial ``rmtree`` leaves a
     damaged copy that "no scratch copy removed" would misreport.
     """
@@ -452,11 +454,9 @@ def report_sweep(fetch: Fetch, slug: str, number: int, root: Path) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    # --root: only direct pr-<number> children; wrong root sweeps the
-    # wrong copies. --repository/--git-url: merged proof comes only
-    # from this Forgejo. --token-env: token by name, never on the
-    # command line; missing var fails closed (return 2).
-    # --number: repeatable allowlist. --apply: without it, dry run.
+    # --root: direct pr-<number> children only; --repository/--git-url
+    # proof only from this Forgejo; --token-env by name only, missing
+    # fails closed. --number: allowlist; --apply else dry run.
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", required=True, help="scratch root to sweep")
     parser.add_argument("--repository", required=True, help="owner/repo")
@@ -471,7 +471,7 @@ def main(argv: list[str] | None = None) -> int:
         type=int,
         action="append",
         default=None,
-        help="only consider this pull request (repeatable); default: all",
+        help="only consider this PR (repeatable); default: all",
     )
     parser.add_argument(
         "--apply",
