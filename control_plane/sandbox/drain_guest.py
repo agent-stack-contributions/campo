@@ -337,7 +337,10 @@ def main(action: str, password_file: Path, timeout: int = 0) -> None:
         if action == "resume":
             resume(marker)
             return
-        resume(marker)
+        # The idle probe is read-only: do not restore containers from a saved
+        # stop marker while checking whether it is safe to update.
+        if action != "idle":
+            resume(marker)
         if not DOCKER_BIN.is_file() and not password_file.is_file():
             # A fresh VM before Docker and Paperclip setup has no server to drain.
             # If paperclip-password exists without Docker, fall through and fail closed.
@@ -349,6 +352,8 @@ def main(action: str, password_file: Path, timeout: int = 0) -> None:
             raise DrainError("Expected one Paperclip server in the guest.")
         server = servers[0]
         drain(paperclip_port(server), password_file, timeout)
+        if action == "idle":
+            return
         stop_services(marker, server)
     except DrainError as error:
         raise SystemExit(str(error)) from None
