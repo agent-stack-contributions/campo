@@ -326,3 +326,31 @@ def test_mcp_enabled_defaults_true_and_supports_explicit_opt_out(
 
     # Verify default dataclass value too.
     assert paperclip_tools.ProfilePaperclipConfig().mcp_enabled is True
+
+
+@pytest.mark.parametrize(
+    ("role", "expected"),
+    [
+        ("engineering", "engineer"),
+        ("architecture", "engineer"),
+        ("designer", "engineer"),
+        ("usability-reviewer", "reviewer"),
+        ("qa", "reviewer"),
+        ("lead", "lead"),
+        ("reviewer", "reviewer"),
+        ("secretary", "secretary"),
+        ("custom-unknown", "readonly"),
+    ],
+)
+def test_resolve_tool_preset_maps_standard_campo_roles(
+    role: str, expected: str
+) -> None:
+    pp = paperclip_tools.ProfilePaperclipConfig()
+    assert paperclip_tools.resolve_tool_preset(pp, role) == expected
+
+
+def test_resolve_tool_preset_explicit_override_wins_over_alias() -> None:
+    pp = paperclip_tools.ProfilePaperclipConfig(tool_preset="readonly")
+    assert paperclip_tools.resolve_tool_preset(pp, "engineering") == "readonly"
+    lead_pp = paperclip_tools.ProfilePaperclipConfig(tool_preset="lead")
+    assert paperclip_tools.resolve_tool_preset(lead_pp, "custom-unknown") == "lead"

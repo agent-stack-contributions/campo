@@ -259,3 +259,20 @@ def test_delivery_service_execstart_flags_accepted_by_reconcile_cli(
     assert target.reviewer_pool == "reviewer"
     assert target.lead == "lead-1"
     assert target.sla_hours == 12.0
+
+
+def test_compose_soul_distinguishes_handoffs_from_debates(tmp_path: Path) -> None:
+    cfg = config.load(_write_yaml(tmp_path / "host.yml", _host_with_delivery(tmp_path)))
+    lead = cfg.hermes.profiles[0]
+
+    soul = practices.compose_soul(lead, include_campo_rules=True)
+    assert "Operational handoffs vs. strategy and design debates" in soul
+    assert "challenge assumptions before agreeing" in soul
+    assert "do not post pure agreement" in soul
+    assert "Keep minority views, open hypotheses" in soul
+    assert "mention them explicitly with `@**Name**`" in soul
+    assert "stay within the rolling per-topic handoff limit" in soul
+
+    plain_soul = practices.compose_soul(lead, include_campo_rules=False)
+    assert "Operational handoffs vs. strategy and design debates" not in plain_soul
+    assert "challenge assumptions before agreeing" not in plain_soul

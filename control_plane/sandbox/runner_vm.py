@@ -51,8 +51,11 @@ JOB_TIMEOUT = "1h"
 # Docker's --tmpfs defaults to noexec; pass exec so hermetic test suites and campo-check
 # can execute temporary stub scripts under /tmp while nosuid, nodev, --read-only,
 # --cap-drop=ALL, --security-opt=no-new-privileges and --pids-limit=512 stay intact.
+# --init reaps the background processes that tests leave behind. The runner starts a job
+# with `tail` as its first process, which never does, so they added up to the limit and
+# the last tests failed because nothing could start. With it, the full check peaked at 135.
 JOB_OPTIONS = (
-    "--read-only --tmpfs=/tmp:rw,exec,nosuid,nodev,size=1g -v /run/act -v /workspace "
+    "--init --read-only --tmpfs=/tmp:rw,exec,nosuid,nodev,size=1g -v /run/act -v /workspace "
     "--cap-drop=ALL --cap-add=SETUID --cap-add=SETGID "
     "--security-opt=no-new-privileges --pids-limit=512"
 )

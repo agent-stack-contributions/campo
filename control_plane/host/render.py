@@ -12,12 +12,10 @@ from control_plane.catalog.pins import pinned_images as pinned_images
 from control_plane.common.constants import xdg_config_dir
 from control_plane.common.yaml_io import write_private_once
 from control_plane.host.config import HermesProfile, HostConfig
-from control_plane.host.delivery import (
-    delivery_service_name,
-    delivery_service_unit,
-    delivery_timer_name,
-    delivery_timer_unit,
-    write_default_routing,
+from control_plane.host.delivery import render_delivery_assets
+from control_plane.host.git_auth import (
+    apply_container_git_auth,
+    ensure_auth_scripts_if_needed,
 )
 from control_plane.host.hermes_units import (
     git_identity_env as _git_identity_env,
@@ -34,9 +32,15 @@ from control_plane.host.hermes_units import (
 from control_plane.host.hermes_units import (
     systemd_unit_name as systemd_unit_name,
 )
+from control_plane.host.hiring import (
+    apply_hire_policy_to_paperclip,
+    hire_tls_upstreams,
+    render_hiring,
+)
 from control_plane.host.internal_tls import (
     INTERNAL_CA_DIGEST_LABEL,
     INTERNAL_CA_MOUNT_PATH,
+    build_tls_proxy_extras,
     ca_cert_digest,
     render_internal_tls,
 )
@@ -211,6 +215,7 @@ def paperclip_compose(
                 **server_service.get("labels", {}),
                 INTERNAL_CA_DIGEST_LABEL: ca_cert_digest(ca_cert_path),
             }
+        apply_hire_policy_to_paperclip(server_service, config, config.state_dir)
     return compose
 
 
@@ -243,6 +248,7 @@ def hermes_container_compose(
     hermes_root: Path,
     *,
     skills_root: Path | None = None,
+    git_auth_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Render Docker Compose when `hermes.runtime: container` is selected."""
     image = config.hermes.image or images["hermes_managed"]
@@ -276,6 +282,7 @@ def hermes_container_compose(
         volumes = [f"{profile_dir}:/opt/data"]
         if skills_root is not None:
             volumes.append(f"{skills_root}:{CONTAINER_SKILLS_DIR}:ro")
+        apply_container_git_auth(config, profile, env, volumes, git_auth_dir)
         svc: dict[str, Any] = {
             "image": image,
             "command": ["gateway", "run"],
@@ -338,6 +345,16 @@ def _render_scorecard_assets(
     return [sc_svc, sc_tmr], web_dir
 
 
+def _prepare_skills_dir(config: HostConfig) -> tuple[Path | None, str | None]:
+    if not config.hermes.include_campo_rules:
+        return None, None
+    skills_root = write_host_skills(config.state_dir / "skills")
+    skills_dir = (
+        str(skills_root) if config.hermes.runtime == "host" else CONTAINER_SKILLS_DIR
+    )
+    return skills_root, skills_dir
+
+
 def render_all(
     config: HostConfig,
     *,
@@ -359,8 +376,12 @@ def render_all(
         f"PAPERCLIP_DB_PASSWORD={db_password}\n"
         f"PAPERCLIP_DATABASE_URL=postgresql://paperclip:{db_password}@db:5432/paperclip\n",
     )
+    net_name = host_network_name(config.name)
+    hire_compose_path, hire_policy_file = render_hiring(config, images, net_name)
     tls_compose_path, tls_ca_cert, internal_hermes_urls = render_internal_tls(
-        config, host_network_name(config.name)
+        config,
+        net_name,
+        extras=build_tls_proxy_extras(config, hire_tls_upstreams(config)),
     )
 
     compose_path = paperclip_dir / "compose.yaml"
@@ -372,15 +393,7 @@ def render_all(
         encoding="utf-8",
     )
 
-    skills_root: Path | None = None
-    skills_dir: str | None = None
-    if config.hermes.include_campo_rules:
-        skills_root = write_host_skills(config.state_dir / "skills")
-        skills_dir = (
-            str(skills_root)
-            if config.hermes.runtime == "host"
-            else CONTAINER_SKILLS_DIR
-        )
+    skills_root, skills_dir = _prepare_skills_dir(config)
 
     hermes_root = config.state_dir / "hermes"
     hermes_root.mkdir(parents=True, exist_ok=True)
@@ -428,32 +441,20 @@ def render_all(
         hermes_compose_path.write_text(
             yaml.safe_dump(
                 hermes_container_compose(
-                    config, images, hermes_root, skills_root=skills_root
+                    config,
+                    images,
+                    hermes_root,
+                    skills_root=skills_root,
+                    git_auth_dir=ensure_auth_scripts_if_needed(config),
                 ),
                 sort_keys=False,
             ),
             encoding="utf-8",
         )
 
-    delivery_units: list[str] = []
-    delivery_routing_file: Path | None = None
-    if config.delivery.enabled:
-        unit_dir.mkdir(parents=True, exist_ok=True)
-        delivery_routing_file = (
-            config.delivery.routing_file
-            if config.delivery.routing_file is not None
-            else write_default_routing(config)
-        )
-        svc_name = delivery_service_name(config.name)
-        tmr_name = delivery_timer_name(config.name)
-        (unit_dir / svc_name).write_text(
-            delivery_service_unit(
-                config, repo_root, routing_file=delivery_routing_file
-            ),
-            encoding="utf-8",
-        )
-        (unit_dir / tmr_name).write_text(delivery_timer_unit(config), encoding="utf-8")
-        delivery_units.extend([svc_name, tmr_name])
+    delivery_units, delivery_routing_file = render_delivery_assets(
+        config, unit_dir, repo_root
+    )
 
     scorecard_units, web_dir = _render_scorecard_assets(config, unit_dir, repo_root)
 
@@ -472,6 +473,8 @@ def render_all(
         "web_dir": str(web_dir) if web_dir else None,
         "tls_compose": str(tls_compose_path) if tls_compose_path else None,
         "tls_ca_cert": str(tls_ca_cert) if tls_ca_cert else None,
+        "hire_compose": str(hire_compose_path) if hire_compose_path else None,
+        "hire_policy": str(hire_policy_file) if hire_policy_file else None,
         "internal_hermes_urls": internal_hermes_urls,
         "images": images,
     }

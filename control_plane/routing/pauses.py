@@ -23,8 +23,16 @@ QUOTA = "quota"
 MANUAL = "manual"
 MODEL_UNAVAILABLE = "model_unavailable"
 # Local model health may pause running members; quota pauses deliberately do
-# not cancel a live run. Paperclip lifecycle transitions are asynchronous.
+# not cancel a live run.
 ACTIVE = ("idle", "running", "error")
+# Paperclip lifecycle transitions are asynchronous: `POST /pause` moves an
+# agent through `pausing` to `paused`, and `POST /resume` through `resuming`
+# to `verifying` and then ready. Resuming while `lifecycleState` is still
+# transitional can strand the agent at status="paused",
+# lifecycleState="pausing", pauseReason=None, so due_resumes() and
+# model_resumes() defer to the next tick and let Paperclip settle into
+# "paused" first. Retest live Paperclip pause/resume and
+# tests/test_model_health_availability.py before changing this set.
 TRANSITIONAL_LIFECYCLE = ("pausing", "resuming", "verifying")
 USAGE_LIMIT = limits.USAGE_LIMIT
 RESETS_AT = limits.RESETS_AT
