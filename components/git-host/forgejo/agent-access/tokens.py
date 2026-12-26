@@ -220,6 +220,22 @@ def _enroll_after_sync(
     revoke(reconciler, rows)
 
 
+def _pre_apply_teams(
+    reconciler: "Reconciler", *, repair_only: bool
+) -> list[tuple[str, str, dict[str, Any]]]:
+    """Gate team handling before credential issuance.
+
+    Unattended token repair must not change team permissions: a team
+    that differs from UNITS (e.g. missing repo.actions) is refused by
+    the read-only check, as on main, instead of being PATCHed. Team
+    grants change only during an explicit apply.
+    """
+    if repair_only:
+        check_teams(reconciler)
+        return []
+    return sync_teams(reconciler)
+
+
 def enroll(
     reconciler: "Reconciler",
     load: Callable[[], str | None],
@@ -251,7 +267,7 @@ def enroll(
                 raise Refusal(
                     "Existing enrollment differs; retire the original grant before changing it"
                 )
-    patched = sync_teams(reconciler)
+    patched = _pre_apply_teams(reconciler, repair_only=repair_only)
     try:
         _enroll_after_sync(reconciler, load, store, repair_only=repair_only)
         if post_sync is not None:

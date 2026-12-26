@@ -318,6 +318,22 @@ def test_v2_repair_only_refuses_before_patch_without_account(forge_service):  # 
     assert fixture.team_units["1"] == {"repo.code": "write", "repo.pulls": "write"}
 
 
+def test_v2_repair_only_refuses_missing_actions_without_patch(forge_service):  # noqa: F811
+    fixture, updated = v2_union_reconciler(forge_service)
+    updated.enroll()
+    # Owner removes repo.actions again: repair_only must refuse, not
+    # quietly re-grant it during an unattended token repair.
+    for _team, units in fixture.team_units.items():
+        units.pop("repo.actions", None)
+    fixture.team_patches.clear()
+    with pytest.raises(Refusal, match="approved repository"):
+        MODULE["tokens"].enroll(
+            updated, lambda: None, lambda value: None, repair_only=True
+        )
+    assert fixture.team_patches == []
+    assert all("repo.actions" not in units for units in fixture.team_units.values())
+
+
 def test_v2_malformed_units_refuse_without_patch(forge_service):  # noqa: F811
     for malformed in (
         {"repo.code": [], "repo.pulls": "write"},
