@@ -109,14 +109,14 @@ def parse_hiring_config(
     internal_tls: bool = True,
     reserved_ports: set[int],
 ) -> HiringConfig:
-    """Parse optional `hiring:` settings, defaulting enabled with TLS on containers."""
+    """Parse optional `hiring:` settings, off unless enabled."""
     data = {} if raw is None else _mapping(raw, HIRING_KEYS, "hiring")
-    if "enabled" in data:
-        enabled = data["enabled"]
-        if type(enabled) is not bool:
-            raise ValueError("hiring.enabled must be true or false")
-    else:
-        enabled = runtime == "container" and internal_tls
+    # Off by default because Paperclip rejects the generated hire-policy.json. Turning
+    # the default on needs a test that loads the rendered file with Paperclip's policy
+    # code, and one real hire that works.
+    enabled = data.get("enabled", False)
+    if type(enabled) is not bool:
+        raise ValueError("hiring.enabled must be true or false")
     if not enabled:
         return HiringConfig(enabled=False)
     if runtime != "container":
