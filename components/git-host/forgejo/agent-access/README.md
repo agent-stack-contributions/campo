@@ -15,28 +15,25 @@ organization repositories.
 | Developer | Write           | Write | Write         | Read    |
 | Reviewer  | Read            | Read  | Write         | Read    |
 
-Apply sets the two managed teams' `units_map` to exactly the table above. Creation
-uses only the Code and Pull requests units; enroll adds `repo.actions`, so a team
-still missing `repo.actions` is repaired on the next apply. A team granting more than
-the table -- an extra unit or a higher level -- stops apply with an error instead of
-being downgraded. Actions is read-only, on the approved repository only.
+Apply sets the two managed teams' `units_map` to exactly the table above. Creation uses
+only the Code and Pull requests units; enroll adds `repo.actions`, so a team still
+missing `repo.actions` is repaired on the next apply. A team granting more than the
+table -- an extra unit or a higher level -- stops apply with an error instead of being
+downgraded. Actions is read-only, on the approved repository only.
 
 ## Existing tools and why the unit comparison is custom
 
-Checked before writing the comparison and PATCH in `team_sync.py`: Forgejo's
-REST API (`PATCH /api/v1/teams/{id}` with `units_map`, and the team
-`units_map`/`permission` fields it returns), and the Python standard
-library only -- this repository pins no Forgejo client library, and
-adding one for two calls would not change the access model. Forgejo
-offers no bulk, atomic, or compare-and-swap team update, and its team
-permission alone does not express per-unit levels, so the code must
-compare each live `units_map` against the approved `UNITS` itself and
-PATCH only teams that grant strictly less. The comparison and the
-preflight/re-read/rollback ordering are therefore custom, kept in
-`team_sync.py`, and exercised by the synthetic Forgejo-access tests
-rather than by a library. Native creation/PATCH behaviour is covered
-only by the opt-in tests in `tests/forgejo/`, which need a disposable
-Forgejo (RUN_NATIVE_STACK_INTEGRATION=1).
+Checked before writing the comparison and PATCH in `team_sync.py`: Forgejo's REST API
+(`PATCH /api/v1/teams/{id}` with `units_map`, and the team `units_map`/`permission`
+fields it returns), and the Python standard library only -- this repository pins no
+Forgejo client library, and adding one for two calls would not change the access model.
+Forgejo offers no bulk, atomic, or compare-and-swap team update, and its team permission
+alone does not express per-unit levels, so the code must compare each live `units_map`
+against the approved `UNITS` itself and PATCH only teams that grant strictly less. The
+comparison and the preflight/re-read/rollback ordering are therefore custom, kept in
+`team_sync.py`, and exercised by the synthetic Forgejo-access tests rather than by a
+library. Native creation/PATCH behaviour is covered only by the opt-in tests in
+`tests/forgejo/`, which need a disposable Forgejo (RUN_NATIVE_STACK_INTEGRATION=1).
 
 Use dedicated teams. A team already managed by the static delivery recipe rejects
 members outside its configured list. Forgejo combines access from all teams, so keep the

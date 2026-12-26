@@ -1,34 +1,44 @@
 """Configure, enroll, configure: repository_team() must accept the teams
 sync_teams() repairs, using the same UNITS definition."""
 
+from typing import Any
+
 import pytest
 
 from control_plane.sandbox import team
+from control_plane.sandbox.services import Api
 from tests.test_forgejo_agent_access import REVIEWER, reconciler, service  # noqa: F401 -- pytest fixture
 
 UNITS = team.tokens.UNITS
 
 
-class FakeApi:
+class FakeApi(Api):
     """Minimal Api double for repository_team(): existing teams only."""
 
     def __init__(self, rows):
-        self.rows = rows  # name -> row dict, mutated by the test
+        self.rows = rows  # Skip Api.__init__: no HTTP origin is used.  # name -> row dict, mutated by the test
         self.created = []
 
-    def call(self, route, body=None, *, method=None, **_kwargs):
-        if route.endswith("/teams") and body is None:
+    def call(
+        self,
+        path: str,
+        body: dict[str, Any] | None = None,
+        *,
+        method: str | None = None,
+        form: bool = False,
+    ) -> Any:
+        if path.endswith("/teams") and body is None:
             return [dict(row) for row in self.rows.values()]
-        if route.endswith("/teams") and body is not None:
+        if path.endswith("/teams") and body is not None:
             row = {**body, "id": len(self.rows) + 1}
             self.rows[body["name"]] = row
             self.created.append(row)
             return row
-        if route.endswith("/repos") and method is None:
+        if path.endswith("/repos") and method is None:
             return [{"full_name": f"{team.ORGANIZATION}/project", "private": True}]
-        if method == "PUT" and "/repos/" in route:
+        if method == "PUT" and "/repos/" in path:
             return {}
-        raise AssertionError(route)
+        raise AssertionError(path)
 
 
 def _row(name, permission, units_map):
@@ -82,14 +92,21 @@ def test_legacy_and_repaired_teams_accepted_excess_refused():
             team.repository_team(api, "project", role)
 
 
-class _FixtureTeamApi:
+class _FixtureTeamApi(Api):
     """Adapt the synthetic Fixture's team state to team.Api's call shape."""
 
     def __init__(self, fixture):
-        self.fixture = fixture
+        self.fixture = fixture  # Skip Api.__init__: no HTTP origin is used.
 
-    def call(self, route, body=None, *, method=None, **_kwargs):
-        if route.endswith("/orgs/campo-team/teams") and body is None:
+    def call(
+        self,
+        path: str,
+        body: dict[str, Any] | None = None,
+        *,
+        method: str | None = None,
+        form: bool = False,
+    ) -> Any:
+        if path.endswith("/orgs/campo-team/teams") and body is None:
             rows = []
             for team_id, (_repo, permission) in sorted(
                 self.fixture.teams.items(), key=lambda item: int(item[0])
@@ -106,11 +123,11 @@ class _FixtureTeamApi:
                     }
                 )
             return rows
-        if route.endswith("/repos") and method is None:
+        if path.endswith("/repos") and method is None:
             return [{"full_name": f"{team.ORGANIZATION}/project", "private": True}]
-        if method == "PUT" and "/repos/" in route:
+        if method == "PUT" and "/repos/" in path:
             return {}
-        raise AssertionError(route)
+        raise AssertionError(path)
 
 
 def test_configure_enroll_configure(service):  # noqa: F811 -- pytest fixture
