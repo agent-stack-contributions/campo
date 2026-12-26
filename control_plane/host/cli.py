@@ -19,6 +19,7 @@ from control_plane.host.delivery import (
     systemd_user_linger,
     warn_if_linger_disabled,
 )
+from control_plane.host.delivery_targets import build_plan_sections, format_repo_label
 from control_plane.host.env_checks import (
     CLAUDE_OAUTH_TOKEN_ENV as CLAUDE_OAUTH_TOKEN_ENV,
 )
@@ -31,9 +32,15 @@ from control_plane.host.env_checks import (
 from control_plane.host.env_checks import (
     git_token_present as _git_token_present,
 )
+from control_plane.host.git_auth import doctor_container_git_auth
+from control_plane.host.hiring import doctor_hiring
 from control_plane.host.internal_tls import (
     INTERNAL_TLS_PROXY_HOST,
     doctor_internal_tls,
+)
+from control_plane.host.paperclip_agents import (
+    doctor_routing_groups,
+    sync_host_paperclip_agents_if_configured,
 )
 from control_plane.host.paperclip_tools import (
     doctor_paperclip_profiles,
@@ -156,10 +163,13 @@ def run_doctor(config: HostConfig) -> list[CheckResult]:
         results.extend(doctor_zulip_profiles(config))
     if config.git_provider.kind != "none":
         tok_ok, tok_detail = _git_token_present(config)
+        label = format_repo_label(
+            config.git_provider.repository, len(config.delivery.targets)
+        )
         results.append(
             CheckResult(
                 f"git_provider:{config.git_provider.kind}",
-                f"credentials ({config.git_provider.repository})",
+                f"credentials ({label})",
                 tok_ok,
                 tok_detail,
                 ""
@@ -167,6 +177,7 @@ def run_doctor(config: HostConfig) -> list[CheckResult]:
                 else "Set the configured token_env or create the 0600 token_file.",
             )
         )
+        results.extend(doctor_container_git_auth(config))
     if config.delivery.enabled:
         if config.delivery.env_file is not None:
             env_ok = config.delivery.env_file.is_file()
@@ -202,12 +213,14 @@ def run_doctor(config: HostConfig) -> list[CheckResult]:
                 ),
             )
         )
+        results.extend(doctor_routing_groups(config))
     if config.hermes.runtime == "host" or config.delivery.enabled:
         linger_check = check_systemd_linger()
         if linger_check is not None:
             results.append(linger_check)
     results.extend(doctor_scorecard(config))
     results.extend(doctor_internal_tls(config))
+    results.extend(doctor_hiring(config))
     return results
 
 
@@ -295,19 +308,20 @@ def _plan_payload(config: HostConfig) -> dict[str, Any]:
                 if config.zulip.internal_url is not None
                 else {}
             ),
+            **(
+                {"proxy_upstream": config.zulip.proxy_upstream}
+                if config.zulip.proxy_upstream is not None
+                else {}
+            ),
         },
-        "git_provider": {
-            "kind": config.git_provider.kind,
-            "repository": config.git_provider.repository,
-        },
-        "delivery": {
-            "enabled": config.delivery.enabled,
-            "interval_minutes": config.delivery.interval_minutes,
-            "reviewer_pool": config.delivery.reviewer_pool,
-        },
+        **build_plan_sections(config.git_provider, config.delivery),
         "scorecard": {
             "enabled": config.scorecard.enabled,
             "interval_minutes": config.scorecard.interval_minutes,
+        },
+        "hiring": {
+            "enabled": config.hiring.enabled,
+            "slots": config.hiring.slots if config.hiring.enabled else 0,
         },
     }
 
@@ -317,6 +331,12 @@ def _require_bin(name: str) -> str:
     if not found:
         raise RuntimeError(f"Required executable `{name}` was not found on PATH.")
     return found
+
+
+def _compose_up(docker: str, compose_file: str) -> None:
+    subprocess.run(  # noqa: S603 -- fixed docker compose command
+        [docker, "compose", "-f", compose_file, "up", "-d", "--wait"], check=True
+    )
 
 
 def _apply_live(config: HostConfig, rendered: dict[str, Any]) -> None:
@@ -349,19 +369,10 @@ def _apply_live(config: HostConfig, rendered: dict[str, Any]) -> None:
             ],
             check=True,
         )
+    if rendered.get("hire_compose"):
+        _compose_up(docker, rendered["hire_compose"])
     if rendered.get("tls_compose"):
-        subprocess.run(  # noqa: S603 -- fixed docker compose command
-            [
-                docker,
-                "compose",
-                "-f",
-                rendered["tls_compose"],
-                "up",
-                "-d",
-                "--wait",
-            ],
-            check=True,
-        )
+        _compose_up(docker, rendered["tls_compose"])
     delivery_timers = [
         unit for unit in rendered.get("delivery_units", []) if unit.endswith(".timer")
     ]
@@ -381,6 +392,7 @@ def _apply_live(config: HostConfig, rendered: dict[str, Any]) -> None:
             )
         linger_ok, linger_detail = _systemd_user_linger()
         warn_if_linger_disabled(linger_ok, linger_detail)
+    sync_host_paperclip_agents_if_configured(config)
     if config.zulip.enabled and config.zulip.ingress == "paperclip":
         sync_host_zulip_if_configured(config)
 

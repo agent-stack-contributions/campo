@@ -80,6 +80,9 @@ hermes:
       # git:
       #   name: Lead Engineer
       #   email: lead-bot@example.com
+      # Opt in to container GitHub token mounts for coding profiles (defaults to
+      # false / fail closed even when git_provider.kind is github and token_file is set):
+      # git_access: true
       # Optional Paperclip identity and role-scoped MCP access (enabled by default
       # whenever `paperclip:` is declared; set `mcp_enabled: false` to opt out):
       # paperclip:
@@ -140,6 +143,7 @@ zulip:
   # internal_url: https://zulip.internal.local
   # chatmode: oncall
   # dm_policy: allowlist
+  # proxy_upstream: http://zulip:80  # terminate public HTTPS hostname on hermes-tls-proxy (port 443)
   # allow_agent_mentions: true  # enabled by default for both ingress modes
   # Only supported with `ingress: paperclip` (defaults shown; profiles may override):
   # max_agent_handoffs: 12
@@ -175,3 +179,14 @@ git_provider:
 #   interval_minutes: 15
 #   # env_file: ~/.config/campo/delivery.env
 #   # output_dir: ~/.local/state/campo/hosts/dev-vm/web
+
+# Dynamic hiring slots: enabled automatically with 2 isolated worker slots on
+# container-mode hosts (set enabled: false to opt out). Slots stay least-privilege
+# with no PAPERCLIP_API_KEY or GitHub token mounted by default.
+# hiring:
+#   enabled: true
+#   slots: 2
+#   base_gateway_port: 8650
+#   base_dashboard_port: 9150
+#   # model_env_file: ~/.config/campo/hire-worker-model.env
+#   # task_bridge_dir: ~/.local/state/campo/hosts/dev-vm/task-helper

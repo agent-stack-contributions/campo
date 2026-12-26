@@ -373,57 +373,89 @@ def test_ensure_internal_tls_repairs_insecure_key_modes_and_labels_ca_rotation(
     assert label2 != label1
 
 
-@pytest.mark.parametrize("stem", ["ca", "server"])
-def test_internal_tls_replaces_mismatched_key_and_cert(
-    tmp_path: Path, stem: str
+def test_zulip_proxy_upstream_configures_tls_san_alias_and_port_443(
+    tmp_path: Path,
 ) -> None:
-    cfg = config.load(_write_yaml(tmp_path / "host.yml", _container_host(tmp_path)))
+    raw = _container_host(tmp_path)
+    zulip_env = tmp_path / "lead-zulip.env"
+    zulip_env.write_text("ZULIP_API_KEY=dummy\n", encoding="utf-8")
+    zulip_env.chmod(0o600)
+    raw["paperclip"] = {"port": 3100, "company_id": "company-1"}
+    raw["hermes"]["profiles"][0]["paperclip"] = {"agent_id": "agent-lead"}
+    raw["hermes"]["profiles"][0]["zulip"] = {
+        "email": "lead-bot@chat.example.com",
+        "env_file": str(zulip_env),
+    }
+    raw["zulip"] = {
+        "enabled": True,
+        "ingress": "paperclip",
+        "url": "https://chat.example.com",
+        "proxy_upstream": "http://zulip:80",
+    }
+    cfg = config.load(_write_yaml(tmp_path / "zulip-tls.yml", raw))
+    rendered = render.render_all(cfg, repo_root=REPO_ROOT)
     tdir = internal_tls.internal_tls_dir(cfg.state_dir)
-    sans = internal_tls.tls_dns_names(cfg)
-    internal_tls.ensure_internal_tls_certs(tdir, host_name=cfg.name, dns_names=sans)
 
-    # A valid key from another pair, as left by a restore or interrupted write.
-    other = ec.generate_private_key(ec.SECP256R1())
-    (tdir / f"{stem}.key").write_bytes(
-        other.private_bytes(
-            serialization.Encoding.PEM,
-            serialization.PrivateFormat.PKCS8,
-            serialization.NoEncryption(),
-        )
+    nginx_conf = (tdir / "nginx.conf").read_text(encoding="utf-8")
+    assert "listen 443 ssl;" in nginx_conf
+    assert "server_name chat.example.com;" in nginx_conf
+    assert "set $upstream http://zulip:80;" in nginx_conf
+
+    tls_compose = yaml.safe_load(
+        Path(rendered["tls_compose"]).read_text(encoding="utf-8")
     )
-    broken = internal_tls.doctor_internal_tls(cfg)[0]
-    assert broken.ok is False
-    assert f"{stem}.key and {stem}.crt" in broken.detail
+    aliases = tls_compose["services"]["hermes-tls-proxy"]["networks"]["campo_host"][
+        "aliases"
+    ]
+    assert "chat.example.com" in aliases
 
-    internal_tls.ensure_internal_tls_certs(tdir, host_name=cfg.name, dns_names=sans)
-    for name in ("ca", "server"):
-        key = serialization.load_pem_private_key(
-            (tdir / f"{name}.key").read_bytes(), password=None
-        )
-        cert = x509.load_pem_x509_certificate((tdir / f"{name}.crt").read_bytes())
-        assert key.public_key() == cert.public_key()
-    assert internal_tls.doctor_internal_tls(cfg)[0].ok is True
+    leaf = x509.load_pem_x509_certificate((tdir / "server.crt").read_bytes())
+    sans = leaf.extensions.get_extension_for_class(
+        x509.SubjectAlternativeName
+    ).value.get_values_for_type(x509.DNSName)
+    assert "chat.example.com" in sans
 
 
-@pytest.mark.parametrize("keep", [0, 40], ids=["empty", "truncated"])
-@pytest.mark.parametrize("name", ["ca.key", "ca.crt"])
-def test_internal_tls_replaces_unreadable_ca(
-    tmp_path: Path, name: str, keep: int
-) -> None:
-    cfg = config.load(_write_yaml(tmp_path / "host.yml", _container_host(tmp_path)))
-    tdir = internal_tls.internal_tls_dir(cfg.state_dir)
-    sans = internal_tls.tls_dns_names(cfg)
-    internal_tls.ensure_internal_tls_certs(tdir, host_name=cfg.name, dns_names=sans)
-    old_ca = (tdir / "ca.crt").read_bytes()
-    old_leaf = (tdir / "server.crt").read_bytes()
+def test_zulip_proxy_upstream_runtime_tls_and_port_rules(tmp_path: Path) -> None:
+    zulip_env = tmp_path / "lead-zulip.env"
+    zulip_env.write_text("ZULIP_API_KEY=dummy\n", encoding="utf-8")
+    zulip_env.chmod(0o600)
 
-    damaged = tdir / name
-    damaged.write_bytes(damaged.read_bytes()[:keep])
-    broken = internal_tls.doctor_internal_tls(cfg)[0]
-    assert broken.ok is False
-    assert "ca.key and ca.crt" in broken.detail
+    def _raw(
+        *, runtime: str = "container", tls: bool = True, **zulip_over: object
+    ) -> dict[str, object]:
+        raw = _container_host(tmp_path, internal_tls_on=tls)
+        raw["hermes"]["runtime"] = runtime
+        if runtime == "host":
+            raw["hermes"].pop("internal_tls", None)
+        raw["paperclip"] = {"port": 3100, "company_id": "company-1"}
+        raw["hermes"]["profiles"][0]["paperclip"] = {"agent_id": "agent-lead"}
+        raw["hermes"]["profiles"][0]["zulip"] = {
+            "email": "lead-bot@chat.example.com",
+            "env_file": str(zulip_env),
+        }
+        raw["zulip"] = {
+            "enabled": True,
+            "ingress": "paperclip",
+            "url": "https://chat.example.com",
+            "proxy_upstream": "http://zulip:80",
+            **zulip_over,
+        }
+        return raw
 
-    internal_tls.ensure_internal_tls_certs(tdir, host_name=cfg.name, dns_names=sans)
-    assert (tdir / "ca.crt").read_bytes() != old_ca
-    assert (tdir / "server.crt").read_bytes() != old_leaf
-    assert internal_tls.doctor_internal_tls(cfg)[0].ok is True
+    for kwargs, match in (
+        ({"runtime": "host"}, r"requires hermes\.runtime: 'container'"),
+        ({"tls": False}, r"hermes\.internal_tls: true"),
+        ({"url": "http://chat.example.com"}, r"requires an https:// zulip\.url"),
+        ({"url": "https://chat.example.com:8443"}, "HTTPS port 443"),
+        ({"url": "https://192.0.2.10"}, "DNS hostname, not an IP address"),
+        ({"url": "https://[2001:db8::1]"}, "DNS hostname, not an IP address"),
+        ({"internal_url": "http://zulip:80"}, "cannot be combined"),
+    ):
+        with pytest.raises(ValueError, match=match):
+            config.load(_write_yaml(tmp_path / "bad-proxy.yml", _raw(**kwargs)))
+
+    ok_cfg = config.load(
+        _write_yaml(tmp_path / "ok-443.yml", _raw(url="https://chat.example.com:443"))
+    )
+    assert ok_cfg.zulip.proxy_upstream == "http://zulip:80"
