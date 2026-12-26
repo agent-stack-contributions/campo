@@ -2,7 +2,7 @@
 
 import pytest
 
-from control_plane.sandbox import bundle, upgrade
+from control_plane.sandbox import bundle, cache, upgrade
 
 
 class FakeLab:
@@ -44,9 +44,7 @@ def prepare(monkeypatch, tmp_path, free):
     monkeypatch.setattr(
         upgrade, "revision_directory", lambda *_args: tmp_path / "package"
     )
-    monkeypatch.setattr(
-        upgrade.cache, "digest_inputs", lambda *_args, **_kwargs: "fingerprint"
-    )
+    monkeypatch.setattr(cache, "digest_inputs", lambda *_args, **_kwargs: "fingerprint")
     return lab
 
 

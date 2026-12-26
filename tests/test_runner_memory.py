@@ -149,7 +149,7 @@ def test_apply_recreates_the_runner_from_remembered_inputs(world, monkeypatch):
     events.clear()
     stub_upgrade(monkeypatch, lab, events)
     lifecycle.apply(lab, Path("sandbox.yml"))
-    assert events == ["snapshot", "retire", "activate", ("create", OLD_ID)]
+    assert events == ["retire", "snapshot", "activate", ("create", OLD_ID)]
 
 
 def test_a_new_pin_needs_only_a_new_archive(world, monkeypatch):

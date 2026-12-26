@@ -18,7 +18,9 @@ GIB = 1024**3
 # for installed files and filesystem/metadata overhead. The uploaded tar is
 # already on disk and is removed after extraction. Before the download, also
 # reserve the archive itself. Round the pre-build download estimate up to 8 GiB;
-# the post-upload check uses the actual archive size.
+# the post-upload check uses the actual archive size. Before changing either
+# value, repeat the INT-029 measurement and test a cached archive in a live guest;
+# the rounded download estimate is not a measured upper bound.
 UPDATE_HEADROOM = 2 * GIB
 PREBUILD_DOWNLOAD = 8 * GIB
 
