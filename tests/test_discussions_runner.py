@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
+import pytest
+
 from control_plane.discussions.clients import (
     HermesEndpoint,
     HermesRunClient,
@@ -92,7 +94,14 @@ class _FakeServices:  # pylint: disable=too-many-instance-attributes
             with self.lock:
                 return 200, self.hermes_runs[run_id]
         if path == "/api/companies/comp-1/issues":
-            return 200, [{"id": "issue-uuid-8", "identifier": "SIM-8"}]
+            return 200, [
+                {"id": "issue-uuid-8", "identifier": "SIM-8", "companyId": "comp-1"},
+                {
+                    "id": "foreign-row-id",
+                    "identifier": "OTH-1",
+                    "companyId": "comp-other",
+                },
+            ]
         return 404, {"error": "not found"}
 
     def _post_zulip(self, raw: str, auth_hdr: str) -> tuple[int, Any]:
@@ -159,10 +168,15 @@ class _FakeServices:  # pylint: disable=too-many-instance-attributes
             return self._post_moderator()
         if path == "/api/auth/sign-in/email":
             return 200, {"ok": True}
-        if path == "/api/issues/issue-uuid-8/comments":
+        if path in (
+            "/api/issues/issue-uuid-8/comments",
+            "/api/issues/other-company-issue-uuid/comments",
+            "/api/issues/foreign-row-id/comments",
+        ):
+            issue_id = path.split("/")[3]
             body = json.loads(raw)
             with self.lock:
-                self.paperclip_comments.append(("issue-uuid-8", body["body"]))
+                self.paperclip_comments.append((issue_id, body["body"]))
             return 200, {"id": "c-1"}
         return 404, {"error": "not found"}
 
@@ -452,6 +466,28 @@ def test_wrap_up_followed_by_stop_halts_without_synthesis(tmp_path: Path) -> Non
         assert result[0]["phase"] == "stopped"
         assert store.load_state(did)["phase"] == "stopped"
         assert not any("synthesis" in p["session_id"] for p in fake.hermes_prompts)
+        assert fake.paperclip_comments == []
+    finally:
+        server.shutdown()
+
+
+def test_paperclip_cross_poster_rejects_out_of_company_issue() -> None:
+    fake = _FakeServices([])
+    server, port = fake.start_server()
+    try:
+        poster = PaperclipCrossPoster(
+            api_url=f"http://127.0.0.1:{port}",
+            public_url="https://paperclip.example",
+            company_id="comp-1",
+            email="stefan@example.com",
+            password=os.environ.get("FAKE_OWNER_PASS", "test-fixture-value"),
+        )
+        with pytest.raises(ValueError, match="comp-1"):
+            poster.post_synthesis("other-company-issue-uuid", "blocked")
+        with pytest.raises(ValueError, match="comp-1"):
+            poster.post_synthesis("OTH-1", "blocked")
+        with pytest.raises(ValueError, match="empty"):
+            poster.post_synthesis("   ", "blocked")
         assert fake.paperclip_comments == []
     finally:
         server.shutdown()

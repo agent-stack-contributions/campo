@@ -287,18 +287,31 @@ class PaperclipCrossPoster:
 
     def _resolve_issue(self, call: Any, issue_ref: str) -> tuple[str, str]:
         ref = issue_ref.strip()
+        if not ref:
+            raise ValueError("Paperclip issue reference must not be empty")
         issues = call(
             f"/api/companies/{urllib.parse.quote(self._company_id, safe='')}/issues"
         )
         if isinstance(issues, list):
+            ref_lower = ref.lower()
             for row in issues:
                 if not isinstance(row, dict):
                     continue
-                issue_id = str(row.get("id") or "")
-                identifier = str(row.get("identifier") or "")
-                if ref.lower() in (issue_id.lower(), identifier.lower()):
+                row_company = row.get("companyId")
+                if row_company is not None and str(row_company) != self._company_id:
+                    continue
+                issue_id = str(row.get("id") or "").strip()
+                if not issue_id:
+                    continue
+                identifier = str(row.get("identifier") or "").strip()
+                candidates = {issue_id.lower()}
+                if identifier:
+                    candidates.add(identifier.lower())
+                if ref_lower in candidates:
                     return issue_id, identifier or issue_id
-        return ref, ref
+        raise ValueError(
+            f"Paperclip issue {ref!r} was not found in company {self._company_id!r}"
+        )
 
     def post_synthesis(self, issue_ref: str, body: str) -> str:
         """Create a comment on `issue_ref` and return its display URL."""
