@@ -392,9 +392,9 @@ def apply(
     file: Path,
     *,
     keep_failed: bool = False,
-    revision: str | None = None,
+    shown: dict[str, Any] | None = None,
 ) -> None:
-    desired = sandbox_settings(lab, file, revision)
+    desired = shown or sandbox_settings(lab, file)
     # Writable folders, including the vault, belong to one sandbox at a time.
     vault.require_mounts(
         vault.folders(desired, lab.state.parent), lab.state.parent, lab.name

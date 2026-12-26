@@ -1114,7 +1114,8 @@ instructions at the revision that started it. That upgrade used a backup you pre
 
 ### Apply merged work
 
-If the sandbox works on Campo itself, update it from its merged `main`. Import the repository as `campo`, or name it with `--repo`:
+If the sandbox works on Campo itself, update it from its merged `main`. Import the
+repository as `campo`, or name it with `--repo`:
 
 ```sh
 ./campo sandbox update work "$HOME/.config/campo/sandboxes/work.yml"
@@ -1136,16 +1137,16 @@ command refuses the update and exits with an error when:
 - the settings file is missing or invalid
 - `main` doesn't contain both the running version and your checkout's commit
 
-When nothing is refused, the command asks for the commit ID. Type all of it. Any other
-answer stops the command without changing the sandbox. After a match, Campo reads
-`campo/check` again and applies that commit as `sandbox apply` does, with its idle check,
-snapshot and [restore after a failure](#troubleshoot-a-failed-update). Work merged while
-you read waits for the next run. Other `campo sandbox` commands that change something
-wait until you answer.
+When the command finds no reason to refuse, it asks for the commit ID. Type the full ID.
+Any other answer stops the command without changing the sandbox. After a match, Campo
+reads `campo/check` again and applies that commit as `sandbox apply` does, with its idle
+check, snapshot and [restore after a failure](#troubleshoot-a-failed-update). Work
+merged while you read waits for the next run. Other `campo sandbox` commands that change
+something wait until you answer.
 
 The output names the version the sandbox is on. The commit you confirm replaces the
-`revision` in your YAML file for this run only. If the file sets `revision`, set it to
-the same commit, or the next `sandbox apply` goes back.
+`revision` in your YAML file for this run. If the file sets `revision`, set it to the
+same commit, or the next `sandbox apply` goes back.
 
 ### Troubleshoot a failed update
 

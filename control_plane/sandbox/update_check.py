@@ -1,6 +1,6 @@
 """Refuse a commit unless its newest `campo/check` result is `success`.
 
-The planned `campo sandbox update` command asks this before it applies merged work to
+The `campo sandbox update` command asks this before it applies merged work to
 the sandbox. The result comes from the sandbox's own Forgejo, so it could be forged from
 inside. It is evidence of quality and never permission to change the host.
 """

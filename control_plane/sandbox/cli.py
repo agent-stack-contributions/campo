@@ -427,6 +427,8 @@ def dispatch_existing(lab: Sandbox, args: argparse.Namespace) -> None:
             # Stream directly to stdout. Capturing would unnecessarily retain the secrets.
             lab.guest("cat", GUEST + "/private/credentials.txt")
         case "update":
+            # It applies the commit, so it takes the same image source as `apply`.
+            lab.image_source = image_source()
             update.run(lab, args.repo, args.file)
         case "destroy":
             confirmed_destroy(lab, args)

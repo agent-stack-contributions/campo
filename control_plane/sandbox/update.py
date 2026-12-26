@@ -260,13 +260,19 @@ def run(lab: "Sandbox", alias: str, file: Path, checkout: Path = ROOT) -> None:
     if commit is None:
         return
     previous = oid(lab.read()["revision"])
+    shown = lifecycle.sandbox_settings(lab, file, commit)
     if not confirmed(commit):
         raise RuntimeError("The commit ID didn't match. Nothing was changed.")
     # The check can turn red while the prompt waits. `apply` repeats the idle check
     # itself, before it touches the Runner VM or takes the snapshot.
     require_passing_check(lab, alias, commit)
+    if lifecycle.sandbox_settings(lab, file, commit) != shown:
+        raise RuntimeError(
+            f"{file} changed while the prompt waited. Nothing was changed. "
+            "Run the command again to see the new settings."
+        )
     try:
-        lifecycle.apply(lab, file, revision=commit)
+        lifecycle.apply(lab, file, shown=shown)
     except (*lifecycle.UPGRADE_ERRORS, tarfile.TarError) as error:
         raise RuntimeError(
             f"{error}\n{after_failure(lab, previous, commit)}"
@@ -280,12 +286,13 @@ def run(lab: "Sandbox", alias: str, file: Path, checkout: Path = ROOT) -> None:
 
 def after_failure(lab: "Sandbox", previous: str, commit: str) -> str:
     """Name the version the sandbox is on, from the host's own record."""
+    # The record comes first: removing the journal can fail after it was written.
+    if lab.read()["revision"] == commit:
+        return f"{lab.name} now runs {commit}."
     if lab.pending.exists():
         name = lab.name.removeprefix("campo-")
         return (
             f"The update to {commit} is incomplete. Run `./campo sandbox recover "
             f"{name}` to restore the previous version, {previous}."
         )
-    if lab.read()["revision"] == commit:
-        return f"{lab.name} now runs {commit}."
     return f"{lab.name} is on the previous version, {previous}."

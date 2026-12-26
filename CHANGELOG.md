@@ -6,7 +6,7 @@ The owner must approve the first public release.
 
 - Add `campo sandbox update NAME FILE`. It shows what applying the sandbox's merged
   Campo work would change, and refuses when a protected file differs from the host
-  checkout. It applies the commit only after you type its full ID.
+  checkout. It applies the commit after you type its full ID.
 - Send the configured HTTPS `paperclip.public_url` as the `Origin` header and replay
   Paperclip's `Secure` session cookie on loopback HTTP (`127.0.0.1`, `localhost`, `::1`)
   when `campo host apply`, `campo host doctor`, and the PR review sync timer sign in as

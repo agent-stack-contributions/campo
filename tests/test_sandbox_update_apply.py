@@ -1,5 +1,6 @@
 """`campo sandbox update` applies exactly the commit whose ID the owner types."""
 
+import argparse
 import builtins
 import subprocess
 from unittest.mock import Mock
@@ -7,6 +8,7 @@ from unittest.mock import Mock
 import pytest
 
 from control_plane.sandbox import (
+    cli,
     diagnostics,
     lifecycle,
     preflight,
@@ -167,6 +169,41 @@ def test_runner_that_does_not_come_back_names_the_new_version(host, monkeypatch)
         run(host)
 
     assert f"campo-fixture now runs {host.new}." in str(failure.value)
+
+
+def test_settings_edited_during_the_prompt_are_not_applied(host, monkeypatch):
+    def reply():
+        host.file.write_text(f'revision: "{host.applied}"\nvm: {{memory_gib: 24}}\n')
+        return host.new
+
+    answer(monkeypatch, reply)
+
+    with pytest.raises(RuntimeError, match=r"changed while the prompt waited"):
+        run(host)
+
+    assert not host.steps.mock_calls
+
+
+def test_failed_journal_removal_still_names_the_new_version(host):
+    host.sandbox.pending.write_text("{}")
+
+    message = update.after_failure(host.sandbox, host.new, host.applied)
+
+    assert message == f"campo-fixture now runs {host.applied}."
+
+
+@pytest.mark.parametrize("source", ["local", "registry"])
+def test_update_takes_the_image_source_like_apply(host, monkeypatch, source):
+    monkeypatch.delenv("CAMPO_BUILD_LOCAL", raising=False)
+    monkeypatch.setenv("CAMPO_IMAGE_SOURCE", source)
+    monkeypatch.setattr(update, "run", Mock())
+    args = argparse.Namespace(
+        action="update", repo="campo", file=host.file, name="fixture"
+    )
+
+    cli.dispatch(host.sandbox, args)
+
+    assert host.sandbox.image_source == source
 
 
 def test_nothing_new_asks_nothing(lab, monkeypatch):  # noqa: F811
