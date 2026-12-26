@@ -175,7 +175,7 @@ def _stale_queued_run(api: Paperclip, run: dict[str, Any]) -> bool:
     encoded_issue_id = quote(issue_id, safe="")
     try:
         issue = api.call(f"/api/issues/{encoded_issue_id}")
-    except DrainError as error:
+    except (DrainError, HTTPException, OSError, TimeoutError) as error:
         run_id = run.get("id") or run.get("runId") or "<unknown>"
         raise DrainError(
             "Wait for active Paperclip runs before draining; "
@@ -215,7 +215,7 @@ def collect_live_runs(
             try:
                 if _stale_queued_run(api, run):
                     continue
-            except DrainError:
+            except (DrainError, HTTPException, OSError, TimeoutError):
                 if not best_effort:
                     raise
             live.append(run)
@@ -380,7 +380,6 @@ def cancel_live_runs(port: int, password_file: Path, timeout: int = 60) -> None:
                 run_id = run.get("id") or run.get("runId")
                 if not isinstance(run_id, str) or not run_id or run_id in cancelled:
                     continue
-                cancelled.add(run_id)
                 print(
                     "Cancelling live Paperclip run: " + json.dumps(_run_label(run)),
                     flush=True,
@@ -391,10 +390,14 @@ def cancel_live_runs(port: int, password_file: Path, timeout: int = 60) -> None:
                         method="POST",
                     )
                 except Exception as error:
+                    # Not marked cancelled: retry on a later sweep until
+                    # the deadline instead of giving up on this run.
                     print(
                         f"Could not cancel Paperclip run {run_id}: {error}",
                         flush=True,
                     )
+                else:
+                    cancelled.add(run_id)
             if not live:
                 return
             remaining = deadline - time.monotonic()

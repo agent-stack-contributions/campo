@@ -7,6 +7,7 @@ not block it either.
 
 import json
 import subprocess
+from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
@@ -45,6 +46,7 @@ class FakePaperclip:
     live_runs_fn = staticmethod(lambda call_count: [])
     calls: ClassVar[list[tuple[str, str | None]]] = []
     cancel_calls: ClassVar[list[str]] = []
+    cancel_failures: ClassVar[dict[str, int]] = {}
     sign_in_error: Exception | None = None
     sweep_count = 0
 
@@ -64,13 +66,19 @@ class FakePaperclip:
             return type(self).live_runs_fn(type(self).sweep_count)
         if path.endswith("/cancel"):
             type(self).cancel_calls.append(path)
+            if type(self).cancel_failures.get(path, 0) > 0:
+                type(self).cancel_failures[path] -= 1
+                raise RuntimeError(f"cancel failed for {path}")
             return {}
         raise AssertionError(path)
 
 
-def reset_fake(monkeypatch, live_runs_fn=None, sign_in_error=None):
+def reset_fake(
+    monkeypatch, live_runs_fn=None, sign_in_error=None, cancel_failures=None
+):
     FakePaperclip.calls = []
     FakePaperclip.cancel_calls = []
+    FakePaperclip.cancel_failures = dict(cancel_failures or {})
     FakePaperclip.sweep_count = 0
     FakePaperclip.live_runs_fn = staticmethod(live_runs_fn or (lambda _count: []))
     FakePaperclip.sign_in_error = sign_in_error
@@ -227,3 +235,74 @@ def test_recover_snapshot_uses_restore_shutdown_not_quiesce(
     lifecycle.recover_snapshot(lab, "campo-" + "a" * 32)
     lab.shutdown_for_restore.assert_called_once_with()
     assert "work since the snapshot is discarded" in capsys.readouterr().out
+
+
+def test_cancel_retried_after_first_post_fails(
+    password_file, fake_clock, monkeypatch, capsys
+):
+    # First cancel POST fails, run stays live, second sweep retries and
+    # succeeds; third sweep is empty. The failed attempt must not mark
+    # the run cancelled.
+    reset_fake(
+        monkeypatch,
+        live_runs_fn=lambda count: (
+            [{"id": "run-1", "issueId": "issue-1"}] if count < 3 else []
+        ),
+        cancel_failures={"/api/heartbeat-runs/run-1/cancel": 1},
+    )
+    drain_guest.cancel_live_runs(12345, password_file, 10)
+
+    assert FakePaperclip.cancel_calls == [
+        "/api/heartbeat-runs/run-1/cancel",
+        "/api/heartbeat-runs/run-1/cancel",
+    ]
+    assert "Could not cancel Paperclip run run-1" in capsys.readouterr().out
+
+
+def _issue_lookup_api(error):
+    """Stub api: queued run-1 needs an issue lookup, run-2 follows it."""
+
+    class Stub:
+        def call(self, path, body=None, *, method=None):
+            if path == "/api/companies":
+                return [{"id": "company"}]
+            if path.endswith("/live-runs"):
+                return [
+                    {"id": "run-1", "status": "queued", "issueId": "issue-1"},
+                    {"id": "run-2", "status": "running", "issueId": "issue-2"},
+                ]
+            if path == "/api/issues/issue-1":
+                raise error
+            raise AssertionError(path)
+
+    return Stub()
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        drain_guest.DrainError("issue lookup failed"),
+        HTTPException("connection dropped"),
+        OSError("connection reset"),
+        TimeoutError("timed out"),
+    ],
+)
+def test_collect_live_runs_best_effort_tolerates_issue_lookup_failure(error):
+    # A failing stale-queued lookup makes run-1 live instead of aborting
+    # the sweep, so the later run-2 is still collected.
+    live = drain_guest.collect_live_runs(_issue_lookup_api(error), best_effort=True)
+    assert [run["id"] for run in live] == ["run-1", "run-2"]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        drain_guest.DrainError("issue lookup failed"),
+        HTTPException("connection dropped"),
+        OSError("connection reset"),
+        TimeoutError("timed out"),
+    ],
+)
+def test_collect_live_runs_fail_closed_without_best_effort(error):
+    with pytest.raises(drain_guest.DrainError):
+        drain_guest.collect_live_runs(_issue_lookup_api(error), best_effort=False)

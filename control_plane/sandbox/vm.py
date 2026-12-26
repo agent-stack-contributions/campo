@@ -26,6 +26,17 @@ SANDBOX_NAME = r"[a-z][a-z0-9-]{0,15}"
 # Give routine agent jobs time to finish without making a planned halt unbounded.
 DEFAULT_DRAIN_TIMEOUT = 600
 # A restore cancels live runs and waits at most this long for them to stop.
+# Raising this only delays the restore: the guest is powered off and the
+# snapshot applied regardless once the wait expires, so extra seconds buy
+# at most a longer graceful shutdown for runs poweroff would kill anyway.
+# A value at or above the outer Lima command timeout (COMMAND_TIMEOUT,
+# 2700s) is worse still: the host command is killed before the guest
+# deadline elapses and the restore falls back to the exception handler in
+# shutdown_for_restore instead of the guest's own "still live" exit.
+# Before changing it, test that a stuck run still waits the full new
+# value and then returns (tests/test_sandbox_restore_cancel.py), that a
+# failed cancel POST is retried, and that shutdown_for_restore still
+# powers off and passes the new value through.
 RESTORE_CANCEL_WAIT_SECONDS = 60
 # Keep the requested wait within the outer Lima command's execution timeout.
 MAX_DRAIN_TIMEOUT = 2200
