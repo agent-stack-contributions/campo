@@ -4,8 +4,8 @@
 
 The owner must approve the first public release.
 
-- **Breaking:** the `reporting-line` Paperclip image refuses every hermes_local run and
-  connection test. Move agents to hermes_gateway with the
+- **Breaking:** the `reporting-line` Paperclip image refuses every `hermes_local` run and
+  connection test. Move agents to `hermes_gateway` with the
   [migration note](docs/hermes-local-migration.md), which lists a deployment hold to read
   first.
 

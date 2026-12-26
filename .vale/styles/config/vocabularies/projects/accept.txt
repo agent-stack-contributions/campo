@@ -36,3 +36,4 @@ ShellCheck
 Prettier
 Syncthing
 PGlite
+SmartSeer
