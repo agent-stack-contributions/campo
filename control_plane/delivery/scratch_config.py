@@ -21,6 +21,102 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+
+def _git(path: Path, *args: str) -> subprocess.CompletedProcess[str] | None:
+    """Run one fixed git command, None when it cannot run at all.
+
+    Run _config_audit first: overrides, a token-free env and the 10s
+    timeout do not stop copy-controlled programs; expiry keeps the copy.
+    """
+    git = shutil.which("git")
+    if git is None:
+        return None
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_SYSTEM": os.devnull,
+        "GIT_TERMINAL_PROMPT": "0",
+        "LC_ALL": "C",
+    }
+    try:
+        return subprocess.run(  # noqa: S603 -- fixed git command on a local path
+            [
+                git,
+                "--no-optional-locks",
+                "--no-pager",
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "core.pager=cat",
+                "-c",
+                "core.attributesFile=/dev/null",
+                "-c",
+                "protocol.ext.allow=never",
+                "-c",
+                "credential.helper=",
+                "-C",
+                str(path),
+                *args,
+            ],
+            capture_output=True,
+            text=True,
+            env=env,
+            # 10s: see docstring; on expiry the copy is kept.
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
+        return None
+
+
+def _git_lines(output: str) -> list[str]:
+    """Split git output on newline only.
+
+    ``str.splitlines()`` also splits on U+2028, form feed and other
+    Unicode line boundaries that git allows inside ref/file names, so
+    a record could be split and slip past a check. Drop only the
+    single empty tail left by a final newline; interior empties stay
+    so callers treat them as unparseable.
+    """
+    parts = output.split("\n")
+    if parts and parts[-1] == "":
+        parts.pop()
+    return parts
+
+
+def _parse_published_shas(output: str) -> list[str] | str:
+    """Parse ``for-each-ref %(objectname)`` output, or a keep reason."""
+    published: list[str] = []
+    for line in _git_lines(output):
+        if len(line) not in (40, 64) or not all(
+            char in "0123456789abcdef" for char in line
+        ):
+            return "git for-each-ref returned an unparseable sha, so it is unproven"
+        published.append(line)
+    return published
+
+
+def _parse_ref_records(output: str) -> list[tuple[str, str]] | str:
+    """Parse NUL-separated ``%(refname)%00%(objecttype)`` records.
+
+    A record that does not split into exactly a refname and an
+    objecttype is a keep reason, never a skipped record: skipping
+    hid branches whose names contain Unicode whitespace.
+    """
+    records: list[tuple[str, str]] = []
+    for line in _git_lines(output):
+        parts = line.split("\x00")
+        if len(parts) != 2 or not parts[0] or not parts[1]:
+            return (
+                "git for-each-ref returned an unparseable ref record, so it is unproven"
+            )
+        records.append((parts[0], parts[1]))
+    return records
+
+
 _SAFE_CORE_KEYS = {
     "repositoryformatversion",
     "filemode",

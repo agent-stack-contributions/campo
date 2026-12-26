@@ -10,7 +10,6 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import sys
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -20,8 +19,12 @@ from typing import Any
 from control_plane.clients.forgejo import ForgejoClient
 from control_plane.delivery.scratch_config import (
     _config_audit,
+    _git,
+    _git_lines,
     _is_bare_candidate,
     _loose_reason,
+    _parse_published_shas,
+    _parse_ref_records,
     _submodule_reason,
 )
 
@@ -61,56 +64,6 @@ def pull_number(name: str) -> int | None:
     return number if number > 0 else None
 
 
-def _git(path: Path, *args: str) -> subprocess.CompletedProcess[str] | None:
-    """Run one fixed git command, None when it cannot run at all.
-
-    Run _config_audit first: overrides, a token-free env and the 10s
-    timeout do not stop copy-controlled programs; expiry keeps the copy.
-    """
-    git = shutil.which("git")
-    if git is None:
-        return None
-    env = {
-        "PATH": os.environ.get("PATH", ""),
-        "GIT_CONFIG_NOSYSTEM": "1",
-        "GIT_CONFIG_GLOBAL": os.devnull,
-        "GIT_CONFIG_SYSTEM": os.devnull,
-        "GIT_TERMINAL_PROMPT": "0",
-        "LC_ALL": "C",
-    }
-    try:
-        return subprocess.run(  # noqa: S603 -- fixed git command on a local path
-            [
-                git,
-                "--no-optional-locks",
-                "--no-pager",
-                "-c",
-                "core.fsmonitor=false",
-                "-c",
-                "core.hooksPath=/dev/null",
-                "-c",
-                "core.pager=cat",
-                "-c",
-                "core.attributesFile=/dev/null",
-                "-c",
-                "protocol.ext.allow=never",
-                "-c",
-                "credential.helper=",
-                "-C",
-                str(path),
-                *args,
-            ],
-            capture_output=True,
-            text=True,
-            env=env,
-            # 10s: see docstring; on expiry the copy is kept.
-            timeout=10,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-
-
 def _published(path: Path, sha: str, published: list[str]) -> str | None:
     """None when `sha` is, or is an ancestor of, a published commit."""
     if sha in published:
@@ -124,26 +77,41 @@ def _published(path: Path, sha: str, published: list[str]) -> str | None:
     return f"commit {sha} is not published in the merged head or a remote ref"
 
 
+def _gitlink_reason(path: Path) -> str | None:
+    """Why a submodule gitlink keeps this checkout, or None when clear."""
+    done = _git(path, "ls-files", "--stage")
+    if done is None or done.returncode != 0:
+        return "git ls-files --stage could not prove there are no submodules"
+    for line in _git_lines(done.stdout):
+        mode, separator, _rest = line.partition(" ")
+        if not separator:
+            return (
+                "git ls-files --stage returned an unparseable line, so it is unproven"
+            )
+        if mode == "160000":
+            return "checkout has a submodule gitlink"
+    return None
+
+
 def _hidden_or_ignored(path: Path) -> str | None:
     """Why index-hidden, ignored or submodule work keeps this checkout."""
     done = _git(path, "ls-files", "-v")
     if done is None or done.returncode != 0:
         return "git ls-files could not prove tracked files are not hidden"
-    for line in done.stdout.splitlines():
-        if line and (line[0] == "S" or line[0].islower()):
+    for line in _git_lines(done.stdout):
+        if not line:
+            return "git ls-files returned an unparseable line, so it is unproven"
+        if line[0] == "S" or line[0].islower():
             return "tracked file hidden by assume-unchanged or skip-worktree"
-    done = _git(path, "ls-files", "--stage")
-    if done is None or done.returncode != 0:
-        return "git ls-files --stage could not prove there are no submodules"
-    for line in done.stdout.splitlines():
-        if line.split(maxsplit=1)[0] == "160000":
-            return "checkout has a submodule gitlink"
+    reason = _gitlink_reason(path)
+    if reason:
+        return reason
     done = _git(
         path, "status", "--porcelain", "--untracked-files=all", "--ignored=matching"
     )
     if done is None or done.returncode != 0:
         return "git status --ignored could not prove there are no ignored files"
-    if any(line.startswith("!!") for line in done.stdout.splitlines()):
+    if any(line.startswith("!!") for line in _git_lines(done.stdout)):
         return "ignored file in the checkout may be the only copy"
     return None
 
@@ -158,14 +126,14 @@ def _dirty_or_stash(path: Path) -> str | None:
         return "git status could not run, so cleanliness is unproven"
     if done.returncode != 0:
         return "git status failed, so cleanliness is unproven"
-    if done.stdout.strip():
+    if done.stdout:
         return "uncommitted changes in the checkout"
     done = _git(path, "stash", "list")
     if done is None:
         return "git stash list could not run, so the stash is unproven"
     if done.returncode != 0:
         return "git stash list failed, so the stash is unproven"
-    if done.stdout.strip():
+    if done.stdout:
         return "the checkout has stash entries that are not proven published"
     return None
 
@@ -179,10 +147,12 @@ def _published_shas(
         return None, "git for-each-ref could not run, so remote refs are unproven"
     if done.returncode != 0:
         return None, "git for-each-ref failed, so remote refs are unproven"
-    published = [line.strip() for line in done.stdout.splitlines() if line.strip()]
+    parsed = _parse_published_shas(done.stdout)
+    if isinstance(parsed, str):
+        return None, parsed
     if head_sha:
-        published.append(head_sha)
-    return published, None
+        parsed.append(head_sha)
+    return parsed, None
 
 
 def _check_one_ref(
@@ -217,14 +187,16 @@ def _check_head(path: Path, published: list[str]) -> str | None:
 
 def _check_refs(path: Path, published: list[str]) -> str | None:
     """Why any local ref or HEAD is unpublished (all non-remote refs)."""
-    done = _git(path, "for-each-ref", "--format=%(refname) %(objecttype)")
+    done = _git(path, "for-each-ref", "--format=%(refname)%00%(objecttype)")
     if done is None or done.returncode != 0:
         return "git for-each-ref could not prove local refs, so they are unproven"
-    for line in done.stdout.splitlines():
-        parts = line.split()
-        if len(parts) != 2 or parts[0].startswith("refs/remotes/"):
+    parsed = _parse_ref_records(done.stdout)
+    if isinstance(parsed, str):
+        return parsed
+    for refname, objecttype in parsed:
+        if refname.startswith("refs/remotes/"):
             continue
-        reason = _check_one_ref(path, parts[0], parts[1], published)
+        reason = _check_one_ref(path, refname, objecttype, published)
         if reason:
             return reason
     return _check_head(path, published)
@@ -238,7 +210,7 @@ def _linked_worktree_reason(path: Path) -> str | None:
     if done.returncode != 0:
         return "git worktree list failed, so linked worktrees are unproven"
     worktrees = [
-        line for line in done.stdout.splitlines() if line.startswith("worktree ")
+        line for line in _git_lines(done.stdout) if line.startswith("worktree ")
     ]
     if len(worktrees) > 1:
         return "checkout has linked worktrees, so deleting it would break them"
