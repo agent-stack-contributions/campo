@@ -13,6 +13,7 @@ from control_plane.clients.paperclip import Call, paperclip_owner
 from control_plane.common.constants import CheckResult
 from control_plane.host.paperclip_tools import check_env_file_key, read_env_file_value
 from control_plane.host.zulip import ZulipConfig, resolve_paperclip_agent_mentions
+from control_plane.host.zulip_activation import activate_zulip_endpoints
 
 if TYPE_CHECKING:
     from control_plane.host.config import HermesProfile, HostConfig
@@ -292,6 +293,7 @@ def sync_host_zulip_if_configured(config: HostConfig) -> list[dict[str, Any]]:
         origin, email, password, public_origin=config.paperclip.public_url
     )
     synced = sync_zulip_endpoints(config, call)
+    activate_zulip_endpoints(call, synced, operator_email=email)
     for item in synced:
         print(
             f"Paperclip Zulip endpoint {item['profile']}: "
