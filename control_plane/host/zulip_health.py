@@ -126,8 +126,21 @@ def zulip_server_health(url: str, *, timeout: float = 3.0) -> tuple[bool, str]:
         return False, str(exc)
 
 
+# Two Zulip ~90s long-poll heartbeat windows, matching Paperclip's
+# ZULIP_POLL_STALE_AFTER_MS = 180_000 in server/src/services/zulip/receiver.ts.
+# Lowering below ~120s flags healthy quiet polls as stale; raising higher delays
+# detection of wedged sockets. Re-run tests/test_wave1_paperclip_reliability.py
+# before changing.
+DEFAULT_MAX_POLL_AGE_SECONDS = 180
+# Tolerate 1-2 transient queue expirations or network blips during reconnect
+# without noisy false positives while still alerting on persistent poll outages.
+MIN_POLL_FAILURE_ALERT_COUNT = 3
+
+
 def evaluate_zulip_receiver_health(
-    endpoint: dict[str, Any], *, max_poll_age_seconds: int = 180
+    endpoint: dict[str, Any],
+    *,
+    max_poll_age_seconds: int = DEFAULT_MAX_POLL_AGE_SECONDS,
 ) -> tuple[bool, str]:
     """Check persisted Zulip event-poll liveness separately from lease renewal."""
     health = endpoint.get("receiverHealth")
@@ -161,7 +174,11 @@ def evaluate_zulip_receiver_health(
                 False,
                 f"event poll stale ({int(age_s)}s since lastPollOkAt)",
             )
-    if isinstance(failures, int) and failures >= 3 and last_err:
+    if (
+        isinstance(failures, int)
+        and failures >= MIN_POLL_FAILURE_ALERT_COUNT
+        and last_err
+    ):
         return False, f"event poll failing ({failures}x): {last_err}"
     return True, ""
 

@@ -219,7 +219,73 @@ def test_secret_redaction_rationale_comments_present() -> None:
     assert "12 chars" in patch or ">=12 chars" in patch
     assert "16 KiB" in patch
     assert "createRunSecretAuditAggregator" in patch
+    assert "createRunSecretAuditFlusher" in patch
     assert "flushSecretRedactionAudit" in patch
+
+
+def test_placeholder_runtime_failure_backoff_and_missing_message_id_in_node() -> None:
+    privacy_ts = extract_added_file(
+        "paperclip-privacy-suppression-placeholder-clear.patch",
+        "server/src/services/chat-privacy-suppression.ts",
+    )
+    script = """
+const p = await import(urls["privacy.ts"]);
+const cleared = [];
+const backedOff = [];
+await p.executePlaceholderCleanupWithRuntime({
+  rows: [
+    { id: "pub-missing", publicationMessageId: null, linkMessageId: null },
+    { id: "pub-real", publicationMessageId: "msg-1", linkMessageId: null },
+  ],
+  resolveThread: async () => { throw new Error("runtime down"); },
+  canDelete: true,
+  canEdit: true,
+  isAlreadyDeleted: () => false,
+  markCleared: async (id) => { cleared.push(id); },
+  onClearFailed: async (id) => { backedOff.push(id); },
+});
+return { cleared, backedOff };
+"""
+    out = run_node(script, {"privacy.ts": privacy_ts})
+    assert out["cleared"] == ["pub-missing"]
+    assert out["backedOff"] == ["pub-real"]
+
+
+def test_audit_flusher_memoizes_in_flight_promise_in_node() -> None:
+    helpers_ts = extract_added_file(
+        "paperclip-secret-redaction-boundaries.patch",
+        "server/src/secret-redaction-helpers.ts",
+    )
+    script = """
+const h = await import(urls["helpers.ts"]);
+const agg = h.createRunSecretAuditAggregator();
+agg.record(["api_key"], "run_log:stdout");
+let calls = 0;
+let completed = false;
+let resolveWrite;
+const writePromise = new Promise((res) => { resolveWrite = res; });
+const flush = h.createRunSecretAuditFlusher(agg, async () => {
+  calls += 1;
+  await writePromise;
+  completed = true;
+});
+// First call fires without awaiting (simulating identityRedactor.finish).
+const p1 = flush();
+// Second call awaits flush (simulating finally block).
+const p2 = flush();
+const beforeResolve = completed;
+resolveWrite();
+await p2;
+await p1;
+return { calls, beforeResolve, afterAwait: completed, samePromise: p1 === p2 };
+"""
+    out = run_node(script, {"helpers.ts": helpers_ts})
+    assert out == {
+        "calls": 1,
+        "beforeResolve": False,
+        "afterAwait": True,
+        "samePromise": True,
+    }
 
 
 def test_run_secret_audit_aggregator_and_sas_and_jwk_in_node() -> None:

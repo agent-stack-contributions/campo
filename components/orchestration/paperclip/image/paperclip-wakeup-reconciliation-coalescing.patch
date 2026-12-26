@@ -86,7 +86,7 @@ index 87e3c4e..41d4516 100644
    if (statusOutcome === "terminal") {
      return {
 diff --git a/server/src/services/heartbeat/queue.ts b/server/src/services/heartbeat/queue.ts
-index a402bc5..b9387d5 100644
+index a402bc5..c4443b9 100644
 --- a/server/src/services/heartbeat/queue.ts
 +++ b/server/src/services/heartbeat/queue.ts
 @@ -1,5 +1,10 @@
@@ -133,7 +133,7 @@ index a402bc5..b9387d5 100644
  
      const coalescedTargetRun = filterZombieCoalesceTarget(
        rawCoalescedTarget,
-@@ -4641,10 +4651,144 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
+@@ -4641,10 +4651,166 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
      }
  
      const queueOutcome = await db.transaction(async (tx) => {
@@ -161,7 +161,8 @@ index a402bc5..b9387d5 100644
 +              inArray(heartbeatRuns.status, ["queued", "scheduled_retry"]),
 +            ),
 +          )
-+          .orderBy(desc(heartbeatRuns.createdAt));
++          .orderBy(desc(heartbeatRuns.createdAt))
++          .for("update");
 +        const matchesScope = (candidate: typeof heartbeatRuns.$inferSelect) =>
 +          isSameTaskScope(runTaskKey(candidate), taskKey) ||
 +          (Boolean(issueId) &&
@@ -197,6 +198,8 @@ index a402bc5..b9387d5 100644
 +          );
 +          const now = new Date();
 +          const promotingRetry = target.status === "scheduled_retry";
++          // Guard with expected status so a concurrent cancellation or dispatch
++          // claim is never overwritten back to queued.
 +          const [mergedRun] = await tx
 +            .update(heartbeatRuns)
 +            .set({
@@ -206,79 +209,98 @@ index a402bc5..b9387d5 100644
 +                : {}),
 +              updatedAt: now,
 +            })
-+            .where(eq(heartbeatRuns.id, target.id))
++            .where(
++              and(
++                eq(heartbeatRuns.id, target.id),
++                eq(heartbeatRuns.status, target.status),
++              ),
++            )
 +            .returning();
-+          if (promotingRetry && target.wakeupRequestId) {
-+            await tx
-+              .update(agentWakeupRequests)
-+              .set({
-+                status: "queued",
-+                payload: sql`jsonb_set(coalesce(${agentWakeupRequests.payload}, '{}'::jsonb), '{waitReason}', to_jsonb(${deriveWakeupWaitReason({ status: "queued" })}::text), true)`,
-+                updatedAt: now,
-+              })
-+              .where(eq(agentWakeupRequests.id, target.wakeupRequestId));
-+          }
-+          if (supersededRetries.length > 0) {
-+            const supersededIds = supersededRetries.map((r) => r.id);
-+            const supersededWakeIds = supersededRetries
-+              .map((r) => r.wakeupRequestId)
-+              .filter((id): id is string => Boolean(id));
-+            await tx
-+              .update(heartbeatRuns)
-+              .set({
-+                status: "cancelled",
-+                finishedAt: now,
-+                updatedAt: now,
-+                error: "Superseded by coalesced wake for the same task",
-+                errorCode: "superseded_by_coalesced_wake",
-+                resultJson: sql`jsonb_set(coalesce(${heartbeatRuns.resultJson}, '{}'::jsonb), '{stopReason}', '"superseded_by_coalesced_wake"'::jsonb, true)`,
-+              })
-+              .where(inArray(heartbeatRuns.id, supersededIds));
-+            if (supersededWakeIds.length > 0) {
++          if (mergedRun) {
++            if (promotingRetry && target.wakeupRequestId) {
 +              await tx
 +                .update(agentWakeupRequests)
++                .set({
++                  status: "queued",
++                  payload: sql`jsonb_set(coalesce(${agentWakeupRequests.payload}, '{}'::jsonb), '{waitReason}', to_jsonb(${deriveWakeupWaitReason({ status: "queued" })}::text), true)`,
++                  updatedAt: now,
++                })
++                .where(eq(agentWakeupRequests.id, target.wakeupRequestId));
++            }
++            let actuallyCancelledRetryCount = 0;
++            if (supersededRetries.length > 0) {
++              const supersededIds = supersededRetries.map((r) => r.id);
++              const cancelledRetries = await tx
++                .update(heartbeatRuns)
 +                .set({
 +                  status: "cancelled",
 +                  finishedAt: now,
 +                  updatedAt: now,
 +                  error: "Superseded by coalesced wake for the same task",
-+                  payload: sql`jsonb_set(coalesce(${agentWakeupRequests.payload}, '{}'::jsonb), '{cancellationReason}', '"superseded_by_coalesced_wake"'::jsonb, true)`,
++                  errorCode: "superseded_by_coalesced_wake",
++                  resultJson: sql`jsonb_set(coalesce(${heartbeatRuns.resultJson}, '{}'::jsonb), '{stopReason}', '"superseded_by_coalesced_wake"'::jsonb, true)`,
 +                })
-+                .where(inArray(agentWakeupRequests.id, supersededWakeIds));
++                .where(
++                  and(
++                    inArray(heartbeatRuns.id, supersededIds),
++                    eq(heartbeatRuns.status, "scheduled_retry"),
++                  ),
++                )
++                .returning({
++                  id: heartbeatRuns.id,
++                  wakeupRequestId: heartbeatRuns.wakeupRequestId,
++                });
++              actuallyCancelledRetryCount = cancelledRetries.length;
++              const cancelledWakeIds = cancelledRetries
++                .map((r) => r.wakeupRequestId)
++                .filter((id): id is string => Boolean(id));
++              if (cancelledWakeIds.length > 0) {
++                await tx
++                  .update(agentWakeupRequests)
++                  .set({
++                    status: "cancelled",
++                    finishedAt: now,
++                    updatedAt: now,
++                    error: "Superseded by coalesced wake for the same task",
++                    payload: sql`jsonb_set(coalesce(${agentWakeupRequests.payload}, '{}'::jsonb), '{cancellationReason}', '"superseded_by_coalesced_wake"'::jsonb, true)`,
++                  })
++                  .where(inArray(agentWakeupRequests.id, cancelledWakeIds));
++              }
 +            }
++            await tx.insert(agentWakeupRequests).values({
++              ...durableReceiptFields,
++              companyId: agent.companyId,
++              agentId,
++              source,
++              triggerDetail,
++              reason,
++              payload: {
++                ...(payload ?? {}),
++                coalescedIntoRunId: mergedRun.id,
++                waitReason: null,
++              },
++              status: "coalesced",
++              coalescedCount: 1 + actuallyCancelledRetryCount,
++              requestedByActorType: opts.requestedByActorType ?? null,
++              requestedByActorId: opts.requestedByActorId ?? null,
++              idempotencyKey: opts.idempotencyKey ?? null,
++              runId: mergedRun.id,
++              finishedAt: now,
++            });
++            return {
++              kind: "coalesced" as const,
++              run: mergedRun,
++              promotedRetry: promotingRetry,
++            };
 +          }
-+          await tx.insert(agentWakeupRequests).values({
-+            ...durableReceiptFields,
-+            companyId: agent.companyId,
-+            agentId,
-+            source,
-+            triggerDetail,
-+            reason,
-+            payload: {
-+              ...(payload ?? {}),
-+              coalescedIntoRunId: (mergedRun ?? target).id,
-+              waitReason: null,
-+            },
-+            status: "coalesced",
-+            coalescedCount: 1 + supersededRetries.length,
-+            requestedByActorType: opts.requestedByActorType ?? null,
-+            requestedByActorId: opts.requestedByActorId ?? null,
-+            idempotencyKey: opts.idempotencyKey ?? null,
-+            runId: (mergedRun ?? target).id,
-+            finishedAt: now,
-+          });
-+          return {
-+            kind: "coalesced" as const,
-+            run: mergedRun ?? target,
-+            promotedRetry: promotingRetry,
-+          };
++          // Target changed state concurrently; fall through to create a new run.
 +        }
 +      }
 +
        const dailyCapBlock = await getHeartbeatDailyCapBlock(
          agent,
          policy,
-@@ -4687,6 +4831,10 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
+@@ -4687,6 +4853,10 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
          return { kind: "skipped" as const };
        }
  
@@ -289,7 +311,7 @@ index a402bc5..b9387d5 100644
        const wakeupRequest = await tx
          .insert(agentWakeupRequests)
          .values({
-@@ -4696,7 +4844,10 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
+@@ -4696,7 +4866,10 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
            source,
            triggerDetail,
            reason,
@@ -301,7 +323,7 @@ index a402bc5..b9387d5 100644
            status: "queued",
            requestedByActorType: opts.requestedByActorType ?? null,
            requestedByActorId: opts.requestedByActorId ?? null,
-@@ -4736,6 +4887,9 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
+@@ -4736,6 +4909,9 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
      });
  
      if (queueOutcome.kind === "skipped") return null;
@@ -351,10 +373,10 @@ index ba6e8d6..42c7dd1 100644
    const payloadCommentIds = Array.isArray(existingWake.commentIds)
 diff --git a/server/src/services/heartbeat/wakeup-reconciliation-policy.ts b/server/src/services/heartbeat/wakeup-reconciliation-policy.ts
 new file mode 100644
-index 0000000..3e65349
+index 0000000..d15667b
 --- /dev/null
 +++ b/server/src/services/heartbeat/wakeup-reconciliation-policy.ts
-@@ -0,0 +1,251 @@
+@@ -0,0 +1,307 @@
 +export type WakeupWaitReason =
 +  | "issue_execution_lock_held"
 +  | "agent_concurrency_limit"
@@ -430,11 +452,47 @@ index 0000000..3e65349
 +  );
 +}
 +
++const ASSIGNMENT_DRIVEN_WAKE_REASONS = new Set([
++  "issue_assigned",
++  "issue_reassigned",
++  "issue_checked_out",
++]);
++
++const NON_ASSIGNMENT_PRESERVED_REASONS = new Set([
++  "issue_comment_mentioned",
++  "issue_commented",
++  "chat_message_received",
++  "issue_unblock_requested",
++]);
++
++function isInteractionWakeReason(reason: string | null | undefined): boolean {
++  if (!reason) return false;
++  return reason.toLowerCase().includes("interaction");
++}
++
++function isAssignmentDrivenWake(input: {
++  source?: string | null;
++  reason?: string | null;
++  idempotencyKey?: string | null;
++}): boolean {
++  if (isChatCompletionIdempotencyKey(input.idempotencyKey)) return false;
++  if (input.source === "on_demand") return false;
++  if (input.reason && NON_ASSIGNMENT_PRESERVED_REASONS.has(input.reason)) {
++    return false;
++  }
++  if (isInteractionWakeReason(input.reason)) return false;
++  return (
++    input.source === "assignment" ||
++    Boolean(input.reason && ASSIGNMENT_DRIVEN_WAKE_REASONS.has(input.reason))
++  );
++}
++
 +export function shouldCancelWakeupOnReconciliation(input: {
 +  reasonCode: Exclude<WakeupCancelReasonCode, "superseded_by_coalesced_wake">;
 +  requestedAt: Date;
 +  terminalAt?: Date | null;
 +  idempotencyKey?: string | null;
++  source?: string | null;
 +  reason?: string | null;
 +  payload?: Record<string, unknown> | null;
 +  agentId: string;
@@ -458,15 +516,19 @@ index 0000000..3e65349
 +    }
 +    return true;
 +  }
-+  if (input.reason === "issue_unblock_requested") return false;
 +  if (input.preservedAgentIds?.includes(input.agentId)) return false;
-+  return true;
++  return isAssignmentDrivenWake({
++    source: input.source,
++    reason: input.reason,
++    idempotencyKey: input.idempotencyKey,
++  });
 +}
 +
 +export function shouldCancelRunOnReconciliation(input: {
 +  reasonCode: Exclude<WakeupCancelReasonCode, "superseded_by_coalesced_wake">;
 +  createdAt: Date;
 +  terminalAt?: Date | null;
++  invocationSource?: string | null;
 +  contextSnapshot?: Record<string, unknown> | null;
 +  linkedWakeIdempotencyKeys?: Array<string | null | undefined>;
 +  hasPostTerminalWake?: boolean;
@@ -497,9 +559,25 @@ index 0000000..3e65349
 +    }
 +    return true;
 +  }
-+  if (input.contextSnapshot?.wakeReason === "issue_unblock_requested") return false;
 +  if (input.preservedAgentIds?.includes(input.agentId)) return false;
-+  return true;
++  if (input.contextSnapshot?.nonAssigneeWorkspaceBusyRetry === true) {
++    return false;
++  }
++  if (
++    input.linkedWakeIdempotencyKeys?.some((key) =>
++      isChatCompletionIdempotencyKey(key),
++    )
++  ) {
++    return false;
++  }
++  const wakeReason =
++    typeof input.contextSnapshot?.wakeReason === "string"
++      ? input.contextSnapshot.wakeReason
++      : null;
++  return isAssignmentDrivenWake({
++    source: input.invocationSource,
++    reason: wakeReason,
++  });
 +}
 +
 +export function mergeUniqueStringField(
@@ -608,10 +686,10 @@ index 0000000..3e65349
 +}
 diff --git a/server/src/services/heartbeat/wakeup-reconciliation.ts b/server/src/services/heartbeat/wakeup-reconciliation.ts
 new file mode 100644
-index 0000000..357ef8b
+index 0000000..eb03bfe
 --- /dev/null
 +++ b/server/src/services/heartbeat/wakeup-reconciliation.ts
-@@ -0,0 +1,343 @@
+@@ -0,0 +1,380 @@
 +import {
 +  and,
 +  eq,
@@ -750,9 +828,18 @@ index 0000000..357ef8b
 +        )})`,
 +      );
 +    }
++    // Limit reassignment cancellation strictly to assignment-driven wakes so
++    // mentions, interactions, manual/on-demand wakes, unblock requests, and
++    // chat-completion wakes on assigned issues are preserved.
 +    wakeConditions.push(
-+      sql`coalesce(${agentWakeupRequests.reason}, '') <> 'issue_unblock_requested'`,
++      sql`(coalesce(${agentWakeupRequests.source}, '') = 'assignment' or coalesce(${agentWakeupRequests.reason}, '') in ('issue_assigned', 'issue_reassigned', 'issue_checked_out'))`,
 +    );
++    wakeConditions.push(sql`coalesce(${agentWakeupRequests.source}, '') <> 'on_demand'`);
++    wakeConditions.push(sql`coalesce(${agentWakeupRequests.idempotencyKey}, '') not like 'chat-completion:%'`);
++    wakeConditions.push(
++      sql`coalesce(${agentWakeupRequests.reason}, '') not in ('issue_comment_mentioned', 'issue_commented', 'chat_message_received', 'issue_unblock_requested')`,
++    );
++    wakeConditions.push(sql`lower(coalesce(${agentWakeupRequests.reason}, '')) not like '%interaction%'`);
 +  }
 +
 +  const cancelledWakes = await dbOrTx
@@ -806,9 +893,26 @@ index 0000000..357ef8b
 +        )})`,
 +      );
 +    }
++    // Limit reassignment cancellation strictly to assignment-driven runs.
 +    runConditions.push(
-+      sql`coalesce(${heartbeatRuns.contextSnapshot}->>'wakeReason', '') <> 'issue_unblock_requested'`,
++      sql`(coalesce(${heartbeatRuns.invocationSource}, '') = 'assignment' or coalesce(${heartbeatRuns.contextSnapshot}->>'wakeReason', '') in ('issue_assigned', 'issue_reassigned', 'issue_checked_out'))`,
 +    );
++    runConditions.push(sql`coalesce(${heartbeatRuns.invocationSource}, '') <> 'on_demand'`);
++    runConditions.push(
++      sql`coalesce(${heartbeatRuns.contextSnapshot}->>'nonAssigneeWorkspaceBusyRetry', '') <> 'true'`,
++    );
++    runConditions.push(
++      sql`coalesce(${heartbeatRuns.contextSnapshot}->>'wakeReason', '') not in ('issue_comment_mentioned', 'issue_commented', 'chat_message_received', 'issue_unblock_requested')`,
++    );
++    runConditions.push(
++      sql`lower(coalesce(${heartbeatRuns.contextSnapshot}->>'wakeReason', '')) not like '%interaction%'`,
++    );
++    runConditions.push(sql`not exists (
++      select 1 from agent_wakeup_requests w
++      where w.company_id = ${heartbeatRuns.companyId}
++        and coalesce(w.idempotency_key, '') like 'chat-completion:%'
++        and (w.id = ${heartbeatRuns.wakeupRequestId} or w.run_id = ${heartbeatRuns.id})
++    )`);
 +  }
 +
 +  const cancelledRuns = await dbOrTx
@@ -850,6 +954,7 @@ index 0000000..357ef8b
 +      wakeId: agentWakeupRequests.id,
 +      companyId: agentWakeupRequests.companyId,
 +      agentId: agentWakeupRequests.agentId,
++      source: agentWakeupRequests.source,
 +      reason: agentWakeupRequests.reason,
 +      requestedAt: agentWakeupRequests.requestedAt,
 +      idempotencyKey: agentWakeupRequests.idempotencyKey,
@@ -931,7 +1036,17 @@ index 0000000..357ef8b
 +    if (
 +      row.issueAssigneeAgentId &&
 +      row.issueAssigneeAgentId !== row.agentId &&
-+      row.reason !== "issue_unblock_requested"
++      row.source !== "on_demand" &&
++      !isChatCompletionIdempotencyKey(row.idempotencyKey) &&
++      (row.source === "assignment" ||
++        row.reason === "issue_assigned" ||
++        row.reason === "issue_reassigned" ||
++        row.reason === "issue_checked_out") &&
++      row.reason !== "issue_unblock_requested" &&
++      row.reason !== "issue_comment_mentioned" &&
++      row.reason !== "issue_commented" &&
++      row.reason !== "chat_message_received" &&
++      !(row.reason ?? "").toLowerCase().includes("interaction")
 +    ) {
 +      const participantAgentId = reviewParticipantAgentId({
 +        status: row.issueStatus,

@@ -1,5 +1,5 @@
 diff --git a/server/src/services/chat-channels.ts b/server/src/services/chat-channels.ts
-index 4369c17..c574a4e 100644
+index 4369c17..6a11466 100644
 --- a/server/src/services/chat-channels.ts
 +++ b/server/src/services/chat-channels.ts
 @@ -11,8 +11,13 @@ import {
@@ -10,13 +10,13 @@ index 4369c17..c574a4e 100644
    replaceZulipPlaceholder,
  } from "./zulip/placeholder.js";
 +import {
-+  clearPublicPlaceholderMessages,
++  executePlaceholderCleanupWithRuntime,
 +  isPublicChannelPrivateIssue,
 +} from "./chat-privacy-suppression.js";
  import {
    ZULIP_RECEIVER_STATE_KEY,
    computeZulipReceiverHealth,
-@@ -34818,17 +34823,177 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -34818,17 +34823,163 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
      }
    }
  
@@ -55,31 +55,17 @@ index 4369c17..c574a4e 100644
 +          sql`coalesce(${chatPublications.payload}->>'placeholderCleared', 'false') <> 'true'`,
 +        ),
 +      );
-+    const targets = [...new Map<string, string | null>([
-+      ...(input.extraMessageId ? [[input.extraMessageId, null] as const] : []),
-+      ...publishedProgress.flatMap((row) => {
-+        const msgId = row.publicationMessageId ?? row.linkMessageId;
-+        return msgId ? [[msgId, row.id] as const] : [];
-+      }),
-+    ]).entries()].map(([providerMessageId, publicationId]) => ({
-+      providerMessageId,
-+      publicationId,
-+    }));
-+    if (targets.length === 0) return;
++    if (publishedProgress.length === 0 && !input.extraMessageId) return;
 +
-+    const endpointRuntime = await runtimeFor(input.endpoint).catch(() => null);
-+    const thread = endpointRuntime?.thread(input.conversation.externalThreadId);
-+    if (!thread) return;
-+    await clearPublicPlaceholderMessages({
-+      targets,
++    await executePlaceholderCleanupWithRuntime({
++      rows: publishedProgress,
++      extraMessageId: input.extraMessageId,
++      resolveThread: async () => {
++        const endpointRuntime = await runtimeFor(input.endpoint).catch(() => null);
++        return endpointRuntime?.thread(input.conversation.externalThreadId) ?? null;
++      },
 +      canDelete: CAPABILITIES[input.endpoint.provider].messageDeletes,
 +      canEdit: CAPABILITIES[input.endpoint.provider].messageEdits,
-+      deleteMessage: (providerMessageId) =>
-+        thread.adapter.deleteMessage(thread.id, providerMessageId),
-+      editMessage: (providerMessageId, markdown) =>
-+        thread.adapter
-+          .editMessage(thread.id, providerMessageId, { markdown })
-+          .then(() => undefined),
 +      isAlreadyDeleted: (error) =>
 +        isZulipMessageNotFoundError(error) ||
 +        classifyChatPublicationError(error, 1).kind === "resource_unavailable",
@@ -200,7 +186,7 @@ index 4369c17..c574a4e 100644
      return db.transaction(async (tx) => {
        await input.credentialLease.assertOwned(tx);
        const currentPublication = await tx
-@@ -34843,12 +35008,22 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -34843,12 +34994,22 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
          )
          .for("update")
          .then((rows) => rows[0] ?? null);
@@ -225,7 +211,7 @@ index 4369c17..c574a4e 100644
        } catch (error) {
          if (error instanceof NativeChatReviewPresentationContentionError)
            throw error;
-@@ -34864,7 +35039,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -34864,7 +35025,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
            attachmentFailureFence.credentialFingerprint !==
              input.runtimeContext.credentialFingerprint)
        ) {
@@ -234,7 +220,7 @@ index 4369c17..c574a4e 100644
        }
        const endpoint = await runtimeCallbackEndpoint(
          tx,
-@@ -34891,6 +35066,20 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -34891,6 +35052,20 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
              .for("update")
              .then((rows) => rows[0] ?? null)
          : null;
@@ -255,7 +241,7 @@ index 4369c17..c574a4e 100644
        const resource =
          endpoint && conversation?.resourceId && !conversation.isDirectMessage
            ? await tx
-@@ -34973,18 +35162,18 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -34973,18 +35148,18 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
          (isTaskControl && !authorizationAction?.principalId) ||
          !destinationAllowed
        ) {
@@ -277,7 +263,7 @@ index 4369c17..c574a4e 100644
        // A native response alongside an older completion review has its own
        // narrow authorization. Recheck that exact proof, review and original
        // requester at the transport claim, including file publications whose
-@@ -35035,7 +35224,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -35035,7 +35210,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
                  "nonblocking",
                ))
              )
@@ -286,7 +272,7 @@ index 4369c17..c574a4e 100644
            } catch (error) {
              if (isExternalChatWaitAuthorizationContention(error))
                throw new NativeChatReviewPresentationContentionError();
-@@ -35048,14 +35237,14 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -35048,14 +35223,14 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
          input.publication,
          endpoint,
        );
@@ -303,7 +289,7 @@ index 4369c17..c574a4e 100644
          const [claimedAuthorization] = await tx
            .update(chatActions)
            .set({
-@@ -35075,7 +35264,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -35075,7 +35250,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
              ),
            )
            .returning({ id: chatActions.id });
@@ -312,7 +298,7 @@ index 4369c17..c574a4e 100644
          authorizationActionId = claimedAuthorization.id;
        }
        if (preparedText !== null) {
-@@ -35096,6 +35285,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -35096,6 +35271,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
        // remains held so reconnect and reach mutations linearize after this
        // committed authorization snapshot and transport attempt.
        return {
@@ -320,7 +306,7 @@ index 4369c17..c574a4e 100644
          authorizationActionId,
          conversation,
          endpoint,
-@@ -38410,7 +38600,71 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -38410,7 +38586,71 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
                    publication,
                    runtimeContext: currentPublicationRuntimeContext,
                  });
@@ -393,7 +379,7 @@ index 4369c17..c574a4e 100644
                  await db.transaction(async (tx) => {
                    await credentialLease.assertOwned(tx);
                    await notifyChatPublicationWork(tx);
-@@ -39293,6 +39547,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -39293,6 +39533,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
    async function processPublicationMaintenance(limit = 25) {
      scheduleTeamsFileMaintenance();
      scheduleGitHubMaintenance();
@@ -403,10 +389,10 @@ index 4369c17..c574a4e 100644
      await processPendingInteractionWakeups(limit);
 diff --git a/server/src/services/chat-privacy-suppression.ts b/server/src/services/chat-privacy-suppression.ts
 new file mode 100644
-index 0000000..7a1852d
+index 0000000..690983c
 --- /dev/null
 +++ b/server/src/services/chat-privacy-suppression.ts
-@@ -0,0 +1,128 @@
+@@ -0,0 +1,252 @@
 +export const NEUTRAL_PRIVATE_PLACEHOLDER_MARKDOWN = "—";
 +
 +export function isPublicChannelPrivateIssue(input: {
@@ -534,6 +520,130 @@ index 0000000..7a1852d
 +    if (out.length >= limit) break;
 +  }
 +  return out;
++}
++
++export interface ProgressPlaceholderRow {
++  id: string;
++  publicationMessageId?: string | null;
++  linkMessageId?: string | null;
++}
++
++export function partitionProgressPlaceholderRows(
++  rows: ProgressPlaceholderRow[],
++  extraMessageId?: string | null,
++): {
++  targets: PlaceholderClearTarget[];
++  missingMessagePublicationIds: string[];
++} {
++  const targetMap = new Map<string, string | null>();
++  const missingMessagePublicationIds: string[] = [];
++  if (extraMessageId) {
++    targetMap.set(extraMessageId, null);
++  }
++  for (const row of rows) {
++    const msgId = row.publicationMessageId ?? row.linkMessageId;
++    if (msgId) {
++      targetMap.set(msgId, row.id);
++    } else {
++      missingMessagePublicationIds.push(row.id);
++    }
++  }
++  const targets = [...targetMap.entries()].map(
++    ([providerMessageId, publicationId]) => ({
++      providerMessageId,
++      publicationId,
++    }),
++  );
++  return { targets, missingMessagePublicationIds };
++}
++
++/**
++ * Clear published progress placeholders safely even when runtime/thread lookup
++ * fails or a DB row has no external provider message ID:
++ * - Rows lacking a provider message ID are marked cleared immediately so they
++ *   cannot loop forever in cleanup sweeps.
++ * - If runtime/thread lookup fails or returns null, every target publication
++ *   receives the retry backoff callback so broken active endpoints stop
++ *   starving newer private task placeholders.
++ */
++export async function executePlaceholderCleanupWithRuntime<
++  TThread extends {
++    id: string;
++    adapter: {
++      deleteMessage: (threadId: string, messageId: string) => Promise<void>;
++      editMessage: (
++        threadId: string,
++        messageId: string,
++        payload: { markdown: string },
++      ) => Promise<unknown>;
++    };
++  },
++>(input: {
++  rows: ProgressPlaceholderRow[];
++  extraMessageId?: string | null;
++  resolveThread: () => Promise<TThread | null>;
++  canDelete: boolean;
++  canEdit: boolean;
++  isAlreadyDeleted: (error: unknown) => boolean;
++  markCleared: (publicationId: string) => Promise<void>;
++  onClearFailed: (publicationId: string) => Promise<void>;
++}): Promise<ClearPublicPlaceholdersResult> {
++  const { targets, missingMessagePublicationIds } =
++    partitionProgressPlaceholderRows(input.rows, input.extraMessageId);
++  for (const pubId of missingMessagePublicationIds) {
++    await input.markCleared(pubId);
++  }
++  if (targets.length === 0) {
++    return {
++      clearedCount: missingMessagePublicationIds.length,
++      clearedPublicationIds: [...missingMessagePublicationIds],
++      methods: [],
++    };
++  }
++  let thread: TThread | null = null;
++  try {
++    thread = await input.resolveThread();
++  } catch {
++    thread = null;
++  }
++  if (!thread) {
++    for (const target of targets) {
++      if (target.publicationId) {
++        await input.onClearFailed(target.publicationId);
++      }
++    }
++    return {
++      clearedCount: missingMessagePublicationIds.length,
++      clearedPublicationIds: [...missingMessagePublicationIds],
++      methods: targets.map((t) => ({
++        providerMessageId: t.providerMessageId,
++        method: "failed" as const,
++      })),
++    };
++  }
++  const activeThread = thread;
++  const result = await clearPublicPlaceholderMessages({
++    targets,
++    canDelete: input.canDelete,
++    canEdit: input.canEdit,
++    deleteMessage: (providerMessageId) =>
++      activeThread.adapter.deleteMessage(activeThread.id, providerMessageId),
++    editMessage: (providerMessageId, markdown) =>
++      activeThread.adapter
++        .editMessage(activeThread.id, providerMessageId, { markdown })
++        .then(() => undefined),
++    isAlreadyDeleted: input.isAlreadyDeleted,
++    markCleared: input.markCleared,
++    onClearFailed: input.onClearFailed,
++  });
++  return {
++    clearedCount: result.clearedCount + missingMessagePublicationIds.length,
++    clearedPublicationIds: [
++      ...missingMessagePublicationIds,
++      ...result.clearedPublicationIds,
++    ],
++    methods: result.methods,
++  };
 +}
 diff --git a/server/src/services/chat-run-publications.ts b/server/src/services/chat-run-publications.ts
 index c281259..ceb133c 100644
