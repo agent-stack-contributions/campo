@@ -443,14 +443,13 @@ class RoundtableRunner:
             },
         )
         self.store.save_state(did, state)
-        watcher = self.store.load_watcher_state()
-        watcher.setdefault("topics", {})[topic_key(stream, topic)] = did
-        if trigger_message_id is not None:
-            ids = list(watcher.get("trigger_ids", []))
-            if trigger_message_id not in ids:
-                ids.append(trigger_message_id)
-            watcher["trigger_ids"] = ids[-MAX_TRIGGER_HISTORY:]
-        self.store.save_watcher_state(watcher)
+        self.store.update_watcher_state(
+            topics={topic_key(stream, topic): did},
+            trigger_ids=[trigger_message_id]
+            if trigger_message_id is not None
+            else None,
+            max_trigger_history=MAX_TRIGGER_HISTORY,
+        )
         self._run_blind_round_one(state, spec)
         if self._run_debate_loop(state, spec) == "synthesizing":
             self._run_synthesis(state, spec)
@@ -473,19 +472,17 @@ class RoundtableRunner:
             self._handle_override(state, "stop")
             return state
         spec = deserialize_spec(state["spec"])
-        if wrap_up:
-            # Ingest operator comments posted while paused BEFORE advancing
-            # last_message_id past wrap up; honor a trailing stop instead.
-            override = self._ingest_human_updates(state)
-            _advance_cursor(state, override_message_id)
-            if override == "stop":
-                self._handle_override(state, "stop")
-                return state
-            state["phase"] = "synthesizing"
-            self.store.save_state(discussion_id, state)
+        # Ingest operator comments posted while paused BEFORE advancing past the
+        # override message, and honor any trailing stop, pause, or wrap_up.
+        override = self._ingest_human_updates(state)
+        _advance_cursor(state, override_message_id)
+        if override in ("stop", "pause"):
+            self._handle_override(state, override)
+            return state
+        if wrap_up or override == "wrap_up":
+            self._handle_override(state, "wrap_up")
             self._run_synthesis(state, spec)
             return state
-        _advance_cursor(state, override_message_id)
         state["phase"] = "debating"
         self.store.save_state(discussion_id, state)
         if self._run_debate_loop(state, spec) == "synthesizing":

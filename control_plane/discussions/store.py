@@ -8,12 +8,59 @@ offline against alternative backends such as Jev.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from control_plane.common.yaml_io import atomic_write_json
+
+
+def _merge_watcher_state(
+    current: dict[str, Any],
+    *,
+    stream_cursors: Mapping[str, int] | None,
+    topics: Mapping[str, str] | None,
+    trigger_ids: Sequence[int] | None,
+    max_trigger_history: int,
+) -> tuple[dict[str, Any], bool]:
+    """Return merged watcher state and whether any persisted field changed."""
+    orig_cursors = {
+        str(k): int(v) for k, v in dict(current.get("stream_cursors") or {}).items()
+    }
+    orig_topics = {str(k): str(v) for k, v in dict(current.get("topics") or {}).items()}
+    orig_ids = [int(item) for item in current.get("trigger_ids", [])]
+    merged_cursors = dict(orig_cursors)
+    for key, value in (stream_cursors or {}).items():
+        skey, ival = str(key), int(value)
+        merged_cursors[skey] = (
+            max(merged_cursors[skey], ival) if skey in merged_cursors else ival
+        )
+    merged_topics = {
+        **orig_topics,
+        **{str(k): str(v) for k, v in (topics or {}).items()},
+    }
+    merged_ids = (
+        sorted(set(orig_ids) | {int(item) for item in trigger_ids})[
+            -max_trigger_history:
+        ]
+        if trigger_ids
+        else list(orig_ids)
+    )
+    updated: dict[str, Any] = {
+        **current,
+        "stream_cursors": merged_cursors,
+        "topics": merged_topics,
+        "trigger_ids": merged_ids,
+    }
+    changed = (
+        merged_cursors != orig_cursors
+        or merged_topics != orig_topics
+        or merged_ids != orig_ids
+    )
+    return updated, changed
 
 
 def topic_key(stream: str, topic: str) -> str:
@@ -31,6 +78,9 @@ class DiscussionStore:
 
     def _watcher_path(self) -> Path:
         return self.root_dir / "watcher_state.json"
+
+    def _watcher_lock_path(self) -> Path:
+        return self.root_dir / "watcher_state.lock"
 
     def _discussion_dir(self, discussion_id: str) -> Path:
         if not discussion_id or any(ch in discussion_id for ch in ("/", "\\", "..")):
@@ -56,6 +106,33 @@ class DiscussionStore:
     def save_watcher_state(self, state: dict[str, Any]) -> None:
         """Atomically persist watcher cursor state with `0600` permissions."""
         atomic_write_json(self._watcher_path(), state, mode=0o600)
+
+    def update_watcher_state(
+        self,
+        *,
+        stream_cursors: Mapping[str, int] | None = None,
+        topics: Mapping[str, str] | None = None,
+        trigger_ids: Sequence[int] | None = None,
+        max_trigger_history: int = 500,
+    ) -> dict[str, Any]:
+        """Merge watcher updates under an exclusive file lock; skip no-op writes."""
+        lock_fd = os.open(self._watcher_lock_path(), os.O_CREAT | os.O_RDWR, 0o600)
+        with os.fdopen(lock_fd, "a+", encoding="utf-8") as lock_file:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+            try:
+                current = self.load_watcher_state()
+                updated, changed = _merge_watcher_state(
+                    current,
+                    stream_cursors=stream_cursors,
+                    topics=topics,
+                    trigger_ids=trigger_ids,
+                    max_trigger_history=max_trigger_history,
+                )
+                if changed or not self._watcher_path().is_file():
+                    self.save_watcher_state(updated)
+                return updated
+            finally:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
     def load_state(self, discussion_id: str) -> dict[str, Any]:
         """Load one discussion's state snapshot."""

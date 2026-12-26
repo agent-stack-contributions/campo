@@ -102,9 +102,14 @@ def poll_streams_once(
     seen_triggers = {int(item) for item in watcher.get("trigger_ids", [])}
     for stream in streams:
         if stream not in cursors:
-            cursors[stream] = seed_stream_cursor(runner, stream)
-            watcher["stream_cursors"] = cursors
-            runner.store.save_watcher_state(watcher)
+            seeded = seed_stream_cursor(runner, stream)
+            watcher = runner.store.update_watcher_state(
+                stream_cursors={stream: seeded},
+                max_trigger_history=MAX_TRIGGER_HISTORY,
+            )
+            cursors[stream] = int(
+                dict(watcher.get("stream_cursors") or {}).get(stream, seeded)
+            )
             continue
         last_id = cursors[stream]
         stream_max = last_id
@@ -115,19 +120,35 @@ def poll_streams_once(
             num_before=0,
             num_after=DEFAULT_WATCH_SCAN_LIMIT,
         )
-        for msg in sorted(msgs, key=lambda row: int(row.get("id") or 0)):
+        new_msgs = [
+            msg
+            for msg in sorted(msgs, key=lambda row: int(row.get("id") or 0))
+            if int(msg.get("id") or 0) > last_id
+        ]
+        if new_msgs:
+            # Reload before dispatch so overrides see topics registered
+            # concurrently by `campo discuss start`.
+            watcher = runner.store.load_watcher_state()
+            seen_triggers = {int(item) for item in watcher.get("trigger_ids", [])}
+        new_triggers: list[int] = []
+        for msg in new_msgs:
             msg_id = int(msg.get("id") or 0)
-            if msg_id <= last_id:
-                continue
             stream_max = max(stream_max, msg_id)
+            before_count = len(seen_triggers)
             result = _process_watch_message(runner, stream, msg, watcher, seen_triggers)
+            if len(seen_triggers) > before_count:
+                new_triggers.append(msg_id)
             if result is not None:
-                # Reload watcher state after run_roundtable writes `topics` so the
-                # final cursor save never wipes newly registered topic mappings.
+                # Reload watcher state after run_roundtable writes `topics`.
                 watcher = runner.store.load_watcher_state()
                 updates.append(result)
-        cursors[stream] = stream_max
-        watcher["stream_cursors"] = cursors
-        watcher["trigger_ids"] = sorted(seen_triggers)[-MAX_TRIGGER_HISTORY:]
-        runner.store.save_watcher_state(watcher)
+        if stream_max > last_id or new_triggers:
+            watcher = runner.store.update_watcher_state(
+                stream_cursors={stream: stream_max},
+                trigger_ids=new_triggers or None,
+                max_trigger_history=MAX_TRIGGER_HISTORY,
+            )
+            cursors[stream] = int(
+                dict(watcher.get("stream_cursors") or {}).get(stream, stream_max)
+            )
     return updates
