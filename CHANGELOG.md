@@ -4,8 +4,8 @@
 
 The owner must approve the first public release.
 - `campo sandbox recover` and a failed update's restore now cancel live Paperclip
-  runs and continue, instead of waiting for them or refusing when Paperclip does
-  not answer. They wait at most a minute for cancelled runs to stop, then apply
+  runs and continue, instead of waiting for them or refusing when Paperclip
+  doesn't answer. They wait at most a minute for cancelled runs to stop, then apply
   the snapshot anyway. The restore still discards work written since the snapshot.
 
 - Send the configured HTTPS `paperclip.public_url` as the `Origin` header and replay

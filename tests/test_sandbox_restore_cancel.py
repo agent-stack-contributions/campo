@@ -7,12 +7,13 @@ not block it either.
 
 import json
 import subprocess
+from collections.abc import Callable
 from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
 from types import SimpleNamespace
-from typing import ClassVar
+from typing import Any, ClassVar
 from unittest.mock import Mock
 
 import pytest
@@ -43,11 +44,13 @@ def fake_clock(monkeypatch):
 class FakePaperclip:
     """Records cancels; live_runs_fn decides what each sweep returns."""
 
-    live_runs_fn = staticmethod(lambda call_count: [])
+    live_runs_fn: ClassVar[Callable[[int], list[Any]]] = staticmethod(
+        lambda call_count: []
+    )
     calls: ClassVar[list[tuple[str, str | None]]] = []
     cancel_calls: ClassVar[list[str]] = []
     cancel_failures: ClassVar[dict[str, int]] = {}
-    sign_in_error: Exception | None = None
+    sign_in_error: ClassVar[Exception | None] = None
     sweep_count = 0
 
     def __init__(self, port, deadline):
@@ -56,8 +59,9 @@ class FakePaperclip:
     def call(self, path, body=None, *, method=None):
         type(self).calls.append((path, method))
         if path == "/api/auth/sign-in/email":
-            if type(self).sign_in_error is not None:
-                raise type(self).sign_in_error
+            error = type(self).sign_in_error
+            if error is not None:
+                raise error
             return {}
         if path == "/api/companies":
             return [{"id": "company"}]
@@ -193,16 +197,12 @@ def test_cancel_uses_post_over_http(password_file):
 def test_shutdown_for_restore_powers_off_despite_cancel_failure(tmp_path, monkeypatch):
     lab = cli.Sandbox("limactl", tmp_path, "campo-work")
     order: list[str] = []
-    monkeypatch.setattr(
-        lab,
-        "_drain_command",
-        Mock(
-            side_effect=lambda *args, **kwargs: (
-                order.append("cancel")
-                or (_ for _ in ()).throw(subprocess.CalledProcessError(1, ["python3"]))
-            )
-        ),
-    )
+
+    def _cancel_and_fail(*args, **kwargs):
+        order.append("cancel")
+        raise subprocess.CalledProcessError(1, ["python3"])
+
+    monkeypatch.setattr(lab, "_drain_command", Mock(side_effect=_cancel_and_fail))
     monkeypatch.setattr(lab, "poweroff", lambda: order.append("poweroff"))
     lab.shutdown_for_restore()
     assert order == ["cancel", "poweroff"]
@@ -210,7 +210,7 @@ def test_shutdown_for_restore_powers_off_despite_cancel_failure(tmp_path, monkey
 
 def test_shutdown_for_restore_ignores_drain_options(tmp_path, monkeypatch):
     lab = cli.Sandbox("limactl", tmp_path, "campo-work")
-    seen: list[tuple] = []
+    seen: list[tuple[tuple[str, ...], dict[str, Any]]] = []
     monkeypatch.setattr(
         lab, "_drain_command", lambda *args, **kwargs: seen.append((args, kwargs))
     )
@@ -232,7 +232,7 @@ def test_shutdown_for_restore_ignores_drain_options(tmp_path, monkeypatch):
 def test_shutdown_for_restore_passes_host_timeout_to_lab_run(tmp_path, monkeypatch):
     # The host Lima timeout must be wait + margin, not the 2700s default.
     lab = cli.Sandbox("limactl", tmp_path, "campo-work")
-    seen: list[dict] = []
+    seen: list[dict[str, Any]] = []
 
     def fake_run_guest(lab_arg, action, *args, **kwargs):
         seen.append({"action": action, "args": args, "kwargs": kwargs})
@@ -256,7 +256,8 @@ def test_recover_snapshot_uses_restore_shutdown_not_quiesce(
         lab.pending, {"mode": "upgrade", "snapshot": "campo-" + "a" * 32}
     )
     monkeypatch.setattr(lab, "instance_status", lambda: "Running")
-    monkeypatch.setattr(lab, "shutdown_for_restore", Mock())
+    shutdown_mock = Mock()
+    monkeypatch.setattr(lab, "shutdown_for_restore", shutdown_mock)
     monkeypatch.setattr(
         lab, "shutdown_for_snapshot", Mock(side_effect=AssertionError("quiesce"))
     )
@@ -265,7 +266,7 @@ def test_recover_snapshot_uses_restore_shutdown_not_quiesce(
     monkeypatch.setattr(lab, "resume", Mock())
     monkeypatch.setattr(lab, "check_ready", Mock())
     lifecycle.recover_snapshot(lab, "campo-" + "a" * 32)
-    lab.shutdown_for_restore.assert_called_once_with()
+    shutdown_mock.assert_called_once_with()
     assert "work since the snapshot is discarded" in capsys.readouterr().out
 
 
@@ -344,7 +345,9 @@ class _StubPaperclip:
     """Scriptable stub: companies_fn / live_runs_fn take a call count."""
 
     companies_fn = staticmethod(lambda count: [{"id": "company"}])
-    live_runs_fn = staticmethod(lambda endpoint, count: [])
+    live_runs_fn: ClassVar[Callable[[str, int], list[Any]]] = staticmethod(
+        lambda endpoint, count: []
+    )
     calls: ClassVar[list[tuple[str, str | None]]] = []
     cancel_calls: ClassVar[list[str]] = []
     companies_calls = 0
