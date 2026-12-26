@@ -65,7 +65,8 @@ def test_a_forbidden_import_fails_the_contract(tmp_path, importer, statement):
         capture_output=True,
         text=True,
         cwd=str(tmp_path),
-        timeout=600,
+        # Stops a hung lint-imports; TimeoutExpired then fails the test.
+        timeout=600,  # Before changing, time a cold-cache run on the slowest runner.
         check=False,
     )
 
