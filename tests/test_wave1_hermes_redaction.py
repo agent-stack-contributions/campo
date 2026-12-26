@@ -229,6 +229,8 @@ def test_architecture_docs_cover_redaction_boundaries() -> None:
     assert "diagnostic `repr` masking" in doc
     assert "one per modified pattern pass" in doc
     assert "can't intercept those tool outputs" in doc
+    assert "code-literal matches and `file_read` token" in doc
+    assert "keep upstream ellipsis or star masks" in doc
 
 
 def test_code_literals_placeholder_anchors_and_jwk_not_exempt() -> None:
@@ -401,6 +403,10 @@ def test_code_literals_url_values_and_brace_templates() -> None:
         'api_key = "https://example.com/api?token=${TOKEN}"',
         'connection_string = "https://user:password@db.example.com/api"',
         'api_key = "https://example.com/callback?auth=read-only"',
+        'connection_string = "postgresql://db.local:5432/app"',
+        'connection_string = "sqlite:///var/lib/campo/state.db"',
+        'connection_string = "postgresql://{user}:{pw}@db.local:5432/app"',
+        'connection_string = "postgresql://app:${DB_PASS}@db.local:5432/app"',
     ]
     for line in safe_urls:
         out, counts = redact(line)
@@ -416,6 +422,16 @@ def test_code_literals_url_values_and_brace_templates() -> None:
         ),
         (
             'connection_string = "https://svcuser:S3cr3tPass!@db.example.com/api"',
+            "S3cr3tPass!",
+            "connection_string",
+        ),
+        (
+            'connection_string = "postgresql://svc:S3cr3tPass!@db.local:5432/app"',
+            "S3cr3tPass!",
+            "connection_string",
+        ),
+        (
+            'connection_string = "redis://:S3cr3tPass!@cache.internal:6379/0"',
             "S3cr3tPass!",
             "connection_string",
         ),
@@ -460,13 +476,17 @@ def test_code_literals_preserves_inline_and_ellipsis_masks_without_double_count(
 def test_code_literals_keeps_prefixed_keys_and_headers_excluded() -> None:
     mod = _load_code_literals_module()
     redact = mod.redact_code_literal_secrets_with_counts
-
-    excluded = [
+    for line in [
         "CONFIG = {'BRAVE_API_KEY': 'fixture-value-1234567890'}",
         'DB_PASSWORD = "fixture-value-1234567890"',
         'x-api-key = "fixture-value-1234567890"',
-    ]
-    for line in excluded:
+        'print("Enter password:", user_input, "Welcome_12345")',
+        'msg = "api_key:" + fmt("value_123456")',
+        "msg = 'password: ' + fmt('value_123456')",
+    ]:
         out, counts = redact(line)
-        assert out == line, line
+        assert out == line, (line, out)
         assert counts == {}, (line, counts)
+    out, counts = redact('# don\'t share: api_key = "SuperSecretValue123!"')
+    assert "SuperSecretValue123!" not in out
+    assert counts == {"api_key": 1}

@@ -113,9 +113,12 @@ terminal diagnostic `repr` masking) without repeating the secret itself.
 - **Covered before model input (Hermes):** Hermes runs `agent/redact.py` on output from
   `read_file`, `search_files`, `terminal`, `execute_code`, and Model Context Protocol
   (MCP) tool calls. That pass masks vendor keys, connection strings, private key blocks,
-  and literal credentials inside ordinary source files, configs, and build logs using
-  non-reusable category markers. It leaves placeholders, environment lookups, and
-  ordinary constants alone.
+  and literal credentials inside ordinary source files, configs, and build logs.
+  Non-reusable category markers apply to code-literal matches and `file_read` token
+  passes; other Hermes pattern passes and non-`file_read` tools (`terminal`,
+  `execute_code`, authorization headers, JSON Web Tokens, and key-value connection
+  strings) keep upstream ellipsis or star masks. It leaves placeholders, environment
+  lookups, and ordinary constants alone.
 - **Covered after execution (Paperclip):** Paperclip runs streaming redaction across
   stdout and stderr chunks before writing run logs, excerpts, and run events. It also
   scrubs agent-authored comments and outgoing chat messages.
