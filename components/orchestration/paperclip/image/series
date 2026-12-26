@@ -34,3 +34,4 @@ paperclip-zulip-bridge-liveness-catchup.patch reporting-line
 paperclip-wakeup-reconciliation-coalescing.patch reporting-line
 paperclip-privacy-suppression-placeholder-clear.patch reporting-line
 paperclip-secret-redaction-boundaries.patch reporting-line
+paperclip-task-drain-survives-restart.patch reporting-line
