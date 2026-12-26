@@ -22,23 +22,13 @@ import tempfile
 from pathlib import Path
 
 
-def _git(path: Path, *args: str) -> subprocess.CompletedProcess[str] | None:
-    """Run one fixed git command, None when it cannot run at all.
-
-    Run _config_audit first: overrides, a token-free env and the 10s
-    timeout do not stop copy-controlled programs; expiry keeps the copy.
-    """
-    git = shutil.which("git")
-    if git is None:
-        return None
-    env = {
-        "PATH": os.environ.get("PATH", ""),
-        "GIT_CONFIG_NOSYSTEM": "1",
-        "GIT_CONFIG_GLOBAL": os.devnull,
-        "GIT_CONFIG_SYSTEM": os.devnull,
-        "GIT_TERMINAL_PROMPT": "0",
-        "LC_ALL": "C",
-    }
+def _run_git(
+    git: str,
+    env: dict[str, str],
+    target: list[str],
+    args: tuple[str, ...],
+) -> subprocess.CompletedProcess[str] | None:
+    """One git invocation with `target` (--git-dir/--work-tree) set."""
     try:
         return subprocess.run(  # noqa: S603 -- fixed git command on a local path
             [
@@ -57,19 +47,64 @@ def _git(path: Path, *args: str) -> subprocess.CompletedProcess[str] | None:
                 "protocol.ext.allow=never",
                 "-c",
                 "credential.helper=",
-                "-C",
-                str(path),
+                *target,
                 *args,
             ],
             capture_output=True,
             text=True,
             env=env,
-            # 10s: see docstring; on expiry the copy is kept.
+            # 10s: see _git docstring; on expiry the copy is kept.
             timeout=10,
             check=False,
         )
     except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
         return None
+
+
+def _git(path: Path, *args: str) -> subprocess.CompletedProcess[str] | None:
+    """Run one fixed git command, None when it cannot run at all.
+
+    Run _config_audit first: overrides, a token-free env and the 10s
+    timeout do not stop copy-controlled programs; expiry keeps the copy.
+
+    The audited git directory is passed explicitly (--git-dir, and
+    --work-tree for non-bare checkouts) instead of letting git discover
+    the repository from `path`. Discovery falls back when the audited
+    .git is invalid (e.g. a dangling HEAD) and can also walk up to a
+    parent directory, in which case git would read a different config
+    than the one audited and could run copy-controlled programs.
+    When the audited layout cannot be located, return None so the
+    caller keeps the copy. Bare-ness is probed with --git-dir alone:
+    passing --work-tree would mask core.bare=true.
+    """
+    git = shutil.which("git")
+    if git is None:
+        return None
+    resolved = _gitdir_and_common(path)
+    if resolved is None:
+        return None
+    gitdir, _common = resolved
+    if gitdir.is_symlink():
+        return None
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_SYSTEM": os.devnull,
+        "GIT_TERMINAL_PROMPT": "0",
+        "LC_ALL": "C",
+    }
+    probe = _run_git(
+        git, env, ["--git-dir", str(gitdir)], ("rev-parse", "--is-bare-repository")
+    )
+    if probe is None or probe.returncode != 0:
+        return None
+    target = ["--git-dir", str(gitdir)]
+    if probe.stdout.strip() == "false":
+        target += ["--work-tree", str(path)]
+    elif probe.stdout.strip() != "true":
+        return None
+    return _run_git(git, env, target, args)
 
 
 def _git_lines(output: str) -> list[str]:
