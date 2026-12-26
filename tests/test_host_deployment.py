@@ -403,6 +403,7 @@ def test_apply_live_invokes_hermes_compose_for_container_runtime(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     raw = _sample_host_dict(tmp_path, runtime="container")
+    raw["hiring"] = {"enabled": True}
     cfg = config.load(_write_yaml(tmp_path / "container.yml", raw))
     rendered = render.render_all(cfg, repo_root=REPO_ROOT)
     calls: list[list[str]] = []

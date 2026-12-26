@@ -61,10 +61,11 @@ The owner must approve the first public release.
   (defaults to `false`, fail closed) so private GitHub access works without putting raw
   tokens in container environment variables.
 
-- Automatically provision two isolated dynamic hiring slots on container-mode connected
-  hosts with subpath volumes, per-slot `0600` Dashboard tokens, HAProxy `Host` header
-  rewriting for Hermes Dashboard, internal TLS routes, and `hire-policy.json` mounted
-  into Paperclip (set `hiring.enabled: false` to opt out).
+- Add optional dynamic hiring slots on container-mode connected hosts. They're off by
+  default because Paperclip rejects the generated `hire-policy.json`, so hiring through
+  them doesn't work yet. `hiring.enabled: true` provisions two isolated slots. If your
+  host already started slots and you don't turn hiring on, stop them after the next
+  `apply` with `docker compose -f <state_dir>/hire/compose.yaml down`.
 - Automatically provision a private per-deployment CA and internal `nginx` TLS proxy
   (`hermes-tls-proxy`, with no published host ports) on container-mode connected hosts.
   Configure Paperclip with `NODE_EXTRA_CA_CERTS` so managed `hermes_gateway` agents
