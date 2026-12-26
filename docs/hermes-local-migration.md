@@ -5,7 +5,7 @@
 
 1. All nine identities, the three leads included, each finish a run on `hermes_gateway` on
    that host.
-2. The `hermes_gateway` audit passes. It ran and did **not** pass, because credential
+2. The `hermes_gateway` audit passes. It ran and **didn't** pass, because credential
    isolation failed.
 
 Until then they keep their per-run gateway workaround. No Campo task deploys to their
