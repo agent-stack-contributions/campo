@@ -1132,7 +1132,9 @@ command refuses the update and exits with an error when:
 - a protected file differs from the version in your Campo checkout. Read the change,
   then update the checkout
 - your Campo checkout has uncommitted or untracked files
-- the newest `campo/check` on that exact commit isn't `success`
+- the newest `campo/check` on that exact commit isn't `success`, or the command can't
+  read it
+- the settings file is missing or invalid
 - `main` doesn't contain both the running version and your checkout's commit
 
 To apply an accepted commit, set `revision` to its full ID and run `sandbox apply`.

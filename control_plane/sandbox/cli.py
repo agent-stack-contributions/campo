@@ -131,6 +131,10 @@ def main() -> None:
         if action in ("apply", "preflight", "update"):
             sub.add_argument("file", type=Path)
         if action == "update":
+            # The default must equal the alias Campo was imported under. The fetch and the
+            # check both read the record <alias>.json, so another name finds no record or
+            # follows a different repository. Before changing it, run the update tests and
+            # `campo sandbox update` without --repo on a sandbox that has Campo imported.
             sub.add_argument(
                 "--repo",
                 default="campo",

@@ -78,6 +78,7 @@ def lab(tmp_path, monkeypatch):
     monkeypatch.setattr(update, "fetch_main", fetch)
     monkeypatch.setattr(sandbox, "repo", repo)
     monkeypatch.setattr(sandbox, "guest", guest)
+    fixture.real_settings = lifecycle.sandbox_settings, settings.applied
     monkeypatch.setattr(
         lifecycle, "sandbox_settings", lambda _lab, _file: {"revision": applied}
     )
@@ -193,6 +194,94 @@ def test_check_that_has_not_passed_is_refused_after_showing_everything(
     assert "Newest Paperclip database backup" in output
 
 
+@pytest.mark.parametrize(
+    "response",
+    ["not-json{", "", "[]", "null", "{}", '{"commit": "COMMIT"}'],
+)
+def test_malformed_check_response_keeps_the_other_reasons(
+    lab, monkeypatch, capsys, response
+):
+    new = commit(lab.forgejo, "Protected", {PROTECTED: "new\n"})
+    monkeypatch.setattr(
+        lab.sandbox, "repo", lambda *_args: response.replace("COMMIT", new)
+    )
+
+    with pytest.raises(RuntimeError) as refusal:
+        show(lab)
+
+    assert "Protected files differ" in str(refusal.value)
+    assert "No passing campo/check result" in str(refusal.value)
+    output = capsys.readouterr().out
+    assert "Check result: not passed" in output
+    assert f'+  "revision": "{new}"' in output
+    assert "2 h 5 min old" in output
+
+
+@pytest.mark.parametrize("record", [None, "{", '{"ready": false}'])
+def test_unusable_import_record_keeps_the_other_reasons(lab, capsys, record):
+    commit(lab.forgejo, "Protected", {PROTECTED: "new\n"})
+    file = lab.sandbox.repository_state / "campo.json"
+    file.unlink()
+    if record is not None:
+        file.write_text(record)
+
+    with pytest.raises(RuntimeError) as refusal:
+        show(lab)
+
+    assert str(refusal.value).count("\n- ") == 2
+    assert "2 h 5 min old" in capsys.readouterr().out
+
+
+@pytest.fixture
+def real_settings(lab, monkeypatch):
+    load, applied = lab.real_settings
+    monkeypatch.setattr(lifecycle, "sandbox_settings", load)
+    monkeypatch.setattr(settings, "applied", applied)
+    return lab.sandbox.state.parent / "work.yml"
+
+
+def test_settings_file_is_loaded_with_the_new_revision(lab, real_settings, capsys):
+    new = commit(lab.forgejo, "Inside", {INSIDE: "new\n"})
+    real_settings.write_text(f"revision: {'b' * 40}\nvm:\n  cpus: 5\n")
+
+    assert update.show(lab.sandbox, "campo", real_settings, lab.host) == new
+
+    output = capsys.readouterr().out
+    assert f'-  "revision": "{lab.applied}"' in output
+    assert f'+  "revision": "{new}"' in output
+    assert '+    "cpus": 5' in output
+    assert "b" * 40 not in output
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (None, "FileNotFoundError"),
+        ("vm: [", "Invalid YAML"),
+        ("- item\n", "Invalid sandbox mapping"),
+        ("vm:\n  cpus: 0\n", "vm.cpus must be an integer"),
+    ],
+)
+def test_unusable_settings_file_keeps_the_other_reasons(
+    lab, real_settings, capsys, text, expected
+):
+    commit(lab.forgejo, "Protected", {PROTECTED: "new\n"})
+    lab.check = "failure"
+    if text is not None:
+        real_settings.write_text(text)
+
+    with pytest.raises(RuntimeError) as refusal:
+        update.show(lab.sandbox, "campo", real_settings, lab.host)
+
+    message = str(refusal.value)
+    assert "Protected files differ" in message
+    assert "is failure, not success" in message
+    assert expected in message
+    output = capsys.readouterr().out
+    assert "could not be compared" in output
+    assert "2 h 5 min old" in output
+
+
 def test_every_reason_is_reported_together(lab):
     commit(lab.forgejo, "Protected", {PROTECTED: "new\n"})
     (lab.host / INSIDE).write_text("local\n")
@@ -226,6 +315,7 @@ def test_nothing_new_is_reported(lab, capsys):
         (b"", b"", "Paperclip isn't running"),
         (b"server\n", b"", "none found"),
         (b"server\n", None, "could not be read"),
+        (b"server\n", b"\xff", "could not be read"),
     ],
 )
 def test_missing_backup_information_is_named(

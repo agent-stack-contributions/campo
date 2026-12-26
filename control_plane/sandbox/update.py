@@ -39,10 +39,30 @@ SERVER_FILTERS = (
     "label=com.docker.compose.service=server",
 )
 
+# What a missing or malformed file, check result or sandbox reply raises. Each one becomes
+# a refusal, so that it can't hide the other reasons or the backup age.
+UNREADABLE = (
+    RuntimeError,
+    OSError,
+    ValueError,
+    LookupError,
+    TypeError,
+    AttributeError,
+    subprocess.SubprocessError,
+)
+
 
 def printable(text: str) -> str:
     """Escape control characters, so sandbox text can't rewrite the terminal output."""
     return "".join(char if char.isprintable() else ascii(char)[1:-1] for char in text)
+
+
+def reason(error: Exception) -> str:
+    """Campo's own errors are sentences. Others, such as a KeyError, need their type."""
+    text = printable(str(error))
+    if type(error) in (RuntimeError, ValueError):
+        return text
+    return f"{type(error).__name__}: {text}"
 
 
 def tree_changes(checkout: Path, old: str, new: str) -> list[ChangedPath]:
@@ -152,7 +172,7 @@ def backup_age(lab: "Sandbox") -> str:
             for line in found.decode().splitlines()
             if re.fullmatch(r"\d+(\.\d+)?", line)
         ]
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, ValueError, subprocess.SubprocessError):
         return "unknown, because the backup folder could not be read"
     if not times:
         return "none found under /paperclip/instances"
@@ -201,16 +221,22 @@ def show(lab: "Sandbox", alias: str, file: Path, checkout: Path = ROOT) -> str |
     try:
         require_passing_check(lab, alias, commit)
         print("\nCheck result: success")
-    except RuntimeError as error:
+    except UNREADABLE as error:
         print("\nCheck result: not passed")
-        refusals.append(str(error))
+        refusals.append(f"No passing campo/check result: {reason(error)}")
 
     print("\nSettings:")
-    lifecycle.review(lab, file, revision=commit)
+    try:
+        lifecycle.review(lab, file, revision=commit)
+    except UNREADABLE as error:
+        print("could not be compared")
+        refusals.append(
+            f"The settings in {file} could not be compared: {reason(error)}"
+        )
     print(f"\nNewest Paperclip database backup: {backup_age(lab)}")
 
     if refusals:
-        reasons = "\n".join(f"- {reason}" for reason in refusals)
+        reasons = "\n".join(f"- {refusal}" for refusal in refusals)
         raise RuntimeError(f"Update refused. Nothing was changed.\n{reasons}")
     print(f"\nNo reason to refuse {commit}. Nothing was changed.")
     return commit
