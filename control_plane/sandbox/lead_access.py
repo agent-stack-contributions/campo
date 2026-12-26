@@ -130,27 +130,43 @@ def enroll(
         profile_env(value)
         issued = (value[-8:], int(time.time()))
 
-    reconciler.enroll_credential(profile_token, store)
-    if enrollment.version == 2 and issued:
-        from control_plane.sandbox import access_check
+    post_sync_ran = False
 
-        access_check.record_enrollment(directory.parent, enrollment.agent, *issued)
-    if enrollment.version == 2 and not enrollment.grants:
-        profile_env("")
-    docker(
-        "exec",
-        "-i",
-        "--user",
-        "hermes",
-        target,
-        "python",
-        "-c",
-        GIT_CONFIG,
-        f"/opt/data/profiles/{PROFILE}/home/.gitconfig",
-        data=reconciler.git_config
-        if enrollment.version == 1 or enrollment.grants
-        else "",
-    )
+    def post_sync() -> None:
+        # Inside enroll_credential's rollback guard: a failure here
+        # (including the final git-config write) restores the patched
+        # teams instead of leaving a synced team and a stored token
+        # with no git-config. A retry re-syncs and reuses the stored
+        # credential.
+        nonlocal post_sync_ran
+        post_sync_ran = True
+        if enrollment.version == 2 and issued:
+            from control_plane.sandbox import access_check
+
+            access_check.record_enrollment(directory.parent, enrollment.agent, *issued)
+        if enrollment.version == 2 and not enrollment.grants:
+            profile_env("")
+        docker(
+            "exec",
+            "-i",
+            "--user",
+            "hermes",
+            target,
+            "python",
+            "-c",
+            GIT_CONFIG,
+            f"/opt/data/profiles/{PROFILE}/home/.gitconfig",
+            data=reconciler.git_config
+            if enrollment.version == 1 or enrollment.grants
+            else "",
+        )
+
+    reconciler.enroll_credential(profile_token, store, post_sync=post_sync)
+    if not post_sync_ran:
+        # enroll_credential returned via the early empty-grants retire
+        # path, which runs no post_sync and patches no teams; still run
+        # the local cleanup (clear the token, empty the git-config).
+        post_sync()
 
 
 def profile_env(value: str | dict[str, str | None] | None = None) -> str:

@@ -205,7 +205,123 @@ def has_live_runs(api: Paperclip) -> bool:
     return active
 
 
-def drain(port: int, password_file: Path, timeout: int) -> None:
+def _saved_team_policy(password_file: Path) -> dict[str, Any] | None:
+    path = password_file.parent / "team" / "hermes-profile-policy.json"
+    if not path.is_file():
+        return None
+    value = json.loads(path.read_text())
+    if not isinstance(value, dict):
+        raise DrainError(f"Could not read the saved Paperclip team policy: {path}")
+    return value
+
+
+def _resume_time(agent: dict[str, Any]) -> str | None:
+    raw = agent.get("metadata")
+    metadata = raw if isinstance(raw, dict) else {}
+    for key in ("campoResumesAt", "resumesAt", "resumeAt"):
+        value = metadata.get(key) if key == "campoResumesAt" else agent.get(key)
+        if value is not None:
+            return str(value)
+    reason = agent.get("errorReason")
+    if isinstance(reason, str):
+        try:
+            detail = json.loads(reason)
+        except ValueError:
+            detail = None
+        if isinstance(detail, dict) and detail.get("resets_at") is not None:
+            return str(detail["resets_at"])
+    return None
+
+
+def _require_active_agent(agent: object, role: str) -> None:
+    if not isinstance(agent, dict):
+        raise DrainError(f"Could not verify the {role}: Paperclip returned no agent.")
+    name = str(agent.get("name") or role)
+    reasons: list[str] = []
+    lifecycle = agent.get("lifecycleState")
+    if lifecycle != "ready":
+        detail = agent.get("lifecycleError")
+        reasons.append(
+            str(detail) if detail else f"lifecycleState is {lifecycle or 'unknown'}"
+        )
+    if agent.get("status") == "paused":
+        raw = agent.get("metadata")
+        metadata = raw if isinstance(raw, dict) else {}
+        detail = metadata.get("campoPauseReason") or agent.get("pauseReason")
+        reasons.append("status is paused" + (f": {detail}" if detail else ""))
+    if not reasons:
+        return
+    message = f"{name} ({role}) is not active for the update: " + "; ".join(reasons)
+    resumed = _resume_time(agent)
+    if resumed:
+        message += f"; known resume time: {resumed}"
+    raise DrainError(message)
+
+
+def _agent_from_agents(
+    agents: list[Any], *, identity: str | None = None, agent_id: Any = None
+) -> object:
+    for agent in agents:
+        if not isinstance(agent, dict):
+            continue
+        if agent_id is not None and agent.get("id") == agent_id:
+            return agent
+        metadata = agent.get("metadata")
+        if identity is not None and isinstance(metadata, dict):
+            if metadata.get("campoIdentity") == identity:
+                return agent
+    return None
+
+
+def _company_agents(api: Paperclip, company_id: str) -> list[Any]:
+    agents = api.call(f"/api/companies/{quote(company_id, safe='')}/agents")
+    if not isinstance(agents, list):
+        raise DrainError("Could not verify Paperclip agents for this update.")
+    return agents
+
+
+def _require_lead(api: Paperclip, project_id: str, agents: list[Any]) -> None:
+    project = api.call(f"/api/projects/{quote(project_id, safe='')}")
+    if not isinstance(project, dict) or not isinstance(project.get("leadAgentId"), str):
+        raise DrainError("Could not verify the lead for this Paperclip project.")
+    lead_id = project["leadAgentId"]
+    lead = _agent_from_agents(agents, agent_id=lead_id)
+    if lead is None:
+        lead = api.call(f"/api/agents/{quote(lead_id, safe='')}")
+    _require_active_agent(lead, "lead")
+
+
+def _require_secretary(api: Paperclip, password_file: Path, agents: list[Any]) -> None:
+    if not (password_file.parent / "board-enabled").is_file():
+        return
+    secretary = _agent_from_agents(agents, identity="board-secretary")
+    if secretary is None:
+        record = password_file.parent / "team" / "board-secretary.json"
+        if record.is_file():
+            saved = json.loads(record.read_text())
+            agent_id = saved.get("board-secretary") if isinstance(saved, dict) else None
+            if isinstance(agent_id, str):
+                secretary = api.call(f"/api/agents/{quote(agent_id, safe='')}")
+    if secretary is None:
+        raise DrainError("Board Secretary is not active: no saved agent was found.")
+    _require_active_agent(secretary, "Board Secretary")
+
+
+def require_active_agents(api: Paperclip, password_file: Path) -> None:
+    policy = _saved_team_policy(password_file)
+    if policy is None:
+        return
+    company_id, project_id = policy.get("companyId"), policy.get("projectId")
+    if not isinstance(company_id, str) or not isinstance(project_id, str):
+        raise DrainError("The saved Paperclip team policy has no company or project.")
+    agents = _company_agents(api, company_id)
+    _require_lead(api, project_id, agents)
+    _require_secretary(api, password_file, agents)
+
+
+def drain(
+    port: int, password_file: Path, timeout: int, *, check_agents: bool = False
+) -> None:
     # This script runs standalone over Lima stdin (including on older guests),
     # so it cannot import `install.EMAIL`. Paperclip exposes `/api/companies`
     # and `/api/companies/<id>/live-runs` only to an authenticated owner
@@ -234,6 +350,8 @@ def drain(port: int, password_file: Path, timeout: int) -> None:
                 time.sleep(error.retry_after)
         while True:
             active = has_live_runs(api)
+            if check_agents:
+                require_active_agents(api, password_file)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError
@@ -337,7 +455,10 @@ def main(action: str, password_file: Path, timeout: int = 0) -> None:
         if action == "resume":
             resume(marker)
             return
-        resume(marker)
+        # The idle probe is read-only: do not restore containers from a saved
+        # stop marker while checking whether it is safe to update.
+        if action != "idle":
+            resume(marker)
         if not DOCKER_BIN.is_file() and not password_file.is_file():
             # A fresh VM before Docker and Paperclip setup has no server to drain.
             # If paperclip-password exists without Docker, fall through and fail closed.
@@ -348,7 +469,14 @@ def main(action: str, password_file: Path, timeout: int = 0) -> None:
         if len(servers) != 1:
             raise DrainError("Expected one Paperclip server in the guest.")
         server = servers[0]
-        drain(paperclip_port(server), password_file, timeout)
+        drain(
+            paperclip_port(server),
+            password_file,
+            timeout,
+            check_agents=action == "idle",
+        )
+        if action == "idle":
+            return
         stop_services(marker, server)
     except DrainError as error:
         raise SystemExit(str(error)) from None

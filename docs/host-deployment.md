@@ -94,8 +94,12 @@ and binds its UI to `127.0.0.1:<port>`.
   Campo also starts an internal `nginx` TLS proxy (`hermes-tls-proxy`, no host ports
   published) backed by a private per-deployment CA mounted into Paperclip via
   `NODE_EXTRA_CA_CERTS`, so Paperclip verifies each gateway over strict TLS at
-  `https://hermes-tls-proxy:<port>`. Set `hermes.internal_tls: false` to opt out. Expose
-  Paperclip alone to your reverse proxy or tunnel.
+  `https://hermes-tls-proxy:<port>`. Set `hermes.internal_tls: false` to opt out.
+  Container mode also provisions two pre-warmed dynamic hiring slots (`hiring:`) with
+  subpath volumes, per-slot `0600` Dashboard tokens, HAProxy `Host` header rewriting,
+  internal TLS routes, and `hire-policy.json` mounted into Paperclip. Set
+  `hiring.enabled: false` to opt out. Expose Paperclip alone to your reverse proxy or
+  tunnel.
 - **Under `runtime: host`:** `hermes.listen_host` stays on `127.0.0.1` by default, so
   Campo opens no extra network interface. On Linux, containers on a Docker bridge reach
   the host via the bridge gateway IP, not host loopback. To let Docker Paperclip call
@@ -122,7 +126,12 @@ without printing secret values.
 
 Connected hosts don't install Forgejo. Set `git_provider` to `kind: github` (or
 `forgejo` for an existing server) and supply a scoped token via `GITHUB_TOKEN` or a
-`0600` `token_file`.
+`0600` `token_file`. Under `hermes.runtime: container` with `kind: github` and a
+`token_file`, set `git_access: true` on each profile that should access GitHub;
+`./campo host apply` then mounts the token without write access at
+`/run/secrets/github.token` alongside a host-scoped `campo-git-askpass` helper and `gh`
+wrapper so raw tokens stay out of container environment variables. Profiles default to
+`git_access: false` (fail closed).
 
 Live scorecards and pull-request review sync use the same Git host adapter:
 
@@ -221,6 +230,7 @@ zulip:
   ingress: paperclip
   url: https://zulip.example.internal
   # internal_url: https://zulip.internal.local  # skip external SSO proxy
+  # proxy_upstream: http://zulip:80  # terminate public zulip.url hostname on internal TLS proxy port 443
   chatmode: oncall
   dm_policy: allowlist
 ```

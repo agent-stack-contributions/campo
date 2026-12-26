@@ -20,6 +20,7 @@ from control_plane.sandbox import (
     state,
     tidy,
     tool_preflight,
+    update_idle,
     upgrade,
     vault,
 )
@@ -229,14 +230,14 @@ def delete_old_snapshot(lab: "Sandbox", value: str) -> None:
             raise RuntimeError(detail.strip() or str(error)) from error
 
 
-prepare_update = upgrade.prepare_update
-
-
 def snapshot_before_update(
     lab: "Sandbox", target: dict[str, Any], journal: dict[str, Any]
 ) -> None:
     """Stop the old sandbox and save the snapshot used for rollback."""
     old = lab.read()
+    # Ubuntu's unattended upgrades can delay shutdown past the snapshot timeout.
+    # A timeout here leaves the old mount in place. Rehearse detach with the
+    # update service enabled, after any active package updates finish.
     print("Saving a recovery snapshot of the sandbox.", flush=True)
     lab.shutdown_for_snapshot()
     tag = snapshot_tag("campo-" + uuid4().hex)
@@ -386,12 +387,6 @@ def fail_update(
     ) from error
 
 
-def _retire_runner(lab: "Sandbox", retiring: bool) -> None:
-    if retiring:
-        runner_vm.destroy(lab, runner_vm.directory(lab), withdraw=False)
-        print("Runner VM retired for this release.")
-
-
 def apply(lab: "Sandbox", file: Path, *, keep_failed: bool = False) -> None:
     desired = sandbox_settings(lab, file)
     # Writable folders, including the vault, belong to one sandbox at a time.
@@ -404,8 +399,10 @@ def apply(lab: "Sandbox", file: Path, *, keep_failed: bool = False) -> None:
     if desired.get("access"):
         access.directory(desired["access"])
     hosted = tool_preflight.check(desired)
-    clear_completed(lab)
     mode, proposed = operation(lab, desired)
+    # Check before any journal, Runner VM, or snapshot mutation.
+    update_idle.probe(lab, mode)
+    clear_completed(lab)
     target: dict[str, Any] = pending_target(lab, mode, proposed, desired) | {
         "state_version": state.CURRENT,
         "project_tools": desired.get("project_tools", {}),
@@ -433,10 +430,10 @@ def apply(lab: "Sandbox", file: Path, *, keep_failed: bool = False) -> None:
         # refusal must leave both the old sandbox and its Runner in place. The
         # builder and Runner can overlap; watch host memory on the next live upgrade.
         if mode in SNAPSHOT_MODES:
-            prepare_update(lab, target, journal)
+            upgrade.prepare_update(lab, target, journal)
         # Retire while the sandbox is still running so destroy can unregister the
         # Runner. A failed Runner stop therefore cannot strand a stopped sandbox.
-        _retire_runner(lab, retiring)
+        runner_memory.retire(lab, retiring)
         if mode in SNAPSHOT_MODES:
             snapshot_before_update(lab, target, journal)
         else:

@@ -72,3 +72,42 @@ forbidden_modules =
     control_plane.local_meter
     control_plane.routing
     control_plane.sandbox
+
+# INT-011: no protected module may import an inside-only one. In import-linter's
+# terms the inside-only modules are the "protected" ones: only each other may
+# import them, so every other module, new ones included, is covered. Both lists
+# are the control_plane modules that sandbox/update_protected.py calls
+# inside-only; tests/test_sandbox_update_contract.py keeps them equal.
+[importlinter:contract:5]
+name = protected modules do not import inside-only ones
+type = protected
+protected_modules =
+    control_plane.delivery.pool
+    control_plane.delivery.pr_checklist
+    control_plane.delivery.reconcile
+    control_plane.delivery.routing
+    control_plane.routing.availability
+    control_plane.routing.pauses
+    control_plane.routing.router
+    control_plane.routing.standby
+    control_plane.sandbox.doctor
+    control_plane.sandbox.doctor_compute
+    control_plane.sandbox.doctor_experiments
+    control_plane.sandbox.doctor_models
+    control_plane.sandbox.doctor_tools
+    control_plane.sandbox.worker_files
+allowed_importers =
+    control_plane.delivery.pool
+    control_plane.delivery.pr_checklist
+    control_plane.delivery.reconcile
+    control_plane.delivery.routing
+    control_plane.routing.availability
+    control_plane.routing.pauses
+    control_plane.routing.router
+    control_plane.routing.standby
+    control_plane.sandbox.doctor
+    control_plane.sandbox.doctor_compute
+    control_plane.sandbox.doctor_experiments
+    control_plane.sandbox.doctor_models
+    control_plane.sandbox.doctor_tools
+    control_plane.sandbox.worker_files

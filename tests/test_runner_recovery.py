@@ -13,6 +13,7 @@ from control_plane.sandbox import (
     runner_vm,
     settings,
     testenv,
+    upgrade,
 )
 from tests.test_runner_memory import (
     BASE_ID,
@@ -33,7 +34,7 @@ def fail_step(monkeypatch, events, name):
         events.append(f"{name}-failed")
         raise RuntimeError(f"{name} broke")
 
-    monkeypatch.setattr(lifecycle, name, fail)
+    monkeypatch.setattr(upgrade if name == "prepare_update" else lifecycle, name, fail)
 
 
 def stub_rollback(monkeypatch, lab):
@@ -94,7 +95,9 @@ def test_a_failed_update_reports_runner_removal_only_after_retirement(
         )
         assert events == expected
     # A later apply that succeeds creates the VM from the kept inputs.
-    monkeypatch.setattr(lifecycle, step, lambda *_a: None)
+    monkeypatch.setattr(
+        upgrade if step == "prepare_update" else lifecycle, step, lambda *_a: None
+    )
     events.clear()
     lifecycle.apply(lab, Path("sandbox.yml"))
     assert events[-1] == ("create", OLD_ID)

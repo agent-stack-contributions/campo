@@ -33,6 +33,8 @@ from control_plane.host.delivery import (
 from control_plane.host.delivery import (
     parse_delivery_config,
 )
+from control_plane.host.hiring import HiringConfig as HiringConfig
+from control_plane.host.hiring import parse_hiring_config
 from control_plane.host.mcp import McpServerConfig, parse_mcp_servers
 from control_plane.host.paperclip_tools import (
     DEFAULT_PAPERCLIP_PORT as DEFAULT_PAPERCLIP_PORT,
@@ -54,6 +56,7 @@ from control_plane.host.zulip import (
     parse_zulip_config,
     validate_host_zulip,
 )
+from control_plane.host.zulip_paperclip import validate_zulip_proxy_upstream
 
 HERMES_RUNTIMES = ("host", "container")
 GIT_PROVIDER_KINDS = ("none", "github", "forgejo")
@@ -89,6 +92,9 @@ class HermesProfile:  # pylint: disable=too-many-instance-attributes
     instructions: str = ""
     env_file: Path | None = None
     git: GitIdentity | None = None
+    # Defaults to False (fail closed) so non-coding profiles never receive the
+    # host GitHub token file; opt in explicitly with `git_access: true`.
+    git_access: bool = False
     mcp_servers: dict[str, McpServerConfig] = field(default_factory=dict)
     zulip: ProfileZulipConfig | None = None
     paperclip: ProfilePaperclipConfig | None = None
@@ -131,13 +137,13 @@ class HostConfig:  # pylint: disable=too-many-instance-attributes
     git_provider: GitProviderConfig = field(default_factory=GitProviderConfig)
     delivery: DeliveryConfig = field(default_factory=DeliveryConfig)
     scorecard: ScorecardConfig = field(default_factory=ScorecardConfig)
+    hiring: HiringConfig = field(default_factory=HiringConfig)
 
 
 def _mapping(value: Any, allowed: set[str], label: str) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise ValueError(f"{label} must be a mapping")
-    extra = sorted(set(value) - allowed)
-    if extra:
+    if extra := sorted(set(value) - allowed):
         raise ValueError(f"{label} has unknown keys: {', '.join(extra)}")
     return value
 
@@ -234,6 +240,8 @@ def _parse_profiles(
     base_dir: Path,
     models: dict[str, ModelBinding],
     default_model: str | None,
+    *,
+    runtime: str = "host",
 ) -> tuple[HermesProfile, ...]:
     if not isinstance(raw, list) or not raw:
         raise ValueError("hermes.profiles must be a non-empty list")
@@ -253,6 +261,7 @@ def _parse_profiles(
                 "instructions",
                 "env_file",
                 "git",
+                "git_access",
                 "mcp_servers",
                 "zulip",
                 "paperclip",
@@ -270,11 +279,15 @@ def _parse_profiles(
         instructions = data.get("instructions", "")
         if not isinstance(instructions, str):
             raise ValueError(f"{label}.instructions must be a string")
-        env_file = _opt_path(data, "env_file", base_dir, label)
+        git_access = False if data.get("git_access") is None else data["git_access"]
+        if type(git_access) is not bool:
+            raise ValueError(f"{label}.git_access must be a boolean")
         model_binding, model_key = _resolve_profile_model(
             data.get("model"), label, models, default_model
         )
-        mcp_servers = parse_mcp_servers(data.get("mcp_servers"), f"{label}.mcp_servers")
+        mcp_servers = parse_mcp_servers(
+            data.get("mcp_servers"), f"{label}.mcp_servers", runtime=runtime
+        )
         profile_paperclip = parse_profile_paperclip(
             data.get("paperclip"), f"{label}.paperclip"
         )
@@ -296,8 +309,9 @@ def _parse_profiles(
                 model=model_binding,
                 model_key=model_key,
                 instructions=instructions.strip(),
-                env_file=env_file,
+                env_file=_opt_path(data, "env_file", base_dir, label),
                 git=_parse_profile_git(data.get("git"), f"{label}.git"),
+                git_access=git_access,
                 mcp_servers=mcp_servers,
                 zulip=parse_profile_zulip(
                     data.get("zulip"), f"{label}.zulip", base_dir
@@ -340,15 +354,16 @@ def _parse_hermes(
     include_rules = data.get("include_campo_rules", True)
     if type(include_rules) is not bool:
         raise ValueError("hermes.include_campo_rules must be true or false")
-    internal_tls_default = runtime == "container"
-    internal_tls = data.get("internal_tls", internal_tls_default)
+    internal_tls = data.get("internal_tls", runtime == "container")
     if type(internal_tls) is not bool:
         raise ValueError("hermes.internal_tls must be true or false")
     if "internal_tls" in data and internal_tls and runtime != "container":
         raise ValueError(
             "hermes.internal_tls is only supported when hermes.runtime is container"
         )
-    profiles = _parse_profiles(data.get("profiles"), base_dir, models, default_model)
+    profiles = _parse_profiles(
+        data.get("profiles"), base_dir, models, default_model, runtime=runtime
+    )
     return HermesConfig(
         runtime=runtime,
         executable=executable,
@@ -375,8 +390,9 @@ def _parse_git_provider(raw: Any, base_dir: Path) -> GitProviderConfig:
         return GitProviderConfig(kind="none")
     default_url = "https://api.github.com" if kind == "github" else ""
     url = _text(data.get("url", default_url), "git_provider.url")
-    repo = _text(data.get("repository"), "git_provider.repository")
-    if "/" not in repo:
+    raw_repo = data.get("repository")
+    repo = _text(raw_repo, "git_provider.repository") if raw_repo is not None else ""
+    if repo and "/" not in repo:
         raise ValueError("git_provider.repository must be in owner/repo format")
     token_env = _opt_text(data, "token_env", "git_provider")
     token_file = _opt_path(data, "token_file", base_dir, "git_provider")
@@ -401,6 +417,7 @@ def load(path: Path) -> HostConfig:
             "git_provider",
             "delivery",
             "scorecard",
+            "hiring",
         },
         "host config",
     )
@@ -433,6 +450,9 @@ def load(path: Path) -> HostConfig:
         )
     zulip = parse_zulip_config(data.get("zulip"))
     validate_host_zulip(zulip, hermes.profiles, paperclip)
+    validate_zulip_proxy_upstream(
+        zulip, runtime=hermes.runtime, internal_tls=hermes.internal_tls
+    )
     git_provider = _parse_git_provider(data.get("git_provider"), base_dir)
     delivery = parse_delivery_config(
         data.get("delivery"),
@@ -442,12 +462,27 @@ def load(path: Path) -> HostConfig:
     )
     if delivery.enabled and git_provider.kind == "none":
         raise ValueError("delivery.enabled requires git_provider.kind to be configured")
+    if (
+        git_provider.kind != "none"
+        and not git_provider.repository
+        and not delivery.targets
+    ):
+        raise ValueError(
+            "git_provider.repository must be a non-empty string unless delivery.targets is set"
+        )
     scorecard = parse_scorecard_config(
         data.get("scorecard"),
         base_dir,
         paperclip=paperclip,
         git_provider=git_provider,
         delivery=delivery,
+    )
+    hiring = parse_hiring_config(
+        data.get("hiring"),
+        base_dir,
+        runtime=hermes.runtime,
+        internal_tls=hermes.internal_tls,
+        reserved_ports={p.port for p in hermes.profiles} | {paperclip.port},
     )
     return HostConfig(
         name=name,
@@ -460,4 +495,5 @@ def load(path: Path) -> HostConfig:
         git_provider=git_provider,
         delivery=delivery,
         scorecard=scorecard,
+        hiring=hiring,
     )

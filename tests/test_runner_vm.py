@@ -18,6 +18,7 @@ from control_plane.sandbox import (
     runner_vm,
     settings,
     testenv,
+    upgrade,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -102,6 +103,7 @@ def test_each_lane_runs_one_label_and_offline_has_no_network():
             "--tmpfs=/tmp:rw,exec,nosuid,nodev,size=1g"
             in config["container"]["options"]
         )
+        assert "--init" in config["container"]["options"].split()
     assert "ubuntu" not in json.dumps(configs)
 
 
@@ -376,6 +378,9 @@ def test_apply_retires_runner_vm_only_on_install_and_upgrade(
     monkeypatch, tmp_path, mode, expected_retired
 ):
     lab = cli.Sandbox("limactl", tmp_path, "campo-test")
+    monkeypatch.setattr(
+        "control_plane.sandbox.update_idle.probe", lambda *_args, **_kwargs: None
+    )
     lab.state.write_text(json.dumps({"instance_id": "abc"}))
     runner_dir = runner_vm.directory(lab)
     runner_dir.mkdir()
@@ -403,7 +408,7 @@ def test_apply_retires_runner_vm_only_on_install_and_upgrade(
         lambda _lab, path, *, withdraw: retired.append((path, withdraw)),
     )
     monkeypatch.setattr(runner_memory, "require", lambda *_a: None)
-    monkeypatch.setattr(lifecycle, "prepare_update", lambda *_a, **_k: None)
+    monkeypatch.setattr(upgrade, "prepare_update", lambda *_a, **_k: None)
     monkeypatch.setattr(lifecycle, "snapshot_before_update", lambda *_a, **_k: None)
     monkeypatch.setattr(
         lifecycle,

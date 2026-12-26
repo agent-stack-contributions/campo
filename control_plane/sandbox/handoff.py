@@ -92,6 +92,16 @@ def git(
     return stdout if raw else stdout.strip()
 
 
+def git_ancestor(repository: Path, base: str, head: str) -> bool:
+    """Whether `head` contains `base`. A commit the repository lacks is no ancestor."""
+    if (
+        git(repository, "cat-file", "--batch-check", message=base + "\n")
+        == f"{base} missing"
+    ):
+        return False
+    return base in git(repository, "merge-base", "--all", base, head).splitlines()
+
+
 def seed(source: Path, revision: str, output: Path) -> str:
     commit = oid(
         git(source, "rev-parse", "--verify", "--end-of-options", revision + "^{commit}")
@@ -355,6 +365,38 @@ def selections(entries: list[str], value_name: str) -> dict[str, str]:
     return selected
 
 
+def exportable(lab: "Sandbox", alias: str) -> tuple[str, str]:
+    """The recorded base and operation of an import that is ready to export."""
+    record = lab.repository_state / (name(alias) + ".json")
+    if not record.is_file():
+        raise ValueError(f"Import {alias} before exporting its branches.")
+    binding = json.loads(record.read_text())
+    if not binding["ready"]:
+        raise ValueError(f"Finish importing {alias} before exporting its branches.")
+    if "pending" in binding:
+        raise ValueError(
+            f"Rerun the pending repository sync for {alias} after merging "
+            "or closing its Forgejo pull request before exporting."
+        )
+    return oid(binding["base"]), binding["operation"]
+
+
+def export_branch(
+    lab: "Sandbox",
+    alias: str,
+    selection: tuple[str, str],
+    stage: Path,
+    destination: Path,
+) -> dict[str, str]:
+    """Export one branch and import its verified bundle into an empty directory."""
+    branch, head = selection
+    base, operation = exportable(lab, alias)
+    bundle = stage / (alias + ".bundle")
+    lab.repo("export", alias, base, operation, branch, head, download=bundle)
+    tree = validate_bundle(bundle, base, head, destination)
+    return {"branch": branch, "base": base, "head": head, "tree": tree}
+
+
 def export(
     lab: "Sandbox", references: list[str], expectations: list[str], destination: Path
 ) -> None:
@@ -371,38 +413,10 @@ def export(
         stage = Path(temp) / "handoff"
         stage.mkdir()
         for alias, branch in branches.items():
-            record = lab.repository_state / (alias + ".json")
-            if not record.is_file():
-                raise ValueError(f"Import {alias} before exporting its branches.")
-            binding = json.loads(record.read_text())
-            if not binding["ready"]:
-                raise ValueError(
-                    f"Finish importing {alias} before exporting its branches."
-                )
-            if "pending" in binding:
-                raise ValueError(
-                    f"Rerun the pending repository sync for {alias} after merging "
-                    "or closing its Forgejo pull request before exporting."
-                )
-            base, head = oid(binding["base"]), heads[alias]
-            bundle = stage / (alias + ".bundle")
-            lab.repo(
-                "export",
-                alias,
-                base,
-                binding["operation"],
-                branch,
-                head,
-                download=bundle,
-            )
             with TemporaryDirectory() as verify:
-                tree = validate_bundle(bundle, base, head, Path(verify))
-            records[alias] = {
-                "branch": branch,
-                "base": base,
-                "head": head,
-                "tree": tree,
-            }
+                records[alias] = export_branch(
+                    lab, alias, (branch, heads[alias]), stage, Path(verify)
+                )
         atomic_json(stage / "repos.json", {"version": 1, "repositories": records})
         stage.rename(destination)
     print(f"Exported {len(records)} repositories to {destination}.")

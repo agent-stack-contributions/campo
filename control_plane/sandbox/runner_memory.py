@@ -216,6 +216,13 @@ def require(lab: "Sandbox", config: dict[str, Any]) -> None:
         )
 
 
+def retire(lab: "Sandbox", retiring: bool) -> None:
+    """Retire the Runner while the sandbox can still unregister it."""
+    if retiring:
+        runner_vm.destroy(lab, runner_vm.directory(lab), withdraw=False)
+        print("Runner VM retired for this release.")
+
+
 def online(lab: "Sandbox") -> bool:
     target = runner_vm.directory(lab)
     return (target / "environment.json").is_file() and testenv.service_state(

@@ -23,3 +23,7 @@ reporting.
 Shared capabilities (`advisory`, `catalog`, `common`, `delivery`, `git_access`,
 `git_provider`, `host`, `local_meter`, `routing`, and `clients`) stay independent of
 `sandbox/`, enforced by `.importlinter`.
+
+Some modules can reach the sandbox without the owner reading the change first (the
+inside-only list in `sandbox/update_protected.py`). No other module may import them.
+`.importlinter` enforces that too, so update it when the list changes.

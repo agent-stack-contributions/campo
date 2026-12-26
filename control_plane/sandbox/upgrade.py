@@ -75,9 +75,6 @@ def prepare_update(
             journal["bundle"] = str(archive)
     else:
         lab.boot(old)
-        # Ubuntu's unattended upgrades can delay shutdown past the snapshot timeout.
-        # A timeout here leaves the old mount in place. Rehearse detach with the
-        # update service enabled, after any active package updates finish.
 
 
 def build_bundle(lab: "Sandbox", revision: str, archive: Path) -> None:

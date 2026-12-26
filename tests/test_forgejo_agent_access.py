@@ -1,18 +1,17 @@
 """Synthetic endpoint contract tests for the trusted Forgejo reconciler."""
 
-import base64
 import json
-import socket
 import subprocess
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import import_module
 from pathlib import Path
 from threading import Thread
-from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
+
+from tests.test_forgejo_agent_access_fixture import Fixture
 
 RECIPE = (
     Path(__file__).parents[1] / "components/git-host/forgejo/agent-access/reconcile.py"
@@ -35,186 +34,6 @@ POLICY = {
 }
 
 
-class Fixture:
-    def __init__(self):
-        self.accounts = {}
-        self.profiles = {}
-        self.members = set()
-        self.tokens = {}
-        self.last_token_id = 0
-        self.teams = {
-            "1": ("fixture-org/project", "write"),
-            "2": ("fixture-org/project", "read"),
-        }
-        self._extra = {
-            "drift": False,
-            "scopes": list(MODULE["SCOPES"]),
-            "files": {},
-            "dashboard_failure": None,
-        }
-
-    @property
-    def dashboard_failure(self):
-        return self._extra["dashboard_failure"]
-
-    @dashboard_failure.setter
-    def dashboard_failure(self, value):
-        self._extra["dashboard_failure"] = value
-
-    @property
-    def files(self):
-        return self._extra["files"]
-
-    @property
-    def drift(self):
-        return self._extra["drift"]
-
-    @drift.setter
-    def drift(self, value):
-        self._extra["drift"] = value
-
-    @property
-    def scopes(self):
-        return self._extra["scopes"]
-
-    @scopes.setter
-    def scopes(self, value):
-        self._extra["scopes"] = value
-
-    def hermes(self, method, path, data):
-        if self.dashboard_failure == "unavailable":
-            return 503, {}
-        if method == "GET" and path == "/api/profiles":
-            return 200, [
-                {"name": name, "description": row[0]}
-                for name, row in self.profiles.items()
-            ]
-        if method == "POST" and path.startswith("/api/fs/write-text?profile="):
-            self.files[path.split("=", 1)[1], data["path"]] = data["content"]
-            return 200, {"ok": True}
-        _, env = self.profiles[data["profile"]]
-        if method == "POST" and path == "/api/env/reveal":
-            return (
-                (200, {"value": env[data["key"]]}) if data["key"] in env else (404, {})
-            )
-        if method == "PUT" and path == "/api/env":
-            if self.dashboard_failure == "write":
-                return 503, {}
-            if data["key"].startswith(("GIT_CONFIG_", "LD_", "DYLD_")):
-                return 400, {}  # Hermes' writer denylist refuses these names
-            env[data["key"]] = data["value"]
-            return 200, {}
-        if method == "DELETE" and path == "/api/env":
-            return (200, {}) if env.pop(data["key"], None) else (404, {})
-        return 404, {}
-
-    def account_endpoint(self, method, path, data, credential):
-        login, password = (
-            base64.b64decode(credential.removeprefix("Basic ")).decode().split(":")
-        )
-        if self.accounts.get(login) != password:
-            return 401, {}
-        if path == "/user":
-            return 200, {"login": login, "is_admin": False}
-        route = f"/users/{login}/tokens"
-        if method == "GET" and path.split("?")[0] == route:
-            rows = [
-                {
-                    "name": row[0],
-                    "id": token_id,
-                    "token_last_eight": row[2][-8:],
-                    "scopes": self.scopes,
-                }
-                for token_id, row in self.tokens.items()
-                if row[1] == login
-            ]
-            return 200, rows if path.endswith("page=1") else []
-        if method == "POST" and path == route:
-            if data["scopes"] != MODULE["SCOPES"]:
-                return 400, {}
-            self.last_token_id += 1
-            token_id = self.last_token_id
-            value = f"{token_id:040x}"
-            self.tokens[token_id] = (data["name"], login, value, data["repositories"])
-            return 201, {"id": token_id, "sha1": value}
-        if method == "DELETE" and path.startswith(route + "/"):
-            return (
-                (204, None)
-                if self.tokens.pop(int(path.split("/")[-1]), None)
-                else (404, {})
-            )
-        return 404, {}
-
-    def operator(self, method, path, data):
-        if path == "/admin/users" and method == "POST":
-            self.accounts[data["username"]] = data["password"]
-            return 201, {}
-        if path.startswith("/users/"):
-            return (200, {}) if path.split("/")[2] in self.accounts else (404, {})
-        if path == "/repos/fixture-org/probe":
-            return 200, {"full_name": "fixture-org/probe", "private": True}
-        if path.startswith("/teams/"):
-            _, _, team, *parts = path.split("/")
-            repository, permission = self.teams[team]
-            if not parts:
-                return 200, {
-                    "permission": permission,
-                    "includes_all_repositories": self.drift,
-                    "can_create_org_repo": False,
-                    "units_map": {"repo.code": permission, "repo.pulls": "write"},
-                }
-            if parts[0].startswith("repos?"):
-                return 200, (
-                    [{"full_name": repository, "private": True}]
-                    if path.endswith("page=1")
-                    else []
-                )
-            if parts[0] == "members":
-                member = (team, parts[1])
-                if method == "PUT":
-                    self.members.add(member)
-                    return 204, None
-                if method == "DELETE":
-                    self.members.discard(member)
-                    return 204, None
-                return (200, {}) if member in self.members else (404, {})
-        return 404, {}
-
-    def request(self, method, path, data, headers):
-        if not path.startswith("/api/v1/"):
-            if headers.get("X-Hermes-Session-Token") != "synthetic-hermes":
-                return 401, {}
-            status, result = self.hermes(method, path, data)
-            return status, {"profiles": result} if path == "/api/profiles" else result
-        path = path.removeprefix("/api/v1")
-        credential = headers.get("Authorization", "")
-        if credential == "token synthetic-operator":
-            return self.operator(method, path, data)
-        if credential.startswith("Basic "):
-            return self.account_endpoint(method, path, data, credential)
-        match = next(
-            (row for row in self.tokens.values() if "token " + row[2] == credential),
-            None,
-        )
-        if match is None:
-            return 401, {}
-        repo = path.removeprefix("/repos/")
-        if not any(repo == f"{r['owner']}/{r['name']}" for r in match[3]):
-            return 404, {}
-        units = [
-            level
-            for team, (name, level) in self.teams.items()
-            if name == repo and (team, match[1]) in self.members
-        ]
-        if not units:
-            return 404, {}
-        can_push = "write" in units
-        return 200, {
-            "full_name": repo,
-            "permissions": {"pull": True, "push": can_push, "admin": False},
-        }
-
-
 @pytest.fixture
 def service():
     fixture = Fixture()
@@ -228,12 +47,20 @@ def service():
             status, response = fixture.request(
                 self.command, self.path, json.loads(raw) if raw else None, self.headers
             )
+            body = json.dumps(response).encode() if response is not None else b""
+            if fixture._corrupt_next_response:
+                fixture._corrupt_next_response = False
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(body) * 2 + 10))
+                self.end_headers()
+                self.wfile.write(body[: len(body) // 2])
+                self.close_connection = True
+                return
             self.send_response(status)
             self.end_headers()
-            if response is not None:
-                self.wfile.write(json.dumps(response).encode())
+            self.wfile.write(body)
 
-        do_GET = do_POST = do_PUT = do_DELETE = dispatch
+        do_GET = do_POST = do_PUT = do_DELETE = do_PATCH = dispatch
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         thread = Thread(target=server.serve_forever)
@@ -374,111 +201,34 @@ def test_rejects_unapproved_project_profile_collision_and_team_drift(service):
     assert not fixture.tokens
 
 
-def test_stale_capacity_socket_allows_direct_access(tmp_path, monkeypatch, capsys):
-    monkeypatch.chdir(tmp_path)
-    path = Path("capacity.sock")
-    with socket.socket(socket.AF_UNIX) as server:
-        server.bind(str(path))
-    monkeypatch.setitem(MODULE, "Path", lambda _: path)
-    grant = SimpleNamespace(dashboard="http://localhost:18643")
-    with MODULE["dashboard_lease"](grant):
-        assert "trying direct access" in capsys.readouterr().err
+def test_apply_adds_repo_actions_read_only_and_only_once(service):
+    fixture, _ = service
+    dev = reconciler(service)
+    rev = reconciler(service, REVIEWER, "reviewer")
+    dev.enroll()
+    rev.enroll()
+    # Both managed teams, exactly UNITS -- nothing more, nothing else.
+    assert fixture.team_patches == [
+        ("1", {"repo.code": "write", "repo.pulls": "write", "repo.actions": "read"}),
+        ("2", {"repo.code": "read", "repo.pulls": "write", "repo.actions": "read"}),
+    ]
+    assert fixture.team_units["2"]["repo.code"] == "read"
+    # Every PATCH carried the team's current name: live Forgejo's
+    # EditTeamOption requires it (review 774).
+    assert [(team, body["name"]) for team, body in fixture.team_patch_bodies] == [
+        ("1", "fixture-developers"),
+        ("2", "fixture-reviewers"),
+    ]
+    # Already in line: a second apply is a no-op for team units.
+    dev.enroll()
+    rev.enroll()
+    assert len(fixture.team_patches) == 2
 
 
-@pytest.mark.parametrize(
-    ("raw", "expected"),
-    [
-        (None, 300.0),
-        ("", 300.0),
-        ("invalid", 300.0),
-        ("0", 300.0),
-        ("-5000", 300.0),
-        ("10000", 30.0),
-        ("450000", 450.0),
-        ("9999999", 1800.0),
-    ],
-)
-def test_refresh_lease_timeout_parses_and_clamps(monkeypatch, raw, expected):
-    if raw is None:
-        monkeypatch.delenv("PAPERCLIP_HERMES_CAPACITY_TIMEOUT_MS", raising=False)
-    else:
-        monkeypatch.setenv("PAPERCLIP_HERMES_CAPACITY_TIMEOUT_MS", raw)
-    assert MODULE["refresh_lease_timeout"]() == expected
-
-
-def test_dashboard_lease_default_and_refresh_timeouts(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-    path = Path("capacity.sock")
-    path.touch()
-    seen: list[float] = []
-
-    class FakeSocket:
-        def __init__(self, *_args):
-            pass
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return False
-
-        def settimeout(self, value):
-            seen.append(value)
-
-        def connect(self, _addr):
-            raise ConnectionRefusedError
-
-    monkeypatch.setitem(MODULE, "Path", lambda _: path)
-    monkeypatch.setattr(socket, "socket", FakeSocket)
-    grant = SimpleNamespace(dashboard="http://localhost:18643")
-    with MODULE["dashboard_lease"](grant):
-        pass
-    monkeypatch.setenv("PAPERCLIP_HERMES_CAPACITY_TIMEOUT_MS", "450000")
-    with MODULE["dashboard_lease"](grant, timeout=MODULE["refresh_lease_timeout"]()):
-        pass
-    assert seen == [25, 450.0]
-
-
-def test_refresh_passes_capacity_timeout_to_dashboard_lease(tmp_path, monkeypatch):
-    from contextlib import contextmanager
-
-    state_dir = tmp_path / "state"
-    state_dir.mkdir(mode=0o700)
-    hermes_policy = tmp_path / "hermes-policy.json"
-    hermes_policy.write_text(json.dumps({"companyId": COMPANY, "projectId": PROJECT}))
-    saved_path = state_dir / f"{COMPANY}.{DEVELOPER}"
-    saved_path.write_text(
-        json.dumps(
-            {"phase": "preparing", "grant": {"dashboard": "http://127.0.0.1:18643"}}
-        )
-    )
-    calls: list[float | None] = []
-
-    @contextmanager
-    def fake_lease(_grant, *, timeout=None):
-        calls.append(timeout)
-        yield
-
-    grant = SimpleNamespace(
-        reconciler=lambda: SimpleNamespace(enroll=lambda: None),
-        dashboard="http://127.0.0.1:18643",
-    )
-    monkeypatch.setenv("PAPERCLIP_HERMES_CAPACITY_TIMEOUT_MS", "420000")
-    monkeypatch.setitem(MODULE, "dashboard_lease", fake_lease)
-    monkeypatch.setitem(MODULE, "is_v2", lambda _p: True)
-    monkeypatch.setitem(MODULE, "asdict", lambda _g: {"dashboard": grant.dashboard})
-    monkeypatch.setitem(MODULE, "replace", lambda g, **_kw: g)
-    monkeypatch.setitem(
-        MODULE, "Enrollment", SimpleNamespace(for_agent=lambda *_a: None)
-    )
-    monkeypatch.setitem(MODULE, "Grant", SimpleNamespace(restore=lambda _d: grant))
-    monkeypatch.setitem(MODULE, "save", lambda *_a: None)
-    MODULE["refresh"](
-        {
-            "companies": {COMPANY: {}},
-            "agents": {COMPANY: {DEVELOPER: {}}},
-            "hermesPolicyFile": str(hermes_policy),
-            "stateDirectory": str(state_dir),
-        }
-    )
-    assert calls == [420.0]
+def test_apply_does_not_touch_unmanaged_teams(service):
+    fixture, _ = service
+    fixture.teams["3"] = ("fixture-org/project", "read")
+    fixture.team_units["3"] = {"repo.code": "read", "repo.pulls": "read"}
+    reconciler(service).enroll()
+    assert [team for team, _ in fixture.team_patches] == ["1"]
+    assert fixture.team_units["3"] == {"repo.code": "read", "repo.pulls": "read"}
