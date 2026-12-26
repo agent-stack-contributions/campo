@@ -64,15 +64,22 @@ def command(lab):
 
 
 @pytest.mark.parametrize("step", ["snapshot_before_update", "activate"])
-def test_a_failed_update_says_the_runner_is_gone(world, monkeypatch, step):
+def test_a_failed_update_reports_runner_removal_only_after_retirement(
+    world, monkeypatch, step
+):
     lab, events = prepare_failing_update(world, monkeypatch, step)
     with pytest.raises(RuntimeError) as error:
         lifecycle.apply(lab, Path("sandbox.yml"))
     said = str(error.value)
     assert f"{step} broke" in said
-    assert "The Runner VM was removed and has not been created again." in said
-    assert f"Run {command(lab)}" in said
-    assert events == ["retire", f"{step}-failed"]
+    if step == "snapshot_before_update":
+        # Preflight and snapshot preparation happen before Runner retirement.
+        assert "The Runner VM was removed" not in said
+        assert events == ["snapshot_before_update-failed"]
+    else:
+        assert "The Runner VM was removed and has not been created again." in said
+        assert f"Run {command(lab)}" in said
+        assert events == ["retire", f"{step}-failed"]
     # A later apply that succeeds creates the VM from the kept inputs.
     monkeypatch.setattr(lifecycle, step, lambda *_a: None)
     events.clear()

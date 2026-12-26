@@ -391,6 +391,12 @@ def fail_update(
     ) from error
 
 
+def _retire_runner(lab: "Sandbox", retiring: bool) -> None:
+    if retiring:
+        runner_vm.destroy(lab, runner_vm.directory(lab), withdraw=False)
+        print("Runner VM retired for this release.")
+
+
 def apply(lab: "Sandbox", file: Path, *, keep_failed: bool = False) -> None:
     desired = sandbox_settings(lab, file)
     # Writable folders, including the vault, belong to one sandbox at a time.
@@ -428,12 +434,12 @@ def apply(lab: "Sandbox", file: Path, *, keep_failed: bool = False) -> None:
     if retiring:
         runner_memory.require(lab, target)
     with runner_memory.report_removed(lab, retiring):
-        if retiring:
-            runner_vm.destroy(lab, runner_vm.directory(lab), withdraw=False)
-            print("Runner VM retired for this release.")
+        # Stage and preflight the release before retiring the Runner VM. A disk
+        # refusal must leave both the old sandbox and its Runner in place.
         if mode in SNAPSHOT_MODES:
             snapshot_before_update(lab, target, journal)
-        else:
+        _retire_runner(lab, retiring)
+        if mode not in SNAPSHOT_MODES:
             settings.atomic_json(lab.pending, journal)
         try:
             if previous_snapshot:
