@@ -55,12 +55,16 @@ def default_access(lab: "Sandbox") -> dict[str, Any] | None:
     return settings.browser_access(access, lab.state.parent) if access else None
 
 
-def sandbox_settings(lab: "Sandbox", file: Path) -> dict[str, Any]:
-    return settings.load(
+def sandbox_settings(
+    lab: "Sandbox", file: Path, revision: str | None = None
+) -> dict[str, Any]:
+    """Load a YAML file. `revision` replaces the one from the file."""
+    loaded = settings.load(
         file.absolute(),
         default_revision=lambda: default_revision(lab),
         default_access=lambda: default_access(lab),
     )
+    return loaded | {"revision": settings.revision(revision)} if revision else loaded
 
 
 def review(lab: "Sandbox", file: Path | None, revision: str | None = None) -> None:
@@ -73,9 +77,7 @@ def review(lab: "Sandbox", file: Path | None, revision: str | None = None) -> No
         print(settings.document(settings.export(lab.read())), end="")
         return
     before = settings.applied(lab.read()) if lab.state.exists() else None
-    proposed = sandbox_settings(lab, file)
-    if revision:
-        proposed["revision"] = settings.revision(revision)
+    proposed = sandbox_settings(lab, file, revision)
     delta = settings.difference(before, proposed)
     print(
         delta or "No YAML settings changed (apply also checks the private key file).",
@@ -385,8 +387,14 @@ def fail_update(
     ) from error
 
 
-def apply(lab: "Sandbox", file: Path, *, keep_failed: bool = False) -> None:
-    desired = sandbox_settings(lab, file)
+def apply(
+    lab: "Sandbox",
+    file: Path,
+    *,
+    keep_failed: bool = False,
+    revision: str | None = None,
+) -> None:
+    desired = sandbox_settings(lab, file, revision)
     # Writable folders, including the vault, belong to one sandbox at a time.
     vault.require_mounts(
         vault.folders(desired, lab.state.parent), lab.state.parent, lab.name

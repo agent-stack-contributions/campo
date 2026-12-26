@@ -1,12 +1,13 @@
-"""Show what applying the sandbox's merged work would change, and refuse unsafe updates.
+"""Show the sandbox's merged work, refuse unsafe updates and apply a confirmed commit.
 
-This is the read-only half of `campo sandbox update`. It stores the fetched commit as
-Git data and changes nothing else. Commit subjects, paths and the check result come
-from inside the sandbox, so they are shown as evidence and never trusted.
+`show` stores the fetched commit as Git data and changes nothing else. `run` changes the
+sandbox only after the owner types that commit's ID. Commit subjects, paths and the check
+result come from inside the sandbox, so they are shown as evidence and never trusted.
 """
 
 import re
 import subprocess
+import tarfile
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -238,5 +239,53 @@ def show(lab: "Sandbox", alias: str, file: Path, checkout: Path = ROOT) -> str |
     if refusals:
         reasons = "\n".join(f"- {refusal}" for refusal in refusals)
         raise RuntimeError(f"Update refused. Nothing was changed.\n{reasons}")
-    print(f"\nNo reason to refuse {commit}. Nothing was changed.")
+    print(f"\nNo reason to refuse {commit}.")
     return commit
+
+
+def confirmed(commit: str) -> bool:
+    """Only the whole ID counts, so that a yes by habit applies nothing."""
+    try:
+        return input("\nType the commit ID to apply it: ").strip() == commit
+    except EOFError:
+        return False
+
+
+def run(lab: "Sandbox", alias: str, file: Path, checkout: Path = ROOT) -> None:
+    """Show one update, and apply exactly that commit after the owner confirms it.
+
+    `main` isn't fetched again, so work merged after the display waits for the next run.
+    """
+    commit = show(lab, alias, file, checkout)
+    if commit is None:
+        return
+    previous = oid(lab.read()["revision"])
+    if not confirmed(commit):
+        raise RuntimeError("The commit ID didn't match. Nothing was changed.")
+    # The check can turn red while the prompt waits. `apply` repeats the idle check
+    # itself, before it touches the Runner VM or takes the snapshot.
+    require_passing_check(lab, alias, commit)
+    try:
+        lifecycle.apply(lab, file, revision=commit)
+    except (*lifecycle.UPGRADE_ERRORS, tarfile.TarError) as error:
+        raise RuntimeError(
+            f"{error}\n{after_failure(lab, previous, commit)}"
+        ) from error
+    print(
+        f"\n{lab.name} now runs {commit}.\n"
+        f"If {file} sets `revision`, set it to this commit, or the next `sandbox apply` "
+        "goes back to the one in the file."
+    )
+
+
+def after_failure(lab: "Sandbox", previous: str, commit: str) -> str:
+    """Name the version the sandbox is on, from the host's own record."""
+    if lab.pending.exists():
+        name = lab.name.removeprefix("campo-")
+        return (
+            f"The update to {commit} is incomplete. Run `./campo sandbox recover "
+            f"{name}` to restore the previous version, {previous}."
+        )
+    if lab.read()["revision"] == commit:
+        return f"{lab.name} now runs {commit}."
+    return f"{lab.name} is on the previous version, {previous}."
