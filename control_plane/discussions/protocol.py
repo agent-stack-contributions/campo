@@ -212,17 +212,20 @@ def build_roundtable_spec(
         "max_turns",
     )
     min_allowed_turns = len(participant_ids) + 1
+    if min_allowed_turns > policy.hard_max_turns:
+        raise ValueError(
+            f"roundtable with {len(participant_ids)} participants requires at least "
+            f"{min_allowed_turns} turns, exceeding hard_max_turns={policy.hard_max_turns}"
+        )
     max_turns = max(min_allowed_turns, min(raw_max, policy.hard_max_turns))
-    if max_turns < min_allowed_turns:
-        max_turns = min_allowed_turns
     raw_min_rounds = _parse_int_opt(
         opts.get("min_rounds") or opts.get("minrounds"),
         policy.default_min_rounds,
         "min_rounds",
     )
-    # Reserve the final turn for mandatory synthesis so min_rounds never exceeds
-    # the cross-examination budget available inside max_turns.
-    max_feasible_rounds = max(1, max_turns - 1)
+    # Reserve the final turn for mandatory synthesis and cap min_rounds by whole
+    # rounds (not raw turns) so min_rounds is always achievable inside max_turns.
+    max_feasible_rounds = max(1, (max_turns - 1) // len(participant_ids))
     min_rounds = max(1, min(raw_min_rounds, max_feasible_rounds))
     synthesizer = pick_synthesizer(opts.get("synthesizer"), participant_ids, available)
     issue_ref = opts.get("issue") or None

@@ -47,6 +47,18 @@ def _read_secret(path_str: str | None, key: str) -> str:
     return value.strip() if value else ""
 
 
+def _resolve_moderator_key(env_file: str | None, env_key: str) -> str:
+    # Allow an empty key only when no env file is configured (for unauthenticated
+    # loopback endpoints). Fail closed when a configured file is missing or lacks
+    # the key instead of sending silent 401 requests that fall back to round-robin.
+    key = _read_secret(env_file, env_key)
+    if env_file is not None and not key:
+        raise ValueError(
+            f"missing moderator credential {env_key!r} in env file {env_file}"
+        )
+    return key
+
+
 def _load_manifest(args: argparse.Namespace) -> dict[str, Any]:
     if getattr(args, "runtime", None):
         raw = json.loads(Path(args.runtime).read_text(encoding="utf-8"))
@@ -105,7 +117,11 @@ def _build_runner(manifest: dict[str, Any]) -> tuple[RoundtableRunner, list[str]
     poster_id = str(manifest["moderator_poster_profile"])
     poster = next(p for p in participants if p.info.id == poster_id)
     mod_cfg = manifest["moderator"]
-    mod_key = _read_secret(mod_cfg.get("env_file"), str(mod_cfg["env_key"]))
+    mod_env_file = mod_cfg.get("env_file")
+    mod_key = _resolve_moderator_key(
+        str(mod_env_file) if mod_env_file is not None else None,
+        str(mod_cfg["env_key"]),
+    )
     moderator = OpenAICompatModerator(
         base_url=str(mod_cfg["base_url"]),
         api_key=mod_key,
@@ -237,9 +253,12 @@ def _cmd_replay(args: argparse.Namespace) -> int:
     base_url = args.moderator_url or str(mod_cfg["base_url"])
     model = args.moderator_model or str(mod_cfg["model"])
     env_key = args.moderator_key_env or str(mod_cfg["env_key"])
-    api_key = _read_secret(
-        None if args.moderator_url else mod_cfg.get("env_file"), env_key
+    replay_env_file = (
+        None
+        if args.moderator_url
+        else (str(mod_cfg["env_file"]) if mod_cfg.get("env_file") is not None else None)
     )
+    api_key = _resolve_moderator_key(replay_env_file, env_key)
     moderator = OpenAICompatModerator(
         base_url=base_url,
         api_key=api_key,

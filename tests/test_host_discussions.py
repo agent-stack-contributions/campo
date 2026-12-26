@@ -193,6 +193,61 @@ def test_discussions_cli_load_manifest_and_read_secret_fail_closed(
     assert manifest["human_emails"] == ["owner@example.com"]
 
 
+def test_discussions_cli_fails_closed_on_missing_moderator_env_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import argparse
+
+    from control_plane.host.discussions_cli import (
+        _build_runner,
+        _cmd_replay,
+        _resolve_moderator_key,
+    )
+
+    monkeypatch.setenv("API_SERVER_KEY", "ambient-should-not-be-used")
+    assert (
+        _resolve_moderator_key(None, "API_SERVER_KEY") == "ambient-should-not-be-used"
+    )
+    missing = tmp_path / "missing-mod.env"
+    with pytest.raises(ValueError, match="missing moderator credential"):
+        _resolve_moderator_key(str(missing), "API_SERVER_KEY")
+
+    cfg = _write_host_yaml(
+        tmp_path,
+        """  discussions:
+    enabled: true
+    moderator_model: fast-mod
+    streams: [strategy]
+    allowed_users: [owner@example.com]
+""",
+    )
+    config = load(cfg)
+    manifest = json.loads(
+        Path(
+            render_all(config, systemd_dir=tmp_path / "units")["discussions_runtime"]
+        ).read_text(encoding="utf-8")
+    )
+    manifest["moderator"]["env_file"] = str(missing)
+    for row in manifest["participants"]:
+        _write_env(Path(row["hermes_env_file"]), "API_SERVER_KEY=k-hermes\n")
+    with pytest.raises(ValueError, match="missing moderator credential"):
+        _build_runner(manifest)
+
+    rt_file = tmp_path / "runtime.json"
+    rt_file.write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match="missing moderator credential"):
+        _cmd_replay(
+            argparse.Namespace(
+                config=cfg,
+                runtime=rt_file,
+                discussion_id="disc-1",
+                moderator_url=None,
+                moderator_model=None,
+                moderator_key_env=None,
+            )
+        )
+
+
 def test_discussions_requires_streams_and_supports_allowed_users_and_paperclip_env(
     tmp_path: Path,
 ) -> None:

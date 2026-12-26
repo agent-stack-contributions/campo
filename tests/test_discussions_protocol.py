@@ -68,6 +68,48 @@ def test_trigger_requires_two_participants():
         )
 
 
+def test_build_spec_rejects_exceeding_hard_max_and_caps_whole_rounds():
+    tight = RoundtablePolicy(
+        default_mode="handoff",
+        default_min_rounds=1,
+        default_max_turns=3,
+        hard_max_turns=3,
+        round_one_timeout_seconds=180,
+    )
+    with pytest.raises(ValueError, match="hard_max_turns=3"):
+        build_roundtable_spec(
+            mode="explore",
+            policy=tight,
+            available=TEAM,
+            params={"participants": "Miriam,Gideon,Naomi"},
+        )
+    spec = build_roundtable_spec(
+        mode="explore",
+        policy=POLICY,
+        available=TEAM,
+        params={
+            "participants": "Miriam,Gideon,Naomi",
+            "min_rounds": "5",
+            "max_turns": "7",
+        },
+    )
+    assert spec.max_turns == 7
+    assert spec.min_rounds == 2
+
+
+def test_openai_compat_moderator_normalizes_v1_endpoint():
+    from control_plane.discussions.moderator import OpenAICompatModerator
+
+    plain = OpenAICompatModerator(
+        base_url="http://127.0.0.1:8000", api_key="k", model="m"
+    )
+    with_v1 = OpenAICompatModerator(
+        base_url="http://127.0.0.1:8000/v1/", api_key="k", model="m"
+    )
+    assert plain._endpoint == "http://127.0.0.1:8000/v1/chat/completions"
+    assert with_v1._endpoint == "http://127.0.0.1:8000/v1/chat/completions"
+
+
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
@@ -104,7 +146,7 @@ def test_enforce_bounds_blocks_premature_close_and_forces_final_synthesis():
         params={
             "participants": "Miriam,Gideon,Naomi",
             "min_rounds": "2",
-            "max_turns": "6",
+            "max_turns": "7",
         },
     )
     premature = ModeratorDecision(
@@ -152,7 +194,7 @@ def test_enforce_bounds_blocks_premature_close_and_forces_final_synthesis():
             reasoning="more to say",
         ),
         completed_rounds=2,
-        completed_turns=5,
+        completed_turns=6,
         spec=spec,
         last_speaker="growth",
     )

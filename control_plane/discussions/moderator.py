@@ -210,7 +210,12 @@ class OpenAICompatModerator:
         timeout_seconds: float = 60.0,
         backend_name: str = "openai_compat",
     ) -> None:
-        self._endpoint = f"{base_url.rstrip('/')}/v1/chat/completions"
+        base = base_url.rstrip("/")
+        self._endpoint = (
+            f"{base}/chat/completions"
+            if base.endswith("/v1")
+            else f"{base}/v1/chat/completions"
+        )
         self._api_key = api_key
         self._model = model
         self._timeout_seconds = timeout_seconds
