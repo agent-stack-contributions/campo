@@ -207,6 +207,24 @@ def _plan_repairs(
     return planned
 
 
+def _verify_all_teams(reconciler: "Reconciler") -> None:
+    """Refuse unless every managed team is exactly at UNITS.
+
+    Run after the apply loop: a team that was exact when its turn came
+    and was never PATCHed would otherwise never be seen again, so an
+    excess grant landing on it during a later team's PATCH would let
+    apply succeed with the excess in place. The concurrent value is
+    preserved -- the caller rolls back only teams it actually PATCHed.
+    """
+    for repository, roles in team_map(reconciler).items():
+        for role, team_id in roles.items():
+            _, team = _team_state(reconciler, repository, role, team_id)
+            if team.get("units_map") != UNITS[role]:
+                raise Refusal(
+                    "Forgejo team does not match approved repository and role"
+                )
+
+
 def _apply_repairs(reconciler: "Reconciler") -> list[tuple[str, str, dict[str, Any]]]:
     """PATCH each team needing repair, re-validating every team first.
 
@@ -219,6 +237,13 @@ def _apply_repairs(reconciler: "Reconciler") -> list[tuple[str, str, dict[str, A
     showing anything other than UNITS (a concurrent write landing
     after our PATCH) is likewise a failure: rollback preserves such a
     concurrent value and the caller reports the rollback unconfirmed.
+
+    A final sweep re-reads every managed team after the loop: a team
+    that was exact when its turn came and was never PATCHed would
+    otherwise never be seen again, so an excess grant landing on it
+    during a later team's PATCH would let apply succeed with the
+    excess in place. The sweep refuses on any team not exactly at
+    UNITS, and the rollback below restores teams already patched.
     """
     patched: list[tuple[str, str, dict[str, Any]]] = []
     try:
@@ -260,6 +285,7 @@ def _apply_repairs(reconciler: "Reconciler") -> list[tuple[str, str, dict[str, A
                         f"expected {UNITS[role]!r}, "
                         f"read back {team.get('units_map')!r}"
                     )
+        _verify_all_teams(reconciler)  # final sweep, see helper
     except Refusal:
         if patched and not _rollback_patched(reconciler, patched):
             raise Refusal(
@@ -290,6 +316,10 @@ def sync_teams(reconciler: "Reconciler") -> list[tuple[str, str, dict[str, Any]]
     a grant that lands between the re-read and the PATCH itself: see
     the accepted gap below. A failed verification rolls the current
     team back too.
+    After the loop, a final sweep re-reads every team
+    and refuses if any is not exactly at UNITS, so a write landing on
+    an already-passed, never-PATCHed team during a later repair is
+    caught instead of left in place.
 
     Concurrency policy (accepted gap, owner decision 2026-12-26 on
     review 748): Forgejo exposes no conditional (CAS/etag) update for

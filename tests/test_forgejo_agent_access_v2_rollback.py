@@ -201,3 +201,46 @@ def test_v2_git_config_write_failure_rolls_back(forge_service):  # noqa: F811
         fixture.files[(updated.e.profile, updated.git_config_path)]
         == updated.git_config
     )
+
+
+def test_v2_final_sweep_catches_excess_on_already_passed_team(forge_service):  # noqa: F811
+    # Review 768: teams 1, 2, and 4 are already at UNITS and are passed
+    # before team 3 needs repair. An excess grant landing on team 2
+    # during team 3's PATCH was never re-read, so enroll succeeded
+    # with the excess in place. The final sweep must refuse and roll
+    # team 3 back, preserving the concurrent excess on team 2.
+    fixture, updated = v2_union_reconciler(forge_service)
+    fixture.team_units["1"] = {
+        "repo.code": "write",
+        "repo.pulls": "write",
+        "repo.actions": "read",
+    }
+    fixture.team_units["2"] = {
+        "repo.code": "read",
+        "repo.pulls": "write",
+        "repo.actions": "read",
+    }
+    fixture.team_units["4"] = {
+        "repo.code": "read",
+        "repo.pulls": "write",
+        "repo.actions": "read",
+    }
+
+    def add_excess(fixture, team):
+        if team == "3":
+            fixture.team_units["2"] = {
+                "repo.code": "read",
+                "repo.pulls": "write",
+                "repo.actions": "read",
+                "repo.admin": "read",
+            }
+
+    fixture.on_patch = add_excess
+    with pytest.raises(Refusal, match="approved repository"):
+        updated.enroll()
+    fixture.on_patch = None
+    assert fixture.team_units["2"]["repo.admin"] == "read"
+    assert fixture.team_units["3"] == {}  # pre-repair snapshot restored
+    assert fixture.team_units["1"]["repo.actions"] == "read"
+    assert fixture.team_units["4"]["repo.actions"] == "read"
+    assert not fixture.accounts
