@@ -1,28 +1,28 @@
 # Move from hermes_local to hermes_gateway
 
-**SmartSeer deployment hold.** The Campo Paperclip image that refuses hermes_local is
-not deployed to the SmartSeer host until both of these are true:
+**SmartSeer deployment hold.** Don't deploy the Campo Paperclip image that refuses
+hermes_local to the SmartSeer host yet. First, both of these must happen:
 
-1. All nine identities, the three leads included, have each completed a run on
-   hermes_gateway on that host.
-2. The hermes_gateway audit has passed. It has run and did **not** pass (credential
-   isolation failed), so this condition is not met.
+1. All nine identities, the three leads included, each finish a run on hermes_gateway on
+   that host.
+2. The hermes_gateway audit passes. It ran and did **not** pass, because credential
+   isolation failed.
 
-Until then they keep their per-run gateway workaround, and no Campo task deploys to
-their host or asks them to upgrade. This is a hold people follow, not a technical
-lock. Only the owner can waive it.
+Until then they keep their per-run gateway workaround. No Campo task deploys to their
+host or asks them to upgrade. People follow this hold. This isn't a technical lock. The
+owner alone can waive it.
 
 ## Status
 
-In Campo's `reporting-line` Paperclip image built with this change, every hermes_local run
-and connection test fails with `hermes_local_refused`, whichever Hermes version you have.
-Agents keep failing until you move them.
+In Campo's `reporting-line` Paperclip image built with this change, every hermes_local
+run and connection test fails with `hermes_local_refused`. The Hermes version makes no
+difference. Your agents keep failing until you move them.
 
-## Why hermes_local is refused
+## Why Campo refuses hermes_local
 
-It always starts Hermes with `--yolo`, so commands run without approval. On a shared
-gateway, a command could also hold another run's token. The refusal covers the
-`reporting-line` Paperclip image only.
+It always starts Hermes with `--yolo`, so commands run with no approval step. On a shared
+gateway, a command could also hold the token of another run. Other Paperclip images still
+allow hermes_local.
 
 ## Steps
 
@@ -32,5 +32,5 @@ gateway, a command could also hold another run's token. The refusal covers the
    [staffing](staffing.md#hire-request).
 3. Run the connection test, then one task, before moving the next identity.
 
-The audit found that hermes_gateway does not yet enforce a read-only or
-workspace-write permission setting. Do not rely on it to restrict a reviewer.
+The audit found that hermes_gateway doesn't yet enforce a `read-only` or `workspace-write`
+setting. Don't rely on it to limit a reviewer.
