@@ -1,0 +1,75 @@
+diff --git a/packages/adapters/hermes/src/server/refuse-hermes-local.ts b/packages/adapters/hermes/src/server/refuse-hermes-local.ts
+new file mode 100644
+index 0000000..8a37ccc
+--- /dev/null
++++ b/packages/adapters/hermes/src/server/refuse-hermes-local.ts
+@@ -0,0 +1,69 @@
++// Campo refuses every hermes_local run and connection test (CAM-966): this adapter
++// always adds --yolo, and no Hermes version has been verified as safe to allow.
++import { execFile } from "node:child_process";
++import { mkdtemp, rm } from "node:fs/promises";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++
++export const REFUSAL_CODE = "hermes_local_refused";
++// `gateway --help` took 2.5 s on the pinned Hermes (caafe538).
++const PROBE_TIMEOUT_MS = 10_000;
++
++const ADVICE =
++  "Use the hermes_gateway adapter instead; the steps are in Campo's " +
++  "docs/hermes-local-migration.md. hermes_local always adds --yolo, so commands run " +
++  "without approval, and on a shared gateway they could hold another run's token.";
++
++// The result only picks the wording. It does not prove that Hermes runs commands
++// through its gateway, and both results refuse.
++export async function probeHermes(command: string, timeoutMs = PROBE_TIMEOUT_MS): Promise<"modern" | "unknown"> {
++  let home: string | undefined;
++  try {
++    home = await mkdtemp(join(tmpdir(), "hermes-probe-"));
++    // Only these three variables: the probe must never see a run token or task.
++    const env = { PATH: process.env.PATH ?? "", HOME: home, HERMES_HOME: home };
++    const cwd = home;
++    const stdout = await new Promise<string>((resolve, reject) => {
++      execFile(
++        command,
++        ["gateway", "--help"],
++        { env, cwd, timeout: timeoutMs, killSignal: "SIGKILL" },
++        (error, out) => (error ? reject(error) : resolve(String(out))),
++      );
++    });
++    const listed = (name: string) => new RegExp(`^\\s+${name}\\b`, "m").test(stdout);
++    return listed("ensure") && listed("attach") ? "modern" : "unknown";
++  } catch {
++    return "unknown";
++  } finally {
++    if (home) await rm(home, { recursive: true, force: true }).catch(() => {});
++  }
++}
++
++export async function refusalMessage(command: string, timeoutMs?: number): Promise<string> {
++  const found =
++    (await probeHermes(command, timeoutMs)) === "modern"
++      ? "This Hermes has gateway support, but hermes_local is still refused."
++      : "Campo could not tell which Hermes this is, and hermes_local is refused.";
++  return `${found} ${ADVICE}`;
++}
++
++// No errorFamily: Paperclip must not treat the refusal as a transient failure.
++export async function refuseExecution(command: string) {
++  return {
++    exitCode: 1,
++    signal: null,
++    timedOut: false,
++    errorCode: REFUSAL_CODE,
++    errorMessage: await refusalMessage(command),
++  };
++}
++
++export async function refuseEnvironment(command: string) {
++  return {
++    adapterType: "hermes_local",
++    status: "fail" as const,
++    checks: [{ level: "error" as const, code: REFUSAL_CODE, message: await refusalMessage(command) }],
++    testedAt: new Date().toISOString(),
++  };
++}
