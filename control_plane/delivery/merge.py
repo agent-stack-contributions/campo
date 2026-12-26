@@ -33,13 +33,14 @@ import os
 import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
 from control_plane.clients.forgejo import ForgejoClient, paginate
 from control_plane.clients.http import ClientError
 from control_plane.clients.paperclip import Call, paperclip_from_env
-from control_plane.delivery import board, heads, states
+from control_plane.delivery import board, heads, scratch, states
 from control_plane.delivery.policy import OWNER_GATED as OWNER_GATED
 from control_plane.delivery.policy import gated as gated
 from control_plane.delivery.policy import glob_regex as glob_regex
@@ -385,7 +386,12 @@ def land(
 
 
 def run(
-    forge: ForgejoClient, paperclip: Call, conf: Conf, now: datetime | None = None
+    forge: ForgejoClient,
+    paperclip: Call,
+    conf: Conf,
+    now: datetime | None = None,
+    *,
+    scratch_root: Path | None = None,
 ) -> dict[str, str]:
     """One pass: guard `main`, then merge at most one eligible pull request."""
     if not conf.enabled:
@@ -408,6 +414,28 @@ def run(
             board.report_merge(paperclip, conf, pull, head, result)
         except (RuntimeError, OSError, ValueError) as error:
             done[f"{key}:tracker"] = f"failed: {error}"
+        if result.startswith("merged") and scratch_root is not None:
+            # The merge is already a fact; a failed sweep must not undo the
+            # report, so it is recorded separately and never raises.
+            try:
+                removed = [
+                    outcome
+                    for outcome in scratch.sweep(
+                        scratch_root,
+                        fetch=forge.call,
+                        slug=conf.slug,
+                        numbers={pull["number"]},
+                        apply=True,
+                    )
+                    if outcome.action == "removed"
+                ]
+                done[f"{key}:scratch"] = (
+                    f"removed {len(removed)} scratch copy/copies"
+                    if removed
+                    else "no scratch copy removed"
+                )
+            except (RuntimeError, OSError, ValueError) as error:
+                done[f"{key}:scratch"] = f"failed: {error}"
         if result.startswith("merged"):
             # One landing per pass: the next pull request is judged against the
             # new `main`, and a bad merge stops at one.
@@ -423,6 +451,11 @@ def main() -> None:
     parser.add_argument("--project-id", required=True)
     parser.add_argument("--lead", required=True, help="agent told when main is red")
     parser.add_argument("--main-check-timeout", type=float, default=MAIN_CHECK_TIMEOUT)
+    parser.add_argument(
+        "--scratch-root",
+        default=None,
+        help="scratch root whose pr-<number> copies are removed after a merge",
+    )
     parser.add_argument(
         "--owner-gated",
         default=None,
@@ -442,7 +475,12 @@ def main() -> None:
     # Tokens come from the environment so they never appear in a command line.
     forge = ForgejoClient(args.git_url, os.environ["CAMPO_MERGE_TOKEN"])
     paperclip = paperclip_from_env()
-    result = run(forge, paperclip, conf)
+    result = run(
+        forge,
+        paperclip,
+        conf,
+        scratch_root=Path(args.scratch_root) if args.scratch_root else None,
+    )
     json.dump(result, sys.stdout, indent=2)
     sys.stdout.write("\n")
     if any(value.startswith("failed") for value in result.values()):
