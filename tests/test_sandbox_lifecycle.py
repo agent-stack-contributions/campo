@@ -60,6 +60,7 @@ def lab(tmp_path, monkeypatch):
         "urls",
         "resume",
         "shutdown_for_snapshot",
+        "shutdown_for_restore",
     ):
         monkeypatch.setattr(sandbox, name, lambda *args, **kwargs: None)
     monkeypatch.setattr(sandbox, "instance_status", lambda: "Running")
@@ -237,6 +238,8 @@ def test_verification_failure_restores_snapshot_and_can_retry(
     )
     monkeypatch.setattr(lab, "run", lambda *args, **kwargs: calls.append(args[:2]))
     monkeypatch.setattr(lab, "shutdown_for_snapshot", lambda: calls.append("shutdown"))
+    # A restore cancels runs instead of quiescing; record it the same way.
+    monkeypatch.setattr(lab, "shutdown_for_restore", lambda: calls.append("shutdown"))
     monkeypatch.setattr(lab, "resume", lambda config: calls.append(config["revision"]))
 
     def fail_target(config, *, restoring=False):

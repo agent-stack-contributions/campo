@@ -1,0 +1,229 @@
+"""A restore cancels live runs and never depends on Paperclip answering.
+
+Covers INT-021 task 2: a live run is cancelled, a run that will not stop
+does not block the restore, and a Paperclip that does not answer does
+not block it either.
+"""
+
+import json
+import subprocess
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from threading import Thread
+from types import SimpleNamespace
+from typing import ClassVar
+from unittest.mock import Mock
+
+import pytest
+
+from control_plane.sandbox import cli, drain_guest, lifecycle, settings, vm
+
+
+@pytest.fixture
+def password_file(tmp_path):
+    password = tmp_path / "paperclip-password"
+    password.write_text("fake-password\n")
+    return password
+
+
+@pytest.fixture
+def fake_clock(monkeypatch):
+    now = [0.0]
+
+    def sleep(seconds):
+        now[0] += seconds
+
+    monkeypatch.setattr(
+        drain_guest, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=sleep)
+    )
+    return now
+
+
+class FakePaperclip:
+    """Records cancels; live_runs_fn decides what each sweep returns."""
+
+    live_runs_fn = staticmethod(lambda call_count: [])
+    calls: ClassVar[list[tuple[str, str | None]]] = []
+    cancel_calls: ClassVar[list[str]] = []
+    sign_in_error: Exception | None = None
+    sweep_count = 0
+
+    def __init__(self, port, deadline):
+        del port, deadline
+
+    def call(self, path, body=None, *, method=None):
+        type(self).calls.append((path, method))
+        if path == "/api/auth/sign-in/email":
+            if type(self).sign_in_error is not None:
+                raise type(self).sign_in_error
+            return {}
+        if path == "/api/companies":
+            return [{"id": "company"}]
+        if path.endswith("/live-runs"):
+            type(self).sweep_count += 1
+            return type(self).live_runs_fn(type(self).sweep_count)
+        if path.endswith("/cancel"):
+            type(self).cancel_calls.append(path)
+            return {}
+        raise AssertionError(path)
+
+
+def reset_fake(monkeypatch, live_runs_fn=None, sign_in_error=None):
+    FakePaperclip.calls = []
+    FakePaperclip.cancel_calls = []
+    FakePaperclip.sweep_count = 0
+    FakePaperclip.live_runs_fn = staticmethod(live_runs_fn or (lambda _count: []))
+    FakePaperclip.sign_in_error = sign_in_error
+    monkeypatch.setattr(drain_guest, "Paperclip", FakePaperclip)
+
+
+def test_restore_cancels_a_live_run(password_file, fake_clock, monkeypatch, capsys):
+    reset_fake(
+        monkeypatch,
+        live_runs_fn=lambda count: (
+            [{"id": "run-1", "issueId": "issue-1"}] if count == 1 else []
+        ),
+    )
+    drain_guest.cancel_live_runs(12345, password_file, 60)
+
+    assert FakePaperclip.cancel_calls == ["/api/heartbeat-runs/run-1/cancel"]
+    assert ("/api/heartbeat-runs/run-1/cancel", "POST") in FakePaperclip.calls
+    assert "run-1" in capsys.readouterr().out
+
+
+def test_restore_continues_when_a_run_will_not_stop(
+    password_file, fake_clock, monkeypatch, capsys
+):
+    # Every sweep still shows the same run: cancel once, wait out the
+    # deadline, then return instead of raising.
+    reset_fake(
+        monkeypatch,
+        live_runs_fn=lambda _count: [{"id": "run-stuck", "issueId": "issue-1"}],
+    )
+    drain_guest.cancel_live_runs(12345, password_file, 3)
+
+    assert FakePaperclip.cancel_calls == ["/api/heartbeat-runs/run-stuck/cancel"]
+    assert "still has 1 live run" in capsys.readouterr().out
+
+
+def test_restore_continues_when_paperclip_does_not_answer(
+    password_file, fake_clock, monkeypatch, capsys
+):
+    reset_fake(monkeypatch, sign_in_error=ConnectionRefusedError("connection refused"))
+    # Must not raise: the host powers off and applies the snapshot anyway.
+    drain_guest.cancel_live_runs(12345, password_file, 60)
+
+    assert FakePaperclip.cancel_calls == []
+    assert "did not answer" in capsys.readouterr().out
+
+
+def test_cancel_action_returns_when_docker_discovery_fails(password_file, monkeypatch):
+    monkeypatch.setattr(drain_guest, "DOCKER_BIN", Path(__file__))
+    monkeypatch.setattr(
+        drain_guest,
+        "containers",
+        Mock(side_effect=subprocess.CalledProcessError(1, ["docker"])),
+    )
+    drain_guest.main("cancel", password_file, 60)
+
+
+def test_cancel_action_cancels_through_main(password_file, monkeypatch, fake_clock):
+    reset_fake(
+        monkeypatch,
+        live_runs_fn=lambda count: [{"id": "run-9"}] if count == 1 else [],
+    )
+    monkeypatch.setattr(drain_guest, "DOCKER_BIN", Path(__file__))
+    monkeypatch.setattr(drain_guest, "containers", lambda service: ["server"])
+    monkeypatch.setattr(drain_guest, "paperclip_port", lambda server: 12345)
+    drain_guest.main("cancel", password_file, 60)
+
+    assert FakePaperclip.cancel_calls == ["/api/heartbeat-runs/run-9/cancel"]
+
+
+def test_cancel_uses_post_over_http(password_file):
+    """The real client sends POST (not GET) to the cancel endpoint."""
+    seen: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            return
+
+        def do_POST(self):
+            seen.append(f"POST {self.path}")
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def do_GET(self):
+            seen.append(f"GET {self.path}")
+            if self.path == "/api/companies":
+                result: object = [{"id": "company"}]
+            elif self.path.endswith("/live-runs"):
+                result = [{"id": "run-http"}] if "cancel" not in seen else []
+            else:
+                raise AssertionError(self.path)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps(result).encode())
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            drain_guest.cancel_live_runs(server.server_port, password_file, 5)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    assert "POST /api/heartbeat-runs/run-http/cancel" in seen
+
+
+def test_shutdown_for_restore_powers_off_despite_cancel_failure(tmp_path, monkeypatch):
+    lab = cli.Sandbox("limactl", tmp_path, "campo-work")
+    order: list[str] = []
+    monkeypatch.setattr(
+        lab,
+        "_drain_command",
+        Mock(
+            side_effect=lambda *args: (
+                order.append("cancel")
+                or (_ for _ in ()).throw(subprocess.CalledProcessError(1, ["python3"]))
+            )
+        ),
+    )
+    monkeypatch.setattr(lab, "poweroff", lambda: order.append("poweroff"))
+    lab.shutdown_for_restore()
+    assert order == ["cancel", "poweroff"]
+
+
+def test_shutdown_for_restore_ignores_drain_options(tmp_path, monkeypatch):
+    lab = cli.Sandbox("limactl", tmp_path, "campo-work")
+    seen: list[tuple[str, ...]] = []
+    monkeypatch.setattr(lab, "_drain_command", lambda *args: seen.append(args))
+    monkeypatch.setattr(lab, "poweroff", Mock())
+    # --force / a zero drain timeout must not skip cancelling on a restore.
+    lab.drain_options = vm.DrainOptions(timeout=0, force=True)
+    lab.shutdown_for_restore()
+    assert seen == [("cancel", str(vm.RESTORE_CANCEL_WAIT_SECONDS))]
+
+
+def test_recover_snapshot_uses_restore_shutdown_not_quiesce(
+    tmp_path, monkeypatch, capsys
+):
+    lab = cli.Sandbox("limactl", tmp_path, "campo-test")
+    settings.atomic_json(lab.state, {"revision": "b" * 40})
+    settings.atomic_json(
+        lab.pending, {"mode": "upgrade", "snapshot": "campo-" + "a" * 32}
+    )
+    monkeypatch.setattr(lab, "instance_status", lambda: "Running")
+    monkeypatch.setattr(lab, "shutdown_for_restore", Mock())
+    monkeypatch.setattr(
+        lab, "shutdown_for_snapshot", Mock(side_effect=AssertionError("quiesce"))
+    )
+    monkeypatch.setattr(lab, "run", Mock())
+    monkeypatch.setattr(lab, "boot", Mock())
+    monkeypatch.setattr(lab, "resume", Mock())
+    monkeypatch.setattr(lab, "check_ready", Mock())
+    lifecycle.recover_snapshot(lab, "campo-" + "a" * 32)
+    lab.shutdown_for_restore.assert_called_once_with()
+    assert "work since the snapshot is discarded" in capsys.readouterr().out

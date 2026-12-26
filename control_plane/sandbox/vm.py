@@ -25,6 +25,8 @@ REPO = ROOT
 SANDBOX_NAME = r"[a-z][a-z0-9-]{0,15}"
 # Give routine agent jobs time to finish without making a planned halt unbounded.
 DEFAULT_DRAIN_TIMEOUT = 600
+# A restore cancels live runs and waits at most this long for them to stop.
+RESTORE_CANCEL_WAIT_SECONDS = 60
 # Keep the requested wait within the outer Lima command's execution timeout.
 MAX_DRAIN_TIMEOUT = 2200
 
@@ -410,6 +412,27 @@ class SandboxVM:
 
     def shutdown_for_snapshot(self) -> None:
         self.quiesce()
+        self.poweroff()
+
+    def shutdown_for_restore(self) -> None:
+        """Power off for a restore, cancelling live runs best-effort first.
+
+        Unlike quiesce, this never refuses or waits on Paperclip: the guest
+        is powered off and the snapshot applied even when a run will not
+        stop or Paperclip does not answer.
+        """
+        print(
+            "Cancelling live Paperclip runs before restoring "
+            f"(up to {RESTORE_CANCEL_WAIT_SECONDS} seconds).",
+            flush=True,
+        )
+        try:
+            self._drain_command("cancel", str(RESTORE_CANCEL_WAIT_SECONDS))
+        except (OSError, subprocess.SubprocessError) as error:
+            print(
+                f"Run cancellation did not complete ({error}); restoring anyway.",
+                flush=True,
+            )
         self.poweroff()
 
     def poweroff(self) -> None:

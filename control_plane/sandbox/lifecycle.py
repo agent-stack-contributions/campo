@@ -467,7 +467,14 @@ def recover_snapshot(lab: "Sandbox", tag: str) -> None:
     old = lab.read()
     raw = lab.read_raw()
     if lab.instance_status() == "Running":
-        lab.shutdown_for_snapshot()
+        # A restore cancels live runs and proceeds even if Paperclip does
+        # not answer; work written since the snapshot is discarded.
+        print(
+            "Restoring the previous snapshot. Live Paperclip runs are "
+            "cancelled and work since the snapshot is discarded.",
+            flush=True,
+        )
+        lab.shutdown_for_restore()
     lab.run("snapshot", "apply", lab.name, "--tag", snapshot_tag(tag))
     # Boot replays the guest's saved container start order before checking ports.
     lab.boot(old, resize=True)
