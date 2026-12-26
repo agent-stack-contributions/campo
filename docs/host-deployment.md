@@ -298,19 +298,20 @@ zulip:
 
 `./campo host apply` writes a secret-free `runtime.json` (`0600`) and enables a
 `campo-discussions-<host>.service` user systemd unit that watches the configured
-streams. Start a group discussion by posting `[roundtable mode=explore min_rounds=2
-max_turns=12 participants=Name1,Name2 issue=KEY]` in a Zulip topic or by running
-`./campo discuss start`. Routine topics stay in fast `handoff` mode.
+streams. Start a group discussion by posting
+`[roundtable mode=explore min_rounds=2 max_turns=12 participants=Name1,Name2 issue=KEY]`
+in a Zulip topic or by running `./campo discuss start`. Routine topics stay in fast
+`handoff` mode.
 
 Each discussion runs a parallel blind opening round first, then sequential turns
-controlled by a swappable moderator service (a fast, low-thinking model already bound
-in `models:`, or an external OpenAI-compatible address via `moderator_url`). Routine
-turn picks stay private to the next speaker; visible `[Moderator]` notes appear when
-opening, challenging premature agreement, pivoting, requesting research, or closing.
-Linked human operators can reply `pause`, `stop`, or `wrap up` at any time. Every
-discussion ends with a four-section synthesis covering the agreed direction, dissenting
-views, untested hypotheses, and the cheapest next test, and posts that summary to the
-linked Paperclip task when you pass `issue=`.
+controlled by a swappable moderator service (a fast, low-thinking model already bound in
+`models:`, or an external OpenAI-compatible address via `moderator_url`). Routine turn
+picks stay private to the next speaker; visible `[Moderator]` notes appear when opening,
+challenging premature agreement, pivoting, requesting research, or closing. Linked human
+operators can reply `pause`, `stop`, or `wrap up` at any time. Every discussion ends
+with a four-section synthesis covering the agreed direction, dissenting views, untested
+hypotheses, and the cheapest next test, and posts that summary to the linked Paperclip
+task when you pass `issue=`.
 
 Campo writes logged moderator decisions to `turns.jsonl` under
 `<state_dir>/discussions/<id>/` so you can compare alternative models offline with
