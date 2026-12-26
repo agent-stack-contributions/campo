@@ -352,3 +352,43 @@ def test_reconcile_pauses_defers_during_pausing_then_resumes_once_settled():
     )
     assert pauses.PAUSE_REASON not in desk.agents["m"]["metadata"]
     assert pauses.RESUMES_AT not in desk.agents["m"]["metadata"]
+
+
+@pytest.mark.parametrize("lifecycle", ["pausing", "resuming", "verifying"])
+def test_due_resumes_defers_while_lifecycle_is_transitional(lifecycle):
+    member = agent(
+        "q", "local-a", status="paused", pausedAt=stamp(NOW), lifecycleState=lifecycle
+    )
+    member["metadata"][pauses.PAUSE_REASON] = pauses.QUOTA
+    member["metadata"][pauses.RESUMES_AT] = stamp(NOW)
+    assert pauses.due_resumes([member], NOW) == []
+
+
+@pytest.mark.parametrize("lifecycle", ["paused", None])
+def test_due_resumes_resumes_settled_quota_pause(lifecycle):
+    extra: dict[str, Any] = {"status": "paused", "pausedAt": stamp(NOW)}
+    if lifecycle is not None:
+        extra["lifecycleState"] = lifecycle
+    member = agent("q", "local-a", **extra)
+    member["metadata"][pauses.PAUSE_REASON] = pauses.QUOTA
+    member["metadata"][pauses.RESUMES_AT] = stamp(NOW)
+    assert pauses.due_resumes([member], NOW) == ["q"]
+
+
+@pytest.mark.parametrize("lifecycle", ["pausing", "resuming", "verifying"])
+def test_model_resumes_defers_while_lifecycle_is_transitional(lifecycle):
+    member = agent(
+        "m", "local-a", status="paused", pausedAt=stamp(NOW), lifecycleState=lifecycle
+    )
+    member["metadata"][pauses.PAUSE_REASON] = pauses.MODEL_UNAVAILABLE
+    assert pauses.model_resumes([member], LOCAL, healthy) == []
+
+
+@pytest.mark.parametrize("lifecycle", ["paused", None])
+def test_model_resumes_resumes_settled_model_pause(lifecycle):
+    extra: dict[str, Any] = {"status": "paused", "pausedAt": stamp(NOW)}
+    if lifecycle is not None:
+        extra["lifecycleState"] = lifecycle
+    member = agent("m", "local-a", **extra)
+    member["metadata"][pauses.PAUSE_REASON] = pauses.MODEL_UNAVAILABLE
+    assert pauses.model_resumes([member], LOCAL, healthy) == ["m"]
