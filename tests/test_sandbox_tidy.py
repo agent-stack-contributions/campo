@@ -18,6 +18,9 @@ def lab(tmp_path, monkeypatch):
     for name in ("boot", "check_ready", "validate_revision", "stage_source", "urls"):
         monkeypatch.setattr(sandbox, name, lambda *args, **kwargs: None)
     monkeypatch.setattr(sandbox, "shutdown_for_snapshot", lambda: None)
+    monkeypatch.setattr(
+        "control_plane.sandbox.update_idle.probe", lambda *_args, **_kwargs: None
+    )
     monkeypatch.setattr(sandbox, "instance_status", lambda: "Running")
     monkeypatch.setattr(sandbox, "run", lambda *args, **kwargs: b"")
     monkeypatch.setattr(sandbox, "manage", lambda *args, **kwargs: b"")

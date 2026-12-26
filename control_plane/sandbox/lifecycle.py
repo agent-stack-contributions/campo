@@ -20,6 +20,7 @@ from control_plane.sandbox import (
     state,
     tidy,
     tool_preflight,
+    update_idle,
     upgrade,
     vault,
 )
@@ -407,8 +408,10 @@ def apply(lab: "Sandbox", file: Path, *, keep_failed: bool = False) -> None:
     if desired.get("access"):
         access.directory(desired["access"])
     hosted = tool_preflight.check(desired)
-    clear_completed(lab)
     mode, proposed = operation(lab, desired)
+    # Check before any journal, Runner VM, or snapshot mutation.
+    update_idle.probe(lab, mode)
+    clear_completed(lab)
     target: dict[str, Any] = pending_target(lab, mode, proposed, desired) | {
         "state_version": state.CURRENT,
         "project_tools": desired.get("project_tools", {}),
