@@ -22,7 +22,14 @@ from control_plane.sandbox.forge_repo import (
 from control_plane.sandbox.forge_repo import (
     Repository as Repository,
 )
-from control_plane.sandbox.handoff import BASE_REF, RESULT_REF, git, name, oid
+from control_plane.sandbox.handoff import (
+    BASE_REF,
+    RESULT_REF,
+    git,
+    git_ancestor,
+    name,
+    oid,
+)
 from control_plane.sandbox.install import (
     OFFLINE,
     PRIVATE,
@@ -100,6 +107,12 @@ def current_main(repository: Repository, scratch: Path) -> str:
         headers=repository.headers,
     )
     return oid(actual.partition("\t")[0])
+
+
+def main_head(repository: Repository, scratch: Path) -> dict[str, str]:
+    """The commit on `main` now, so the host can export exactly that one."""
+    repository.require_owned()
+    return {"head": current_main(repository, scratch)}
 
 
 def sync(
@@ -295,15 +308,6 @@ def diverged(repository: Repository, scratch: Path, head: str) -> str:
     )
 
 
-def git_ancestor(scratch: Path, base: str, head: str) -> bool:
-    if (
-        git(scratch, "cat-file", "--batch-check", message=base + "\n")
-        == f"{base} missing"
-    ):
-        return False
-    return base in git(scratch, "merge-base", "--all", base, head).splitlines()
-
-
 def export(
     repository: Repository,
     scratch: Path,
@@ -331,7 +335,11 @@ def export(
         raise RuntimeError(
             f"{repository.alias}:{branch} moved. Expected {expected}, fetched {head}."
         )
-    git(scratch, "merge-base", "--is-ancestor", base, head)
+    if not git_ancestor(scratch, base, head):
+        raise RuntimeError(
+            f"{repository.alias}:{branch} at {head} doesn't contain the imported "
+            f"base {base}. Its history was rewritten."
+        )
     git(scratch, "update-ref", BASE_REF, base)
     git(scratch, "bundle", "create", str(bundle), BASE_REF, RESULT_REF)
 
@@ -401,7 +409,7 @@ def finish_board() -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["add", "sync", "export", "check"])
+    parser.add_argument("action", choices=["add", "sync", "export", "check", "head"])
     parser.add_argument("port", type=int)
     parser.add_argument("alias", type=name)
     parser.add_argument("base", type=oid)
@@ -466,6 +474,8 @@ def main() -> None:
             )
         elif args.action == "check":
             print(json.dumps(check_result(repository, args.base)))
+        elif args.action == "head":
+            print(json.dumps(main_head(repository, Path(temp))))
         else:
             if len(selection) != 2:
                 parser.error("Export requires a branch and expected commit.")
