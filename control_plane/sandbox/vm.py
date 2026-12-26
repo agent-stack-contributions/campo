@@ -19,28 +19,15 @@ from control_plane.sandbox.host_command import COMMAND_TIMEOUT, execute
 from control_plane.sandbox.host_command import command as command
 from control_plane.sandbox.preflight import FIRST_BOOT_FREE
 from control_plane.sandbox.release import GUEST, ROOT, revision_directory
-from control_plane.sandbox.update_idle import run_guest
+from control_plane.sandbox.shutdown import (
+    drain_command,
+    shutdown_for_snapshot,
+)
 
 REPO = ROOT
 SANDBOX_NAME = r"[a-z][a-z0-9-]{0,15}"
 # Give routine agent jobs time to finish without making a planned halt unbounded.
 DEFAULT_DRAIN_TIMEOUT = 600
-# A restore cancels live runs and waits at most this long for them to stop.
-# Raising this only delays the restore: the guest is powered off and the
-# snapshot applied regardless once the wait expires, so extra seconds buy
-# at most a longer graceful shutdown for runs poweroff would kill anyway.
-# shutdown_for_restore passes the host Lima timeout explicitly as this
-# wait plus RESTORE_CANCEL_HOST_MARGIN_SECONDS (sign-in shell and Docker
-# discovery before the guest deadline starts), so the guest deadline --
-# not the 2700s COMMAND_TIMEOUT default -- bounds the cancel step.
-# Before changing it, test that a stuck run still waits the full new
-# value and then returns (tests/test_sandbox_restore_cancel.py), that a
-# failed cancel POST is retried, and that shutdown_for_restore still
-# powers off and passes the new value and host timeout through.
-RESTORE_CANCEL_WAIT_SECONDS = 60
-# Margin over RESTORE_CANCEL_WAIT_SECONDS for the sign-in shell and
-# Docker discovery that run before the guest cancel deadline starts.
-RESTORE_CANCEL_HOST_MARGIN_SECONDS = 30
 # Keep the requested wait within the outer Lima command's execution timeout.
 MAX_DRAIN_TIMEOUT = 2200
 
@@ -356,7 +343,7 @@ class SandboxVM:
         elif self.pending.exists() and not self.state.exists():
             self.finish_guest_boot()
         if status is not None:
-            self._drain_command("resume")
+            drain_command(self, "resume")
 
     def start_lima(self, *args: str) -> None:
         waits = self.install_waits
@@ -398,68 +385,10 @@ class SandboxVM:
         # Use the group for the drain, then restart so future CLI calls use a fresh login.
         self.stale_docker_group = not has_group
         try:
-            self.shutdown_for_snapshot()
+            shutdown_for_snapshot(self)
             self.start_lima(self.name)
         finally:
             self.stale_docker_group = False
-
-    def _drain_command(
-        self,
-        action: str,
-        *args: str,
-        capture_stderr: bool = False,
-        timeout: int | None = None,
-    ) -> None:
-        run_guest(self, action, *args, capture_stderr=capture_stderr, timeout=timeout)
-
-    def quiesce(self) -> None:
-        """Wait for all live Paperclip runs to finish, or refuse a planned halt."""
-        if self.drain_options.force:
-            print(
-                "Skipping Paperclip drain (--force); active work may be interrupted.",
-                flush=True,
-            )
-            return
-        try:
-            self._drain_command("drain", str(self.drain_options.timeout))
-        except subprocess.SubprocessError as error:
-            raise RuntimeError(
-                "Paperclip drain not confirmed. Sandbox left running. "
-                "Retry with --drain-timeout or use --force to stop anyway."
-            ) from error
-
-    def shutdown_for_snapshot(self) -> None:
-        self.quiesce()
-        self.poweroff()
-
-    def shutdown_for_restore(self) -> None:
-        """Power off for a restore, cancelling live runs best-effort first.
-
-        Unlike quiesce, this never refuses or waits on Paperclip: the guest
-        is powered off and the snapshot applied even when a run will not
-        stop or Paperclip does not answer.
-        """
-        print(
-            "Cancelling live Paperclip runs before restoring "
-            f"(up to {RESTORE_CANCEL_WAIT_SECONDS} seconds).",
-            flush=True,
-        )
-        try:
-            self._drain_command(
-                "cancel",
-                str(RESTORE_CANCEL_WAIT_SECONDS),
-                timeout=(
-                    RESTORE_CANCEL_WAIT_SECONDS + RESTORE_CANCEL_HOST_MARGIN_SECONDS
-                ),
-            )
-        except (OSError, subprocess.SubprocessError) as error:
-            # Includes subprocess.TimeoutExpired from lab.run: power off
-            # regardless, as the guest cancel is best-effort only.
-            print(
-                f"Run cancellation did not complete ({error}); restoring anyway.",
-                flush=True,
-            )
-        self.poweroff()
 
     def poweroff(self) -> None:
         """Let the guest stop Docker and its services before the VM halts."""
@@ -497,7 +426,7 @@ class SandboxVM:
         if not edits:
             return
         if self.instance_status() == "Running":
-            self.shutdown_for_snapshot()
+            shutdown_for_snapshot(self)
         self.run("edit", "--tty=false", "--set", " | ".join(edits), self.name)
 
     @property

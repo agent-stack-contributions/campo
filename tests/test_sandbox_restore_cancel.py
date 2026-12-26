@@ -18,7 +18,15 @@ from unittest.mock import Mock
 
 import pytest
 
-from control_plane.sandbox import cli, drain_guest, lifecycle, settings, vm
+from control_plane.sandbox import (
+    cli,
+    drain_guest,
+    lifecycle,
+    settings,
+    shutdown,
+    update_idle,
+    vm,
+)
 
 
 @pytest.fixture
@@ -202,28 +210,28 @@ def test_shutdown_for_restore_powers_off_despite_cancel_failure(tmp_path, monkey
         order.append("cancel")
         raise subprocess.CalledProcessError(1, ["python3"])
 
-    monkeypatch.setattr(lab, "_drain_command", Mock(side_effect=_cancel_and_fail))
+    monkeypatch.setattr(shutdown, "drain_command", Mock(side_effect=_cancel_and_fail))
     monkeypatch.setattr(lab, "poweroff", lambda: order.append("poweroff"))
-    lab.shutdown_for_restore()
+    shutdown.shutdown_for_restore(lab)
     assert order == ["cancel", "poweroff"]
 
 
 def test_shutdown_for_restore_ignores_drain_options(tmp_path, monkeypatch):
     lab = cli.Sandbox("limactl", tmp_path, "campo-work")
-    seen: list[tuple[tuple[str, ...], dict[str, Any]]] = []
+    seen: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
     monkeypatch.setattr(
-        lab, "_drain_command", lambda *args, **kwargs: seen.append((args, kwargs))
+        shutdown, "drain_command", lambda *args, **kwargs: seen.append((args, kwargs))
     )
     monkeypatch.setattr(lab, "poweroff", Mock())
     # --force / a zero drain timeout must not skip cancelling on a restore.
     lab.drain_options = vm.DrainOptions(timeout=0, force=True)
-    lab.shutdown_for_restore()
+    shutdown.shutdown_for_restore(lab)
     assert seen == [
         (
-            ("cancel", str(vm.RESTORE_CANCEL_WAIT_SECONDS)),
+            (lab, "cancel", str(shutdown.RESTORE_CANCEL_WAIT_SECONDS)),
             {
-                "timeout": vm.RESTORE_CANCEL_WAIT_SECONDS
-                + vm.RESTORE_CANCEL_HOST_MARGIN_SECONDS
+                "timeout": shutdown.RESTORE_CANCEL_WAIT_SECONDS
+                + shutdown.RESTORE_CANCEL_HOST_MARGIN_SECONDS
             },
         )
     ]
@@ -231,20 +239,28 @@ def test_shutdown_for_restore_ignores_drain_options(tmp_path, monkeypatch):
 
 def test_shutdown_for_restore_passes_host_timeout_to_lab_run(tmp_path, monkeypatch):
     # The host Lima timeout must be wait + margin, not the 2700s default.
+    # Stub lab.guest (not run_guest) so the real guest payload is exercised.
     lab = cli.Sandbox("limactl", tmp_path, "campo-work")
-    seen: list[dict[str, Any]] = []
+    seen: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
 
-    def fake_run_guest(lab_arg, action, *args, **kwargs):
-        seen.append({"action": action, "args": args, "kwargs": kwargs})
+    def fake_guest(*args, **kwargs):
+        seen.append((args, kwargs))
+        return b""
 
-    monkeypatch.setattr(vm, "run_guest", fake_run_guest)
+    monkeypatch.setattr(lab, "guest", fake_guest)
     monkeypatch.setattr(lab, "poweroff", Mock())
-    lab.shutdown_for_restore()
-    assert seen[0]["action"] == "cancel"
-    assert seen[0]["kwargs"]["timeout"] == (
-        vm.RESTORE_CANCEL_WAIT_SECONDS + vm.RESTORE_CANCEL_HOST_MARGIN_SECONDS
+    shutdown.shutdown_for_restore(lab)
+    assert seen
+    args, kwargs = seen[0]
+    assert args[:3] == ("python3", "-u", "-")
+    assert args[3] == "cancel"
+    assert args[5] == str(shutdown.RESTORE_CANCEL_WAIT_SECONDS)
+    assert kwargs["data"] == update_idle.guest_payload()
+    assert kwargs["timeout"] == (
+        shutdown.RESTORE_CANCEL_WAIT_SECONDS
+        + shutdown.RESTORE_CANCEL_HOST_MARGIN_SECONDS
     )
-    assert seen[0]["kwargs"]["timeout"] < 2700
+    assert kwargs["timeout"] < 2700
 
 
 def test_recover_snapshot_uses_restore_shutdown_not_quiesce(
@@ -257,16 +273,16 @@ def test_recover_snapshot_uses_restore_shutdown_not_quiesce(
     )
     monkeypatch.setattr(lab, "instance_status", lambda: "Running")
     shutdown_mock = Mock()
-    monkeypatch.setattr(lab, "shutdown_for_restore", shutdown_mock)
+    monkeypatch.setattr(lifecycle, "shutdown_for_restore", shutdown_mock)
     monkeypatch.setattr(
-        lab, "shutdown_for_snapshot", Mock(side_effect=AssertionError("quiesce"))
+        lifecycle, "shutdown_for_snapshot", Mock(side_effect=AssertionError("quiesce"))
     )
     monkeypatch.setattr(lab, "run", Mock())
     monkeypatch.setattr(lab, "boot", Mock())
     monkeypatch.setattr(lab, "resume", Mock())
     monkeypatch.setattr(lab, "check_ready", Mock())
     lifecycle.recover_snapshot(lab, "campo-" + "a" * 32)
-    shutdown_mock.assert_called_once_with()
+    shutdown_mock.assert_called_once_with(lab)
     assert "work since the snapshot is discarded" in capsys.readouterr().out
 
 
