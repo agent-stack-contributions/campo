@@ -47,12 +47,29 @@ def _container_host(
             ],
         },
     }
-    if hiring_cfg is not None:
-        raw["hiring"] = hiring_cfg
+    raw["hiring"] = {"enabled": True, **(hiring_cfg or {})}
     return raw
 
 
-def test_hiring_defaults_two_slots_and_checks_collisions(tmp_path: Path) -> None:
+@pytest.mark.parametrize("hiring_cfg", [None, {}, {"slots": 2}])
+def test_container_host_leaves_hiring_off_unless_enabled(
+    tmp_path: Path, hiring_cfg: dict[str, Any] | None
+) -> None:
+    raw = _container_host(tmp_path)
+    del raw["hiring"]
+    if hiring_cfg is not None:
+        raw["hiring"] = hiring_cfg
+    cfg = config.load(_write_yaml(tmp_path / "host.yml", raw))
+    assert cfg.hiring.enabled is False
+
+    rendered = render.render_all(cfg, repo_root=REPO_ROOT)
+    assert rendered["hire_compose"] is None
+    assert rendered["hire_policy"] is None
+    paperclip = Path(rendered["paperclip_compose"]).read_text(encoding="utf-8")
+    assert "PAPERCLIP_HERMES_PROFILE_POLICY_FILE" not in paperclip
+
+
+def test_enabled_hiring_has_two_slots_and_checks_collisions(tmp_path: Path) -> None:
     cfg = config.load(_write_yaml(tmp_path / "host.yml", _container_host(tmp_path)))
     assert cfg.hiring.enabled is True
     assert cfg.hiring.slots == 2
@@ -73,13 +90,6 @@ def test_hiring_defaults_two_slots_and_checks_collisions(tmp_path: Path) -> None
     host_mode["hermes"]["runtime"] = "host"
     with pytest.raises(ValueError, match="runtime: 'container'"):
         config.load(_write_yaml(tmp_path / "host-mode.yml", host_mode))
-
-    no_tls_default = _container_host(tmp_path)
-    no_tls_default["hermes"]["internal_tls"] = False
-    assert (
-        config.load(_write_yaml(tmp_path / "no-tls.yml", no_tls_default)).hiring.enabled
-        is False
-    )
 
     no_tls_explicit = _container_host(tmp_path, hiring_cfg={"enabled": True})
     no_tls_explicit["hermes"]["internal_tls"] = False
