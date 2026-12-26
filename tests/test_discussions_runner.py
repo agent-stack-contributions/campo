@@ -35,7 +35,7 @@ from control_plane.discussions.runner import (
 from control_plane.discussions.store import DiscussionStore
 
 
-class _FakeServices:
+class _FakeServices:  # pylint: disable=too-many-instance-attributes
     """In-memory Zulip, Hermes `/v1/runs`, OpenAI moderator, and Paperclip server."""
 
     def __init__(self, moderator_plan: list[dict[str, Any] | str]) -> None:
