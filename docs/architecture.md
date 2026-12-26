@@ -99,6 +99,35 @@ telemetry views.
 - **Private site data:** keep network routes, model choices, secrets, and data outside
   Git. Traces collect metadata by default; prompt capture stays off unless you opt in.
 
+## Tool-output secret redaction
+
+Campo scrubs known credential shapes and unambiguous literal secrets at the earliest
+boundary it controls so raw keys stay out of model context, transcripts, and chat
+replies. When `agent/redact.py` replaces values in `redact_sensitive_text`,
+`redact_terminal_output`, `redact_code_output`, or `redact_for_egress`, it logs one
+warning per call with the redaction categories, source (`terminal`, `execute_code`,
+`file_read`, `code_file`, `secret_file`, `egress`, or `tool_output`), and a count (exact
+match counts for code-literal matches plus one per modified pattern pass, including
+terminal diagnostic `repr` masking) without repeating the secret itself.
+
+- **Covered before model input (Hermes):** Hermes runs `agent/redact.py` on output from
+  `read_file`, `search_files`, `terminal`, `execute_code`, and Model Context Protocol
+  (MCP) tool calls. That pass masks vendor keys, connection strings, private key blocks,
+  and literal credentials inside ordinary source files, configs, and build logs.
+  Non-reusable category markers apply to code-literal matches and `file_read` token
+  passes; other Hermes pattern passes and non-`file_read` tools (`terminal`,
+  `execute_code`, authorization headers, JSON Web Tokens, and key-value connection
+  strings) keep upstream ellipsis or star masks. It leaves placeholders, environment
+  lookups, and ordinary constants alone.
+- **Covered after execution (Paperclip):** Paperclip runs streaming redaction across
+  stdout and stderr chunks before writing run logs, excerpts, and run events. It also
+  scrubs agent-authored comments and outgoing chat messages.
+- **Uncovered direct command-line paths:** direct `codex_local` and `claude_local`
+  subprocesses invoke their own local file and shell tools directly into their own model
+  session. Campo can't intercept those tool outputs before the model sees them, so Campo
+  scrubs Paperclip transcripts, logs, comments, and chat egress instead. Keep real
+  credentials outside those workspaces whenever possible.
+
 ## Planned work
 
 - **Durable async validation jobs and yield-while-waiting coordination.** Long-running
