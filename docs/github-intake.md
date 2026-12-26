@@ -5,8 +5,8 @@ task for each approved one. A script makes that choice, not a model. The task ho
 triage guidance for the Lead, then the checked title and body. It never includes
 comments.
 
-It's **off** until the owner finishes the checklist below and starts the timer. Its tests
-use stand-in servers. Nobody has run it against real GitHub or a real Paperclip.
+It's **off** until the owner finishes the checklist below and starts the timer. Its
+tests use stand-in servers. Nobody has run it against real GitHub or a real Paperclip.
 
 ## Which issues it picks up
 
@@ -15,13 +15,13 @@ It picks up an issue when either rule holds.
 - **Maintainer issue.** The author, everyone who edited the body and everyone who
   renamed the title are on the maintainer list.
 - **Labeled issue.** It carries the approval label, a maintainer applied it last.
-  Neither title nor body changed at or after that moment. A change by
-  anyone else must also be at least `quiet_hours` older than the label.
+  Neither title nor body changed at or after that moment. A change by anyone else must
+  also be at least `quiet_hours` older than the label.
 
 The quiet time exists because someone can edit an issue after a maintainer reads it and
-before the label lands. GitHub doesn't record what the maintainer read. A recent
-change by a non-maintainer refuses the label. Wait and read the issue again. Then remove
-and apply the label.
+before the label lands. GitHub doesn't record what the maintainer read. A recent change
+by a non-maintainer refuses the label. Wait and read the issue again. Then remove and
+apply the label.
 
 This has a limit. A maintainer may label from a page loaded more than `quiet_hours` ago.
 That can still approve text they didn't see. Reload the issue before you label it.
@@ -90,30 +90,30 @@ it, issues older than seven days in the record get a second task.
 
 ## Owner checklist for Phase 1
 
-These are the owner's jobs. All are open. "Unverified" marks behavior nobody has
-checked against the real service.
+These are the owner's jobs. All are open. "Unverified" marks behavior nobody has checked
+against the real service.
 
 - [ ] Create one approval label. No issue form may set it. Unverified: a form's own
       `labels:` key probably applies to anyone's submission.
-- [ ] Give triage rights to maintainers and nobody else. Unverified: GitHub drops labels that
-      users without push access set through the API. The API description says so.
+- [ ] Give triage rights to maintainers and nobody else. Unverified: GitHub drops labels
+      that users without push access set through the API. The API description says so.
 - [ ] Collect each maintainer's numeric user ID for `maintainer_ids`.
 - [ ] Keep field filing accounts off that list. No maintainer authorizes field filing
       with their own account.
-- [ ] Create an Issues token for the filter with read access, stored on the host and nowhere else.
-      Unverified: how a fine-grained token behaves with this query.
-- [ ] Create a Paperclip API credential for the filter, stored on the host and
-      nowhere else. Limit it as far as Paperclip allows. Unverified: which limits it offers.
+- [ ] Create an Issues token for the filter with read access, stored on the host and
+      nowhere else. Unverified: how a fine-grained token behaves with this query.
+- [ ] Create a Paperclip API credential for the filter, stored on the host and nowhere
+      else. Limit it as far as Paperclip allows. Unverified: which limits it offers.
 - [ ] Install and enable the host timer (steps above). Unverified on a real host.
 - [ ] Create the field filing App ("campo-intake": Issues read/write, Metadata read,
-      device flow on, no webhook, installed on the public repository and no other) and the
-      filing accounts. Unverified: a device-flow token can't push.
+      device flow on, no webhook, installed on the public repository and no other) and
+      the filing accounts. Unverified: a device-flow token can't push.
 - [ ] Have each deployment supply its private list of names and hosts to redact from
       field reports.
-- [ ] Protect `main`: require a pull request, code owner
-      review and checks. Dismiss stale approvals. Forbid force pushes and App bypass. Unverified: how
-      branch protection treats App reviews.
+- [ ] Protect `main`: require a pull request, code owner review and checks. Dismiss
+      stale approvals. Forbid force pushes and App bypass. Unverified: how branch
+      protection treats App reviews.
 - [ ] Before switching on, check on a test issue that `userContentEdits`, `lastEditedAt`
       and the label and rename events look as the filter expects, and that
-      `lastEditedAt` equals the newest `editedAt`. If it doesn't, the filter refuses edited
-      issues. Unverified: none of this query has run against real GitHub.
+      `lastEditedAt` equals the newest `editedAt`. If it doesn't, the filter refuses
+      edited issues. Unverified: none of this query has run against real GitHub.
