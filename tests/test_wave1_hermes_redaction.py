@@ -264,3 +264,123 @@ def test_terminal_diagnostic_repr_audit_wiring() -> None:
     patch = (HERMES_IMAGE / PATCH_NAME).read_text(encoding="utf-8")
     assert "_extra_audit_counts" in patch
     assert 'extra_audit = {"diagnostic_repr": 1}' in patch
+
+
+def test_code_literals_strict_json_headers_exemption() -> None:
+    mod = _load_code_literals_module()
+    redact = mod.redact_code_literal_secrets_with_counts
+
+    # Unclosed multi-line, truncated same-line, and sibling top-level apikey must be redacted.
+    for leaky in [
+        '"headers": {\n  "x": 1\napikey = "RealSecretValue12345!"',
+        '"headers": {"x": 1, "apikey": "RealSecretValue12345!"',
+        '{"headers": {"x": "1"}, "apikey": "RealSecretValue12345!"}',
+    ]:
+        out, counts = redact(leaky)
+        assert "RealSecretValue12345!" not in out, leaky
+        assert counts == {"api_key": 1}, (leaky, counts)
+
+    # Complete single-line JSON fixture with apikey inside "headers" stays intact.
+    header_payload = (
+        '{"headers": {"apikey": "abcd=\\"opaque-session-secret-1234567890\\"; Path=/"}, '
+        '"model": "example"}'
+    )
+    out, counts = redact(header_payload)
+    assert out == header_payload
+    assert counts == {}
+
+
+def test_egress_and_code_output_combined_post_pass_audit(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import re
+    import threading
+
+    patch = (HERMES_IMAGE / PATCH_NAME).read_text(encoding="utf-8")
+    assert 'audit_counts["bearer_token"]' in patch
+    assert 'audit_counts["env_dump"]' in patch
+    assert "_audit_counts_out=audit_counts" in patch
+
+    # Execute the exact patched _emit_redaction_audit, _merge_category_counts,
+    # redact_for_egress, and redact_code_output bodies (added + context lines).
+    patched_lines = [
+        line[1:]
+        for line in patch.split("diff --git a/agent/redact_code_literals.py")[
+            0
+        ].splitlines()
+        if line.startswith(("+", " ")) and not line.startswith("+++")
+    ]
+    patched_src = "\n".join(patched_lines)
+    a_start = patched_src.index("def _emit_redaction_audit(")
+    a_end = patched_src.index("\n\ndef redact_sensitive_text(", a_start)
+    e_start = patched_src.index('    text = str(text or "")\n    audit_counts')
+    e_end = patched_src.index("\n    return text\n", e_start) + len(
+        "\n    return text\n"
+    )
+    egress_src = (
+        "def redact_for_egress(text, urls=False, keep_phone_numbers=False):\n"
+        + patched_src[e_start:e_end]
+    )
+    c_start = patched_src.index("def redact_code_output(")
+    c_end = patched_src.index("\n    return after_env", c_start) + len(
+        "\n    return after_env"
+    )
+
+    ns: dict[str, Any] = {
+        "_audit_guard": threading.local(),
+        "logger": logging.getLogger("test_hermes_postpass"),
+        "REDACTION_UNAVAILABLE": "[redaction-unavailable]",
+        "_BEARER_RESIDUE_RE": re.compile(
+            r"(?<![A-Za-z0-9_])Bearer\s+(?:\[[^\]]+\]|[A-Za-z0-9._~+/-]{20,}=*)",
+            re.IGNORECASE,
+        ),
+        "_ENV_DUMP_LINE_RE": re.compile(r"^([A-Z][A-Z0-9_]*)=(\S.*)$", re.MULTILINE),
+        "_redact_enabled": lambda: True,
+        "_assignment_sub": lambda fn, check_keyword=True: fn,
+        "_mask_token": lambda v: "***",
+        "_mask_env_dump_line": lambda m, _fn: f"{m.group(1)}=***",
+    }
+    exec(  # noqa: S102 -- executing repo patch functions
+        compile(
+            patched_src[a_start:a_end]
+            + "\n\n"
+            + egress_src
+            + "\n\n"
+            + patched_src[c_start:c_end],
+            "agent/redact.py::postpasses",
+            "exec",
+        ),
+        ns,
+    )
+
+    def fake_inner(
+        text: str,
+        *,
+        _emit_audit: bool = True,
+        _audit_counts_out: dict[str, int] | None = None,
+        **_kwargs: Any,
+    ) -> str:
+        assert _emit_audit is False
+        if _audit_counts_out is not None and "INNER_KEY" in text:
+            _audit_counts_out["api_key"] = 1
+        return text.replace("INNER_KEY", "***")
+
+    ns["redact_sensitive_text"] = fake_inner
+
+    opaque = "Opaque" + "Bearer" + "Token1234567890"
+    with caplog.at_level(logging.WARNING, logger="test_hermes_postpass"):
+        out_egress = ns["redact_for_egress"](f"INNER_KEY Bearer {opaque}")
+    assert opaque not in out_egress
+    assert len(caplog.records) == 1
+    assert caplog.records[0].getMessage() == (
+        "tool_output_secret_redacted category=api_key,bearer_token source=egress count=2"
+    )
+
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="test_hermes_postpass"):
+        out_code = ns["redact_code_output"]("INNER_KEY\nMY_SECRET=val9999999999")
+    assert "val9999999999" not in out_code
+    assert len(caplog.records) == 1
+    assert caplog.records[0].getMessage() == (
+        "tool_output_secret_redacted category=api_key,env_dump source=execute_code count=2"
+    )
