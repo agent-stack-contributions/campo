@@ -35,10 +35,19 @@ DEFAULT_MIN_ROUNDS = 2
 DEFAULT_MAX_TURNS = 12
 DEFAULT_HARD_MAX_TURNS = 20
 MIN_HARD_MAX_TURNS = 3
+# 60 turns covers multi-round debates for larger teams (~10 participants x 5 rounds
+# plus synthesis) while bounding worst-case token spend and watcher runtime if a host
+# raises hard_max_turns above the default 20. Retest tests/test_discussions_protocol.py
+# and tests/test_host_discussions.py before widening or narrowing this ceiling.
 MAX_HARD_MAX_TURNS = 60
 # Three minutes bounds the parallel blind opening round so one slow or stalled
 # gateway cannot block the entire team from entering cross-examination.
 DEFAULT_ROUND_ONE_TIMEOUT_SECONDS = 180
+# Five minutes leaves headroom for sequential turns that call MCP tools (such as
+# Google Drive or web search) while bounding how long one stalled gateway can block
+# the watcher and delay human overrides. Lowering risks cutting off legitimate
+# tool-heavy turns; raising delays pause/stop handling. Retest against live
+# tool-using Hermes runs before changing this default.
 DEFAULT_TURN_TIMEOUT_SECONDS = 300
 MIN_PARTICIPANTS = 2
 MODERATOR_LABEL = "[Moderator]"

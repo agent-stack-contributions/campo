@@ -19,6 +19,7 @@ from control_plane.discussions.clients import (
 )
 from control_plane.discussions.moderator import ModeratorBackend, ModeratorRequest
 from control_plane.discussions.prompts import (
+    OVERRIDE_MESSAGES,
     _fallback_synthesis,
     build_decision_log,
     build_turn_log,
@@ -168,8 +169,10 @@ class RoundtableRunner:
         last_seen = int(state.get("last_message_id") or 0)
         messages = self.zulip.get_messages(
             self.options.moderator_poster_auth,
+            # Use `stream` narrow operator consistently with `send_topic_message`
+            # (`type: "stream"`) for compatibility across all Zulip versions.
             narrow=[
-                {"operator": "channel", "operand": stream},
+                {"operator": "stream", "operand": stream},
                 {"operator": "topic", "operand": topic},
             ],
             anchor=last_seen if last_seen > 0 else "newest",
@@ -280,18 +283,7 @@ class RoundtableRunner:
             str(state["stream"]),
             str(state["topic"]),
         )
-        mapping = {
-            "stop": ("Roundtable stopped by operator.", "stopped"),
-            "pause": (
-                "Roundtable paused by operator. Reply `resume` or `wrap up` to continue.",
-                "paused",
-            ),
-            "wrap_up": (
-                "Wrapping up at operator request — moving to final synthesis.",
-                "synthesizing",
-            ),
-        }
-        text, phase = mapping[override]
+        text, phase = OVERRIDE_MESSAGES[override]
         self._post_moderator(stream, topic, text)
         state["phase"] = phase
         self.store.save_state(did, state)
@@ -484,6 +476,9 @@ class RoundtableRunner:
             return state
         spec = deserialize_spec(state["spec"])
         if wrap_up:
+            # Ingest operator comments posted while paused so they reach the
+            # closing synthesis and advance last_message_id before finishing.
+            self._ingest_human_updates(state)
             state["phase"] = "synthesizing"
             self.store.save_state(discussion_id, state)
             self._run_synthesis(state, spec)

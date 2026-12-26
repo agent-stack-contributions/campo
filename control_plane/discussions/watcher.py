@@ -24,7 +24,7 @@ def seed_stream_cursor(runner: RoundtableRunner, stream: str) -> int:
     """Return the highest current message ID in `stream` without replaying history."""
     msgs = runner.zulip.get_messages(
         runner.options.moderator_poster_auth,
-        narrow=[{"operator": "channel", "operand": stream}],
+        narrow=[{"operator": "stream", "operand": stream}],
         anchor="newest",
         num_before=1,
         num_after=0,
@@ -105,7 +105,7 @@ def poll_streams_once(
         stream_max = last_id
         msgs = runner.zulip.get_messages(
             runner.options.moderator_poster_auth,
-            narrow=[{"operator": "channel", "operand": stream}],
+            narrow=[{"operator": "stream", "operand": stream}],
             anchor=last_id,
             num_before=0,
             num_after=DEFAULT_WATCH_SCAN_LIMIT,

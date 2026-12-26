@@ -25,6 +25,17 @@ SYNTHESIS_HEADINGS = (
     "3. **Key untested hypotheses**",
     "4. **Cheapest next test or research step**",
 )
+OVERRIDE_MESSAGES: dict[str, tuple[str, str]] = {
+    "stop": ("Roundtable stopped by operator.", "stopped"),
+    "pause": (
+        "Roundtable paused by operator. Reply `resume` or `wrap up` to continue.",
+        "paused",
+    ),
+    "wrap_up": (
+        "Wrapping up at operator request — moving to final synthesis.",
+        "synthesizing",
+    ),
+}
 
 
 def _fallback_synthesis() -> str:

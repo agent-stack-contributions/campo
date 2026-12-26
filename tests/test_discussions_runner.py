@@ -76,10 +76,11 @@ class _FakeServices:  # pylint: disable=too-many-instance-attributes
             narrow = json.loads(qs.get("narrow", ["[]"])[0])
             filters = {item["operator"]: item["operand"] for item in narrow}
             with self.lock:
+                stream_filter = filters.get("stream") or filters.get("channel")
                 rows = [
                     m
                     for m in self.zulip_messages
-                    if ("channel" not in filters or m["channel"] == filters["channel"])
+                    if (stream_filter is None or m["channel"] == stream_filter)
                     and ("topic" not in filters or m["subject"] == filters["topic"])
                 ]
             if anchor != "newest":
@@ -387,11 +388,26 @@ def test_watch_seeds_cursor_and_human_pause_resume_wrap_up(tmp_path: Path) -> No
         assert updated[0]["phase"] == "paused"
 
         fake.add_message(
+            "stefan@example.com",
+            "Stefan",
+            "strategy",
+            "New Topic",
+            "Focus the synthesis on German factories.",
+        )
+        fake.add_message(
             "stefan@example.com", "Stefan", "strategy", "New Topic", "wrap up"
         )
         resumed = runner.poll_once(["strategy"])
         assert len(resumed) == 1
         assert resumed[0]["discussion_id"] == did
         assert resumed[0]["phase"] == "closed"
+        assert any(
+            "German factories" in entry["text"] for entry in resumed[0]["transcript"]
+        )
+        synth_prompts = [
+            p["prompt"] for p in fake.hermes_prompts if "synthesis" in p["session_id"]
+        ]
+        assert any("German factories" in prompt for prompt in synth_prompts)
+        assert resumed[0]["last_message_id"] > 0
     finally:
         server.shutdown()

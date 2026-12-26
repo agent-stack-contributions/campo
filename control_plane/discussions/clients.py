@@ -17,6 +17,10 @@ from typing import Any
 
 from control_plane.clients.paperclip import paperclip_owner
 
+# Matches terminal run states emitted by Hermes `gateway/platforms/api_server_runs.py`
+# (`_finish` / `TERMINAL_STATUSES` on the pinned `CAMPO_HERMES_MANAGED_IMAGE`).
+# If an upgraded Hermes image renames or adds a terminal status, polling waits until
+# `timeout_seconds` and calls `/stop`; re-check `api_server_runs.py` before bumping Hermes.
 TERMINAL_RUN_STATUSES = frozenset({"completed", "failed", "cancelled", "interrupted"})
 DEFAULT_HTTP_TIMEOUT_SECONDS = 30.0
 DEFAULT_POLL_INTERVAL_SECONDS = 2.0
@@ -99,7 +103,11 @@ class ZulipDiscussionClient:
         num_before: int = 50,
         num_after: int = 0,
     ) -> list[dict[str, Any]]:
-        """Fetch messages matching a Zulip narrow filter."""
+        """Fetch messages matching a Zulip narrow filter.
+
+        Callers use the `stream` narrow operator consistently with `send_topic_message`
+        (`type: "stream"`) so queries work across all Zulip versions.
+        """
         query = urllib.parse.urlencode(
             {
                 "anchor": str(anchor),
