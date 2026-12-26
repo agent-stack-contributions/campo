@@ -1,5 +1,5 @@
 diff --git a/server/src/services/chat-channels.ts b/server/src/services/chat-channels.ts
-index 4369c17..b787565 100644
+index 4369c17..c574a4e 100644
 --- a/server/src/services/chat-channels.ts
 +++ b/server/src/services/chat-channels.ts
 @@ -11,8 +11,13 @@ import {
@@ -16,7 +16,7 @@ index 4369c17..b787565 100644
  import {
    ZULIP_RECEIVER_STATE_KEY,
    computeZulipReceiverHealth,
-@@ -34818,17 +34823,162 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -34818,17 +34823,177 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
      }
    }
  
@@ -92,6 +92,18 @@ index 4369c17..b787565 100644
 +          })
 +          .where(eq(chatPublications.id, publicationId));
 +      },
++      onClearFailed: async (publicationId) => {
++        // Back off failing rows for 5 minutes so a permanently broken
++        // endpoint or undeletable message cannot starve newer private tasks.
++        const retryAt = new Date(Date.now() + 5 * 60_000).toISOString();
++        await db
++          .update(chatPublications)
++          .set({
++            payload: sql`jsonb_set(${chatPublications.payload}, '{placeholderClearNextAttemptAt}', to_jsonb(${retryAt}::text), true)`,
++            updatedAt: new Date(),
++          })
++          .where(eq(chatPublications.id, publicationId));
++      },
 +    });
 +  }
 +
@@ -128,12 +140,15 @@ index 4369c17..b787565 100644
 +      .where(
 +        and(
 +          eq(chatPublications.state, "published"),
++          eq(chatEndpoints.status, "active"),
 +          eq(chatConversations.isDirectMessage, false),
 +          eq(issues.visibility, "private"),
 +          sql`${chatPublications.payload}->>'progressState' in ('queued', 'working')`,
 +          sql`coalesce(${chatPublications.payload}->>'placeholderCleared', 'false') <> 'true'`,
++          sql`(coalesce(${chatPublications.payload}->>'placeholderClearNextAttemptAt', '') = '' or (${chatPublications.payload}->>'placeholderClearNextAttemptAt')::timestamptz <= now())`,
 +        ),
 +      )
++      .orderBy(desc(chatPublications.updatedAt))
 +      .limit(limit);
 +    const seen = new Set<string>();
 +    let processed = 0;
@@ -185,7 +200,7 @@ index 4369c17..b787565 100644
      return db.transaction(async (tx) => {
        await input.credentialLease.assertOwned(tx);
        const currentPublication = await tx
-@@ -34843,12 +34993,22 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -34843,12 +35008,22 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
          )
          .for("update")
          .then((rows) => rows[0] ?? null);
@@ -210,7 +225,7 @@ index 4369c17..b787565 100644
        } catch (error) {
          if (error instanceof NativeChatReviewPresentationContentionError)
            throw error;
-@@ -34864,7 +35024,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -34864,7 +35039,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
            attachmentFailureFence.credentialFingerprint !==
              input.runtimeContext.credentialFingerprint)
        ) {
@@ -219,7 +234,7 @@ index 4369c17..b787565 100644
        }
        const endpoint = await runtimeCallbackEndpoint(
          tx,
-@@ -34891,6 +35051,20 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -34891,6 +35066,20 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
              .for("update")
              .then((rows) => rows[0] ?? null)
          : null;
@@ -240,7 +255,7 @@ index 4369c17..b787565 100644
        const resource =
          endpoint && conversation?.resourceId && !conversation.isDirectMessage
            ? await tx
-@@ -34973,18 +35147,18 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -34973,18 +35162,18 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
          (isTaskControl && !authorizationAction?.principalId) ||
          !destinationAllowed
        ) {
@@ -262,7 +277,7 @@ index 4369c17..b787565 100644
        // A native response alongside an older completion review has its own
        // narrow authorization. Recheck that exact proof, review and original
        // requester at the transport claim, including file publications whose
-@@ -35035,7 +35209,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -35035,7 +35224,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
                  "nonblocking",
                ))
              )
@@ -271,7 +286,7 @@ index 4369c17..b787565 100644
            } catch (error) {
              if (isExternalChatWaitAuthorizationContention(error))
                throw new NativeChatReviewPresentationContentionError();
-@@ -35048,14 +35222,14 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -35048,14 +35237,14 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
          input.publication,
          endpoint,
        );
@@ -288,7 +303,7 @@ index 4369c17..b787565 100644
          const [claimedAuthorization] = await tx
            .update(chatActions)
            .set({
-@@ -35075,7 +35249,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -35075,7 +35264,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
              ),
            )
            .returning({ id: chatActions.id });
@@ -297,7 +312,7 @@ index 4369c17..b787565 100644
          authorizationActionId = claimedAuthorization.id;
        }
        if (preparedText !== null) {
-@@ -35096,6 +35270,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -35096,6 +35285,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
        // remains held so reconnect and reach mutations linearize after this
        // committed authorization snapshot and transport attempt.
        return {
@@ -305,7 +320,7 @@ index 4369c17..b787565 100644
          authorizationActionId,
          conversation,
          endpoint,
-@@ -38410,7 +38585,71 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -38410,7 +38600,71 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
                    publication,
                    runtimeContext: currentPublicationRuntimeContext,
                  });
@@ -378,7 +393,7 @@ index 4369c17..b787565 100644
                  await db.transaction(async (tx) => {
                    await credentialLease.assertOwned(tx);
                    await notifyChatPublicationWork(tx);
-@@ -39293,6 +39532,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -39293,6 +39547,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
    async function processPublicationMaintenance(limit = 25) {
      scheduleTeamsFileMaintenance();
      scheduleGitHubMaintenance();
@@ -388,10 +403,10 @@ index 4369c17..b787565 100644
      await processPendingInteractionWakeups(limit);
 diff --git a/server/src/services/chat-privacy-suppression.ts b/server/src/services/chat-privacy-suppression.ts
 new file mode 100644
-index 0000000..752b785
+index 0000000..7a1852d
 --- /dev/null
 +++ b/server/src/services/chat-privacy-suppression.ts
-@@ -0,0 +1,81 @@
+@@ -0,0 +1,128 @@
 +export const NEUTRAL_PRIVATE_PLACEHOLDER_MARKDOWN = "—";
 +
 +export function isPublicChannelPrivateIssue(input: {
@@ -433,6 +448,7 @@ index 0000000..752b785
 +  editMessage: (providerMessageId: string, markdown: string) => Promise<void>;
 +  isAlreadyDeleted: (error: unknown) => boolean;
 +  markCleared: (publicationId: string) => Promise<void>;
++  onClearFailed?: (publicationId: string) => Promise<void>;
 +}): Promise<ClearPublicPlaceholdersResult> {
 +  const methods: ClearPublicPlaceholdersResult["methods"] = [];
 +  const clearedPublicationIds: string[] = [];
@@ -464,6 +480,8 @@ index 0000000..752b785
 +    if (outcome !== "failed" && target.publicationId) {
 +      await input.markCleared(target.publicationId);
 +      clearedPublicationIds.push(target.publicationId);
++    } else if (outcome === "failed" && target.publicationId && input.onClearFailed) {
++      await input.onClearFailed(target.publicationId);
 +    }
 +  }
 +
@@ -472,6 +490,50 @@ index 0000000..752b785
 +    clearedPublicationIds,
 +    methods,
 +  };
++}
++
++export interface PlaceholderCleanupCandidate {
++  endpointId: string;
++  endpointStatus: string;
++  conversationId: string;
++  issueId: string;
++  updatedAt: Date | string;
++  nextAttemptAt?: string | null;
++}
++
++/**
++ * Pick eligible private-issue placeholder cleanup targets without allowing
++ * inactive endpoints or repeatedly failing rows to starve newer active tasks.
++ */
++export function selectPlaceholderCleanupTargets(
++  candidates: PlaceholderCleanupCandidate[],
++  nowMs: number,
++  limit = 25,
++): PlaceholderCleanupCandidate[] {
++  const eligible = candidates
++    .filter((c) => {
++      if (c.endpointStatus !== "active") return false;
++      if (c.nextAttemptAt) {
++        const retryMs = Date.parse(c.nextAttemptAt);
++        if (Number.isFinite(retryMs) && retryMs > nowMs) return false;
++      }
++      return true;
++    })
++    .sort((a, b) => {
++      const aMs = a.updatedAt instanceof Date ? a.updatedAt.getTime() : Date.parse(a.updatedAt);
++      const bMs = b.updatedAt instanceof Date ? b.updatedAt.getTime() : Date.parse(b.updatedAt);
++      return (Number.isFinite(bMs) ? bMs : 0) - (Number.isFinite(aMs) ? aMs : 0);
++    });
++  const seen = new Set<string>();
++  const out: PlaceholderCleanupCandidate[] = [];
++  for (const item of eligible) {
++    const key = `${item.endpointId}:${item.conversationId}:${item.issueId}`;
++    if (seen.has(key)) continue;
++    seen.add(key);
++    out.push(item);
++    if (out.length >= limit) break;
++  }
++  return out;
 +}
 diff --git a/server/src/services/chat-run-publications.ts b/server/src/services/chat-run-publications.ts
 index c281259..ceb133c 100644

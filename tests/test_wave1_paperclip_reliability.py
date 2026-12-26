@@ -435,5 +435,64 @@ def test_wakeup_sql_and_queue_retry_promotion_wiring() -> None:
     assert "promotedRetry: promotingRetry" in patch
     assert 'queueOutcome.kind === "coalesced" && !queueOutcome.promotedRetry' in patch
     assert "terminalAt: resolveIssueTerminalAt(updated)" in patch
-    assert "chat-completion:%" in patch
+    assert (
+        "coalesce(${agentWakeupRequests.idempotencyKey}, '') like 'chat-completion:%'"
+        in patch
+    )
+    assert (
+        "coalesce(${agentWakeupRequests.reason}, '') = 'issue_children_completed'"
+        in patch
+    )
+    assert "coalesce(w.idempotency_key, '') like 'chat-completion:%'" in patch
+    assert "mergeCoalescedTargetWithRetries(" in patch
     assert "w.requested_at >" in patch
+
+
+def test_coalesced_retry_merge_order_newest_wins_in_node() -> None:
+    policy_ts = extract_added_file(
+        "paperclip-wakeup-reconciliation-coalescing.patch",
+        "server/src/services/heartbeat/wakeup-reconciliation-policy.ts",
+    )
+    script = """
+const p = await import(urls["policy.ts"]);
+const target = { completedChildIssueId: "c1", wakeReason: "issue_children_completed", note: "target" };
+const olderRetry = {
+  createdAt: "2026-12-26T10:01:00Z",
+  contextSnapshot: { completedChildIssueId: "c2", wakeReason: "retry_old", note: "old" },
+};
+const newerRetry = {
+  createdAt: "2026-12-26T10:02:00Z",
+  contextSnapshot: { completedChildIssueId: "c3", wakeReason: "retry_new", note: "mid" },
+};
+const newestIncoming = {
+  completedChildIssueId: "c4",
+  wakeReason: "issue_commented",
+  note: "newest",
+};
+const merged = p.mergeCoalescedTargetWithRetries(
+  target,
+  [newerRetry, olderRetry], // intentionally unsorted
+  newestIncoming,
+  (existing, incoming) => p.mergeCoalescedWakeFields({ ...existing, ...incoming }, existing, incoming),
+);
+const nullIdemCancelled = p.shouldCancelWakeupOnReconciliation({
+  reasonCode: "issue_completed",
+  requestedAt: new Date("2026-12-26T09:59:00Z"),
+  terminalAt: new Date("2026-12-26T10:00:00Z"),
+  idempotencyKey: null,
+  reason: null,
+  agentId: "a1",
+});
+return { merged, nullIdemCancelled };
+"""
+    res = run_node(script, {"policy.ts": policy_ts})
+    assert res["nullIdemCancelled"] is True
+    assert res["merged"]["note"] == "newest"
+    assert res["merged"]["completedChildIssueId"] == "c4"
+    assert res["merged"]["completedChildIssueIds"] == ["c1", "c2", "c3", "c4"]
+    assert res["merged"]["coalescedWakeReasons"] == [
+        "issue_children_completed",
+        "retry_old",
+        "retry_new",
+        "issue_commented",
+    ]

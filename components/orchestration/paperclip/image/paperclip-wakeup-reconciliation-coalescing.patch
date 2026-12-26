@@ -86,20 +86,21 @@ index 87e3c4e..41d4516 100644
    if (statusOutcome === "terminal") {
      return {
 diff --git a/server/src/services/heartbeat/queue.ts b/server/src/services/heartbeat/queue.ts
-index a402bc5..b01418d 100644
+index a402bc5..b9387d5 100644
 --- a/server/src/services/heartbeat/queue.ts
 +++ b/server/src/services/heartbeat/queue.ts
-@@ -1,5 +1,9 @@
+@@ -1,5 +1,10 @@
  import { isAgentAwaitingSetup } from "../../modules/agent-lifecycle/index.js";
  import { normalizeAgentNameKey } from "./retries.js";
 +import {
 +  deriveWakeupWaitReason,
 +  reconcileObsoleteQueuedWakeups,
 +} from "./wakeup-reconciliation.js";
++import { mergeCoalescedTargetWithRetries } from "./wakeup-reconciliation-policy.js";
  import { publishActiveDotComment } from "../dot-assignment-follow-up.js";
  import {
    type WakeupOptions,
-@@ -2103,6 +2107,9 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
+@@ -2103,6 +2108,9 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
      if ((await getSchedulingSuppression()).suppressed) return;
      await resumeExecutionWaitComments();
      const cutoff = await getWorktreeExecutionCutoff();
@@ -109,7 +110,7 @@ index a402bc5..b01418d 100644
      const pendingInterrupts = await db.select({ id: agentWakeupRequests.id, companyId: agentWakeupRequests.companyId })
        .from(agentWakeupRequests).innerJoin(companies, eq(companies.id, agentWakeupRequests.companyId))
        .where(and(eq(agentWakeupRequests.status, "deferred_issue_execution"),
-@@ -4586,15 +4593,17 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
+@@ -4586,15 +4594,17 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
          contextSnapshot: enrichedContextSnapshot,
          wakeCommentId,
        });
@@ -132,7 +133,7 @@ index a402bc5..b01418d 100644
  
      const coalescedTargetRun = filterZombieCoalesceTarget(
        rawCoalescedTarget,
-@@ -4641,10 +4650,144 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
+@@ -4641,10 +4651,144 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
      }
  
      const queueOutcome = await db.transaction(async (tx) => {
@@ -179,21 +180,21 @@ index a402bc5..b01418d 100644
 +        );
 +        const target = lockedQueued ?? lockedRetries[0] ?? null;
 +        if (target) {
-+          let mergedContext = mergeCoalescedContextSnapshot(
-+            target.contextSnapshot,
-+            enrichedContextSnapshot,
-+            { preserveExistingInteractionContinuation: true },
-+          );
 +          const supersededRetries = lockedRetries.filter(
 +            (retry) => retry.id !== target.id,
 +          );
-+          for (const retry of supersededRetries) {
-+            mergedContext = mergeCoalescedContextSnapshot(
-+              mergedContext,
-+              parseObject(retry.contextSnapshot),
-+              { preserveExistingInteractionContinuation: true },
-+            );
-+          }
++          // Merge older superseded retries into the target first (oldest ->
++          // newest), then apply the newest incoming wake last so singular
++          // fields always reflect the latest wake while keeping all IDs.
++          const mergedContext = mergeCoalescedTargetWithRetries(
++            target.contextSnapshot,
++            supersededRetries,
++            enrichedContextSnapshot,
++            (existing, incoming) =>
++              mergeCoalescedContextSnapshot(existing, incoming, {
++                preserveExistingInteractionContinuation: true,
++              }),
++          );
 +          const now = new Date();
 +          const promotingRetry = target.status === "scheduled_retry";
 +          const [mergedRun] = await tx
@@ -277,7 +278,7 @@ index a402bc5..b01418d 100644
        const dailyCapBlock = await getHeartbeatDailyCapBlock(
          agent,
          policy,
-@@ -4687,6 +4830,10 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
+@@ -4687,6 +4831,10 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
          return { kind: "skipped" as const };
        }
  
@@ -288,7 +289,7 @@ index a402bc5..b01418d 100644
        const wakeupRequest = await tx
          .insert(agentWakeupRequests)
          .values({
-@@ -4696,7 +4843,10 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
+@@ -4696,7 +4844,10 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
            source,
            triggerDetail,
            reason,
@@ -300,7 +301,7 @@ index a402bc5..b01418d 100644
            status: "queued",
            requestedByActorType: opts.requestedByActorType ?? null,
            requestedByActorId: opts.requestedByActorId ?? null,
-@@ -4736,6 +4886,9 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
+@@ -4736,6 +4887,9 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
      });
  
      if (queueOutcome.kind === "skipped") return null;
@@ -350,10 +351,10 @@ index ba6e8d6..42c7dd1 100644
    const payloadCommentIds = Array.isArray(existingWake.commentIds)
 diff --git a/server/src/services/heartbeat/wakeup-reconciliation-policy.ts b/server/src/services/heartbeat/wakeup-reconciliation-policy.ts
 new file mode 100644
-index 0000000..6e94413
+index 0000000..3e65349
 --- /dev/null
 +++ b/server/src/services/heartbeat/wakeup-reconciliation-policy.ts
-@@ -0,0 +1,218 @@
+@@ -0,0 +1,251 @@
 +export type WakeupWaitReason =
 +  | "issue_execution_lock_held"
 +  | "agent_concurrency_limit"
@@ -572,12 +573,45 @@ index 0000000..6e94413
 +  }
 +  return out;
 +}
++
++/**
++ * Merge coalesced snapshots in chronological order so the newest incoming wake
++ * always wins singular fields while preserving every accumulated ID list from
++ * the target and older superseded retries.
++ */
++export function mergeCoalescedTargetWithRetries(
++  targetSnapshot: unknown,
++  supersededRetries: Array<{ contextSnapshot: unknown; createdAt: Date | string }>,
++  incomingSnapshot: Record<string, unknown>,
++  mergeFn: (
++    existing: unknown,
++    incoming: Record<string, unknown>,
++  ) => Record<string, unknown>,
++): Record<string, unknown> {
++  const ordered = [...supersededRetries].sort((a, b) => {
++    const aMs = a.createdAt instanceof Date ? a.createdAt.getTime() : Date.parse(a.createdAt);
++    const bMs = b.createdAt instanceof Date ? b.createdAt.getTime() : Date.parse(b.createdAt);
++    return (Number.isFinite(aMs) ? aMs : 0) - (Number.isFinite(bMs) ? bMs : 0);
++  });
++  let merged: Record<string, unknown> =
++    targetSnapshot && typeof targetSnapshot === "object"
++      ? { ...(targetSnapshot as Record<string, unknown>) }
++      : {};
++  for (const retry of ordered) {
++    const retryObj =
++      retry.contextSnapshot && typeof retry.contextSnapshot === "object"
++        ? (retry.contextSnapshot as Record<string, unknown>)
++        : {};
++    merged = mergeFn(merged, retryObj);
++  }
++  return mergeFn(merged, incomingSnapshot);
++}
 diff --git a/server/src/services/heartbeat/wakeup-reconciliation.ts b/server/src/services/heartbeat/wakeup-reconciliation.ts
 new file mode 100644
-index 0000000..1b3d4d9
+index 0000000..357ef8b
 --- /dev/null
 +++ b/server/src/services/heartbeat/wakeup-reconciliation.ts
-@@ -0,0 +1,341 @@
+@@ -0,0 +1,343 @@
 +import {
 +  and,
 +  eq,
@@ -629,10 +663,12 @@ index 0000000..1b3d4d9
 +}
 +
 +function isPreservedOnTerminalSql() {
++  // Coalesce nullable columns to '' so SQL NOT(...) never yields UNKNOWN and
++  // skips cancelling ordinary queued wakeups whose idempotencyKey is NULL.
 +  return or(
-+    sql`${agentWakeupRequests.idempotencyKey} like 'chat-completion:%'`,
++    sql`coalesce(${agentWakeupRequests.idempotencyKey}, '') like 'chat-completion:%'`,
 +    and(
-+      eq(agentWakeupRequests.reason, "issue_children_completed"),
++      sql`coalesce(${agentWakeupRequests.reason}, '') = 'issue_children_completed'`,
 +      or(
 +        sql`coalesce(${agentWakeupRequests.payload}->'_paperclipWakeContext'->>'onboardingCompletion', '') = 'true'`,
 +        sql`coalesce(${agentWakeupRequests.payload}->>'onboardingCompletion', '') = 'true'`,
@@ -644,13 +680,13 @@ index 0000000..1b3d4d9
 +function isPreservedRunOnTerminalSql() {
 +  return or(
 +    and(
-+      sql`${heartbeatRuns.contextSnapshot}->>'wakeReason' = 'issue_children_completed'`,
++      sql`coalesce(${heartbeatRuns.contextSnapshot}->>'wakeReason', '') = 'issue_children_completed'`,
 +      sql`coalesce(${heartbeatRuns.contextSnapshot}->>'onboardingCompletion', '') = 'true'`,
 +    ),
 +    sql`exists (
 +      select 1 from agent_wakeup_requests w
 +      where w.company_id = ${heartbeatRuns.companyId}
-+        and w.idempotency_key like 'chat-completion:%'
++        and coalesce(w.idempotency_key, '') like 'chat-completion:%'
 +        and (w.id = ${heartbeatRuns.wakeupRequestId} or w.run_id = ${heartbeatRuns.id})
 +    )`,
 +  );

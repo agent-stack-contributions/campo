@@ -81,8 +81,48 @@ def test_privacy_patch_avoids_pr283_duplicates_and_schedules_cleanup() -> None:
     assert "server/src/services/zulip/client.ts" not in patch
     assert "messageDeletes: true" not in patch
     assert "clearPrivateIssuePublicPlaceholders(limit)" in patch
+    assert 'eq(chatEndpoints.status, "active")' in patch
+    assert "placeholderClearNextAttemptAt" in patch
+    assert "orderBy(desc(chatPublications.updatedAt))" in patch
     assert "await notifyChatPublicationWork(tx);" in patch
     assert 'action: "chat.publication_suppressed_private"' in patch
+
+
+def test_placeholder_cleanup_selection_and_backoff_in_node() -> None:
+    privacy_ts = extract_added_file(
+        "paperclip-privacy-suppression-placeholder-clear.patch",
+        "server/src/services/chat-privacy-suppression.ts",
+    )
+    script = """
+const p = await import(urls["privacy.ts"]);
+const nowMs = Date.parse("2026-12-26T12:00:00Z");
+const failed = [];
+await p.clearPublicPlaceholderMessages({
+  targets: [{ providerMessageId: "m-fail", publicationId: "pub-fail" }],
+  canDelete: true,
+  canEdit: true,
+  deleteMessage: async () => { throw new Error("boom"); },
+  editMessage: async () => { throw new Error("boom"); },
+  isAlreadyDeleted: () => false,
+  markCleared: async () => {},
+  onClearFailed: async (id) => { failed.push(id); },
+});
+const selected = p.selectPlaceholderCleanupTargets(
+  [
+    { endpointId: "e-inactive", endpointStatus: "paused", conversationId: "c1", issueId: "i1", updatedAt: "2026-12-26T12:00:00Z" },
+    { endpointId: "e-backoff", endpointStatus: "active", conversationId: "c2", issueId: "i2", updatedAt: "2026-12-26T11:59:00Z", nextAttemptAt: "2026-12-26T12:05:00Z" },
+    { endpointId: "e-old", endpointStatus: "active", conversationId: "c3", issueId: "i3", updatedAt: "2026-12-26T11:00:00Z" },
+    { endpointId: "e-new", endpointStatus: "active", conversationId: "c4", issueId: "i4", updatedAt: "2026-12-26T11:50:00Z" },
+    { endpointId: "e-new", endpointStatus: "active", conversationId: "c4", issueId: "i4", updatedAt: "2026-12-26T11:49:00Z" },
+  ],
+  nowMs,
+  2,
+);
+return { failed, selectedIds: selected.map((x) => x.issueId) };
+"""
+    out = run_node(script, {"privacy.ts": privacy_ts})
+    assert out["failed"] == ["pub-fail"]
+    assert out["selectedIds"] == ["i4", "i3"]
 
 
 def test_streaming_secret_redactor_pem_partial_footer_and_long_line_tail() -> None:
@@ -178,3 +218,50 @@ def test_secret_redaction_rationale_comments_present() -> None:
     assert "packages/adapter-utils" in patch
     assert "12 chars" in patch or ">=12 chars" in patch
     assert "16 KiB" in patch
+    assert "createRunSecretAuditAggregator" in patch
+    assert "flushSecretRedactionAudit" in patch
+
+
+def test_run_secret_audit_aggregator_and_sas_and_jwk_in_node() -> None:
+    helpers_ts = extract_added_file(
+        "paperclip-secret-redaction-boundaries.patch",
+        "server/src/secret-redaction-helpers.ts",
+    )
+    script = """
+const h = await import(urls["helpers.ts"]);
+const agg = h.createRunSecretAuditAggregator();
+agg.record(["api_key"], "run_log:stdout");
+agg.record(["connection_string", "private_key"], "run_log:stderr");
+const first = agg.takeSummary();
+const second = agg.takeSummary();
+
+const sasOut = h.applyExtraSecretPatterns(
+  "DefaultEndpointsProtocol=https;SharedAccessSignature=sv=2024&ss=b&sig=SECRET999==;BlobEndpoint=https://x",
+  new Set(),
+);
+const jwkOut = h.applyExtraSecretPatterns(
+  'private_key: {"kty":"RSA","d":"SecretExponent123456"}',
+  new Set(),
+);
+const envJwkOut = h.applyExtraSecretPatterns(
+  'API_KEY={"kty":"RSA","d":"SecretExponent123456"}',
+  new Set(),
+);
+const safePlaceholder = h.applyExtraSecretPatterns(
+  "API_KEY=${MY_API_KEY}",
+  new Set(),
+);
+return { first, second, sasOut, jwkOut, envJwkOut, safePlaceholder };
+"""
+    out = run_node(script, {"helpers.ts": helpers_ts})
+    assert out["first"] == {
+        "categories": ["api_key", "connection_string", "private_key"],
+        "surfaces": ["run_log:stderr", "run_log:stdout"],
+        "count": 2,
+    }
+    assert out["second"] is None
+    assert "SECRET999" not in out["sasOut"]
+    assert "SharedAccessSignature=***REDACTED***" in out["sasOut"]
+    assert "SecretExponent123456" not in out["jwkOut"]
+    assert "SecretExponent123456" not in out["envJwkOut"]
+    assert out["safePlaceholder"] == "API_KEY=${MY_API_KEY}"
