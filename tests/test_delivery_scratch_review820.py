@@ -68,8 +68,10 @@ def test_git_file_with_trailing_space_gitdir_is_kept_without_filter(
     os.utime(checkout / "a.txt", (old, old))
     # Sanity: git really does resolve via the trailing-space gitdir.
     # (rev-parse, not status, so the filter does not run here.)
+    binary = shutil.which("git")
+    assert binary is not None
     done = subprocess.run(  # noqa: S603 -- fixed git sanity check
-        [shutil.which("git"), "rev-parse", "--verify", "-q", "HEAD"],
+        [binary, "rev-parse", "--verify", "-q", "HEAD"],
         cwd=checkout,
         capture_output=True,
         text=True,

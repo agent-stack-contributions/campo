@@ -133,7 +133,7 @@ def test_lookup_failure_keeps_the_copy(tmp_path):
 
 def test_in_use_marker_keeps_even_a_merged_copy(tmp_path):
     directory = make(tmp_path, "pr-5", (".campo-in-use", ""))
-    calls = []
+    calls: list[str] = []
     outcomes = scratch.sweep(
         tmp_path,
         fetch=fake_fetch({5: {"state": "closed", "merged": True}}, calls),
@@ -175,7 +175,7 @@ def test_numbers_filter_skips_other_pull_requests(tmp_path):
     first = make(tmp_path, "pr-8", (".keep", ""))
     second = make(tmp_path, "pr-9")
     git(second, "init", "-q")
-    calls = []
+    calls: list[str] = []
     scratch.sweep(
         tmp_path,
         fetch=fake_fetch({9: {"state": "closed", "merged": True}}, calls),

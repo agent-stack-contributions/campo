@@ -45,8 +45,10 @@ def test_non_utf8_branch_name_keeps_copy_without_aborting(tmp_path):
     checkout = make(tmp_path, "pr-84")
     git(checkout, "init", "-q")
     head = commit(checkout, "a.txt", "one\n", "one")
+    binary = shutil.which("git")
+    assert binary is not None
     subprocess.run(  # noqa: S603 -- fixed git fixture command, bytes name
-        [shutil.which("git"), b"branch", b"bad\xffname", head.encode()],
+        [binary, b"branch", b"bad\xffname", head.encode()],
         cwd=checkout,
         check=True,
     )
