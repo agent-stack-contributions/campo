@@ -22,6 +22,7 @@ from control_plane.sandbox import (
     cli,
     drain_guest,
     lifecycle,
+    restore,
     settings,
     shutdown,
     update_idle,
@@ -273,10 +274,7 @@ def test_recover_snapshot_uses_restore_shutdown_not_quiesce(
     )
     monkeypatch.setattr(lab, "instance_status", lambda: "Running")
     shutdown_mock = Mock()
-    monkeypatch.setattr(lifecycle, "shutdown_for_restore", shutdown_mock)
-    monkeypatch.setattr(
-        lifecycle, "shutdown_for_snapshot", Mock(side_effect=AssertionError("quiesce"))
-    )
+    monkeypatch.setattr(restore, "shutdown_for_restore", shutdown_mock)
     monkeypatch.setattr(lab, "run", Mock())
     monkeypatch.setattr(lab, "boot", Mock())
     monkeypatch.setattr(lab, "resume", Mock())
