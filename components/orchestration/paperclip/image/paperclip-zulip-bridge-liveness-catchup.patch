@@ -26,13 +26,13 @@ index 91e98bb..de289b9 100644
    id: string;
    companyId: string;
 diff --git a/server/src/services/chat-channels.ts b/server/src/services/chat-channels.ts
-index 5cb8604..632c3ad 100644
+index 5b9aace..4369c17 100644
 --- a/server/src/services/chat-channels.ts
 +++ b/server/src/services/chat-channels.ts
-@@ -2,7 +2,12 @@ import { dueChatAction, nextChatActionAt, SLACK_COMMAND_POST_STALE_MS, SLACK_COM
- import type { ScheduledChatAction } from "./chat-work-notifications.js";
- import { notifyChatDeliveryWork, notifyChatPublicationWork, notifyChatEndpointWork, notifyChatActionWork, notifyChatVerificationWork } from "./chat-work-notifications.js";
- import { isSameZulipSite, prepareZulipInventory, verifyZulipCredentials } from "./zulip/credentials.js";
+@@ -13,7 +13,12 @@ import {
+   isZulipDeleteRejectionError,
+   replaceZulipPlaceholder,
+ } from "./zulip/placeholder.js";
 -import { handleZulipFatalError } from "./zulip/receiver.js";
 +import {
 +  ZULIP_RECEIVER_STATE_KEY,
@@ -43,7 +43,7 @@ index 5cb8604..632c3ad 100644
  import { syncSpekoVoiceTools } from "./voice/speko-agent-tools.js";
  import { configureSpekoSessionTools } from "./voice/speko-tool-setup.js";
  import { voiceSessionService } from "./voice/voice-session-service.js";
-@@ -5892,6 +5897,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -5907,6 +5912,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
  
    function serializeEndpoint(
      row: Awaited<ReturnType<typeof endpointRecord>>,
@@ -51,7 +51,7 @@ index 5cb8604..632c3ad 100644
    ): ChatEndpoint {
      if (!row) throw notFound("Chat endpoint not found");
      const endpoint = row.endpoint;
-@@ -5948,11 +5954,40 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -5963,11 +5969,40 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
        lastActivityAt: iso(endpoint.lastEventAt),
        lastPublicationAt: iso(endpoint.lastPublicationAt),
        activatedAt: iso(endpoint.activatedAt),
@@ -92,7 +92,7 @@ index 5cb8604..632c3ad 100644
    async function list(companyId: string) {
      const rows = await db
        .select({
-@@ -5984,11 +6019,22 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -5999,11 +6034,22 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
          ),
        )
        .orderBy(desc(chatEndpoints.updatedAt));
@@ -117,7 +117,7 @@ index 5cb8604..632c3ad 100644
      if (result.provider === "slack") {
        const [registration] = await db.select().from(chatSlackRegistrations).where(eq(chatSlackRegistrations.endpointId, endpointId));
        result.setup.slackRegistration = registration ? slackRegistrationProjection(registration) : undefined;
-@@ -7987,6 +8033,82 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
+@@ -8002,6 +8048,82 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
                  record.endpoint.provider === "zulip"
                    ? () => ensureDiscordGatewayRuntimeIsCurrent(record.endpoint.id, context)
                    : undefined,
@@ -225,7 +225,7 @@ index 37e6af0..2c8d3c5 100644
            await adapter.dispatchMessage(raw, flags, options);
          },
 diff --git a/server/src/services/zulip/client.ts b/server/src/services/zulip/client.ts
-index 3629326..f093890 100644
+index 082c553..895c9da 100644
 --- a/server/src/services/zulip/client.ts
 +++ b/server/src/services/zulip/client.ts
 @@ -130,6 +130,31 @@ export interface ZulipFetchedMessage {
@@ -373,10 +373,10 @@ index 3629326..f093890 100644
      target: ZulipMessageTarget,
      content: string,
 diff --git a/server/src/services/zulip/receiver.ts b/server/src/services/zulip/receiver.ts
-index f661be3..877dc8d 100644
+index f661be3..6676955 100644
 --- a/server/src/services/zulip/receiver.ts
 +++ b/server/src/services/zulip/receiver.ts
-@@ -13,6 +13,97 @@ import {
+@@ -13,6 +13,110 @@ import {
  
  const ZULIP_RECEIVER_INITIAL_BACKOFF_MS = 1_000;
  const ZULIP_RECEIVER_MAX_BACKOFF_MS = 30_000;
@@ -464,9 +464,22 @@ index f661be3..877dc8d 100644
 +  const state = normalizeZulipReceiverState(rawState);
 +  let pollStale = false;
 +  if (endpoint.status === "active") {
-+    const referenceMs = state.lastPollOkAt
-+      ? Date.parse(state.lastPollOkAt)
-+      : (endpoint.activatedAt ?? endpoint.updatedAt).getTime();
++    const lastPollOkMs = state.lastPollOkAt ? Date.parse(state.lastPollOkAt) : NaN;
++    const queueRegisteredMs = state.queueRegisteredAt
++      ? Date.parse(state.queueRegisteredAt)
++      : NaN;
++    const fallbackMs = (endpoint.activatedAt ?? endpoint.updatedAt).getTime();
++    // Grant the initial long-poll grace window from queueRegisteredAt when
++    // there are no consecutive failures so newly started, restarted, or
++    // upgraded endpoints are not flagged stale before their first poll returns.
++    // Once failures occur, stop advancing the baseline on queue registration so
++    // a register/fail loop cannot mask a dead receiver.
++    let referenceMs = Number.isFinite(lastPollOkMs) ? lastPollOkMs : fallbackMs;
++    if (state.consecutiveFailures === 0 && Number.isFinite(queueRegisteredMs)) {
++      referenceMs = Number.isFinite(lastPollOkMs)
++        ? Math.max(lastPollOkMs, queueRegisteredMs)
++        : queueRegisteredMs;
++    }
 +    pollStale = Number.isFinite(referenceMs) && nowMs - referenceMs > staleAfterMs;
 +  }
 +  return { ...state, pollStale };
@@ -474,7 +487,7 @@ index f661be3..877dc8d 100644
  
  export interface ZulipReceiverOptions {
    client: ZulipClient;
-@@ -26,14 +117,24 @@ export interface ZulipReceiverOptions {
+@@ -26,14 +130,24 @@ export interface ZulipReceiverOptions {
      options?: { editedMention?: boolean },
    ) => Promise<void>;
    onFatalError?: (status: number, message: string) => void | Promise<void>;
@@ -501,7 +514,7 @@ index f661be3..877dc8d 100644
   */
  export class ZulipReceiver {
    private readonly client: ZulipClient;
-@@ -50,6 +151,17 @@ export class ZulipReceiver {
+@@ -50,6 +164,17 @@ export class ZulipReceiver {
      status: number,
      message: string,
    ) => void | Promise<void>;
@@ -519,7 +532,7 @@ index f661be3..877dc8d 100644
    private abortController: AbortController | null = null;
    private task: Promise<void> | null = null;
  
-@@ -61,6 +173,125 @@ export class ZulipReceiver {
+@@ -61,6 +186,137 @@ export class ZulipReceiver {
      this.assertOwned = options.assertOwned;
      this.onMessage = options.onMessage;
      this.onFatalError = options.onFatalError;
@@ -589,31 +602,42 @@ index f661be3..877dc8d 100644
 +    }
 +
 +    let anchor = this.state.lastIngestedMessageId;
-+    let seenCount = 0;
++    let dispatchedCount = 0;
 +    const cutoffSeconds = (this.now() - this.maxCatchUpAgeMs) / 1_000;
-+    while (!signal.aborted && seenCount < this.maxCatchUpMessages) {
-+      const remaining = this.maxCatchUpMessages - seenCount;
++    // Cap scanned pages separately from dispatched messages so stale (>24h) or
++    // bot-authored messages never exhaust the 300-message catch-up budget while
++    // still bounding restart latency (up to 5,000 scanned messages).
++    const maxScanPages = 50;
++    for (let pageIndex = 0; pageIndex < maxScanPages; pageIndex += 1) {
++      if (signal.aborted || dispatchedCount >= this.maxCatchUpMessages) break;
 +      const page = await this.client.getMessagesSince(anchor, {
-+        numAfter: Math.min(100, remaining),
++        numAfter: 100,
 +        signal,
 +      });
 +      if (signal.aborted) return;
 +      if (page.messages.length === 0) break;
 +
++      const previousAnchor = anchor;
 +      let advanced = false;
++      let hitCap = false;
 +      for (const entry of page.messages) {
 +        if (signal.aborted) return;
 +        const stillOwned = await this.assertOwned();
 +        if (!stillOwned || signal.aborted) return;
 +        const raw = entry.message;
-+        seenCount += 1;
-+        anchor = Math.max(anchor, raw.id);
 +
-+        if (String(raw.sender_id) !== this.botUserId && raw.timestamp >= cutoffSeconds) {
++        const isBotSelf = String(raw.sender_id) === this.botUserId;
++        const isTooOld = raw.timestamp < cutoffSeconds;
++        if (!isBotSelf && !isTooOld) {
 +          const allowed = this.isCatchUpMessageAllowed
 +            ? await this.isCatchUpMessageAllowed(raw)
 +            : true;
 +          if (allowed) {
++            if (dispatchedCount >= this.maxCatchUpMessages) {
++              hitCap = true;
++              break;
++            }
++            dispatchedCount += 1;
 +            try {
 +              await this.onMessage(raw, entry.flags);
 +            } catch (dispatchError) {
@@ -633,6 +657,7 @@ index f661be3..877dc8d 100644
 +            }
 +          }
 +        }
++        anchor = Math.max(anchor, raw.id);
 +        if (this.advanceMessageWatermark(raw.id)) {
 +          advanced = true;
 +        }
@@ -640,12 +665,12 @@ index f661be3..877dc8d 100644
 +      if (advanced) {
 +        await this.persistState(true);
 +      }
-+      if (page.foundNewest) break;
++      if (hitCap || page.foundNewest || anchor <= previousAnchor) break;
 +    }
    }
  
    start(): void {
-@@ -163,6 +394,23 @@ export class ZulipReceiver {
+@@ -163,6 +419,23 @@ export class ZulipReceiver {
    }
  
    private async run(signal: AbortSignal): Promise<void> {
@@ -669,7 +694,7 @@ index f661be3..877dc8d 100644
      let queueId: string | null = null;
      let lastEventId = -1;
      let failureStreak = 0;
-@@ -178,11 +426,57 @@ export class ZulipReceiver {
+@@ -178,11 +451,57 @@ export class ZulipReceiver {
            if (signal.aborted) return;
            queueId = registered.queueId;
            lastEventId = registered.lastEventId;
@@ -728,7 +753,7 @@ index f661be3..877dc8d 100644
  
          for (const event of events) {
            if (signal.aborted) return;
-@@ -216,6 +510,13 @@ export class ZulipReceiver {
+@@ -216,6 +535,13 @@ export class ZulipReceiver {
                  "Zulip message dispatch failed; advancing event cursor past poison event",
                );
              }
@@ -742,7 +767,7 @@ index f661be3..877dc8d 100644
            } else if (event.type === "update_message") {
              try {
                await this.handleUpdateMessage(event, signal);
-@@ -243,11 +544,15 @@ export class ZulipReceiver {
+@@ -243,11 +569,15 @@ export class ZulipReceiver {
                  "Zulip edited-mention dispatch failed; advancing event cursor past poison event",
                );
              }
@@ -758,7 +783,7 @@ index f661be3..877dc8d 100644
          // Reset backoff only after the entire event batch has been processed.
          failureStreak = 0;
        } catch (error) {
-@@ -256,6 +561,9 @@ export class ZulipReceiver {
+@@ -256,6 +586,9 @@ export class ZulipReceiver {
            if (error.code === "BAD_EVENT_QUEUE_ID") {
              queueId = null;
              badQueueStreak = Math.min(badQueueStreak + 1, 8);
@@ -768,7 +793,7 @@ index f661be3..877dc8d 100644
              if (badQueueStreak > 1) {
                const delayMs = Math.min(
                  ZULIP_RECEIVER_MAX_BACKOFF_MS,
-@@ -270,6 +578,9 @@ export class ZulipReceiver {
+@@ -270,6 +603,9 @@ export class ZulipReceiver {
              continue;
            }
            if (error.status === 401 || error.status === 403) {
@@ -778,7 +803,7 @@ index f661be3..877dc8d 100644
              await this.onFatalError?.(
                error.status,
                redactSensitiveText(error.message),
-@@ -277,6 +588,9 @@ export class ZulipReceiver {
+@@ -277,6 +613,9 @@ export class ZulipReceiver {
              return;
            }
            failureStreak = Math.min(failureStreak + 1, 8);
@@ -788,7 +813,7 @@ index f661be3..877dc8d 100644
            const delayMs = error.retryAfterSeconds
              ? error.retryAfterSeconds * 1_000
              : Math.min(
-@@ -297,6 +611,11 @@ export class ZulipReceiver {
+@@ -297,6 +636,11 @@ export class ZulipReceiver {
          }
  
          failureStreak = Math.min(failureStreak + 1, 8);

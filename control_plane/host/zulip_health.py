@@ -138,25 +138,48 @@ def evaluate_zulip_receiver_health(
         last_err = health.get("lastPollError")
         suffix = f" ({last_err})" if last_err else ""
         return False, f"event poll stale (lastPollOkAt={last_ok}){suffix}"
-    last_ok_raw = health.get("lastPollOkAt")
-    if isinstance(last_ok_raw, str) and last_ok_raw.strip():
-        try:
-            parsed = dt.datetime.fromisoformat(last_ok_raw.replace("Z", "+00:00"))
-            age_s = (
-                dt.datetime.now(dt.UTC) - parsed.astimezone(dt.UTC)
-            ).total_seconds()
-            if age_s > max_poll_age_seconds:
-                return (
-                    False,
-                    f"event poll stale ({int(age_s)}s since lastPollOkAt)",
-                )
-        except ValueError:
-            return False, f"event poll timestamp unreadable ({last_ok_raw})"
     failures = health.get("consecutiveFailures")
     last_err = health.get("lastPollError")
+    last_ok_raw = health.get("lastPollOkAt")
+    queue_reg_raw = health.get("queueRegisteredAt")
+    candidate_times: list[dt.datetime] = []
+    for raw in (last_ok_raw, queue_reg_raw if not failures else None):
+        if isinstance(raw, str) and raw.strip():
+            try:
+                candidate_times.append(
+                    dt.datetime.fromisoformat(raw.replace("Z", "+00:00")).astimezone(
+                        dt.UTC
+                    )
+                )
+            except ValueError:
+                return False, f"event poll timestamp unreadable ({raw})"
+    if candidate_times:
+        newest = max(candidate_times)
+        age_s = (dt.datetime.now(dt.UTC) - newest).total_seconds()
+        if age_s > max_poll_age_seconds:
+            return (
+                False,
+                f"event poll stale ({int(age_s)}s since lastPollOkAt)",
+            )
     if isinstance(failures, int) and failures >= 3 and last_err:
         return False, f"event poll failing ({failures}x): {last_err}"
     return True, ""
+
+
+def check_zulip_receiver_health(
+    profile_id: str, label: str, status: str, endpoint: dict[str, Any]
+) -> CheckResult | None:
+    """Return a failing CheckResult when a Zulip endpoint receiver is stale."""
+    poll_ok, poll_detail = evaluate_zulip_receiver_health(endpoint)
+    if poll_ok:
+        return None
+    return CheckResult(
+        f"zulip:{profile_id}",
+        label,
+        False,
+        f"status={status}, {poll_detail}",
+        "Restart Paperclip or inspect Zulip event queue connectivity.",
+    )
 
 
 def doctor_zulip_profiles(config: HostConfig) -> list[CheckResult]:

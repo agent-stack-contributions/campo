@@ -13,6 +13,7 @@ from control_plane.clients.paperclip import Call, paperclip_owner
 from control_plane.common.constants import CheckResult
 from control_plane.host.paperclip_tools import check_env_file_key, read_env_file_value
 from control_plane.host.zulip import ZulipConfig, resolve_paperclip_agent_mentions
+from control_plane.host.zulip_activation import activate_zulip_endpoints
 
 if TYPE_CHECKING:
     from control_plane.host.config import HermesProfile, HostConfig
@@ -292,6 +293,7 @@ def sync_host_zulip_if_configured(config: HostConfig) -> list[dict[str, Any]]:
         origin, email, password, public_origin=config.paperclip.public_url
     )
     synced = sync_zulip_endpoints(config, call)
+    activate_zulip_endpoints(call, synced, operator_email=email)
     for item in synced:
         print(
             f"Paperclip Zulip endpoint {item['profile']}: "
@@ -366,17 +368,10 @@ def _evaluate_endpoint_check(
             else "Inspect endpoint health in Paperclip and re-run `campo host apply`."
         )
         return CheckResult(f"zulip:{profile.id}", label, False, f"status={status}", fix)
-    from control_plane.host.zulip_health import evaluate_zulip_receiver_health
+    from control_plane.host.zulip_health import check_zulip_receiver_health
 
-    poll_ok, poll_detail = evaluate_zulip_receiver_health(endpoint)
-    if not poll_ok:
-        return CheckResult(
-            f"zulip:{profile.id}",
-            label,
-            False,
-            f"status={status}, {poll_detail}",
-            "Restart Paperclip or inspect Zulip event queue connectivity.",
-        )
+    if poll_check := check_zulip_receiver_health(profile.id, label, status, endpoint):
+        return poll_check
     if profile.zulip is None:
         return CheckResult(f"zulip:{profile.id}", label, True, f"status={status}", "")
     expected_mentions, expected_handoffs, expected_window_s = (
