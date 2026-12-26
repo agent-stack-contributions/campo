@@ -14,7 +14,7 @@ owner alone can waive it.
 
 ## Status
 
-In Campo's `reporting-line` Paperclip image built with this change, every `hermes_local`
+In the Campo `reporting-line` Paperclip image built with this change, every `hermes_local`
 run and connection test fails with `hermes_local_refused`. The Hermes version makes no
 difference. Your agents keep failing until you move them.
 
