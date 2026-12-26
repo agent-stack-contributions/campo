@@ -64,6 +64,22 @@ def inputs(lab: "Sandbox", target: dict[str, Any]) -> Path | None:
     return archive
 
 
+def prepare_update(
+    lab: "Sandbox", target: dict[str, Any], journal: dict[str, Any]
+) -> None:
+    """Stage release inputs before stopping the sandbox or retiring its Runner."""
+    old = lab.read()
+    if journal["mode"] == "upgrade":
+        archive = inputs(lab, target)
+        if archive:
+            journal["bundle"] = str(archive)
+    else:
+        lab.boot(old)
+        # Ubuntu's unattended upgrades can delay shutdown past the snapshot timeout.
+        # A timeout here leaves the old mount in place. Rehearse detach with the
+        # update service enabled, after any active package updates finish.
+
+
 def build_bundle(lab: "Sandbox", revision: str, archive: Path) -> None:
     root = Path(mkdtemp(prefix="build-", dir=lab.state.parent))
     builder = SandboxVM(lab.lima, root, "builder", lima_home=root / "vm")

@@ -229,20 +229,7 @@ def delete_old_snapshot(lab: "Sandbox", value: str) -> None:
             raise RuntimeError(detail.strip() or str(error)) from error
 
 
-def prepare_update(
-    lab: "Sandbox", target: dict[str, Any], journal: dict[str, Any]
-) -> None:
-    """Stage release inputs before stopping the sandbox or retiring its Runner."""
-    old = lab.read()
-    if journal["mode"] == "upgrade":
-        archive = upgrade.inputs(lab, target)
-        if archive:
-            journal["bundle"] = str(archive)
-    else:
-        lab.boot(old)
-        # Ubuntu's unattended upgrades can delay shutdown past the snapshot timeout.
-        # A timeout here leaves the old mount in place. Rehearse detach with the
-        # update service enabled, after any active package updates finish.
+prepare_update = upgrade.prepare_update
 
 
 def snapshot_before_update(
