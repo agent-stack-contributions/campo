@@ -90,3 +90,55 @@ def test_upgrade_passes_when_the_estimate_fits_and_then_builds(monkeypatch, tmp_
         "preflight",
     ]
     assert lab.df_calls[0][1]["capture"] is True
+
+
+def cache_archive(tmp_path, size=1024):
+    directory = tmp_path / "bundles"
+    directory.mkdir()
+    archive = directory / "fingerprint.tar"
+    archive.write_bytes(b"x" * size)
+    return archive
+
+
+def test_upgrade_refuses_cached_archive_before_uploading(monkeypatch, tmp_path):
+    size = 1024
+    archive = cache_archive(tmp_path, size)
+    required = bundle.prebuild_required_space(size)
+    # This free space would pass the post-upload check (size + 2 GiB) but
+    # not the pre-upload check, which must also reserve the archive itself.
+    assert required - 1 >= bundle.required_space(size)
+    lab = prepare(monkeypatch, tmp_path, required - 1)
+
+    def unexpected_build(*_args):
+        raise AssertionError("a cached archive must not trigger the builder")
+
+    monkeypatch.setattr(upgrade, "build_bundle", unexpected_build)
+    with pytest.raises(RuntimeError, match="Not enough free disk space") as error:
+        upgrade.inputs(lab, {"revision": "target"})
+
+    assert f"{required:,} bytes are needed" in str(error.value)
+    assert lab.calls == ["boot", "stage", "reuse-inputs", "df"]
+    assert archive.read_bytes() == b"x" * size
+
+
+def test_upgrade_passes_cached_archive_when_prebuild_space_fits(monkeypatch, tmp_path):
+    size = 1024
+    archive = cache_archive(tmp_path, size)
+    lab = prepare(monkeypatch, tmp_path, bundle.prebuild_required_space(size))
+
+    def unexpected_build(*_args):
+        raise AssertionError("a cached archive must not trigger the builder")
+
+    monkeypatch.setattr(upgrade, "build_bundle", unexpected_build)
+    result = upgrade.inputs(lab, {"revision": "target"})
+
+    assert result == archive
+    assert lab.calls == [
+        "boot",
+        "stage",
+        "reuse-inputs",
+        "df",
+        "upload",
+        "preflight",
+    ]
+    assert lab.df_calls[0][1]["capture"] is True

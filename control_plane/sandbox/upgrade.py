@@ -36,7 +36,7 @@ def inputs(lab: "Sandbox", target: dict[str, Any]) -> Path | None:
         # Refuse before the disposable builder starts. A cached archive gives
         # the exact size; otherwise use the rounded INT-029 estimate.
         required = (
-            bundle.required_space(archive.stat().st_size)
+            bundle.prebuild_required_space(archive.stat().st_size)
             if archive.is_file()
             else bundle.prebuild_required_space(bundle.PREBUILD_DOWNLOAD)
         )
