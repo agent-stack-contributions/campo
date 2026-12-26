@@ -180,8 +180,9 @@ git_provider:
 #   # env_file: ~/.config/campo/delivery.env
 #   # output_dir: ~/.local/state/campo/hosts/dev-vm/web
 
-# Dynamic hiring slots: enabled automatically with 2 isolated worker slots on
-# container-mode hosts (set enabled: false to opt out). Slots stay least-privilege
+# Dynamic hiring slots (container-mode hosts only): off by default because Paperclip
+# currently rejects the generated hire-policy.json, so hiring doesn't work yet.
+# enabled: true provisions 2 isolated worker slots. Slots stay least-privilege
 # with no PAPERCLIP_API_KEY or GitHub token mounted by default.
 # hiring:
 #   enabled: true

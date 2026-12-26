@@ -1,5 +1,6 @@
 """The operator-facing sandbox YAML and its canonical, non-secret values."""
 
+import difflib
 import json
 import re
 from collections.abc import Callable
@@ -471,6 +472,17 @@ def export(state: dict[str, Any]) -> dict[str, Any]:
 def document(value: dict[str, Any] | list[dict[str, Any]]) -> str:
     # JSON is a YAML subset; quote strings without interpolating operator inputs.
     return json.dumps(value, indent=2) + "\n"
+
+
+def difference(before: dict[str, Any] | None, after: dict[str, Any]) -> str:
+    return "".join(
+        difflib.unified_diff(
+            document(before).splitlines(True) if before is not None else [],
+            document(after).splitlines(True),
+            fromfile="applied",
+            tofile="proposed",
+        )
+    )
 
 
 def atomic_json(path: Path, value: dict[str, Any] | list[dict[str, Any]]) -> None:

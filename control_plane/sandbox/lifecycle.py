@@ -1,6 +1,5 @@
 """Journal sandbox changes independently of the VM and its last applied record."""
 
-import difflib
 import json
 import re
 import subprocess
@@ -64,7 +63,8 @@ def sandbox_settings(lab: "Sandbox", file: Path) -> dict[str, Any]:
     )
 
 
-def review(lab: "Sandbox", file: Path | None) -> None:
+def review(lab: "Sandbox", file: Path | None, revision: str | None = None) -> None:
+    """Show applied settings or a diff. `revision` replaces the one from the file."""
     if file is None:
         if not lab.state.exists():
             raise RuntimeError(
@@ -72,18 +72,11 @@ def review(lab: "Sandbox", file: Path | None) -> None:
             )
         print(settings.document(settings.export(lab.read())), end="")
         return
-    before = (
-        settings.document(settings.applied(lab.read())) if lab.state.exists() else ""
-    )
-    after = settings.document(sandbox_settings(lab, file))
-    delta = "".join(
-        difflib.unified_diff(
-            before.splitlines(True),
-            after.splitlines(True),
-            fromfile="applied",
-            tofile="proposed",
-        )
-    )
+    before = settings.applied(lab.read()) if lab.state.exists() else None
+    proposed = sandbox_settings(lab, file)
+    if revision:
+        proposed["revision"] = settings.revision(revision)
+    delta = settings.difference(before, proposed)
     print(
         delta or "No YAML settings changed (apply also checks the private key file).",
         end="" if delta else "\n",
