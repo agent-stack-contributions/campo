@@ -115,6 +115,9 @@ The command runs one test process per processor, and each can need 3 GB of memor
 more, because some Paperclip tests depend on short time limits. The output names every
 repeat. An error in a patch fails both times.
 
+One chat test file runs in four parts. At the end, the command checks that the passed
+tests of all parts add up to every test in that file.
+
 The `paperclip-patches` workflow runs the same command on pull requests that change these
 files.
 
