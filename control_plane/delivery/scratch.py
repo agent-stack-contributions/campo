@@ -29,9 +29,8 @@ from control_plane.delivery.scratch_config import (
 Fetch = Callable[[str], Any]
 
 IN_USE = ".campo-in-use"
-# Only a name tying a copy to one PR may be swept; widening would guess
-# which untied directories are safe. Re-run
-# test_pull_number_only_accepts_pr_names before changing it.
+# Only a name tying a copy to one PR may be swept; widening would guess.
+# Re-run test_pull_number_only_accepts_pr_names before changing it.
 NAME = re.compile(r"pr-([0-9]+)(?:-[A-Za-z0-9._-]+)?\Z")
 
 
@@ -65,10 +64,8 @@ def pull_number(name: str) -> int | None:
 def _git(path: Path, *args: str) -> subprocess.CompletedProcess[str] | None:
     """Run one fixed git command, None when it cannot run at all.
 
-    Run _config_audit first: -c overrides, a fresh token-free env and
-    a 10s timeout do not stop copy-controlled programs. timeout=10
-    bounds one local git call; on expiry it is caught as None,
-    keeping the copy. Re-run real-git tests before changing it.
+    Run _config_audit first: overrides, a token-free env and the 10s
+    timeout do not stop copy-controlled programs; expiry keeps the copy.
     """
     git = shutil.which("git")
     if git is None:
@@ -188,8 +185,14 @@ def _published_shas(
     return published, None
 
 
-def _check_one_ref(path: Path, refname: str, published: list[str]) -> str | None:
+def _check_one_ref(
+    path: Path, refname: str, objecttype: str, published: list[str]
+) -> str | None:
     """Why one local ref is unpublished, or None when published."""
+    if objecttype != "commit":
+        # Non-commit objects (annotated tags) hold unpublished data
+        # even when the peeled commit is published.
+        return f"{refname} is a {objecttype}, not a commit, so it is unproven"
     resolved = _git(path, "rev-parse", "--verify", "-q", f"{refname}^{{commit}}")
     if resolved is None:
         return f"git rev-parse could not run for {refname}, so it is unproven"
@@ -205,8 +208,7 @@ def _check_head(path: Path, published: list[str]) -> str | None:
         return "git rev-parse could not run, so HEAD is unproven"
     if done.returncode == 0:
         return _published(path, done.stdout.strip(), published)
-    # A symbolic HEAD that does not resolve yet is an unborn branch: no
-    # commit exists there. Anything else failing to resolve is doubt.
+    # Unborn symbolic HEAD has no commit; other failures are doubt.
     sym = _git(path, "symbolic-ref", "-q", "HEAD")
     if sym is None or sym.returncode != 0:
         return "HEAD could not be resolved or proven published"
@@ -215,18 +217,16 @@ def _check_head(path: Path, published: list[str]) -> str | None:
 
 def _check_refs(path: Path, published: list[str]) -> str | None:
     """Why any local ref or HEAD is unpublished (all non-remote refs)."""
-
-    done = _git(path, "for-each-ref", "--format=%(refname)")
-    if done is None:
-        return "git for-each-ref could not run, so local refs are unproven"
-    if done.returncode != 0:
-        return "git for-each-ref failed, so local refs are unproven"
+    done = _git(path, "for-each-ref", "--format=%(refname) %(objecttype)")
+    if done is None or done.returncode != 0:
+        return "git for-each-ref could not prove local refs, so they are unproven"
     for line in done.stdout.splitlines():
-        refname = line.strip()
-        if refname and not refname.startswith("refs/remotes/"):
-            reason = _check_one_ref(path, refname, published)
-            if reason:
-                return reason
+        parts = line.split()
+        if len(parts) != 2 or parts[0].startswith("refs/remotes/"):
+            continue
+        reason = _check_one_ref(path, parts[0], parts[1], published)
+        if reason:
+            return reason
     return _check_head(path, published)
 
 
@@ -278,9 +278,9 @@ def _check_checkout(path: Path, head_sha: str | None) -> str | None:
 def _find_checkouts(root: Path) -> tuple[list[Path], bool, bool]:
     """Every checkout under `root`, without following symlinks.
 
-    Returns (checkouts, any ``.git`` entry is a symlink, traversal
-    error). Neither ``.git`` interiors nor bare repos are descended
-    into; a traversal error fails closed, keeping the copy.
+    Returns (checkouts, symlinked ``.git``, traversal error); neither
+    ``.git`` interiors nor bare repos are descended into, and a
+    traversal error fails closed, keeping the copy.
     """
     checkouts: list[Path] = []
     symlinked_git = False

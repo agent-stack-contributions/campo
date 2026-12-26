@@ -164,22 +164,6 @@ def _audit_config_file(path: Path) -> str | None:
     return None
 
 
-def _gitdir_from_file(entry: Path, path: Path) -> Path | None:
-    """Gitdir named by a ``.git`` file, or None when unproven."""
-    try:
-        first = entry.read_text(encoding="utf-8").split("\n")[0]
-    except (OSError, UnicodeDecodeError, IndexError):
-        return None
-    if not first.startswith("gitdir:"):
-        return None
-    gitdir = Path(first[len("gitdir:") :].strip())
-    if not gitdir.is_absolute():
-        gitdir = path / gitdir
-    if (gitdir / "commondir").exists():
-        return None
-    return gitdir
-
-
 def _gitdir_and_common(path: Path) -> tuple[Path, Path] | None:
     """(gitdir, common dir) for a checkout, or None when unproven.
 
@@ -187,17 +171,23 @@ def _gitdir_and_common(path: Path) -> tuple[Path, Path] | None:
     the common directory while a .git-only audit would miss it.
     Auditing a commondir's target correctly is not worth the risk,
     so every commondir (bare, .git directory, or .git file) fails.
+    A ``.git`` file also keeps the copy: gitdir spelling (trailing
+    spaces, relative forms) is not something an audit can safely
+    reproduce, and linked worktrees and submodules use them too.
+    A bare-shaped path that also has a ``.git`` entry keeps it too:
+    git uses ``.git`` while a bare-first audit would use the path's
+    own config, and the audit and git must never disagree.
     """
-    if _is_bare_candidate(path):
-        return None if (path / "commondir").exists() else (path, path)
     entry = path / ".git"
-    if entry.is_symlink():
+    try:
+        if entry.is_symlink() or entry.is_file():
+            return None
+    except OSError:
         return None
+    if _is_bare_candidate(path):
+        return None if entry.exists() or (path / "commondir").exists() else (path, path)
     if entry.is_dir():
         return None if (entry / "commondir").exists() else (entry, entry)
-    if entry.is_file():
-        gitdir = _gitdir_from_file(entry, path)
-        return None if gitdir is None else (gitdir, gitdir)
     return None
 
 
