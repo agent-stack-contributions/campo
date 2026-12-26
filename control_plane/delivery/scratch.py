@@ -355,6 +355,10 @@ def sweep(
     """
     if root.is_symlink() or not root.is_dir():
         raise ValueError(f"scratch root {root} is not a directory")
+    # Resolve once: a relative root would make the config audit's
+    # --file paths relative to its neutral cwd and fail safe on
+    # every copy, so the CLI would remove nothing.
+    root = root.resolve()
     wanted = None if numbers is None else set(numbers)
     resolved_root = root.resolve()
     outcomes: list[Outcome] = []

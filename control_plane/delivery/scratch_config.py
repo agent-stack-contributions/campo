@@ -27,8 +27,14 @@ def _run_git(
     env: dict[str, str],
     target: list[str],
     args: tuple[str, ...],
+    cwd: Path | None = None,
 ) -> subprocess.CompletedProcess[str] | None:
-    """One git invocation with `target` (--git-dir/--work-tree) set."""
+    """One git invocation with `target` (--git-dir/--work-tree) set.
+
+    `cwd` is the audited checkout, so work-tree commands (ls-files,
+    status) see the whole checkout, not just a subdirectory of the
+    caller's working directory.
+    """
     try:
         return subprocess.run(  # noqa: S603 -- fixed git command on a local path
             [
@@ -53,6 +59,7 @@ def _run_git(
             capture_output=True,
             text=True,
             env=env,
+            cwd=cwd,
             # 10s: see _git docstring; on expiry the copy is kept.
             timeout=10,
             check=False,
@@ -75,7 +82,10 @@ def _git(path: Path, *args: str) -> subprocess.CompletedProcess[str] | None:
     than the one audited and could run copy-controlled programs.
     When the audited layout cannot be located, return None so the
     caller keeps the copy. Bare-ness is probed with --git-dir alone:
-    passing --work-tree would mask core.bare=true.
+    passing --work-tree would mask core.bare=true. Every call runs
+    with cwd set to the audited checkout: without it, git would run
+    in the caller's directory and work-tree listings would be
+    limited to a subdirectory of the copy.
     """
     git = shutil.which("git")
     if git is None:
@@ -95,7 +105,11 @@ def _git(path: Path, *args: str) -> subprocess.CompletedProcess[str] | None:
         "LC_ALL": "C",
     }
     probe = _run_git(
-        git, env, ["--git-dir", str(gitdir)], ("rev-parse", "--is-bare-repository")
+        git,
+        env,
+        ["--git-dir", str(gitdir)],
+        ("rev-parse", "--is-bare-repository"),
+        cwd=path,
     )
     if probe is None or probe.returncode != 0:
         return None
@@ -104,7 +118,7 @@ def _git(path: Path, *args: str) -> subprocess.CompletedProcess[str] | None:
         target += ["--work-tree", str(path)]
     elif probe.stdout.strip() != "true":
         return None
-    return _run_git(git, env, target, args)
+    return _run_git(git, env, target, args, cwd=path)
 
 
 def _git_lines(output: str) -> list[str]:
