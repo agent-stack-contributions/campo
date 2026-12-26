@@ -250,3 +250,20 @@ def test_paperclip_mcp_version_parity_lockfile_integrity_and_digest_isolation(
         name for name, value in digests(image_root).items() if baseline[name] != value
     }
     assert changed == {"hermes-managed"}
+
+
+def test_dockerfile_galaxy_versions_match_requirements_yml():
+    """requirements.yml pins commits; the comment after each one names the release."""
+    requirements = (ROOT / "requirements.yml").read_text()
+    collections = yaml.safe_load(requirements)["collections"]
+    dockerfile = (ROOT / "components/build/check.Dockerfile").read_text()
+    fetched = dict(re.findall(r"^    fetch community-(\S+) (\S+) ", dockerfile, re.M))
+    pinned = {}
+    for item in collections:
+        assert re.fullmatch(r"[0-9a-f]{40}", item["version"])
+        release = re.search(rf"{item['version']} # (\S+)$", requirements, re.M)
+        assert release, f"name the release of {item['name']} after its commit"
+        project = item["name"].rsplit("/community.", 1)[1].removesuffix(".git")
+        pinned[project] = release[1]
+    # The published collection carries a major-version suffix its repository lacks.
+    assert {re.sub(r"_v\d+$", "", name): v for name, v in fetched.items()} == pinned
