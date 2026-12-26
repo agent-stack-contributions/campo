@@ -14,7 +14,7 @@ It picks up an issue when either rule holds.
 
 - **Maintainer issue.** The author, everyone who edited the body and everyone who
   renamed the title are on the maintainer list.
-- **Labelled issue.** It carries the approval label, a maintainer applied it last.
+- **Labeled issue.** It carries the approval label, a maintainer applied it last.
   Neither title nor body changed at or after that moment. A change by
   anyone else must also be at least `quiet_hours` older than the label.
 
@@ -90,7 +90,7 @@ it, issues older than seven days in the record get a second task.
 
 ## Owner checklist for Phase 1
 
-These are the owner's jobs. All are open. "Unverified" marks behaviour nobody has
+These are the owner's jobs. All are open. "Unverified" marks behavior nobody has
 checked against the real service.
 
 - [ ] Create one approval label. No issue form may set it. Unverified: a form's own
@@ -98,7 +98,7 @@ checked against the real service.
 - [ ] Give triage rights to maintainers and nobody else. Unverified: GitHub drops labels that
       users without push access set through the API. The API description says so.
 - [ ] Collect each maintainer's numeric user ID for `maintainer_ids`.
-- [ ] Keep field filing accounts off that list. No maintainer authorises field filing
+- [ ] Keep field filing accounts off that list. No maintainer authorizes field filing
       with their own account.
 - [ ] Create an Issues token for the filter with read access, stored on the host and nowhere else.
       Unverified: how a fine-grained token behaves with this query.
