@@ -1,16 +1,7 @@
 # Move from `hermes_local` to `hermes_gateway`
 
-**SmartSeer deployment hold.** Don't deploy the Campo Paperclip image that refuses
-`hermes_local` to the SmartSeer host yet. First, both of these must happen:
-
-1. All nine identities, the three leads included, each finish a run on `hermes_gateway`
-   on that host.
-2. The `hermes_gateway` audit passes. It ran and **didn't** pass, because credential
-   isolation failed.
-
-Until then they keep their per-run gateway workaround. No Campo task deploys to their
-host or asks them to upgrade. People follow this hold. This isn't a technical lock. The
-owner alone can waive it.
+This note is for older or external configurations that still set an agent's adapter type
+to `hermes_local`.
 
 ## Status
 
