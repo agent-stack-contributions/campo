@@ -154,3 +154,73 @@ def test_direct_start_ignores_old_stop_and_warns_without_paperclip_env(
         )
     finally:
         server.shutdown()
+
+
+def test_stale_resume_before_pause_ignored_and_stop_advances_cursor(
+    tmp_path: Path,
+) -> None:
+    fake = _FakeServices(
+        [
+            {
+                "action": "next_speaker",
+                "speaker_ranking": ["chief", "arch"],
+                "private_nudge": "Continue.",
+                "visible_steering": None,
+                "reasoning": "ok",
+            }
+        ]
+    )
+    server, port = fake.start_server()
+    try:
+        runner, store = _make_runner(tmp_path, port)
+        assert runner.poll_once(["strategy"]) == []
+        # Create a paused discussion whose last_message_id is ahead of a stale resume.
+        did = "paused-1"
+        store.save_state(
+            did,
+            {
+                "discussion_id": did,
+                "stream": "strategy",
+                "topic": "Paused Topic",
+                "opening_prompt": "Test",
+                "spec": {
+                    "mode": "explore",
+                    "participants": ["chief", "arch"],
+                    "min_rounds": 1,
+                    "max_turns": 5,
+                    "round_one_timeout_seconds": 10,
+                    "synthesizer": "chief",
+                    "issue_ref": None,
+                },
+                "phase": "paused",
+                "completed_rounds": 1,
+                "completed_turns": 2,
+                "last_speaker": "arch",
+                "last_message_id": 500,
+                "transcript": [],
+                "created_at": "2026-12-26T00:00:00+00:00",
+            },
+        )
+        watcher = store.load_watcher_state()
+        watcher["topics"]["strategy::Paused Topic"] = did
+        watcher["stream_cursors"]["strategy"] = 100
+        store.save_watcher_state(watcher)
+
+        # Older resume (id < 500) must NOT unpause the discussion.
+        fake.add_message(
+            "stefan@example.com", "Stefan", "strategy", "Paused Topic", "resume"
+        )
+        assert runner.poll_once(["strategy"]) == []
+        assert store.load_state(did)["phase"] == "paused"
+
+        # Newer stop (id > 500) stops it and advances last_message_id.
+        fake._next_msg_id = 510
+        stop_id = fake.add_message(
+            "stefan@example.com", "Stefan", "strategy", "Paused Topic", "stop"
+        )
+        updated = runner.poll_once(["strategy"])
+        assert len(updated) == 1
+        assert updated[0]["phase"] == "stopped"
+        assert store.load_state(did)["last_message_id"] == stop_id
+    finally:
+        server.shutdown()

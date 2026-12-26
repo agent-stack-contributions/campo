@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import urllib.error
 import urllib.request
 from typing import TYPE_CHECKING, Any
@@ -26,7 +27,19 @@ def _probe_http(url: str, *, host_header: str | None = None) -> tuple[bool, str]
     req = urllib.request.Request(url, headers=headers, method="GET")  # noqa: S310 -- configured loopback/internal URL
     try:
         with urllib.request.urlopen(req, timeout=PROBE_TIMEOUT_SECONDS) as resp:  # noqa: S310 -- configured loopback/internal URL
-            return resp.status == 200, f"HTTP {resp.status}"
+            body = resp.read().decode("utf-8", errors="replace")
+            if resp.status != 200:
+                return False, f"HTTP {resp.status}"
+            try:
+                parsed = json.loads(body)
+            except ValueError:
+                return (
+                    False,
+                    "HTTP 200 non-JSON response (possible SSO login page)",
+                )
+            if not isinstance(parsed, dict) or parsed.get("result") != "success":
+                return False, "HTTP 200 unexpected Zulip server_settings payload"
+            return True, "HTTP 200 (Zulip API ok)"
     except (urllib.error.URLError, OSError) as exc:
         return False, str(exc)
 

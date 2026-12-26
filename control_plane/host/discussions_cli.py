@@ -252,13 +252,25 @@ def _cmd_replay(args: argparse.Namespace) -> int:
     mod_cfg = manifest["moderator"]
     base_url = args.moderator_url or str(mod_cfg["base_url"])
     model = args.moderator_model or str(mod_cfg["model"])
-    env_key = args.moderator_key_env or str(mod_cfg["env_key"])
-    replay_env_file = (
-        None
-        if args.moderator_url
-        else (str(mod_cfg["env_file"]) if mod_cfg.get("env_file") is not None else None)
-    )
-    api_key = _resolve_moderator_key(replay_env_file, env_key)
+    if args.moderator_key_env:
+        # An explicit --moderator-key-env always reads from the environment and
+        # fails closed when empty instead of reading the host env file.
+        api_key = os.environ.get(args.moderator_key_env, "").strip()
+        if not api_key:
+            raise ValueError(
+                f"missing moderator credential in environment variable "
+                f"{args.moderator_key_env!r}"
+            )
+    elif args.moderator_url:
+        # Never forward the live moderator's credential to an alternate URL
+        # when the caller did not specify --moderator-key-env.
+        api_key = ""
+    else:
+        raw_env = mod_cfg.get("env_file")
+        api_key = _resolve_moderator_key(
+            str(raw_env) if raw_env is not None else None,
+            str(mod_cfg["env_key"]),
+        )
     moderator = OpenAICompatModerator(
         base_url=base_url,
         api_key=api_key,

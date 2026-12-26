@@ -38,6 +38,24 @@ OVERRIDE_MESSAGES: dict[str, tuple[str, str]] = {
 }
 
 
+def build_initial_state(spec: RoundtableSpec, meta: dict[str, Any]) -> dict[str, Any]:
+    """Construct the initial `state.json` snapshot for a new roundtable."""
+    return {
+        "discussion_id": meta["discussion_id"],
+        "stream": meta["stream"],
+        "topic": meta["topic"],
+        "opening_prompt": meta["opening_prompt"],
+        "spec": serialize_spec(spec),
+        "phase": "round_one",
+        "completed_rounds": 0,
+        "completed_turns": 0,
+        "last_speaker": None,
+        "last_message_id": meta.get("trigger_message_id") or 0,
+        "transcript": [],
+        "created_at": meta["created_at"],
+    }
+
+
 def _fallback_synthesis() -> str:
     return (
         "1. **Agreed direction**\nIncomplete — synthesis run returned no text.\n\n"

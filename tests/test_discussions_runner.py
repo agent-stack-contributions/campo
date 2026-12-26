@@ -411,3 +411,47 @@ def test_watch_seeds_cursor_and_human_pause_resume_wrap_up(tmp_path: Path) -> No
         assert resumed[0]["last_message_id"] > 0
     finally:
         server.shutdown()
+
+
+def test_wrap_up_followed_by_stop_halts_without_synthesis(tmp_path: Path) -> None:
+    fake = _FakeServices(
+        [
+            {
+                "action": "next_speaker",
+                "speaker_ranking": ["chief", "arch"],
+                "private_nudge": "Keep going.",
+                "visible_steering": None,
+                "reasoning": "continue",
+            }
+        ]
+    )
+    server, port = fake.start_server()
+    try:
+        runner, store = _make_runner(tmp_path, port)
+        assert runner.poll_once(["strategy"]) == []
+        fake.queued_human_messages.append(("strategy", "Stop After Wrap", "pause"))
+        fake.add_message(
+            "stefan@example.com",
+            "Stefan",
+            "strategy",
+            "Stop After Wrap",
+            "[roundtable mode=explore min_rounds=2 max_turns=6 issue=SIM-8] Test stop",
+        )
+        paused = runner.poll_once(["strategy"])
+        assert paused[0]["phase"] == "paused"
+        did = paused[0]["discussion_id"]
+
+        fake.add_message(
+            "stefan@example.com", "Stefan", "strategy", "Stop After Wrap", "wrap up"
+        )
+        fake.add_message(
+            "stefan@example.com", "Stefan", "strategy", "Stop After Wrap", "stop"
+        )
+        result = runner.poll_once(["strategy"])
+        assert len(result) == 1
+        assert result[0]["phase"] == "stopped"
+        assert store.load_state(did)["phase"] == "stopped"
+        assert not any("synthesis" in p["session_id"] for p in fake.hermes_prompts)
+        assert fake.paperclip_comments == []
+    finally:
+        server.shutdown()

@@ -248,6 +248,190 @@ def test_discussions_cli_fails_closed_on_missing_moderator_env_key(
         )
 
 
+def test_cmd_replay_key_env_and_alternate_url_isolation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import argparse
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from control_plane.discussions.store import DiscussionStore
+    from control_plane.host.discussions_cli import _cmd_replay
+
+    seen_auth: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, fmt: str, *args: object) -> None:
+            return
+
+        def do_POST(self) -> None:
+            seen_auth.append(self.headers.get("Authorization", ""))
+            raw = json.dumps(
+                {
+                    "choices": [
+                        {
+                            "message": {
+                                "content": json.dumps(
+                                    {
+                                        "action": "next_speaker",
+                                        "speaker_ranking": ["lead", "arch"],
+                                        "private_nudge": "n",
+                                        "visible_steering": None,
+                                        "reasoning": "r",
+                                    }
+                                )
+                            }
+                        }
+                    ]
+                }
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        cfg = _write_host_yaml(
+            tmp_path,
+            """  discussions:
+    enabled: true
+    moderator_model: fast-mod
+    streams: [strategy]
+    allowed_users: [owner@example.com]
+""",
+        )
+        config = load(cfg)
+        rt_path = Path(
+            render_all(config, systemd_dir=tmp_path / "units")["discussions_runtime"]
+        )
+        manifest = json.loads(rt_path.read_text(encoding="utf-8"))
+        store = DiscussionStore(Path(manifest["state_dir"]))
+        store.append_turn_log(
+            "d1",
+            {
+                "event": "moderator_decision",
+                "request": {
+                    "stream": "strategy",
+                    "topic": "T",
+                    "opening_prompt": "P",
+                    "spec": {
+                        "mode": "explore",
+                        "participants": ["lead", "arch"],
+                        "min_rounds": 1,
+                        "max_turns": 4,
+                        "round_one_timeout_seconds": 10,
+                        "synthesizer": "lead",
+                        "issue_ref": None,
+                    },
+                    "participants": [
+                        {
+                            "id": "lead",
+                            "name": "Miriam",
+                            "role": "lead",
+                            "zulip_email": "l@x",
+                        },
+                        {
+                            "id": "arch",
+                            "name": "Gideon",
+                            "role": "architecture",
+                            "zulip_email": "a@x",
+                        },
+                    ],
+                    "transcript": [],
+                    "completed_rounds": 1,
+                    "completed_turns": 2,
+                    "last_speaker": "lead",
+                },
+                "enforced_decision": {
+                    "action": "next_speaker",
+                    "speaker_ranking": ["arch", "lead"],
+                },
+            },
+        )
+        # Explicit --moderator-key-env missing in os.environ fails closed.
+        monkeypatch.delenv("ALT_MOD_KEY", raising=False)
+        with pytest.raises(ValueError, match="ALT_MOD_KEY"):
+            _cmd_replay(
+                argparse.Namespace(
+                    config=cfg,
+                    runtime=rt_path,
+                    discussion_id="d1",
+                    moderator_url=None,
+                    moderator_model=None,
+                    moderator_key_env="ALT_MOD_KEY",
+                )
+            )
+        # --moderator-url without --moderator-key-env must NOT send live API_SERVER_KEY.
+        monkeypatch.setenv("API_SERVER_KEY", "live-host-key")
+        assert (
+            _cmd_replay(
+                argparse.Namespace(
+                    config=cfg,
+                    runtime=rt_path,
+                    discussion_id="d1",
+                    moderator_url=f"http://127.0.0.1:{port}",
+                    moderator_model="alt-model",
+                    moderator_key_env=None,
+                )
+            )
+            == 0
+        )
+        assert seen_auth == [""]
+    finally:
+        server.shutdown()
+
+
+def test_doctor_discussions_rejects_http_200_html_login_page(tmp_path: Path) -> None:
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from control_plane.host.discussions_health import doctor_discussions
+
+    payloads = [
+        ("text/html", "<html><body>SSO Login</body></html>"),
+        ("application/json", json.dumps({"result": "success", "msg": ""})),
+    ]
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, fmt: str, *args: object) -> None:
+            return
+
+        def do_GET(self) -> None:
+            ctype, body = payloads.pop(0)
+            raw = body.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        cfg = _write_host_yaml(
+            tmp_path,
+            f"""  discussions:
+    enabled: true
+    moderator_model: fast-mod
+    zulip_api_url: http://127.0.0.1:{port}
+    streams: [strategy]
+""",
+        )
+        config = load(cfg)
+        first = next(c for c in doctor_discussions(config) if "zulip api" in c.check)
+        assert not first.ok
+        assert "non-JSON" in first.detail
+        second = next(c for c in doctor_discussions(config) if "zulip api" in c.check)
+        assert second.ok
+    finally:
+        server.shutdown()
+
+
 def test_discussions_requires_streams_and_supports_allowed_users_and_paperclip_env(
     tmp_path: Path,
 ) -> None:

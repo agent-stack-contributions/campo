@@ -22,13 +22,13 @@ from control_plane.discussions.prompts import (
     OVERRIDE_MESSAGES,
     _fallback_synthesis,
     build_decision_log,
+    build_initial_state,
     build_turn_log,
     deserialize_spec,
     deserialize_transcript,
     replay_discussion,
     round_one_prompt,
     round_two_prompt,
-    serialize_spec,
     serialize_transcript,
     synthesis_prompt,
 )
@@ -89,6 +89,17 @@ class RunnerOptions:
 
 def _utc_now() -> str:
     return datetime.now(UTC).isoformat()
+
+
+def _advance_cursor(state: dict[str, Any], message_id: int | None) -> None:
+    if message_id is not None:
+        state["last_message_id"] = max(
+            int(state.get("last_message_id") or 0), message_id
+        )
+
+
+def _state_ids(state: dict[str, Any]) -> tuple[str, str, str]:
+    return str(state["discussion_id"]), str(state["stream"]), str(state["topic"])
 
 
 class RoundtableRunner:
@@ -210,11 +221,7 @@ class RoundtableRunner:
         return override
 
     def _run_blind_round_one(self, state: dict[str, Any], spec: RoundtableSpec) -> None:
-        did, stream, topic = (
-            str(state["discussion_id"]),
-            str(state["stream"]),
-            str(state["topic"]),
-        )
+        did, stream, topic = _state_ids(state)
         names = ", ".join(self._participants[p].info.name for p in spec.participants)
         # When started directly (`trigger_message_id` is None), anchor the cursor
         # at the opener message so historical topic messages (including old `stop`
@@ -278,11 +285,7 @@ class RoundtableRunner:
         self.store.save_state(did, state)
 
     def _handle_override(self, state: dict[str, Any], override: str) -> str:
-        did, stream, topic = (
-            str(state["discussion_id"]),
-            str(state["stream"]),
-            str(state["topic"]),
-        )
+        did, stream, topic = _state_ids(state)
         text, phase = OVERRIDE_MESSAGES[override]
         self._post_moderator(stream, topic, text)
         state["phase"] = phase
@@ -290,11 +293,7 @@ class RoundtableRunner:
         return phase
 
     def _run_debate_loop(self, state: dict[str, Any], spec: RoundtableSpec) -> str:
-        did, stream, topic = (
-            str(state["discussion_id"]),
-            str(state["stream"]),
-            str(state["topic"]),
-        )
+        did, stream, topic = _state_ids(state)
         participants = [self._participants[pid].info for pid in spec.participants]
         while state.get("phase") == "debating":
             override = self._ingest_human_updates(state)
@@ -367,11 +366,7 @@ class RoundtableRunner:
         return "synthesizing"
 
     def _run_synthesis(self, state: dict[str, Any], spec: RoundtableSpec) -> None:
-        did, stream, topic = (
-            str(state["discussion_id"]),
-            str(state["stream"]),
-            str(state["topic"]),
-        )
+        did, stream, topic = _state_ids(state)
         rt = self._participants[spec.synthesizer]
         transcript = deserialize_transcript(state["transcript"])
         res = self._services.hermes.run_turn(
@@ -436,20 +431,17 @@ class RoundtableRunner:
     ) -> dict[str, Any]:
         """Execute a new roundtable from blind Round 1 through clean synthesis."""
         did = uuid.uuid4().hex[:12]
-        state: dict[str, Any] = {
-            "discussion_id": did,
-            "stream": stream,
-            "topic": topic,
-            "opening_prompt": opening_prompt,
-            "spec": serialize_spec(spec),
-            "phase": "round_one",
-            "completed_rounds": 0,
-            "completed_turns": 0,
-            "last_speaker": None,
-            "last_message_id": trigger_message_id or 0,
-            "transcript": [],
-            "created_at": _utc_now(),
-        }
+        state = build_initial_state(
+            spec,
+            {
+                "discussion_id": did,
+                "stream": stream,
+                "topic": topic,
+                "opening_prompt": opening_prompt,
+                "trigger_message_id": trigger_message_id,
+                "created_at": _utc_now(),
+            },
+        )
         self.store.save_state(did, state)
         watcher = self.store.load_watcher_state()
         watcher.setdefault("topics", {})[topic_key(stream, topic)] = did
@@ -465,24 +457,35 @@ class RoundtableRunner:
         return state
 
     def resume_paused(
-        self, discussion_id: str, *, wrap_up: bool = False, stop: bool = False
+        self,
+        discussion_id: str,
+        *,
+        wrap_up: bool = False,
+        stop: bool = False,
+        override_message_id: int | None = None,
     ) -> dict[str, Any]:
         """Resume, wrap up, or stop a paused roundtable."""
         state = self.store.load_state(discussion_id)
         if state.get("phase") != "paused":
             return state
         if stop:
+            _advance_cursor(state, override_message_id)
             self._handle_override(state, "stop")
             return state
         spec = deserialize_spec(state["spec"])
         if wrap_up:
-            # Ingest operator comments posted while paused so they reach the
-            # closing synthesis and advance last_message_id before finishing.
-            self._ingest_human_updates(state)
+            # Ingest operator comments posted while paused BEFORE advancing
+            # last_message_id past wrap up; honor a trailing stop instead.
+            override = self._ingest_human_updates(state)
+            _advance_cursor(state, override_message_id)
+            if override == "stop":
+                self._handle_override(state, "stop")
+                return state
             state["phase"] = "synthesizing"
             self.store.save_state(discussion_id, state)
             self._run_synthesis(state, spec)
             return state
+        _advance_cursor(state, override_message_id)
         state["phase"] = "debating"
         self.store.save_state(discussion_id, state)
         if self._run_debate_loop(state, spec) == "synthesizing":

@@ -54,10 +54,15 @@ def _process_watch_message(
             state = runner.store.load_state(existing_id)
             if state.get("phase") != "paused":
                 return None
+            # Ignore stale overrides at or behind the discussion cursor so an
+            # older `resume` message cannot unpause a later `pause`.
+            if msg_id <= int(state.get("last_message_id") or 0):
+                return None
             return runner.resume_paused(
                 existing_id,
                 wrap_up=(override == "wrap_up"),
                 stop=(override == "stop"),
+                override_message_id=msg_id,
             )
     # Fail closed on trigger authorization before parsing so unauthorized humans,
     # non-lead bots, and bots echoing triggers in existing topics never start runs.
