@@ -165,6 +165,7 @@ def test_merge_run_surfaces_a_removal_failure(tmp_path, monkeypatch):
     )
 
     (tmp_path / "pr-7").mkdir()
+    git(tmp_path / "pr-7", "init", "-q")
     forge = Forge([pull()], [approval()], GREEN, SAFE)
     forge.main_statuses = GREEN
     original_call = forge.call

@@ -78,7 +78,8 @@ def test_pull_number_only_accepts_pr_names():
 
 
 def test_merged_copy_is_removed_and_everything_else_kept(tmp_path):
-    merged = make(tmp_path, "pr-1", (".keep", ""))
+    merged = make(tmp_path, "pr-1")
+    git(merged, "init", "-q")  # empty checkout: no loose work, HEAD unborn
     open_pr = make(tmp_path, "pr-2", (".keep", ""))
     closed_unmerged = make(tmp_path, "pr-3", (".keep", ""))
     untied = make(tmp_path, "notes", (".keep", ""))
@@ -107,7 +108,8 @@ def test_merged_copy_is_removed_and_everything_else_kept(tmp_path):
 
 
 def test_dry_run_reports_without_deleting(tmp_path):
-    directory = make(tmp_path, "pr-9-review", (".keep", ""))
+    directory = make(tmp_path, "pr-9-review")
+    git(directory, "init", "-q")
     outcomes = scratch.sweep(
         tmp_path,
         fetch=fake_fetch({9: {"state": "closed", "merged": True}}),
@@ -171,7 +173,8 @@ def test_dirty_git_checkout_is_kept_and_clean_one_removed(tmp_path):
 
 def test_numbers_filter_skips_other_pull_requests(tmp_path):
     first = make(tmp_path, "pr-8", (".keep", ""))
-    second = make(tmp_path, "pr-9", (".keep", ""))
+    second = make(tmp_path, "pr-9")
+    git(second, "init", "-q")
     calls = []
     scratch.sweep(
         tmp_path,
@@ -199,7 +202,8 @@ def test_missing_root_is_an_error(tmp_path):
 
 
 def test_cli_is_dry_run_unless_applied(tmp_path, monkeypatch, capsys):
-    directory = make(tmp_path, "pr-11", (".keep", ""))
+    directory = make(tmp_path, "pr-11")
+    git(directory, "init", "-q")
 
     class FakeClient:
         def __init__(self, origin, token):
@@ -244,6 +248,7 @@ def test_merge_run_removes_only_the_merged_pull_requests_copy(tmp_path, monkeypa
     )
 
     (tmp_path / "pr-7").mkdir()
+    git(tmp_path / "pr-7", "init", "-q")
     (tmp_path / "pr-8").mkdir()
     forge = Forge([pull()], [approval()], GREEN, SAFE)
     forge.main_statuses = GREEN

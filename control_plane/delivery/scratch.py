@@ -23,6 +23,7 @@ from control_plane.clients.forgejo import ForgejoClient
 from control_plane.delivery.scratch_config import (
     _config_audit,
     _is_bare_candidate,
+    _loose_reason,
     _submodule_reason,
 )
 
@@ -318,7 +319,10 @@ def _unpublished(path: Path, head_sha: str | None) -> str | None:
     if traversal_error:
         return "could not traverse the copy to find every checkout, so it is unproven"
     if not checkouts:
-        return None
+        return "the copy has no git checkout to prove safe, so it is unproven"
+    loose = _loose_reason(path, checkouts)
+    if loose:
+        return loose
     if symlinked_git:
         return "a .git entry is a symlink, so the checkout is unproven"
     if shutil.which("git") is None:
