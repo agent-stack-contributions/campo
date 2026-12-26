@@ -9,12 +9,20 @@ from control_plane.sandbox.release import GUEST
 IDLE_MODES = {"upgrade", "vault", "model", "packages"}
 
 
-def run_guest(lab: Any, action: str, *args: str, capture_stderr: bool = False) -> None:
+def run_guest(
+    lab: Any,
+    action: str,
+    *args: str,
+    capture_stderr: bool = False,
+    timeout: int | None = None,
+) -> None:
     """Run the standalone guest drain script without importing the guest module."""
     script = Path(__file__).with_name("drain_guest.py")
     options: dict[str, Any] = {"data": script.read_bytes()}
     if capture_stderr:
         options["capture_stderr"] = True
+    if timeout is not None:
+        options["timeout"] = timeout
     lab.guest(
         "python3",
         "-u",

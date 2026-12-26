@@ -29,15 +29,18 @@ DEFAULT_DRAIN_TIMEOUT = 600
 # Raising this only delays the restore: the guest is powered off and the
 # snapshot applied regardless once the wait expires, so extra seconds buy
 # at most a longer graceful shutdown for runs poweroff would kill anyway.
-# A value at or above the outer Lima command timeout (COMMAND_TIMEOUT,
-# 2700s) is worse still: the host command is killed before the guest
-# deadline elapses and the restore falls back to the exception handler in
-# shutdown_for_restore instead of the guest's own "still live" exit.
+# shutdown_for_restore passes the host Lima timeout explicitly as this
+# wait plus RESTORE_CANCEL_HOST_MARGIN_SECONDS (sign-in shell and Docker
+# discovery before the guest deadline starts), so the guest deadline --
+# not the 2700s COMMAND_TIMEOUT default -- bounds the cancel step.
 # Before changing it, test that a stuck run still waits the full new
 # value and then returns (tests/test_sandbox_restore_cancel.py), that a
 # failed cancel POST is retried, and that shutdown_for_restore still
-# powers off and passes the new value through.
+# powers off and passes the new value and host timeout through.
 RESTORE_CANCEL_WAIT_SECONDS = 60
+# Margin over RESTORE_CANCEL_WAIT_SECONDS for the sign-in shell and
+# Docker discovery that run before the guest cancel deadline starts.
+RESTORE_CANCEL_HOST_MARGIN_SECONDS = 30
 # Keep the requested wait within the outer Lima command's execution timeout.
 MAX_DRAIN_TIMEOUT = 2200
 
@@ -401,9 +404,13 @@ class SandboxVM:
             self.stale_docker_group = False
 
     def _drain_command(
-        self, action: str, *args: str, capture_stderr: bool = False
+        self,
+        action: str,
+        *args: str,
+        capture_stderr: bool = False,
+        timeout: int | None = None,
     ) -> None:
-        run_guest(self, action, *args, capture_stderr=capture_stderr)
+        run_guest(self, action, *args, capture_stderr=capture_stderr, timeout=timeout)
 
     def quiesce(self) -> None:
         """Wait for all live Paperclip runs to finish, or refuse a planned halt."""
@@ -438,8 +445,16 @@ class SandboxVM:
             flush=True,
         )
         try:
-            self._drain_command("cancel", str(RESTORE_CANCEL_WAIT_SECONDS))
+            self._drain_command(
+                "cancel",
+                str(RESTORE_CANCEL_WAIT_SECONDS),
+                timeout=(
+                    RESTORE_CANCEL_WAIT_SECONDS + RESTORE_CANCEL_HOST_MARGIN_SECONDS
+                ),
+            )
         except (OSError, subprocess.SubprocessError) as error:
+            # Includes subprocess.TimeoutExpired from lab.run: power off
+            # regardless, as the guest cancel is best-effort only.
             print(
                 f"Run cancellation did not complete ({error}); restoring anyway.",
                 flush=True,

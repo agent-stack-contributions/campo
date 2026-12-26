@@ -1095,7 +1095,10 @@ Finish active tasks before updating and wait for the update to finish before sta
 new work. Campo waits for active Paperclip runs, then stops the VM for a
 [Lima disk snapshot](https://lima-vm.io/docs/config/snapshots/). It checks the
 deployment before recording the new revision. If the update fails, Campo restores the
-snapshot and checks the previous revision. After an interruption,
+snapshot and checks the previous revision. A restore cancels live Paperclip
+runs, waits up to a minute for them to stop, then applies the snapshot and
+discards work written since the snapshot, even if a run will not stop or
+Paperclip does not answer. After an interruption,
 `./campo sandbox status work` shows the pending update and
 `./campo sandbox recover work` retries recovery. The snapshot is on the same disk as the
 VM. Keep separate backups of work you need to recover after a disk failure.

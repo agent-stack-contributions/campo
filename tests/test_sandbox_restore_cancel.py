@@ -168,7 +168,11 @@ def test_cancel_uses_post_over_http(password_file):
             if self.path == "/api/companies":
                 result: object = [{"id": "company"}]
             elif self.path.endswith("/live-runs"):
-                result = [{"id": "run-http"}] if "cancel" not in seen else []
+                result = (
+                    [{"id": "run-http"}]
+                    if "POST /api/heartbeat-runs/run-http/cancel" not in seen
+                    else []
+                )
             else:
                 raise AssertionError(self.path)
             self.send_response(200)
@@ -193,7 +197,7 @@ def test_shutdown_for_restore_powers_off_despite_cancel_failure(tmp_path, monkey
         lab,
         "_drain_command",
         Mock(
-            side_effect=lambda *args: (
+            side_effect=lambda *args, **kwargs: (
                 order.append("cancel")
                 or (_ for _ in ()).throw(subprocess.CalledProcessError(1, ["python3"]))
             )
@@ -206,13 +210,41 @@ def test_shutdown_for_restore_powers_off_despite_cancel_failure(tmp_path, monkey
 
 def test_shutdown_for_restore_ignores_drain_options(tmp_path, monkeypatch):
     lab = cli.Sandbox("limactl", tmp_path, "campo-work")
-    seen: list[tuple[str, ...]] = []
-    monkeypatch.setattr(lab, "_drain_command", lambda *args: seen.append(args))
+    seen: list[tuple] = []
+    monkeypatch.setattr(
+        lab, "_drain_command", lambda *args, **kwargs: seen.append((args, kwargs))
+    )
     monkeypatch.setattr(lab, "poweroff", Mock())
     # --force / a zero drain timeout must not skip cancelling on a restore.
     lab.drain_options = vm.DrainOptions(timeout=0, force=True)
     lab.shutdown_for_restore()
-    assert seen == [("cancel", str(vm.RESTORE_CANCEL_WAIT_SECONDS))]
+    assert seen == [
+        (
+            ("cancel", str(vm.RESTORE_CANCEL_WAIT_SECONDS)),
+            {
+                "timeout": vm.RESTORE_CANCEL_WAIT_SECONDS
+                + vm.RESTORE_CANCEL_HOST_MARGIN_SECONDS
+            },
+        )
+    ]
+
+
+def test_shutdown_for_restore_passes_host_timeout_to_lab_run(tmp_path, monkeypatch):
+    # The host Lima timeout must be wait + margin, not the 2700s default.
+    lab = cli.Sandbox("limactl", tmp_path, "campo-work")
+    seen: list[dict] = []
+
+    def fake_run_guest(lab_arg, action, *args, **kwargs):
+        seen.append({"action": action, "args": args, "kwargs": kwargs})
+
+    monkeypatch.setattr(vm, "run_guest", fake_run_guest)
+    monkeypatch.setattr(lab, "poweroff", Mock())
+    lab.shutdown_for_restore()
+    assert seen[0]["action"] == "cancel"
+    assert seen[0]["kwargs"]["timeout"] == (
+        vm.RESTORE_CANCEL_WAIT_SECONDS + vm.RESTORE_CANCEL_HOST_MARGIN_SECONDS
+    )
+    assert seen[0]["kwargs"]["timeout"] < 2700
 
 
 def test_recover_snapshot_uses_restore_shutdown_not_quiesce(
@@ -306,3 +338,128 @@ def test_collect_live_runs_best_effort_tolerates_issue_lookup_failure(error):
 def test_collect_live_runs_fail_closed_without_best_effort(error):
     with pytest.raises(drain_guest.DrainError):
         drain_guest.collect_live_runs(_issue_lookup_api(error), best_effort=False)
+
+
+class _StubPaperclip:
+    """Scriptable stub: companies_fn / live_runs_fn take a call count."""
+
+    companies_fn = staticmethod(lambda count: [{"id": "company"}])
+    live_runs_fn = staticmethod(lambda endpoint, count: [])
+    calls: ClassVar[list[tuple[str, str | None]]] = []
+    cancel_calls: ClassVar[list[str]] = []
+    companies_calls = 0
+    live_calls: ClassVar[dict[str, int]] = {}
+
+    def __init__(self, port, deadline):
+        del port, deadline
+
+    def call(self, path, body=None, *, method=None):
+        type(self).calls.append((path, method))
+        if path == "/api/auth/sign-in/email":
+            return {}
+        if path == "/api/companies":
+            type(self).companies_calls += 1
+            return type(self).companies_fn(type(self).companies_calls)
+        if path.endswith("/live-runs"):
+            type(self).live_calls[path] = type(self).live_calls.get(path, 0) + 1
+            return type(self).live_runs_fn(path, type(self).live_calls[path])
+        if path.endswith("/cancel"):
+            type(self).cancel_calls.append(path)
+            return {}
+        raise AssertionError(path)
+
+
+def reset_stub(monkeypatch, companies_fn=None, live_runs_fn=None):
+    _StubPaperclip.calls = []
+    _StubPaperclip.cancel_calls = []
+    _StubPaperclip.companies_calls = 0
+    _StubPaperclip.live_calls = {}
+    _StubPaperclip.companies_fn = staticmethod(
+        companies_fn or (lambda _c: [{"id": "company"}])
+    )
+    _StubPaperclip.live_runs_fn = staticmethod(live_runs_fn or (lambda _ep, _c: []))
+    monkeypatch.setattr(drain_guest, "Paperclip", _StubPaperclip)
+
+
+def test_cancel_retries_after_company_list_failure(
+    password_file, fake_clock, monkeypatch, capsys
+):
+    def companies(count):
+        if count == 1:
+            raise TimeoutError("companies timed out")
+        return [{"id": "company"}]
+
+    def live_runs(_endpoint, count):
+        return [{"id": "run-1", "issueId": "issue-1"}] if count == 1 else []
+
+    reset_stub(monkeypatch, companies_fn=companies, live_runs_fn=live_runs)
+    drain_guest.cancel_live_runs(12345, password_file, 10)
+
+    assert _StubPaperclip.cancel_calls == ["/api/heartbeat-runs/run-1/cancel"]
+    assert "Could not list Paperclip companies" in capsys.readouterr().out
+
+
+def test_cancel_skips_failing_company_and_cancels_others(
+    password_file, fake_clock, monkeypatch, capsys
+):
+    def companies(_count):
+        return [{"id": "a"}, {"id": "b"}]
+
+    def live_runs(endpoint, count):
+        if endpoint.endswith("/a/live-runs"):
+            return [{"id": "run-a", "issueId": "issue-a"}] if count == 1 else []
+        if count == 1:
+            raise RuntimeError("company b live-runs failed")
+        return []
+
+    reset_stub(monkeypatch, companies_fn=companies, live_runs_fn=live_runs)
+    drain_guest.cancel_live_runs(12345, password_file, 10)
+
+    assert _StubPaperclip.cancel_calls == ["/api/heartbeat-runs/run-a/cancel"]
+    assert "Could not list live runs for a company" in capsys.readouterr().out
+
+
+def test_cancel_waits_after_failed_sweep_once_cancels_succeed(
+    password_file, fake_clock, monkeypatch, capsys
+):
+    def live_runs(_endpoint, count):
+        if count == 1:
+            return [
+                {"id": "run-1", "issueId": "issue-1"},
+                {"id": "run-2", "issueId": "issue-2"},
+            ]
+        if count == 2:
+            raise TimeoutError("second sweep timed out")
+        return []
+
+    reset_stub(monkeypatch, live_runs_fn=live_runs)
+    drain_guest.cancel_live_runs(12345, password_file, 10)
+
+    assert _StubPaperclip.cancel_calls == [
+        "/api/heartbeat-runs/run-1/cancel",
+        "/api/heartbeat-runs/run-2/cancel",
+    ]
+    out = capsys.readouterr().out
+    assert "restoring without cancelling runs" not in out
+    assert fake_clock[0] >= 2  # retried after the failed sweep, not returned at once
+
+
+def test_cancel_action_does_not_resume_leftover_marker(
+    password_file, monkeypatch, fake_clock
+):
+    reset_fake(
+        monkeypatch,
+        live_runs_fn=lambda count: [{"id": "run-9"}] if count == 1 else [],
+    )
+    marker = password_file.with_name("quiesced-containers.json")
+    marker.write_text('{"start": [["server"]]}')
+    monkeypatch.setattr(drain_guest, "DOCKER_BIN", Path(__file__))
+    monkeypatch.setattr(drain_guest, "containers", lambda service: ["server"])
+    monkeypatch.setattr(drain_guest, "paperclip_port", lambda server: 12345)
+    monkeypatch.setattr(
+        drain_guest, "docker", Mock(side_effect=AssertionError("docker start"))
+    )
+    drain_guest.main("cancel", password_file, 60)
+
+    assert FakePaperclip.cancel_calls == ["/api/heartbeat-runs/run-9/cancel"]
+    assert marker.is_file()  # left for the snapshot to replace

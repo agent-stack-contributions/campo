@@ -192,6 +192,66 @@ def _run_label(run: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _company_live_runs(
+    api: Paperclip, company: Any, *, best_effort: bool
+) -> list[dict[str, Any]]:
+    """Live runs for one company; stale queued runs are skipped."""
+    if not isinstance(company, dict) or not company.get("id"):
+        raise DrainError("Paperclip returned an invalid company.")
+    endpoint = f"/api/companies/{quote(company['id'], safe='')}/live-runs"
+    runs = api.call(endpoint)
+    if not isinstance(runs, list):
+        raise DrainError("Paperclip did not return a live-run list.")
+    live: list[dict[str, Any]] = []
+    for run in runs:
+        if not isinstance(run, dict):
+            raise DrainError("Paperclip returned an invalid live run.")
+        try:
+            if _stale_queued_run(api, run):
+                continue
+        except (DrainError, HTTPException, OSError, TimeoutError):
+            if not best_effort:
+                raise
+        live.append(run)
+        print("Live Paperclip run: " + json.dumps(_run_label(run)))
+    return live
+
+
+def _collect_live_runs(
+    api: Paperclip, *, best_effort: bool = False
+) -> tuple[list[dict[str, Any]], bool]:
+    """Collect live runs, returning ``(live, complete)``.
+
+    With best_effort, a failed company list or a failing company is
+    reported and skipped: the runs already found are still returned, but
+    ``complete`` is False so a caller cannot mistake a partial sweep for
+    "no live runs". Without best_effort every failure raises instead.
+    """
+    try:
+        companies = api.call("/api/companies")
+    except Exception as error:  # best_effort: report and retry the sweep
+        if not best_effort:
+            raise
+        print(f"Could not list Paperclip companies: {error}", flush=True)
+        return [], False
+    if not isinstance(companies, list):
+        if not best_effort:
+            raise DrainError("Paperclip did not return a company list.")
+        print("Paperclip did not return a company list.", flush=True)
+        return [], False
+    live: list[dict[str, Any]] = []
+    complete = True
+    for company in companies:
+        try:
+            live.extend(_company_live_runs(api, company, best_effort=best_effort))
+        except Exception as error:  # best_effort: skip this company only
+            if not best_effort:
+                raise
+            complete = False
+            print(f"Could not list live runs for a company: {error}", flush=True)
+    return live, complete
+
+
 def collect_live_runs(
     api: Paperclip, *, best_effort: bool = False
 ) -> list[dict[str, Any]]:
@@ -200,26 +260,7 @@ def collect_live_runs(
     With best_effort, an issue lookup that fails makes the run live rather
     than aborting the whole sweep: a restore must still cancel what it can.
     """
-    companies = api.call("/api/companies")
-    if not isinstance(companies, list):
-        raise DrainError("Paperclip did not return a company list.")
-    live: list[dict[str, Any]] = []
-    for company in companies:
-        endpoint = f"/api/companies/{quote(company['id'], safe='')}/live-runs"
-        runs = api.call(endpoint)
-        if not isinstance(runs, list):
-            raise DrainError("Paperclip did not return a live-run list.")
-        for run in runs:
-            if not isinstance(run, dict):
-                raise DrainError("Paperclip returned an invalid live run.")
-            try:
-                if _stale_queued_run(api, run):
-                    continue
-            except (DrainError, HTTPException, OSError, TimeoutError):
-                if not best_effort:
-                    raise
-            live.append(run)
-            print("Live Paperclip run: " + json.dumps(_run_label(run)))
+    live, _complete = _collect_live_runs(api, best_effort=best_effort)
     return live
 
 
@@ -353,6 +394,36 @@ def _sign_in(api: Paperclip, login: dict[str, str], deadline: float) -> None:
             time.sleep(error.retry_after)
 
 
+def _cancel_one(api: Paperclip, run: dict[str, Any], cancelled: set[str]) -> None:
+    run_id = run.get("id") or run.get("runId")
+    if not isinstance(run_id, str) or not run_id or run_id in cancelled:
+        return
+    print("Cancelling live Paperclip run: " + json.dumps(_run_label(run)), flush=True)
+    try:
+        api.call(f"/api/heartbeat-runs/{quote(run_id, safe='')}/cancel", method="POST")
+    except Exception as error:
+        # Not marked cancelled: retry on a later sweep until the deadline.
+        print(f"Could not cancel Paperclip run {run_id}: {error}", flush=True)
+    else:
+        cancelled.add(run_id)
+
+
+def _cancel_deadline_message(
+    *, complete: bool, live: list[dict[str, Any]], cancelled: set[str], wait: int
+) -> str:
+    if not complete:
+        detail = (
+            f"Paperclip did not complete a final live-run check after {wait} seconds"
+        )
+        if cancelled:
+            detail += f" (cancelled {len(cancelled)} run(s))"
+        return detail + "; restoring anyway."
+    return (
+        f"Paperclip still has {len(live)} live run(s) after "
+        f"{wait} seconds; restoring anyway."
+    )
+
+
 def cancel_live_runs(port: int, password_file: Path, timeout: int = 60) -> None:
     """Best-effort cancel of live runs for a restore; never raises.
 
@@ -375,41 +446,30 @@ def cancel_live_runs(port: int, password_file: Path, timeout: int = 60) -> None:
         )
         cancelled: set[str] = set()
         while True:
-            live = collect_live_runs(api, best_effort=True)
+            try:
+                live, complete = _collect_live_runs(api, best_effort=True)
+            except Exception as error:
+                # A failed sweep is retried like a failed cancel until
+                # the deadline, instead of ending the whole attempt.
+                live, complete = [], False
+                print(f"Could not list live Paperclip runs: {error}", flush=True)
             for run in live:
-                run_id = run.get("id") or run.get("runId")
-                if not isinstance(run_id, str) or not run_id or run_id in cancelled:
-                    continue
-                print(
-                    "Cancelling live Paperclip run: " + json.dumps(_run_label(run)),
-                    flush=True,
-                )
-                try:
-                    api.call(
-                        f"/api/heartbeat-runs/{quote(run_id, safe='')}/cancel",
-                        method="POST",
-                    )
-                except Exception as error:
-                    # Not marked cancelled: retry on a later sweep until
-                    # the deadline instead of giving up on this run.
-                    print(
-                        f"Could not cancel Paperclip run {run_id}: {error}",
-                        flush=True,
-                    )
-                else:
-                    cancelled.add(run_id)
-            if not live:
+                _cancel_one(api, run, cancelled)
+            if complete and not live:
                 return
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 print(
-                    f"Paperclip still has {len(live)} live run(s) after "
-                    f"{wait} seconds; restoring anyway.",
+                    _cancel_deadline_message(
+                        complete=complete, live=live, cancelled=cancelled, wait=wait
+                    ),
                     flush=True,
                 )
                 return
             time.sleep(min(POLL_SECONDS, remaining))
     except Exception as error:
+        # Sign-in (or the password file) failed before any sweep: give up
+        # at once, as before. Sweeps inside the loop never reach here.
         print(
             f"Paperclip did not answer for run cancellation ({error}); "
             "restoring without cancelling runs.",
@@ -538,17 +598,14 @@ def stop_services(marker: Path, server: str) -> None:
 def _cancel_action(password_file: Path, timeout: int) -> None:
     """Cancel live runs best-effort; every failure leaves the restore free.
 
-    A stopped marker, missing Docker, no server, or a dead Paperclip all
-    leave the host free to power off and apply the snapshot.
+    A leftover stop marker, missing Docker, no running server, or a dead
+    Paperclip all leave the host free to power off and apply the snapshot.
     """
-    marker = password_file.with_name("quiesced-containers.json")
-    try:
-        resume(marker)
-    except Exception as error:
-        print(
-            f"Could not restart saved containers for cancellation ({error}).",
-            flush=True,
-        )
+    # Deliberately do not resume() a leftover stop marker here: starting
+    # containers (10s per container) before the deadline starts would
+    # exceed the cancel budget and could start work the snapshot then
+    # discards. containers("server") only finds a running server, and
+    # the snapshot replaces the disk, including the marker.
     try:
         if not DOCKER_BIN.is_file() or not password_file.is_file():
             return
