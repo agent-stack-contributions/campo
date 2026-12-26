@@ -1,0 +1,100 @@
+diff --git a/packages/adapters/hermes/src/gateway/server/config-schema.ts b/packages/adapters/hermes/src/gateway/server/config-schema.ts
+--- a/packages/adapters/hermes/src/gateway/server/config-schema.ts
++++ b/packages/adapters/hermes/src/gateway/server/config-schema.ts
+@@ -35,4 +35,22 @@ export function getConfigSchema(): AdapterConfigSchema {
+         hint: "Controls X-Hermes-Session-Key. Issue scoped prevents cross-task memory bleed by default.",
+       },
+       {
++        key: "requestedPermission",
++        label: "Requested permission",
++        type: "select",
++        options: [
++          { value: "read-only", label: "Read-only" },
++          { value: "workspace-write", label: "Workspace write" },
++          { value: "danger-full-access", label: "Danger: full access" },
++        ],
++        hint: "Declare the live permission for this identity. Only danger-full-access is unrestricted; missing and unknown values are reported.",
++      },
++      {
++        key: "refuseRestricted",
++        label: "Refuse restricted or undeclared runs",
++        type: "toggle",
++        default: false,
++        hint: "Off until live permissions are reconciled and each identity is approved. Report-only while off.",
++      },
++      {
+         key: "timeoutSec",
+diff --git a/packages/adapters/hermes/src/gateway/server/execute.ts b/packages/adapters/hermes/src/gateway/server/execute.ts
+--- a/packages/adapters/hermes/src/gateway/server/execute.ts
++++ b/packages/adapters/hermes/src/gateway/server/execute.ts
+@@ -4,2 +4,3 @@
+ import { classifyTerminalFailure } from "./terminal-failure.js";
++import { reportRequestedPermission } from "./requested-permission.js";
+ // Only errors observed at our outbound request boundary acquire this provenance.
+@@ -866,2 +867,25 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExecutionResult> {
++  const requestedPermission = reportRequestedPermission(
++    ctx.config.requestedPermission,
++    ctx.config.refuseRestricted === true,
++    redactText,
++  );
++  if (requestedPermission.restricted) {
++    await ctx.onLog("stderr", requestedPermission.warning);
++    if (ctx.config.refuseRestricted === true) {
++      return {
++        exitCode: 1,
++        signal: null,
++        timedOut: false,
++        errorCode: "hermes_gateway_requested_permission_refused",
++        errorMessage: `Hermes gateway run was not created because requested permission is ${requestedPermission.reported}.`,
++        provider: "hermes_gateway",
++        resultJson: {
++          requestedPermission: requestedPermission.reported,
++          providerWorkStarted: false,
++        },
++      };
++    }
++  }
++
+   const body = buildRunBody(ctx, sessionKey);
+   const createRunUrl = apiUrl(baseUrl, "/v1/runs");
+diff --git a/packages/adapters/hermes/src/gateway/server/requested-permission.ts b/packages/adapters/hermes/src/gateway/server/requested-permission.ts
+new file mode 100644
+--- /dev/null
++++ b/packages/adapters/hermes/src/gateway/server/requested-permission.ts
+@@ -0,0 +1,36 @@
++export type RequestedPermissionReport = {
++  restricted: boolean;
++  reported: string;
++  warning: string;
++};
++
++export function reportRequestedPermission(
++  value: unknown,
++  refusalEnabled: boolean,
++  redactText: (text: string) => string = (text) => text,
++): RequestedPermissionReport {
++  const normalized = typeof value === "string" ? value.trim() : "";
++  const missing = value === undefined || value === null ||
++    (typeof value === "string" && normalized === "");
++
++  if (normalized === "danger-full-access") {
++    return { restricted: false, reported: normalized, warning: "" };
++  }
++
++  const knownRestricted = normalized === "read-only" || normalized === "workspace-write";
++  const reported = missing ? "missing" : normalized ? redactText(normalized) : "unknown";
++  const description = missing
++    ? "is missing"
++    : knownRestricted
++      ? `is ${normalized}`
++      : `is unknown (${reported})`;
++  const action = refusalEnabled
++    ? "refusing this run before POST /v1/runs"
++    : "report-only mode; POST /v1/runs will continue";
++
++  return {
++    restricted: true,
++    reported,
++    warning: `[hermes-gateway] requested permission ${description}; ${action}.\n`,
++  };
++}
