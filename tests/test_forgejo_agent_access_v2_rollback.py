@@ -316,3 +316,55 @@ def test_api_call_converts_bad_status_line_to_refusal(forge_service):  # noqa: F
     api.opener = GarbledOpener()
     with pytest.raises(Refusal, match="could not be completed"):
         api.call("GET", "/api/v1/teams/1")
+
+
+def test_v2_final_validation_catches_excess_during_post_sync(forge_service):  # noqa: F811
+    # Review 787: all four teams are already at UNITS, so sync_teams
+    # PATCHes nothing and its final sweep passes. An excess grant
+    # landing during the post-sync git-config write must still be
+    # refused (not silently accepted), with the concurrent value
+    # preserved and no team PATCH issued.
+    fixture, updated = v2_union_reconciler(forge_service)
+    fixture.team_units["1"] = {
+        "repo.code": "write",
+        "repo.pulls": "write",
+        "repo.actions": "read",
+    }
+    fixture.team_units["2"] = {
+        "repo.code": "read",
+        "repo.pulls": "write",
+        "repo.actions": "read",
+    }
+    fixture.team_units["3"] = {
+        "repo.code": "write",
+        "repo.pulls": "write",
+        "repo.actions": "read",
+    }
+    fixture.team_units["4"] = {
+        "repo.code": "read",
+        "repo.pulls": "write",
+        "repo.actions": "read",
+    }
+    excess = {
+        "repo.code": "read",
+        "repo.pulls": "write",
+        "repo.actions": "read",
+        "repo.admin": "read",
+    }
+
+    def inject_excess():
+        fixture.team_units["2"] = dict(excess)
+
+    env: dict[str, str] = {}
+    with pytest.raises(Refusal, match="approved repository"):
+        updated.enroll_credential(
+            lambda: env.get(KEY),
+            lambda value: env.update({KEY: value}),
+            post_sync=inject_excess,
+        )
+    assert fixture.team_units["2"] == excess  # concurrent value preserved
+    assert fixture.team_patches == []
+    # The excess is visible to the next preflight, which refuses
+    # rather than downgrading it.
+    with pytest.raises(Refusal, match="approved repository"):
+        updated.enroll()

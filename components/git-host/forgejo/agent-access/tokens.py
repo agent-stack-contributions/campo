@@ -28,6 +28,7 @@ SCOPES = ["write:repository", "write:issue"]
 if TYPE_CHECKING:
     from team_sync import UNITS as UNITS
     from team_sync import _rollback_patched as _rollback_patched
+    from team_sync import _verify_all_teams as _verify_all_teams
     from team_sync import check_teams as check_teams
     from team_sync import expected as expected
     from team_sync import sync_teams as sync_teams
@@ -39,6 +40,7 @@ else:
     team_map = _team_sync.team_map
     check_teams = _team_sync.check_teams
     sync_teams = _team_sync.sync_teams
+    _verify_all_teams = _team_sync._verify_all_teams
     _rollback_patched = _team_sync._rollback_patched
 
 
@@ -254,6 +256,15 @@ def enroll(
         _enroll_after_sync(reconciler, load, store, repair_only=repair_only)
         if post_sync is not None:
             post_sync()
+        # Final validation after all post-sync work: a concurrent excess
+        # grant landing during credential issuance or the post_sync write
+        # (after sync_teams' own final sweep) must not be silently
+        # accepted. Inside this guard, a Refusal rolls back only teams
+        # this apply PATCHed; _rollback_patched preserves a concurrent
+        # value. A write landing between this check and return is
+        # still undetectable without a conditional update (see the
+        # accepted gap in sync_teams); the next preflight/check catches it.
+        _verify_all_teams(reconciler)
     except Refusal:
         # A post-sync failure must not leave a partial apply behind:
         # roll the patched teams back to their snapshots and report it

@@ -201,11 +201,13 @@ def _plan_repairs(
 def _verify_all_teams(reconciler: "Reconciler") -> None:
     """Refuse unless every managed team is exactly at UNITS.
 
-    Run after the apply loop: a team that was exact when its turn came
+    Run after the apply loop, and again from tokens.enroll() after
+    all post-sync work: a team that was exact when its turn came
     and was never PATCHed would otherwise never be seen again, so an
-    excess grant landing on it during a later team's PATCH would let
-    apply succeed with the excess in place. The concurrent value is
-    preserved -- the caller rolls back only teams it actually PATCHed.
+    excess grant landing on it during a later team's PATCH (or during
+    the post-sync credential/git-config work) would let apply succeed
+    with the excess in place. The concurrent value is preserved --
+    the caller rolls back only teams it actually PATCHed.
     """
     for repository, roles in team_map(reconciler).items():
         for role, team_id in roles.items():
