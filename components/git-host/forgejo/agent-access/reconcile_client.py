@@ -2,6 +2,7 @@
 
 import base64
 import hmac
+import http.client
 import json
 import os
 from collections.abc import Callable, Iterator
@@ -86,7 +87,12 @@ class Api:
             if error.code in ok:
                 return error.code, None
             raise Refusal(f"{method} request failed (HTTP {error.code})") from None
-        except (OSError, ValueError):
+        except (http.client.HTTPException, OSError, ValueError):
+            # HTTPException covers a dropped/garbled response (for
+            # example IncompleteRead or BadStatusLine) after the server
+            # may have committed the request. Converting it to Refusal
+            # lets callers run their rollback instead of leaking a raw
+            # transport error that skips it.
             raise Refusal(f"{method} request could not be completed") from None
 
     def pages(
@@ -193,6 +199,9 @@ class Reconciler:
     def check_team(self) -> None:
         tokens.check_teams(self)
 
+    def sync_teams(self) -> list[tuple[str, str, dict[str, Any]]]:
+        return tokens.sync_teams(self)
+
     def managed_tokens(self) -> list[dict[str, Any]]:
         return tokens.managed_tokens(self)
 
@@ -215,17 +224,24 @@ class Reconciler:
         if self.e.version == 2 and not self.e.grants:
             self.retire()
             return
-        self.enroll_credential(loaded, store)
-        hermes.call(
-            "POST",
-            "/api/fs/write-text?profile=" + self.e.profile,
-            {"path": self.git_config_path, "content": self.git_config},
-        )
+
+        def write_git_config() -> None:
+            hermes.call(
+                "POST",
+                "/api/fs/write-text?profile=" + self.e.profile,
+                {"path": self.git_config_path, "content": self.git_config},
+            )
+
+        self.enroll_credential(loaded, store, post_sync=write_git_config)
 
     def enroll_credential(
-        self, load: Callable[[], str | None], store: Callable[[str], None]
+        self,
+        load: Callable[[], str | None],
+        store: Callable[[str], None],
+        *,
+        post_sync: Callable[[], None] | None = None,
     ) -> None:
-        tokens.enroll(self, load, store)
+        tokens.enroll(self, load, store, post_sync=post_sync)
 
     def retire_forgejo(self) -> None:
         tokens.retire(self)

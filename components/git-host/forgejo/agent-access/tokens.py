@@ -14,10 +14,6 @@ else:
     _prefix = f"{__package__}." if __package__ else ""
     Refusal = import_module(f"{_prefix}policy").Refusal
 
-UNITS = {
-    "developer": {"repo.code": "write", "repo.pulls": "write"},
-    "reviewer": {"repo.code": "read", "repo.pulls": "write"},
-}
 KEY = "CAMPO_FORGEJO_TOKEN"
 # Both roles comment on pull requests, so both need write:issue. The team's units
 # still cap what each role can do: a reviewer's token can't push code.
@@ -29,43 +25,23 @@ KEY = "CAMPO_FORGEJO_TOKEN"
 SCOPES = ["write:repository", "write:issue"]
 
 
-def expected(reconciler: "Reconciler") -> dict[str, str]:
-    e = reconciler.e
-    return e.grants if e.version == 2 else {e.repository: e.role}
-
-
-def team_map(reconciler: "Reconciler") -> dict[str, dict[str, int]]:
-    e = reconciler.e
-    return e.teams if e.version == 2 else {e.repository: {e.role: e.team}}
-
-
-def check_teams(reconciler: "Reconciler") -> None:
-    for repository, roles in team_map(reconciler).items():
-        for role, team_id in roles.items():
-            path = f"/api/v1/teams/{team_id}"
-            _, team = reconciler.forge.call("GET", path)
-            repos = list(reconciler.forge.pages(path + "/repos"))
-            if (
-                team.get("permission") != UNITS[role]["repo.code"]
-                or team.get("units_map") != UNITS[role]
-                or team.get("includes_all_repositories") is not False
-                or team.get("can_create_org_repo") is not False
-                or len(repos) != 1
-                or repos[0]["full_name"] != repository
-                or repos[0]["private"] is not True
-            ):
-                raise Refusal(
-                    "Forgejo team does not match approved repository and role"
-                )
-    if reconciler.e.version == 2:
-        _, probe = reconciler.forge.call(
-            "GET", "/api/v1/repos/" + reconciler.e.negative[-1]
-        )
-        if (
-            probe.get("private") is not True
-            or probe.get("full_name") != reconciler.e.negative[-1]
-        ):
-            raise Refusal("Negative probe must be an existing private repository")
+if TYPE_CHECKING:
+    from team_sync import UNITS as UNITS
+    from team_sync import _rollback_patched as _rollback_patched
+    from team_sync import _verify_all_teams as _verify_all_teams
+    from team_sync import check_teams as check_teams
+    from team_sync import expected as expected
+    from team_sync import sync_teams as sync_teams
+    from team_sync import team_map as team_map
+else:
+    _team_sync = import_module(f"{_prefix}team_sync")
+    UNITS = _team_sync.UNITS
+    expected = _team_sync.expected
+    team_map = _team_sync.team_map
+    check_teams = _team_sync.check_teams
+    sync_teams = _team_sync.sync_teams
+    _verify_all_teams = _team_sync._verify_all_teams
+    _rollback_patched = _team_sync._rollback_patched
 
 
 def managed_tokens(reconciler: "Reconciler") -> list[dict[str, Any]]:
@@ -162,21 +138,32 @@ def check_repair_grant(reconciler: "Reconciler") -> None:
                 )
 
 
-def enroll(
+def _pre_sync_gate(reconciler: "Reconciler", *, repair_only: bool) -> bool:
+    """Validate/retire before any team mutation; True if enroll must return.
+
+    Repair checks and empty-grants retirement must refuse (or retire)
+    without first PATCHing teams. This also covers the direct
+    enroll_credential() lead path, which bypasses Reconciler.enroll()'s
+    empty-grants guard.
+    """
+    if repair_only:
+        check_repair_grant(reconciler)
+        return False
+    if not expected(reconciler):
+        retire(reconciler)
+        return True
+    return False
+
+
+def _enroll_after_sync(
     reconciler: "Reconciler",
     load: Callable[[], str | None],
     store: Callable[[str], None],
     *,
-    repair_only: bool = False,
+    repair_only: bool,
 ) -> None:
     e = reconciler.e
-    check_teams(reconciler)
-    if repair_only:
-        check_repair_grant(reconciler)
-    elif not expected(reconciler):
-        retire(reconciler)
-        return
-    else:
+    if not repair_only:
         reconciler.account(create=True)
     rows = managed_tokens(reconciler)
     name = e.token_name
@@ -231,3 +218,91 @@ def enroll(
     if not hmac.compare_digest(load() or "", issued["sha1"]):
         raise Refusal("Hermes did not retain the issued credential")
     revoke(reconciler, rows)
+
+
+def _pre_apply_teams(
+    reconciler: "Reconciler", *, repair_only: bool
+) -> list[tuple[str, str, dict[str, Any]]]:
+    """Gate team handling before credential issuance.
+
+    Unattended token repair must not change team permissions: a team
+    that differs from UNITS (e.g. missing repo.actions) is refused by
+    the read-only check, as on main, instead of being PATCHed. Team
+    grants change only during an explicit apply.
+    """
+    if repair_only:
+        check_teams(reconciler)
+        return []
+    return sync_teams(reconciler)
+
+
+def enroll(
+    reconciler: "Reconciler",
+    load: Callable[[], str | None],
+    store: Callable[[str], None],
+    *,
+    repair_only: bool = False,
+    post_sync: Callable[[], None] | None = None,
+) -> None:
+    # post_sync runs inside the same rollback guard as the credential
+    # issuance (e.g. the git-config file write): a failure there must
+    # restore the patched teams too, rather than leaving a synced team
+    # and a stored token with no git-config. A retry re-syncs the
+    # teams and reuses the already-stored credential, so the partial
+    # state is recoverable by re-running enroll.
+    e = reconciler.e
+    if _pre_sync_gate(reconciler, repair_only=repair_only):
+        return
+    if not repair_only:
+        # Read-only refusable validation before any team mutation: an
+        # existing account must authenticate, and a v1 name conflict
+        # must refuse, without first PATCHing teams. (repair_only
+        # already ran check_repair_grant() in the gate above.)
+        # account(create=False) returns False when the account is
+        # missing (its tokens cannot be listed yet) and validates
+        # authentication when it exists.
+        if reconciler.account(create=False):
+            rows = managed_tokens(reconciler)
+            if e.version == 1 and any(t["name"] != e.token_name for t in rows):
+                raise Refusal(
+                    "Existing enrollment differs; retire the original grant before changing it"
+                )
+    patched = _pre_apply_teams(reconciler, repair_only=repair_only)
+    try:
+        _enroll_after_sync(reconciler, load, store, repair_only=repair_only)
+        if post_sync is not None:
+            post_sync()
+        # Final validation after all post-sync work: a concurrent excess
+        # grant landing during credential issuance or the post_sync write
+        # (after sync_teams' own final sweep) must not be silently
+        # accepted. Inside this guard, a Refusal rolls back only teams
+        # this apply PATCHed; _rollback_patched preserves a concurrent
+        # value. A write landing between this check and return is
+        # still undetectable without a conditional update (see the
+        # accepted gap in sync_teams); the next preflight/check catches it.
+        _verify_all_teams(reconciler)
+    except Refusal:
+        # A post-sync failure must not leave a partial apply behind:
+        # roll the patched teams back to their snapshots and report it
+        # if that cannot be confirmed. Re-running enroll re-syncs and
+        # converges; if rollback was unconfirmed a concurrent value may
+        # stand, which the next preflight refuses on excess.
+        if patched and not _rollback_patched(reconciler, patched):
+            raise Refusal(
+                "Forgejo team sync succeeded but a later step failed and "
+                "rollback could not be confirmed; re-run apply"
+            ) from None
+        raise
+    except Exception as exc:
+        # Same partial-apply protection for non-Refusal failures (e.g.
+        # the credential store). If rollback cannot be confirmed, that
+        # is the failure the caller must act on: report it explicitly
+        # (keeping the original error as the cause) instead of masking
+        # it behind the original error. When rollback is confirmed,
+        # re-raise the original error unchanged.
+        if patched and not _rollback_patched(reconciler, patched):
+            raise Refusal(
+                "Forgejo team sync succeeded but a later step failed and "
+                "rollback could not be confirmed; re-run apply"
+            ) from exc
+        raise
