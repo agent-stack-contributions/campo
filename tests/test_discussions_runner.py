@@ -288,7 +288,7 @@ def test_full_three_phase_roundtable_and_replay(tmp_path: Path) -> None:
             "action": "close_and_synthesize",
             "speaker_ranking": ["arch", "chief"],
             "private_nudge": "Push harder on buyer demand.",
-            "visible_steering": None,
+            "visible_steering": "Hey @**Miriam** challenge this.",
             "reasoning": "try closing early",
         },
         "not valid json at all",

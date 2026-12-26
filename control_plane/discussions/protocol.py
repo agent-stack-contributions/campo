@@ -354,7 +354,8 @@ def enforce_bounds(
             ),
             visible_steering=(
                 visible
-                or "Turn budget reached — moving to the closing synthesis so dissent "
+                if action == "close_and_synthesize" and visible
+                else "Turn budget reached — moving to the closing synthesis so dissent "
                 "and open hypotheses are captured cleanly."
             ),
             reasoning=f"{decision.reasoning} [forced close at max_turns={spec.max_turns}]".strip(),

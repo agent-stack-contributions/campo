@@ -126,11 +126,12 @@ class RoundtableRunner:
         return [self._participants[pid].info for pid in self._participant_order]
 
     def _post_moderator(self, stream: str, topic: str, text: str) -> int:
+        cleaned = sanitize_bot_mentions(text.strip(), self._bot_names)
         return self.zulip.send_topic_message(
             self.options.moderator_poster_auth,
             stream=stream,
             topic=topic,
-            content=f"{MODERATOR_LABEL} {text.strip()}",
+            content=f"{MODERATOR_LABEL} {cleaned}",
         )
 
     def _post_participant(

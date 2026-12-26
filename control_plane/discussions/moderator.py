@@ -51,7 +51,7 @@ Rules:
 3. Use "challenge" when agents agree too quickly without evidence or trade-offs.
 4. Use "request_research" when a decisive claim needs checking in docs, code, or external sources.
 5. Never choose "close_and_synthesize" before completed_rounds >= min_rounds unless a human asks to wrap up.
-6. Keep visible_steering concise (1-2 sentences) and never write placeholder chatter like "your turn"."""
+6. Keep visible_steering concise (1-2 sentences), never use Zulip `@**Name**` mentions, and never write placeholder chatter like "your turn"."""
 
 
 @dataclass(frozen=True)

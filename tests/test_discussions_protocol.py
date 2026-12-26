@@ -145,10 +145,10 @@ def test_enforce_bounds_blocks_premature_close_and_forces_final_synthesis():
 
     forced = enforce_bounds(
         ModeratorDecision(
-            action="next_speaker",
+            action="challenge",
             speaker_ranking=("growth", "arch"),
             private_nudge="Keep debating",
-            visible_steering=None,
+            visible_steering="Stale challenge question @**Gideon**",
             reasoning="more to say",
         ),
         completed_rounds=2,
@@ -159,3 +159,5 @@ def test_enforce_bounds_blocks_premature_close_and_forces_final_synthesis():
     assert forced.action == "close_and_synthesize"
     assert forced.speaker_ranking[0] == "chief"
     assert forced.visible_steering is not None
+    assert "Turn budget reached" in forced.visible_steering
+    assert "Stale challenge" not in forced.visible_steering
