@@ -95,7 +95,7 @@ and binds its UI to `127.0.0.1:<port>`.
   published) backed by a private per-deployment CA mounted into Paperclip via
   `NODE_EXTRA_CA_CERTS`, so Paperclip verifies each gateway over strict TLS at
   `https://hermes-tls-proxy:<port>`. Set `hermes.internal_tls: false` to opt out.
-  Dynamic hiring (`hiring:`) is off by default because Paperclip currently rejects the
+  Dynamic hiring (`hiring:`) is off by default because Paperclip rejects the
   `hire-policy.json` that Campo generates. Setting `hiring.enabled: true` provisions two
   pre-warmed hiring slots, but hiring through them doesn't work yet. If an earlier apply
   started slots and hiring is now off, `apply` leaves their containers running. Stop

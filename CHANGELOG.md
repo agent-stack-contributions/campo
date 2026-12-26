@@ -54,8 +54,8 @@ The owner must approve the first public release.
   (defaults to `false`, fail closed) so private GitHub access works without putting raw
   tokens in container environment variables.
 
-- Add optional dynamic hiring slots on container-mode connected hosts. They are off by
-  default because Paperclip currently rejects the generated `hire-policy.json`, so
+- Add optional dynamic hiring slots on container-mode connected hosts. They're off by
+  default because Paperclip rejects the generated `hire-policy.json`, so
   hiring through them doesn't work yet. `hiring.enabled: true` provisions two isolated
   slots. If your host already started slots and you don't turn hiring on, stop them
   after the next `apply` with `docker compose -f <state_dir>/hire/compose.yaml down`.
