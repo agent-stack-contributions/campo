@@ -42,12 +42,18 @@ def _row(name, permission, units_map):
     }
 
 
-def test_new_team_is_created_with_shared_units():
+def test_new_team_is_created_without_repo_actions():
+    # Creation uses the two pre-repo.actions units only, so the requested
+    # permission (repo.code) is also the lowest unit and Forgejo cannot
+    # derive "read" for a developer team. enroll then adds repo.actions.
     api = FakeApi({})
     assert team.repository_team(api, "project", "developer") == 1
     (created,) = api.created
-    assert created["units_map"] == UNITS["developer"]
-    assert created["units"] == list(UNITS["developer"])
+    legacy = {
+        key: level for key, level in UNITS["developer"].items() if key != "repo.actions"
+    }
+    assert created["units_map"] == legacy
+    assert created["units"] == list(legacy)
     assert created["permission"] == "write"
 
 

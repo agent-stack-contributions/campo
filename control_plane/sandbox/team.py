@@ -413,11 +413,13 @@ def organization(api: Api) -> None:
 
 
 def repository_team(api: Api, repository: str, role: str = "developer") -> int:
-    # Shared with tokens.UNITS. Accept the pre-repo.actions shape too,
-    # which enroll repairs; any other drift or excess refuses below.
+    # Shared with tokens.UNITS (target shape, in team_sync.py). Create with
+    # only pre-repo.actions units: Forgejo may derive permission from the
+    # lowest unit, so repo.actions: read could return "read" for a
+    # developer team. enroll then adds repo.actions; other drift refuses.
     units = dict(tokens.UNITS[role])
     permission = units["repo.code"]
-    legacy = {key: level for key, level in units.items() if key != "repo.actions"}
+    create = {key: level for key, level in units.items() if key != "repo.actions"}
     # Reuse the repository team from older sandboxes regardless of Paperclip role.
     name = f"{repository}-{role}"
     row = find_or_create(
@@ -426,15 +428,15 @@ def repository_team(api: Api, repository: str, role: str = "developer") -> int:
         name,
         {
             "permission": permission,
-            "units": list(units),
-            "units_map": units,
+            "units": list(create),
+            "units_map": create,
             "includes_all_repositories": False,
             "can_create_org_repo": False,
         },
     )
     if (
         row.get("permission") != permission
-        or row.get("units_map") not in (units, legacy)
+        or row.get("units_map") not in (units, create)
         or row.get("includes_all_repositories")
         or row.get("can_create_org_repo")
     ):

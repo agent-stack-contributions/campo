@@ -346,11 +346,17 @@ def verify_revoked_lead_repair(tmp_path, monkeypatch, new, load, store):
     assert access_check.read_status(tmp_path)["state"] == "ok"
 
 
-def test_new_team_created_with_three_units_keeps_repo_code_permission(forge):
-    """A team created with the full UNITS map must still report the
-    repo.code permission that repository_team() and _team_state()
-    require; do not assume Forgejo derives it from the lowest unit."""
+def test_new_team_two_units_then_patch_adds_repo_actions_keeps_permission(forge):
+    """Creation with the two pre-repo.actions units keeps the repo.code
+    permission, and a units_map-only PATCH (as sync_teams sends) adds
+    repo.actions without changing that permission. Unproven until run
+    against real Forgejo; this test is the evidence for review 772."""
     for role, code in (("developer", "write"), ("reviewer", "read")):
+        create = {
+            key: level
+            for key, level in agent_tokens.UNITS[role].items()
+            if key != "repo.actions"
+        }
         status, team = forge.api(
             "owner",
             "POST",
@@ -358,15 +364,15 @@ def test_new_team_created_with_three_units_keeps_repo_code_permission(forge):
             {
                 "name": "actions-" + role,
                 "permission": code,
-                "units": list(agent_tokens.UNITS[role]),
-                "units_map": dict(agent_tokens.UNITS[role]),
+                "units": list(create),
+                "units_map": create,
                 "includes_all_repositories": False,
                 "can_create_org_repo": False,
             },
         )
         assert status == 201, team
         assert team["permission"] == code, team
-        assert team["units_map"] == agent_tokens.UNITS[role], team
+        assert team["units_map"] == create, team
         assert (
             forge.api(
                 "owner",
@@ -375,3 +381,12 @@ def test_new_team_created_with_three_units_keeps_repo_code_permission(forge):
             )[0]
             == 204
         )
+        status, patched = forge.api(
+            "owner",
+            "PATCH",
+            f"/teams/{team['id']}",
+            {"units_map": dict(agent_tokens.UNITS[role])},
+        )
+        assert status == 200, patched
+        assert patched["units_map"] == agent_tokens.UNITS[role], patched
+        assert patched["permission"] == code, patched
