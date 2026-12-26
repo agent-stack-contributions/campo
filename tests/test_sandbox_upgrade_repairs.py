@@ -126,6 +126,9 @@ def test_upgrade_only_ignores_missing_old_snapshot(
 ):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     lab = cli.Sandbox("unused-lima", tmp_path, "campo-test")
+    monkeypatch.setattr(
+        "control_plane.sandbox.update_idle.probe", lambda *_args, **_kwargs: None
+    )
     settings.atomic_json(lab.state, {"revision": OLD, "recovery_snapshot": TAG})
     proposal = tmp_path / "target.yaml"
     proposal.write_text(f'revision: "{NEW}"\n')

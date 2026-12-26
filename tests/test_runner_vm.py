@@ -377,6 +377,9 @@ def test_apply_retires_runner_vm_only_on_install_and_upgrade(
     monkeypatch, tmp_path, mode, expected_retired
 ):
     lab = cli.Sandbox("limactl", tmp_path, "campo-test")
+    monkeypatch.setattr(
+        "control_plane.sandbox.update_idle.probe", lambda *_args, **_kwargs: None
+    )
     lab.state.write_text(json.dumps({"instance_id": "abc"}))
     runner_dir = runner_vm.directory(lab)
     runner_dir.mkdir()

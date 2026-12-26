@@ -54,6 +54,9 @@ def stub_qemu_img(monkeypatch: pytest.MonkeyPatch, changes: dict[str, Any]) -> N
 def fixture_world(monkeypatch, tmp_path):
     """A sandbox with one imported repository and a recorded check image pin."""
     lab = cli.Sandbox("limactl", tmp_path, "campo-test")
+    monkeypatch.setattr(
+        "control_plane.sandbox.update_idle.probe", lambda *_args, **_kwargs: None
+    )
     lab.state.write_text(json.dumps({"instance_id": "abc"}))
     lab.repository_state.mkdir()
     (lab.repository_state / "demo.json").write_text(

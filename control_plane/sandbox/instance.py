@@ -294,9 +294,12 @@ class Sandbox(SandboxVM):
         if waits.total != install_time.DEFAULT:
             argv.insert(1, f"{install_time.ENV}={waits.total}")
         limit = waits.total + install_time.OVERHEAD
+        timeout_options: dict[str, Any] = (
+            {"timeout": limit} if limit > COMMAND_TIMEOUT else {}
+        )
         return self.guest(
             *argv,
-            **({"timeout": limit} if limit > COMMAND_TIMEOUT else {}),
+            **timeout_options,
             capture=capture,
             data=json.dumps(
                 {
