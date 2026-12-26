@@ -51,6 +51,8 @@ def test_patch_ships_its_database_tests() -> None:
         "drops a drain that expired while the server was down",
         "ends a restored drain at its original end time",
         "keeps a drain without an end time",
+        "keeps holding when the saved drain cannot be read",
+        '["null", null]',
         "recovers runs the old process left behind once the drain ends",
         "does not claim a native run that this process is already executing",
     ):

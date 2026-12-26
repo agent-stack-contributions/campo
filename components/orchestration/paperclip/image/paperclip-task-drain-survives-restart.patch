@@ -42,12 +42,12 @@ index 0000000..be5bc1e
 +});
 diff --git a/server/src/__tests__/heartbeat-task-drain-restart.test.ts b/server/src/__tests__/heartbeat-task-drain-restart.test.ts
 new file mode 100644
-index 0000000..38c96cc
+index 0000000..65f4669
 --- /dev/null
 +++ b/server/src/__tests__/heartbeat-task-drain-restart.test.ts
-@@ -0,0 +1,308 @@
+@@ -0,0 +1,315 @@
 +import { randomUUID } from "node:crypto";
-+import { eq } from "drizzle-orm";
++import { eq, sql } from "drizzle-orm";
 +import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 +import {
 +  activityLog,
@@ -269,11 +269,18 @@ index 0000000..38c96cc
 +    expect(getTaskDrainStatus().draining).toBe(true);
 +  });
 +
-+  it("keeps holding when the saved drain cannot be read", async () => {
++  it.each([
++    ["bad dates", { startedAt: "not a date", expiresAt: 5 }],
++    ["an empty object", {}],
++    ["null", null],
++    ["a string", "held"],
++    ["a number", 5],
++    ["an array", []],
++  ])("keeps holding when the saved drain cannot be read: %s", async (_name, general) => {
 +    await startSavedDrain(60_000);
 +    await db
 +      .update(instanceSettings)
-+      .set({ general: { startedAt: "not a date", expiresAt: 5 } })
++      .set({ general: sql`${JSON.stringify(general)}::text::jsonb` })
 +      .where(eq(instanceSettings.singletonKey, TASK_DRAIN_SETTINGS_KEY));
 +    const { restored } = await restart();
 +    expect(restored).toMatchObject({ expiresAt: null, saved: true });
@@ -888,10 +895,10 @@ index a72fd75..e421016 100644
  export function isIdleTaskDrainActive(): boolean { return Boolean(readTaskDrain(new Date())?.ownerId); }
 diff --git a/server/src/services/task-drain-store.ts b/server/src/services/task-drain-store.ts
 new file mode 100644
-index 0000000..c5a24bf
+index 0000000..c735878
 --- /dev/null
 +++ b/server/src/services/task-drain-store.ts
-@@ -0,0 +1,77 @@
+@@ -0,0 +1,79 @@
 +import { eq } from "drizzle-orm";
 +import { instanceSettings, type Db } from "@paperclipai/db";
 +import { logger } from "../middleware/logger.js";
@@ -951,9 +958,11 @@ index 0000000..c5a24bf
 +    .then((rows) => rows[0] ?? null);
 +  if (!row) return null;
 +
-+  let startedAt = parseDate(row.general.startedAt);
-+  let expiresAt = parseDate(row.general.expiresAt);
-+  if (!startedAt || (row.general.expiresAt !== null && !expiresAt)) {
++  // The column is JSON, so it can hold null or a value that is not an object.
++  const saved = (row.general ?? {}) as { startedAt?: unknown; expiresAt?: unknown };
++  let startedAt = parseDate(saved.startedAt);
++  let expiresAt = parseDate(saved.expiresAt);
++  if (!startedAt || (saved.expiresAt !== null && !expiresAt)) {
 +    // Someone asked for a hold, so keep holding. An administrator can end it
 +    // with DELETE /api/instance/task-drain.
 +    logger.error("saved task drain is unreadable; holding new runs until the drain is ended");
