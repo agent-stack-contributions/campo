@@ -14,7 +14,9 @@ from control_plane.sandbox import (
     lifecycle,
     runner_memory,
     runner_vm,
+    tool_preflight,
     update_idle,
+    vault,
 )
 
 
@@ -235,8 +237,8 @@ def test_update_refusal_precedes_runner_and_snapshot_changes(
     destroy = Mock()
     snapshot = Mock()
     monkeypatch.setattr(lifecycle, "sandbox_settings", lambda _lab, _file: {})
-    monkeypatch.setattr(lifecycle.vault, "require_mounts", lambda *_args: None)
-    monkeypatch.setattr(lifecycle.tool_preflight, "check", lambda _desired: {})
+    monkeypatch.setattr(vault, "require_mounts", lambda *_args: None)
+    monkeypatch.setattr(tool_preflight, "check", lambda _desired: {})
     monkeypatch.setattr(
         lifecycle, "operation", lambda _lab, _desired: ("upgrade", {"revision": "new"})
     )

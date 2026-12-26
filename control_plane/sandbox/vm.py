@@ -251,19 +251,15 @@ class SandboxVM:
     ) -> bytes:
         if self.stale_docker_group:
             args = ("sg", "docker", "-c", "exec " + shlex.join(args))
-        options: dict[str, Any] = {
-            "capture": capture,
-            "data": data,
-            "timeout": timeout,
-        }
-        if capture_stderr:
-            options["capture_stderr"] = True
         return self.run(
             "shell",
             "--workdir=/home/campo.guest",
             self.name,
             *args,
-            **options,
+            capture=capture,
+            capture_stderr=capture_stderr,
+            data=data,
+            timeout=timeout,
         )
 
     def instance_status(self) -> str | None:

@@ -296,8 +296,8 @@ class Sandbox(SandboxVM):
         limit = waits.total + install_time.OVERHEAD
         return self.guest(
             *argv,
-            **({"timeout": limit} if limit > COMMAND_TIMEOUT else {}),
             capture=capture,
+            timeout=max(limit, COMMAND_TIMEOUT),
             data=json.dumps(
                 {
                     "ports": config["ports"],
