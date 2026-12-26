@@ -1,0 +1,1126 @@
+diff --git a/server/src/modules/run-dispatch/adapters/postgres.ts b/server/src/modules/run-dispatch/adapters/postgres.ts
+index 623b146..baa5a67 100644
+--- a/server/src/modules/run-dispatch/adapters/postgres.ts
++++ b/server/src/modules/run-dispatch/adapters/postgres.ts
+@@ -1,3 +1,4 @@
++import { resolveIssueTerminalAt } from "../../../services/heartbeat/wakeup-reconciliation-policy.js";
+ import { hasConversationContinuationPolicy } from "../../../services/conversation-continuation.js";
+ import { getExecutionBlocker } from "../../../services/execution-blocker.js";
+ import { getNativeReviewAssignment } from "../../../services/native-runtime/native-review-participant.js";
+@@ -524,6 +525,9 @@ export function createPostgresRunDispatchAdapter(
+         executionState: issues.executionState,
+         unblockDescriptor: issues.unblockDescriptor,
+         blockedTransitionAt: issues.blockedTransitionAt,
++        completedAt: issues.completedAt,
++        cancelledAt: issues.cancelledAt,
++        updatedAt: issues.updatedAt,
+       })
+       .from(issues)
+       .where(and(eq(issues.id, issueId), eq(issues.companyId, input.companyId)));
+@@ -532,6 +536,28 @@ export function createPostgresRunDispatchAdapter(
+     );
+ 
+     const wakeCommentId = deriveCommentId(context);
++    let wakeCreatedAfterIssueTerminal: boolean | undefined;
++    if (
++      issue &&
++      (issue.status === "done" || issue.status === "cancelled") &&
++      wakeCommentId
++    ) {
++      const terminalAt = resolveIssueTerminalAt(issue);
++      const [commentRow] = await dbOrTx
++        .select({ createdAt: issueComments.createdAt })
++        .from(issueComments)
++        .where(
++          and(
++            eq(issueComments.companyId, input.companyId),
++            eq(issueComments.issueId, issueId),
++            eq(issueComments.id, wakeCommentId),
++          ),
++        )
++        .limit(1);
++      wakeCreatedAfterIssueTerminal = commentRow
++        ? commentRow.createdAt.getTime() > terminalAt.getTime()
++        : false;
++    }
+     const isInteractionWake = allowsIssueInteractionWake(
+       context,
+       ISSUE_TREE_CONTROL_INTERACTION_WAKE_REASONS,
+@@ -645,6 +671,7 @@ export function createPostgresRunDispatchAdapter(
+       isNonAssigneeWorkspaceBusyRetry: isNonAssigneeWorkspaceBusyRetry(retryReason, context),
+       resumeIntent,
+       wakeCommentIdPresent: Boolean(wakeCommentId),
++      wakeCreatedAfterIssueTerminal,
+       isCompletedOnboardingHandoffWake: await isCompletedOnboardingHandoffWake(dbOrTx, {
+         companyId: input.companyId, issueId, agentId: input.agentId,
+         reason: wakeReason, contextSnapshot: context,
+diff --git a/server/src/modules/run-dispatch/domain/policy.ts b/server/src/modules/run-dispatch/domain/policy.ts
+index 87e3c4e..41d4516 100644
+--- a/server/src/modules/run-dispatch/domain/policy.ts
++++ b/server/src/modules/run-dispatch/domain/policy.ts
+@@ -155,6 +155,8 @@ export type QueuedRunFacts = {
+ 
+   resumeIntent: boolean;
+   wakeCommentIdPresent: boolean;
++  /** True only when the triggering wake/comment arrived after the issue reached done/cancelled. */
++  wakeCreatedAfterIssueTerminal?: boolean;
+   /** Verified from current company-scoped parent/child state immediately before dispatch. */
+   isCompletedOnboardingHandoffWake?: boolean;
+ 
+@@ -624,10 +626,13 @@ export function decideQueuedRunStaleness(
+   const statusOutcome = decideIssueStatus({
+     status: facts.issueStatus,
+     requiresInProgress,
+-    terminalBypass: facts.resumeIntent || facts.wakeCommentIdPresent || (
+-      facts.isCompletedOnboardingHandoffWake === true &&
+-      facts.wakeReason === "issue_children_completed" && facts.issueStatus === "done"
+-    ),
++    terminalBypass:
++      facts.resumeIntent ||
++      (facts.wakeCommentIdPresent &&
++        facts.wakeCreatedAfterIssueTerminal !== false) ||
++      (facts.isCompletedOnboardingHandoffWake === true &&
++        facts.wakeReason === "issue_children_completed" &&
++        facts.issueStatus === "done"),
+   });
+   if (statusOutcome === "terminal") {
+     return {
+diff --git a/server/src/services/heartbeat/queue.ts b/server/src/services/heartbeat/queue.ts
+index a402bc5..0e0a6c3 100644
+--- a/server/src/services/heartbeat/queue.ts
++++ b/server/src/services/heartbeat/queue.ts
+@@ -1,5 +1,10 @@
+ import { isAgentAwaitingSetup } from "../../modules/agent-lifecycle/index.js";
+ import { normalizeAgentNameKey } from "./retries.js";
++import {
++  deriveWakeupWaitReason,
++  reconcileObsoleteQueuedWakeups,
++} from "./wakeup-reconciliation.js";
++import { mergeCoalescedTargetWithRetries } from "./wakeup-reconciliation-policy.js";
+ import { publishActiveDotComment } from "../dot-assignment-follow-up.js";
+ import {
+   type WakeupOptions,
+@@ -2103,6 +2108,9 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
+     if ((await getSchedulingSuppression()).suppressed) return;
+     await resumeExecutionWaitComments();
+     const cutoff = await getWorktreeExecutionCutoff();
++    await reconcileObsoleteQueuedWakeups(db, { cutoff }).catch((err) => {
++      logger.warn({ err }, "failed to reconcile obsolete queued wakeups");
++    });
+     const pendingInterrupts = await db.select({ id: agentWakeupRequests.id, companyId: agentWakeupRequests.companyId })
+       .from(agentWakeupRequests).innerJoin(companies, eq(companies.id, agentWakeupRequests.companyId))
+       .where(and(eq(agentWakeupRequests.status, "deferred_issue_execution"),
+@@ -4586,15 +4594,17 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
+         contextSnapshot: enrichedContextSnapshot,
+         wakeCommentId,
+       });
+-    // Unscoped manual wakes need their own receipt and execution identity too.
++    // Queued and scheduled_retry coalescing run inside the locked transaction
++    // below (`issues` -> `agents` FOR UPDATE) so concurrent child-completion,
++    // comment, and timer wakes merge into one run and cancel superseded retries.
+     const rawCoalescedTarget =
+       opts.allowRunCoalescing === false || opts.manualUserWake
+         ? null
+-        : (sameScopeQueuedRun ??
+-          sameScopeScheduledRetryRun ??
+-          (shouldQueueFollowupForRunningWake
++        : sameScopeQueuedRun || sameScopeScheduledRetryRun
++          ? null
++          : shouldQueueFollowupForRunningWake
+             ? null
+-            : (sameScopeRunningRun ?? null)));
++            : (sameScopeRunningRun ?? null);
+ 
+     const coalescedTargetRun = filterZombieCoalesceTarget(
+       rawCoalescedTarget,
+@@ -4641,10 +4651,167 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
+     }
+ 
+     const queueOutcome = await db.transaction(async (tx) => {
++      // Lock order matches run-dispatch (`issues` -> `heartbeat_runs`) by
++      // locking the issue row before the agent row when an issueId is known.
++      if (issueId) {
++        await tx.execute(
++          sql`select id from issues where id = ${issueId} and company_id = ${agent.companyId} for update`,
++        );
++      }
+       await tx.execute(
+         sql`select id from agents where id = ${agentId} and company_id = ${agent.companyId} for update`,
+       );
+ 
++      // Re-check coalescable queued/scheduled_retry runs inside the lock so
++      // simultaneous child-completion, comment, and timer wakes merge into ONE
++      // continuation and cancel superseded retries atomically.
++      if (opts.allowRunCoalescing !== false && !opts.manualUserWake) {
++        const lockedCandidates = await tx
++          .select()
++          .from(heartbeatRuns)
++          .where(
++            and(
++              eq(heartbeatRuns.agentId, agentId),
++              inArray(heartbeatRuns.status, ["queued", "scheduled_retry"]),
++            ),
++          )
++          .orderBy(desc(heartbeatRuns.createdAt))
++          .for("update");
++        const matchesScope = (candidate: typeof heartbeatRuns.$inferSelect) =>
++          isSameTaskScope(runTaskKey(candidate), taskKey) ||
++          (Boolean(issueId) &&
++            (candidate.issueId === issueId ||
++              readNonEmptyString(parseObject(candidate.contextSnapshot).issueId) ===
++                issueId));
++        const lockedQueued = filterZombieCoalesceTarget(
++          lockedCandidates.find(
++            (candidate) => candidate.status === "queued" && matchesScope(candidate),
++          ) ?? null,
++          liveRunExecutions,
++        );
++        const lockedRetries = lockedCandidates.filter(
++          (candidate) =>
++            candidate.status === "scheduled_retry" && matchesScope(candidate),
++        );
++        const target = lockedQueued ?? lockedRetries[0] ?? null;
++        if (target) {
++          const supersededRetries = lockedRetries.filter(
++            (retry) => retry.id !== target.id,
++          );
++          // Merge target and superseded retries together (oldest -> newest,
++          // target winning equal-timestamp ties), then apply the newest
++          // incoming wake last so singular fields reflect the latest wake
++          // while preserving every accumulated ID.
++          const mergedContext = mergeCoalescedTargetWithRetries(
++            target,
++            supersededRetries,
++            enrichedContextSnapshot,
++            (existing, incoming) =>
++              mergeCoalescedContextSnapshot(existing, incoming, {
++                preserveExistingInteractionContinuation: true,
++              }),
++          );
++          const now = new Date();
++          const promotingRetry = target.status === "scheduled_retry";
++          // Guard with expected status so a concurrent cancellation or dispatch
++          // claim is never overwritten back to queued.
++          const [mergedRun] = await tx
++            .update(heartbeatRuns)
++            .set({
++              contextSnapshot: mergedContext,
++              ...(promotingRetry
++                ? { status: "queued", scheduledRetryAt: null }
++                : {}),
++              updatedAt: now,
++            })
++            .where(
++              and(
++                eq(heartbeatRuns.id, target.id),
++                eq(heartbeatRuns.status, target.status),
++              ),
++            )
++            .returning();
++          if (mergedRun) {
++            if (promotingRetry && target.wakeupRequestId) {
++              await tx
++                .update(agentWakeupRequests)
++                .set({
++                  status: "queued",
++                  payload: sql`jsonb_set(coalesce(${agentWakeupRequests.payload}, '{}'::jsonb), '{waitReason}', to_jsonb(${deriveWakeupWaitReason({ status: "queued" })}::text), true)`,
++                  updatedAt: now,
++                })
++                .where(eq(agentWakeupRequests.id, target.wakeupRequestId));
++            }
++            let actuallyCancelledRetryCount = 0;
++            if (supersededRetries.length > 0) {
++              const supersededIds = supersededRetries.map((r) => r.id);
++              const cancelledRetries = await tx
++                .update(heartbeatRuns)
++                .set({
++                  status: "cancelled",
++                  finishedAt: now,
++                  updatedAt: now,
++                  error: "Superseded by coalesced wake for the same task",
++                  errorCode: "superseded_by_coalesced_wake",
++                  resultJson: sql`jsonb_set(coalesce(${heartbeatRuns.resultJson}, '{}'::jsonb), '{stopReason}', '"superseded_by_coalesced_wake"'::jsonb, true)`,
++                })
++                .where(
++                  and(
++                    inArray(heartbeatRuns.id, supersededIds),
++                    eq(heartbeatRuns.status, "scheduled_retry"),
++                  ),
++                )
++                .returning({
++                  id: heartbeatRuns.id,
++                  wakeupRequestId: heartbeatRuns.wakeupRequestId,
++                });
++              actuallyCancelledRetryCount = cancelledRetries.length;
++              const cancelledWakeIds = cancelledRetries
++                .map((r) => r.wakeupRequestId)
++                .filter((id): id is string => Boolean(id));
++              if (cancelledWakeIds.length > 0) {
++                await tx
++                  .update(agentWakeupRequests)
++                  .set({
++                    status: "cancelled",
++                    finishedAt: now,
++                    updatedAt: now,
++                    error: "Superseded by coalesced wake for the same task",
++                    payload: sql`jsonb_set(coalesce(${agentWakeupRequests.payload}, '{}'::jsonb), '{cancellationReason}', '"superseded_by_coalesced_wake"'::jsonb, true)`,
++                  })
++                  .where(inArray(agentWakeupRequests.id, cancelledWakeIds));
++              }
++            }
++            await tx.insert(agentWakeupRequests).values({
++              ...durableReceiptFields,
++              companyId: agent.companyId,
++              agentId,
++              source,
++              triggerDetail,
++              reason,
++              payload: {
++                ...(payload ?? {}),
++                coalescedIntoRunId: mergedRun.id,
++                waitReason: null,
++              },
++              status: "coalesced",
++              coalescedCount: 1 + actuallyCancelledRetryCount,
++              requestedByActorType: opts.requestedByActorType ?? null,
++              requestedByActorId: opts.requestedByActorId ?? null,
++              idempotencyKey: opts.idempotencyKey ?? null,
++              runId: mergedRun.id,
++              finishedAt: now,
++            });
++            return {
++              kind: "coalesced" as const,
++              run: mergedRun,
++              promotedRetry: promotingRetry,
++            };
++          }
++          // Target changed state concurrently; fall through to create a new run.
++        }
++      }
++
+       const dailyCapBlock = await getHeartbeatDailyCapBlock(
+         agent,
+         policy,
+@@ -4687,6 +4854,10 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
+         return { kind: "skipped" as const };
+       }
+ 
++      const initialWaitReason = deriveWakeupWaitReason({
++        status: "queued",
++        agentAwaitingSetup: isAgentAwaitingSetup(agent),
++      });
+       const wakeupRequest = await tx
+         .insert(agentWakeupRequests)
+         .values({
+@@ -4696,7 +4867,10 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
+           source,
+           triggerDetail,
+           reason,
+-          payload,
++          payload: {
++            ...(payload ?? {}),
++            waitReason: initialWaitReason,
++          },
+           status: "queued",
+           requestedByActorType: opts.requestedByActorType ?? null,
+           requestedByActorId: opts.requestedByActorId ?? null,
+@@ -4736,6 +4910,9 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
+     });
+ 
+     if (queueOutcome.kind === "skipped") return null;
++    if (queueOutcome.kind === "coalesced" && !queueOutcome.promotedRetry) {
++      return queueOutcome.run;
++    }
+     const newRun = queueOutcome.run;
+ 
+     publishLiveEvent({
+diff --git a/server/src/services/heartbeat/run-preparation.ts b/server/src/services/heartbeat/run-preparation.ts
+index ba6e8d6..42c7dd1 100644
+--- a/server/src/services/heartbeat/run-preparation.ts
++++ b/server/src/services/heartbeat/run-preparation.ts
+@@ -113,7 +113,11 @@ import {
+   isUuidLike,
+ } from "@paperclipai/shared";
+ import { evaluateCodexCredentialReadiness } from "@paperclipai/adapter-codex-local/server";
+-import { isBlockersResolvedWakeContext } from "../heartbeat-run-summary.js";
++import {
++  isBlockersResolvedWakeContext,
++  isScheduledMonitorWakeContext,
++} from "../heartbeat-run-summary.js";
++import { mergeCoalescedWakeFields } from "./wakeup-reconciliation-policy.js";
+ import type { TrustPresetResolution } from "../trust-preset-resolver.js";
+ 
+ const EXTERNAL_ATTACHMENT_OMISSIONS_KEY = "externalAttachmentOmissions";
+@@ -1875,6 +1879,7 @@ export function mergeCoalescedContextSnapshot(
+       (incomingSource === "issue.child_blocked" &&
+         readNonEmptyString(incoming.wakeReason) === "issue_child_blocked" &&
+         readNonEmptyString(incoming.blockedChildIssueId) !== null) ||
++      isScheduledMonitorWakeContext(incoming) ||
+       isBlockersResolvedWakeContext(incoming));
+   const preservesExternalChatOrigin =
+     existingSource?.startsWith("chat:") === true &&
+@@ -1922,6 +1927,12 @@ export function mergeCoalescedContextSnapshot(
+     // regenerate any structured payload from those ids.
+     delete merged[PAPERCLIP_WAKE_PAYLOAD_KEY];
+   }
++  const mergedWithWakeFields = mergeCoalescedWakeFields(
++    merged,
++    existing,
++    incoming,
++  );
++  Object.assign(merged, mergedWithWakeFields);
+   const existingWake = parseObject(existing[PAPERCLIP_WAKE_PAYLOAD_KEY]);
+   const existingCommentIds = extractWakeCommentIds(existing);
+   const payloadCommentIds = Array.isArray(existingWake.commentIds)
+diff --git a/server/src/services/heartbeat/wakeup-reconciliation-policy.ts b/server/src/services/heartbeat/wakeup-reconciliation-policy.ts
+new file mode 100644
+index 0000000..2b032fa
+--- /dev/null
++++ b/server/src/services/heartbeat/wakeup-reconciliation-policy.ts
+@@ -0,0 +1,307 @@
++export type WakeupWaitReason =
++  | "issue_execution_lock_held"
++  | "agent_concurrency_limit"
++  | "issue_dependencies_blocked"
++  | "agent_awaiting_setup"
++  | "scheduled_retry_backoff"
++  | "waiting_for_response"
++  | "queued_for_dispatch";
++
++export type WakeupCancelReasonCode =
++  | "issue_completed"
++  | "issue_cancelled"
++  | "reassigned"
++  | "superseded_by_coalesced_wake";
++
++export function resolveIssueTerminalAt(issue: {
++  status: string;
++  completedAt?: Date | null;
++  cancelledAt?: Date | null;
++  updatedAt: Date;
++}): Date {
++  if (issue.status === "cancelled") {
++    return issue.cancelledAt ?? issue.updatedAt;
++  }
++  return issue.completedAt ?? issue.updatedAt;
++}
++
++export function deriveWakeupWaitReason(input: {
++  status?: string | null;
++  activeExecutionRun?: boolean;
++  dependenciesBlocked?: boolean;
++  agentAwaitingSetup?: boolean;
++  agentAtConcurrencyLimit?: boolean;
++  waitingForResponse?: boolean;
++}): WakeupWaitReason {
++  if (input.waitingForResponse) return "waiting_for_response";
++  if (input.dependenciesBlocked) return "issue_dependencies_blocked";
++  if (input.agentAwaitingSetup) return "agent_awaiting_setup";
++  if (input.activeExecutionRun) return "issue_execution_lock_held";
++  if (input.status === "scheduled_retry") return "scheduled_retry_backoff";
++  if (input.agentAtConcurrencyLimit) return "agent_concurrency_limit";
++  return "queued_for_dispatch";
++}
++
++export function isChatCompletionIdempotencyKey(
++  idempotencyKey: string | null | undefined,
++): boolean {
++  return typeof idempotencyKey === "string" && idempotencyKey.startsWith("chat-completion:");
++}
++
++export function isOnboardingCompletionWake(input: {
++  reason?: string | null;
++  payload?: Record<string, unknown> | null;
++  contextSnapshot?: Record<string, unknown> | null;
++}): boolean {
++  if (input.contextSnapshot) {
++    return (
++      input.contextSnapshot.wakeReason === "issue_children_completed" &&
++      String(input.contextSnapshot.onboardingCompletion ?? "") === "true"
++    );
++  }
++  if (input.reason !== "issue_children_completed") return false;
++  const payload = input.payload ?? null;
++  const nested =
++    payload && typeof payload._paperclipWakeContext === "object" && payload._paperclipWakeContext
++      ? (payload._paperclipWakeContext as Record<string, unknown>)
++      : null;
++  return (
++    payload?.onboardingCompletion === true ||
++    String(payload?.onboardingCompletion ?? "") === "true" ||
++    nested?.onboardingCompletion === true ||
++    String(nested?.onboardingCompletion ?? "") === "true"
++  );
++}
++
++const ASSIGNMENT_DRIVEN_WAKE_REASONS = new Set([
++  "issue_assigned",
++  "issue_reassigned",
++  "issue_checked_out",
++]);
++
++const NON_ASSIGNMENT_PRESERVED_REASONS = new Set([
++  "issue_comment_mentioned",
++  "issue_commented",
++  "chat_message_received",
++  "issue_unblock_requested",
++]);
++
++function isInteractionWakeReason(reason: string | null | undefined): boolean {
++  if (!reason) return false;
++  return reason.toLowerCase().includes("interaction");
++}
++
++function isAssignmentDrivenWake(input: {
++  source?: string | null;
++  reason?: string | null;
++  idempotencyKey?: string | null;
++}): boolean {
++  if (isChatCompletionIdempotencyKey(input.idempotencyKey)) return false;
++  if (input.source === "on_demand") return false;
++  if (input.reason && NON_ASSIGNMENT_PRESERVED_REASONS.has(input.reason)) {
++    return false;
++  }
++  if (isInteractionWakeReason(input.reason)) return false;
++  return (
++    input.source === "assignment" ||
++    Boolean(input.reason && ASSIGNMENT_DRIVEN_WAKE_REASONS.has(input.reason))
++  );
++}
++
++export function shouldCancelWakeupOnReconciliation(input: {
++  reasonCode: Exclude<WakeupCancelReasonCode, "superseded_by_coalesced_wake">;
++  requestedAt: Date;
++  terminalAt?: Date | null;
++  idempotencyKey?: string | null;
++  source?: string | null;
++  reason?: string | null;
++  payload?: Record<string, unknown> | null;
++  agentId: string;
++  preservedAgentIds?: string[];
++}): boolean {
++  if (
++    input.reasonCode === "issue_completed" ||
++    input.reasonCode === "issue_cancelled"
++  ) {
++    if (input.terminalAt && input.requestedAt.getTime() > input.terminalAt.getTime()) {
++      return false;
++    }
++    if (isChatCompletionIdempotencyKey(input.idempotencyKey)) return false;
++    if (
++      isOnboardingCompletionWake({
++        reason: input.reason,
++        payload: input.payload,
++      })
++    ) {
++      return false;
++    }
++    return true;
++  }
++  if (input.preservedAgentIds?.includes(input.agentId)) return false;
++  return isAssignmentDrivenWake({
++    source: input.source,
++    reason: input.reason,
++    idempotencyKey: input.idempotencyKey,
++  });
++}
++
++export function shouldCancelRunOnReconciliation(input: {
++  reasonCode: Exclude<WakeupCancelReasonCode, "superseded_by_coalesced_wake">;
++  createdAt: Date;
++  terminalAt?: Date | null;
++  invocationSource?: string | null;
++  contextSnapshot?: Record<string, unknown> | null;
++  linkedWakeIdempotencyKeys?: Array<string | null | undefined>;
++  hasPostTerminalWake?: boolean;
++  agentId: string;
++  preservedAgentIds?: string[];
++}): boolean {
++  if (
++    input.reasonCode === "issue_completed" ||
++    input.reasonCode === "issue_cancelled"
++  ) {
++    if (input.terminalAt && input.createdAt.getTime() > input.terminalAt.getTime()) {
++      return false;
++    }
++    if (input.hasPostTerminalWake) return false;
++    if (
++      input.linkedWakeIdempotencyKeys?.some((key) =>
++        isChatCompletionIdempotencyKey(key),
++      )
++    ) {
++      return false;
++    }
++    if (
++      isOnboardingCompletionWake({
++        contextSnapshot: input.contextSnapshot ?? null,
++      })
++    ) {
++      return false;
++    }
++    return true;
++  }
++  if (input.preservedAgentIds?.includes(input.agentId)) return false;
++  if (input.contextSnapshot?.nonAssigneeWorkspaceBusyRetry === true) {
++    return false;
++  }
++  if (
++    input.linkedWakeIdempotencyKeys?.some((key) =>
++      isChatCompletionIdempotencyKey(key),
++    )
++  ) {
++    return false;
++  }
++  const wakeReason =
++    typeof input.contextSnapshot?.wakeReason === "string"
++      ? input.contextSnapshot.wakeReason
++      : null;
++  return isAssignmentDrivenWake({
++    source: input.invocationSource,
++    reason: wakeReason,
++  });
++}
++
++export function mergeUniqueStringField(
++  existing: Record<string, unknown>,
++  incoming: Record<string, unknown>,
++  singularKey: string,
++  pluralKey: string,
++): string[] {
++  const values: string[] = [];
++  for (const source of [existing, incoming]) {
++    const existingList = source[pluralKey];
++    if (Array.isArray(existingList)) {
++      for (const item of existingList) {
++        if (typeof item === "string" && item.trim() && !values.includes(item.trim())) {
++          values.push(item.trim());
++        }
++      }
++    }
++    const single = source[singularKey];
++    if (typeof single === "string" && single.trim() && !values.includes(single.trim())) {
++      values.push(single.trim());
++    }
++  }
++  return values;
++}
++
++export function mergeCoalescedWakeFields(
++  merged: Record<string, unknown>,
++  existing: Record<string, unknown>,
++  incoming: Record<string, unknown>,
++): Record<string, unknown> {
++  const out = { ...merged };
++  const completedChildIds = mergeUniqueStringField(
++    existing,
++    incoming,
++    "completedChildIssueId",
++    "completedChildIssueIds",
++  );
++  if (completedChildIds.length > 0) {
++    out.completedChildIssueIds = completedChildIds;
++    out.completedChildIssueId = completedChildIds[completedChildIds.length - 1];
++  }
++  const blockedChildIds = mergeUniqueStringField(
++    existing,
++    incoming,
++    "blockedChildIssueId",
++    "blockedChildIssueIds",
++  );
++  if (blockedChildIds.length > 0) {
++    out.blockedChildIssueIds = blockedChildIds;
++    out.blockedChildIssueId = blockedChildIds[blockedChildIds.length - 1];
++  }
++  const resolvedBlockerIds = mergeUniqueStringField(
++    existing,
++    incoming,
++    "resolvedBlockerIssueId",
++    "resolvedBlockerIssueIds",
++  );
++  if (resolvedBlockerIds.length > 0) {
++    out.resolvedBlockerIssueIds = resolvedBlockerIds;
++    out.resolvedBlockerIssueId = resolvedBlockerIds[resolvedBlockerIds.length - 1];
++  }
++  const wakeReasons = mergeUniqueStringField(
++    existing,
++    incoming,
++    "wakeReason",
++    "coalescedWakeReasons",
++  );
++  if (wakeReasons.length > 0) {
++    out.coalescedWakeReasons = wakeReasons;
++  }
++  return out;
++}
++
++/**
++ * Merge coalesced snapshots in chronological order so the newest incoming wake
++ * always wins singular fields while preserving every accumulated ID list from
++ * the target and older superseded retries.
++ */
++export function mergeCoalescedTargetWithRetries(
++  target: { contextSnapshot: unknown; createdAt: Date | string },
++  supersededRetries: Array<{ contextSnapshot: unknown; createdAt: Date | string }>,
++  incomingSnapshot: Record<string, unknown>,
++  mergeFn: (
++    existing: unknown,
++    incoming: Record<string, unknown>,
++  ) => Record<string, unknown>,
++): Record<string, unknown> {
++  const toMs = (value: Date | string): number => {
++    const ms = value instanceof Date ? value.getTime() : Date.parse(value);
++    return Number.isFinite(ms) ? ms : 0;
++  };
++  // Place target after superseded retries so target wins equal-timestamp ties.
++  const ordered = [...supersededRetries, target].sort(
++    (a, b) => toMs(a.createdAt) - toMs(b.createdAt),
++  );
++  let merged: Record<string, unknown> = {};
++  for (const entry of ordered) {
++    const entryObj =
++      entry.contextSnapshot && typeof entry.contextSnapshot === "object"
++        ? (entry.contextSnapshot as Record<string, unknown>)
++        : {};
++    merged = mergeFn(merged, entryObj);
++  }
++  return mergeFn(merged, incomingSnapshot);
++}
+diff --git a/server/src/services/heartbeat/wakeup-reconciliation.ts b/server/src/services/heartbeat/wakeup-reconciliation.ts
+new file mode 100644
+index 0000000..eb03bfe
+--- /dev/null
++++ b/server/src/services/heartbeat/wakeup-reconciliation.ts
+@@ -0,0 +1,380 @@
++import {
++  and,
++  eq,
++  gte,
++  inArray,
++  isNotNull,
++  not,
++  or,
++  sql,
++} from "drizzle-orm";
++import type { Db } from "@paperclipai/db";
++import {
++  agentWakeupRequests,
++  heartbeatRuns,
++  issues,
++} from "@paperclipai/db";
++import { parseIssueExecutionState } from "../issue-execution-policy.js";
++import {
++  type WakeupCancelReasonCode,
++  type WakeupWaitReason,
++  deriveWakeupWaitReason,
++  isChatCompletionIdempotencyKey,
++  isOnboardingCompletionWake,
++  resolveIssueTerminalAt,
++} from "./wakeup-reconciliation-policy.js";
++
++export {
++  type WakeupCancelReasonCode,
++  type WakeupWaitReason,
++  deriveWakeupWaitReason,
++  resolveIssueTerminalAt,
++};
++
++function wakeupIssueIdSql() {
++  return sql`coalesce(
++    ${agentWakeupRequests.payload}->>'issueId',
++    ${agentWakeupRequests.payload}->>'taskId',
++    ${agentWakeupRequests.payload}->'_paperclipWakeContext'->>'issueId',
++    ${agentWakeupRequests.payload}->'_paperclipWakeContext'->>'taskId'
++  )`;
++}
++
++function runIssueIdSql() {
++  return sql`coalesce(
++    ${heartbeatRuns.issueId}::text,
++    ${heartbeatRuns.contextSnapshot}->>'issueId',
++    ${heartbeatRuns.contextSnapshot}->>'taskId'
++  )`;
++}
++
++function isPreservedOnTerminalSql() {
++  // Coalesce nullable columns to '' so SQL NOT(...) never yields UNKNOWN and
++  // skips cancelling ordinary queued wakeups whose idempotencyKey is NULL.
++  return or(
++    sql`coalesce(${agentWakeupRequests.idempotencyKey}, '') like 'chat-completion:%'`,
++    and(
++      sql`coalesce(${agentWakeupRequests.reason}, '') = 'issue_children_completed'`,
++      or(
++        sql`coalesce(${agentWakeupRequests.payload}->'_paperclipWakeContext'->>'onboardingCompletion', '') = 'true'`,
++        sql`coalesce(${agentWakeupRequests.payload}->>'onboardingCompletion', '') = 'true'`,
++      ),
++    ),
++  );
++}
++
++function isPreservedRunOnTerminalSql() {
++  return or(
++    and(
++      sql`coalesce(${heartbeatRuns.contextSnapshot}->>'wakeReason', '') = 'issue_children_completed'`,
++      sql`coalesce(${heartbeatRuns.contextSnapshot}->>'onboardingCompletion', '') = 'true'`,
++    ),
++    sql`exists (
++      select 1 from agent_wakeup_requests w
++      where w.company_id = ${heartbeatRuns.companyId}
++        and coalesce(w.idempotency_key, '') like 'chat-completion:%'
++        and (w.id = ${heartbeatRuns.wakeupRequestId} or w.run_id = ${heartbeatRuns.id})
++    )`,
++  );
++}
++
++function reviewParticipantAgentId(
++  issue: Pick<typeof issues.$inferSelect, "status" | "executionState">,
++): string | null {
++  if (issue.status !== "in_review") return null;
++  const state = parseIssueExecutionState(issue.executionState);
++  if (state?.currentParticipant?.type === "agent") {
++    return state.currentParticipant.agentId ?? null;
++  }
++  return null;
++}
++
++type DbOrTx = Pick<Db, "select" | "update">;
++
++export async function cancelObsoleteIssueWakeupsAndRuns(
++  dbOrTx: DbOrTx,
++  input: {
++    companyId: string;
++    issueId: string;
++    reasonCode: Exclude<WakeupCancelReasonCode, "superseded_by_coalesced_wake">;
++    reasonText: string;
++    preserveAgentId?: string | null;
++    excludeRunId?: string | null;
++    activeReviewParticipantAgentId?: string | null;
++    terminalAt?: Date | null;
++    now?: Date;
++  },
++): Promise<{ cancelledWakeups: number; cancelledRuns: number }> {
++  const now = input.now ?? new Date();
++  const isTerminal =
++    input.reasonCode === "issue_completed" ||
++    input.reasonCode === "issue_cancelled";
++
++  const keptAgents = [
++    ...(input.preserveAgentId ? [input.preserveAgentId] : []),
++    ...(input.activeReviewParticipantAgentId
++      ? [input.activeReviewParticipantAgentId]
++      : []),
++  ];
++
++  const wakeConditions = [
++    eq(agentWakeupRequests.companyId, input.companyId),
++    inArray(agentWakeupRequests.status, ["queued", "deferred_issue_execution"]),
++    sql`${wakeupIssueIdSql()} = ${input.issueId}`,
++  ];
++  if (isTerminal) {
++    wakeConditions.push(not(isPreservedOnTerminalSql()!));
++    if (input.terminalAt) {
++      wakeConditions.push(sql`${agentWakeupRequests.requestedAt} <= ${input.terminalAt}`);
++    }
++  } else {
++    if (keptAgents.length > 0) {
++      wakeConditions.push(
++        sql`${agentWakeupRequests.agentId} not in (${sql.join(
++          keptAgents.map((id) => sql`${id}::uuid`),
++          sql`, `,
++        )})`,
++      );
++    }
++    // Limit reassignment cancellation strictly to assignment-driven wakes so
++    // mentions, interactions, manual/on-demand wakes, unblock requests, and
++    // chat-completion wakes on assigned issues are preserved.
++    wakeConditions.push(
++      sql`(coalesce(${agentWakeupRequests.source}, '') = 'assignment' or coalesce(${agentWakeupRequests.reason}, '') in ('issue_assigned', 'issue_reassigned', 'issue_checked_out'))`,
++    );
++    wakeConditions.push(sql`coalesce(${agentWakeupRequests.source}, '') <> 'on_demand'`);
++    wakeConditions.push(sql`coalesce(${agentWakeupRequests.idempotencyKey}, '') not like 'chat-completion:%'`);
++    wakeConditions.push(
++      sql`coalesce(${agentWakeupRequests.reason}, '') not in ('issue_comment_mentioned', 'issue_commented', 'chat_message_received', 'issue_unblock_requested')`,
++    );
++    wakeConditions.push(sql`lower(coalesce(${agentWakeupRequests.reason}, '')) not like '%interaction%'`);
++  }
++
++  const cancelledWakes = await dbOrTx
++    .update(agentWakeupRequests)
++    .set({
++      status: "cancelled",
++      finishedAt: now,
++      updatedAt: now,
++      error: input.reasonText,
++      payload: sql`jsonb_set(
++        jsonb_set(
++          coalesce(${agentWakeupRequests.payload}, '{}'::jsonb),
++          '{cancellationReason}',
++          to_jsonb(${input.reasonCode}::text),
++          true
++        ),
++        '{waitReason}',
++        'null'::jsonb,
++        true
++      )`,
++    })
++    .where(and(...wakeConditions))
++    .returning({ id: agentWakeupRequests.id });
++
++  const runConditions = [
++    eq(heartbeatRuns.companyId, input.companyId),
++    inArray(heartbeatRuns.status, ["queued", "scheduled_retry"]),
++    sql`${runIssueIdSql()} = ${input.issueId}`,
++  ];
++  if (input.excludeRunId) {
++    runConditions.push(sql`${heartbeatRuns.id} <> ${input.excludeRunId}::uuid`);
++  }
++  if (isTerminal) {
++    runConditions.push(not(isPreservedRunOnTerminalSql()!));
++    if (input.terminalAt) {
++      runConditions.push(sql`${heartbeatRuns.createdAt} <= ${input.terminalAt}`);
++      runConditions.push(sql`not exists (
++        select 1 from agent_wakeup_requests w
++        where w.company_id = ${heartbeatRuns.companyId}
++          and w.status not in ('cancelled', 'failed')
++          and w.requested_at > ${input.terminalAt}
++          and (w.id = ${heartbeatRuns.wakeupRequestId} or w.run_id = ${heartbeatRuns.id})
++      )`);
++    }
++  } else {
++    if (keptAgents.length > 0) {
++      runConditions.push(
++        sql`${heartbeatRuns.agentId} not in (${sql.join(
++          keptAgents.map((id) => sql`${id}::uuid`),
++          sql`, `,
++        )})`,
++      );
++    }
++    // Limit reassignment cancellation strictly to assignment-driven runs.
++    runConditions.push(
++      sql`(coalesce(${heartbeatRuns.invocationSource}, '') = 'assignment' or coalesce(${heartbeatRuns.contextSnapshot}->>'wakeReason', '') in ('issue_assigned', 'issue_reassigned', 'issue_checked_out'))`,
++    );
++    runConditions.push(sql`coalesce(${heartbeatRuns.invocationSource}, '') <> 'on_demand'`);
++    runConditions.push(
++      sql`coalesce(${heartbeatRuns.contextSnapshot}->>'nonAssigneeWorkspaceBusyRetry', '') <> 'true'`,
++    );
++    runConditions.push(
++      sql`coalesce(${heartbeatRuns.contextSnapshot}->>'wakeReason', '') not in ('issue_comment_mentioned', 'issue_commented', 'chat_message_received', 'issue_unblock_requested')`,
++    );
++    runConditions.push(
++      sql`lower(coalesce(${heartbeatRuns.contextSnapshot}->>'wakeReason', '')) not like '%interaction%'`,
++    );
++    runConditions.push(sql`not exists (
++      select 1 from agent_wakeup_requests w
++      where w.company_id = ${heartbeatRuns.companyId}
++        and coalesce(w.idempotency_key, '') like 'chat-completion:%'
++        and (w.id = ${heartbeatRuns.wakeupRequestId} or w.run_id = ${heartbeatRuns.id})
++    )`);
++  }
++
++  const cancelledRuns = await dbOrTx
++    .update(heartbeatRuns)
++    .set({
++      status: "cancelled",
++      finishedAt: now,
++      updatedAt: now,
++      error: input.reasonText,
++      errorCode: input.reasonCode,
++      resultJson: sql`jsonb_set(
++        coalesce(${heartbeatRuns.resultJson}, '{}'::jsonb),
++        '{stopReason}',
++        to_jsonb(${input.reasonCode}::text),
++        true
++      )`,
++    })
++    .where(and(...runConditions))
++    .returning({ id: heartbeatRuns.id });
++
++  return {
++    cancelledWakeups: cancelledWakes.length,
++    cancelledRuns: cancelledRuns.length,
++  };
++}
++
++export async function reconcileObsoleteQueuedWakeups(
++  dbOrTx: DbOrTx,
++  input: {
++    cutoff?: Date | null;
++    now?: Date;
++    limit?: number;
++  } = {},
++): Promise<{ cancelledWakeups: number; cancelledRuns: number }> {
++  const now = input.now ?? new Date();
++  const limit = Math.max(1, Math.min(input.limit ?? 200, 500));
++  const pendingWakes = await dbOrTx
++    .select({
++      wakeId: agentWakeupRequests.id,
++      companyId: agentWakeupRequests.companyId,
++      agentId: agentWakeupRequests.agentId,
++      source: agentWakeupRequests.source,
++      reason: agentWakeupRequests.reason,
++      requestedAt: agentWakeupRequests.requestedAt,
++      idempotencyKey: agentWakeupRequests.idempotencyKey,
++      payload: agentWakeupRequests.payload,
++      issueId: issues.id,
++      issueStatus: issues.status,
++      issueAssigneeAgentId: issues.assigneeAgentId,
++      issueExecutionState: issues.executionState,
++      issueCompletedAt: issues.completedAt,
++      issueCancelledAt: issues.cancelledAt,
++      issueUpdatedAt: issues.updatedAt,
++    })
++    .from(agentWakeupRequests)
++    .innerJoin(
++      issues,
++      and(
++        eq(issues.companyId, agentWakeupRequests.companyId),
++        sql`${issues.id}::text = ${wakeupIssueIdSql()}`,
++      ),
++    )
++    .where(
++      and(
++        inArray(agentWakeupRequests.status, ["queued", "deferred_issue_execution"]),
++        or(
++          inArray(issues.status, ["done", "cancelled"]),
++          and(
++            isNotNull(issues.assigneeAgentId),
++            sql`${issues.assigneeAgentId} <> ${agentWakeupRequests.agentId}`,
++          ),
++        ),
++        input.cutoff ? gte(agentWakeupRequests.requestedAt, input.cutoff) : undefined,
++      ),
++    )
++    .limit(limit);
++
++  let cancelledWakeups = 0;
++  let cancelledRuns = 0;
++  const seenIssues = new Set<string>();
++
++  for (const row of pendingWakes) {
++    const key = `${row.companyId}:${row.issueId}`;
++    if (seenIssues.has(key)) continue;
++
++    if (row.issueStatus === "done" || row.issueStatus === "cancelled") {
++      const terminalAt = resolveIssueTerminalAt({
++        status: row.issueStatus,
++        completedAt: row.issueCompletedAt,
++        cancelledAt: row.issueCancelledAt,
++        updatedAt: row.issueUpdatedAt,
++      });
++      if (row.requestedAt.getTime() > terminalAt.getTime()) {
++        continue;
++      }
++      if (
++        isChatCompletionIdempotencyKey(row.idempotencyKey) ||
++        isOnboardingCompletionWake({
++          reason: row.reason,
++          payload: row.payload as Record<string, unknown> | null,
++        })
++      ) {
++        continue;
++      }
++      seenIssues.add(key);
++      const reasonCode =
++        row.issueStatus === "cancelled" ? "issue_cancelled" : "issue_completed";
++      const result = await cancelObsoleteIssueWakeupsAndRuns(dbOrTx, {
++        companyId: row.companyId,
++        issueId: row.issueId,
++        reasonCode,
++        reasonText: `Cancelled on reconciliation because task reached ${row.issueStatus}`,
++        terminalAt,
++        now,
++      });
++      cancelledWakeups += result.cancelledWakeups;
++      cancelledRuns += result.cancelledRuns;
++      continue;
++    }
++
++    if (
++      row.issueAssigneeAgentId &&
++      row.issueAssigneeAgentId !== row.agentId &&
++      row.source !== "on_demand" &&
++      !isChatCompletionIdempotencyKey(row.idempotencyKey) &&
++      (row.source === "assignment" ||
++        row.reason === "issue_assigned" ||
++        row.reason === "issue_reassigned" ||
++        row.reason === "issue_checked_out") &&
++      row.reason !== "issue_unblock_requested" &&
++      row.reason !== "issue_comment_mentioned" &&
++      row.reason !== "issue_commented" &&
++      row.reason !== "chat_message_received" &&
++      !(row.reason ?? "").toLowerCase().includes("interaction")
++    ) {
++      const participantAgentId = reviewParticipantAgentId({
++        status: row.issueStatus,
++        executionState: row.issueExecutionState,
++      });
++      if (participantAgentId === row.agentId) continue;
++      seenIssues.add(key);
++      const result = await cancelObsoleteIssueWakeupsAndRuns(dbOrTx, {
++        companyId: row.companyId,
++        issueId: row.issueId,
++        reasonCode: "reassigned",
++        reasonText: "Cancelled on reconciliation because task assignee changed",
++        preserveAgentId: row.issueAssigneeAgentId,
++        activeReviewParticipantAgentId: participantAgentId,
++        now,
++      });
++      cancelledWakeups += result.cancelledWakeups;
++      cancelledRuns += result.cancelledRuns;
++    }
++  }
++
++  return { cancelledWakeups, cancelledRuns };
++}
+diff --git a/server/src/services/issues.ts b/server/src/services/issues.ts
+index 38a1a79..9b89144 100644
+--- a/server/src/services/issues.ts
++++ b/server/src/services/issues.ts
+@@ -204,6 +204,11 @@ import {
+   type IssueLivenessFinding,
+ } from "./recovery/issue-graph-liveness.js";
+ import { visibleIssueCondition } from "./issue-visibility.js";
++import { parseIssueExecutionState } from "./issue-execution-policy.js";
++import {
++  cancelObsoleteIssueWakeupsAndRuns,
++  resolveIssueTerminalAt,
++} from "./heartbeat/wakeup-reconciliation.js";
+ import { finalizeStatusCardsForStalledGeneration } from "./status-card-finalization.js";
+ import { finalizeSummarySlotsForTerminalIssue } from "./summary-slot-finalization.js";
+ import {
+@@ -12334,6 +12339,19 @@ export function issueService(db: Db) {
+         if (updated.assigneeAgentId !== existing.assigneeAgentId || updated.assigneeUserId !== existing.assigneeUserId) {
+           const { issueThreadInteractionService } = await import("./issue-thread-interactions.js");
+           await issueThreadInteractionService(tx).expireConnectionIntentsForOwnershipChange(updated);
++          const reviewState = parseIssueExecutionState(updated.executionState);
++          const activeReviewerAgentId =
++            updated.status === "in_review" && reviewState?.currentParticipant?.type === "agent"
++              ? reviewState.currentParticipant.agentId ?? null
++              : null;
++          await cancelObsoleteIssueWakeupsAndRuns(tx, {
++            companyId: updated.companyId,
++            issueId: updated.id,
++            reasonCode: "reassigned",
++            reasonText: "Cancelled because task assignee changed before execution started",
++            preserveAgentId: updated.assigneeAgentId,
++            activeReviewParticipantAgentId: activeReviewerAgentId,
++          });
+         }
+         if (existing.status !== updated.status) {
+           if (
+@@ -12375,6 +12393,16 @@ export function issueService(db: Db) {
+             }
+           }
+           if (updated.status === "done" || updated.status === "cancelled") {
++            await cancelObsoleteIssueWakeupsAndRuns(tx, {
++              companyId: updated.companyId,
++              issueId: updated.id,
++              reasonCode:
++                updated.status === "cancelled"
++                  ? "issue_cancelled"
++                  : "issue_completed",
++              reasonText: `Cancelled because task reached terminal status (${updated.status})`,
++              terminalAt: resolveIssueTerminalAt(updated),
++            });
+             await finalizeSummarySlotsForTerminalIssue(tx, updated);
+             // Every terminal transition funnels through here, including direct
+             // service callers (tree control, recovery, pipelines, status cards)

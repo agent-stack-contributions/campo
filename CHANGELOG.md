@@ -4,6 +4,15 @@
 
 The owner must approve the first public release.
 
+- Send the configured HTTPS `paperclip.public_url` as the `Origin` header and replay
+  Paperclip's `Secure` session cookie on loopback HTTP (`127.0.0.1`, `localhost`, `::1`)
+  when `campo host apply`, `campo host doctor`, and the PR review sync timer sign in as
+  the Paperclip board owner behind a reverse proxy.
+- Preserve `verifying` Zulip chat endpoints with matching `siteUrl` and `botEmail`
+  during `campo host apply` instead of resetting in-progress setup tests, and add
+  `zulip.proxy_upstream` so container-mode hosts serve a co-located Zulip server's
+  public HTTPS hostname on the internal TLS proxy (port `443`) while keeping its
+  expected `Host` header.
 - Fix the timers that merge approved pull requests and sync them with Paperclip. They
   could stay idle after `campo sandbox apply` until the next restart of the VM, although
   systemd showed them as active. The timers for the scorecard and for pull request sync
@@ -11,8 +20,8 @@ The owner must approve the first public release.
 - `campo sandbox apply` keeps these timers stopped until it finishes. Before, the VM
   restart during an update started them, so agents could get new work halfway through
   and the update stopped because it needs idle agents to change model settings.
-- The Runner VM cleans up processes that tests leave behind. Before, a long `campo/check`
-  could reach the process limit and fail its last tests.
+- The Runner VM cleans up processes that tests leave behind. Before, a long
+  `campo/check` could reach the process limit and fail its last tests.
 - Close gaps in the Paperclip changes that the Campo image adds:
   - An agent can no longer read documents through a task link that it made itself.
     Before, it could name any task in its project as a blocker and read its documents,
@@ -37,11 +46,24 @@ The owner must approve the first public release.
   mixes (`config/catalog/role-mixtures.yml`), remove `var=best` from their `builder_url`
   links, and make `campo advisory priors fetch` pass `default_filters.variants` to
   Priors.
+
+- Mount `git_provider.token_file` with no write access alongside `campo-git-askpass` and
+  a `gh` wrapper in container-mode Hermes agents that opt in with `git_access: true`
+  (defaults to `false`, fail closed) so private GitHub access works without putting raw
+  tokens in container environment variables.
+
+- Automatically provision two isolated dynamic hiring slots on container-mode connected
+  hosts with subpath volumes, per-slot `0600` Dashboard tokens, HAProxy `Host` header
+  rewriting for Hermes Dashboard, internal TLS routes, and `hire-policy.json` mounted
+  into Paperclip (set `hiring.enabled: false` to opt out).
 - Automatically provision a private per-deployment CA and internal `nginx` TLS proxy
   (`hermes-tls-proxy`, with no published host ports) on container-mode connected hosts.
   Configure Paperclip with `NODE_EXTRA_CA_CERTS` so managed `hermes_gateway` agents
   verify over strict TLS (`https://hermes-tls-proxy:<port>`); set
   `hermes.internal_tls: false` to opt out.
+- Bump bundled Claude Code CLI to `2.1.358` and the Hermes Claude Subscription DirectSDK
+  plugin to `4ee5f2e9` so container-mode connected hosts support `claude-opus-5-6` and
+  `claude-sonnet-5-6` with native 1M context.
 - Bundle pinned GitHub CLI (`gh` `2.108.0`) and locked `@paperclipai/mcp-server`
   (`2026.1221.0`) inside the `hermes-managed` container image so fresh connected-host
   deployments need no extra runtime installs or bind mounts.
