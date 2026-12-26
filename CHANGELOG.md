@@ -13,6 +13,8 @@ The owner must approve the first public release.
   `zulip.proxy_upstream` so container-mode hosts serve a co-located Zulip server's
   public HTTPS hostname on the internal TLS proxy (port `443`) while keeping its
   expected `Host` header.
+- Fix a Paperclip change that kept every task from moving to `done` or `cancelled`: the
+  request failed with an internal server error.
 - Fix the timers that merge approved pull requests and sync them with Paperclip. They
   could stay idle after `campo sandbox apply` until the next restart of the VM, although
   systemd showed them as active. The timers for the scorecard and for pull request sync
