@@ -110,7 +110,7 @@ extra step. The temporary folder goes away at the end, also after a failure.
 Some tests start their own PostgreSQL. It refuses to run as root, so use a normal user
 account. If PostgreSQL can't start, or a test file skips tests, the command fails.
 
-The command runs one test process per processor, and each can need 3 GB of memory. Set
+The command runs one test process per processor, and each can need 5 GB of memory. Set
 `TEST_JOBS` to a lower number on a small or busy machine. A failed process runs once
 more, because some Paperclip tests depend on short time limits. The output names every
 repeat. An error in a patch fails both times.
