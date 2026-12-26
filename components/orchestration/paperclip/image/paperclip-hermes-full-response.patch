@@ -1,0 +1,33 @@
+diff --git a/packages/adapters/hermes/src/gateway/server/execute.ts b/packages/adapters/hermes/src/gateway/server/execute.ts
+index 9b404a8..ff2ab0b 100644
+--- a/packages/adapters/hermes/src/gateway/server/execute.ts
++++ b/packages/adapters/hermes/src/gateway/server/execute.ts
+@@ -818,6 +818,12 @@ export function mapFinalResultForTest(input: {
+       session_id: sessionDisplayId,
+       last_event: input.terminal.eventName ?? null,
+       output: output ?? "",
++      // Keep `summary` bounded at 2,000 chars for run-summary metadata, while
++      // publishing the full response via Paperclip's untruncated finalResponse
++      // contract so issue comments and Zulip replies are never clipped mid-word.
++      ...(mapped.exitCode === 0 && output
++        ? { finalResponse: { disposition: "final", text: output } }
++        : {}),
+       usage: usage ?? null,
+       cost_usd: costUsd,
+     },
+diff --git a/packages/adapters/hermes/src/server/execute.ts b/packages/adapters/hermes/src/server/execute.ts
+index 98a5d85..62f173b 100644
+--- a/packages/adapters/hermes/src/server/execute.ts
++++ b/packages/adapters/hermes/src/server/execute.ts
+@@ -616,6 +616,11 @@ export async function execute(
+   // Set resultJson so Paperclip can persist run metadata (used for UI display + auto-comments)
+   executionResult.resultJson = {
+     result: parsed.response || "",
++    // Keep `summary` bounded at 2,000 chars while preserving the complete
++    // assistant reply via Paperclip's untruncated finalResponse contract.
++    ...(result.exitCode === 0 && parsed.response
++      ? { finalResponse: { disposition: "final", text: parsed.response } }
++      : {}),
+     session_id: parsed.sessionId || null,
+     usage: parsed.usage || null,
+     cost_usd: parsed.costUsd ?? null,
