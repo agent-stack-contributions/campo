@@ -284,10 +284,12 @@ def sync_teams(reconciler: "Reconciler") -> list[tuple[str, str, dict[str, Any]]
     any PATCH, so a refusal for a later team or for the probe cannot
     leave an earlier team already mutated. Each team is then re-read
     again immediately before its PATCH -- including teams that were
-    already exact at preflight -- and read back after its PATCH, so an
-    excess grant added after preflight is refused rather than silently
-    downgraded, and a failed verification rolls the current team back
-    too.
+    already exact at preflight -- and read back after its PATCH. That
+    re-check refuses an excess grant that landed before the re-read
+    and catches one that lands after the PATCH, but it cannot refuse
+    a grant that lands between the re-read and the PATCH itself: see
+    the accepted gap below. A failed verification rolls the current
+    team back too.
 
     Concurrency policy (accepted gap, owner decision 2026-12-26 on
     review 748): Forgejo exposes no conditional (CAS/etag) update for
@@ -300,9 +302,11 @@ def sync_teams(reconciler: "Reconciler") -> list[tuple[str, str, dict[str, Any]]
     the race and detect a concurrent write that lands after our
     PATCH, but a write landing just before our PATCH applies can
     still be overwritten by that PATCH; no sequence of GETs can
-    eliminate that window without a conditional update. Such a case
-    is therefore detected only on retry/check, not prevented here --
-    this is a refusal-and-convergence policy, not atomicity.
+    eliminate that window without a conditional update. Such a write
+    is lost undetected: it is gone before any later read, so a retry
+    or check sees exactly UNITS and reports nothing. This is a
+    refusal-and-convergence policy for writes outside that window,
+    not atomicity.
 
     Forgejo has no multi-team transaction, so a mid-apply failure can
     still leave teams patched for a moment. On failure, already-patched

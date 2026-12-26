@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 from dataclasses import replace
+from importlib import import_module
 from urllib.parse import urlsplit
 
 import pytest
@@ -21,6 +22,8 @@ from tests.test_forgejo_agent_access import (
     Reconciler,
     service,  # noqa: F401 -- pytest fixture registration
 )
+
+agent_tokens = import_module("components.git-host.forgejo.agent-access.tokens")
 
 
 def git(agent, token, *args, cwd=None, denied=False):
@@ -341,3 +344,34 @@ def verify_revoked_lead_repair(tmp_path, monkeypatch, new, load, store):
     assert load() != revoked
     assert new.usable(load())
     assert access_check.read_status(tmp_path)["state"] == "ok"
+
+
+def test_new_team_created_with_three_units_keeps_repo_code_permission(forge):
+    """A team created with the full UNITS map must still report the
+    repo.code permission that repository_team() and _team_state()
+    require; do not assume Forgejo derives it from the lowest unit."""
+    for role, code in (("developer", "write"), ("reviewer", "read")):
+        status, team = forge.api(
+            "owner",
+            "POST",
+            "/orgs/sample-studio/teams",
+            {
+                "name": "actions-" + role,
+                "permission": code,
+                "units": list(agent_tokens.UNITS[role]),
+                "units_map": dict(agent_tokens.UNITS[role]),
+                "includes_all_repositories": False,
+                "can_create_org_repo": False,
+            },
+        )
+        assert status == 201, team
+        assert team["permission"] == code, team
+        assert team["units_map"] == agent_tokens.UNITS[role], team
+        assert (
+            forge.api(
+                "owner",
+                "PUT",
+                f"/teams/{team['id']}/repos/sample-studio/example-project",
+            )[0]
+            == 204
+        )
