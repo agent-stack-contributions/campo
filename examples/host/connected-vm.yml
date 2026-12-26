@@ -151,6 +151,16 @@ zulip:
   # Only supported with `ingress: hermes` (rejected under `ingress: paperclip`):
   # streams: [engineering, architecture]
   # allowed_users: [you@example.com]
+  # Optional moderated multi-agent roundtable discussions (disabled by default):
+  # discussions:
+  #   enabled: true
+  #   moderator_model: claude-lead  # references a key in `models:` bound to a profile
+  #   streams: [strategy, architecture]
+  #   default_mode: handoff
+  #   default_min_rounds: 2
+  #   default_max_turns: 12
+  #   hard_max_turns: 20
+  #   round_one_timeout_seconds: 180
 
 # Connect to an external Git host instead of self-hosting Forgejo.
 git_provider:

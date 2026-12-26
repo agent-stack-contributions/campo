@@ -10,6 +10,7 @@ source_modules =
     control_plane.chat
     control_plane.common
     control_plane.delivery
+    control_plane.discussions
     control_plane.git_access
     control_plane.git_provider
     control_plane.host
@@ -29,6 +30,7 @@ forbidden_modules =
     control_plane.catalog
     control_plane.common
     control_plane.delivery
+    control_plane.discussions
     control_plane.git_access
     control_plane.git_provider
     control_plane.host
@@ -66,6 +68,7 @@ forbidden_modules =
     control_plane.clients
     control_plane.common
     control_plane.delivery
+    control_plane.discussions
     control_plane.git_access
     control_plane.git_provider
     control_plane.host

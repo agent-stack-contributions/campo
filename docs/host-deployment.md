@@ -275,6 +275,47 @@ instead of putting secrets in YAML:
 Run `./campo host doctor ~/campo-host.yml` to check `ZULIP_API_KEY` file permissions,
 Zulip server reachability, and Paperclip Zulip endpoint status.
 
+### Moderated group discussions
+
+Enable `zulip.discussions:` when you want multi-agent strategy, product, architecture,
+or design topics to run as structured debates instead of ad-hoc `@mention` chains:
+
+```yaml
+zulip:
+  enabled: true
+  ingress: paperclip
+  url: https://zulip.example.internal
+  discussions:
+    enabled: true
+    moderator_model: claude-sonnet-low
+    streams: [strategy, architecture]
+    default_mode: handoff
+    default_min_rounds: 2
+    default_max_turns: 12
+    hard_max_turns: 20
+    round_one_timeout_seconds: 180
+```
+
+`./campo host apply` writes a secret-free `runtime.json` (`0600`) and enables a
+`campo-discussions-<host>.service` user systemd unit that watches the configured
+streams. Start a group discussion by posting `[roundtable mode=explore min_rounds=2
+max_turns=12 participants=Name1,Name2 issue=KEY]` in a Zulip topic or by running
+`./campo discuss start`. Routine topics stay in fast `handoff` mode.
+
+Each discussion runs a parallel blind opening round first, then sequential turns
+controlled by a swappable moderator service (a fast, low-thinking model already bound
+in `models:`, or an external OpenAI-compatible address via `moderator_url`). Routine
+turn picks stay private to the next speaker; visible `[Moderator]` notes appear when
+opening, challenging premature agreement, pivoting, requesting research, or closing.
+Linked human operators can reply `pause`, `stop`, or `wrap up` at any time. Every
+discussion ends with a four-section synthesis covering the agreed direction, dissenting
+views, untested hypotheses, and the cheapest next test, and posts that summary to the
+linked Paperclip task when you pass `issue=`.
+
+Campo writes logged moderator decisions to `turns.jsonl` under
+`<state_dir>/discussions/<id>/` so you can compare alternative models offline with
+`./campo discuss replay`.
+
 ### Acting on Paperclip from Zulip
 
 To let Hermes identities inspect or update Paperclip issues directly during Zulip

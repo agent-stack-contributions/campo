@@ -27,9 +27,14 @@ if __name__ == "__main__":
         from control_plane.advisory.cli import main as advisory_main
 
         advisory_main(sys.argv[2:])
+    elif sys.argv[1:2] == ["discuss"]:
+        sys.dont_write_bytecode = True
+        from control_plane.host.discussions_cli import main as discuss_main
+
+        discuss_main(sys.argv[2:])
     elif sys.argv[1:] in (["-h"], ["--help"]):
         parser = argparse.ArgumentParser(prog="campo", description=__doc__)
-        parser.add_argument("command", choices=("sandbox", "host", "advisory"))
+        parser.add_argument("command", choices=("sandbox", "host", "advisory", "discuss"))
         parser.parse_args()
     else:
         # Keep the sandbox parser responsible for its existing commands and errors.

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +13,7 @@ from control_plane.chat.zulip import (
     ZulipProfileEnv,
     render_zulip_env,
 )
+from control_plane.host.discussions import DiscussionsConfig, parse_discussions_config
 
 ZULIP_INGRESS_MODES = ("paperclip", "hermes")
 
@@ -49,6 +50,7 @@ HOST_ZULIP_KEYS = _COMMON_ZULIP_KEYS | {
     "url",
     "internal_url",
     "proxy_upstream",
+    "discussions",
 }
 PROFILE_ZULIP_KEYS = _COMMON_ZULIP_KEYS | {"email", "env_file"}
 
@@ -81,6 +83,7 @@ class ZulipConfig:  # pylint: disable=too-many-instance-attributes
     allow_agent_mentions: bool | None = None
     max_agent_handoffs: int | None = None
     agent_handoff_window_minutes: int | None = None
+    discussions: DiscussionsConfig = field(default_factory=DiscussionsConfig)
 
 
 @dataclass(frozen=True)
@@ -98,6 +101,7 @@ class ProfileZulipConfig:  # pylint: disable=too-many-instance-attributes
     allow_agent_mentions: bool | None = None
     max_agent_handoffs: int | None = None
     agent_handoff_window_minutes: int | None = None
+    discussions: DiscussionsConfig = field(default_factory=DiscussionsConfig)
 
 
 def _mapping(value: Any, allowed: frozenset[str], label: str) -> dict[str, Any]:
@@ -200,7 +204,7 @@ def _opt_url(data: dict[str, Any], key: str) -> str | None:
     return _http_url(data[key], f"zulip.{key}") if data.get(key) is not None else None
 
 
-def parse_zulip_config(raw: Any) -> ZulipConfig:
+def parse_zulip_config(raw: Any, base_dir: Path | None = None) -> ZulipConfig:
     """Parse and validate top-level `zulip:` host settings."""
     if raw is None:
         return ZulipConfig()
@@ -255,6 +259,7 @@ def parse_zulip_config(raw: Any) -> ZulipConfig:
             MAX_AGENT_HANDOFF_WINDOW_MINUTES,
             "zulip",
         ),
+        discussions=parse_discussions_config(data.get("discussions"), base_dir),
     )
 
 

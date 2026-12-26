@@ -14,6 +14,8 @@ reporting.
   candidate selection, and ticket routing.
 - `delivery/`: pull-request delivery sync, reviewer pools, PR checklist validation, and
   opt-in autonomous merge.
+- `discussions/`: moderated multi-agent Zulip roundtable runner, swappable moderator
+  backend, deterministic round and turn limits, and offline decision replay.
 - `git_provider/`: pluggable Git host adapters (Forgejo and GitHub).
 - `git_access/`: role-scoped Git host access verification.
 - `advisory/`: trace export, telemetry, and identity scorecards.
