@@ -15,7 +15,6 @@ ROOT = Path(__file__).resolve().parents[1]
 IMAGE_DIR = ROOT / "components/orchestration/paperclip/image"
 PATCH_PATH = IMAGE_DIR / "paperclip-hermes-requested-permission.patch"
 EXECUTE_FILE = "packages/adapters/hermes/src/gateway/server/execute.ts"
-HELPER_FILE = "packages/adapters/hermes/src/gateway/server/requested-permission.ts"
 CONFIG_FILE = "packages/adapters/hermes/src/gateway/server/config-schema.ts"
 
 
@@ -24,19 +23,11 @@ def _patch_section(file_path: str) -> str:
     return patch.split(f"+++ b/{file_path}\n", 1)[1].split("diff --git ", 1)[0]
 
 
-def _new_file(file_path: str) -> str:
-    section = _patch_section(file_path)
-    lines = [
-        line[1:]
-        for line in section.splitlines()
-        if line.startswith("+") and not line.startswith("+++")
-    ]
-    return "\n".join(lines) + "\n"
-
-
 def _execute_block() -> str:
     section = _patch_section(EXECUTE_FILE)
-    start = section.index("+  const requestedPermission = reportRequestedPermission(")
+    start = section.index(
+        "+  const reportRequestedPermission = (value: unknown, refusalEnabled: boolean) => {"
+    )
     end = section.index("   const body = buildRunBody(ctx, sessionKey);", start)
     return (
         "\n".join(
@@ -51,7 +42,6 @@ def _run_probe(tmp_path: Path, cases: list[dict[str, object]]) -> list[dict[str,
     if not node:
         pytest.skip("node is required to execute the patch's TypeScript")
     payload = {
-        "helper": _new_file(HELPER_FILE),
         "block": _execute_block(),
         "cases": cases,
     }
@@ -59,12 +49,13 @@ def _run_probe(tmp_path: Path, cases: list[dict[str, object]]) -> list[dict[str,
 (async () => {
 const { stripTypeScriptTypes } = require("node:module");
 const input = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
-const helperJs = stripTypeScriptTypes(input.helper, { mode: "strip" })
-  .replace("export function reportRequestedPermission", "function reportRequestedPermission");
-const reportRequestedPermission = new Function(
-  helperJs + "; return reportRequestedPermission;",
-)();
-const blockJs = input.block;
+const runSource = stripTypeScriptTypes(`(async () => {
+  let providerPosts = 0;
+  const fetchJson = async () => { providerPosts += 1; return {}; };
+  ${input.block}
+  await fetchJson("http://hermes.invalid/v1/runs");
+  return { continued: true, providerPosts };
+})()`, { mode: "strip" });
 const results = [];
 for (const testCase of input.cases) {
   const logs = [];
@@ -75,18 +66,9 @@ for (const testCase of input.cases) {
     },
     onLog: async (stream, chunk) => { logs.push({ stream, chunk }); },
   };
-  const run = new Function(
-    "ctx", "redactText", "reportRequestedPermission",
-    `let providerPosts = 0;
-     const fetchJson = async () => { providerPosts += 1; return {}; };
-     return (async () => {
-       ${blockJs}
-       await fetchJson("http://hermes.invalid/v1/runs");
-       return { continued: true, providerPosts };
-     })();`,
-  );
+  const run = new Function("ctx", "redactText", `return ${runSource};`);
   // The early return in the patch must prevent the next provider request.
-  const result = await run(ctx, (text) => text.replaceAll("secret", "[redacted]"), reportRequestedPermission);
+  const result = await run(ctx, (text) => text.replaceAll("secret", "[redacted]"));
   results.push({ ...result, logs, providerPosts: result.providerPosts ?? 0 });
 }
 process.stdout.write(JSON.stringify(results));

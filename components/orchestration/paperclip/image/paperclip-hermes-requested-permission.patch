@@ -1,7 +1,7 @@
 diff --git a/packages/adapters/hermes/src/gateway/server/config-schema.ts b/packages/adapters/hermes/src/gateway/server/config-schema.ts
 --- a/packages/adapters/hermes/src/gateway/server/config-schema.ts
 +++ b/packages/adapters/hermes/src/gateway/server/config-schema.ts
-@@ -35,4 +35,22 @@ export function getConfigSchema(): AdapterConfigSchema {
+@@ -35,4 +35,24 @@ export function getConfigSchema(): AdapterConfigSchema {
          hint: "Controls X-Hermes-Session-Key. Issue scoped prevents cross-task memory bleed by default.",
        },
        {
@@ -15,6 +15,8 @@ diff --git a/packages/adapters/hermes/src/gateway/server/config-schema.ts b/pack
 +        ],
 +        hint: "Declare the live permission for this identity. Only danger-full-access is unrestricted; missing and unknown values are reported.",
 +      },
++      // Off until live permissions and each identity are reconciled. Turning it on
++      // early refuses undeclared identities; test every identity before changing it.
 +      {
 +        key: "refuseRestricted",
 +        label: "Refuse restricted or undeclared runs",
@@ -27,15 +29,33 @@ diff --git a/packages/adapters/hermes/src/gateway/server/config-schema.ts b/pack
 diff --git a/packages/adapters/hermes/src/gateway/server/execute.ts b/packages/adapters/hermes/src/gateway/server/execute.ts
 --- a/packages/adapters/hermes/src/gateway/server/execute.ts
 +++ b/packages/adapters/hermes/src/gateway/server/execute.ts
-@@ -4,2 +4,3 @@
- import { classifyTerminalFailure } from "./terminal-failure.js";
-+import { reportRequestedPermission } from "./requested-permission.js";
- // Only errors observed at our outbound request boundary acquire this provenance.
-@@ -866,2 +867,25 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExecutionResult> {
+@@ -866,2 +866,47 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExecutionResult> {
++  const reportRequestedPermission = (value: unknown, refusalEnabled: boolean) => {
++    const normalized = typeof value === "string" ? value.trim() : "";
++    const missing = value === undefined || value === null ||
++      (typeof value === "string" && normalized === "");
++    if (normalized === "danger-full-access") {
++      return { restricted: false, reported: normalized, warning: "" };
++    }
++    const knownRestricted = normalized === "read-only" || normalized === "workspace-write";
++    const reported = missing ? "missing" : normalized ? redactText(normalized) : "unknown";
++    const description = missing
++      ? "is missing"
++      : knownRestricted
++        ? `is ${normalized}`
++        : `is unknown (${reported})`;
++    const action = refusalEnabled
++      ? "refusing this run before POST /v1/runs"
++      : "report-only mode; POST /v1/runs will continue";
++    return {
++      restricted: true,
++      reported,
++      warning: `[hermes-gateway] requested permission ${description}; ${action}.\n`,
++    };
++  };
 +  const requestedPermission = reportRequestedPermission(
 +    ctx.config.requestedPermission,
 +    ctx.config.refuseRestricted === true,
-+    redactText,
 +  );
 +  if (requestedPermission.restricted) {
 +    await ctx.onLog("stderr", requestedPermission.warning);
@@ -57,44 +77,3 @@ diff --git a/packages/adapters/hermes/src/gateway/server/execute.ts b/packages/a
 +
    const body = buildRunBody(ctx, sessionKey);
    const createRunUrl = apiUrl(baseUrl, "/v1/runs");
-diff --git a/packages/adapters/hermes/src/gateway/server/requested-permission.ts b/packages/adapters/hermes/src/gateway/server/requested-permission.ts
-new file mode 100644
---- /dev/null
-+++ b/packages/adapters/hermes/src/gateway/server/requested-permission.ts
-@@ -0,0 +1,36 @@
-+export type RequestedPermissionReport = {
-+  restricted: boolean;
-+  reported: string;
-+  warning: string;
-+};
-+
-+export function reportRequestedPermission(
-+  value: unknown,
-+  refusalEnabled: boolean,
-+  redactText: (text: string) => string = (text) => text,
-+): RequestedPermissionReport {
-+  const normalized = typeof value === "string" ? value.trim() : "";
-+  const missing = value === undefined || value === null ||
-+    (typeof value === "string" && normalized === "");
-+
-+  if (normalized === "danger-full-access") {
-+    return { restricted: false, reported: normalized, warning: "" };
-+  }
-+
-+  const knownRestricted = normalized === "read-only" || normalized === "workspace-write";
-+  const reported = missing ? "missing" : normalized ? redactText(normalized) : "unknown";
-+  const description = missing
-+    ? "is missing"
-+    : knownRestricted
-+      ? `is ${normalized}`
-+      : `is unknown (${reported})`;
-+  const action = refusalEnabled
-+    ? "refusing this run before POST /v1/runs"
-+    : "report-only mode; POST /v1/runs will continue";
-+
-+  return {
-+    restricted: true,
-+    reported,
-+    warning: `[hermes-gateway] requested permission ${description}; ${action}.\n`,
-+  };
-+}
