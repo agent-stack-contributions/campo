@@ -30,21 +30,21 @@ from control_plane.discussions.runner import (
 )
 from control_plane.discussions.store import DiscussionStore
 from control_plane.host.config import load as load_host_config
-from control_plane.host.discussions import (
-    discussions_runtime_manifest,
-    discussions_runtime_path,
-)
+from control_plane.host.discussions import discussions_runtime_manifest
 from control_plane.host.paperclip_tools import read_env_file_value
 
 
 def _read_secret(path_str: str | None, key: str) -> str:
-    if not path_str:
+    # Read ambient environment variables only when no per-identity env file is
+    # configured; when a file path is provided, fail closed instead of silently
+    # falling back to another identity's credential in the environment.
+    if path_str is None:
         return os.environ.get(key, "").strip()
     path = Path(path_str)
     if not path.is_file():
-        return os.environ.get(key, "").strip()
+        return ""
     value = read_env_file_value(path, key)
-    return value.strip() if value else os.environ.get(key, "").strip()
+    return value.strip() if value else ""
 
 
 def _load_manifest(args: argparse.Namespace) -> dict[str, Any]:
@@ -54,11 +54,12 @@ def _load_manifest(args: argparse.Namespace) -> dict[str, Any]:
             raise ValueError("runtime manifest must be a JSON object")
         return raw
     config = load_host_config(Path(args.config))
-    manifest_file = discussions_runtime_path(config)
-    if manifest_file.is_file():
-        raw = json.loads(manifest_file.read_text(encoding="utf-8"))
-        if isinstance(raw, dict):
-            return raw
+    if not config.zulip.discussions.enabled:
+        raise ValueError(
+            "zulip.discussions.enabled must be true in the host configuration"
+        )
+    # Build directly from the supplied host YAML so stale runtime.json files on
+    # disk never override updated allowed_users, streams, or turn limits.
     return discussions_runtime_manifest(config)
 
 

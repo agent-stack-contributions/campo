@@ -155,6 +155,44 @@ def test_discussions_rejects_invalid_round_bounds(tmp_path: Path) -> None:
         load(cfg)
 
 
+def test_discussions_cli_load_manifest_and_read_secret_fail_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import argparse
+
+    from control_plane.host.discussions_cli import _load_manifest, _read_secret
+
+    monkeypatch.setenv("API_SERVER_KEY", "ambient-secret")
+    assert _read_secret(None, "API_SERVER_KEY") == "ambient-secret"
+    assert _read_secret(str(tmp_path / "missing.env"), "API_SERVER_KEY") == ""
+    empty_env = _write_env(tmp_path / "empty.env", "OTHER_KEY=1\n")
+    assert _read_secret(str(empty_env), "API_SERVER_KEY") == ""
+
+    (tmp_path / "disabled").mkdir()
+    disabled_cfg = _write_host_yaml(tmp_path / "disabled")
+    with pytest.raises(ValueError, match=r"zulip\.discussions\.enabled"):
+        _load_manifest(argparse.Namespace(config=disabled_cfg, runtime=None))
+
+    (tmp_path / "enabled").mkdir()
+    enabled_cfg = _write_host_yaml(
+        tmp_path / "enabled",
+        """  discussions:
+    enabled: true
+    moderator_model: fast-mod
+    streams: [fresh-stream]
+    allowed_users: [owner@example.com]
+""",
+    )
+    stale_path = tmp_path / "enabled" / "state" / "discussions" / "runtime.json"
+    stale_path.parent.mkdir(parents=True, exist_ok=True)
+    stale_path.write_text(
+        json.dumps({"streams": ["stale-stream"], "human_emails": []}), encoding="utf-8"
+    )
+    manifest = _load_manifest(argparse.Namespace(config=enabled_cfg, runtime=None))
+    assert manifest["streams"] == ["fresh-stream"]
+    assert manifest["human_emails"] == ["owner@example.com"]
+
+
 def test_discussions_requires_streams_and_supports_allowed_users_and_paperclip_env(
     tmp_path: Path,
 ) -> None:
