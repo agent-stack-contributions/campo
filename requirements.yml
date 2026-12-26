@@ -1,6 +1,14 @@
 ---
+# Fetched from the projects' GitHub repositories instead of Ansible Galaxy: installing
+# Campo and every pull request check failed for hours while Galaxy was down
+# (December 2026), and Campo needs GitHub anyway. Commits are pinned because a tag can
+# be moved. The comment after each commit names its release, and a test compares it with
+# components/build/check.Dockerfile. List dependencies here too, otherwise
+# ansible-galaxy looks them up on Galaxy.
 collections:
-  - name: community.docker
-    version: 5.4.0
-  - name: community.library_inventory_filtering_v1
-    version: 1.1.5
+  - name: https://github.com/ansible-collections/community.docker.git
+    type: git
+    version: 6be1a09bebd60cb5d07e4f4753b2f393e44fe0e2 # 5.4.0
+  - name: https://github.com/ansible-collections/community.library_inventory_filtering.git
+    type: git
+    version: 5f70dd8678885157cb186e8b64382a30cab3e12f # 1.1.5

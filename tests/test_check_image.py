@@ -313,11 +313,20 @@ def test_known_failure_ids_may_be_quoted(tmp_path):
 
 
 def test_dockerfile_galaxy_versions_match_requirements_yml():
-    collections = yaml.safe_load((ROOT / "requirements.yml").read_text())["collections"]
+    """requirements.yml pins commits; the comment after each one names the release."""
+    requirements = (ROOT / "requirements.yml").read_text()
+    collections = yaml.safe_load(requirements)["collections"]
     dockerfile = (ROOT / "components/build/check.Dockerfile").read_text()
+    fetched = dict(re.findall(r"^    fetch community-(\S+) (\S+) ", dockerfile, re.M))
+    pinned = {}
     for item in collections:
-        name = item["name"].replace(".", "-", 1)
-        assert f"fetch {name} {item['version']} " in dockerfile
+        assert re.fullmatch(r"[0-9a-f]{40}", item["version"])
+        release = re.search(rf"{item['version']} # (\S+)$", requirements, re.M)
+        assert release, f"name the release of {item['name']} after its commit"
+        project = item["name"].rsplit("/community.", 1)[1].removesuffix(".git")
+        pinned[project] = release[1]
+    # The published collection carries a major-version suffix its repository lacks.
+    assert {re.sub(r"_v\d+$", "", name): v for name, v in fetched.items()} == pinned
 
 
 def test_pin_inputs_cover_check_pins():
