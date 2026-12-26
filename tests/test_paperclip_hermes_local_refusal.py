@@ -60,7 +60,7 @@ def hooked_function(file: str, function: str) -> str:
     end = next(
         index
         for index in range(start, len(new_side))
-        if new_side[index].lstrip().startswith("return refuse")
+        if new_side[index].lstrip().startswith("if (REFUSED) return refuse")
     )
     return "\n".join([*new_side[start : end + 1], "}", ""])
 
