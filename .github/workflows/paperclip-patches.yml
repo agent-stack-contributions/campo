@@ -55,4 +55,7 @@ jobs:
       - name: Run the test files that the patches add or change
         run: |
           export npm_config_store_dir="$HOME/.cache/paperclip-pnpm-store"
+          # A part of the chat test file needs almost 5 GB of memory: three at once used
+          # 14 GB and four 16 GB, all that the runner has. Linux then kills some of them.
+          export TEST_JOBS=2
           mise exec -- components/orchestration/paperclip/image/test-patches.sh
