@@ -19,6 +19,7 @@ from control_plane.sandbox.host_command import COMMAND_TIMEOUT, execute
 from control_plane.sandbox.host_command import command as command
 from control_plane.sandbox.preflight import FIRST_BOOT_FREE
 from control_plane.sandbox.release import GUEST, ROOT, revision_directory
+from control_plane.sandbox.update_idle import run_guest
 
 REPO = ROOT
 SANDBOX_NAME = r"[a-z][a-z0-9-]{0,15}"
@@ -244,6 +245,7 @@ class SandboxVM:
         self,
         *args: str,
         capture: bool = False,
+        capture_stderr: bool = False,
         data: bytes | None = None,
         timeout: int = COMMAND_TIMEOUT,
     ) -> bytes:
@@ -255,6 +257,7 @@ class SandboxVM:
             self.name,
             *args,
             capture=capture,
+            capture_stderr=capture_stderr,
             data=data,
             timeout=timeout,
         )
@@ -384,17 +387,10 @@ class SandboxVM:
         finally:
             self.stale_docker_group = False
 
-    def _drain_command(self, action: str, *args: str) -> None:
-        script = Path(__file__).with_name("drain_guest.py")
-        self.guest(
-            "python3",
-            "-u",
-            "-",
-            action,
-            f"{GUEST}/private/paperclip-password",
-            *args,
-            data=script.read_bytes(),
-        )
+    def _drain_command(
+        self, action: str, *args: str, capture_stderr: bool = False
+    ) -> None:
+        run_guest(self, action, *args, capture_stderr=capture_stderr)
 
     def quiesce(self) -> None:
         """Wait for all live Paperclip runs to finish, or refuse a planned halt."""
