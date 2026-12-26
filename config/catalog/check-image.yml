@@ -16,7 +16,7 @@ check_image:
     requirements-dev.txt: sha256:703949e23f9794d0d0a104fb0307c51af853f0abb430da15629c0eee2e2abc04
     package.json: sha256:b90560297fb138d27f81e982e39ee8996f353d8f6c6c24a41935a508913ae138
     package-lock.json: sha256:1177b55da260fa2ff918b8b690bb45f62ff2d78dd77cd59a8eb5a46b0ceb38c8
-    requirements.yml: sha256:c8b3444440b4ec123b736e6ddf9552dbce80517fb21d65f66dd4f1ff24b33284
+    requirements.yml: sha256:fbbf04bc9116a10c3aa80ee95558349f1bb1038840e63fbebd17349cd6b9b50a
     components/build/check.Dockerfile: sha256:453af799526286420a92c55344910dd2143e96e3bafee1bdce7d4631f1a60e31
     qualification/check/campo-check: sha256:72132b6a6d7394743df1c40dc38b687772c2704ec8e57329b75572988f681e11
     examples/repository/.vale.ini: sha256:07fb4438a1481131f458d47d149141b8bb48ffe4b27fc6365f953e253793fca6

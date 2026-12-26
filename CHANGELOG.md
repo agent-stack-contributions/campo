@@ -4,6 +4,9 @@
 
 The owner must approve the first public release.
 
+- Install the two Ansible collections Campo uses from their GitHub repositories, pinned
+  to commits. Before, setting up Campo and every pull request check failed whenever
+  Ansible Galaxy was down.
 - Send the configured HTTPS `paperclip.public_url` as the `Origin` header and replay
   Paperclip's `Secure` session cookie on loopback HTTP (`127.0.0.1`, `localhost`, `::1`)
   when `campo host apply`, `campo host doctor`, and the PR review sync timer sign in as
