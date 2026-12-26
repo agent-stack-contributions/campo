@@ -3,6 +3,8 @@
 import re
 import sys
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -25,6 +27,15 @@ from control_plane.sandbox.services import Api, sign_in_paperclip
 # - Board link format is `/{company.issuePrefix}/issues/{issue.identifier}`.
 CAUSE = "legacy_execution_requires_reconciliation"
 TERMINAL = ("done", "cancelled")
+
+# Single-issue reads can take about half a second each. A bounded pool keeps
+# reports with several hundred open tasks below the 20-second guest limit
+# without sending an unbounded burst of requests to Paperclip.
+# Lower values can exceed the 20-second timeout in instance.py, and status then
+# prints "unavailable or incomplete". Higher values put more simultaneous load
+# on Paperclip. Before changing it, time `campo sandbox status` with several
+# hundred open tasks.
+MAX_CONCURRENT_READS = 32
 
 
 def rows(payload: object) -> list[dict[str, Any]]:
@@ -50,10 +61,14 @@ def pending(api: Api, board: str) -> Iterator[str]:
         company_id = quote(company["id"], safe="")
         # Paperclip caps one issue-list response at 100 rows, so a single call
         # would silently omit holds on later pages. Follow every offset page.
-        for issue in list_issues(api.call, company_id, {}):
-            line = decision(api, board, company, issue)
-            if line:
-                yield line
+        issues = list_issues(api.call, company_id, {})
+        with ThreadPoolExecutor(
+            max_workers=min(MAX_CONCURRENT_READS, len(issues)) or 1
+        ) as pool:
+            lines = pool.map(partial(decision, api, board, company), issues)
+            for line in lines:
+                if line:
+                    yield line
 
 
 def route(company: dict[str, Any], issue: dict[str, Any], issue_id: str) -> str:

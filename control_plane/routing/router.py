@@ -32,7 +32,7 @@ from typing import Any
 from urllib.parse import urlencode
 
 from control_plane import identity_score
-from control_plane.routing import availability, pauses, selector, standby
+from control_plane.routing import availability, pauses, recovery, selector, standby
 
 Call = Callable[..., Any]
 
@@ -430,13 +430,14 @@ def wait(  # noqa: PLR0913 -- the same inputs as route_issue plus the verdict
     return "escalated"
 
 
-def run(
+def run(  # noqa: PLR0913 -- routing, score, and credential inputs
     api: Call,
     place: Place,
     routing: Mapping[str, Any],
     now: datetime | None = None,
     *,
     score_path: Path | None = None,
+    board_owner: Call | None = None,
 ) -> dict[str, str]:
     """One routing pass. Maps `routing:<issue>` to the action taken.
 
@@ -467,6 +468,17 @@ def run(
     )
     for who, action in reconciled.items():
         done[f"availability:{who}"] = action
+    agents = api(f"/api/companies/{place.company}/agents") or []
+    owner = recovery.owner_caller(board_owner)
+    for key, action in recovery.reconcile_limits(
+        api,
+        runs,
+        agents,
+        moment,
+        reconciler=owner,
+        enabled=routing.get("recovery", True),
+    ).items():
+        done[key] = action
     facts = gather(api, place, routing, moment)
     if score_path is not None:
         facts.context.scores = identity_score.read(score_path, moment)
