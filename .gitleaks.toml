@@ -1,0 +1,16 @@
+title = "Campo gitleaks configuration"
+
+# Keep every default rule; this file only exempts deliberate fake secrets.
+[extend]
+useDefault = true
+
+[allowlist]
+# tests/test_paperclip_stream_redaction.py (CAM-1061) uses made-up
+# secret-shaped values on purpose, to prove the stream redaction filter
+# hides them. `gitleaks git` scans every branch, so the unmerged CAM-1061
+# branch trips quality:security#1 for every other pull request until it
+# lands. Exempt that one fixture file only; every other path is still
+# scanned with the default rules.
+paths = [
+    '''tests/test_paperclip_stream_redaction\.py''',
+]
