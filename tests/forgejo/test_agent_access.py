@@ -50,9 +50,11 @@ def git(agent, token, *args, cwd=None, denied=False):
     assert (result.returncode != 0) is denied, "Unexpected disposable Git result"
 
 
+@pytest.mark.parametrize("forge", [{"actions": True}], indirect=True)
 def test_agent_credential_with_git_and_pr_api(forge, service, tmp_path):  # noqa: F811 -- pytest fixture
     hermes_fixture, hermes_origin = service
     repo = "/repos/sample-studio/example-project"
+    assert forge.api("owner", "PATCH", repo, {"has_actions": True})[0] == 200
     status, _ = forge.api(
         "owner",
         "POST",
@@ -119,14 +121,60 @@ def test_agent_credential_with_git_and_pr_api(forge, service, tmp_path):  # noqa
     dev, rev = reconciler["developer"], reconciler["reviewer"]
     dev_token = hermes_fixture.profiles[dev.e.profile][1][KEY]
     rev_token = hermes_fixture.profiles[rev.e.profile][1][KEY]
-    status, _ = dev.forge.call(
-        "GET",
-        repo + "/actions/workflows",
-        ok=(200,),
-        authorization="token " + dev_token,
-    )
-    assert status == 200
     assert dev_token != rev_token
+    # The Actions read must be caused by repo.actions, not by team
+    # membership alone: with the grant removed from the team, both
+    # issued tokens are refused on the real Actions runs endpoint;
+    # restoring the grant (name + units_map, as sync_teams sends)
+    # makes both succeed.
+    for role, code in (("developer", "write"), ("reviewer", "read")):
+        token = hermes_fixture.profiles[reconciler[role].e.profile][1][KEY]
+        without = {
+            "repo.code": code,
+            "repo.pulls": "write",
+        }
+        assert (
+            forge.api(
+                "owner",
+                "PATCH",
+                f"/teams/{teams[role]}",
+                {"name": "campo-" + role, "units_map": without},
+            )[0]
+            == 200
+        )
+        assert (
+            reconciler[role].forge.call(
+                "GET",
+                "/api/v1" + repo + "/actions/runs",
+                ok=(403,),
+                authorization="token " + token,
+            )[0]
+            == 403
+        )
+        assert (
+            forge.api(
+                "owner",
+                "PATCH",
+                f"/teams/{teams[role]}",
+                {
+                    "name": "campo-" + role,
+                    "units_map": {
+                        **without,
+                        "repo.actions": "read",
+                    },
+                },
+            )[0]
+            == 200
+        )
+        assert (
+            reconciler[role].forge.call(
+                "GET",
+                "/api/v1" + repo + "/actions/runs",
+                ok=(200,),
+                authorization="token " + token,
+            )[0]
+            == 200
+        )
     dev.enroll()
     assert hermes_fixture.profiles[dev.e.profile][1][KEY] == dev_token
     dev_dir, rev_dir = tmp_path / "developer", tmp_path / "reviewer"
