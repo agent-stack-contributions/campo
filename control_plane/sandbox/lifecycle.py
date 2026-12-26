@@ -63,7 +63,8 @@ def sandbox_settings(lab: "Sandbox", file: Path) -> dict[str, Any]:
     )
 
 
-def review(lab: "Sandbox", file: Path | None) -> None:
+def review(lab: "Sandbox", file: Path | None, revision: str | None = None) -> None:
+    """Show applied settings or a diff. `revision` replaces the one from the file."""
     if file is None:
         if not lab.state.exists():
             raise RuntimeError(
@@ -74,7 +75,10 @@ def review(lab: "Sandbox", file: Path | None) -> None:
     before = (
         settings.document(settings.applied(lab.read())) if lab.state.exists() else ""
     )
-    after = settings.document(sandbox_settings(lab, file))
+    proposed = sandbox_settings(lab, file)
+    if revision:
+        proposed["revision"] = settings.revision(revision)
+    after = settings.document(proposed)
     delta = "".join(
         difflib.unified_diff(
             before.splitlines(True),

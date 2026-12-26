@@ -1112,6 +1112,31 @@ failed update keeps its bundle so a retry can reuse it.
 For an upgrade already interrupted by an older Campo version, use the recovery
 instructions at the revision that started it. That upgrade used a backup you prepared.
 
+### Check merged work before applying it
+
+If the sandbox works on Campo itself, compare its merged `main` with the running
+version. Import the repository as `campo`, or name it with `--repo`:
+
+```sh
+./campo sandbox update work "$HOME/.config/campo/sandboxes/work.yml"
+```
+
+The command prints the new commits, the changed files, the `campo/check` result, the
+settings that would change and the age of the newest Paperclip database backup. It
+fetches the commit into the Git data of your Campo checkout. It doesn't check the commit
+out, and it doesn't change the sandbox.
+
+Files that can affect the host are protected and come first in the list. The command
+refuses the update and exits with an error when:
+
+- a protected file differs from the version in your Campo checkout. Read the change,
+  then update the checkout
+- your Campo checkout has uncommitted or untracked files
+- the newest `campo/check` on that exact commit isn't `success`
+- `main` doesn't contain both the running version and your checkout's commit
+
+To apply an accepted commit, set `revision` to its full ID and run `sandbox apply`.
+
 ### Troubleshoot a failed update
 
 Before Campo restores the snapshot, it saves diagnostics on the host and prints the
