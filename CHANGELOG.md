@@ -4,6 +4,9 @@
 
 The owner must approve the first public release.
 
+- Add [GitHub issue intake](docs/github-intake.md), a host timer script that creates
+  Paperclip tasks for approved issues only. It is off until the owner sets it up.
+
 - `campo sandbox recover` and a failed update's restore now cancel live Paperclip runs
   and continue, instead of waiting for them or refusing when Paperclip doesn't answer.
   They wait at most a minute for cancelled runs to stop, then apply the snapshot anyway.

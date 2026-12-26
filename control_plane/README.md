@@ -12,6 +12,8 @@ reporting.
 - `host/`: connected Linux host deployment (`./campo host plan|apply|doctor`).
 - `routing/`: role-pool configuration, provider cooldown availability, deterministic
   candidate selection, and ticket routing.
+- `intake/`: the host timer script that creates Paperclip tasks for approved GitHub
+  issues only.
 - `delivery/`: pull-request delivery sync, reviewer pools, PR checklist validation, and
   opt-in autonomous merge.
 - `git_provider/`: pluggable Git host adapters (Forgejo and GitHub).
