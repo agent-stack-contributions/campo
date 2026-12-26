@@ -191,3 +191,79 @@ return {
 """
     )
     assert out == {"same": True, "longest": 8192, "wholePair": True, "empty": 0}
+
+
+def test_private_key_header_without_end_line_stops_hiding_after_the_limit() -> None:
+    out = probe(
+        r"""
+const body = "MIIB" + "Ab3+/9".repeat(10) + "\n";
+const under = body.repeat(100);
+const over = body.repeat(300);
+const hits = [];
+const log = `${BEGIN}\n${over}next step ok\ndone`;
+const got = run([log], "stdout", { onRedact: (cats) => hits.push(...cats) });
+const cuts = [];
+for (let size of [1, 7, 64, 4096]) {
+  const parts = [];
+  for (let at = 0; at < log.length; at += size) {
+    parts.push(log.slice(at, at + size));
+  }
+  cuts.push(run(parts) === got);
+}
+const escaped = `{"k":"${BEGIN}\\n${"Ab3+".repeat(6000)}"}\nall fine\n`;
+return {
+  got,
+  cuts,
+  reported: hits.includes("unfinished_private_key"),
+  short: run([`${BEGIN}\n${under}next step ok\n`]) === MARK,
+  lastLine: run([`${BEGIN}\n${over}all done`]).endsWith("\nall done"),
+  keyOnly: run([`${BEGIN}\n${over}`]) === MARK,
+  escaped: run([escaped]),
+  shortTail: run([`${BEGIN}\n${over}Ab3+9q==\n`]) === MARK,
+  longKeyLine: run([`${BEGIN}\n${over}${"w ".repeat(60)}\nall fine\n`], "stdout",
+    { maxLineChars: 80 }),
+};
+"""
+    )
+    marker = "***REDACTED***"
+    note = f"{marker} [no END line after a private key header; output was dropped]"
+    assert out["got"] == f"{marker}\n{note}\nnext step ok\ndone"
+    assert out["cuts"] == [True] * 4
+    assert out["reported"] is True
+    assert out["short"] is True
+    assert out["lastLine"] is True
+    assert out["keyOnly"] is True
+    assert out["shortTail"] is True
+    assert out["escaped"] == f'{{"k":"{marker}\n{note}\nall fine\n'
+    assert out["longKeyLine"] == f"{marker}\n{note}\nall fine\n"
+
+
+def test_text_returned_at_the_end_of_a_run_is_appended_in_pieces() -> None:
+    out = probe(
+        r"""
+const filter = h.createStreamingSecretRedactorWithFn(whole);
+const held = "a".repeat(20000) + ` --token ${SECRET}`;
+const early = filter.chunk("stdout", held);
+const tail = filter.finish("stdout");
+const appended = [];
+const append = h.splitAppendsForLiveView(async (stream, piece) => {
+  appended.push([stream, piece]);
+});
+await append("stdout", tail);
+await append("stderr", "");
+return {
+  early,
+  count: appended.length,
+  longest: Math.max(...appended.map(([, piece]) => piece.length)),
+  same: appended.map(([, piece]) => piece).join("") === tail,
+  leaked: tail.includes(SECRET),
+};
+"""
+    )
+    assert out == {
+        "early": "",
+        "count": 3,
+        "longest": 8192,
+        "same": True,
+        "leaked": False,
+    }
