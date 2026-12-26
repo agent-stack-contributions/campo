@@ -5,12 +5,31 @@ title = "Campo gitleaks configuration"
 useDefault = true
 
 [allowlist]
-# tests/test_paperclip_stream_redaction.py (CAM-1061) uses made-up
-# secret-shaped values on purpose, to prove the stream redaction filter
-# hides them. `gitleaks git` scans every branch, so the unmerged CAM-1061
-# branch trips quality:security#1 for every other pull request until it
-# lands. Exempt that one fixture file only; every other path is still
-# scanned with the default rules.
-paths = [
-    '''tests/test_paperclip_stream_redaction\.py''',
+# CAM-1061's redaction fixtures (tests/test_paperclip_stream_redaction.py)
+# use made-up secret-shaped values on purpose, to prove the stream
+# redaction filter hides them. `gitleaks git` scans every branch, so the
+# unmerged CAM-1061 branch trips quality:security#1 for every other pull
+# request. Exempt only the three known fake values below; every other
+# value, in that file and everywhere else, is still scanned.
+#
+# This exemption is permanent, not temporary: once CAM-1061 lands, its
+# fake values stay in git history and history scans keep seeing them.
+# Remove an entry when the fixture stops using that value, or when the
+# fixture is reworked to non-matching forms (like its split
+# "-----BEGIN " + "RSA PRIVATE KEY-----" header). Never widen these
+# patterns to cover a real-looking secret pasted into a fixture.
+#
+# Before changing this file, run `gitleaks git --redact --no-banner .`
+# (quality:security#1) in a clone fetched with all branches
+# (henrik/cam-1061-stream-redaction included): it must fail without
+# this file and pass with it, and campo/check must be success on the
+# exact head.
+description = "CAM-1061 redaction fixtures use made-up secrets on purpose"
+regexes = [
+    # const SECRET = "Zq9vTr4mWx2pLk8nBd6sHc3f" in the fixture prelude.
+    '''Zq9vTr4mWx2pLk8nBd6sHc3f''',
+    # Truncated AWS-style example in the split-chunk cases.
+    '''AKIAQ7\.\.\.2RTD''',
+    # Synthetic private-key header the fixture assembles by concatenation.
+    '''-----BEGIN RSA PRIVATE KEY-----''',
 ]
