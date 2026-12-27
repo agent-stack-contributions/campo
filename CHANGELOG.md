@@ -56,8 +56,7 @@ The owner must approve the first public release.
   `campo/check` could reach the process limit and fail its last tests.
 - A Paperclip task drain, which holds new agent runs, now survives a Paperclip restart.
   Before, a restart ended it without notice. Work that arrives during the hold starts
-  when the hold ends, and so does the recovery that Paperclip does at startup. This
-  needs the next Paperclip image. `campo sandbox apply` doesn't use the hold yet.
+  when the hold ends, and so does the recovery that Paperclip does at startup.
 - Close gaps in the Paperclip changes that the Campo image adds:
   - An agent can no longer read documents through a task link that it made itself.
     Before, it could name any task in its project as a blocker and read its documents,

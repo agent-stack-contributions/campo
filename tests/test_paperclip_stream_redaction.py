@@ -180,17 +180,39 @@ return {{ changed }};
 def test_released_text_is_split_for_the_live_view() -> None:
     out = probe(
         r"""
+const byteLen = (s) => Buffer.byteLength(s, "utf8");
 const text = "a".repeat(8191) + "\u{1F600}" + "b".repeat(9000);
 const got = h.splitForLiveView(text);
+const cjk = "漢".repeat(4000);
+const cjkGot = h.splitForLiveView(cjk);
+const emoji = "🔑".repeat(2500);
+const emojiGot = h.splitForLiveView(emoji);
 return {
   same: got.join("") === text,
-  longest: Math.max(...got.map((piece) => piece.length)),
+  longestBytes: Math.max(...got.map(byteLen)),
   wholePair: got[1].startsWith("\u{1F600}"),
   empty: h.splitForLiveView("").length,
+  cjkSame: cjkGot.join("") === cjk,
+  cjkMaxBytes: Math.max(...cjkGot.map(byteLen)),
+  cjkCounts: cjkGot.length,
+  emojiSame: emojiGot.join("") === emoji,
+  emojiMaxBytes: Math.max(...emojiGot.map(byteLen)),
+  emojiCounts: emojiGot.length,
 };
 """
     )
-    assert out == {"same": True, "longest": 8192, "wholePair": True, "empty": 0}
+    assert out == {
+        "same": True,
+        "longestBytes": 8192,
+        "wholePair": True,
+        "empty": 0,
+        "cjkSame": True,
+        "cjkMaxBytes": 8190,
+        "cjkCounts": 2,
+        "emojiSame": True,
+        "emojiMaxBytes": 8192,
+        "emojiCounts": 2,
+    }
 
 
 def test_private_key_header_without_end_line_stops_hiding_after_the_limit() -> None:

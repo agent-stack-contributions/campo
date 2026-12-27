@@ -24,7 +24,7 @@ index 62f173b..71c433d 100644
  ): Promise<AdapterExecutionResult> {
    const config = (ctx.config ?? ctx.agent?.adapterConfig ?? {}) as Record<string, unknown>;
 +  // Campo (CAM-966): first, so no chat process starts and no child gets the run token.
-+  if (REFUSED) return refuseExecution(resolveHermesCommand(config));
++  if (REFUSED) return refuseExecution();
  
    // ── Resolve configuration ──────────────────────────────────────────────
    const hermesCmd = resolveHermesCommand(config);
@@ -36,79 +36,36 @@ new file mode 100644
 index 0000000..6e98e63
 --- /dev/null
 +++ b/packages/adapters/hermes/src/server/refuse-hermes-local.ts
-@@ -0,0 +1,75 @@
+@@ -0,0 +1,32 @@
 +// Campo refuses every hermes_local run and connection test (CAM-966): this adapter
 +// always adds --yolo, and no Hermes version has been verified as safe to allow.
-+import { execFile } from "node:child_process";
-+import { mkdtemp, rm } from "node:fs/promises";
-+import { tmpdir } from "node:os";
-+import { join } from "node:path";
-+
 +export const REFUSAL_CODE = "hermes_local_refused";
 +// Typed `boolean` on purpose: after a bare `return`, the upstream code below the hooks
 +// is unreachable and TypeScript stops narrowing types there, which fails the check.
 +export const REFUSED: boolean = true;
-+// `gateway --help` took 2.5 s on the pinned Hermes (caafe538).
-+// Past the limit the probe is killed, the wording falls back to "could not tell", and
-+// the refusal stands; a run or connection test waits up to this long for it.
-+// Before changing it, test a slow, a missing and a non-zero-exit Hermes.
-+const PROBE_TIMEOUT_MS = 10_000;
 +
-+const ADVICE =
-+  "Use the hermes_gateway adapter instead; the steps are in Campo's " +
-+  "docs/hermes-local-migration.md. hermes_local always adds --yolo, so commands run " +
-+  "without approval, and on a shared gateway they could hold another run's token.";
-+
-+// The result only picks the wording. It does not prove that Hermes runs commands
-+// through its gateway, and both results refuse.
-+export async function probeHermes(command: string, timeoutMs = PROBE_TIMEOUT_MS): Promise<"modern" | "unknown"> {
-+  let home: string | undefined;
-+  try {
-+    home = await mkdtemp(join(tmpdir(), "hermes-probe-"));
-+    // Only these three variables: the probe must never see a run token or task.
-+    const env = { PATH: process.env.PATH ?? "", HOME: home, HERMES_HOME: home };
-+    const cwd = home;
-+    const stdout = await new Promise<string>((resolve, reject) => {
-+      execFile(
-+        command,
-+        ["gateway", "--help"],
-+        { env, cwd, timeout: timeoutMs, killSignal: "SIGKILL" },
-+        (error, out) => (error ? reject(error) : resolve(String(out))),
-+      );
-+    });
-+    const listed = (name: string) => new RegExp(`^\\s+${name}\\b`, "m").test(stdout);
-+    return listed("ensure") && listed("attach") ? "modern" : "unknown";
-+  } catch {
-+    return "unknown";
-+  } finally {
-+    if (home) await rm(home, { recursive: true, force: true }).catch(() => {});
-+  }
-+}
-+
-+export async function refusalMessage(command: string, timeoutMs?: number): Promise<string> {
-+  const found =
-+    (await probeHermes(command, timeoutMs)) === "modern"
-+      ? "This Hermes has gateway support, but hermes_local is still refused."
-+      : "Campo could not tell which Hermes this is, and hermes_local is refused.";
-+  return `${found} ${ADVICE}`;
-+}
++export const REFUSAL_MESSAGE =
++  "hermes_local is refused. Use the hermes_gateway adapter instead; the steps are " +
++  "in Campo's docs/hermes-local-migration.md. hermes_local always adds --yolo, so " +
++  "commands run without approval, and on a shared gateway they could hold another " +
++  "run's token.";
 +
 +// No errorFamily: Paperclip must not treat the refusal as a transient failure.
-+export async function refuseExecution(command: string) {
++export async function refuseExecution() {
 +  return {
 +    exitCode: 1,
 +    signal: null,
 +    timedOut: false,
 +    errorCode: REFUSAL_CODE,
-+    errorMessage: await refusalMessage(command),
++    errorMessage: REFUSAL_MESSAGE,
 +  };
 +}
 +
-+export async function refuseEnvironment(command: string) {
++export async function refuseEnvironment() {
 +  return {
 +    adapterType: "hermes_local",
 +    status: "fail" as const,
-+    checks: [{ level: "error" as const, code: REFUSAL_CODE, message: await refusalMessage(command) }],
++    checks: [{ level: "error" as const, code: REFUSAL_CODE, message: REFUSAL_MESSAGE }],
 +    testedAt: new Date().toISOString(),
 +  };
 +}
@@ -138,7 +95,7 @@ index 3fd8402..b437a46 100644
    const config = (ctx.config ?? {}) as Record<string, unknown>;
    const command = resolveHermesCommand(config);
 +  // Campo (CAM-966): before the managed hello probe and every other check.
-+  if (REFUSED) return refuseEnvironment(command);
++  if (REFUSED) return refuseEnvironment();
    const checks: AdapterEnvironmentCheck[] = [];
  
    // Managed connections must prove the selected destination with the isolated
