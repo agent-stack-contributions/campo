@@ -13,6 +13,7 @@ from control_plane.sandbox import (
     diagnostics,
     install,
     lifecycle,
+    restore,
     settings,
     upgrade,
 )
@@ -59,9 +60,10 @@ def lab(tmp_path, monkeypatch):
         "upload_bundle",
         "urls",
         "resume",
-        "shutdown_for_snapshot",
     ):
         monkeypatch.setattr(sandbox, name, lambda *args, **kwargs: None)
+    monkeypatch.setattr(lifecycle, "shutdown_for_snapshot", lambda _lab: None)
+    monkeypatch.setattr(restore, "shutdown_for_restore", lambda _lab: None)
     monkeypatch.setattr(sandbox, "instance_status", lambda: "Running")
     monkeypatch.setattr(sandbox, "guest", lambda *args, **kwargs: b"")
     return sandbox
@@ -236,7 +238,13 @@ def test_verification_failure_restores_snapshot_and_can_retry(
         lab, "manage", lambda _target, mode, **kwargs: calls.append(mode)
     )
     monkeypatch.setattr(lab, "run", lambda *args, **kwargs: calls.append(args[:2]))
-    monkeypatch.setattr(lab, "shutdown_for_snapshot", lambda: calls.append("shutdown"))
+    monkeypatch.setattr(
+        lifecycle, "shutdown_for_snapshot", lambda _lab: calls.append("shutdown")
+    )
+    # A restore cancels runs instead of quiescing; record it the same way.
+    monkeypatch.setattr(
+        restore, "shutdown_for_restore", lambda _lab: calls.append("shutdown")
+    )
     monkeypatch.setattr(lab, "resume", lambda config: calls.append(config["revision"]))
 
     def fail_target(config, *, restoring=False):
@@ -291,7 +299,7 @@ def test_keep_failed_leaves_the_update_for_inspection(lab, tmp_path, monkeypatch
     monkeypatch.setattr(upgrade, "inputs", lambda *_: None)
     monkeypatch.setattr(lab, "manage", lambda _target, mode, **kwargs: None)
     monkeypatch.setattr(lab, "run", lambda *args: calls.append(args[:2]))
-    monkeypatch.setattr(lab, "shutdown_for_snapshot", lambda: None)
+    monkeypatch.setattr(lifecycle, "shutdown_for_snapshot", lambda _lab: None)
     monkeypatch.setattr(diagnostics, "collect", lambda *_: tmp_path)
 
     def fail(config):

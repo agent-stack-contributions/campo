@@ -233,7 +233,7 @@ def test_doctor_flags_agent_mention_policy_drift(
     monkeypatch.setattr(
         zulip_paperclip,
         "paperclip_owner",
-        lambda _o, _e, _p: lambda _path: endpoints,
+        lambda _o, _e, _p, **_k: lambda _path: endpoints,
     )
     checks = {c.component: c for c in zulip_paperclip.doctor_paperclip_zulip(cfg)}
     assert checks["zulip:lead"].ok is False

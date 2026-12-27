@@ -12,7 +12,7 @@ from control_plane.sandbox import bundle, cache, install, paperclip_cli
 def test_unpack_refuses_low_space_before_opening_the_archive(tmp_path, monkeypatch):
     uploaded = tmp_path / "inputs.tar"
     uploaded.write_bytes(b"not a tar; extraction must not start")
-    required = 3 * uploaded.stat().st_size
+    required = bundle.required_space(uploaded.stat().st_size)
 
     def disk_usage(path):
         assert path == tmp_path
@@ -24,7 +24,7 @@ def test_unpack_refuses_low_space_before_opening_the_archive(tmp_path, monkeypat
         RuntimeError, match=r"Not enough free disk space.*unpack"
     ) as err:
         bundle.prepare_inputs(tmp_path, stage)
-    assert f"{required} bytes are needed" in str(err.value)
+    assert f"{required:,} bytes are needed" in str(err.value)
     assert uploaded.is_file()
     assert not (tmp_path / "inputs.tmp").exists()
     assert not stage.exists()
@@ -43,7 +43,7 @@ def test_admit_drops_archives_before_pip_and_image_validation(tmp_path, monkeypa
         archive.add(image_file, arcname=image_file.name)
 
     # Exactly the estimate is enough; no real package install or Docker is needed.
-    free = 3 * uploaded.stat().st_size
+    free = bundle.required_space(uploaded.stat().st_size)
     monkeypatch.setattr(shutil, "disk_usage", lambda path: SimpleNamespace(free=free))
     monkeypatch.setattr(cache, "input_digest", lambda root: "pins")
     monkeypatch.setattr(cache, "manifests", lambda interpreter: ({}, "proxy"))

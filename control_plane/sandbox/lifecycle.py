@@ -1,6 +1,5 @@
 """Journal sandbox changes independently of the VM and its last applied record."""
 
-import difflib
 import json
 import re
 import subprocess
@@ -14,11 +13,13 @@ from control_plane.sandbox import (
     diagnostics,
     models,
     preflight,
+    runner_memory,
     runner_vm,
     settings,
     state,
     tidy,
     tool_preflight,
+    update_idle,
     upgrade,
     vault,
 )
@@ -28,6 +29,12 @@ from control_plane.sandbox.health import (
     endpoint_key,
     fallback_primary,
 )
+from control_plane.sandbox.restore import SNAPSHOT_MODES as SNAPSHOT_MODES
+from control_plane.sandbox.restore import clear_completed as clear_completed
+from control_plane.sandbox.restore import recover as recover
+from control_plane.sandbox.restore import recover_snapshot as recover_snapshot
+from control_plane.sandbox.restore import snapshot_tag as snapshot_tag
+from control_plane.sandbox.shutdown import shutdown_for_snapshot
 
 if TYPE_CHECKING:
     from control_plane.sandbox.cli import Sandbox
@@ -54,38 +61,36 @@ def default_access(lab: "Sandbox") -> dict[str, Any] | None:
     return settings.browser_access(access, lab.state.parent) if access else None
 
 
-def sandbox_settings(lab: "Sandbox", file: Path) -> dict[str, Any]:
-    return settings.load(
+def sandbox_settings(
+    lab: "Sandbox", file: Path, revision: str | None = None
+) -> dict[str, Any]:
+    loaded = settings.load(
         file.absolute(),
         default_revision=lambda: default_revision(lab),
         default_access=lambda: default_access(lab),
     )
+    return loaded | {"revision": settings.revision(revision)} if revision else loaded
 
 
-def review(lab: "Sandbox", file: Path | None) -> None:
+def review(
+    lab: "Sandbox", file: Path | None, revision: str | None = None
+) -> dict[str, Any] | None:
+    """Show applied settings or a diff. Return the file's settings that were shown."""
     if file is None:
         if not lab.state.exists():
             raise RuntimeError(
                 "No applied configuration. Give review a YAML file to preview."
             )
         print(settings.document(settings.export(lab.read())), end="")
-        return
-    before = (
-        settings.document(settings.applied(lab.read())) if lab.state.exists() else ""
-    )
-    after = settings.document(sandbox_settings(lab, file))
-    delta = "".join(
-        difflib.unified_diff(
-            before.splitlines(True),
-            after.splitlines(True),
-            fromfile="applied",
-            tofile="proposed",
-        )
-    )
+        return None
+    before = settings.applied(lab.read()) if lab.state.exists() else None
+    proposed = sandbox_settings(lab, file, revision)
+    delta = settings.difference(before, proposed)
     print(
         delta or "No YAML settings changed (apply also checks the private key file).",
         end="" if delta else "\n",
     )
+    return proposed
 
 
 def operation(lab: "Sandbox", desired: dict[str, Any]) -> tuple[str, dict[str, Any]]:
@@ -201,13 +206,6 @@ UPGRADE_ERRORS = (
     KeyError,
     subprocess.SubprocessError,
 )
-SNAPSHOT_MODES = {"upgrade", "vault"}
-
-
-def snapshot_tag(value: str) -> str:
-    if not re.fullmatch(r"campo-[0-9a-f]{32}", value):
-        raise ValueError("Invalid Campo upgrade snapshot name.")
-    return value
 
 
 def delete_old_snapshot(lab: "Sandbox", value: str) -> None:
@@ -231,18 +229,13 @@ def delete_old_snapshot(lab: "Sandbox", value: str) -> None:
 def snapshot_before_update(
     lab: "Sandbox", target: dict[str, Any], journal: dict[str, Any]
 ) -> None:
+    """Stop the old sandbox and save the snapshot used for rollback."""
     old = lab.read()
-    if journal["mode"] == "upgrade":
-        archive = upgrade.inputs(lab, target)
-        if archive:
-            journal["bundle"] = str(archive)
-    else:
-        lab.boot(old)
-        # Ubuntu's unattended upgrades can delay shutdown past the snapshot timeout.
-        # A timeout here leaves the old mount in place. Rehearse detach with the
-        # update service enabled, after any active package updates finish.
+    # Ubuntu's unattended upgrades can delay shutdown past the snapshot timeout.
+    # A timeout here leaves the old mount in place. Rehearse detach with the
+    # update service enabled, after any active package updates finish.
     print("Saving a recovery snapshot of the sandbox.", flush=True)
-    lab.shutdown_for_snapshot()
+    shutdown_for_snapshot(lab)
     tag = snapshot_tag("campo-" + uuid4().hex)
     try:
         lab.run("snapshot", "create", lab.name, "--tag", tag)
@@ -390,8 +383,14 @@ def fail_update(
     ) from error
 
 
-def apply(lab: "Sandbox", file: Path, *, keep_failed: bool = False) -> None:
-    desired = sandbox_settings(lab, file)
+def apply(
+    lab: "Sandbox",
+    file: Path,
+    *,
+    keep_failed: bool = False,
+    shown: dict[str, Any] | None = None,
+) -> None:
+    desired = shown or sandbox_settings(lab, file)
     # Writable folders, including the vault, belong to one sandbox at a time.
     vault.require_mounts(
         vault.folders(desired, lab.state.parent), lab.state.parent, lab.name
@@ -402,8 +401,10 @@ def apply(lab: "Sandbox", file: Path, *, keep_failed: bool = False) -> None:
     if desired.get("access"):
         access.directory(desired["access"])
     hosted = tool_preflight.check(desired)
-    clear_completed(lab)
     mode, proposed = operation(lab, desired)
+    # Check before any journal, Runner VM, or snapshot mutation.
+    update_idle.probe(lab, mode)
+    clear_completed(lab)
     target: dict[str, Any] = pending_target(lab, mode, proposed, desired) | {
         "state_version": state.CURRENT,
         "project_tools": desired.get("project_tools", {}),
@@ -421,67 +422,36 @@ def apply(lab: "Sandbox", file: Path, *, keep_failed: bool = False) -> None:
     previous_snapshot = (
         lab.read().get("recovery_snapshot") if mode in SNAPSHOT_MODES else None
     )
-    if mode in ("install", "upgrade") and runner_vm.exists(lab):
-        # A release apply retires the stateless Runner VM; recreate it afterwards.
-        runner_vm.destroy(lab, runner_vm.directory(lab), withdraw=False)
-        print("Runner VM retired for this release; run runner create after apply.")
-    if mode in SNAPSHOT_MODES:
-        snapshot_before_update(lab, target, journal)
-    else:
-        settings.atomic_json(lab.pending, journal)
-    try:
-        if previous_snapshot:
-            delete_old_snapshot(lab, previous_snapshot)
-        activate(lab, target, mode, keys, hosted)
-    except UPGRADE_ERRORS as error:
-        if mode not in SNAPSHOT_MODES:
-            raise
-        fail_update(lab, journal, error, keep_failed=keep_failed)
-    settings.atomic_json(lab.pending, journal | {"publish_ready": True})
-    state.backup(lab.state)
-    settings.atomic_json(lab.state, target)
-    lab.pending.unlink()
-    tidy.after_apply(lab, target, journal.get("bundle"))
-    print_apply_result(lab, target, mode)
-
-
-def clear_completed(lab: "Sandbox") -> None:
-    # A process can exit after the atomic state publish but before journal removal.
-    if lab.state.exists() and lab.pending.exists():
-        pending = json.loads(lab.pending.read_text())
-        if pending.get("publish_ready") and pending["target"] == lab.read():
-            lab.pending.unlink()
-
-
-def recover_snapshot(lab: "Sandbox", tag: str) -> None:
-    old = lab.read()
-    raw = lab.read_raw()
-    if lab.instance_status() == "Running":
-        lab.shutdown_for_snapshot()
-    lab.run("snapshot", "apply", lab.name, "--tag", snapshot_tag(tag))
-    # Boot replays the guest's saved container start order before checking ports.
-    lab.boot(old, resize=True)
-    lab.resume(old)
-    lab.check_ready(old, restoring=True)
-    if old.get("access"):
-        lab.publish_access(old)
-    # A recovery is not an apply: keep the saved layout until one succeeds.
-    settings.atomic_json(lab.state, raw | {"recovery_snapshot": tag})
-    lab.pending.unlink()
-
-
-def recover(lab: "Sandbox") -> None:
-    clear_completed(lab)
-    if not lab.state.exists() or not lab.pending.exists():
-        raise RuntimeError("No interrupted update to recover.")
-    pending = json.loads(lab.pending.read_text())
-    if pending["mode"] not in SNAPSHOT_MODES:
-        raise RuntimeError(
-            "This was not an upgrade. Retry apply with the reviewed YAML."
-        )
-    if not pending.get("snapshot"):
-        raise RuntimeError(
-            "Use the Campo version that started this upgrade to restore its backup."
-        )
-    recover_snapshot(lab, pending["snapshot"])
-    lab.urls()
+    # A release apply retires the stateless Runner VM and recreates it at the end,
+    # so check that it can before removing it.
+    retiring = mode in ("install", "upgrade") and runner_vm.exists(lab)
+    if retiring:
+        runner_memory.require(lab, target)
+    with runner_memory.report_removed(lab, retiring):
+        # Stage and preflight the release before retiring the Runner VM. A disk
+        # refusal must leave both the old sandbox and its Runner in place. The
+        # builder and Runner can overlap; watch host memory on the next live upgrade.
+        if mode in SNAPSHOT_MODES:
+            upgrade.prepare_update(lab, target, journal)
+        # Retire while the sandbox is still running so destroy can unregister the
+        # Runner. A failed Runner stop therefore cannot strand a stopped sandbox.
+        runner_memory.retire(lab, retiring)
+        if mode in SNAPSHOT_MODES:
+            snapshot_before_update(lab, target, journal)
+        else:
+            settings.atomic_json(lab.pending, journal)
+        try:
+            if previous_snapshot:
+                delete_old_snapshot(lab, previous_snapshot)
+            activate(lab, target, mode, keys, hosted)
+        except UPGRADE_ERRORS as error:
+            if mode not in SNAPSHOT_MODES:
+                raise
+            fail_update(lab, journal, error, keep_failed=keep_failed)
+        settings.atomic_json(lab.pending, journal | {"publish_ready": True})
+        state.backup(lab.state)
+        settings.atomic_json(lab.state, target)
+        lab.pending.unlink()
+        tidy.after_apply(lab, target, journal.get("bundle"))
+        print_apply_result(lab, target, mode)
+    runner_memory.restore(lab, target)

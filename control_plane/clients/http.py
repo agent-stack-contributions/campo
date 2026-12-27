@@ -69,17 +69,24 @@ class JsonClient:
         timeout: float = 15,
         cafile: str | None = None,
         cookies: bool = False,
+        cookie_policy: http.cookiejar.CookiePolicy | None = None,
     ) -> None:
         if urlsplit(origin).scheme not in ("http", "https"):
             raise ValueError("Expected an http or https origin.")
         self.origin = origin.rstrip("/")
+        # Credential wrappers in paperclip.py explicitly mark owner sessions.
+        # A directly constructed JSON client therefore fails closed for Board-
+        # only recovery operations.
+        self.board_owner = False
         self.timeout = timeout
         self.headers = {"Content-Type": "application/json", **(headers or {})}
         if auth_header:
             self.headers["Authorization"] = auth_header
         handlers: list[Any] = [ProxyHandler({}), NoRedirect()]
         if cookies:
-            handlers.append(HTTPCookieProcessor(http.cookiejar.CookieJar()))
+            handlers.append(
+                HTTPCookieProcessor(http.cookiejar.CookieJar(policy=cookie_policy))
+            )
         if cafile:
             handlers.append(
                 HTTPSHandler(context=ssl.create_default_context(cafile=cafile))

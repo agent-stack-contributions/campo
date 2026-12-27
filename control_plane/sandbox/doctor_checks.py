@@ -12,14 +12,12 @@ import shutil
 import subprocess
 from collections.abc import Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from control_plane.sandbox import guest_network, install
+from control_plane.sandbox.doctor_result import Result
 from control_plane.sandbox.release import PACKAGE_DIR
 from control_plane.sandbox.services import run_timeout_of
-
-if TYPE_CHECKING:
-    from control_plane.sandbox.doctor import Result
 
 DISK_WARN_PERCENT = 90
 
@@ -49,10 +47,8 @@ def policy_lines(policy: str) -> list[str]:
     return lines
 
 
-def network_results(private: Path) -> list["Result"]:
+def network_results(private: Path) -> list[Result]:
     """Compare the live sandbox firewall table with the policy the sandbox saved."""
-    from control_plane.sandbox.doctor import Result
-
     policy = install.network_policy(private)
     label = "internet access " + ("on" if policy == install.INTERNET else "off")
     if policy == guest_network.SPLIT:
@@ -84,10 +80,8 @@ def network_results(private: Path) -> list["Result"]:
     return [Result("firewall", "sandbox rules", not missing, detail, fix)]
 
 
-def disk_results() -> list["Result"]:
+def disk_results() -> list[Result]:
     """Warn when the guest disk is nearly full. Its size is fixed at creation."""
-    from control_plane.sandbox.doctor import Result
-
     try:
         usage = shutil.disk_usage("/")
     except OSError as error:
@@ -104,9 +98,7 @@ def disk_results() -> list["Result"]:
     ]
 
 
-def run_timeout_results(agents: Sequence[dict[str, Any]]) -> list["Result"]:
-    from control_plane.sandbox.doctor_result import Result
-
+def run_timeout_results(agents: Sequence[dict[str, Any]]) -> list[Result]:
     results = []
     for agent in agents:
         if agent.get("lifecycleState") != "ready" or not (

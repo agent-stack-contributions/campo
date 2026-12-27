@@ -1,5 +1,76 @@
+diff --git a/server/src/__tests__/chat-channels.integration.test.ts b/server/src/__tests__/chat-channels.integration.test.ts
+index a7d9fad..da427a4 100644
+--- a/server/src/__tests__/chat-channels.integration.test.ts
++++ b/server/src/__tests__/chat-channels.integration.test.ts
+@@ -62652,6 +62652,66 @@ describeEmbeddedPostgres("chat channel control-plane integration", () => {
+     await context.service.shutdown();
+   });
+ 
++  it("answers a waiting direct message after a newer message opened the next conversation", async () => {
++    const context = await safeNativeProgressFixture("telegram", "8");
++    await qualifySetupRoundTrip(
++      context.service,
++      context.endpoint.id,
++      context.thread.thread.channelId,
++    );
++    await context.service.test(context.endpoint.id, "owner-user");
++    const run = await context.createRun("still answering");
++    await db
++      .update(issues)
++      .set({ status: "done" })
++      .where(eq(issues.id, context.conversation.issueId));
++    await db
++      .update(chatConversations)
++      .set({ state: "completed" })
++      .where(eq(chatConversations.id, context.conversation.id));
++    const {
++      id: _id,
++      issueId: _issueId,
++      createdAt: _createdAt,
++      updatedAt: _updatedAt,
++      ...previous
++    } = context.conversation;
++    const [nextIssue] = await db
++      .insert(issues)
++      .values({
++        companyId: context.fixture.companyId,
++        title: "Next direct message",
++        status: "todo",
++      })
++      .returning();
++    await db.insert(chatConversations).values({
++      ...previous,
++      issueId: nextIssue.id,
++      state: "active",
++      sessionGeneration: previous.sessionGeneration + 1,
++    });
++
++    const answer = await addSelectedChatFinal({
++      agentId: context.fixture.assignedAgentId,
++      body: "The answer to the earlier message",
++      companyId: context.fixture.companyId,
++      issueId: context.conversation.issueId,
++      runId: run.runId,
++    });
++    await context.service.processPendingPublications();
++    await expect(
++      db
++        .select({
++          conversationId: chatPublications.conversationId,
++          state: chatPublications.state,
++        })
++        .from(chatPublications)
++        .where(eq(chatPublications.commentId, answer.id)),
++    ).resolves.toEqual([
++      { conversationId: context.conversation.id, state: "published" },
++    ]);
++  });
++
+   it("does not replay stale native progress after a paused endpoint restarts behind an exact final", async () => {
+     const context = await safeNativeProgressFixture("telegram", "7");
+     await qualifySetupRoundTrip(
 diff --git a/server/src/services/chat-run-publications.ts b/server/src/services/chat-run-publications.ts
-index 53a2754c..b255b927 100644
+index 53a2754..b255b92 100644
 --- a/server/src/services/chat-run-publications.ts
 +++ b/server/src/services/chat-run-publications.ts
 @@ -34,7 +34,11 @@ import { projectSafeChatPublication } from "./chat-publication-projection.js";
@@ -91,7 +162,7 @@ index 53a2754c..b255b927 100644
  
  /** A missing receipt is not proof that a provider write never arrived. */
 diff --git a/server/src/services/heartbeat/run-completion.ts b/server/src/services/heartbeat/run-completion.ts
-index 1b91f7fc..bfad5f30 100644
+index 1b91f7f..bfad5f3 100644
 --- a/server/src/services/heartbeat/run-completion.ts
 +++ b/server/src/services/heartbeat/run-completion.ts
 @@ -23,7 +23,10 @@ import { CHAT_CONTROL_RECOVERY_UNRESOLVED_CODE } from "../chat-control-recovery-
@@ -170,7 +241,7 @@ index 1b91f7fc..bfad5f30 100644
              companyId: livenessRun.companyId,
              actorType: "agent",
 diff --git a/server/src/services/issues.ts b/server/src/services/issues.ts
-index 16167158..e2480407 100644
+index 1616715..db3a647 100644
 --- a/server/src/services/issues.ts
 +++ b/server/src/services/issues.ts
 @@ -41,6 +41,7 @@ import {
@@ -807,7 +878,7 @@ index 16167158..e2480407 100644
      const promptBindings = await resolvePublishedInteractionPromptBindings(
        dbOrTx,
        companyId,
-@@ -1658,71 +1818,288 @@ export async function resolveChatOriginPublicationBindings(
+@@ -1658,71 +1818,312 @@ export async function resolveChatOriginPublicationBindings(
        interactionId,
        lineageAgentId!,
      );
@@ -899,7 +970,17 @@ index 16167158..e2480407 100644
 +    if (endpoint.publicationMode !== "automatic") {
 +      continue;
 +    }
-+    if (!["active", "waiting"].includes(conversation.state)) {
++    // Finishing the task completes a direct-message conversation, and the next
++    // message there opens a new one. A question that was already waiting still
++    // gets its answer. `/new` and `/close` are the user's own cut-off: the
++    // control check below and the sender both enforce them. Later workflow
++    // reports, which nobody is waiting for by message, stay with an open
++    // conversation.
++    const answersInboundMessage = startDepth === 0 && originRunId === runId;
++    if (
++      !["active", "waiting"].includes(conversation.state) &&
++      !(answersInboundMessage && conversation.state === "completed")
++    ) {
 +      deny("chat_destination_conversation_closed");
 +      continue;
 +    }
@@ -921,7 +1002,7 @@ index 16167158..e2480407 100644
 +        ),
 +      )
 +      .limit(1);
-+    if (superseded) {
++    if (superseded && !answersInboundMessage) {
 +      deny("chat_destination_conversation_superseded");
 +      continue;
 +    }
@@ -948,7 +1029,15 @@ index 16167158..e2480407 100644
          ),
        )
 +      .limit(1);
-+    if (!connection || !connection.enabled || connection.status !== "active") {
++    // Pausing is temporary and also disables the connection. Queue the reply:
++    // the sender skips `paused` and `attention` endpoints and checks the
++    // destination again after they resume. Refusing here would lose it for good.
++    const heldUntilResume = ["paused", "attention"].includes(endpoint.status);
++    if (
++      !connection ||
++      (!heldUntilResume &&
++        (!connection.enabled || connection.status !== "active"))
++    ) {
 +      deny("chat_destination_connection_disabled");
 +      continue;
 +    }
@@ -1002,6 +1091,7 @@ index 16167158..e2480407 100644
 -      !hasControl ||
 -      (await freshChatSourceAfterPublishedControl(
 +      endpoint.status !== "active" &&
++      !heldUntilResume &&
 +      (endpoint.status !== "verifying" ||
 +        !currentSetupTestAcceptsBoundDeliveries(endpoint, deliveryRows))
 +    ) {
@@ -1070,10 +1160,15 @@ index 16167158..e2480407 100644
 +    // the publication dispatch worker. Re-verify lock ordering across all callers
 +    // and concurrent revocation tests before changing this lock mode.
 +    let principalDenial: ChatPublicationDenialReason | null = null;
++    // Judge a peer agent's identity as it will be when the endpoint resumes;
++    // the pause itself is not a revocation.
++    const principalEndpoint = heldUntilResume
++      ? { ...endpoint, status: "active" as const }
++      : endpoint;
 +    if (hasNullPrincipal) {
 +      principalDenial = await principalAuthorizationDenialReason(
 +        dbOrTx as Db,
-+        endpoint,
++        principalEndpoint,
 +        null,
 +        "read",
 +      );
@@ -1082,7 +1177,7 @@ index 16167158..e2480407 100644
 +      for (const principalId of principalIds) {
 +        principalDenial = await principalAuthorizationDenialReason(
 +          dbOrTx as Db,
-+          endpoint,
++          principalEndpoint,
 +          principalId,
 +          "read",
 +        );
@@ -1131,7 +1226,7 @@ index 16167158..e2480407 100644
  }
  
  async function resolveCommentResponsibleUserId(
-@@ -13306,15 +13683,40 @@ export function issueService(db: Db) {
+@@ -13306,15 +13707,40 @@ export function issueService(db: Db) {
                runId: createdByRunId,
              })
            : false;
@@ -1176,7 +1271,7 @@ index 16167158..e2480407 100644
          for (const binding of bindings) {
            await dbOrTx.transaction(async (tx: DbTransaction) => {
 diff --git a/server/src/services/native-runtime/chat-attachment-reuse.ts b/server/src/services/native-runtime/chat-attachment-reuse.ts
-index db3ca63d..7ad9fae4 100644
+index db3ca63..7ad9fae 100644
 --- a/server/src/services/native-runtime/chat-attachment-reuse.ts
 +++ b/server/src/services/native-runtime/chat-attachment-reuse.ts
 @@ -1,6 +1,6 @@

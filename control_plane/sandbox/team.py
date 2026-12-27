@@ -2,6 +2,7 @@
 
 import json
 import secrets
+from importlib import import_module
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -17,6 +18,9 @@ from control_plane.sandbox.services import (
 )
 from control_plane.sandbox.settings import atomic_json
 from control_plane.sandbox.worker_limits import compose as worker_limits
+
+# Shared with the agent-access reconciler: one UNITS definition.
+tokens = import_module("components.git-host.forgejo.agent-access.tokens")
 
 ORGANIZATION = "campo-team"
 FORGE_ORIGIN = "http://127.0.0.1:3300"
@@ -409,8 +413,13 @@ def organization(api: Api) -> None:
 
 
 def repository_team(api: Api, repository: str, role: str = "developer") -> int:
-    permission = "write" if role == "developer" else "read"
-    units = {"repo.code": permission, "repo.pulls": "write"}
+    # Shared with tokens.UNITS (target shape, in team_sync.py). Create with
+    # only pre-repo.actions units: Forgejo may derive permission from the
+    # lowest unit, so repo.actions: read could return "read" for a
+    # developer team. enroll then adds repo.actions; other drift refuses.
+    units = dict(tokens.UNITS[role])
+    permission = units["repo.code"]
+    create = {key: level for key, level in units.items() if key != "repo.actions"}
     # Reuse the repository team from older sandboxes regardless of Paperclip role.
     name = f"{repository}-{role}"
     row = find_or_create(
@@ -419,17 +428,17 @@ def repository_team(api: Api, repository: str, role: str = "developer") -> int:
         name,
         {
             "permission": permission,
-            "units": list(units),
-            "units_map": units,
+            "units": list(create),
+            "units_map": create,
             "includes_all_repositories": False,
             "can_create_org_repo": False,
         },
     )
     if (
-        row["permission"] != permission
-        or row["units_map"] != units
-        or row["includes_all_repositories"]
-        or row["can_create_org_repo"]
+        row.get("permission") != permission
+        or row.get("units_map") not in (units, create)
+        or row.get("includes_all_repositories")
+        or row.get("can_create_org_repo")
     ):
         raise RuntimeError(f"Forgejo team {name} has different permissions.")
     route = f"/api/v1/teams/{row['id']}/repos"

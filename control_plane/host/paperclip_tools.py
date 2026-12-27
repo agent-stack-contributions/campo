@@ -125,6 +125,17 @@ PAPERCLIP_TOOL_PRESETS: dict[str, tuple[str, ...]] = {
     ),
 }
 
+# Standard Campo role names map to the matching least-privilege preset so
+# profiles using `engineering`, `architecture`, `designer`, `usability-reviewer`,
+# or `qa` do not silently fall back to `readonly`. Unknown roles still fail closed.
+ROLE_TOOL_PRESET_ALIASES: dict[str, str] = {
+    "engineering": "engineer",
+    "architecture": "engineer",
+    "designer": "engineer",
+    "usability-reviewer": "reviewer",
+    "qa": "reviewer",
+}
+
 
 @dataclass(frozen=True)
 class PaperclipConfig:
@@ -144,7 +155,10 @@ class ProfilePaperclipConfig:
     agent_id: str | None = None
     company_id: str | None = None
     project_id: str | None = None
-    mcp_enabled: bool = False
+    # On by default so connected-host profiles declaring a `paperclip:` block get
+    # role-scoped MCP tools out of the box without manual curl calls; set
+    # `mcp_enabled: false` explicitly to opt out.
+    mcp_enabled: bool = True
     mcp_command: str = DEFAULT_PAPERCLIP_MCP_COMMAND
     mcp_args: tuple[str, ...] = ()
     tool_preset: str | None = None
@@ -240,7 +254,7 @@ def parse_profile_paperclip(raw: Any, label: str) -> ProfilePaperclipConfig | No
             "in the profile's 0600 env_file"
         )
     data = _mapping(raw, PROFILE_PAPERCLIP_KEYS, label)
-    mcp_enabled = data.get("mcp_enabled", False)
+    mcp_enabled = data.get("mcp_enabled", True)
     if type(mcp_enabled) is not bool:
         raise ValueError(f"{label}.mcp_enabled must be true or false")
     mcp_command = (
@@ -292,6 +306,8 @@ def resolve_tool_preset(profile_paperclip: ProfilePaperclipConfig, role: str) ->
         return profile_paperclip.tool_preset
     if role in PAPERCLIP_TOOL_PRESETS:
         return role
+    if role in ROLE_TOOL_PRESET_ALIASES:
+        return ROLE_TOOL_PRESET_ALIASES[role]
     return "readonly"
 
 

@@ -8,6 +8,165 @@ The owner must approve the first public release.
   setup recorded when the Runner VM was created instead of probing the sandbox's
   Docker host, where the image is not loaded and a healthy Runner reported as not
   reachable.
+- `campo sandbox recover` and a failed update's restore now cancel live Paperclip runs
+  and continue, instead of waiting for them or refusing when Paperclip doesn't answer.
+  They wait at most a minute for cancelled runs to stop, then apply the snapshot anyway.
+  The restore still discards work written since the snapshot.
+
+- Add `campo sandbox update NAME FILE`. It shows what applying the sandbox's merged
+  Campo work would change, and refuses when a protected file differs from the host
+  checkout. It applies the commit after you type its full ID.
+- Send the configured HTTPS `paperclip.public_url` as the `Origin` header and replay
+  Paperclip's `Secure` session cookie on loopback HTTP (`127.0.0.1`, `localhost`, `::1`)
+  when `campo host apply`, `campo host doctor`, and the PR review sync timer sign in as
+  the Paperclip board owner behind a reverse proxy.
+- Preserve `verifying` Zulip chat endpoints with matching `siteUrl` and `botEmail`
+  during `campo host apply` instead of resetting in-progress setup tests, and add
+  `zulip.proxy_upstream` so container-mode hosts serve a co-located Zulip server's
+  public HTTPS hostname on the internal TLS proxy (port `443`) while keeping its
+  expected `Host` header.
+- Fix a Paperclip change that kept every task from moving to `done` or `cancelled`: the
+  request failed with an internal server error.
+- Fix the timers that merge approved pull requests and sync them with Paperclip. They
+  could stay idle after `campo sandbox apply` until the next restart of the VM, although
+  systemd showed them as active. The timers for the scorecard and for pull request sync
+  on a connected host had the same settings.
+- `campo sandbox apply` keeps these timers stopped until it finishes. Before, the VM
+  restart during an update started them, so agents could get new work halfway through
+  and the update stopped because it needs idle agents to change model settings.
+- The Runner VM cleans up processes that tests leave behind. Before, a long
+  `campo/check` could reach the process limit and fail its last tests.
+- A Paperclip task drain, which holds new agent runs, now survives a Paperclip restart.
+  Before, a restart ended it without notice. Work that arrives during the hold starts
+  when the hold ends, and so does the recovery that Paperclip does at startup. This
+  needs the next Paperclip image. `campo sandbox apply` doesn't use the hold yet.
+- Close gaps in the Paperclip changes that the Campo image adds:
+  - An agent can no longer read documents through a task link that it made itself.
+    Before, it could name any task in its project as a blocker and read its documents,
+    including the comments attached to them. Its reporting key also can't move a task
+    under another parent.
+  - The limits on who an agent may hire, and where, now also apply when a person
+    approves the agent's request. Before, a hire requested through a plain approval
+    skipped them.
+  - Changing the address of a Zulip connection asks for the API key again. Before,
+    Paperclip sent the saved key to the new address.
+  - A long Zulip reply that fails halfway continues at the part that failed. Before, a
+    retry could post the first parts again.
+  - A stopped or timed-out Hermes run keeps the cost, token use and model that Hermes
+    reports, and a Hermes server that doesn't answer no longer blocks a stop.
+  - After a Paperclip restart, pausing an agent no longer treats a recent stop request
+    as proof that an interrupted run ended. Such runs from before Campo recorded that
+    proof count as ended after a day.
+- Add a gated `Architect` role (focused on layout, stack, schema, auth boundaries, and
+  milestone checks rather than routine pull requests) and effort-tiered model defaults
+  to `examples/sandbox/product-team/` and `examples/host/connected-vm.yml`.
+- Show all reasoning-effort levels per model by default in the Priors role benchmark
+  mixes (`config/catalog/role-mixtures.yml`), remove `var=best` from their `builder_url`
+  links, and make `campo advisory priors fetch` pass `default_filters.variants` to
+  Priors.
+
+- Mount `git_provider.token_file` with no write access alongside `campo-git-askpass` and
+  a `gh` wrapper in container-mode Hermes agents that opt in with `git_access: true`
+  (defaults to `false`, fail closed) so private GitHub access works without putting raw
+  tokens in container environment variables.
+
+- Add optional dynamic hiring slots on container-mode connected hosts. They're off by
+  default because Paperclip rejects the generated `hire-policy.json`, so hiring through
+  them doesn't work yet. `hiring.enabled: true` provisions two isolated slots. If your
+  host already started slots and you don't turn hiring on, stop them after the next
+  `apply` with `docker compose -f <state_dir>/hire/compose.yaml down`.
+- Automatically provision a private per-deployment CA and internal `nginx` TLS proxy
+  (`hermes-tls-proxy`, with no published host ports) on container-mode connected hosts.
+  Configure Paperclip with `NODE_EXTRA_CA_CERTS` so managed `hermes_gateway` agents
+  verify over strict TLS (`https://hermes-tls-proxy:<port>`); set
+  `hermes.internal_tls: false` to opt out.
+- Bump bundled Claude Code CLI to `2.1.358` and the Hermes Claude Subscription DirectSDK
+  plugin to `4ee5f2e9` so container-mode connected hosts support `claude-opus-5-6` and
+  `claude-sonnet-5-6` with native 1M context.
+- Bundle pinned GitHub CLI (`gh` `2.108.0`) and locked `@paperclipai/mcp-server`
+  (`2026.1221.0`) inside the `hermes-managed` container image so fresh connected-host
+  deployments need no extra runtime installs or bind mounts.
+- Simplify connected-host Zulip setup: add `zulip.internal_url` (used by Paperclip
+  `/setup` and `campo host doctor` to avoid external SSO proxies) and recognize
+  Cloudflare Access / Google SSO responses in `campo host doctor`.
+- Turn on the connected-host quality and cost scorecard timer (every 15 minutes) by
+  default when your config sets a Git repository and Paperclip `company_id`. Write JSON,
+  text, and escaped HTML views plus a simple landing page under `<state_dir>/web`.
+  Default `--as-of` in `campo advisory scorecard` to the current UTC time.
+- Enable role-scoped Paperclip MCP tools by default whenever a connected-host Hermes
+  profile declares a `paperclip` block. Set `mcp_enabled: false` to opt out, or when
+  defining a custom `mcp_servers.paperclip` entry.
+- Turn on the connected-host pull-request review sync timer automatically when your
+  config sets a Git repository, Paperclip `company_id`, and `project_id` (set
+  `delivery.enabled: false` to opt out). Generate a default `routing.json`, pass
+  `--git-token-file` when `git_provider.token_file` exists, and check systemd user
+  linger in `campo host doctor` and `campo host apply`.
+
+- Get a scorecard for a team on Paperclip Cloud that works on GitHub.
+  `campo advisory collect` no longer needs Campo labels on the agents or a Git account
+  for each agent. It reads names, models, authors and review decisions from Paperclip.
+  Set `--check-name` to the name of your project's check.
+  [The guide](docs/advisory.md#use-it-with-paperclip-cloud-and-github) lists the steps.
+- Fix the scorecard for teams with more than 100 finished tasks or 100 runs. Before, it
+  left out the rest without saying so. It also counts each pull request once and no
+  longer counts the estimated price of a subscription run as money spent.
+- Connect containerized connected-host Hermes agents (`hermes.runtime: container`) to
+  Paperclip over a private Docker network (`campo-host-<name>`) while keeping
+  Paperclip's PostgreSQL database isolated. Added default memory (`1536m`), PID (`512`),
+  and `no-new-privileges` limits, optional per-profile `git` author/committer settings,
+  and `campo host doctor` checks for `0600` profile credential files (including
+  `CLAUDE_CODE_OAUTH_TOKEN` for Claude subscriptions).
+- Compare models for a designer and a usability reviewer with
+  `campo advisory priors show SNAPSHOT --role designer` or `--role usability-reviewer`.
+  Fetch a new snapshot first; older ones don't have these roles. The
+  [product team example](examples/sandbox/product-team/README.md#choose-the-models)
+  shows how to choose models for all five roles.
+- Rank models for the engineering, architecture, operations and research roles on
+  benchmarks that still test new models. Four older benchmarks had no results for the
+  newest top models, so their weight added estimates instead of evidence. Run
+  `campo advisory priors fetch` again to get the new rankings; don't compare scores with
+  older snapshots.
+- Check JavaScript and TypeScript projects as well as Python ones. Set `LOCK` to your
+  `package-lock.json` in the project workflow. Every package must come from the npm
+  registry with a SHA-512 hash. The check starts no database server; the project starter
+  explains how tests can use PostgreSQL. To use it, copy the new `check.yml` from
+  `examples/project/` into your project, rebuild the check image and the Runner's base
+  image, and run `campo sandbox runner create` again. Python projects need no change to
+  their lock or command.
+- Tell the Runner's network lane where the package proxy is. Before, a project check
+  tried the public registries, which the Runner VM can't reach. This needs the
+  `packages` block, the new project workflow, a rebuilt check image and a new Runner VM.
+- Load a sandbox team from a folder with `organization.package`. The folder uses the
+  Agent Companies format that Paperclip imports. The new
+  [product team example](examples/sandbox/product-team/README.md) has a lead, a
+  designer, an engineer, a code reviewer and a usability reviewer.
+- Fix new sandboxes with `internet_access: true` or `network_zones`. Without a prepared
+  disk, setup closed the VM's network before it downloaded Hermes and stopped with
+  `Failed to connect to github.com`.
+- Send the final chat reply when a task continues after its last blocker closed. Before,
+  the result stayed in the task, and the person who asked saw old progress until they
+  asked again. The answer to a comment written on the Board stays out of the chat.
+- Tell a lead when a subtask finishes during the lead's own turn. Before, Paperclip
+  merged that news into the running turn, which never saw it, so the task could stop
+  without an answer. The extra turn doesn't start if the lead has closed the task. If a
+  Board comment joins that turn, the answer stays out of the chat.
+- Send replies that finish during a pause of the chat connection as soon as it resumes.
+  Before, Paperclip kept them on the task and never sent them.
+- Answer a waiting direct message even if the task has finished or a newer message
+  started the next task. `/new` and `/close` still end the conversation.
+- Close the Paperclip tasks of a pull request after `campo-merge` merges it. Before,
+  tasks with a pending review stage went back to `in_review` and stayed open. When a
+  person merges, someone still has to close the tracker.
+- Correct a teammate's model on every `campo sandbox apply` when it differs from the one
+  Paperclip records. Before, this needed a change to the model settings, and one
+  teammate that wasn't ready stopped the update for all others.
+- Let `campo sandbox repo sync` join rewritten history. When work merged in the sandbox
+  comes back as new commits, it lists the sandbox changes the new content lacks and
+  proposes a commit with both histories as parents. It never forces `main`.
+- Create the Runner VM again at the end of `campo sandbox apply`, from the inputs of
+  your last `runner create`. A release apply now stops before it removes a Runner VM
+  that it can't create again. If your Runner VM predates this change, run
+  `runner create` once before the next release apply.
 - Show agents whether their own Zulip reports arrived. When an agent reads its own task
   comments, Paperclip adds `chatDelivery` with the status, message ID and link. Before,
   agents couldn't check this and left tasks blocked. Other agents don't see it.

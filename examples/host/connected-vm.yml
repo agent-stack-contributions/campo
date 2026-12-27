@@ -14,18 +14,29 @@ name: dev-vm
 # state_dir: ~/.local/state/campo/hosts/dev-vm
 
 # Named model bindings shared across profiles (same `models:` catalog pattern
-# as sandbox YAML). Profiles can reference a key here, omit `model:` to use
-# `default_model`, or override inline with `{provider, name}`.
+# as sandbox YAML). Reserve high reasoning effort for rare, high-leverage decisions
+# (architecture, stack, schema, trust boundaries); raise it to `xhigh` when your
+# connected model supports that tier. Everyday coordination and routine PR reviews
+# use `medium` effort to save subscription quota.
 models:
-  codex:
-    provider: openai-codex
-    name: gpt-5.4
-    reasoning_effort: high
-  claude-opus:
+  claude-architect:
+    # Use `claude-subscription-directsdk-experimental` with `CLAUDE_CODE_OAUTH_TOKEN`
+    # in the profile's 0600 `env_file` when running `hermes.runtime: container`.
     provider: claude-subscription
-    name: claude-opus-4-6
+    name: your-architect-model
+    reasoning_effort: high
+  claude-lead:
+    provider: claude-subscription
+    name: your-lead-model
+    reasoning_effort: medium
+  codex-reviewer:
+    provider: openai-codex
+    name: your-reviewing-model
+    reasoning_effort: medium
 
-default_model: codex
+# Default to a non-reviewer provider so profiles omitting `model:` keep
+# cross-provider review independence against `reviewer`.
+default_model: claude-lead
 
 paperclip:
   port: 3100
@@ -40,8 +51,10 @@ hermes:
   # "host" runs each identity as a Linux user systemd service that inherits existing
   # host CLIs, MCP servers, and signed-in model subscriptions.
   # Switch to "container" to run each identity inside the pinned GHCR hermes-managed
-  # Docker image instead.
+  # Docker image instead. Container mode automatically provisions a private CA and
+  # internal nginx TLS proxy (set internal_tls: false to opt out).
   runtime: host
+  # internal_tls: true
   executable: hermes
   # Defaults to 127.0.0.1 so no extra network interface is exposed. If containerized
   # Paperclip reaches native host Hermes over the Linux Docker bridge, set this to
@@ -55,17 +68,26 @@ hermes:
       name: Lead Engineer
       role: lead
       port: 8642
-      model: codex
+      model: claude-lead
       instructions: >-
-        Break goals into clear Paperclip tasks, coordinate pull requests, and route
-        completed work for independent review.
+        Break goals into clear Paperclip tasks, involve the Architect for kickoff
+        layout, stack, schema, and auth decisions, and send routine pull requests
+        straight to the Reviewer for independent review.
       # Optional 0600 Hermes runtime env file with persistent PAPERCLIP_API_KEY
       # (add ZULIP_API_KEY here for `ingress: hermes` instead of zulip.env_file):
       # env_file: ~/.config/campo/lead.env
-      # Optional Paperclip identity and role-scoped MCP access for Zulip conversations:
+      # Optional per-agent Git author/committer identity for commits:
+      # git:
+      #   name: Lead Engineer
+      #   email: lead-bot@example.com
+      # Opt in to container GitHub token mounts for coding profiles (defaults to
+      # false / fail closed even when git_provider.kind is github and token_file is set):
+      # git_access: true
+      # Optional Paperclip identity and role-scoped MCP access (enabled by default
+      # whenever `paperclip:` is declared; set `mcp_enabled: false` to opt out):
       # paperclip:
       #   agent_id: "00000000-0000-4000-8000-000000000011"
-      #   mcp_enabled: true
+      #   # mcp_enabled: true
       #   # tool_preset defaults to the profile role (unknown roles default to readonly):
       #   # tool_preset: lead
       # Optional Zulip bot identity and host-only 0600 ZULIP_API_KEY file (for `ingress: paperclip`):
@@ -81,18 +103,29 @@ hermes:
       #       resources: false
       #       prompts: false
 
+    - id: architect
+      name: Architect
+      role: architecture
+      port: 8643
+      model: claude-architect
+      instructions: >-
+        Own repository layout, tech stack and library choices (preferring existing
+        proven libraries), data model and schema, auth and trust boundaries, and short
+        decision notes. Review kickoff blueprints, migrations, new dependencies,
+        security changes, and milestone audits; leave routine PRs to the Reviewer.
+
     - id: reviewer
       name: Independent Reviewer
       role: reviewer
-      port: 8643
-      model: claude-opus
+      port: 8644
+      model: codex-reviewer
       instructions: >-
         Review pull requests against repository standards, check tests and security
         boundaries, and request changes when evidence is incomplete.
       # env_file: ~/.config/campo/reviewer.env
       # paperclip:
       #   agent_id: "00000000-0000-4000-8000-000000000012"
-      #   mcp_enabled: true
+      #   # mcp_enabled: true
       # zulip:
       #   email: reviewer-bot@zulip.example.internal
       #   env_file: ~/.config/campo/reviewer-zulip.env
@@ -105,8 +138,12 @@ zulip:
   enabled: false
   # ingress: paperclip
   # url: https://zulip.example.internal
+  # Optional internal URL reachable by Paperclip and `campo host doctor` without
+  # going through an external SSO proxy (such as Cloudflare Access):
+  # internal_url: https://zulip.internal.local
   # chatmode: oncall
   # dm_policy: allowlist
+  # proxy_upstream: http://zulip:80  # terminate public HTTPS hostname on hermes-tls-proxy (port 443)
   # allow_agent_mentions: true  # enabled by default for both ingress modes
   # Only supported with `ingress: paperclip` (defaults shown; profiles may override):
   # max_agent_handoffs: 12
@@ -123,13 +160,34 @@ git_provider:
   token_env: GITHUB_TOKEN
   # token_file: ~/.config/campo/github.token
 
-# Optional: install a 2-minute systemd user timer that syncs pull requests on the
-# external Git host with Paperclip review tasks, role pools, and availability checks.
-delivery:
-  enabled: false
-  # company_id: "00000000-0000-4000-8000-000000000001"
-  # project_id: "00000000-0000-4000-8000-000000000002"
-  # reviewer_pool: reviewer
-  # interval_minutes: 2
-  # routing_file: ~/.config/campo/routing.json
-  # env_file: ~/.config/campo/delivery.env
+# Pull-request review sync timer: enabled automatically when git_provider.repository,
+# paperclip.company_id, and paperclip.project_id are set (set enabled: false to opt out).
+# routing_file defaults to a generated <state_dir>/delivery/routing.json, and
+# --git-token-file is passed automatically when git_provider.token_file is set.
+# delivery:
+#   enabled: true
+#   reviewer_pool: reviewer
+#   interval_minutes: 2
+#   # routing_file: ~/.config/campo/routing.json
+#   # env_file: ~/.config/campo/delivery.env
+
+# Quality and cost scorecard timer: enabled automatically when git_provider.repository
+# and paperclip.company_id are set (set enabled: false to opt out). Refreshes JSON,
+# text, HTML scorecard views, and a simple landing page under <state_dir>/web.
+# scorecard:
+#   enabled: true
+#   interval_minutes: 15
+#   # env_file: ~/.config/campo/delivery.env
+#   # output_dir: ~/.local/state/campo/hosts/dev-vm/web
+
+# Dynamic hiring slots (container-mode hosts only): off by default because Paperclip
+# currently rejects the generated hire-policy.json, so hiring doesn't work yet.
+# enabled: true provisions 2 isolated worker slots. Slots stay least-privilege
+# with no PAPERCLIP_API_KEY or GitHub token mounted by default.
+# hiring:
+#   enabled: true
+#   slots: 2
+#   base_gateway_port: 8650
+#   base_dashboard_port: 9150
+#   # model_env_file: ~/.config/campo/hire-worker-model.env
+#   # task_bridge_dir: ~/.local/state/campo/hosts/dev-vm/task-helper

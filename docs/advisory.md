@@ -233,35 +233,97 @@ request through a comment that names it, such as `PR #117`. A task with no such 
 is still collected: its runs count toward cost and reliability, and it shows no quality
 row until a pull request exists.
 
+Each pull request counts once, for the task that owns it. Other tasks that name it, such
+as a lead's or reviewer's, still contribute their runs.
+
 The collector pages every Paperclip read with an explicit status filter and a hard page
 cap. A sandbox with 500 or more issues then never triggers the unfiltered read that
 times out. It reads the heartbeat-run collection once and groups runs by task on the
 client side, since some Paperclip deployments repeat the first page and ignore the
 per-task filter. When collection hits the page cap before the data ends, the command
-stops with an error instead of looping or returning a partial result.
+stops with an error instead of looping or returning a partial result. The Paperclip
+version in the Campo sandbox returns at most the newest 1,000 runs. If there are more,
+the command warns that cost and failure figures leave out older runs.
+
+### Use it with Paperclip Cloud and GitHub
+
+The scorecard also works for a team on Paperclip Cloud, without the rest of Campo. It
+reads data and changes nothing.
+
+1. Create a Paperclip API key for the board, limited to your organization and with an
+   expiry date. It carries your own rights, so save it in a file with `0600`
+   permissions.
+2. Create a fine-grained GitHub token for the one repository, with read access to pull
+   requests, checks, commit statuses, and contents.
+3. Run the command. `--check-name` is the name GitHub shows for your project's main
+   check:
+
+```bash
+./campo advisory collect \
+  --paperclip-url https://YOUR-ORGANIZATION.paperclip.app \
+  --paperclip-token-file ~/.config/campo/paperclip-token \
+  --git-provider github \
+  --git-token-file ~/.config/campo/github-token \
+  --company-id COMPANY_ID \
+  --repository your-org/your-repo \
+  --check-name test
+```
+
+You don't need to label the agents. Without labels from Campo, the scorecard uses each
+agent's name, role, and model from Paperclip. With GitHub, it also reads these facts
+from Paperclip, because agents often share one GitHub account:
+
+- **Author:** the agent whose run registered the pull request on its task. If no run
+  did, it's the first agent to name the pull request in a comment. The comment needs its
+  address or a number such as `PR #117`.
+- **Reviews:** the decisions from the task's review step, together with reviews on
+  GitHub. A decision after the merge doesn't count, and neither does an agent's approval
+  of its own work.
+- **Model:** the one that ran, even if you changed the agent's settings later.
+- **Cost:** Paperclip shows an estimated price for subscription runs. The scorecard
+  doesn't count it as money spent.
 
 ## External benchmark mixes
 
 Public benchmarks act as a starting prior before a role accumulates live site deliveries
-in Campo. Because software coding, architecture review, enterprise operations, and data
-science favor different models and reasoning effort levels, Campo stores four separate
-role mixes in `config/catalog/role-mixtures.yml` alongside the JSON schema
-`config/schemas/role-mixtures.schema.json`:
+in Campo. Because software coding, architecture review, enterprise operations, data
+science, design, and usability review favor different models and reasoning effort
+levels, Campo stores six separate role mixes in `config/catalog/role-mixtures.yml`
+alongside the JSON schema `config/schemas/role-mixtures.schema.json`:
 
 - `engineering` (`engineering`): repository coding, terminal engineering, behavior
-  tests, long context, and strict instruction following.
+  tests, long documents, and how well a model keeps to instructions.
 - `architecture-review` (`lead`, `architecture`, `reviewer`): frontier coding, hard
-  reasoning, long context, and factual non-hallucination for independent reviewers.
+  reasoning, long documents, and factual non-hallucination for independent reviewers.
 - `ops-enterprise` (`secretary`, `operations`): multi-app automation, office files,
-  complex PDFs, real deliverables, and instruction following.
+  complex PDFs, real deliverables, and how well a model keeps to instructions.
 - `data-science-research` (`data-science`, `research`): scientific terminal workflows,
-  data analysis, hard math and science reasoning, and long documents.
+  research projects, financial models in Excel, hard science reasoning, and long
+  documents.
+- `product-design` (`designer`): blind votes by users and professional designers on
+  working web apps, plus whether the app works, long agent sessions, and reading images.
+- `usability-review` (`usability-reviewer`): reading screens and documents, judging what
+  people would do, long agent sessions, and not inventing facts.
+
+Two limits apply to the newer mixes. Most design benchmarks tested a model at a single
+effort level, so use `product-design` to choose a model, not its effort. No public
+benchmark measures usability reviews, so `usability-review` is indirect evidence.
+Compare the agent's first reports with what you find yourself. The catalog file explains
+each weight and which benchmarks it leaves out.
+
+Benchmarks stop testing new models over time. Priors then fills the gap with estimates
+that add weight but no evidence. Before you rely on a mix, check the `measured_share` of
+the leading models in the snapshot file. It gives the percentage of the weight that
+comes from real results. The catalog file records the last coverage check and the reason
+for each replacement.
 
 Each mix ranks `(model, reasoning_effort)` variants by subscription cost per task rather
-than raw token prices. Open and inspect a mix on Priors through its `builder_url` when
-planning new hires or comparing models. Keep external priors for hiring, tier
-assignment, and model-refresh decisions rather than automatic per-request switching, so
-live per-identity scorecards stay cleanly attributed.
+than raw token prices, and includes all reasoning-effort levels per model by default
+(`default_filters.variants: all`) so operators can compare effort tiers directly against
+cost. Open and inspect a mix on Priors through its `builder_url` when planning new hires
+or comparing models. Keep external priors for hiring, tier assignment, and model-refresh
+decisions rather than automatic per-request switching, so live per-identity scorecards
+stay cleanly attributed.
 
 On connected hosts, operators can grant Lead or Architecture profiles query access to
 the live Priors index through `hermes.profiles[].mcp_servers` (see

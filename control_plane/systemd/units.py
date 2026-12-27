@@ -30,16 +30,21 @@ class ServiceSpec:  # pylint: disable=too-many-instance-attributes
 
 @dataclass(frozen=True)
 class TimerSpec:  # pylint: disable=too-many-instance-attributes
-    """Declarative fields for a systemd `.timer` unit."""
+    """Declarative fields for a systemd `.timer` unit.
+
+    `on_active_sec` is required and counts from the start of the timer. `OnBootSec` and
+    `Persistent` are left out on purpose. `campo sandbox apply` can start a timer long
+    after the boot. If systemd then also remembers an earlier run, which is all that
+    `Persistent` does without `OnCalendar`, it skips the first run. `OnUnitActiveSec`
+    waits for that run forever, while the timer still shows as active.
+    """
 
     description: str
     unit: str
+    on_active_sec: str
     on_unit_active_sec: str
-    on_boot_sec: str | None = None
-    on_active_sec: str | None = None
     accuracy_sec: str | None = None
     randomized_delay_sec: str | None = None
-    persistent: bool = False
     wanted_by: str = "timers.target"
 
 
@@ -91,7 +96,15 @@ def render_service(spec: ServiceSpec) -> str:
     )
     for env_key, env_val in spec.environment:
         clean_key = _single_line(env_key, "Environment key")
-        service_pairs.append(("Environment", f"{clean_key}={env_val}"))
+        clean_val = _single_line(env_val, f"Environment.{clean_key}")
+        # Systemd splits unquoted Environment= assignments on whitespace; quote
+        # values containing spaces, single/double quotes, or backslashes so
+        # multi-word or punctuated entries (such as GIT_AUTHOR_NAME) stay intact.
+        if any(ch.isspace() or ch in ('"', "'", "\\") for ch in clean_val):
+            escaped = clean_val.replace("\\", "\\\\").replace('"', '\\"')
+            service_pairs.append(("Environment", f'"{clean_key}={escaped}"'))
+        else:
+            service_pairs.append(("Environment", f"{clean_key}={clean_val}"))
     for env_file in spec.environment_files:
         service_pairs.append(("EnvironmentFile", env_file))
     service_pairs.append(("ExecStart", spec.exec_start))
@@ -121,12 +134,10 @@ def render_timer(spec: TimerSpec) -> str:
     """Render a systemd `.timer` unit from a `TimerSpec`."""
     timer_pairs = _optional_pairs(
         [
-            ("OnBootSec", spec.on_boot_sec),
             ("OnActiveSec", spec.on_active_sec),
             ("OnUnitActiveSec", spec.on_unit_active_sec),
             ("AccuracySec", spec.accuracy_sec),
             ("RandomizedDelaySec", spec.randomized_delay_sec),
-            ("Persistent", "true" if spec.persistent else None),
             ("Unit", spec.unit),
         ]
     )

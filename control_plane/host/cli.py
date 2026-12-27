@@ -2,7 +2,6 @@
 
 import argparse
 import json
-import os
 import shutil
 import socket
 import subprocess
@@ -14,15 +13,43 @@ from typing import Any
 
 from control_plane.common.constants import CheckResult
 from control_plane.host.config import HostConfig, load
+from control_plane.host.delivery import (
+    check_systemd_linger,
+    default_routing_path,
+    systemd_user_linger,
+    warn_if_linger_disabled,
+)
+from control_plane.host.delivery_targets import build_plan_sections, format_repo_label
+from control_plane.host.env_checks import (
+    CLAUDE_OAUTH_TOKEN_ENV as CLAUDE_OAUTH_TOKEN_ENV,
+)
+from control_plane.host.env_checks import (
+    CLAUDE_SUBSCRIPTION_PROVIDER as CLAUDE_SUBSCRIPTION_PROVIDER,
+)
+from control_plane.host.env_checks import (
+    doctor_profile_env_files as _doctor_profile_env_files,
+)
+from control_plane.host.env_checks import (
+    git_token_present as _git_token_present,
+)
+from control_plane.host.git_auth import doctor_container_git_auth
+from control_plane.host.hiring import doctor_hiring
+from control_plane.host.internal_tls import (
+    INTERNAL_TLS_PROXY_HOST,
+    doctor_internal_tls,
+)
+from control_plane.host.paperclip_agents import (
+    doctor_routing_groups,
+    sync_host_paperclip_agents_if_configured,
+)
 from control_plane.host.paperclip_tools import (
     doctor_paperclip_profiles,
     resolve_tool_preset,
 )
-from control_plane.host.render import pinned_images, render_all
-from control_plane.host.zulip_paperclip import (
-    doctor_paperclip_zulip,
-    sync_host_zulip_if_configured,
-)
+from control_plane.host.render import host_network_name, pinned_images, render_all
+from control_plane.host.scorecard import doctor_scorecard
+from control_plane.host.zulip_health import doctor_zulip_profiles, zulip_server_health
+from control_plane.host.zulip_paperclip import sync_host_zulip_if_configured
 
 # Short loopback probe timeouts keep `campo host doctor` responsive even when a
 # service is down or not started yet.
@@ -48,68 +75,7 @@ def _tcp_open(host: str, port: int) -> bool:
         return False
 
 
-def _git_token_present(config: HostConfig) -> tuple[bool, str]:
-    gp = config.git_provider
-    if gp.token_file is not None:
-        if (
-            gp.token_file.is_file()
-            and gp.token_file.read_text(encoding="utf-8").strip()
-        ):
-            return True, f"token file present ({gp.token_file.name})"
-        return False, f"token file missing or empty ({gp.token_file})"
-    if gp.token_env is not None:
-        if os.environ.get(gp.token_env):
-            return True, f"env {gp.token_env} is set"
-        return False, f"env {gp.token_env} is unset"
-    return False, "no token_env or token_file configured"
-
-
-def _doctor_zulip_profiles(config: HostConfig) -> list[CheckResult]:
-    if config.zulip.ingress == "paperclip":
-        return doctor_paperclip_zulip(config)
-    checks: list[CheckResult] = []
-    shared_plugin = Path.home() / ".hermes" / "plugins" / "platforms" / "zulip"
-    for profile in config.hermes.profiles:
-        if profile.zulip is None or not profile.zulip.enabled:
-            continue
-        if config.hermes.runtime == "host":
-            profile_plugin = (
-                config.state_dir
-                / "hermes"
-                / profile.id
-                / "plugins"
-                / "platforms"
-                / "zulip"
-            )
-            plugin_ok = profile_plugin.is_dir() or shared_plugin.is_dir()
-            checks.append(
-                CheckResult(
-                    f"zulip:{profile.id}",
-                    f"plugin ({profile.zulip.email})",
-                    plugin_ok,
-                    "installed" if plugin_ok else f"missing ({profile_plugin})",
-                    ""
-                    if plugin_ok
-                    else (
-                        "Install niyazmft/zulip-hermes-integration into "
-                        "plugins/platforms/zulip or switch to hermes.runtime: container."
-                    ),
-                )
-            )
-        if profile.env_file is not None:
-            env_ok = profile.env_file.is_file()
-            checks.append(
-                CheckResult(
-                    f"zulip:{profile.id}:env",
-                    f"credentials ({profile.env_file.name})",
-                    env_ok,
-                    "present" if env_ok else f"missing ({profile.env_file})",
-                    ""
-                    if env_ok
-                    else "Create the 0600 profile env_file holding ZULIP_API_KEY.",
-                )
-            )
-    return checks
+_systemd_user_linger = systemd_user_linger
 
 
 def _doctor_paperclip_profiles(config: HostConfig) -> list[CheckResult]:
@@ -173,10 +139,16 @@ def run_doctor(config: HostConfig) -> list[CheckResult]:
                 ),
             )
         )
+    results.extend(_doctor_profile_env_files(config))
     results.extend(_doctor_paperclip_profiles(config))
     if config.zulip.enabled:
-        z_url = f"{config.zulip.url}/api/v1/server_settings"
-        z_ok, z_detail = _http_health(z_url)
+        z = config.zulip
+        z_url = f"{z.internal_url or z.url}/api/v1/server_settings"
+        z_ok, z_detail = (
+            zulip_server_health(z_url, timeout=PROBE_TIMEOUT_SECONDS)
+            if z.ingress == "paperclip" and not z.internal_url
+            else _http_health(z_url)
+        )
         results.append(
             CheckResult(
                 "zulip",
@@ -188,13 +160,16 @@ def run_doctor(config: HostConfig) -> list[CheckResult]:
                 else "Verify the Zulip server is running and reachable from this host.",
             )
         )
-        results.extend(_doctor_zulip_profiles(config))
+        results.extend(doctor_zulip_profiles(config))
     if config.git_provider.kind != "none":
         tok_ok, tok_detail = _git_token_present(config)
+        label = format_repo_label(
+            config.git_provider.repository, len(config.delivery.targets)
+        )
         results.append(
             CheckResult(
                 f"git_provider:{config.git_provider.kind}",
-                f"credentials ({config.git_provider.repository})",
+                f"credentials ({label})",
                 tok_ok,
                 tok_detail,
                 ""
@@ -202,6 +177,7 @@ def run_doctor(config: HostConfig) -> list[CheckResult]:
                 else "Set the configured token_env or create the 0600 token_file.",
             )
         )
+        results.extend(doctor_container_git_auth(config))
     if config.delivery.enabled:
         if config.delivery.env_file is not None:
             env_ok = config.delivery.env_file.is_file()
@@ -216,19 +192,35 @@ def run_doctor(config: HostConfig) -> list[CheckResult]:
                     else "Create the 0600 delivery env file with Paperclip and Git host tokens.",
                 )
             )
-        if config.delivery.routing_file is not None:
-            rt_ok = config.delivery.routing_file.is_file()
-            results.append(
-                CheckResult(
-                    "delivery",
-                    f"routing file ({config.delivery.routing_file.name})",
-                    rt_ok,
-                    "present" if rt_ok else f"missing ({config.delivery.routing_file})",
-                    ""
-                    if rt_ok
-                    else "Create the routing JSON file referenced by delivery.routing_file.",
-                )
+        routing_path = (
+            config.delivery.routing_file
+            if config.delivery.routing_file is not None
+            else default_routing_path(config)
+        )
+        rt_ok = routing_path.is_file()
+        results.append(
+            CheckResult(
+                "delivery",
+                f"routing file ({routing_path.name})",
+                rt_ok,
+                "present" if rt_ok else f"missing ({routing_path})",
+                ""
+                if rt_ok
+                else (
+                    "Create the routing JSON file referenced by delivery.routing_file."
+                    if config.delivery.routing_file is not None
+                    else "Run `campo host apply` to generate the default routing JSON file."
+                ),
             )
+        )
+        results.extend(doctor_routing_groups(config))
+    if config.hermes.runtime == "host" or config.delivery.enabled:
+        linger_check = check_systemd_linger()
+        if linger_check is not None:
+            results.append(linger_check)
+    results.extend(doctor_scorecard(config))
+    results.extend(doctor_internal_tls(config))
+    results.extend(doctor_hiring(config))
     return results
 
 
@@ -267,6 +259,14 @@ def _plan_payload(config: HostConfig) -> dict[str, Any]:
                 if config.hermes.runtime == "container"
                 else None
             ),
+            **(
+                {
+                    "network": host_network_name(config.name),
+                    "internal_tls": config.hermes.internal_tls,
+                }
+                if config.hermes.runtime == "container"
+                else {}
+            ),
             "profiles": [
                 {
                     "id": p.id,
@@ -274,6 +274,12 @@ def _plan_payload(config: HostConfig) -> dict[str, Any]:
                     "role": p.role,
                     "port": p.port,
                     "model": f"{p.model.provider}/{p.model.name}",
+                    **(
+                        {"internal_url": f"https://{INTERNAL_TLS_PROXY_HOST}:{p.port}"}
+                        if config.hermes.runtime == "container"
+                        and config.hermes.internal_tls
+                        else {}
+                    ),
                     **({"model_key": p.model_key} if p.model_key is not None else {}),
                     **(
                         {
@@ -297,15 +303,25 @@ def _plan_payload(config: HostConfig) -> dict[str, Any]:
             "enabled": config.zulip.enabled,
             "ingress": config.zulip.ingress,
             "url": config.zulip.url,
+            **(
+                {"internal_url": config.zulip.internal_url}
+                if config.zulip.internal_url is not None
+                else {}
+            ),
+            **(
+                {"proxy_upstream": config.zulip.proxy_upstream}
+                if config.zulip.proxy_upstream is not None
+                else {}
+            ),
         },
-        "git_provider": {
-            "kind": config.git_provider.kind,
-            "repository": config.git_provider.repository,
+        **build_plan_sections(config.git_provider, config.delivery),
+        "scorecard": {
+            "enabled": config.scorecard.enabled,
+            "interval_minutes": config.scorecard.interval_minutes,
         },
-        "delivery": {
-            "enabled": config.delivery.enabled,
-            "interval_minutes": config.delivery.interval_minutes,
-            "reviewer_pool": config.delivery.reviewer_pool,
+        "hiring": {
+            "enabled": config.hiring.enabled,
+            "slots": config.hiring.slots if config.hiring.enabled else 0,
         },
     }
 
@@ -315,6 +331,12 @@ def _require_bin(name: str) -> str:
     if not found:
         raise RuntimeError(f"Required executable `{name}` was not found on PATH.")
     return found
+
+
+def _compose_up(docker: str, compose_file: str) -> None:
+    subprocess.run(  # noqa: S603 -- fixed docker compose command
+        [docker, "compose", "-f", compose_file, "up", "-d", "--wait"], check=True
+    )
 
 
 def _apply_live(config: HostConfig, rendered: dict[str, Any]) -> None:
@@ -347,10 +369,18 @@ def _apply_live(config: HostConfig, rendered: dict[str, Any]) -> None:
             ],
             check=True,
         )
+    if rendered.get("hire_compose"):
+        _compose_up(docker, rendered["hire_compose"])
+    if rendered.get("tls_compose"):
+        _compose_up(docker, rendered["tls_compose"])
     delivery_timers = [
         unit for unit in rendered.get("delivery_units", []) if unit.endswith(".timer")
     ]
+    scorecard_timers = [
+        unit for unit in rendered.get("scorecard_units", []) if unit.endswith(".timer")
+    ]
     units_to_enable.extend(delivery_timers)
+    units_to_enable.extend(scorecard_timers)
     if units_to_enable:
         systemctl = _require_bin("systemctl")
         subprocess.run(  # noqa: S603 -- fixed systemctl command
@@ -360,6 +390,9 @@ def _apply_live(config: HostConfig, rendered: dict[str, Any]) -> None:
             subprocess.run(  # noqa: S603 -- fixed systemctl command
                 [systemctl, "--user", "enable", "--now", unit], check=True
             )
+        linger_ok, linger_detail = _systemd_user_linger()
+        warn_if_linger_disabled(linger_ok, linger_detail)
+    sync_host_paperclip_agents_if_configured(config)
     if config.zulip.enabled and config.zulip.ingress == "paperclip":
         sync_host_zulip_if_configured(config)
 
@@ -425,6 +458,9 @@ def _print_plan(payload: dict[str, Any], *, as_json: bool) -> None:
         print(
             f"Delivery: pool={dl['reviewer_pool']} every {dl['interval_minutes']} min"
         )
+    if payload["scorecard"]["enabled"]:
+        sc = payload["scorecard"]
+        print(f"Scorecard: every {sc['interval_minutes']} min")
 
 
 def _print_doctor(results: list[CheckResult], *, as_json: bool) -> None:

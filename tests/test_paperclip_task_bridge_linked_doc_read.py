@@ -62,6 +62,31 @@ def test_routes_only_widen_document_list_and_get() -> None:
     assert "/issues/:id/documents/:key/revisions" not in routes
 
 
+def test_key_cannot_open_documents_through_a_link_its_agent_made() -> None:
+    authz = _patch_section("server/src/services/authorization.ts")
+    assert "ne(issues.createdByAgentId, input.actorAgentId)" in authz
+    assert "ne(issueRelations.createdByAgentId, input.actorAgentId)" in authz
+    # An edit keeps other actors' links, so it cannot claim or lose their origin.
+    issues = _patch_section("server/src/services/issues.ts")
+    assert "inArray(issueRelations.issueId, removed)" in issues
+    assert "+      added.map((blockerIssueId) => ({" in issues
+
+
+def test_key_cannot_choose_the_parent_of_its_task() -> None:
+    routes = _patch_section("server/src/routes/issues.ts")
+    guard = routes.index("+      if (isTaskBridgeKeyActor(req) && req.body.parentId &&")
+    denial = "Task bridge keys cannot move a task under another parent"
+    # The check runs before the route looks up the named parent.
+    assert guard < routes.index(denial) < routes.index("if (req.body.parentId) {")
+
+
+def test_document_annotations_need_issue_read_access() -> None:
+    routes = _patch_section("server/src/routes/issues.ts")
+    assert (
+        '+      !(await decideIssueAccess(req, issue, "issue:read")).allowed' in routes
+    )
+
+
 def test_report_tool_docstrings_document_linked_read_scope() -> None:
     text = REPORT_PATH.read_text(encoding="utf-8")
     assert text.count("directly linked blocker, sibling,") == 2

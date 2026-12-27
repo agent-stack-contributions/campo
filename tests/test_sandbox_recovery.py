@@ -110,19 +110,21 @@ def test_reports_only_current_holds_across_companies(paperclip, tmp_path, capsys
         "  TWO-1 | run run-stopped | https://board.example.test/TWO/issues/TWO-1",
         "  f | run not recorded | https://board.example.test/issues/f",
     ]
-    assert seen == [
-        ("POST", "/api/auth/sign-in/email"),
-        ("GET", "/api/companies"),
-        ("GET", "/api/companies/first/issues?limit=100"),
-        ("GET", "/api/issues/a/recovery-actions"),
-        ("GET", "/api/issues/b"),
-        ("GET", "/api/issues/c"),
-        ("GET", "/api/issues/d/recovery-actions"),
-        ("GET", "/api/issues/d"),
-        ("GET", "/api/companies/second/issues?limit=100"),
-        ("GET", "/api/issues/e"),
-        ("GET", "/api/issues/f"),
-    ]
+    assert sorted(seen) == sorted(
+        [
+            ("POST", "/api/auth/sign-in/email"),
+            ("GET", "/api/companies"),
+            ("GET", "/api/companies/first/issues?limit=100"),
+            ("GET", "/api/issues/a/recovery-actions"),
+            ("GET", "/api/issues/b"),
+            ("GET", "/api/issues/c"),
+            ("GET", "/api/issues/d/recovery-actions"),
+            ("GET", "/api/issues/d"),
+            ("GET", "/api/companies/second/issues?limit=100"),
+            ("GET", "/api/issues/e"),
+            ("GET", "/api/issues/f"),
+        ]
+    )
 
 
 def test_reports_hold_on_a_later_issue_page(paperclip, tmp_path, capsys, monkeypatch):

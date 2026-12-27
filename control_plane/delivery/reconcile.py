@@ -405,6 +405,7 @@ def route_phase(paperclip: Call, target: Target, path: str) -> dict[str, str]:
             router.Place(target.company_id, target.lead),
             routing_config,
             score_path=Path(path).with_name(FILENAME),
+            board_owner=paperclip,
         )
     except Exception as error:
         return {"routing": f"{FAILED}: {error}"}

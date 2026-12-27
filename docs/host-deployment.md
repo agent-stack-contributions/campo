@@ -75,27 +75,64 @@ Set `hermes.runtime` in your host YAML to pick how Hermes runs:
   (`config.yaml`, `SOUL.md`, and `0600` `gateway.env`). Each identity keeps its own
   model and state while sharing host CLIs and MCP servers.
 - **`runtime: container`:** Writes `hermes/compose.yaml` using the pinned
-  `ghcr.io/henss/campo/hermes-managed` image and mounts each profile at `/opt/data`.
-  Pick this for container filesystem bounds and uniform image upgrades.
+  `ghcr.io/henss/campo/hermes-managed` image, mounts each profile at `/opt/data`, maps
+  the container's `hermes` UID/GID to the host profile directory owner so non-root
+  operators keep access across upgrades, and applies per-container safety limits
+  (`1536m` memory, `512` PIDs, and `no-new-privileges:true`). Pick this for container
+  filesystem bounds and uniform image upgrades.
 
-## Reaching native host Hermes from Docker Paperclip
+## Connecting Paperclip, Hermes, and subscriptions
 
 Paperclip runs in Docker Compose with `extra_hosts: [host.docker.internal:host-gateway]`
 and binds its UI to `127.0.0.1:<port>`.
 
-By default, `hermes.listen_host` stays on `127.0.0.1`, so Campo opens no extra network
-interface. On Linux, containers on a Docker bridge reach the host via the bridge gateway
-IP, not host loopback. To let Docker Paperclip call native host Hermes:
+- **Under `runtime: container`:** `./campo host apply` creates a shared internal Docker
+  bridge network (`campo-host-<name>`) joining the Paperclip server (aliased as
+  `paperclip`) and each Hermes container (`hermes-<id>`). Paperclip's PostgreSQL
+  database stays on Paperclip's private `default` network so agents can't reach it.
+  Hermes calls `http://paperclip:<port>`. By default (`hermes.internal_tls: true`),
+  Campo also starts an internal `nginx` TLS proxy (`hermes-tls-proxy`, no host ports
+  published) backed by a private per-deployment CA mounted into Paperclip via
+  `NODE_EXTRA_CA_CERTS`, so Paperclip verifies each gateway over strict TLS at
+  `https://hermes-tls-proxy:<port>`. Set `hermes.internal_tls: false` to opt out.
+  Dynamic hiring (`hiring:`) is off by default because Paperclip rejects the
+  `hire-policy.json` that Campo generates. Setting `hiring.enabled: true` provisions two
+  pre-warmed hiring slots, but hiring through them doesn't work yet. If an earlier apply
+  started slots and hiring is now off, `apply` leaves their containers running. Stop
+  them with `docker compose -f <state_dir>/hire/compose.yaml down`. Expose Paperclip
+  alone to your reverse proxy or tunnel.
+- **Under `runtime: host`:** `hermes.listen_host` stays on `127.0.0.1` by default, so
+  Campo opens no extra network interface. On Linux, containers on a Docker bridge reach
+  the host via the bridge gateway IP, not host loopback. To let Docker Paperclip call
+  native host Hermes, set `hermes.listen_host` to your Linux Docker bridge gateway IP
+  (such as `172.17.0.1`) rather than `0.0.0.0` on a shared or public VM.
 
-- Set `hermes.listen_host` to your Linux Docker bridge gateway IP (such as `172.17.0.1`)
-  to let bridge containers reach the port.
-- Avoid `hermes.listen_host: 0.0.0.0` on a VM with a public or shared network interface.
+For subscription-backed agents in `runtime: container`:
+
+- **Claude subscription:** use `provider: claude-subscription-directsdk-experimental`
+  and put `CLAUDE_CODE_OAUTH_TOKEN=<token>` inside that profile's `0600` `env_file`. The
+  pinned `hermes-managed` image bundles the Claude Code CLI and DirectSDK plugin.
+- **OpenAI Codex subscription:** use `provider: openai-codex` and sign in inside that
+  profile's private `0700` `HERMES_HOME` directory (its `auth.json` stays isolated from
+  every other agent).
+- **Per-agent Git identity:** set `git: { name: "...", email: "..." }` on a profile to
+  inject `GIT_AUTHOR_*` and `GIT_COMMITTER_*` into both host systemd units and container
+  Compose services.
+
+`./campo host doctor` checks that every configured profile `env_file` exists with mode
+`0600`, and verifies `CLAUDE_CODE_OAUTH_TOKEN` exists for Claude subscription profiles
+without printing secret values.
 
 ## Connecting an external Git host
 
 Connected hosts don't install Forgejo. Set `git_provider` to `kind: github` (or
 `forgejo` for an existing server) and supply a scoped token via `GITHUB_TOKEN` or a
-`0600` `token_file`.
+`0600` `token_file`. Under `hermes.runtime: container` with `kind: github` and a
+`token_file`, set `git_access: true` on each profile that should access GitHub;
+`./campo host apply` then mounts the token without write access at
+`/run/secrets/github.token` alongside a host-scoped `campo-git-askpass` helper and `gh`
+wrapper so raw tokens stay out of container environment variables. Profiles default to
+`git_access: false` (fail closed).
 
 Live scorecards and pull-request review sync use the same Git host adapter:
 
@@ -104,8 +141,12 @@ Live scorecards and pull-request review sync use the same Git host adapter:
   --paperclip-url http://127.0.0.1:3100 \
   --git-provider github \
   --company-id <company-uuid> \
-  --repository your-org/your-repo
+  --repository your-org/your-repo \
+  --check-name <your-check>
 ```
+
+[Use it with Paperclip Cloud and GitHub](advisory.md#use-it-with-paperclip-cloud-and-github)
+explains how the scorecard finds authors and reviews on GitHub.
 
 ## Built-in Campo rules, skills, and review sync
 
@@ -119,10 +160,21 @@ operating discipline onto the VM alongside Paperclip and Hermes:
   Paperclip REST API reporting with `X-Paperclip-Run-Id`) and `campo-quality` (reuse and
   pull-request checklist) into `<state_dir>/skills` and mounts them as `:ro` in
   `runtime: container`.
-- **Pull-request review sync timer (`delivery:`):** Enable `delivery:` with your
-  Paperclip `company_id`, `project_id`, `reviewer_pool`, and a `0600` `env_file` to
-  install `campo-delivery-<name>.timer` (every two minutes by default). It runs
-  pull-request review sync and role-pool routing against your configured `git_provider`.
+- **Pull-request review sync timer (`delivery:`):** Campo turns on
+  `campo-delivery-<name>.timer` (every two minutes) automatically when
+  `git_provider.repository`, `paperclip.company_id`, and `paperclip.project_id` are
+  present (set `delivery.enabled: false` to opt out). Without `delivery.routing_file`,
+  `./campo host apply` generates `<state_dir>/delivery/routing.json` from the configured
+  Hermes profiles so `--reviewer-pool` works without extra setup, and passes
+  `--git-token-file` automatically when `git_provider.token_file` exists. On Linux,
+  enable user linger (`sudo loginctl enable-linger <user>`) so the timer keeps running
+  after SSH disconnects; `./campo host doctor` checks this automatically.
+- **Quality and cost scorecard timer (`scorecard:`):** Campo turns on
+  `campo-scorecard-<name>.timer` (every 15 minutes) automatically when your config sets
+  `git_provider.repository` and `paperclip.company_id` (set `scorecard.enabled: false`
+  to opt out). Each run writes `scorecard.json`, `scorecard.txt`, `scorecard.html`, and
+  `score-snapshot.json` into `<state_dir>/web` alongside a simple `index.html` landing
+  page linking Paperclip, Zulip, and the scorecard.
 - **Target repositories:** Copy `examples/repository/` (`AGENTS.md`, `GLOSSARY.md`,
   `.vale.ini`, `.github/pull_request_template.md`, and `.github/workflows/`) into the
   project repositories your VM team works on.
@@ -178,6 +230,8 @@ zulip:
   enabled: true
   ingress: paperclip
   url: https://zulip.example.internal
+  # internal_url: https://zulip.internal.local  # skip external SSO proxy
+  # proxy_upstream: http://zulip:80  # terminate public zulip.url hostname on internal TLS proxy port 443
   chatmode: oncall
   dm_policy: allowlist
 ```
@@ -225,8 +279,9 @@ Zulip server reachability, and Paperclip Zulip endpoint status.
 ### Acting on Paperclip from Zulip
 
 To let Hermes identities inspect or update Paperclip issues directly during Zulip
-conversations, configure shared workspace identifiers under `paperclip:` and enable
-role-scoped Paperclip MCP access on each participating profile:
+conversations, configure shared workspace identifiers under `paperclip:` and add a
+`paperclip:` block to each participating profile. Declaring `paperclip:` turns on
+role-scoped Paperclip MCP access automatically; set `mcp_enabled: false` to opt out:
 
 ```yaml
 paperclip:
@@ -242,7 +297,6 @@ hermes:
       env_file: ~/.config/campo/lead.env
       paperclip:
         agent_id: "00000000-0000-4000-8000-000000000011"
-        mcp_enabled: true
       zulip:
         email: lead-bot@zulip.example.internal
         env_file: ~/.config/campo/lead-zulip.env

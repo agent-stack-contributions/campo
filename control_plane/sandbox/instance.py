@@ -22,6 +22,7 @@ from control_plane.sandbox import (
     packages,
     project_tools,
     release,
+    runner_memory,
     runner_vm,
     settings,
     testenv,
@@ -30,6 +31,7 @@ from control_plane.sandbox import (
 from control_plane.sandbox.health import check_forwarded
 from control_plane.sandbox.host_command import COMMAND_TIMEOUT
 from control_plane.sandbox.release import GUEST, entrypoint
+from control_plane.sandbox.shutdown import quiesce
 from control_plane.sandbox.vm import SandboxVM, command, lima_mounts
 
 # Snapshot boot starts saved containers directly, including older containers
@@ -295,9 +297,12 @@ class Sandbox(SandboxVM):
         if waits.total != install_time.DEFAULT:
             argv.insert(1, f"{install_time.ENV}={waits.total}")
         limit = waits.total + install_time.OVERHEAD
+        timeout_options: dict[str, Any] = (
+            {"timeout": limit} if limit > COMMAND_TIMEOUT else {}
+        )
         return self.guest(
             *argv,
-            **({"timeout": limit} if limit > COMMAND_TIMEOUT else {}),
+            **timeout_options,
             capture=capture,
             data=json.dumps(
                 {
@@ -377,7 +382,7 @@ class Sandbox(SandboxVM):
     def stop(self) -> None:
         status = self.instance_status()
         if status == "Running":
-            self.quiesce()
+            quiesce(self)
             self.poweroff()
             self.unpublish_access()
         elif status in (None, "Stopped"):
@@ -492,5 +497,6 @@ class Sandbox(SandboxVM):
             and self.repository_state.is_dir()
         ):
             shutil.rmtree(self.repository_state)
+        runner_memory.forget(self)
         self.state.unlink(missing_ok=True)
         self.pending.unlink(missing_ok=True)

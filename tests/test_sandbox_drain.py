@@ -11,7 +11,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from control_plane.sandbox import cli, drain_guest, vm
+from control_plane.sandbox import cli, drain_guest, drain_guest_common, shutdown, vm
 from control_plane.sandbox.vm import DrainOptions
 
 
@@ -67,9 +67,9 @@ def sandbox(tmp_path, monkeypatch, paperclip):
     def sleep(seconds):
         now[0] += seconds
 
-    monkeypatch.setattr(
-        drain_guest, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=sleep)
-    )
+    fake_time = SimpleNamespace(monotonic=lambda: now[0], sleep=sleep)
+    monkeypatch.setattr(drain_guest, "time", fake_time)
+    monkeypatch.setattr(drain_guest_common, "time", fake_time)
     lab = cli.Sandbox("limactl", tmp_path, "campo-work")
 
     def guest(*args, data):
@@ -88,7 +88,7 @@ def test_drains_every_company(sandbox, paperclip):
     lab, _ = sandbox
     _, seen, responses = paperclip
     responses[:] = [[{"id": "job"}], []]
-    lab.quiesce()
+    shutdown.quiesce(lab)
     assert seen == [
         "/api/auth/sign-in/email",
         "/api/companies",
@@ -105,7 +105,7 @@ def test_drain_ignores_stale_queued_run_on_terminal_issue(sandbox, paperclip):
     _, seen, responses = paperclip
     responses[:] = [[{"id": "stale-run", "status": "queued", "issueId": "issue-1"}]]
 
-    lab.quiesce()
+    shutdown.quiesce(lab)
 
     assert "/api/issues/issue-1" in seen
     assert seen.count("/api/companies/second/live-runs") == 1
@@ -118,7 +118,7 @@ def test_refuses_unconfirmed_drain(sandbox, paperclip, result):
     responses[:] = [result]
     lab.drain_options = DrainOptions(timeout=3)
     with pytest.raises(RuntimeError, match="Sandbox left running"):
-        lab.quiesce()
+        shutdown.quiesce(lab)
     assert "/api/companies/second/live-runs" in seen
 
 
@@ -133,7 +133,7 @@ def test_force_bypasses_drain(sandbox, paperclip, capsys, monkeypatch):
     )
     monkeypatch.setattr(cli, "operate", lambda _, args: cli.dispatch(lab, args))
     lab.state.touch()
-    mock_stop = Mock(side_effect=lab.quiesce)
+    mock_stop = Mock(side_effect=lambda: shutdown.quiesce(lab))
     monkeypatch.setattr(lab, "stop", mock_stop)
     cli.main()
     mock_stop.assert_called_once()

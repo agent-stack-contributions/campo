@@ -23,9 +23,31 @@ default_filters:
   # scores, while newer dates drop still-active models. Recheck Priors data_status and
   # model coverage before changing this cutoff or updating builder_url filters.
   released_after: "2025-11-24"
-  variants: best
+  # Keep every reasoning-effort variant visible so operators can compare capability
+  # and subscription cost across effort levels instead of collapsing each model to one.
+  variants: all
   cost_basis: subscription
 
+# Coverage check of 2026-12-24 for the first four mixes, over the 20 best-ranked models
+# released since 2026-09-15.
+# When a model has no result, Priors estimates one from similar models, so a benchmark that
+# stopped testing new models adds weight but no evidence. Replaced because they had no
+# result for any top model released in December (top models covered, old -> new):
+# - aa-ifbench (0 -> 13): workability also asks whether a model keeps to instructions, in
+#   40 work sessions. It has only 27 models, each at one effort.
+# - aa-artificial-analysis-long-context-reasoning (6 -> 20): aa-mlcr-aa also tests
+#   reasoning over long documents, but only medical records.
+# - aa-scicode (6 -> 19): Artificial Analysis dropped it from its own index over faulty
+#   tasks. aa-frontierphysics covers whole research projects, code and analysis included.
+# - aa-analyst-agent (4 -> 16): vals-excel-modeling-v1.1 also has an agent work through
+#   financial data, but only in Excel.
+# Kept although coverage is thin, because both still add new top models:
+# - vals-programbench-v1 (7). vals-code-migration-v1.1 covers 16, but ranks models much like
+#   aa-frontiercode-2-0 (rank correlation 0.90), so it would mostly count that twice.
+# - aa-gdpval-aa (11), the only broad test of finished deliverables from many occupations.
+# Left out: arena-text-instruction-following ranks models like overall Arena Text votes
+# (0.99), so it shows which answers people like, not whether instructions were followed.
+# The top five models stayed the same in all four mixes, with small changes in their order.
 mixtures:
   engineering:
     name: Campo Engineering
@@ -38,15 +60,15 @@ mixtures:
       aa-terminalbench-v4-1: 24
       vals-programbench-v1: 12
       arena-agent: 12
-      aa-ifbench: 8
-      aa-artificial-analysis-long-context-reasoning: 8
+      workability: 8
+      aa-mlcr-aa: 8
       aa-omniscience-v1-1-software-engineering: 8
     builder_url: "https://mypriors.com/builder?i=Campo+Engineering%7C\
       aa-frontiercode-2-0:28,aa-terminalbench-v4-1:24,\
-      vals-programbench-v1:12,arena-agent:12,aa-ifbench:8,\
-      aa-artificial-analysis-long-context-reasoning:8,\
+      vals-programbench-v1:12,arena-agent:12,workability:8,\
+      aa-mlcr-aa:8,\
       aa-omniscience-v1-1-software-engineering:8\
-      %7Cstrict=60%7Cvar=best%7Cafter=2025-11-24"
+      %7Cstrict=60%7Cafter=2025-11-24"
 
   architecture-review:
     name: Campo Architecture and Review
@@ -60,17 +82,17 @@ mixtures:
     weights:
       aa-frontiercode-2-0: 26
       aa-hle-diamond: 18
-      aa-artificial-analysis-long-context-reasoning: 12
+      aa-mlcr-aa: 12
       vals-programbench-v1: 12
       arena-agent: 12
       aa-omniscience-v1-1: 10
       aa-omniscience-v1-1-software-engineering: 10
     builder_url: "https://mypriors.com/builder?i=Campo+Architecture+and+Review%7C\
       aa-frontiercode-2-0:26,aa-hle-diamond:18,\
-      aa-artificial-analysis-long-context-reasoning:12,\
+      aa-mlcr-aa:12,\
       vals-programbench-v1:12,arena-agent:12,aa-omniscience-v1-1:10,\
       aa-omniscience-v1-1-software-engineering:10\
-      %7Cstrict=60%7Cvar=best%7Cafter=2025-11-24"
+      %7Cstrict=60%7Cafter=2025-11-24"
 
   ops-enterprise:
     name: Campo Ops and Enterprise
@@ -87,32 +109,99 @@ mixtures:
       aa-gdpval-aa: 12
       arena-agent: 12
       aa-terminalbench-v4-1: 10
-      aa-ifbench: 6
+      workability: 6
       aa-omniscience-v1-1: 6
     builder_url: "https://mypriors.com/builder?i=Campo+Ops+and+Enterprise%7C\
       aa-automationbench-aa:24,aa-briefcase:16,aa-gdp-pdf:14,\
       aa-gdpval-aa:12,arena-agent:12,aa-terminalbench-v4-1:10,\
-      aa-ifbench:6,aa-omniscience-v1-1:6\
-      %7Cstrict=60%7Cvar=best%7Cafter=2025-11-24"
+      workability:6,aa-omniscience-v1-1:6\
+      %7Cstrict=60%7Cafter=2025-11-24"
 
   data-science-research:
     name: Campo Data Science and Research
     roles:
       - data-science
       - research
-    # Strictness 55 accounts for narrower model coverage on aa-analyst-agent (55 models).
+    # Strictness 55 leaves room for two narrower benchmarks, vals-excel-modeling-v1.1 (40
+    # models) and aa-frontierphysics (51): a model without either still has 76% measured.
     strictness: 55
     weights:
       aa-terminalbench-science: 24
-      aa-analyst-agent: 14
+      vals-excel-modeling-v1.1: 14
       aa-hle-diamond: 14
       aa-critpt-v2-hard: 12
-      aa-scicode: 10
+      aa-frontierphysics: 10
       aa-omniscience-v1-1-science: 10
-      aa-artificial-analysis-long-context-reasoning: 8
+      aa-mlcr-aa: 8
       aa-gdp-pdf: 8
     builder_url: "https://mypriors.com/builder?i=Campo+Data+Science+and+Research%7C\
-      aa-terminalbench-science:24,aa-analyst-agent:14,aa-hle-diamond:14,\
-      aa-critpt-v2-hard:12,aa-scicode:10,aa-omniscience-v1-1-science:10,\
-      aa-artificial-analysis-long-context-reasoning:8,aa-gdp-pdf:8\
-      %7Cstrict=55%7Cvar=best%7Cafter=2025-11-24"
+      aa-terminalbench-science:24,vals-excel-modeling-v1.1:14,aa-hle-diamond:14,\
+      aa-critpt-v2-hard:12,aa-frontierphysics:10,aa-omniscience-v1-1-science:10,\
+      aa-mlcr-aa:8,aa-gdp-pdf:8\
+      %7Cstrict=55%7Cafter=2025-11-24"
+
+  product-design:
+    name: Campo Product Design
+    roles:
+      - designer
+    # Blind votes on working web apps carry most of the weight, from users (arena-webdev)
+    # and professional designers (frontier-design). vals-vibe-code checks that the result
+    # works, arena-agent that the model holds up in long sessions, and arena-vision that it
+    # understands a screen it is shown. No benchmark here covers the words in a product.
+    # Left out on purpose (Priors data of 2026-12-24):
+    # - arena-image-to-webdev and arena-webdev-react rank models almost exactly like
+    #   arena-webdev (rank correlation 0.98 and higher), so they would count it twice.
+    # - frontier-design-critique also follows frontier-design (0.89) and has 22 models.
+    # - frontier-design-slop: Priors does turn "lower is better" around, but models that
+    #   designers rate badly can look least AI-made, so it would lift weak designers.
+    # - tastebench-visual-design-web-apps has 8 models.
+    # Strictness 60 keeps new models that have user votes but no designer votes yet; 70
+    # drops them. 50 would rank a model on arena-webdev and one smaller benchmark alone.
+    # Most design results exist at one effort only, usually max. Priors often counts them
+    # as measured for the model's other efforts too, so use this mix to choose a model
+    # and not to choose between its efforts.
+    strictness: 60
+    weights:
+      arena-webdev: 35
+      frontier-design: 25
+      vals-vibe-code-v1-1-1: 15
+      arena-agent: 15
+      arena-vision: 10
+    builder_url: "https://mypriors.com/builder?i=Campo+Product+Design%7C\
+      arena-webdev:35,frontier-design:25,vals-vibe-code-v1-1-1:15,\
+      arena-agent:15,arena-vision:10\
+      %7Cstrict=60%7Cafter=2025-11-24"
+
+  usability-review:
+    name: Campo Usability Review
+    roles:
+      - usability-reviewer
+    # No benchmark measures usability reviews, so this mix is indirect evidence: seeing
+    # what is on a screen (aa-gdp-pdf, roboflow-visual-reasoning, arena-vision), judging
+    # what people would do (humanitys-sixth-sense), working through an app in a long
+    # session (arena-agent) and not inventing problems (aa-omniscience-v1-1).
+    # It is separate from product-design because building a good screen and reading one
+    # are different skills: arena-webdev and arena-vision agree only moderately (rank
+    # correlation 0.52).
+    # Left out on purpose (Priors data of 2026-12-24):
+    # - frontier-design-critique scores the sites a model builds, not its critique.
+    # - osworld-verified fits best by topic but has none of the current top models.
+    # - vals-cua-bench has 9 models and tests commercial video games.
+    # - aa-ifbench has none of the current top models, so it would add only estimates.
+    # Strictness 60 is just high enough that a model needs a result on at least one of
+    # the three benchmarks with plain images (the other three add up to 55). 70 drops
+    # some of the newest models.
+    # aa-gdp-pdf, aa-omniscience-v1-1 and roboflow-visual-reasoning test several efforts,
+    # so this mix says more about effort than product-design does.
+    strictness: 60
+    weights:
+      aa-gdp-pdf: 20
+      arena-agent: 20
+      roboflow-visual-reasoning: 20
+      arena-vision: 15
+      aa-omniscience-v1-1: 15
+      humanitys-sixth-sense: 10
+    builder_url: "https://mypriors.com/builder?i=Campo+Usability+Review%7C\
+      aa-gdp-pdf:20,arena-agent:20,roboflow-visual-reasoning:20,\
+      arena-vision:15,aa-omniscience-v1-1:15,humanitys-sixth-sense:10\
+      %7Cstrict=60%7Cafter=2025-11-24"

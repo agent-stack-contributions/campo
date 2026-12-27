@@ -84,11 +84,11 @@ local site when your browser prompts.
 Paperclip starts with the **Campo Sandbox** company and an empty task list. With a model
 configured, a new sandbox creates the **Sandbox** project and its lead, **Campo Agent**.
 Managers can hire within their own reporting line. Paperclip's company settings control
-reporting depth and direct reports. Campo starts an isolated Hermes worker when a hire
-needs one and tears down the worker slot's containers when you run
-`campo sandbox staff remove`, freeing its ports for later hires while keeping its
-profile archive for audit. Each worker has its own profile store and credentials. To
-talk to the lead, send **Campo Agent** a direct message in Zulip.
+reporting depth and direct reports, also for a hire that you approve yourself. Campo
+starts an isolated Hermes worker when a hire needs one and tears down the worker slot's
+containers when you run `campo sandbox staff remove`, freeing its ports for later hires
+while keeping its profile archive for audit. Each worker has its own profile store and
+credentials. To talk to the lead, send **Campo Agent** a direct message in Zulip.
 
 Import your [project repository](#import-and-export-repositories-with-forgejo) before
 hiring teammates who need access to it. Create a task in the **Sandbox** project, assign
@@ -1007,8 +1007,9 @@ hash-locked dependency file, and the files that stay with you. The starter files
 A project repository has no `config/catalog/check-image.yml`, so `campo-check run` can't
 find the Campo pin. Use `campo-check project` instead. The command and the lock come
 from the `env:` block of the workflow on your default branch, never from the pull
-request under test, so a candidate can't change what runs. A missing lock, an empty
-wheel cache or an empty command stops the check with exit 3, so `autonomous_merge` never
+request under test, so a candidate can't change what runs. npm installs a lock called
+`package-lock.json`, and pip installs any other lock. A missing lock, an empty download
+cache or an empty command stops the check with exit 3, so `autonomous_merge` never
 merges on an unproven check. The `workflow_dispatch` that checks a fresh `main` runs the
 file from the dispatched ref, so every job in both copies refuses a dispatch that's not
 on `refs/heads/main`. That runtime guard is the layer a candidate can read; the layer a
@@ -1017,8 +1018,12 @@ repository that carries writers with `guard_canonical_refs: true` (see
 [Forgejo delivery](forgejo-delivery.md)); otherwise a writer can create another ref
 whose workflow reads the repository secrets and post a check this gate never produced.
 
-The network lane has the internet, and it downloads every locked wheel into the run's
-cache. The offline lane has no network and no token, and installs them with
+The network lane downloads every locked package into the run's cache. In the Runner VM
+it reaches Forgejo and the package proxy but not the internet, so a project check needs
+the `packages` block. Campo gives that lane the proxy's address and certificate. The
+offline lane has no network, no token and no proxy settings.
+
+**Python.** The offline lane installs the wheels with
 `pip install --no-index --require-hashes`. The lock comes from the commit under test, so
 the network lane accepts hash-pinned version pins (`name==version --hash=sha256:...`,
 plus an optional PEP 508 environment marker on either side of the hashes), including the
@@ -1032,6 +1037,24 @@ because `--only-binary=:all:` doesn't stop pip from building a source distributi
 that lane. Generate the lock without emitted index lines
 (`pip-compile --generate-hashes --no-emit-index-url --no-emit-trusted-host`;
 `uv pip compile` emits none).
+
+**JavaScript and TypeScript.** The network lane accepts a `package-lock.json` from npm 7
+or later. Every package must come from the npm registry and carry a SHA-512 hash;
+workspaces in the same repository are fine. It refuses dependencies from Git, other web
+addresses and files. `npm cache add` then downloads the packages by name and version,
+and skips builds for other systems. It never reads the project's `package.json`, because
+npm would follow a dependency on Git or another address there. The offline lane runs
+`npm ci --offline --ignore-scripts`, which compares each package with its hash and fails
+when the lock and `package.json` disagree. The check doesn't support pnpm, Yarn or Bun
+locks.
+
+Name the tools in the command (`tsc --noEmit && vitest run`). With `npm test`, the pull
+request could change what runs, because the script is in its `package.json`.
+
+**Databases.** The check starts no database server: the offline lane has no network and
+no Docker access. For PostgreSQL, tests can use [PGlite](https://pglite.dev/), which
+runs PostgreSQL inside the Node.js process. Run tests that need a full server outside
+this check. `examples/project/README.md` lists the limits.
 
 Copy `.forgejo/` and your lock into the project and push them to `main` before you
 import it, then follow the order in
@@ -1047,7 +1070,7 @@ for a check that never comes.
 delivery:
   reviewer_pool: qa
   autonomous_merge: true
-  owner_gated: [".forgejo/**", "requirements.lock"]
+  owner_gated: [".forgejo/**", "requirements.lock"] # or "package-lock.json"
 ```
 
 `.forgejo/**` is always gated, and the list can't drop it. The starter
@@ -1075,8 +1098,10 @@ Finish active tasks before updating and wait for the update to finish before sta
 new work. Campo waits for active Paperclip runs, then stops the VM for a
 [Lima disk snapshot](https://lima-vm.io/docs/config/snapshots/). It checks the
 deployment before recording the new revision. If the update fails, Campo restores the
-snapshot and checks the previous revision. After an interruption,
-`./campo sandbox status work` shows the pending update and
+snapshot and checks the previous revision. A restore cancels live Paperclip runs, waits
+up to a minute for them to stop, then applies the snapshot and discards work written
+since the snapshot, even if a run won't stop or Paperclip doesn't answer. After an
+interruption, `./campo sandbox status work` shows the pending update and
 `./campo sandbox recover work` retries recovery. The snapshot is on the same disk as the
 VM. Keep separate backups of work you need to recover after a disk failure.
 
@@ -1091,6 +1116,45 @@ failed update keeps its bundle so a retry can reuse it.
 
 For an upgrade already interrupted by an older Campo version, use the recovery
 instructions at the revision that started it. That upgrade used a backup you prepared.
+
+### Apply merged work
+
+If the sandbox works on Campo itself, update it from its merged `main`. Import the
+repository as `campo`, or name it with `--repo`:
+
+```sh
+./campo sandbox update work "$HOME/.config/campo/sandboxes/work.yml"
+```
+
+The command prints the new commits, the changed files, the `campo/check` result, the
+settings that would change and the age of the newest Paperclip database backup. It
+fetches the commit into the Git data of your Campo checkout. It doesn't check the commit
+out, and it changes nothing in the sandbox until you confirm.
+
+The list starts with protected files, which are the ones that can affect the host. The
+command refuses the update and exits with an error when:
+
+- a protected file differs from the version in your Campo checkout. Read the change,
+  then update the checkout
+- your Campo checkout has uncommitted or untracked files
+- the newest `campo/check` on that exact commit isn't `success`, or the command can't
+  read it
+- the settings file is missing or invalid
+- `main` doesn't contain both the running version and your checkout's commit
+
+When the command finds no reason to refuse, it asks for the commit ID. Type the full ID.
+Any other answer stops the command without changing the sandbox. After a match, Campo
+reads `campo/check` again and applies that commit as `sandbox apply` does, with its idle
+check, snapshot and [restore after a failure](#troubleshoot-a-failed-update). Work
+merged while you read waits for the next run. Other `campo sandbox` commands that change
+something wait until you answer.
+
+The output names the version the sandbox is on. The commit you confirm replaces the
+`revision` in your YAML file for this run. If the file sets `revision`, set it to the
+same commit, or the next `sandbox apply` goes back.
+
+For the full procedure, what to do after a refusal and a rehearsal on a throwaway
+sandbox, read [Update a sandbox from its own merged work](sandbox-update.md).
 
 ### Troubleshoot a failed update
 
@@ -1325,9 +1389,37 @@ approve in the repository's delivery policy (`execution_verifier` in
 `docs/forgejo-delivery.md`); it must differ from the reviewer, the authors, `owner` and
 you.
 
-The VM is stateless. `campo sandbox apply` retires it, and `runner status` reports when
-a pin changed; recreate it after every release apply and pin bump. Destroy it before the
-sandbox:
+After a successful `create`, Campo remembers the repository, the three files and both
+image IDs beside the sandbox record. It stores paths, not copies, so keep the files in
+place. The VM is stateless: a release `apply` removes it and creates it again from those
+inputs when it finishes. Any other `apply` creates it again if it isn't running.
+
+Before removing the Runner VM, `apply` checks the remembered inputs and stops with
+nothing updated if it couldn't create the VM again. `preflight` reports the same
+problems, including an image archive that doesn't hold the check image pinned in
+`config/catalog/check-image.yml`.
+
+You still need to do these by hand:
+
+- Run `create` once per sandbox. For a Runner VM created by an earlier release, run it
+  once before the next release `apply`.
+- After a check image pin change, replace the image archive at the same path. Campo
+  takes the new check image ID from the pin. After a `forgejo-runner` pin change,
+  replace the binary at the same path.
+- After a base image change, run `create` again with the new `--base-image-id`.
+- After a pin change without a release `apply`, run `create` again. `runner status`
+  reports it.
+- After a host restart, run `apply` or `create` again.
+
+If a release `apply` fails after it removes the Runner VM, it doesn't create the VM
+again. The error says so and gives the `runner create` command. If an update didn't
+finish, run `recover` first.
+
+Destroy the Runner VM before the sandbox. `destroy` also forgets the inputs, so `apply`
+won't create it again. If `destroy` fails and the VM remains, Campo keeps the inputs, so
+run it again before the next `apply`. If it fails after removing the VM, Campo forgets
+the inputs, but the registrations or tokens can remain. To delete them, run
+`runner create`, then `destroy` again:
 
 ```sh
 ./campo sandbox runner destroy work             # stop the VM, delete registrations
@@ -1387,18 +1479,33 @@ After updating your source checkout, bring the sandbox's copy up to date. Use
 ./campo sandbox repo sync work my-app "$HOME/projects/my-app" --ref HEAD
 ```
 
-The first run proposes a fast-forward of `main` in a sandbox Forgejo pull request. With
-a team, it also assigns the Paperclip lead a task to have the pull request reviewed.
-Branch protection requires an approval from someone other than the owner, so a teammate
-checks every change that enters the team's `main`. The review also tells the team what
-changed.
+The first run proposes an update of `main`, a fast-forward where possible, in a sandbox
+Forgejo pull request. With a team, it also assigns the Paperclip lead a task to have the
+pull request reviewed. Branch protection requires an approval from someone other than
+the owner, so a teammate checks every change that enters the team's `main`. The review
+also tells the team what changed.
 
-Run the same command again after the approval. It merges the pull request with a
-fast-forward, records the new base for future exports and closes the review task. Until
-then it reports what the update is waiting for.
+Run the same command again after the approval. It fast-forwards `main` to the pull
+request, records the new base for future exports and closes the review task. Until then
+it reports what the update is waiting for.
 
-If the sandbox's `main` has commits that your revision doesn't contain, the sync lists
-them. Export them, bring them into your source checkout, and sync from there.
+Work merged in the sandbox can reach your checkout as new, cleaned-up commits. Then
+`main` can't fast-forward. The sync first lists the sandbox changes that your revision's
+content lacks, then proposes a joining commit: both histories are its parents and its
+content is your revision. The pull request and the review task carry the same list.
+Merging it removes the listed changes from `main`'s content. To keep them, close the
+pull request, export them, bring them into your checkout and sync from there. The sync
+compares content, so it doesn't list work you republished unchanged. It lists a file
+that both sides changed differently, even if your version replaces the sandbox's on
+purpose. Each list stops at 200 rows and counts the rest. The pull request's file diff
+shows every changed file.
+
+If the sandbox's `main` moves before the merge, the next sync proposes a new pull
+request. It closes the old one after it creates the new one.
+
+After a join, your checkout doesn't have the joining commit, so later syncs join again.
+If your revision adds nothing and the sandbox's `main` is ahead, the sync lists the
+sandbox commits and changes nothing.
 
 If you decide against an update, close its pull request in Forgejo. Run the sync with a
 corrected revision to propose a fresh pull request, or rerun it with the closed revision
@@ -1528,6 +1635,11 @@ records those as `campoModel` and `campoSeniority` next to the identity. Campo r
 the model once: a second hire of the same identity keeps the original model, and `apply`
 leaves a teammate's model to Paperclip instead of configuring it again. Campo stages
 every `models` entry as its own route, so `--model` accepts any catalog key.
+
+Every `apply` compares each ready teammate's profile with the model Paperclip records
+and corrects the ones that differ, for example after a pause. If a profile has to change
+while an agent is working, `apply` stops and asks you to wait. If one teammate isn't
+ready, `apply` still updates the others and then reports the failure.
 
 `staffing.settle` finishes the hire in the lifecycle `preparing` phase: it waits for the
 managed profile to become ready, gives the agent its own Paperclip key and its SOUL, and
