@@ -287,3 +287,39 @@ def test_detect_push_without_shas_fails_closed(
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
     assert paths.detect("push", "", "") == 0
     assert output.read_text() == "applicable=true\n"
+
+
+def test_changed_files_includes_both_paths_when_a_watched_file_is_renamed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def git(*args: str) -> str:
+        res = subprocess.run(  # noqa: S603 -- fixed test argv, no shell
+            ["git", *args],  # noqa: S607 -- git from PATH in test fixture
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return res.stdout.strip()
+
+    git("init", "-b", "main")
+    git("config", "user.name", "Test")
+    git("config", "user.email", "test@example.invalid")
+    src = tmp_path / "components" / "git-host" / "forgejo" / "sample.py"
+    src.parent.mkdir(parents=True)
+    src.write_text("VALUE = 1\n")
+    git("add", ".")
+    git("commit", "-m", "base")
+    base = git("rev-parse", "HEAD")
+
+    dst = tmp_path / "docs" / "sample.py"
+    dst.parent.mkdir(parents=True)
+    git("mv", str(src.relative_to(tmp_path)), str(dst.relative_to(tmp_path)))
+    git("commit", "-m", "rename out of watched path")
+    head = git("rev-parse", "HEAD")
+
+    monkeypatch.chdir(tmp_path)
+    files = paths.changed_files(base, head)
+    assert "components/git-host/forgejo/sample.py" in files
+    assert "docs/sample.py" in files
+    assert paths.is_applicable(files)
