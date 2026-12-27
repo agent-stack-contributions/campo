@@ -141,7 +141,7 @@ const redactWithReport = (input) => {
 // 1. Split PEM private key where chunk 1 ends inside the END footer (no trailing newline).
 const eventsPem = [];
 const pemRedactor = h.createStreamingSecretRedactorWithFn(redactWithReport, {
-  maxHoldChars: 64,
+  
   onRedact: (cats, stream) => eventsPem.push({ cats, stream }),
 });
 const pemBody = "MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBK";
@@ -151,10 +151,10 @@ const c2 = pemRedactor.chunk("stdout", "VATE KEY-----\\nafter\\n");
 const c3 = pemRedactor.finish("stdout");
 const pemAll = c1 + c2 + c3;
 
-// 2. Post-newline tail longer than maxHoldChars must keep trailing maxHoldChars buffered.
+// 2. A secret split across chunks on an unfinished line stays hidden.
 const eventsLong = [];
 const longRedactor = h.createStreamingSecretRedactorWithFn(redactWithReport, {
-  maxHoldChars: 32,
+  maxLineChars: 200,
   onRedact: (cats, stream) => eventsLong.push({ cats, stream }),
 });
 const prefix = "a".repeat(80) + ";";
@@ -185,7 +185,6 @@ return {
   envPlaceholder,
   dbUri,
   yamlMin: h.YAML_SECRET_MIN_LENGTH,
-  pemMax: h.STREAM_PEM_MAX_HOLDBACK_CHARS,
 };
 """
     out = run_node(script, {"helpers.ts": helpers_ts})
@@ -207,7 +206,6 @@ return {
     assert out["envPlaceholder"] == "API_KEY=changeme"
     assert out["dbUri"] == "postgres://appuser:***REDACTED***@db.local/app"
     assert out["yamlMin"] == 12
-    assert out["pemMax"] == 16_384
 
 
 def test_secret_redaction_rationale_comments_present() -> None:
@@ -217,7 +215,7 @@ def test_secret_redaction_rationale_comments_present() -> None:
     assert "paperclip-managed.Dockerfile" in patch
     assert "packages/adapter-utils" in patch
     assert "12 chars" in patch or ">=12 chars" in patch
-    assert "16 KiB" in patch
+    assert "STREAM_MAX_LINE_CHARS" in patch
     assert "createRunSecretAuditAggregator" in patch
     assert "createRunSecretAuditFlusher" in patch
     assert "flushSecretRedactionAudit" in patch
