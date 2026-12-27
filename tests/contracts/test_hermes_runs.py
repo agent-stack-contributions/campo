@@ -215,3 +215,54 @@ def test_codex_stop_interrupt_regressions(
         assert payload["stopped_child_gone"] is True
     else:
         assert payload["child_gone"] is True
+
+
+def test_search_tool_round_wiring(replies: dict[str, Any]) -> None:
+    rounds = replies["rounds"]
+    tag = "</untrusted_tool_result>"
+    assert "search result" in rounds[38]["content"]
+    assert tag in rounds[38]["content"]
+    assert "[Web searches used:" not in rounds[38]["content"]
+    before_39, after_39 = rounds[39]["content"].split(tag, 1)
+    assert "search result" in before_39
+    assert "[Web searches used: 40/50" not in before_39
+    assert "[Web searches used: 40/50" in after_39
+    before_49, after_49 = rounds[49]["content"].split(tag, 1)
+    assert "[Web searches used: 50/50" not in before_49
+    assert "[Web searches used: 50/50" in after_49
+    assert [r["action"] for r in rounds[50:]] == ["continue"] * 3 + ["break"]
+    assert all("Do not search another way" in r["content"] for r in rounds[50:])
+    assert rounds[-1]["reason"] == "guardrail_halt"
+    assert rounds[-1]["reply"].startswith("I stopped retrying")
+
+
+def test_search_warning_at_40_of_50(replies: dict[str, Any]) -> None:
+    warning = replies["search"]["warning"]
+    assert "40/50" in warning
+    assert "Synthesize and save" in warning
+
+
+def test_parallel_search_cap_refuses_without_halt(replies: dict[str, Any]) -> None:
+    assert replies["search"]["refused"] == 8
+    assert "Do not search another way" in replies["search"]["message"]
+    body = replies["synthesis"]["body"]
+    assert body["status"] == "completed"
+    assert body["output"] == "Saved findings"
+
+
+def test_search_halts_on_third_extra_round(replies: dict[str, Any]) -> None:
+    assert replies["search"]["retries"] == ["refuse", "refuse", "block"]
+    assert replies["search"]["second_retries"] == ["refuse", "refuse", "block"]
+
+
+def test_v1_runs_guardrail_failed_with_usage(replies: dict[str, Any]) -> None:
+    reply = replies["halt"]
+    assert reply["states"] == ["queued", "running", "failed"]
+    assert reply["body"]["status"] == "failed"
+    assert reply["terminal"]["event"] == "run.failed"
+    for wire in (reply["body"], reply["terminal"]):
+        assert wire["completed"] is False
+        assert wire["error"] == "guardrail_halt: loop_web_search_cap (count=50)"
+        assert wire["turn_exit_reason"] == "guardrail_halt"
+        assert wire["usage"]["cost_usd"] == 0.125
+        assert wire["usage"]["output_tokens"] == 7

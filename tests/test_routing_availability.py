@@ -329,3 +329,8 @@ def test_the_real_failures_cool_the_shared_account_once():
     result = av.cooldowns(runs, mapping, CONFIG, at(5))
     assert result["claude"].until == at(7, 50)
     assert av.cooldowns(runs, mapping, CONFIG, at(8)) == {}
+
+
+def test_tool_guardrail_halt_does_not_cool_provider():
+    error = "guardrail_halt: loop_web_search_cap (count=50)"
+    assert av.classify(run("a", at(4), error=error)) is None
