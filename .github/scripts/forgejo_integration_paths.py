@@ -114,6 +114,7 @@ def changed_files(base: str, head: str) -> list[str]:
         [  # noqa: S607 -- git from runner PATH, as in tests/forgejo fixtures
             "git",
             "diff",
+            "--no-renames",
             "--name-only",
             f"{base}...{head}",
         ],
