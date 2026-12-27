@@ -1,7 +1,8 @@
 """The Runner VM's recorded setup, for `campo sandbox doctor`.
 
-`runner create` writes environment.json beside the VM: the image IDs and
-tags its boot script verified. Doctor reads this to find the Runner
+`runner create` writes environment.json beside the VM before starting it:
+the image IDs and tags the create was given. The record is intent, not
+proof the boot loaded the image. Doctor reads it to find the Runner
 without CAMPO_RUNNER_DOCKER_HOST; the VM has no inbound Docker path.
 """
 
@@ -42,8 +43,8 @@ def doctor_request(lab: "Sandbox") -> dict[str, Any] | None:
     """The recorded Runner setup for `campo sandbox doctor`, or None.
 
     Only the image IDs and tags doctor needs are forwarded; `running` stays
-    None when the VM unit cannot be read, so an unreadable unit never fails
-    the check on its own.
+    None when the VM unit cannot be read, so doctor skips on a matching
+    record instead of passing on the record alone.
     """
     record = recorded_setup(lab)
     if record is None:

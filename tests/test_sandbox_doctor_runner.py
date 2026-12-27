@@ -6,7 +6,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from control_plane.sandbox import doctor, doctor_runner, runner_doctor, runner_vm
+from control_plane.sandbox import (
+    doctor,
+    doctor_runner,
+    runner_doctor,
+    runner_vm,
+    testenv,
+)
 
 IMAGE = "sha256:abc"
 OTHER = "sha256:other"
@@ -183,3 +189,85 @@ def test_instance_doctor_forwards_the_recorded_runner_setup(monkeypatch):
     instance.Sandbox.doctor(Lab())  # type: ignore[arg-type]
     assert json.loads(sent[-1])["runner"]["running"] is True
     assert json.loads(sent[-1])["runner"]["record"]["images"]["campo-offline"] == IMAGE
+
+
+def test_unknown_runner_state_skips_instead_of_passing(tmp_path):
+    pin(tmp_path)
+    (result,) = doctor.check_image_results(
+        tmp_path, runner_record=record(), runner_running=None
+    )
+    assert result.ok
+    assert result.skipped
+    assert "could not be read" in result.detail
+
+
+def test_mismatched_record_fails_even_when_runner_state_is_unknown(tmp_path):
+    pin(tmp_path)
+    (result,) = doctor.check_image_results(
+        tmp_path, runner_record=record(OTHER), runner_running=None
+    )
+    assert not result.ok
+    assert not result.skipped
+
+
+def test_record_left_by_a_failed_create_does_not_pass(tmp_path, monkeypatch):
+    # environment.json is written before start_qemu, so a create that
+    # then fails leaves a matching record for a never-booted VM.
+    pin(tmp_path)
+    lab = fake_lab(tmp_path)
+    target = runner_vm.directory(lab)
+    target.mkdir()
+    (target / "environment.json").write_text(
+        json.dumps({"role": "runner", "images": {"campo-offline": IMAGE}})
+    )
+
+    def unreadable(*_a, **_k):
+        raise OSError("unit unreadable")
+
+    monkeypatch.setattr(testenv, "service_state", unreadable)
+    request = runner_doctor.doctor_request(lab)
+    assert request is not None
+    assert request["running"] is None
+    (result,) = doctor.check_image_results(
+        tmp_path,
+        runner_record=request["record"],
+        runner_running=request["running"],
+    )
+    assert not (result.ok and not result.skipped)
+
+
+def test_explicit_host_equal_to_workers_fails_even_with_a_recorded_setup():
+    (result,) = doctor.docker_host_results(
+        "tcp://h:2376", "tcp://h:2376", recorded=True
+    )
+    assert not result.ok
+    assert not result.skipped
+    assert "share the Docker host" in result.detail
+
+
+def test_explicit_separate_host_passes_with_a_recorded_setup():
+    (result,) = doctor.docker_host_results(
+        "tcp://runner-host:2376", "unix:///var/run/docker.sock", recorded=True
+    )
+    assert result.ok
+    assert not result.skipped
+    assert "separate from workers" in result.detail
+
+
+def test_doctor_request_running_is_none_when_the_unit_cannot_be_read(
+    tmp_path, monkeypatch
+):
+    lab = fake_lab(tmp_path)
+    target = runner_vm.directory(lab)
+    target.mkdir()
+    (target / "environment.json").write_text(
+        json.dumps({"role": "runner", "images": {"campo-offline": IMAGE}, "tags": {}})
+    )
+
+    def unreadable(*_a, **_k):
+        raise OSError("unit unreadable")
+
+    monkeypatch.setattr(testenv, "service_state", unreadable)
+    request = runner_doctor.doctor_request(lab)
+    assert request is not None
+    assert request["running"] is None

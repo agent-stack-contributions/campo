@@ -3,9 +3,11 @@
 Checks run in the separate Runner VM, whose Docker daemon loads the pinned
 image at boot, so probing the sandbox's own Docker host reports a healthy
 Runner as missing. The Runner VM has no inbound path, so doctor cannot probe
-its daemon directly: it verifies the Runner setup the host recorded when the
-VM was created (`runner_doctor.recorded_setup`, passed in by `Sandbox.doctor`),
-which the boot script only reaches after loading and inspecting the image.
+its daemon directly: it checks the Runner setup the host recorded when the
+VM was created (`runner_doctor.recorded_setup`, passed in by `Sandbox.doctor`).
+That record is written before the VM starts, so it is the intended setup,
+not proof the boot loaded the image: a recorded pass also requires the VM
+to be confirmed running, and an unreadable VM state skips rather than passes.
 An explicit `docker_host` (CAMPO_RUNNER_DOCKER_HOST) still probes with
 `docker -H` for operators who expose a daemon; with neither a host nor a
 recorded setup, the check skips rather than probing the wrong host. Doctor
@@ -36,7 +38,13 @@ def pinned_image(root: Path) -> str | None:
 def _recorded_results(
     image: str, record: dict[str, Any], running: bool | None
 ) -> list[Result]:
-    """Pass only when the recorded Runner setup holds the pinned image."""
+    """Pass only when the record holds the pin and the Runner VM is running.
+
+    The record is written by `runner create` before the VM starts, so a
+    matching record alone (for example one left by a failed create) is
+    intent, not proof. A stopped VM fails, an unreadable VM state skips,
+    and only a confirmed-running VM with a matching record passes.
+    """
     if running is False:
         return [
             Result(
@@ -52,25 +60,38 @@ def _recorded_results(
     recorded_image = (
         recorded.get("campo-offline") if isinstance(recorded, dict) else None
     )
-    if recorded_image == image:
+    if recorded_image != image:
+        found = recorded_image or "no check image"
+        return [
+            Result(
+                "check-environment",
+                "check image",
+                False,
+                f"the recorded Runner setup holds {found}, not the pinned {image}",
+                "Recreate the Runner VM with `campo sandbox runner create` so it "
+                "loads the pinned check image.",
+            )
+        ]
+    if running is None:
         return [
             Result(
                 "check-environment",
                 "check image",
                 True,
-                f"{image} recorded for the Runner VM (its own Docker daemon, "
-                "verified at boot)",
+                f"{image} recorded for the Runner VM, but its running state "
+                "could not be read, so the check image is unchecked",
+                "Check the Runner VM is running, or recreate it with "
+                "`campo sandbox runner create` so it loads the pinned image.",
+                skipped=True,
             )
         ]
-    found = recorded_image or "no check image"
     return [
         Result(
             "check-environment",
             "check image",
-            False,
-            f"the recorded Runner setup holds {found}, not the pinned {image}",
-            "Recreate the Runner VM with `campo sandbox runner create` so it "
-            "loads the pinned check image.",
+            True,
+            f"{image} recorded for the Runner VM (its own Docker daemon) "
+            "and the VM is running",
         )
     ]
 

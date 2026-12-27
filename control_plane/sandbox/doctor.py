@@ -174,8 +174,14 @@ def review_gate_results(
 def docker_host_results(
     runner: str | None, workers: str | None, *, recorded: bool = False
 ) -> list[Result]:
-    """The Runner trusts its Docker host. Workers must never share it."""
-    if recorded:
+    """The Runner trusts its Docker host. Workers must never share it.
+
+    A recorded Runner VM runs its own daemon, so it passes without a
+    host -- but only when no explicit Runner host is set. An explicit
+    `CAMPO_RUNNER_DOCKER_HOST` is checked against the workers' host
+    below, exactly as when no record exists.
+    """
+    if recorded and (not runner or runner == "-"):
         return [
             Result(
                 "check-environment",
