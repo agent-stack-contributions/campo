@@ -1,128 +1,128 @@
 {
- "server/src/redaction.ts": {
-  "1": [
-   "import { redactCommandText } from \"@paperclipai/adapter-utils\";",
-   "import { isPublicExecutorToolSelector, looksLikeCredentialJwt } from \"@paperclipai/adapter-utils/command-redaction\";",
-   "",
-   "const SECRET_FIELD_NAME_PATTERN = String.raw`[A-Za-z0-9_-]*(?:api[-_]?key|access[-_]?token|auth(?:_?token)?|token|authorization(?:[-_]?code)?|bearer|secrets?|passwd|passwords?|credentials?|jwt|private[-_]?key|cookie|connectionstring|browser[-_]?code|login[-_]?url)(?:[-_]?(?:value|header|prod(?:uction)?|dev(?:elopment)?|test|staging|primary|secondary))*`;",
-   "",
-   "const SECRET_PAYLOAD_KEY_RE = new RegExp(`^(?:${SECRET_FIELD_NAME_PATTERN})(?:_plain|_ref)?$`, \"i\");",
-   "// Authorization reasons are policy decision codes, not credentials. They must"
-  ],
-  "371": [
-   "  \"private\",",
-   "  \"cookie\",",
-   "  \"connectionstring\",",
-   "  \"sk-\",",
-   "  \"ghp_\",",
-   "  \"gho_\",",
-   "  \"ghu_\",",
-   "  \"ghs_\",",
-   "  \"ghr_\",",
-   "] as const;",
-   "export const REDACTED_EVENT_VALUE = \"***REDACTED***\";",
-   "",
-   "function maybeContainsSecretText(input: string) {"
-  ],
-  "989": [
-   "  return { ...(redactEventPayload(rest) ?? {}), env: redactedEnv };",
-   "}",
-   "",
-   "export function redactSensitiveText(input: string): string {",
-   "  if (!maybeContainsSecretText(input)) return input;",
-   "  return redactCommandText(",
-   "    redactStandaloneBearerCredentials(redactAuthorizationCredentials(input))",
-   "      .replace(JSON_SECRET_FIELD_TEXT_RE, `$1${REDACTED_EVENT_VALUE}$2`)",
-   "      .replace(",
-   "        ESCAPED_JSON_SECRET_FIELD_TEXT_RE,",
-   "        `$1${REDACTED_EVENT_VALUE}$2`,",
-   "      ),",
-   "    REDACTED_EVENT_VALUE,",
-   "  );",
-   "}"
-  ]
- },
- "server/src/services/chat-publication-text-parts.ts": {
-  "6": [
-   "  stringifyMarkdown,",
-   "} from \"chat\";",
-   "import type { SafeChatPublicationPayload } from \"@paperclipai/shared\";",
-   "",
-   "type NativeTextProvider = \"slack\" | \"github\" | \"microsoft-teams\" | \"zulip\";",
-   "export interface NativePublicationTextPart {"
-  ],
-  "36": [
-   "  const part = payload.transportPart;",
-   "  const prefix: unknown = part?.prefix;",
-   "  const suffix: unknown = part?.suffix;",
-   "  if (prefix === undefined && suffix === undefined) return payload.text;",
-   "  if (part?.mode && part.mode !== \"inline\") invalidTransport();",
-   "  if (",
-   "    prefix !== undefined &&"
-  ],
-  "58": [
-   "    PREFIX.exec(prefix as string)![1] !== SUFFIX.exec(suffix as string)![1]",
-   "  )",
-   "    invalidTransport();",
-   "  return `${prefix ?? \"\"}${payload.text}${suffix ?? \"\"}`;",
-   "}",
-   "",
-   "/** Pinned post/edit renderings, with conservative UTF-16 and encoded-byte ceilings. */"
-  ]
- },
- "server/src/services/heartbeat.ts": {
-  "550": [
-   "import {",
-   "  redactCurrentUserText,",
-   "} from \"../log-redaction.js\";",
-   "",
-   "import { createRunSecretRedactionRegistry } from \"./run-secret-redaction.js\";",
-   ""
-  ],
-  "2116": [
-   "    let providerTraceFinalized = false;",
-   "    let readFailureReportSecrets: () => string[] = () => [];",
-   "    let identityRedactor = createAgentIdentityRedactor();",
-   "",
-   "    try {",
-   "      let agent = await getAgent(run.agentId);"
-  ],
-  "4093": [
-   "",
-   "        const currentUserRedactionOptions =",
-   "          await getCurrentUserRedactionOptions();",
-   "        const appendIdentityRedactedLog = async (stream: \"stdout\" | \"stderr\", chunk: string) => {",
-   "          const sanitizedChunk = compactRunLogChunk(",
-   "            redactCurrentUserText(chunk, currentUserRedactionOptions),"
-  ],
-  "4168": [
-   "            },",
-   "          });",
-   "        };",
-   "        const onLog = (stream: \"stdout\" | \"stderr\", chunk: string) =>",
-   "          appendIdentityRedactedLog(stream, identityRedactor.chunk(stream, chunk));",
-   "        if (runScopedMentionedSkillKeys.length > 0) {",
-   "          await onLog(",
-   "            \"stdout\","
-  ],
-  "4863": [
-   "        });",
-   "      }",
-   "    } finally {",
-   "      await nativeInstructionReservation?.release().catch(error => logger.warn({ runId: run.id, err: error }, \"Managed warm session preparation cleanup failed\"));",
-   "      if (managedAiRuntime) await managedAiRuntime.cleanup().catch(() => logger.warn({ runId: run.id }, \"AI connection refresh or cleanup failed\"));",
-   "      let latestRun = await getRun(run.id).catch(() => null);"
-  ]
- },
- "server/src/services/issues.ts": {
-  "13663": [
-   "        enabled: (await instanceSettings.getGeneral({ db: dbOrTx }))",
-   "          .censorUsernameInLogs,",
-   "      };",
-   "      const redactedBody = redactCurrentUserText(body, currentUserRedactionOptions);",
-   "      if (actor.userId && options?.clientRequestId) {",
-   "        const [existing] = await dbOrTx.select().from(issueComments).where(and(eq(issueComments.issueId, issueId),",
-   "          eq(issueComments.authorUserId, actor.userId), eq(issueComments.clientRequestId, options.clientRequestId)));"
-  ]
- }
+  "server/src/redaction.ts": {
+    "1": [
+      "import { redactCommandText } from \"@paperclipai/adapter-utils\";",
+      "import { isPublicExecutorToolSelector, looksLikeCredentialJwt } from \"@paperclipai/adapter-utils/command-redaction\";",
+      "",
+      "const SECRET_FIELD_NAME_PATTERN = String.raw`[A-Za-z0-9_-]*(?:api[-_]?key|access[-_]?token|auth(?:_?token)?|token|authorization(?:[-_]?code)?|bearer|secrets?|passwd|passwords?|credentials?|jwt|private[-_]?key|cookie|connectionstring|browser[-_]?code|login[-_]?url)(?:[-_]?(?:value|header|prod(?:uction)?|dev(?:elopment)?|test|staging|primary|secondary))*`;",
+      "",
+      "const SECRET_PAYLOAD_KEY_RE = new RegExp(`^(?:${SECRET_FIELD_NAME_PATTERN})(?:_plain|_ref)?$`, \"i\");",
+      "// Authorization reasons are policy decision codes, not credentials. They must"
+    ],
+    "371": [
+      "  \"private\",",
+      "  \"cookie\",",
+      "  \"connectionstring\",",
+      "  \"sk-\",",
+      "  \"ghp_\",",
+      "  \"gho_\",",
+      "  \"ghu_\",",
+      "  \"ghs_\",",
+      "  \"ghr_\",",
+      "] as const;",
+      "export const REDACTED_EVENT_VALUE = \"***REDACTED***\";",
+      "",
+      "function maybeContainsSecretText(input: string) {"
+    ],
+    "989": [
+      "  return { ...(redactEventPayload(rest) ?? {}), env: redactedEnv };",
+      "}",
+      "",
+      "export function redactSensitiveText(input: string): string {",
+      "  if (!maybeContainsSecretText(input)) return input;",
+      "  return redactCommandText(",
+      "    redactStandaloneBearerCredentials(redactAuthorizationCredentials(input))",
+      "      .replace(JSON_SECRET_FIELD_TEXT_RE, `$1${REDACTED_EVENT_VALUE}$2`)",
+      "      .replace(",
+      "        ESCAPED_JSON_SECRET_FIELD_TEXT_RE,",
+      "        `$1${REDACTED_EVENT_VALUE}$2`,",
+      "      ),",
+      "    REDACTED_EVENT_VALUE,",
+      "  );",
+      "}"
+    ]
+  },
+  "server/src/services/chat-publication-text-parts.ts": {
+    "6": [
+      "  stringifyMarkdown,",
+      "} from \"chat\";",
+      "import type { SafeChatPublicationPayload } from \"@paperclipai/shared\";",
+      "",
+      "type NativeTextProvider = \"slack\" | \"github\" | \"microsoft-teams\" | \"zulip\";",
+      "export interface NativePublicationTextPart {"
+    ],
+    "36": [
+      "  const part = payload.transportPart;",
+      "  const prefix: unknown = part?.prefix;",
+      "  const suffix: unknown = part?.suffix;",
+      "  if (prefix === undefined && suffix === undefined) return payload.text;",
+      "  if (part?.mode && part.mode !== \"inline\") invalidTransport();",
+      "  if (",
+      "    prefix !== undefined &&"
+    ],
+    "58": [
+      "    PREFIX.exec(prefix as string)![1] !== SUFFIX.exec(suffix as string)![1]",
+      "  )",
+      "    invalidTransport();",
+      "  return `${prefix ?? \"\"}${payload.text}${suffix ?? \"\"}`;",
+      "}",
+      "",
+      "/** Pinned post/edit renderings, with conservative UTF-16 and encoded-byte ceilings. */"
+    ]
+  },
+  "server/src/services/heartbeat.ts": {
+    "550": [
+      "import {",
+      "  redactCurrentUserText,",
+      "} from \"../log-redaction.js\";",
+      "",
+      "import { createRunSecretRedactionRegistry } from \"./run-secret-redaction.js\";",
+      ""
+    ],
+    "2116": [
+      "    let providerTraceFinalized = false;",
+      "    let readFailureReportSecrets: () => string[] = () => [];",
+      "    let identityRedactor = createAgentIdentityRedactor();",
+      "",
+      "    try {",
+      "      let agent = await getAgent(run.agentId);"
+    ],
+    "4093": [
+      "",
+      "        const currentUserRedactionOptions =",
+      "          await getCurrentUserRedactionOptions();",
+      "        const appendIdentityRedactedLog = async (stream: \"stdout\" | \"stderr\", chunk: string) => {",
+      "          const sanitizedChunk = compactRunLogChunk(",
+      "            redactCurrentUserText(chunk, currentUserRedactionOptions),"
+    ],
+    "4168": [
+      "            },",
+      "          });",
+      "        };",
+      "        const onLog = (stream: \"stdout\" | \"stderr\", chunk: string) =>",
+      "          appendIdentityRedactedLog(stream, identityRedactor.chunk(stream, chunk));",
+      "        if (runScopedMentionedSkillKeys.length > 0) {",
+      "          await onLog(",
+      "            \"stdout\","
+    ],
+    "4863": [
+      "        });",
+      "      }",
+      "    } finally {",
+      "      await nativeInstructionReservation?.release().catch(error => logger.warn({ runId: run.id, err: error }, \"Managed warm session preparation cleanup failed\"));",
+      "      if (managedAiRuntime) await managedAiRuntime.cleanup().catch(() => logger.warn({ runId: run.id }, \"AI connection refresh or cleanup failed\"));",
+      "      let latestRun = await getRun(run.id).catch(() => null);"
+    ]
+  },
+  "server/src/services/issues.ts": {
+    "13663": [
+      "        enabled: (await instanceSettings.getGeneral({ db: dbOrTx }))",
+      "          .censorUsernameInLogs,",
+      "      };",
+      "      const redactedBody = redactCurrentUserText(body, currentUserRedactionOptions);",
+      "      if (actor.userId && options?.clientRequestId) {",
+      "        const [existing] = await dbOrTx.select().from(issueComments).where(and(eq(issueComments.issueId, issueId),",
+      "          eq(issueComments.authorUserId, actor.userId), eq(issueComments.clientRequestId, options.clientRequestId)));"
+    ]
+  }
 }
