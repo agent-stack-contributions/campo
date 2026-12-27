@@ -1,7 +1,27 @@
+diff --git a/agent/codex_runtime.py b/agent/codex_runtime.py
+index 1411637..d3c228f 100644
+--- a/agent/codex_runtime.py
++++ b/agent/codex_runtime.py
+@@ -820,8 +820,12 @@ def run_codex_app_server_turn(agent, *, user_message: str, original_user_message
+     interrupt = _consume_user_interrupt(agent, turn.interrupted)
+     # Wedged client (turn deadline blown, OAuth refresh died, subprocess exited): retire it. Post-tool
+     # silence alone no longer retires — it only logs a warning (#112928).
+-    if getattr(turn, "should_retire", False):
+-        logger.warning("codex app-server session retired (turn error: %s)", turn.error)
++    if turn.interrupted or getattr(turn, "should_retire", False):
++        if getattr(turn, "should_retire", False):
++            logger.warning("codex app-server session retired (turn error: %s)", turn.error)
++        # An interrupted turn must not leave a Codex session alive to own its children.
++        # The cost is deliberate: the next turn starts a fresh Codex thread seeded
++        # from Hermes history instead of reusing this interrupted thread.
+         _close_codex_session(agent)
+     reply = _transform_codex_reply(agent, turn, turn_id)
+     # The binding is published only once the transcript it belongs to is durable, and never for a
 diff --git a/agent/transports/codex_app_server.py b/agent/transports/codex_app_server.py
+index 5c22aae..43e82d5 100644
 --- a/agent/transports/codex_app_server.py
 +++ b/agent/transports/codex_app_server.py
-@@ -148,6 +148,9 @@
+@@ -148,6 +148,9 @@ class CodexAppServerClient:
              bufsize=0, env=spawn_env, creationflags=windows_hide_flags(),
          )
          self._next_id = 1
@@ -11,12 +31,19 @@ diff --git a/agent/transports/codex_app_server.py b/agent/transports/codex_app_s
          self._pending: dict[int, queue.Queue] = {}  # request id -> single-slot reply queue
          self._pending_lock = threading.Lock()
          self._notifications: queue.Queue = queue.Queue()
-@@ -178,18 +181,31 @@
+@@ -178,18 +181,38 @@ class CodexAppServerClient:
          self._initialized = True
          return result
  
 +    def remember_descendants(self) -> None:
-+        """Remember descendants before an interrupt lets Codex reparent them."""
++        """Remember current descendants before Codex can reparent them.
++
++        This parent walk cannot find a child that is already reparented, such as
++        one left by ``sh -c 'setsid sleep 300 &'``. Codex's own interrupt cleanup
++        does not reap arbitrary children; a cgroup or child subreaper would need
++        broader per-run isolation. Keep this per-client snapshot and do not claim
++        to cover an already-reparented child.
++        """
 +        current = _snapshot_descendants(self._proc.pid)
 +        with self._descendants_lock:
 +            for child in current:
@@ -47,9 +74,10 @@ diff --git a/agent/transports/codex_app_server.py b/agent/transports/codex_app_s
              if self._proc.stdin and not self._proc.stdin.closed:
                  self._proc.stdin.close()
 diff --git a/agent/transports/codex_app_server_session.py b/agent/transports/codex_app_server_session.py
+index 3b255e8..9752605 100644
 --- a/agent/transports/codex_app_server_session.py
 +++ b/agent/transports/codex_app_server_session.py
-@@ -326,7 +326,12 @@
+@@ -326,7 +326,12 @@ class CodexAppServerSession:
          self._thread_id = None
  
      def request_interrupt(self) -> None:
@@ -63,19 +91,16 @@ diff --git a/agent/transports/codex_app_server_session.py b/agent/transports/cod
          self._interrupt_event.set()
  
      def request_steer(self, text: str) -> bool:
-diff --git a/agent/codex_runtime.py b/agent/codex_runtime.py
---- a/agent/codex_runtime.py
-+++ b/agent/codex_runtime.py
-@@ -820,8 +820,10 @@
-     interrupt = _consume_user_interrupt(agent, turn.interrupted)
-     # Wedged client (turn deadline blown, OAuth refresh died, subprocess exited): retire it. Post-tool
-     # silence alone no longer retires — it only logs a warning (#112928).
--    if getattr(turn, "should_retire", False):
--        logger.warning("codex app-server session retired (turn error: %s)", turn.error)
-+    if turn.interrupted or getattr(turn, "should_retire", False):
-+        if getattr(turn, "should_retire", False):
-+            logger.warning("codex app-server session retired (turn error: %s)", turn.error)
-+        # An interrupted turn must not leave a Codex session alive to own its children.
-         _close_codex_session(agent)
-     reply = _transform_codex_reply(agent, turn, turn_id)
-     # The binding is published only once the transcript it belongs to is durable, and never for a
+@@ -687,6 +692,12 @@ class CodexAppServerSession:
+         client = self._client
+         if client is None or self._thread_id is None or turn_id is None:
+             return
++        # Snapshot again at the wire boundary: a child may start after the
++        # request_interrupt() snapshot but before this request. The deadline path
++        # reaches here without an earlier request_interrupt() snapshot.
++        remember = getattr(client, "remember_descendants", None)
++        if callable(remember):
++            remember()
+         try:
+             client.request("turn/interrupt", {"threadId": self._thread_id, "turnId": turn_id}, timeout=5)
+         except CodexAppServerError as exc:
