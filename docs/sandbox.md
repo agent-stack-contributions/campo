@@ -1150,6 +1150,9 @@ The output names the version the sandbox is on. The commit you confirm replaces 
 `revision` in your YAML file for this run. If the file sets `revision`, set it to the
 same commit, or the next `sandbox apply` goes back.
 
+For the full procedure, what to do after a refusal and a rehearsal on a throwaway
+sandbox, read [Update a sandbox from its own merged work](sandbox-update.md).
+
 ### Troubleshoot a failed update
 
 Before Campo restores the snapshot, it saves diagnostics on the host and prints the

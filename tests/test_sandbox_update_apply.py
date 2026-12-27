@@ -54,7 +54,6 @@ def host(lab, monkeypatch):  # noqa: F811
     monkeypatch.setattr(runner_memory, "restore", lab.steps.runner)
     for name in (
         "validate_revision",
-        "shutdown_for_snapshot",
         "run",
         "boot",
         "resume",
@@ -62,6 +61,11 @@ def host(lab, monkeypatch):  # noqa: F811
         "urls",
     ):
         monkeypatch.setattr(lab.sandbox, name, getattr(lab.steps, name))
+    monkeypatch.setattr(
+        lifecycle,
+        "shutdown_for_snapshot",
+        lambda _lab: lab.steps.shutdown_for_snapshot(),
+    )
     monkeypatch.setattr(lab.sandbox, "instance_status", lambda: "Stopped")
     return lab
 
