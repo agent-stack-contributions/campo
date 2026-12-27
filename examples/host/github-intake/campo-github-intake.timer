@@ -1,0 +1,11 @@
+[Unit]
+Description=Check GitHub for approved issues
+
+[Timer]
+# No Persistent= or OnBootSec=: see TimerSpec in control_plane/systemd/units.py.
+OnActiveSec=1min
+OnUnitActiveSec=5min
+Unit=campo-github-intake.service
+
+[Install]
+WantedBy=timers.target
