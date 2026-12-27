@@ -1384,13 +1384,13 @@ runners are online. It uses 2 CPUs and 4 GiB by default (`actions.runner`) on a
 copy-on-write overlay of the sealed disk (up to 64 GiB virtual size).
 
 The Runner uses the size of its own VM, not the host. The default VM runs one
-`campo-offline` check at a time. With at least 2 CPUs and 6 GiB it runs two. With 3 CPUs
-and 8 GiB it runs three. These are estimates. Allow 2 GiB for Linux, Docker and the one
-`campo-lan` job that fetches source or posts results. Allow one CPU and 2 GiB per check,
-including up to 1 GiB for files in `/tmp`. Jobs have no CPU or memory limits. If they
-compete for memory, checks can slow down or fail. Set `actions.runner.capacity` to
-override the estimate. Start with two on an 8 GiB VM and measure peak memory before
-trying three.
+`campo-offline` check at a time. With at least 2 CPUs and 6 GiB (including 3 CPUs and
+8 GiB), the default runs two. These are estimates. Allow 2 GiB for Linux, Docker and the
+one `campo-lan` job that fetches source or posts results. Allow one CPU and 2 GiB per
+check, including up to 1 GiB for files in `/tmp`. Jobs have no CPU or memory limits. If
+they compete for memory, checks can slow down or fail. Set `actions.runner.capacity` to
+1, 2, or 3 to override the default. Measure peak memory under load at two before setting
+three.
 
 Each offline job has its own network stack with no outside access. Tests can reuse local
 ports. The check workflow names its Docker volume after the run (`campo-check-` followed

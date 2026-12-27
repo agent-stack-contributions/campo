@@ -72,11 +72,13 @@ def parse(value: object) -> dict[str, Any]:
 
 def offline_capacity(size: dict[str, int]) -> int:
     # Budget 2 GiB for Linux, Docker and the network job, then one CPU and
-    # 2 GiB per check (including up to 1 GiB for /tmp). These are estimates,
-    # not job limits. Measure peak memory under load before packing more in.
+    # 2 GiB per check (including up to 1 GiB for /tmp). Derived defaults cap
+    # at 2 because 3 CPUs / 8 GiB is live-verified at capacity 2 and jobs
+    # have no memory limits; operators who measure headroom can opt into 3
+    # with actions.runner.capacity.
     if "capacity" in size:
         return size["capacity"]
-    return max(1, min(size["cpus"], (size["memory_gib"] - 2) // 2))
+    return min(2, max(1, min(size["cpus"], (size["memory_gib"] - 2) // 2)))
 
 
 def docs_check(conf: dict[str, Any] | None) -> bool:

@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import tarfile
+import types
 from pathlib import Path
 from typing import Any, cast
 
@@ -109,7 +110,7 @@ def test_each_lane_runs_one_label_and_offline_has_no_network():
 
 @pytest.mark.parametrize(
     ("cpus", "memory", "expected"),
-    [(1, 2, 1), (2, 4, 1), (3, 5, 1), (3, 6, 2), (2, 8, 2), (3, 8, 3)],
+    [(1, 2, 1), (2, 4, 1), (3, 5, 1), (3, 6, 2), (2, 8, 2), (3, 8, 2)],
 )
 def test_capacity_uses_both_vm_limits_without_saving_a_default(cpus, memory, expected):
     size = {"cpus": cpus, "memory_gib": memory}
@@ -122,20 +123,6 @@ def test_capacity_uses_both_vm_limits_without_saving_a_default(cpus, memory, exp
 def test_capacity_requires_an_integer_from_one_to_three(value):
     with pytest.raises(ValueError, match=r"actions\.runner\.capacity"):
         actions.parse({"runner": {"capacity": value}})
-
-
-def test_override_reaches_only_the_offline_daemon():
-    size = {"cpus": 3, "memory_gib": 8, "capacity": 2}
-    saved = actions.parse({"runner": size})["runner"]
-    assert saved == size
-    images = {"tags": TAGS, "ids": IDS, "size": saved}
-    seed = runner_vm.seed_config(3000, RUNNERS, images, "f" * 64, None)
-    capacities = {
-        Path(item["path"]).stem: json.loads(item["content"])["runner"]["capacity"]
-        for item in seed["write_files"]
-        if item["path"].endswith(".yml")
-    }
-    assert capacities == {"campo-offline": 2, "campo-lan": 1}
 
 
 def test_every_job_sees_the_docs_check_switch():
@@ -454,3 +441,59 @@ def test_apply_retires_runner_vm_only_on_install_and_upgrade(
     with pytest.raises(Stop):
         lifecycle.apply(lab, tmp_path / "sandbox.yml")
     assert retired == ([(runner_dir, False)] if expected_retired else [])
+
+
+@pytest.mark.parametrize(
+    "cfg", [{"cpus": 3, "memory_gib": 8}, {"cpus": 3, "memory_gib": 8, "capacity": 3}]
+)
+def test_create_forwards_offline_capacity(monkeypatch, tmp_path, cfg):
+    for n in "ib":
+        (tmp_path / n).touch()
+    seen: dict[str, Any] = {}
+    orig, saved = Path.is_file, actions.parse({"runner": cfg})["runner"]
+    conf = {
+        "actions": {"repositories": ["d"], "runner": saved},
+        "ports": {"forgejo": 3000},
+    }
+    lab = cast(
+        Any,
+        types.SimpleNamespace(
+            repository_state=tmp_path,
+            instance_status=lambda: "Running",
+            read=lambda: conf,
+        ),
+    )
+    args = argparse.Namespace(
+        repository="d",
+        check_image_id=CHECK_ID,
+        base_image_id=BASE_ID,
+        images=tmp_path / "i",
+        runner_binary=tmp_path / "b",
+        disk=tmp_path / "d",
+    )
+    for k in ("payload", "wait_ready", "trigger_initial_check"):
+        monkeypatch.setattr(runner_vm, k, lambda *_: None)
+    monkeypatch.setattr(testenv, "require_kvm", lambda *_: None)
+    monkeypatch.setattr(testenv, "prepare_disk", lambda *_: "base")
+    monkeypatch.setattr(testenv, "network", lambda *_: [])
+    monkeypatch.setattr(testenv, "write_seed", lambda _t, _n, s, role: seen.update(s=s))
+    monkeypatch.setattr(testenv, "start_qemu", lambda _t, _n, **q: seen.update(q=q))
+    pin = {"version": "1", "sha256": "f" * 64}
+    monkeypatch.setattr(runner_vm, "runner_pin", lambda: pin)
+    monkeypatch.setattr(runner_vm, "check_image_id", lambda x: x)
+    monkeypatch.setattr(runner_vm, "image_tags", lambda *_: TAGS)
+    monkeypatch.setattr(runner_vm, "operation", lambda *_: "op")
+    monkeypatch.setattr(runner_vm, "enroll", lambda *_: {"runners": RUNNERS})
+    monkeypatch.setattr(runner_vm, "directory", lambda _: tmp_path / "vm")
+    monkeypatch.setattr(Path, "is_file", lambda s: s == Path("/usr/bin/nc") or orig(s))
+    runner_vm.create(lab, args)
+    caps = {
+        Path(f["path"]).stem: json.loads(f["content"])["runner"]["capacity"]
+        for f in seen["s"]["write_files"]
+        if f["path"].endswith(".yml")
+    }
+    assert (caps, seen["q"]["cpus"], seen["q"]["memory_gib"]) == (
+        {"campo-offline": cfg.get("capacity", 2), "campo-lan": 1},
+        3,
+        8,
+    )
