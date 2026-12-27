@@ -238,7 +238,7 @@ object, the capability and the fix. It checks:
   `runner create` started it. `runner create` writes that record before the VM starts,
   so doctor passes it when the recorded check image matches the pin and the VM runs. An
   unreadable running state prints `SKIP` instead of `PASS`. Doctor never probes the
-  sandbox's Docker host: the sandbox does not load the image there. It also checks that
+  sandbox's Docker host: the sandbox doesn't load the image there. It also checks that
   the Runner's Docker host isn't the workers' host. `CAMPO_RUNNER_DOCKER_HOST` overrides
   the recorded setup with a `docker -H` probe, and `CAMPO_WORKER_DOCKER_HOST` (or
   `DOCKER_HOST`) names the workers' host. When both name the same host, or the workers
