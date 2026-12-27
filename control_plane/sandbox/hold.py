@@ -89,6 +89,10 @@ def release_after_apply(lab: "Sandbox") -> BaseException | None:
     try:
         release(lab)
     except Exception as error:
+        # Print now: the caller raises only after restoring the Runner, and
+        # a failed restore would otherwise discard this error and its
+        # `sandbox recover` instruction.
+        print(error, flush=True)
         return error
     return None
 

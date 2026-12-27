@@ -122,3 +122,16 @@ def test_a_release_that_fails_keeps_the_record_and_names_recover(held):
     assert hold.record(held.sandbox).exists()
     # The failed release must not strand the Runner VM: restore still ran.
     held.steps.runner.assert_called_once()
+
+
+def test_a_release_and_restore_that_both_fail_still_name_recover(held, capsys):
+    held.steps.release.side_effect = subprocess.CalledProcessError(1, "release")
+    held.steps.runner.side_effect = RuntimeError("the Runner VM did not come back")
+
+    # The restore error wins, so the deferred release error is never raised;
+    # it must already have been printed.
+    with pytest.raises(RuntimeError, match="did not come back"):
+        run(held)
+
+    assert "sandbox recover fixture" in capsys.readouterr().out
+    assert hold.record(held.sandbox).exists()

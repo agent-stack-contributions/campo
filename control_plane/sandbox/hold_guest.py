@@ -19,7 +19,17 @@ from control_plane.sandbox.drain_guest_common import (
 DRAIN = "/api/instance/task-drain"
 # The host treats this exit code as "this Paperclip cannot keep a hold".
 NO_HOLD_EXIT = 3
-# A hold ends by itself after this long, until the snapshot removes the limit.
+# Two hours is the fallback for a hold that is never sealed: long enough
+# for the drain, Runner retirement and seal/snapshot steps that follow
+# `hold`, but finite, so a command that dies before `seal` (or a
+# non-snapshot update) does not leave new runs held indefinitely.
+# Shorter and the hold can expire before `seal`, letting new runs start
+# before the snapshot; longer and a dead command blocks new runs for
+# longer before the hold ends by itself. Before changing it, run
+# tests/test_sandbox_hold_guest.py and tests/test_sandbox_hold_update.py
+# -- they mock the guest/server, so also verify a real hold expiring (and
+# a sealed hold not expiring) on a VM, and update the "within two hours"
+# message in `hold` with it.
 HOLD_LIMIT_MS = 2 * 60 * 60 * 1000
 TIMER_PASSES = ("campo-delivery-reconcile.service", "campo-delivery-merge.service")
 
