@@ -105,7 +105,7 @@ class Paperclip:
     def call(
         self,
         path: str,
-        body: dict[str, str] | None = None,
+        body: dict[str, Any] | None = None,
         *,
         method: str | None = None,
     ) -> Any:
@@ -193,7 +193,7 @@ def _run_label(run: dict[str, Any]) -> dict[str, Any]:
 
 
 def _company_live_runs(
-    api: Paperclip, company: Any, *, best_effort: bool
+    api: Paperclip, company: Any, *, best_effort: bool, held: bool = False
 ) -> list[dict[str, Any]]:
     """Live runs for one company; stale queued runs are skipped."""
     if not isinstance(company, dict) or not company.get("id"):
@@ -206,6 +206,8 @@ def _company_live_runs(
     for run in runs:
         if not isinstance(run, dict):
             raise DrainError("Paperclip returned an invalid live run.")
+        if held and run.get("status") == "queued":
+            continue
         try:
             if _stale_queued_run(api, run):
                 continue
@@ -218,7 +220,7 @@ def _company_live_runs(
 
 
 def _collect_live_runs(
-    api: Paperclip, *, best_effort: bool = False
+    api: Paperclip, *, best_effort: bool = False, held: bool = False
 ) -> tuple[list[dict[str, Any]], bool]:
     """Collect live runs, returning ``(live, complete)``.
 
@@ -243,7 +245,9 @@ def _collect_live_runs(
     complete = True
     for company in companies:
         try:
-            live.extend(_company_live_runs(api, company, best_effort=best_effort))
+            live.extend(
+                _company_live_runs(api, company, best_effort=best_effort, held=held)
+            )
         except Exception as error:  # best_effort: skip this company only
             if not best_effort:
                 raise
@@ -253,16 +257,36 @@ def _collect_live_runs(
 
 
 def collect_live_runs(
-    api: Paperclip, *, best_effort: bool = False
+    api: Paperclip, *, best_effort: bool = False, held: bool = False
 ) -> list[dict[str, Any]]:
     """Return live runs, printing each one. Stale queued runs are skipped.
 
     With best_effort, an issue lookup that fails makes the run live rather
     than aborting the whole sweep: a restore must still cancel what it can.
     """
-    live, _complete = _collect_live_runs(api, best_effort=best_effort)
+    live, _complete = _collect_live_runs(api, best_effort=best_effort, held=held)
     return live
 
 
+def held_drain(api: Paperclip) -> dict[str, Any] | None:
+    """The drain status while a hold that survives a restart is on."""
+    try:
+        status = api.call("/api/instance/task-drain")
+    except Exception:  # no confirmed hold: queued runs keep counting
+        return None
+    if isinstance(status, dict) and status.get("draining") and status.get("saved"):
+        return status
+    return None
+
+
 def has_live_runs(api: Paperclip) -> bool:
-    return bool(collect_live_runs(api))
+    """Whether work is running. Under a confirmed hold queued runs never start.
+
+    ``live-runs`` returns at most 50 rows, newest first, so a long queue can
+    hide a running one: the drain's own counters must be zero too.
+    """
+    status = held_drain(api)
+    live = collect_live_runs(api, held=status is not None)
+    if status is None:
+        return bool(live)
+    return bool(live or status.get("activeRuns") or status.get("pendingWakes"))

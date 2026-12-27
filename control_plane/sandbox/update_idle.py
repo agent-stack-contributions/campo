@@ -18,24 +18,27 @@ def guest_payload() -> bytes:
     standard-library-only script.
     """
     here = Path(__file__).parent
-    common = (here / "drain_guest_common.py").read_text(encoding="utf-8")
-    main = (here / "drain_guest.py").read_text(encoding="utf-8")
-    stripped_lines: list[str] = []
+    parts = [
+        _without_local_imports((here / name).read_text(encoding="utf-8"))
+        for name in ("drain_guest_common.py", "hold_guest.py", "drain_guest.py")
+    ]
+    return "\n\n\n".join(part.rstrip() for part in parts).encode() + b"\n"
+
+
+def _without_local_imports(source: str) -> str:
+    kept: list[str] = []
     skipping = False
-    for line in main.splitlines(True):
-        if not skipping and line.startswith(
-            "from control_plane.sandbox.drain_guest_common import"
-        ):
+    for line in source.splitlines(True):
+        if not skipping and line.startswith("from control_plane.sandbox."):
             skipping = "(" in line
-            continue
-        if skipping:
+        elif skipping:
             skipping = line.strip() != ")"
-            continue
-        stripped_lines.append(line)
-    stripped = "".join(stripped_lines)
+        else:
+            kept.append(line)
+    stripped = "".join(kept)
     if "from control_plane" in stripped:
-        raise RuntimeError("drain_guest.py must import drain_guest_common")
-    return (common.rstrip() + "\n\n\n" + stripped).encode()
+        raise RuntimeError("Guest drain scripts may only import each other.")
+    return stripped
 
 
 def run_guest(

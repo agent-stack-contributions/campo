@@ -236,7 +236,11 @@ def test_delivery_service_execstart_flags_accepted_by_reconcile_cli(
     monkeypatch.setattr(
         reconcile,
         "paperclip_from_env",
-        lambda: lambda _path, _body=None, _method=None: [],
+        lambda: (
+            lambda path, _body=None, _method=None: (
+                {"draining": False} if path.endswith("/task-drain") else []
+            )
+        ),
     )
     monkeypatch.setattr(reconcile, "route_phase", lambda _pc, _t, _p: {})
     monkeypatch.setattr(reconcile, "roster_for", lambda _pc, _t, _p: None)

@@ -14,6 +14,7 @@ from control_plane.sandbox import (
     team,
     worker_runtime,
 )
+from control_plane.sandbox.held_runs import held_drain
 from control_plane.sandbox.services import Api, ApiError, docker
 
 
@@ -280,11 +281,18 @@ def active_runs(api: Api, company: str) -> list[Any]:
         return []
     if not isinstance(runs, list):
         raise RuntimeError(f"Paperclip live-runs for {company} did not return a list.")
+    queued = any(isinstance(r, dict) and r.get("status") == "queued" for r in runs)
+    held = held_drain(api) if queued else None
     active = []
     for run in runs:
+        if held and isinstance(run, dict) and run.get("status") == "queued":
+            continue
         if isinstance(run, dict) and _stale_queued_run(api, run):
             continue
         active.append(run)
+    # A long queue can hide a running run from the 50 newest live runs.
+    if held and not active and (held.get("activeRuns") or held.get("pendingWakes")):
+        active.append({"status": "running"})
     return active
 
 

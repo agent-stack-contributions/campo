@@ -15,6 +15,10 @@ The owner must approve the first public release.
 
 - Add [GitHub issue intake](docs/github-intake.md), a host timer script that creates a
   Paperclip task for each approved issue. It's off until the owner sets it up.
+- A sandbox update now holds new Paperclip runs from before the snapshot until it ends,
+  and both delivery timers skip their passes meanwhile. Queued work runs afterward. If
+  the command dies after the snapshot, agents stay idle until `campo sandbox recover`.
+  The update that installs this isn't itself protected.
 
 - `campo sandbox recover` and a failed update's restore now cancel live Paperclip runs
   and continue, instead of waiting for them or refusing when Paperclip doesn't answer.

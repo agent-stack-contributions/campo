@@ -43,6 +43,7 @@ from control_plane.sandbox import (
 from control_plane.sandbox.access_check import doctor_result
 from control_plane.sandbox.doctor_checks import (
     disk_results,
+    hold_results,
     network_results,
     run_timeout_results,
 )
@@ -419,7 +420,7 @@ def collect(
                     "Protect main in the repository settings.",
                 )
             )
-    results += run_timeout_results(agents)
+    results += hold_results(paperclip) + run_timeout_results(agents)
     results += model_results(directory, agents)
     results += tool_results(directory, agents, tool_names)
     results += review_gate_results(

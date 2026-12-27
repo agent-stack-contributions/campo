@@ -15,7 +15,7 @@ from typing import Any, NamedTuple
 
 import pytest
 
-from control_plane.sandbox import cache, install, preflight
+from control_plane.sandbox import cache, hold, install, preflight
 
 #: The real apply preflight, for tests that request the `real_preflight` fixture.
 REAL_PREFLIGHT = preflight.require
@@ -33,6 +33,18 @@ def _skip_host_preflight(request, monkeypatch):
     # VM, so the host checks are replaced unless a test asks for them.
     if "real_preflight" not in request.fixturenames:
         monkeypatch.setattr(preflight, "require", lambda *_args, **_kwargs: None)
+
+
+@pytest.fixture
+def real_hold():
+    """Keep the hold on new runs in `lifecycle.apply` for this test."""
+
+
+@pytest.fixture(autouse=True)
+def _skip_hold(request, monkeypatch):
+    # Apply tests drive a fake VM with no Paperclip server to hold runs in.
+    if "real_hold" not in request.fixturenames:
+        monkeypatch.setattr(hold, "begin", lambda _lab: False)
 
 
 @pytest.fixture

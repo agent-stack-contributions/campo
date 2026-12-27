@@ -43,6 +43,7 @@ from control_plane.clients.paperclip import paperclip_from_env as paperclip_from
 from control_plane.delivery import (
     board,
     heads,
+    hold,
     landing,
     merge,
     pool,
@@ -469,6 +470,7 @@ def main() -> None:
         args.git_provider, args.git_url, token_file=args.git_token_file
     )
     paperclip = paperclip_from_env()
+    hold.exit_if_held(paperclip)
     routed = route_phase(paperclip, target, args.routing)
     try:
         target = replace(target, roster=roster_for(paperclip, target, args.routing))
