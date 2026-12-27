@@ -67,8 +67,9 @@ def grant(
         "Bearer "
         + access.read_secret(str(directory.parent / "paperclip-lead-key")).decode()
     )
-    identity = lead.object("/api/agents/me")
+    # Wait for Paperclip before the first lead lookup on a vault apply.
     owner = owner or team.paperclip_owner(directory, policy)
+    identity = lead.object("/api/agents/me")
     agent = owner.object("/api/agents/" + access.uuid(identity["id"]))
     project = owner.object("/api/projects/" + access.uuid(policy["projectId"]))
     if (

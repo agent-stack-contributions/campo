@@ -1090,6 +1090,11 @@ Apply the same file to the same sandbox name.
 ./campo sandbox apply work "$HOME/.config/campo/sandboxes/work.yml"
 ```
 
+After a VM restart, Campo waits for Paperclip to pass its health check before it signs
+in to apply model or vault changes. If you see `Timed out waiting for Paperclip health`
+after about three minutes, new runs stay on hold. Check Paperclip. When the health check
+passes, run the same command again.
+
 Campo reuses inputs when the pins match. If it needs new dependencies, it builds them in
 a temporary Lima VM with internet access. The work VM keeps its network settings and
 never sends its projects or credentials to the builder. The first update takes longer
