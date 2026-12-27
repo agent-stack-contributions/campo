@@ -87,7 +87,7 @@ process.stdout.write(JSON.stringify(results));
         env={"PATH": os.environ.get("PATH", "")},
     )
     assert proc.returncode == 0, proc.stderr
-    return json.loads(proc.stdout)
+    return list(json.loads(proc.stdout))
 
 
 def test_requested_permission_schema_is_report_only_by_default() -> None:
@@ -107,7 +107,7 @@ def test_requested_permission_schema_is_report_only_by_default() -> None:
 def test_restricted_and_undeclared_values_warn_without_refusing_by_default(
     tmp_path: Path,
 ) -> None:
-    cases = [
+    cases: list[dict[str, object]] = [
         {"value": "read-only", "refusalEnabled": False},
         {"value": "workspace-write", "refusalEnabled": False},
         {"value": None, "refusalEnabled": False},
@@ -127,7 +127,7 @@ def test_restricted_and_undeclared_values_warn_without_refusing_by_default(
 
 
 def test_opt_in_returns_before_the_next_provider_request(tmp_path: Path) -> None:
-    cases = [
+    cases: list[dict[str, object]] = [
         {"value": "read-only", "refusalEnabled": True},
         {"value": "workspace-write", "refusalEnabled": True},
         {"value": None, "refusalEnabled": True},
