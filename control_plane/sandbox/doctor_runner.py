@@ -132,20 +132,6 @@ def check_image_results(
         return _probe(image, inspect, docker_host)
     if runner_record is not None:
         return _recorded_results(image, runner_record, runner_running)
-    if not docker_host:
-        return [
-            Result(
-                "check-environment",
-                "check image",
-                True,
-                "the Runner VM's Docker host is not known to doctor, so the "
-                "check image on the Runner VM is unchecked",
-                "Create the Runner VM with `campo sandbox runner create`, or "
-                "set CAMPO_RUNNER_DOCKER_HOST to a reachable Docker daemon.",
-                skipped=True,
-            )
-        ]
-
     return [
         Result(
             "check-environment",

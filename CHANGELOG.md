@@ -5,9 +5,9 @@
 The owner must approve the first public release.
 
 - Check the pinned check image on the Runner VM in `campo sandbox doctor`, using the
-  setup recorded when the Runner VM was created instead of probing the sandbox's
-  Docker host, where the image is not loaded and a healthy Runner reported as not
-  reachable.
+  setup recorded by `runner create` for the Runner VM instead of probing the sandbox's
+  Docker host, because the sandbox does not load the image there and probing it made a
+  healthy Runner look unreachable.
 
 - **Breaking:** the `reporting-line` Paperclip image refuses every `hermes_local` run
   and connection test. Move agents to `hermes_gateway` with the

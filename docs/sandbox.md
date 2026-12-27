@@ -232,19 +232,18 @@ object, the capability and the fix. It checks:
   assignment or the sandbox default. A missing catalog entry or a profile that differs
   from the expected model fails the check.
 - Check-environment readiness: when `config/catalog/check-image.yml` exists in the
-  revision, doctor verifies the pinned check image on the Runner VM (when the pin
-  file is absent, doctor prints `SKIP` with a fix line instead of `PASS`). The
-  Runner VM has no inbound Docker path, so doctor finds it from the setup recorded
-  when `runner create` started it. That record is written before the VM starts,
-  so doctor passes it when the recorded check image matches the pin and the
-  VM is confirmed running. An unreadable running state prints `SKIP` instead
-  of `PASS`. Doctor never probes the sandbox's Docker host, where
-  the image is not loaded. It also checks that the Runner's Docker host isn't the
-  workers' host. `CAMPO_RUNNER_DOCKER_HOST` overrides the recorded setup with a
-  `docker -H` probe, and `CAMPO_WORKER_DOCKER_HOST` (or `DOCKER_HOST`) names the
-  workers' host. When both name the same host, or the workers use the default
-  socket the Runner also uses, doctor fails. When neither a recorded Runner VM
-  nor `CAMPO_RUNNER_DOCKER_HOST` is available, doctor prints `SKIP` with a fix
+  revision, doctor verifies the pinned check image on the Runner VM (when the pin file
+  is absent, doctor prints `SKIP` with a fix line instead of `PASS`). The Runner VM has
+  no inbound Docker path, so doctor finds it from the setup recorded when
+  `runner create` started it. `runner create` writes that record before the VM starts,
+  so doctor passes it when the recorded check image matches the pin and the VM runs. An
+  unreadable running state prints `SKIP` instead of `PASS`. Doctor never probes the
+  sandbox's Docker host: the sandbox does not load the image there. It also checks that
+  the Runner's Docker host isn't the workers' host. `CAMPO_RUNNER_DOCKER_HOST` overrides
+  the recorded setup with a `docker -H` probe, and `CAMPO_WORKER_DOCKER_HOST` (or
+  `DOCKER_HOST`) names the workers' host. When both name the same host, or the workers
+  use the default socket the Runner also uses, doctor fails. When neither a recorded
+  Runner VM nor `CAMPO_RUNNER_DOCKER_HOST` is available, doctor prints `SKIP` with a fix
   line instead of a `PASS`. A skip doesn't fail the run.
 - The delivery reconciler, when the sandbox's `delivery:` block enables it: doctor
   verifies `campo-delivery-reconcile.timer` is active and
