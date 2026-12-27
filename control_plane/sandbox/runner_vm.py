@@ -120,8 +120,7 @@ def registry_environment(proxy: dict[str, Any] | None) -> dict[str, str]:
 def runner_config(
     forge_port: int,
     runner: dict[str, Any],
-    tags: dict[str, str],
-    docs: bool = True,
+    images: dict[str, Any],
     proxy: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """forgejo-runner v13 config for one lane: one connection with one label.
@@ -130,12 +129,16 @@ def runner_config(
     offline lane gets no network at all, the LAN lane a per-job bridge.
     """
     label = runner["label"]
+    tags, docs = images["tags"], images.get("docs", True)
+    size = images.get("size", actions.DEFAULT_RUNNER)
     registries = registry_environment(proxy) if label == "campo-lan" else {}
     return {
         "log": {"level": "info", "job_level": "info"},
         "runner": {
             "file": f"{INSTALL}/{label}.state",
-            "capacity": 1,
+            "capacity": actions.offline_capacity(size)
+            if label == "campo-offline"
+            else 1,
             "timeout": JOB_TIMEOUT,
             "shutdown_timeout": "30s",
             "envs": {actions.DOCS_SWITCH: "on" if docs else "off"} | registries,
@@ -212,8 +215,8 @@ def seed_config(
     pin: str,
     proxy: dict[str, Any] | None,
 ) -> dict[str, Any]:
-    """The Runner VM's whole configuration: images has lane tags, IDs and "docs"."""
-    tags, ids, docs = images["tags"], images["ids"], images.get("docs", True)
+    """The Runner VM's whole configuration: images includes tags, IDs and job settings."""
+    tags, ids = images["tags"], images["ids"]
     files = [
         {
             "path": f"{INSTALL}/{r['label']}.{ext}",
@@ -224,7 +227,7 @@ def seed_config(
         for ext, body in (
             (
                 "yml",
-                json.dumps(runner_config(forge_port, r, tags, docs, proxy), indent=2),
+                json.dumps(runner_config(forge_port, r, images, proxy), indent=2),
             ),
             ("token", r["token"]),
         )
@@ -319,7 +322,7 @@ def create(lab: "Sandbox", args: argparse.Namespace) -> None:
         actions.docs_check(config.get("actions")),
     )
     tags = image_tags(images, ids)
-    lanes = {"tags": tags, "ids": ids, "docs": docs}
+    lanes = {"tags": tags, "ids": ids, "docs": docs, "size": size}
     if not Path("/usr/bin/nc").is_file():
         raise RuntimeError("Install netcat-openbsd on the host to relay Forgejo.")
     target = directory(lab)
