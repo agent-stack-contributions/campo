@@ -4,7 +4,7 @@ Checks run in the separate Runner VM, whose Docker daemon loads the pinned
 image at boot, so probing the sandbox's own Docker host reports a healthy
 Runner as missing. The Runner VM has no inbound path, so doctor cannot probe
 its daemon directly: it verifies the Runner setup the host recorded when the
-VM was created (`runner_vm.recorded_setup`, passed in by `Sandbox.doctor`),
+VM was created (`runner_doctor.recorded_setup`, passed in by `Sandbox.doctor`),
 which the boot script only reaches after loading and inspecting the image.
 An explicit `docker_host` (CAMPO_RUNNER_DOCKER_HOST) still probes with
 `docker -H` for operators who expose a daemon; with neither a host nor a

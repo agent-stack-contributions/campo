@@ -13,7 +13,7 @@ from control_plane.sandbox import (
     access,
     approvals,
     compute,
-    doctor_resources,
+    doctor_host,
     experiments,
     file_checks,
     install_time,
@@ -130,34 +130,7 @@ class Sandbox(SandboxVM):
             return False
 
     def doctor(self) -> None:
-        """Run the read-only checks in the guest. Its report streams to the terminal."""
-        if self.instance_status() != "Running":
-            raise RuntimeError("Start the sandbox before running doctor.")
-        config = self.read()
-        source = self.source(config)
-        if not self.supports_doctor(source):
-            raise RuntimeError(
-                "This sandbox's Campo revision has no doctor. Upgrade it."
-            )
-        request: dict[str, Any] = {}
-        if config.get("project_tools"):
-            if not self._supports(source, "doctor_tools"):
-                raise RuntimeError("Upgrade Campo to run hosted tool checks in doctor.")
-            request["tool_names"] = sorted(config["project_tools"])
-        if config.get("delivery"):
-            request["delivery"] = config["delivery"]
-        if config.get("files"):
-            request["files"] = vault.applied_files(config)
-        if (host_resources := doctor_resources.read_host_cgroup()) is not None:
-            request["host_resources"] = host_resources
-        if (runner := runner_vm.doctor_request(self)) is not None:
-            request["runner"] = runner
-        self._show_recovery(source, config)
-        try:
-            self.guest(*entrypoint(source, "doctor"), data=json.dumps(request).encode())
-        except subprocess.CalledProcessError as error:
-            # The guest has already printed which checks failed and how to fix them.
-            raise SystemExit(error.returncode) from None
+        doctor_host.run(self)
 
     def show_files(self) -> None:
         """Print every folder shared with this sandbox. Nothing is mounted."""

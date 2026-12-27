@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from control_plane.sandbox import doctor, doctor_runner, runner_vm
+from control_plane.sandbox import doctor, doctor_runner, runner_doctor, runner_vm
 
 IMAGE = "sha256:abc"
 OTHER = "sha256:other"
@@ -110,7 +110,7 @@ def test_recorded_setup_reads_environment_json(tmp_path):
     (target / "environment.json").write_text(
         json.dumps({"role": "runner", "images": {"campo-offline": IMAGE}})
     )
-    assert runner_vm.recorded_setup(lab)["images"] == {"campo-offline": IMAGE}
+    assert runner_doctor.recorded_setup(lab)["images"] == {"campo-offline": IMAGE}
 
 
 @pytest.mark.parametrize("value", [None, {"role": "test"}, "not json"])
@@ -122,7 +122,7 @@ def test_recorded_setup_is_none_without_a_runner_record(tmp_path, value):
         (target / "environment.json").write_text(
             value if isinstance(value, str) else json.dumps(value)
         )
-    assert runner_vm.recorded_setup(lab) is None
+    assert runner_doctor.recorded_setup(lab) is None
 
 
 def test_doctor_request_forwards_images_and_running(tmp_path, monkeypatch):
@@ -132,14 +132,16 @@ def test_doctor_request_forwards_images_and_running(tmp_path, monkeypatch):
     (target / "environment.json").write_text(
         json.dumps({"role": "runner", "images": {"campo-offline": IMAGE}, "tags": {}})
     )
-    monkeypatch.setattr(runner_vm.testenv, "service_state", lambda *_a, **_k: "active")
-    request = runner_vm.doctor_request(lab)
+    monkeypatch.setattr(
+        runner_doctor.testenv, "service_state", lambda *_a, **_k: "active"
+    )
+    request = runner_doctor.doctor_request(lab)
     assert request["running"] is True
     assert request["record"]["images"]["campo-offline"] == IMAGE
 
 
 def test_doctor_request_is_none_without_a_record(tmp_path):
-    assert runner_vm.doctor_request(fake_lab(tmp_path)) is None
+    assert runner_doctor.doctor_request(fake_lab(tmp_path)) is None
 
 
 def test_pinned_image_reads_the_pin(tmp_path):
@@ -174,7 +176,7 @@ def test_instance_doctor_forwards_the_recorded_runner_setup(monkeypatch):
             return b""
 
     monkeypatch.setattr(
-        runner_vm,
+        runner_doctor,
         "doctor_request",
         lambda lab: {"record": {"images": {"campo-offline": IMAGE}}, "running": True},
     )
