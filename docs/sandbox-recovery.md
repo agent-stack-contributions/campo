@@ -16,7 +16,7 @@ During install and upgrade, Docker Compose waits for the managed services to pas
 checks. Snapshot recovery starts the saved containers directly. Campo gives Paperclip up
 to five minutes to answer through the host port before recovery fails.
 
-## New runs are held during an update
+## Updates hold new runs
 
 From before the snapshot until the update ends, Paperclip starts no new run. Work that
 arrives waits and runs afterward, and both delivery timers in the sandbox skip their
@@ -24,8 +24,10 @@ passes. Updates without a snapshot, such as a model change, hold new runs too.
 
 - If Campo refuses the update, or the update fails and Campo restores the snapshot, the
   hold ends with it.
-- If the command dies before the snapshot, or during an update without one, the hold
-  ends by itself after two hours.
+- If the command dies before Campo seals the hold, or during an update without a
+  snapshot, the hold ends by itself after two hours.
+- If the command dies after Campo seals the hold but before the snapshot completes, run
+  `./campo sandbox recover <name>` to end the hold. `doctor` reports the hold.
 - If it dies after the snapshot, or you used `--keep-failed`, agents stay idle until
   `./campo sandbox recover <name>` succeeds. `doctor` reports the hold.
 - A restore discards everything written in the sandbox since the snapshot. It can't undo
