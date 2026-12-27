@@ -62,7 +62,7 @@ for label in ("run-a", "run-b"):
 agents = [Agent("run-a"), Agent("run-b")]
 threads = []
 errors = []
-handles = []
+handles = {}
 
 
 def run(agent):
@@ -93,34 +93,52 @@ def wait_for(path, timeout=10):
     raise AssertionError("missing " + str(path))
 
 
+def alive(handle):
+    try:
+        return handle.is_running() and handle.status() != psutil.STATUS_ZOMBIE
+    except psutil.Error:
+        return False
+
+
+def wait_gone(handle, timeout=8):
+    deadline = time.time() + timeout
+    while time.time() < deadline and alive(handle):
+        time.sleep(0.05)
+    assert not alive(handle), f"process {handle.pid} survived"
+
+
 try:
     pids = {}
+    handles = {}
     for label in ("run-a", "run-b"):
         markers = ROOT / label / "markers"
         pids[label] = {
             "root": wait_for(markers / "root.pid"),
             "child": wait_for(markers / "child.pid"),
+            "detached": wait_for(markers / "detached.pid"),
         }
-        deadline = time.time() + 10
-        while time.time() < deadline and not (markers / "child.active").exists():
-            time.sleep(0.05)
-        assert (markers / "child.active").exists(), "child did not start"
-        handles.extend(psutil.Process(pids[label][key]) for key in ("root", "child"))
+        for kind in ("child", "detached"):
+            deadline = time.time() + 10
+            while time.time() < deadline and not (markers / f"{kind}.active").exists():
+                time.sleep(0.05)
+            assert (markers / f"{kind}.active").exists(), f"{kind} did not start"
+        handles[label] = {key: psutil.Process(pid) for key, pid in pids[label].items()}
+
     agents[0]._interrupt_requested = True
     agents[0]._codex_session.request_interrupt()
     threads[0].join(15)
     assert not threads[0].is_alive(), "stopped turn did not return"
-    deadline = time.time() + 8
-    while time.time() < deadline and handles[1].is_running():
-        time.sleep(0.05)
-    assert not handles[1].is_running(), "stopped run child survived"
+    for kind in ("child", "detached"):
+        wait_gone(handles["run-a"][kind])
+        assert not alive(handles["run-a"][kind]), f"stopped run {kind} child survived"
     active_a = ROOT / "run-a" / "markers" / "child.active"
     count_a = len(active_a.read_text().splitlines())
     time.sleep(0.4)
     assert len(active_a.read_text().splitlines()) == count_a, (
         "stopped run child kept writing"
     )
-    assert handles[3].is_running(), "other run child was killed"
+    assert alive(handles["run-b"]["child"]), "other run child was killed"
+    assert alive(handles["run-b"]["detached"]), "other run detached child was killed"
     active_b = ROOT / "run-b" / "markers" / "child.active"
     count_b = len(active_b.read_text().splitlines())
     time.sleep(0.4)
@@ -130,7 +148,13 @@ try:
     assert not errors, errors
     print(
         json.dumps(
-            {"stopped_child_gone": True, "other_child_alive": True, "errors": errors}
+            {
+                "stopped_child_gone": True,
+                "stopped_detached_child_gone": True,
+                "other_child_alive": True,
+                "other_detached_child_alive": True,
+                "errors": errors,
+            }
         )
     )
 finally:
@@ -141,8 +165,10 @@ finally:
                 session.close()
     for thread in threads:
         thread.join(2)
-    for handle in handles:
-        with contextlib.suppress(psutil.Error):
-            if handle.is_running():
-                handle.kill()
-    psutil.wait_procs(handles, timeout=2)
+    for group in handles.values():
+        for handle in group.values():
+            with contextlib.suppress(psutil.Error):
+                if handle.is_running():
+                    handle.kill()
+    all_handles = [handle for group in handles.values() for handle in group.values()]
+    psutil.wait_procs(all_handles, timeout=2)

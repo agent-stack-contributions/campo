@@ -18,10 +18,69 @@ index 1411637..d3c228f 100644
      reply = _transform_codex_reply(agent, turn, turn_id)
      # The binding is published only once the transcript it belongs to is durable, and never for a
 diff --git a/agent/transports/codex_app_server.py b/agent/transports/codex_app_server.py
-index 5c22aae..43e82d5 100644
+index 5c22aae..1fc5c5a 100644
 --- a/agent/transports/codex_app_server.py
 +++ b/agent/transports/codex_app_server.py
-@@ -148,6 +148,9 @@ class CodexAppServerClient:
+@@ -12,6 +12,7 @@ import json
+ import os
+ import queue
+ import re
++import secrets
+ import subprocess
+ import threading
+ from dataclasses import dataclass
+@@ -80,6 +81,40 @@ def _reap_snapshotted(descendants: list[Any]) -> None:
+             child.kill()
+
+
++_CODEX_SESSION_MARKER_ENV = "HERMES_CODEX_SESSION_MARKER"
++
++
++def _marked_processes(marker: str) -> list[Any]:
++    # Find inherited session identities, including children already reparented to PID 1.
++    # Match a complete environment entry and never signal our own Hermes process.
++    # This is cleanup, not a security boundary: environment-clearing processes escape.
++    # Codex native interrupt cleanup, a cgroup, and a child subreaper were considered
++    # alternatives; none supplies this per-session identity in the current runtime.
++    if not marker:
++        return []
++    try:
++        import psutil
++    except Exception:
++        return []
++    expected = f"{_CODEX_SESSION_MARKER_ENV}={marker}".encode()
++    marked = []
++    for process in psutil.process_iter():
++        try:
++            if process.pid == os.getpid():
++                continue
++            with open(f"/proc/{process.pid}/environ", "rb") as stream:
++                entries = stream.read().split(b"\0")
++            if expected in entries:
++                marked.append(process)
++        except (OSError, psutil.Error):
++            continue
++    return marked
++
++
++def _reap_marked(marker: str) -> None:
++    _reap_snapshotted(_marked_processes(marker))
++
++
+ class CodexAppServerClient:
+     """Minimal synchronous JSON-RPC 2.0 client for ``codex app-server`` over stdio.
+
+@@ -137,6 +172,9 @@ class CodexAppServerClient:
+             ]
+         # Codex emits tracing to stderr; default WARN keeps it quiet for users.
+         spawn_env.setdefault("RUST_LOG", "warn")
++        # A random per-session identity survives reparenting and separates concurrent runs.
++        self._session_marker = secrets.token_hex(32)
++        spawn_env[_CODEX_SESSION_MARKER_ENV] = self._session_marker
+
+         # Hide the console the codex child would otherwise flash on Windows (#56747).
+         # Hide-only — stdio pipes stay intact for the app-server wire.
+@@ -148,6 +186,9 @@ class CodexAppServerClient:
              bufsize=0, env=spawn_env, creationflags=windows_hide_flags(),
          )
          self._next_id = 1
@@ -31,19 +90,14 @@ index 5c22aae..43e82d5 100644
          self._pending: dict[int, queue.Queue] = {}  # request id -> single-slot reply queue
          self._pending_lock = threading.Lock()
          self._notifications: queue.Queue = queue.Queue()
-@@ -178,18 +181,38 @@ class CodexAppServerClient:
+@@ -178,18 +219,35 @@ class CodexAppServerClient:
          self._initialized = True
          return result
- 
+
 +    def remember_descendants(self) -> None:
-+        """Remember current descendants before Codex can reparent them.
-+
-+        This parent walk cannot find a child that is already reparented, such as
-+        one left by ``sh -c 'setsid sleep 300 &'``. Codex's own interrupt cleanup
-+        does not reap arbitrary children; a cgroup or child subreaper would need
-+        broader per-run isolation. Keep this per-client snapshot and do not claim
-+        to cover an already-reparented child.
-+        """
++        # close() also sweeps the random session marker, which covers an
++        # already-reparented child that inherited the environment. A process that
++        # deliberately clears its environment escapes; this is cleanup, not isolation.
 +        current = _snapshot_descendants(self._proc.pid)
 +        with self._descendants_lock:
 +            for child in current:
@@ -56,13 +110,15 @@ index 5c22aae..43e82d5 100644
 +
      def close(self, timeout: float = 3.0) -> None:
          """Close stdin and wait for the subprocess TREE to exit, escalating to kill.
- 
+
          Codex app-server owns stdio MCP descendants that may sit in their own process
          groups (``setsid``). Once the root exits they reparent and a parent walk can no
 -        longer find them, so descendants are snapshotted BEFORE the root is retired and
 -        the proven identities (PID + create time) are swept afterwards."""
 +        longer find them, so descendants are saved before an interrupt and before the
-+        root is retired. The proven identities (PID + create time) are swept afterwards.
++        root is retired. Proven identities and processes carrying this session's random
++        marker are swept afterwards. The marker covers already-reparented children;
++        environment-clearing processes escape. This is cleanup, not a security boundary.
 +        """
          if self._closed:
              return
@@ -73,6 +129,18 @@ index 5c22aae..43e82d5 100644
          with contextlib.suppress(Exception):
              if self._proc.stdin and not self._proc.stdin.closed:
                  self._proc.stdin.close()
+@@ -201,7 +259,10 @@ class CodexAppServerClient:
+                 kill_process_tree(self._proc.pid)
+                 self._proc.wait(timeout=1.0)
+         finally:
+-            _reap_snapshotted(descendants)
++            with contextlib.suppress(Exception):
++                _reap_snapshotted(descendants)
++            with contextlib.suppress(Exception):
++                _reap_marked(self._session_marker)
+
+     def _fail_pending_requests(self, reason: str) -> None:
+         """Unblock every thread currently sitting in request() instead of
 diff --git a/agent/transports/codex_app_server_session.py b/agent/transports/codex_app_server_session.py
 index 3b255e8..9752605 100644
 --- a/agent/transports/codex_app_server_session.py

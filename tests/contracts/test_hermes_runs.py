@@ -180,7 +180,9 @@ def test_codex_stop_kills_only_stopped_run_process_tree(
     assert result.returncode == 0, result.stderr
     payload = json.loads(result.stdout)
     assert payload["stopped_child_gone"] is True
+    assert payload["stopped_detached_child_gone"] is True
     assert payload["other_child_alive"] is True
+    assert payload["other_detached_child_alive"] is True
     assert payload["errors"] == []
 
 
