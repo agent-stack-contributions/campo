@@ -7,6 +7,30 @@ The owner must approve the first public release.
 - Install the two Ansible collections Campo uses from their GitHub repositories, pinned
   to commits. Before, setting up Campo and every pull request check failed whenever
   Ansible Galaxy was down.
+- Check the pinned check image on the Runner VM in `campo sandbox doctor`, using the
+  setup recorded by `runner create` for the Runner VM instead of probing the sandbox's
+  Docker host, because the sandbox doesn't load the image there and probing it made a
+  healthy Runner look unreachable.
+
+- **Breaking:** the `reporting-line` Paperclip image refuses every `hermes_local` run
+  and connection test. Move agents to `hermes_gateway` with the
+  [migration note](docs/hermes-local-migration.md).
+
+- Add [GitHub issue intake](docs/github-intake.md), a host timer script that creates a
+  Paperclip task for each approved issue. It's off until the owner sets it up.
+- A sandbox update now holds new Paperclip runs from before the snapshot until it ends,
+  and both delivery timers skip their passes meanwhile. Queued work runs afterward. If
+  the command dies after the snapshot, agents stay idle until `campo sandbox recover`.
+  The update that installs this isn't itself protected.
+
+- `campo sandbox recover` and a failed update's restore now cancel live Paperclip runs
+  and continue, instead of waiting for them or refusing when Paperclip doesn't answer.
+  They wait at most a minute for cancelled runs to stop, then apply the snapshot anyway.
+  The restore still discards work written since the snapshot.
+
+- Add `campo sandbox update NAME FILE`. It shows what applying the sandbox's merged
+  Campo work would change, and refuses when a protected file differs from the host
+  checkout. It applies the commit after you type its full ID.
 - Send the configured HTTPS `paperclip.public_url` as the `Origin` header and replay
   Paperclip's `Secure` session cookie on loopback HTTP (`127.0.0.1`, `localhost`, `::1`)
   when `campo host apply`, `campo host doctor`, and the PR review sync timer sign in as
@@ -30,6 +54,10 @@ The owner must approve the first public release.
   and the update stopped because it needs idle agents to change model settings.
 - The Runner VM cleans up processes that tests leave behind. Before, a long
   `campo/check` could reach the process limit and fail its last tests.
+- A Paperclip task drain, which holds new agent runs, now survives a Paperclip restart.
+  Before, a restart ended it without notice. Work that arrives during the hold starts
+  when the hold ends, and so does the recovery that Paperclip does at startup. This
+  needs the next Paperclip image. `campo sandbox apply` doesn't use the hold yet.
 - Close gaps in the Paperclip changes that the Campo image adds:
   - An agent can no longer read documents through a task link that it made itself.
     Before, it could name any task in its project as a blocker and read its documents,
@@ -60,10 +88,11 @@ The owner must approve the first public release.
   (defaults to `false`, fail closed) so private GitHub access works without putting raw
   tokens in container environment variables.
 
-- Automatically provision two isolated dynamic hiring slots on container-mode connected
-  hosts with subpath volumes, per-slot `0600` Dashboard tokens, HAProxy `Host` header
-  rewriting for Hermes Dashboard, internal TLS routes, and `hire-policy.json` mounted
-  into Paperclip (set `hiring.enabled: false` to opt out).
+- Add optional dynamic hiring slots on container-mode connected hosts. They're off by
+  default because Paperclip rejects the generated `hire-policy.json`, so hiring through
+  them doesn't work yet. `hiring.enabled: true` provisions two isolated slots. If your
+  host already started slots and you don't turn hiring on, stop them after the next
+  `apply` with `docker compose -f <state_dir>/hire/compose.yaml down`.
 - Automatically provision a private per-deployment CA and internal `nginx` TLS proxy
   (`hermes-tls-proxy`, with no published host ports) on container-mode connected hosts.
   Configure Paperclip with `NODE_EXTRA_CA_CERTS` so managed `hermes_gateway` agents
@@ -149,6 +178,13 @@ The owner must approve the first public release.
 - Correct a teammate's model on every `campo sandbox apply` when it differs from the one
   Paperclip records. Before, this needed a change to the model settings, and one
   teammate that wasn't ready stopped the update for all others.
+- Let `campo sandbox repo sync` join rewritten history. When work merged in the sandbox
+  comes back as new commits, it lists the sandbox changes the new content lacks and
+  proposes a commit with both histories as parents. It never forces `main`.
+- Create the Runner VM again at the end of `campo sandbox apply`, from the inputs of
+  your last `runner create`. A release apply now stops before it removes a Runner VM
+  that it can't create again. If your Runner VM predates this change, run
+  `runner create` once before the next release apply.
 - Show agents whether their own Zulip reports arrived. When an agent reads its own task
   comments, Paperclip adds `chatDelivery` with the status, message ID and link. Before,
   agents couldn't check this and left tasks blocked. Other agents don't see it.
@@ -169,6 +205,10 @@ The owner must approve the first public release.
 - Park idle managed Hermes workers by default when approvals are off. Keep 2, 4 or 6
   workers warm based on VM memory. Set `worker_parking.enabled` to `false` and run
   `campo sandbox apply` before you downgrade Campo or Paperclip.
+- Park idle workers of paused agents too, without using a place in the warm pool.
+  Before, they kept running and using memory during the whole pause.
+- Park idle workers whose wake-up requests are all still waiting. Before, a request that
+  never started a turn kept its worker running for good.
 - Fix `campo sandbox apply` for sandboxes with parked workers. Before, the update
   stopped with `store-1 exited (0)` and Campo restored the previous sandbox.
 - Start a sandbox worker's Dashboard when Campo needs it to change a profile, and stop

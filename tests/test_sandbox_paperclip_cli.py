@@ -9,7 +9,7 @@ import pytest
 from control_plane.sandbox import bundle, paperclip_cli
 
 
-def test_staging_makes_the_extracted_cli_traversable(tmp_path):
+def test_staging_makes_the_extracted_cli_traversable(tmp_path, monkeypatch):
     source = tmp_path / "source"
     cli = source / "node_modules/.bin/paperclipai"
     skill = source / "skills/paperclip/SKILL.md"
@@ -22,6 +22,8 @@ def test_staging_makes_the_extracted_cli_traversable(tmp_path):
     with tarfile.open(tmp_path / "inputs.tar", "w") as archive:
         archive.add(source, arcname=paperclip_cli.NAME)
     inputs = tmp_path / "inputs"
+    # This test checks modes, not disk space; CI has a 1 GiB /tmp.
+    monkeypatch.setattr(bundle, "check_free_space", lambda *_args: None)
     original_umask = os.umask(0o077)
     try:
         bundle.prepare_inputs(tmp_path, inputs)

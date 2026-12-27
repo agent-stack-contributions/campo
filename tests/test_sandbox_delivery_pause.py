@@ -1,4 +1,4 @@
-"""Focused tests for `delivery.paused` around unchanged, disabled, and guest applies."""
+"""Focused tests for `delivery_pause.paused` around unchanged, disabled, and guest applies."""
 
 from __future__ import annotations
 
@@ -9,7 +9,14 @@ from unittest.mock import Mock
 
 import pytest
 
-from control_plane.sandbox import delivery, file_checks, guest, install, worker_parking
+from control_plane.sandbox import (
+    delivery,
+    delivery_pause,
+    file_checks,
+    guest,
+    install,
+    worker_parking,
+)
 from tests.test_sandbox_delivery import SERVICE, TIMER, fake_run, options
 
 
@@ -22,7 +29,7 @@ def test_paused_restarts_unchanged_timer_units_without_rewriting(
     delivery.enable(tmp_path, opts)
     calls.clear()
 
-    with delivery.paused("model", tmp_path):
+    with delivery_pause.paused("model", tmp_path):
         delivery.enable(tmp_path, opts)
 
     assert not any(call[:2] == ["sudo", "tee"] for call in calls)
@@ -40,7 +47,7 @@ def test_paused_does_not_restart_removed_timer_units(
     delivery.enable(tmp_path, options(tmp_path))
     calls.clear()
 
-    with delivery.paused("model", tmp_path):
+    with delivery_pause.paused("model", tmp_path):
         outcome = delivery.apply(None, private, directory=tmp_path)
 
     assert outcome == "disabled"
@@ -64,7 +71,7 @@ def test_paused_skips_deleted_unit_on_exception(
         timer.unlink()
         raise RuntimeError("boom")
 
-    with pytest.raises(RuntimeError), delivery.paused("model", tmp_path):
+    with pytest.raises(RuntimeError), delivery_pause.paused("model", tmp_path):
         _unlink_and_fail()
 
     assert calls == [
@@ -91,7 +98,7 @@ def test_guest_main_wraps_apply_sandbox_in_delivery_paused(
         finally:
             events.append(f"unpause:{mode}")
 
-    monkeypatch.setattr(delivery, "paused", fake_paused)
+    monkeypatch.setattr(delivery_pause, "paused", fake_paused)
     apply_mock = Mock(side_effect=lambda *_a, **_k: events.append("apply"))
     monkeypatch.setattr(guest, "apply_sandbox", apply_mock)
 

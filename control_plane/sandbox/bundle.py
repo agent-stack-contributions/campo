@@ -12,10 +12,42 @@ from typing import Any
 from control_plane.sandbox import cache, install, paperclip_cli
 from control_plane.sandbox.cache import image_id
 
-# The uploaded tar is already on disk. Allow three more copies' worth for
-# extraction, installed wheels, and expanded Docker layers. This can reject
-# bundles that would fit with layer reuse, and is not a bound on expansion.
-UNPACK_SPACE_MULTIPLIER = 3
+GIB = 1024**3
+# INT-029 measured a 22.4 GB reservation for a roughly 7.47 GB download,
+# while the update needed about 9.47 GB: one extraction-sized copy plus 2 GiB
+# for installed files and filesystem/metadata overhead. The uploaded tar is
+# already on disk and is removed after extraction. Before the download, also
+# reserve the archive itself. Round the pre-build download estimate up to 8 GiB;
+# the post-upload check uses the actual archive size. Before changing either
+# value, repeat the INT-029 measurement and test a cached archive in a live guest;
+# the rounded download estimate is not a measured upper bound.
+UPDATE_HEADROOM = 2 * GIB
+PREBUILD_DOWNLOAD = 8 * GIB
+
+
+def required_space(download: int) -> int:
+    """Free bytes an update needs after its uploaded archive is present."""
+    return download + UPDATE_HEADROOM
+
+
+def prebuild_required_space(download: int) -> int:
+    """Free bytes needed before the update archive has been downloaded."""
+    return download + required_space(download)
+
+
+def require_space(free: int, required: int) -> None:
+    """Refuse an update when the guest cannot fit the required bytes."""
+    if free < required:
+        raise RuntimeError(
+            "Not enough free disk space in the sandbox to unpack the upgrade bundle. "
+            f"At least {required:,} bytes are needed, but {free:,} bytes are free. "
+            "Free up space or enlarge the sandbox disk, then retry the upgrade."
+        )
+
+
+def check_free_space(directory: Path, required: int) -> None:
+    """Refuse an update before extraction when the guest cannot fit it."""
+    require_space(shutil.disk_usage(directory).free, required)
 
 
 def tools_for(source: Path) -> Path:
@@ -145,14 +177,8 @@ def prepare_inputs(directory: Path, stage: Path) -> None:
     if temporary.exists():
         shutil.rmtree(temporary)
     uploaded = directory / "inputs.tar"
-    required = uploaded.stat().st_size * UNPACK_SPACE_MULTIPLIER
-    free = shutil.disk_usage(directory).free
-    if free < required:
-        raise RuntimeError(
-            "Not enough free disk space in the sandbox to unpack the upgrade bundle. "
-            f"At least {required:,} bytes are needed, but {free:,} bytes are free. "
-            "Free up space or enlarge the sandbox disk, then retry the upgrade."
-        )
+    required = required_space(uploaded.stat().st_size)
+    check_free_space(directory, required)
     temporary.mkdir(mode=0o700)
     with tarfile.open(uploaded) as archive:
         archive.extractall(temporary, filter="data")

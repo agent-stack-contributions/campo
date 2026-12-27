@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 from dataclasses import replace
+from importlib import import_module
 from urllib.parse import urlsplit
 
 import pytest
@@ -21,6 +22,8 @@ from tests.test_forgejo_agent_access import (
     Reconciler,
     service,  # noqa: F401 -- pytest fixture registration
 )
+
+agent_tokens = import_module("components.git-host.forgejo.agent-access.tokens")
 
 
 def git(agent, token, *args, cwd=None, denied=False):
@@ -47,9 +50,11 @@ def git(agent, token, *args, cwd=None, denied=False):
     assert (result.returncode != 0) is denied, "Unexpected disposable Git result"
 
 
+@pytest.mark.parametrize("forge", [{"actions": True}], indirect=True)
 def test_agent_credential_with_git_and_pr_api(forge, service, tmp_path):  # noqa: F811 -- pytest fixture
     hermes_fixture, hermes_origin = service
     repo = "/repos/sample-studio/example-project"
+    assert forge.api("owner", "PATCH", repo, {"has_actions": True})[0] == 200
     status, _ = forge.api(
         "owner",
         "POST",
@@ -101,10 +106,75 @@ def test_agent_credential_with_git_and_pr_api(forge, service, tmp_path):  # noqa
             b"disposable native contract test seed",
         )
         reconciler[role].enroll()
+    # Teams were created without repo.actions; enroll must have repaired
+    # both to exactly UNITS, and the issued token must effectively be
+    # able to read Actions on the approved repository.
+    for role, code in (("developer", "write"), ("reviewer", "read")):
+        _, team = reconciler[role].forge.call(
+            "GET", f"/api/v1/teams/{teams[role]}", ok=(200,)
+        )
+        assert team["units_map"] == {
+            "repo.code": code,
+            "repo.pulls": "write",
+            "repo.actions": "read",
+        }
     dev, rev = reconciler["developer"], reconciler["reviewer"]
     dev_token = hermes_fixture.profiles[dev.e.profile][1][KEY]
     rev_token = hermes_fixture.profiles[rev.e.profile][1][KEY]
     assert dev_token != rev_token
+    # The Actions read must be caused by repo.actions, not by team
+    # membership alone: with the grant removed from the team, both
+    # issued tokens are refused on the real Actions runs endpoint;
+    # restoring the grant (name + units_map, as sync_teams sends)
+    # makes both succeed.
+    for role, code in (("developer", "write"), ("reviewer", "read")):
+        token = hermes_fixture.profiles[reconciler[role].e.profile][1][KEY]
+        without = {
+            "repo.code": code,
+            "repo.pulls": "write",
+        }
+        assert (
+            forge.api(
+                "owner",
+                "PATCH",
+                f"/teams/{teams[role]}",
+                {"name": "campo-" + role, "units_map": without},
+            )[0]
+            == 200
+        )
+        assert (
+            reconciler[role].forge.call(
+                "GET",
+                "/api/v1" + repo + "/actions/runs",
+                ok=(403,),
+                authorization="token " + token,
+            )[0]
+            == 403
+        )
+        assert (
+            forge.api(
+                "owner",
+                "PATCH",
+                f"/teams/{teams[role]}",
+                {
+                    "name": "campo-" + role,
+                    "units_map": {
+                        **without,
+                        "repo.actions": "read",
+                    },
+                },
+            )[0]
+            == 200
+        )
+        assert (
+            reconciler[role].forge.call(
+                "GET",
+                "/api/v1" + repo + "/actions/runs",
+                ok=(200,),
+                authorization="token " + token,
+            )[0]
+            == 200
+        )
     dev.enroll()
     assert hermes_fixture.profiles[dev.e.profile][1][KEY] == dev_token
     dev_dir, rev_dir = tmp_path / "developer", tmp_path / "reviewer"
@@ -278,6 +348,15 @@ def test_union_credential_migrates_without_revoking_before_install(
     assert new.usable(load())
     assert not old.usable(previous)
     assert len(new.managed_tokens()) == 1
+    for _target, roles in teams.items():
+        for role, team_id in roles.items():
+            code = "write" if role == "developer" else "read"
+            _, team = api.call("GET", f"/api/v1/teams/{team_id}", ok=(200,))
+            assert team["units_map"] == {
+                "repo.code": code,
+                "repo.pulls": "write",
+                "repo.actions": "read",
+            }
     # An authenticated account with only an unrelated repository must see neither target.
     unauthorized = replace(v2, agent=REVIEWER, grants={}, negative=(a, b, *v2.negative))
     denied = Reconciler(api, None, unauthorized, seed)
@@ -313,3 +392,50 @@ def verify_revoked_lead_repair(tmp_path, monkeypatch, new, load, store):
     assert load() != revoked
     assert new.usable(load())
     assert access_check.read_status(tmp_path)["state"] == "ok"
+
+
+def test_new_team_two_units_then_patch_adds_repo_actions_keeps_permission(forge):
+    """Creation with the two pre-repo.actions units keeps the repo.code
+    permission, and a name + units_map PATCH (as sync_teams sends, since
+    EditTeamOption requires name) adds repo.actions without changing
+    that permission. Unproven until run
+    against real Forgejo; this test is the evidence for review 772."""
+    for role, code in (("developer", "write"), ("reviewer", "read")):
+        create = {
+            key: level
+            for key, level in agent_tokens.UNITS[role].items()
+            if key != "repo.actions"
+        }
+        status, team = forge.api(
+            "owner",
+            "POST",
+            "/orgs/sample-studio/teams",
+            {
+                "name": "actions-" + role,
+                "permission": code,
+                "units": list(create),
+                "units_map": create,
+                "includes_all_repositories": False,
+                "can_create_org_repo": False,
+            },
+        )
+        assert status == 201, team
+        assert team["permission"] == code, team
+        assert team["units_map"] == create, team
+        assert (
+            forge.api(
+                "owner",
+                "PUT",
+                f"/teams/{team['id']}/repos/sample-studio/example-project",
+            )[0]
+            == 204
+        )
+        status, patched = forge.api(
+            "owner",
+            "PATCH",
+            f"/teams/{team['id']}",
+            {"name": team["name"], "units_map": dict(agent_tokens.UNITS[role])},
+        )
+        assert status == 200, patched
+        assert patched["units_map"] == agent_tokens.UNITS[role], patched
+        assert patched["permission"] == code, patched

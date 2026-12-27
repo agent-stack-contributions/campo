@@ -347,7 +347,7 @@ def catalog_alias_result(error: ValueError) -> Result:
 
 def run(lab: "Sandbox", file: Path) -> None:
     """Print every check for the sandbox file; exit 1 when one fails."""
-    from control_plane.sandbox import models
+    from control_plane.sandbox import models, runner_memory
     from control_plane.sandbox.lifecycle import sandbox_settings
 
     try:
@@ -358,6 +358,7 @@ def run(lab: "Sandbox", file: Path) -> None:
     results = (
         host_results(lab, config) + model_results(config) + hosted_tool_results(config)
     )
+    results += runner_memory.results(lab, config)
     for result in results:
         print(result, flush=True)
     failed = [result for result in results if not result.ok]

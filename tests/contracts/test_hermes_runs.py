@@ -19,6 +19,10 @@ from tests.contracts.hermes_source import (
 
 SCHEMA = REPO_ROOT / "tests/fixtures/contracts/hermes-runs/usage.schema.json"
 PROBE = Path(__file__).with_name("hermes_probe.py")
+CODEX_STOP_PROBE = Path(__file__).with_name("hermes_codex_stop_probe.py")
+CODEX_STOP_REGRESSION_PROBE = Path(__file__).with_name(
+    "hermes_codex_stop_regression_probe.py"
+)
 
 
 @pytest.fixture(scope="module")
@@ -153,3 +157,61 @@ def test_usage_matches_paperclip(
     else:
         assert usage["estimated_cost_usd"] == cost
     Draft202012Validator(json.loads(SCHEMA.read_text())).validate(usage)
+
+
+def test_codex_stop_kills_only_stopped_run_process_tree(
+    hermetic: Hermetic, source: Path
+) -> None:
+    """A stop reaps its own detached child, never another run's child."""
+    target = patched(hermetic, source, "baseline")
+    python = source / ".venv/bin/python"
+    assert python.is_file(), f"Missing Hermes interpreter: {python}"
+    result = hermetic.run(
+        [
+            str(python),
+            "-I",
+            "-B",
+            str(CODEX_STOP_PROBE),
+            str(target),
+            str(hermetic.root / "codex-stop-work"),
+        ],
+        timeout=90,
+    )
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["stopped_child_gone"] is True
+    assert payload["stopped_detached_child_gone"] is True
+    assert payload["other_child_alive"] is True
+    assert payload["other_detached_child_alive"] is True
+    assert payload["errors"] == []
+
+
+@pytest.mark.parametrize("case", ["late", "deadline", "followup"])
+def test_codex_stop_interrupt_regressions(
+    hermetic: Hermetic, source: Path, case: str
+) -> None:
+    """Interrupt snapshots and follow-up turns retain their process invariants."""
+    target = patched(hermetic, source, "baseline")
+    python = source / ".venv/bin/python"
+    assert python.is_file(), f"Missing Hermes interpreter: {python}"
+    result = hermetic.run(
+        [
+            str(python),
+            "-I",
+            "-B",
+            str(CODEX_STOP_REGRESSION_PROBE),
+            str(target),
+            str(hermetic.root / f"codex-stop-{case}"),
+            case,
+        ],
+        timeout=90,
+    )
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["case"] == case
+    if case == "followup":
+        assert payload["fresh_thread"] is True
+        assert payload["history_seeded"] is True
+        assert payload["stopped_child_gone"] is True
+    else:
+        assert payload["child_gone"] is True

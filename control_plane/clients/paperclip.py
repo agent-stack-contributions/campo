@@ -47,6 +47,19 @@ class PaperclipClient(JsonClient):
         super().__init__(origin, auth_header="Bearer " + token, **options)
 
 
+class _OwnerCaller:
+    """Callable credential wrapper with an explicit authorization class."""
+
+    def __init__(self, call: Call, *, owner: bool) -> None:
+        self.call = call
+        self.board_owner = owner
+
+    def __call__(
+        self, path: str, body: Any = None, method: str | None = None, **kwargs: Any
+    ) -> Any:
+        return self.call(path, body, method, **kwargs)
+
+
 def _origin_header(url: str) -> str:
     parsed = urlsplit(url.strip())
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
@@ -116,7 +129,7 @@ def paperclip_owner(
     for attempt in range(SIGN_IN_RATE_LIMIT_MAX_ATTEMPTS):
         response = client.request("POST", "/api/auth/sign-in/email", payload)
         if HTTPStatus.OK <= response.status < HTTPStatus.MULTIPLE_CHOICES:
-            return client.call
+            return _OwnerCaller(client.call, owner=True)
         if (
             response.status == HTTPStatus.TOO_MANY_REQUESTS
             and attempt + 1 < SIGN_IN_RATE_LIMIT_MAX_ATTEMPTS
@@ -124,7 +137,7 @@ def paperclip_owner(
             time.sleep(sign_in_retry_delay(response.headers))
             continue
         raise ClientError("POST", "/api/auth/sign-in/email", response.status)
-    return client.call
+    return _OwnerCaller(client.call, owner=False)
 
 
 def paperclip_from_env(*, timeout: float = 15) -> Call:
@@ -134,12 +147,13 @@ def paperclip_from_env(*, timeout: float = 15) -> Call:
     password = os.environ.get("PAPERCLIP_OWNER_PASSWORD", "").strip()
     if email and password:
         public_origin = os.environ.get("PAPERCLIP_PUBLIC_URL", "").strip() or None
-        return paperclip_owner(
+        caller = paperclip_owner(
             origin, email, password, public_origin=public_origin, timeout=timeout
         )
+        return _OwnerCaller(caller, owner=getattr(caller, "board_owner", False) is True)
     run_id = os.environ.get("PAPERCLIP_RUN_ID", "").strip()
     headers = {"X-Paperclip-Run-Id": run_id} if run_id else None
     client = PaperclipClient(
         origin, os.environ["PAPERCLIP_API_KEY"], headers=headers, timeout=timeout
     )
-    return client.call
+    return _OwnerCaller(client.call, owner=False)

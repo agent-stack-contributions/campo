@@ -13,7 +13,7 @@ from control_plane.sandbox import (
     access,
     approvals,
     compute,
-    doctor_resources,
+    doctor_host,
     experiments,
     file_checks,
     install_time,
@@ -22,6 +22,7 @@ from control_plane.sandbox import (
     packages,
     project_tools,
     release,
+    runner_memory,
     runner_vm,
     settings,
     testenv,
@@ -30,6 +31,7 @@ from control_plane.sandbox import (
 from control_plane.sandbox.health import check_forwarded
 from control_plane.sandbox.host_command import COMMAND_TIMEOUT
 from control_plane.sandbox.release import GUEST, entrypoint
+from control_plane.sandbox.shutdown import quiesce
 from control_plane.sandbox.vm import SandboxVM, command, lima_mounts
 
 # Snapshot boot starts saved containers directly, including older containers
@@ -128,32 +130,7 @@ class Sandbox(SandboxVM):
             return False
 
     def doctor(self) -> None:
-        """Run the read-only checks in the guest. Its report streams to the terminal."""
-        if self.instance_status() != "Running":
-            raise RuntimeError("Start the sandbox before running doctor.")
-        config = self.read()
-        source = self.source(config)
-        if not self.supports_doctor(source):
-            raise RuntimeError(
-                "This sandbox's Campo revision has no doctor. Upgrade it."
-            )
-        request: dict[str, Any] = {}
-        if config.get("project_tools"):
-            if not self._supports(source, "doctor_tools"):
-                raise RuntimeError("Upgrade Campo to run hosted tool checks in doctor.")
-            request["tool_names"] = sorted(config["project_tools"])
-        if config.get("delivery"):
-            request["delivery"] = config["delivery"]
-        if config.get("files"):
-            request["files"] = vault.applied_files(config)
-        if (host_resources := doctor_resources.read_host_cgroup()) is not None:
-            request["host_resources"] = host_resources
-        self._show_recovery(source, config)
-        try:
-            self.guest(*entrypoint(source, "doctor"), data=json.dumps(request).encode())
-        except subprocess.CalledProcessError as error:
-            # The guest has already printed which checks failed and how to fix them.
-            raise SystemExit(error.returncode) from None
+        doctor_host.run(self)
 
     def show_files(self) -> None:
         """Print every folder shared with this sandbox. Nothing is mounted."""
@@ -293,9 +270,12 @@ class Sandbox(SandboxVM):
         if waits.total != install_time.DEFAULT:
             argv.insert(1, f"{install_time.ENV}={waits.total}")
         limit = waits.total + install_time.OVERHEAD
+        timeout_options: dict[str, Any] = (
+            {"timeout": limit} if limit > COMMAND_TIMEOUT else {}
+        )
         return self.guest(
             *argv,
-            **({"timeout": limit} if limit > COMMAND_TIMEOUT else {}),
+            **timeout_options,
             capture=capture,
             data=json.dumps(
                 {
@@ -375,7 +355,7 @@ class Sandbox(SandboxVM):
     def stop(self) -> None:
         status = self.instance_status()
         if status == "Running":
-            self.quiesce()
+            quiesce(self)
             self.poweroff()
             self.unpublish_access()
         elif status in (None, "Stopped"):
@@ -490,5 +470,6 @@ class Sandbox(SandboxVM):
             and self.repository_state.is_dir()
         ):
             shutil.rmtree(self.repository_state)
+        runner_memory.forget(self)
         self.state.unlink(missing_ok=True)
         self.pending.unlink(missing_ok=True)

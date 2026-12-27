@@ -1,0 +1,16 @@
+# Settings for the GitHub issue intake filter. See docs/github-intake.md.
+# Replace every value. The filter picks up nothing while maintainer_ids is empty.
+repository: example-owner/example-repo
+# Numeric GitHub user IDs, not login names.
+maintainer_ids: []
+# Accounts that file field reports. They may never also be maintainers.
+field_filing_ids: []
+# No issue form may set this label.
+approval_label: approved-for-agents
+# How old a non-maintainer's edit must be when the label is applied.
+quiet_hours: 24
+paperclip:
+  url: http://127.0.0.1:3100
+  company_id: 00000000-0000-0000-0000-000000000000
+  project_id: 00000000-0000-0000-0000-000000000000
+  assignee_agent_id: 00000000-0000-0000-0000-000000000000

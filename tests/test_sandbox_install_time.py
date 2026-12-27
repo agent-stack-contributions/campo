@@ -99,7 +99,9 @@ def test_first_apply_uses_fresh_docker_login(tmp_path, monkeypatch):
     lab.install_waits = install_time.Waits(3600)
     run = Mock(side_effect=[b"", b"ubuntu sudo", b"", b"", b""])
     monkeypatch.setattr(lab, "run", run)
-    monkeypatch.setattr(lab, "shutdown_for_snapshot", lambda: lab.guest("docker", "ps"))
+    monkeypatch.setattr(
+        vm, "shutdown_for_snapshot", lambda _lab: lab.guest("docker", "ps")
+    )
     lab.finish_guest_boot()
     lab.guest("docker", "info")
     assert run.call_args_list[0].args[-3:] == ("cloud-init", "status", "--wait")
@@ -117,7 +119,7 @@ def test_retry_keeps_login_with_docker_group(tmp_path, monkeypatch):
     guest = Mock(side_effect=[b"", b"ubuntu docker"])
     shutdown = Mock()
     monkeypatch.setattr(lab, "guest", guest)
-    monkeypatch.setattr(lab, "shutdown_for_snapshot", shutdown)
+    monkeypatch.setattr(vm, "shutdown_for_snapshot", shutdown)
     lab.finish_guest_boot()
     shutdown.assert_not_called()
 

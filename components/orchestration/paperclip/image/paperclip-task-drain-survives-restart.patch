@@ -1,0 +1,980 @@
+diff --git a/server/src/__tests__/deferred-startup-recovery.test.ts b/server/src/__tests__/deferred-startup-recovery.test.ts
+new file mode 100644
+index 0000000..be5bc1e
+--- /dev/null
++++ b/server/src/__tests__/deferred-startup-recovery.test.ts
+@@ -0,0 +1,36 @@
++import { describe, expect, it, vi } from "vitest";
++import { createDeferredStartupRecovery } from "../services/deferred-startup-recovery.ts";
++
++describe("deferred startup recovery", () => {
++  it("waits while suppressed, then runs once", async () => {
++    let suppressed = true;
++    const recover = vi.fn(async () => undefined);
++    const recovery = createDeferredStartupRecovery({ isSuppressed: async () => suppressed, recover });
++    expect(await recovery.run()).toBe(false);
++    expect(recover).not.toHaveBeenCalled();
++
++    suppressed = false;
++    // The end of the drain and a scheduler tick can arrive together.
++    expect(await Promise.all([recovery.runOrRetryLater(), recovery.runOrRetryLater()])).toEqual([true, true]);
++    expect(await recovery.runOrRetryLater()).toBe(true);
++    expect(recover).toHaveBeenCalledTimes(1);
++  });
++
++  it("runs again when a drain began during recovery", async () => {
++    let suppressed = false;
++    const recover = vi.fn(async () => { suppressed = recover.mock.calls.length === 1; });
++    const recovery = createDeferredStartupRecovery({ isSuppressed: async () => suppressed, recover });
++    expect(await recovery.run()).toBe(false);
++    suppressed = false;
++    expect(await recovery.run()).toBe(true);
++    expect(recover).toHaveBeenCalledTimes(2);
++  });
++
++  it("fails startup on an error, but retries a deferred attempt", async () => {
++    const recover = vi.fn(async () => undefined).mockRejectedValueOnce(new Error("first")).mockRejectedValueOnce(new Error("second"));
++    const recovery = createDeferredStartupRecovery({ isSuppressed: async () => false, recover });
++    await expect(recovery.run()).rejects.toThrow("first");
++    expect(await recovery.runOrRetryLater()).toBe(false);
++    expect(await recovery.runOrRetryLater()).toBe(true);
++  });
++});
+diff --git a/server/src/__tests__/heartbeat-task-drain-restart.test.ts b/server/src/__tests__/heartbeat-task-drain-restart.test.ts
+new file mode 100644
+index 0000000..65f4669
+--- /dev/null
++++ b/server/src/__tests__/heartbeat-task-drain-restart.test.ts
+@@ -0,0 +1,315 @@
++import { randomUUID } from "node:crypto";
++import { eq, sql } from "drizzle-orm";
++import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
++import {
++  activityLog,
++  agentRuntimeState,
++  agents,
++  agentWakeupRequests,
++  companies,
++  companySkills,
++  costEvents,
++  createDb,
++  heartbeatRunEvents,
++  heartbeatRuns,
++  instanceSettings,
++  issues,
++  nativeRunFinalizations,
++} from "@paperclipai/db";
++import {
++  getEmbeddedPostgresTestSupport,
++  startEmbeddedPostgresTestDatabase,
++} from "./helpers/embedded-postgres.js";
++import { computeTaskDrain, getTaskDrainStatus, heartbeatService, stopTaskDrain } from "../services/heartbeat.ts";
++import { claimNativeRestartRecoveries, currentNativeControllerIdentity } from "../services/native-runtime/native-restart-recovery.ts";
++import { createDeferredStartupRecovery } from "../services/deferred-startup-recovery.ts";
++import { applyTaskDrain, onTaskDrainEnded } from "../services/task-admission.ts";
++import {
++  clearSavedTaskDrain,
++  restoreSavedTaskDrain,
++  saveTaskDrain,
++  TASK_DRAIN_SETTINGS_KEY,
++} from "../services/task-drain-store.ts";
++
++const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
++const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
++
++if (!embeddedPostgresSupport.supported) {
++  console.warn(
++    `Skipping embedded Postgres task-drain restart tests on this host: ${embeddedPostgresSupport.reason ?? "unsupported environment"}`,
++  );
++}
++
++describeEmbeddedPostgres("task drain across a restart", () => {
++  let db!: ReturnType<typeof createDb>;
++  let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | null = null;
++  const unsubscribes: Array<() => void> = [];
++
++  beforeAll(async () => {
++    tempDb = await startEmbeddedPostgresTestDatabase("heartbeat-task-drain-restart-");
++    db = createDb(tempDb.connectionString);
++  }, 60_000);
++
++  afterEach(async () => {
++    for (const unsubscribe of unsubscribes.splice(0)) unsubscribe();
++    stopTaskDrain();
++    await clearSavedTaskDrain(db);
++    await db.delete(heartbeatRunEvents);
++    await db.delete(activityLog);
++    await db.delete(costEvents);
++    await db.delete(nativeRunFinalizations);
++    await db.delete(heartbeatRuns);
++    await db.delete(agentWakeupRequests);
++    await db.delete(issues);
++    await db.delete(agentRuntimeState);
++    await db.delete(agents);
++    await db.delete(companySkills);
++    await db.delete(companies);
++  });
++
++  afterAll(async () => {
++    await tempDb?.cleanup();
++  });
++
++  /** What POST /api/instance/task-drain does with the drain. */
++  async function startSavedDrain(ttlMs: number | null) {
++    const drain = await db.transaction((tx) => saveTaskDrain(tx as never, computeTaskDrain({ ttlMs })));
++    applyTaskDrain(drain);
++    return drain;
++  }
++
++  /** What DELETE /api/instance/task-drain does. */
++  async function endSavedDrain() {
++    await clearSavedTaskDrain(db);
++    stopTaskDrain();
++  }
++
++  /**
++   * A new process has no drain in memory until startup restores it. Listeners
++   * belong to the old process, so drop them before clearing the memory.
++   */
++  async function restart(now?: Date) {
++    for (const unsubscribe of unsubscribes.splice(0)) unsubscribe();
++    stopTaskDrain();
++    expect(getTaskDrainStatus().draining).toBe(false);
++    const restored = await restoreSavedTaskDrain(db, now);
++    return { restored, heartbeat: heartbeatService(db) };
++  }
++
++  function savedRow() {
++    return db
++      .select()
++      .from(instanceSettings)
++      .where(eq(instanceSettings.singletonKey, TASK_DRAIN_SETTINGS_KEY))
++      .then((rows) => rows[0] ?? null);
++  }
++
++  async function seedAgentAndIssue() {
++    const companyId = randomUUID();
++    const agentId = randomUUID();
++    const issueId = randomUUID();
++    await db.insert(companies).values({
++      id: companyId,
++      name: "Paperclip",
++      issuePrefix: `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
++      requireBoardApprovalForNewAgents: false,
++    });
++    await db.insert(agents).values({
++      id: agentId,
++      companyId,
++      name: "Held Agent",
++      role: "engineer",
++      status: "idle",
++      adapterType: "process",
++      adapterConfig: { command: process.execPath, args: ["-e", "process.exit(0)"] },
++      runtimeConfig: { heartbeat: { enabled: true, intervalSec: 60, wakeOnDemand: true } },
++      permissions: {},
++    });
++    await db.insert(issues).values({
++      id: issueId,
++      companyId,
++      title: "Work that arrives while runs are held",
++      status: "todo",
++      priority: "high",
++      assigneeAgentId: agentId,
++      responsibleUserId: "responsible-user",
++    });
++    return { companyId, agentId, issueId };
++  }
++
++  function runStatuses() {
++    return db.select({ status: heartbeatRuns.status }).from(heartbeatRuns).then((rows) => rows.map((row) => row.status));
++  }
++
++  it("starts no run after a restart while held, then runs a wake sent meanwhile exactly once", async () => {
++    const { agentId, issueId } = await seedAgentAndIssue();
++    const drain = await startSavedDrain(null);
++
++    const { restored, heartbeat } = await restart();
++    expect(restored).toEqual(drain);
++    expect(getTaskDrainStatus()).toMatchObject({ draining: true, saved: true, startedAt: drain.startedAt });
++
++    await heartbeat.wakeup(agentId, {
++      source: "assignment",
++      triggerDetail: "system",
++      reason: "issue_assigned",
++      payload: { issueId },
++      contextSnapshot: { issueId, wakeReason: "issue_assigned" },
++      requestedByActorType: "system",
++      requestedByActorId: "issue_assignment",
++    });
++    await heartbeat.resumeQueuedRuns();
++    await heartbeat.drainActiveRunExecutions();
++    expect(await runStatuses()).toEqual(["queued"]);
++
++    // Still held after a second restart.
++    const second = await restart();
++    await second.heartbeat.resumeQueuedRuns();
++    await second.heartbeat.drainActiveRunExecutions();
++    expect(await runStatuses()).toEqual(["queued"]);
++
++    await endSavedDrain();
++    await second.heartbeat.resumeQueuedRuns();
++    await second.heartbeat.drainActiveRunExecutions();
++    await second.heartbeat.resumeQueuedRuns();
++    await second.heartbeat.drainActiveRunExecutions();
++    // The process adapter leaves no comment, so Paperclip adds its usual
++    // follow-up run. Only the run for the wake itself counts here.
++    const wakeRuns = (await db.select().from(heartbeatRuns)).filter(
++      (run) => (run.contextSnapshot as Record<string, unknown> | null)?.wakeReason === "issue_assigned",
++    );
++    expect(wakeRuns.map((run) => run.status)).toEqual(["succeeded"]);
++    expect(
++      await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.reason, "issue_assigned")),
++    ).toHaveLength(1);
++
++    const third = await restart();
++    expect(third.restored).toBeNull();
++  }, 30_000);
++
++  it("drops a drain that expired while the server was down", async () => {
++    const drain = await startSavedDrain(60_000);
++    const { restored } = await restart(new Date(drain.expiresAt!.getTime() + 1));
++    expect(restored).toBeNull();
++    expect(getTaskDrainStatus().draining).toBe(false);
++    expect(await savedRow()).toBeNull();
++  });
++
++  it("ends a restored drain at its original end time", async () => {
++    const drain = await startSavedDrain(60_000);
++    const { restored } = await restart();
++    expect(restored?.expiresAt).toEqual(drain.expiresAt);
++
++    const ended = vi.fn();
++    unsubscribes.push(onTaskDrainEnded(ended));
++    vi.useFakeTimers({ toFake: ["Date"], now: drain.expiresAt!.getTime() - 1 });
++    try {
++      expect(getTaskDrainStatus().draining).toBe(true);
++      vi.setSystemTime(drain.expiresAt!);
++      expect(getTaskDrainStatus()).toMatchObject({ draining: false, saved: false });
++    } finally {
++      vi.useRealTimers();
++    }
++    await Promise.resolve();
++    expect(ended).toHaveBeenCalledTimes(1);
++  });
++
++  it("keeps a drain without an end time, however long the server was down", async () => {
++    await startSavedDrain(null);
++    const { restored } = await restart(new Date(Date.now() + 365 * 24 * 60 * 60 * 1000));
++    expect(restored).toMatchObject({ expiresAt: null, saved: true });
++    expect(getTaskDrainStatus().draining).toBe(true);
++  });
++
++  it.each([
++    ["bad dates", { startedAt: "not a date", expiresAt: 5 }],
++    ["an empty object", {}],
++    ["null", null],
++    ["a string", "held"],
++    ["a number", 5],
++    ["an array", []],
++  ])("keeps holding when the saved drain cannot be read: %s", async (_name, general) => {
++    await startSavedDrain(60_000);
++    await db
++      .update(instanceSettings)
++      .set({ general: sql`${JSON.stringify(general)}::text::jsonb` })
++      .where(eq(instanceSettings.singletonKey, TASK_DRAIN_SETTINGS_KEY));
++    const { restored } = await restart();
++    expect(restored).toMatchObject({ expiresAt: null, saved: true });
++    expect(getTaskDrainStatus().draining).toBe(true);
++  });
++
++  it("does not save an idle drain, and an idle drain replaces a saved one", async () => {
++    await startSavedDrain(null);
++    const idle = await saveTaskDrain(db, computeTaskDrain({ ttlMs: 60_000, purpose: "idle" }));
++    expect(idle.saved).toBeUndefined();
++    expect(await savedRow()).toBeNull();
++  });
++
++  it("saves one row however often the drain is started", async () => {
++    await startSavedDrain(null);
++    const latest = await startSavedDrain(60_000);
++    const rows = await db
++      .select()
++      .from(instanceSettings)
++      .where(eq(instanceSettings.singletonKey, TASK_DRAIN_SETTINGS_KEY));
++    expect(rows).toHaveLength(1);
++    expect((await restart()).restored).toEqual(latest);
++  });
++
++  it("recovers runs the old process left behind once the drain ends, and leaves new runs alone", async () => {
++    const { companyId, agentId } = await seedAgentAndIssue();
++    const processStartedAt = new Date();
++    const seedRunningRun = async (startedAt: Date) => {
++      const id = randomUUID();
++      await db.insert(heartbeatRuns).values({
++        id, companyId, agentId, invocationSource: "on_demand", status: "running", startedAt, updatedAt: startedAt,
++      });
++      return id;
++    };
++    const oldRunId = await seedRunningRun(new Date(processStartedAt.getTime() - 60_000));
++    await startSavedDrain(null);
++    const { heartbeat } = await restart();
++    const recovery = createDeferredStartupRecovery({
++      isSuppressed: async () => (await heartbeat.resolveSchedulingSuppression()).suppressed,
++      recover: async () => { await heartbeat.reapOrphanedRuns({ startedBefore: processStartedAt }); },
++    });
++    const statusOf = (id: string) =>
++      db.select({ status: heartbeatRuns.status }).from(heartbeatRuns).where(eq(heartbeatRuns.id, id)).then((rows) => rows[0]?.status);
++
++    expect(await recovery.run()).toBe(false);
++    expect(await statusOf(oldRunId)).toBe("running");
++
++    // Claimed by this process, but not tracked in memory yet.
++    const newRunId = await seedRunningRun(new Date(processStartedAt.getTime() + 1));
++    await endSavedDrain();
++    expect(await recovery.run()).toBe(true);
++    expect(await statusOf(oldRunId)).toBe("failed");
++    expect(await statusOf(newRunId)).toBe("running");
++  }, 30_000);
++
++  it("does not claim a native run that this process is already executing", async () => {
++    const { companyId, agentId, issueId } = await seedAgentAndIssue();
++    await db.update(agents).set({ adapterType: "paperclip_runner" }).where(eq(agents.id, agentId));
++    const runId = randomUUID();
++    await db.insert(heartbeatRuns).values({
++      id: runId, companyId, agentId, invocationSource: "on_demand", status: "running", runtimeMode: "native", nativeIssueId: issueId, startedAt: new Date(),
++    });
++    await db.update(issues).set({ executionRunId: runId }).where(eq(issues.id, issueId));
++    // The row a new run has before its session takes the lease.
++    await db.insert(nativeRunFinalizations).values({ runId, companyId, issueId, phase: "observed" });
++    const readRow = () =>
++      db.select().from(nativeRunFinalizations).where(eq(nativeRunFinalizations.runId, runId)).then((rows) => rows[0]);
++    const before = await readRow();
++    const controller = await currentNativeControllerIdentity();
++
++    expect(
++      await claimNativeRestartRecoveries({ db, controller, restartKind: "hard", activeRunIds: new Set([runId]) }),
++    ).toEqual([]);
++    expect(await readRow()).toEqual(before);
++
++    // Without the set, recovery takes the run, so the check above means something.
++    expect(await claimNativeRestartRecoveries({ db, controller, restartKind: "hard" })).toHaveLength(1);
++    expect(await readRow()).not.toEqual(before);
++  }, 30_000);
++});
+diff --git a/server/src/__tests__/instance-settings-routes.test.ts b/server/src/__tests__/instance-settings-routes.test.ts
+index 5d6cf9d..5751a5a 100644
+--- a/server/src/__tests__/instance-settings-routes.test.ts
++++ b/server/src/__tests__/instance-settings-routes.test.ts
+@@ -31,8 +31,10 @@ const mockCompanyService = vi.hoisted(() => ({
+ const mockLogActivity = vi.hoisted(() => vi.fn());
+ const mockPublishActivity = vi.hoisted(() => vi.fn());
+ const mockReadIdleSleepSafety = vi.hoisted(() => vi.fn());
++const mockTaskDrainStore = vi.hoisted(() => ({ saveTaskDrain: vi.fn(), clearSavedTaskDrain: vi.fn() }));
+ 
+ function registerModuleMocks() {
++  vi.doMock("../services/task-drain-store.js", () => mockTaskDrainStore);
+   vi.doMock("../services/idle-sleep-safety.js", () => ({ readIdleSleepSafety: mockReadIdleSleepSafety }));
+   vi.doMock("../services/index.js", () => ({
+     companyService: () => mockCompanyService,
+@@ -114,6 +116,9 @@ describe("instance settings routes", () => {
+     mockEnvironmentService.findManagedSandboxEnvironment.mockReset();
+     mockEnvironmentService.findManagedSandboxEnvironment.mockResolvedValue(null);
+     mockEnvironmentService.update.mockReset();
++    mockTaskDrainStore.saveTaskDrain.mockReset();
++    mockTaskDrainStore.saveTaskDrain.mockImplementation(async (_db: unknown, drain: object) => ({ ...drain, saved: true }));
++    mockTaskDrainStore.clearSavedTaskDrain.mockReset();
+     mockPublishActivity.mockReset();
+     mockLogActivity.mockReset();
+     // Mirrors the real logActivity: push a publication for the transaction
+@@ -1084,7 +1089,8 @@ describe("instance settings routes", () => {
+         .send({ ttlMs: 21_600_000 });
+ 
+       expect(res.status).toBe(200);
+-      expect(res.body).toEqual(drain);
++      expect(res.body).toEqual({ ...drain, saved: true });
++      expect(mockTaskDrainStore.saveTaskDrain).toHaveBeenCalledWith(TX_SENTINEL, drain);
+       expect(mockHeartbeatService.computeTaskDrain).toHaveBeenCalledWith({ ttlMs: 21_600_000 });
+       expect(mockDb.transaction).toHaveBeenCalledTimes(1);
+       expect(mockLogActivity).toHaveBeenCalledTimes(2);
+@@ -1098,7 +1104,7 @@ describe("instance settings routes", () => {
+       // The mutation applies the same values the audit rows already carry,
+       // and only after the shared transaction commits.
+       expect(mockHeartbeatService.applyTaskDrain).toHaveBeenCalledTimes(1);
+-      expect(mockHeartbeatService.applyTaskDrain).toHaveBeenCalledWith(drain);
++      expect(mockHeartbeatService.applyTaskDrain).toHaveBeenCalledWith({ ...drain, saved: true });
+       expect(mockPublishActivity).toHaveBeenCalledTimes(2);
+     });
+ 
+@@ -1138,9 +1144,23 @@ describe("instance settings routes", () => {
+       }
+       // The mutation runs only after the shared transaction commits.
+       expect(mockHeartbeatService.stopTaskDrain).toHaveBeenCalledWith();
++      expect(mockTaskDrainStore.clearSavedTaskDrain).toHaveBeenCalledWith(TX_SENTINEL);
+       expect(mockPublishActivity).toHaveBeenCalledTimes(2);
+     });
+ 
++    it("changes nothing when the drain cannot be saved or cleared", async () => {
++      mockHeartbeatService.computeTaskDrain.mockReturnValue({ startedAt: "2026-08-29T00:00:00.000Z", expiresAt: null });
++      mockHeartbeatService.getTaskDrainStatus.mockReturnValue({ draining: true });
++      mockTaskDrainStore.saveTaskDrain.mockRejectedValue(new Error("db unavailable"));
++      mockTaskDrainStore.clearSavedTaskDrain.mockRejectedValue(new Error("db unavailable"));
++      const app = await createApp(adminActor);
++
++      await request(app).post("/api/instance/task-drain").send({}).expect(500);
++      await request(app).delete("/api/instance/task-drain").expect(500);
++      expect(mockHeartbeatService.applyTaskDrain).not.toHaveBeenCalled();
++      expect(mockHeartbeatService.stopTaskDrain).not.toHaveBeenCalled();
++    });
++
+     it("does not apply a drain when the company list read fails", async () => {
+       mockInstanceSettingsService.listCompanyIds.mockRejectedValue(new Error("db unavailable"));
+       const app = await createApp(adminActor);
+@@ -1206,10 +1226,10 @@ describe("instance settings routes", () => {
+       const res = await request(app).post("/api/instance/task-drain").send({});
+ 
+       expect(res.status).toBe(200);
+-      expect(res.body).toEqual(drain);
++      expect(res.body).toEqual({ ...drain, saved: true });
+       expect(mockDb.transaction).toHaveBeenCalledTimes(1);
+       expect(mockLogActivity).toHaveBeenCalledTimes(2);
+-      expect(mockHeartbeatService.applyTaskDrain).toHaveBeenCalledWith(drain);
++      expect(mockHeartbeatService.applyTaskDrain).toHaveBeenCalledWith({ ...drain, saved: true });
+     });
+ 
+     it("does not stop the drain when the company list read fails", async () => {
+@@ -1276,7 +1296,7 @@ describe("instance settings routes", () => {
+       const res = await request(app).post("/api/instance/task-drain").send({});
+ 
+       expect(res.status).toBe(200);
+-      expect(res.body).toEqual(drain);
++      expect(res.body).toEqual({ ...drain, saved: true });
+       expect(mockPublishActivity).toHaveBeenCalledTimes(2);
+       expect(mockPublishActivity.mock.calls.map(([publication]: [{ companyId: string }]) => publication.companyId)).toEqual([
+         "company-1",
+diff --git a/server/src/__tests__/server-startup-feedback-export.test.ts b/server/src/__tests__/server-startup-feedback-export.test.ts
+index fadc781..a093a54 100644
+--- a/server/src/__tests__/server-startup-feedback-export.test.ts
++++ b/server/src/__tests__/server-startup-feedback-export.test.ts
+@@ -251,6 +251,10 @@ vi.mock("../app.js", () => ({
+   createApp: createAppMock,
+ }));
+ 
++vi.mock("../services/task-drain-store.js", () => ({
++  restoreSavedTaskDrain: vi.fn(async () => null),
++}));
++
+ vi.mock("../services/native-runtime/native-session-executor.js", () => ({
+   verifyStoppedNativeSessionForReplacement: vi.fn(async () => null),
+ }));
+@@ -436,6 +440,8 @@ vi.mock("../auth/better-auth.js", () => ({
+ }));
+ 
+ import { startServer } from "../index.ts";
++import { readTaskDrain, startTaskDrain, stopTaskDrain } from "../services/task-admission.js";
++import { restoreSavedTaskDrain } from "../services/task-drain-store.js";
+ import { reconcileSafeNativeReplacements } from "../services/native-runtime/native-safe-replacement.js";
+ import { EXECUTION_RECONCILIATION_INTERVAL_MS } from "../services/execution-control-deadline.js";
+ 
+@@ -454,6 +460,37 @@ describe("startServer feedback export wiring", () => {
+     process.env.BETTER_AUTH_SECRET = "test-secret";
+   });
+ 
++  it("runs startup recovery when a drain that was active at startup ends", async () => {
++    loadConfigMock.mockReturnValue(buildTestConfig({ heartbeatSchedulerEnabled: true }));
++    resolveHeartbeatSchedulingSuppressionMock.mockImplementation((() => readTaskDrain(new Date())
++      ? { suppressed: true, reason: "task_drain" }
++      : { suppressed: false, reason: null }) as never);
++    const recoverySteps = [
++      heartbeatServiceMock.recoverNativeRunsAfterRestart,
++      heartbeatServiceMock.reconcileHotRestartAdoption,
++      heartbeatServiceMock.reapOrphanedRuns,
++      heartbeatServiceMock.resumeQueuedRuns,
++      heartbeatServiceMock.recoverPendingSessionGoalActions,
++      heartbeatServiceMock.recoverActiveSessionGoals,
++    ];
++    const timers = vi.spyOn(globalThis, "setInterval").mockReturnValue(1 as never);
++    vi.mocked(restoreSavedTaskDrain).mockImplementationOnce(async () => {
++      startTaskDrain({});
++      return null;
++    });
++    try {
++      await startServer();
++      expect(readTaskDrain(new Date())).not.toBeNull();
++      for (const step of recoverySteps) expect(step).not.toHaveBeenCalled();
++      stopTaskDrain();
++      await vi.waitFor(() => expect(heartbeatServiceMock.sweepStaleIssueLocks).toHaveBeenCalledTimes(1));
++      for (const step of recoverySteps) expect(step).toHaveBeenCalledTimes(1);
++    } finally {
++      stopTaskDrain();
++      timers.mockRestore();
++    }
++  });
++
+   it.each([false, true].flatMap(checkpointMode => [false, true].map(fails => ({ checkpointMode, fails }))))
+   ("finishes restart backup before idle eligibility (checkpoint=$checkpointMode, failure=$fails)", async ({ checkpointMode, fails }) => {
+     const directory = mkdtempSync(path.join(tmpdir(), "startup-idle-backup-"));
+diff --git a/server/src/index.ts b/server/src/index.ts
+index 0f724bc..ead8d89 100644
+--- a/server/src/index.ts
++++ b/server/src/index.ts
+@@ -1,7 +1,7 @@
+ import { subscribeAllCompanyLiveEvents } from "./services/live-events.js";
+ import { DELIVERY_QUEUES } from "./services/delivery-work-notifications.js";
+ import type { createDeliveryWorkCoordinator } from "./services/delivery-work-coordinator.js";
+-import { isIdleTaskDrainActive, beginIdleTrackedWork, trackIdleWork } from "./services/task-admission.js";
++import { isIdleTaskDrainActive, onTaskDrainEnded, beginIdleTrackedWork, trackIdleWork } from "./services/task-admission.js";
+ import { markIdleStartupComplete } from "./services/idle-local-work.js";
+ import { clearIdleBackupWakeRequired, idleBackupWakeMarker, markIdleBackupWakeRequired, verifyIdleDatabaseBackup } from "./services/idle-database-backup.js";
+ import { cloudWarmStandbyServerOptions } from "./middleware/cloud-warm-standby.js";
+@@ -130,6 +130,8 @@ import {
+   loadWithoutCoordinatedShutdownSignalHooks,
+ } from "./shutdown.js";
+ import { initializeCloudRuntimeIdentity } from "./services/cloud-runtime-identity.js";
++import { createDeferredStartupRecovery } from "./services/deferred-startup-recovery.js";
++import { restoreSavedTaskDrain } from "./services/task-drain-store.js";
+ import { systemdNotify } from "./services/systemd-notify.js";
+ import { flushInFlightRunLogMirrors } from "./services/run-log-store.js";
+ import {
+@@ -659,6 +661,8 @@ async function startServerWithDatabaseTeardown(
+   // Auth, routes, or child-runtime configuration capture any public URL.
+   const restoredCloudRuntimeIdentity = await initializeCloudRuntimeIdentity(db as any);
+   if (restoredCloudRuntimeIdentity) config = loadConfig();
++  // Before routes, plugins or recovery can start a run.
++  await restoreSavedTaskDrain(db as any);
+   const isWarmStandby = await createCloudWarmStandby(db as any);
+ 
+   if (config.deploymentMode === "local_trusted" && !isLoopbackHost(config.host)) {
+@@ -1486,8 +1490,12 @@ async function startServerWithDatabaseTeardown(
+         { reason: heartbeatSchedulingSuppression.reason },
+         "heartbeat scheduling suppressed for this runtime instance",
+       );
+-    } else {
+-      const startupHeartbeatRecovery = (async () => {
++    }
++    const processStartedAt = new Date(Date.now() - process.uptime() * 1000);
++    const startupRecovery = createDeferredStartupRecovery({
++      isSuppressed: async () =>
++        heartbeatSchedulerStopped || (await heartbeat.resolveSchedulingSuppression()).suppressed,
++      recover: async () => {
+         // Legacy remote recovery releases sandbox leases. Wait for provider
+         // workers before cleanup or retry admission, including unmanaged installs.
+         await app.locals.bundledPluginsStartup;
+@@ -1533,7 +1541,7 @@ async function startServerWithDatabaseTeardown(
+ 
+         for (let attempt = 1; attempt <= 2; attempt++) {
+           try {
+-            const result = await heartbeat.reapOrphanedRuns();
++            const result = await heartbeat.reapOrphanedRuns({ startedBefore: processStartedAt });
+             logger.info(
+               { reaped: result.reaped, runIds: result.runIds },
+               "startup reap of orphaned heartbeat runs complete",
+@@ -1611,13 +1619,18 @@ async function startServerWithDatabaseTeardown(
+         if (swept.cleared > 0) {
+           logger.warn({ ...swept }, "startup stale-lock sweeper cleared issue locks");
+         }
+-      })().catch((err) => {
+-        logger.error({ err }, "startup heartbeat recovery failed");
+-        throw err;
+-      });
+-      trackHeartbeatSchedulerWork(startupHeartbeatRecovery);
+-      await startupHeartbeatRecovery;
+-    }
++      },
++    });
++    // Subscribe first, so a drain that ends during startup is not missed.
++    onTaskDrainEnded(() => {
++      if (!heartbeatSchedulerStopped) trackHeartbeatSchedulerWork(startupRecovery.runOrRetryLater());
++    });
++    const startupHeartbeatRecovery = startupRecovery.run().catch((err) => {
++      logger.error({ err }, "startup heartbeat recovery failed");
++      throw err;
++    });
++    trackHeartbeatSchedulerWork(startupHeartbeatRecovery);
++    await startupHeartbeatRecovery;
+ 
+     const setupCleanup = await environmentCustomImages.cleanupExpiredSetupSessions();
+     if (setupCleanup.timedOut > 0 || setupCleanup.failed > 0) {
+@@ -1671,6 +1684,10 @@ async function startServerWithDatabaseTeardown(
+     };
+     await runRetentionSweep();
+ 
++    // Recovery that a task drain delayed must finish before timers and the
++    // periodic reaper run.
++    const schedulingAllowed = async () =>
++      !(await heartbeat.resolveSchedulingSuppression()).suppressed && await startupRecovery.runOrRetryLater();
+     startHeartbeatSchedulerInterval(() => {
+       // Track the outer async callback as well as the work it starts. Shutdown
+       // can then wait through an already-running suppression check before it
+@@ -1691,7 +1708,7 @@ async function startServerWithDatabaseTeardown(
+           );
+         }
+ 
+-        if (!(await heartbeat.resolveSchedulingSuppression()).suppressed) {
++        if (await schedulingAllowed()) {
+           trackHeartbeatSchedulerWork(heartbeat
+             .tickTimers(new Date())
+             .then((result) => {
+@@ -1795,7 +1812,7 @@ async function startServerWithDatabaseTeardown(
+         trackHeartbeatSchedulerWork(app.locals.toolGateway.cleanupExpiredSessions().catch((err: unknown) => logger.error({ err }, "gateway token cleanup failed")));
+ 
+         if (isIdleTaskDrainActive() || heartbeatSchedulerStopped) return;
+-        if (!(await heartbeat.resolveSchedulingSuppression()).suppressed) {
++        if (await schedulingAllowed()) {
+           // Periodically reap orphaned runs (5-min staleness threshold) and make sure
+           // persisted queued work is still being driven forward.
+           trackHeartbeatSchedulerWork(heartbeat
+diff --git a/server/src/routes/instance-settings.ts b/server/src/routes/instance-settings.ts
+index 0c126b7..68ef87a 100644
+--- a/server/src/routes/instance-settings.ts
++++ b/server/src/routes/instance-settings.ts
+@@ -1,4 +1,5 @@
+ import { trackIdleWork } from "../services/task-admission.js";
++import { clearSavedTaskDrain, saveTaskDrain } from "../services/task-drain-store.js";
+ import { Router, type Request } from "express";
+ import { companies, type Db } from "@paperclipai/db";
+ import {
+@@ -351,8 +352,8 @@ export function instanceSettingsRoutes(db: Db, pluginWorkers?: PluginWorkerManag
+         // this transaction commits, so a failed write leaves the live
+         // drain untouched and there is no partial state to roll back.
+         const postCommitActivityPublications: ActivityPublication[] = [];
+-        await db.transaction((tx) =>
+-          Promise.all(
++        const drain = await db.transaction(async (tx) => {
++          await Promise.all(
+             companyIds.map((companyId) =>
+               logActivity(tx as unknown as Db, {
+                 companyId,
+@@ -371,16 +372,19 @@ export function instanceSettingsRoutes(db: Db, pluginWorkers?: PluginWorkerManag
+                 },
+               }, postCommitActivityPublications),
+             ),
+-          ),
+-        );
+-        heartbeat.applyTaskDrain(computed);
++          );
++          // Saved with the audit rows, so a drain is never reported and then
++          // lost in a restart.
++          return saveTaskDrain(tx as unknown as Db, computed);
++        });
++        heartbeat.applyTaskDrain(drain);
+         // The audit record already committed, so a failure to publish it
+         // here is not a reason to undo the drain: reverting the in-memory
+         // state at this point would desync it from the committed row.
+         // Swallow a publish failure so it cannot turn a committed mutation
+         // into a false 500.
+         publishActivitiesBestEffort(postCommitActivityPublications, "instance.task_drain.started");
+-        return computed;
++        return drain;
+       });
+       res.json(drain);
+     },
+@@ -409,8 +413,8 @@ export function instanceSettingsRoutes(db: Db, pluginWorkers?: PluginWorkerManag
+       // See the POST handler above for why this is one transaction, and why
+       // the drain mutation runs only after it commits.
+       const postCommitActivityPublications: ActivityPublication[] = [];
+-      await db.transaction((tx) =>
+-        Promise.all(
++      await db.transaction(async (tx) => {
++        await Promise.all(
+           companyIds.map((companyId) =>
+             logActivity(tx as unknown as Db, {
+               companyId,
+@@ -427,8 +431,9 @@ export function instanceSettingsRoutes(db: Db, pluginWorkers?: PluginWorkerManag
+               },
+             }, postCommitActivityPublications),
+           ),
+-        ),
+-      );
++        );
++        await clearSavedTaskDrain(tx as unknown as Db);
++      });
+       heartbeat.stopTaskDrain();
+       pluginWorkers?.releaseIdleSleep?.();
+       // See the POST handler above for why a publish failure here is
+diff --git a/server/src/routes/openapi.ts b/server/src/routes/openapi.ts
+index be55c81..d62aa22 100644
+--- a/server/src/routes/openapi.ts
++++ b/server/src/routes/openapi.ts
+@@ -6762,7 +6762,7 @@ registry.registerPath({
+   path: "/api/instance/task-drain",
+   tags: ["instance"],
+   summary:
+-    "Get the task-drain status for this process only; quiescent counts in-process work, and a process restart clears it even when the database still holds running rows",
++    "Get the task-drain status. saved is true when the drain survives a restart. quiescent counts in-process work only, and a restart resets those counts even when the database still holds running rows",
+   request: { query: z.object({ ownerId: z.string().uuid().optional(), idleSleepSafety: z.literal("1").optional().describe("Instance admins can request a conservative durable-work report while admission and ingress are held. Unknown or present work must prevent automatic sleep.") }) },
+   responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden },
+ });
+@@ -6772,7 +6772,7 @@ registry.registerPath({
+   path: "/api/instance/task-drain",
+   tags: ["instance"],
+   summary:
+-    "Start a task drain, so new run admission holds until active runs finish",
++    "Start a task drain, which holds new runs until it is ended or expires. It survives a restart unless its purpose is idle",
+   request: { body: jsonBody(startTaskDrainRequestSchema) },
+   responses: {
+     200: r.ok(),
+diff --git a/server/src/services/deferred-startup-recovery.ts b/server/src/services/deferred-startup-recovery.ts
+new file mode 100644
+index 0000000..9d82635
+--- /dev/null
++++ b/server/src/services/deferred-startup-recovery.ts
+@@ -0,0 +1,45 @@
++import { logger } from "../middleware/logger.js";
++
++/**
++ * Runs heartbeat startup recovery once, as soon as scheduling is allowed.
++ *
++ * Some steps exist only at startup, such as native run and session goal
++ * recovery. If the server starts during a task drain, they must still run when
++ * the drain ends, and before the periodic orphan reaper. The reaper would
++ * otherwise fail runs that native recovery can still resume.
++ */
++export function createDeferredStartupRecovery(input: {
++  isSuppressed: () => Promise<boolean>;
++  recover: () => Promise<void>;
++}) {
++  let done = false;
++  let inFlight: Promise<boolean> | null = null;
++
++  async function attempt(): Promise<boolean> {
++    if (await input.isSuppressed()) return false;
++    await input.recover();
++    // A drain that began during recovery made its later steps queue or skip
++    // work, so run it again when that drain ends.
++    done = !(await input.isSuppressed());
++    return done;
++  }
++
++  /** Resolves to true once recovery has completed. Rejects if recovery failed. */
++  function run(): Promise<boolean> {
++    if (done) return Promise.resolve(true);
++    inFlight ??= attempt().finally(() => {
++      inFlight = null;
++    });
++    return inFlight;
++  }
++
++  return {
++    run,
++    /** Like `run`, but a failure is logged and retried on the next call. */
++    runOrRetryLater: () =>
++      run().catch((err) => {
++        logger.error({ err }, "deferred startup recovery failed; retrying at the next scheduler tick");
++        return false;
++      }),
++  };
++}
+diff --git a/server/src/services/heartbeat.ts b/server/src/services/heartbeat.ts
+index fe17941..5339b86 100644
+--- a/server/src/services/heartbeat.ts
++++ b/server/src/services/heartbeat.ts
+@@ -673,10 +673,10 @@ const nativeSessionResumeDispatchTimers = new Map<
+ export { computeTaskDrain, applyTaskDrain, startTaskDrain, stopTaskDrain } from "./task-admission.js";
+ 
+ /**
+- * Report the task-drain state for this process only. `activeRuns` and
+- * `pendingWakes` count in-process work. A process restart clears both
+- * counters, even when the database still holds `running` rows for runs
+- * this process did not finish.
++ * Report the task-drain state. `saved` is true when the drain survives a
++ * restart. `activeRuns` and `pendingWakes` count in-process work. A process
++ * restart clears both counters, even when the database still holds `running`
++ * rows for runs this process did not finish.
+  */
+ export function getTaskDrainStatus(): {
+   draining: boolean;
+@@ -685,6 +685,7 @@ export function getTaskDrainStatus(): {
+   activeRuns: number;
+   pendingWakes: number;
+   quiescent: boolean;
++  saved: boolean;
+   ownerId?: string;
+ } {
+   const state = readTaskDrain(new Date());
+@@ -698,6 +699,7 @@ export function getTaskDrainStatus(): {
+     activeRuns,
+     pendingWakes,
+     quiescent: activeRuns === 0 && pendingWakes === 0,
++    saved: state?.saved === true,
+   };
+ }
+ 
+diff --git a/server/src/services/heartbeat/recovery.ts b/server/src/services/heartbeat/recovery.ts
+index 4a6db61..f1711bc 100644
+--- a/server/src/services/heartbeat/recovery.ts
++++ b/server/src/services/heartbeat/recovery.ts
+@@ -966,6 +966,7 @@ export function createHeartbeatRecovery(db: Db, dependencies: HeartbeatRecoveryD
+                 : null,
+           }
+         : null,
++      activeRunIds: activeRunExecutions,
+       now,
+     });
+ 
+@@ -1912,7 +1913,7 @@ export function createHeartbeatRecovery(db: Db, dependencies: HeartbeatRecoveryD
+     void cleanup.finally(() => activeRunExecutionPromises.delete(cleanup));
+   }
+ 
+-  async function reapOrphanedRuns(opts?: { staleThresholdMs?: number }) {
++  async function reapOrphanedRuns(opts?: { staleThresholdMs?: number; startedBefore?: Date }) {
+     const staleThresholdMs = opts?.staleThresholdMs ?? 0;
+     const now = new Date();
+     // Recovery never launches a provider or infers stopped ownership from
+@@ -2247,6 +2248,9 @@ export function createHeartbeatRecovery(db: Db, dependencies: HeartbeatRecoveryD
+       }
+       if (resumedRunIds.has(run.id)) continue;
+       if (locallyTracked) continue;
++      // Startup recovery can run while new runs start. A run is `running` in
++      // the database just before this process tracks it, so it is no orphan.
++      if (opts?.startedBefore && run.startedAt && run.startedAt >= opts.startedBefore) continue;
+       if (await hasLiveLegacyController(db, run)) continue;
+ 
+       // Apply staleness threshold to avoid false positives
+diff --git a/server/src/services/native-runtime/native-restart-recovery.ts b/server/src/services/native-runtime/native-restart-recovery.ts
+index 96378b4..5d2a675 100644
+--- a/server/src/services/native-runtime/native-restart-recovery.ts
++++ b/server/src/services/native-runtime/native-restart-recovery.ts
+@@ -453,6 +453,8 @@ export async function claimNativeRestartRecoveries(input: {
+   restartKind: NativeRestartKind;
+   recoveryRequestId?: string | null;
+   runIds?: string[];
++  /** Runs that this process is executing. They are not abandoned. */
++  activeRunIds?: ReadonlySet<string>;
+   now?: Date;
+   limit?: number;
+   coordinatedPreviousController?: {
+@@ -502,6 +504,10 @@ export async function claimNativeRestartRecoveries(input: {
+ 
+   const dispositions: NativeRestartRecoveryDisposition[] = [];
+   for (const candidate of candidates) {
++    // A task drain can delay startup recovery until this process has runs of
++    // its own. A run becomes active before it gets a finalization row, so
++    // every such candidate is in the set.
++    if (input.activeRunIds?.has(candidate.runId)) continue;
+     // Set inside the transaction only when the write below genuinely
+     // transitions the run into "failed". Read after the transaction
+     // commits, so a rolled-back write never reports a false failure.
+diff --git a/server/src/services/task-admission.ts b/server/src/services/task-admission.ts
+index a72fd75..e421016 100644
+--- a/server/src/services/task-admission.ts
++++ b/server/src/services/task-admission.ts
+@@ -1,10 +1,23 @@
+ import { randomUUID } from "node:crypto";
+ 
+-export type TaskDrainState = { startedAt: Date; expiresAt: Date | null; ownerId?: string };
++// `saved` means the drain is in the database, so a restart keeps it.
++export type TaskDrainState = { startedAt: Date; expiresAt: Date | null; ownerId?: string; saved?: true };
+ let taskDrainState: TaskDrainState | null = null;
++const taskDrainEndedListeners = new Set<() => void>();
++
++/** Called after a drain is stopped or a reader finds that it has expired. */
++export function onTaskDrainEnded(listener: () => void): () => void {
++  taskDrainEndedListeners.add(listener);
++  return () => { taskDrainEndedListeners.delete(listener); };
++}
++function endTaskDrain(): void {
++  taskDrainState = null;
++  // Defer the listeners, so reading the drain state never runs other work.
++  for (const listener of taskDrainEndedListeners) queueMicrotask(listener);
++}
+ 
+ export function readTaskDrain(now: Date): TaskDrainState | null {
+-  if (taskDrainState?.expiresAt && taskDrainState.expiresAt.getTime() <= now.getTime()) taskDrainState = null;
++  if (taskDrainState?.expiresAt && taskDrainState.expiresAt.getTime() <= now.getTime()) endTaskDrain();
+   return taskDrainState;
+ }
+ 
+@@ -22,7 +35,7 @@ export function startTaskDrain(opts: { ttlMs?: number | null; purpose?: "idle" }
+ }
+ export function stopTaskDrain(): { wasActive: boolean } {
+   const wasActive = readTaskDrain(new Date()) !== null;
+-  taskDrainState = null;
++  if (wasActive) endTaskDrain();
+   return { wasActive };
+ }
+ export function isIdleTaskDrainActive(): boolean { return Boolean(readTaskDrain(new Date())?.ownerId); }
+diff --git a/server/src/services/task-drain-store.ts b/server/src/services/task-drain-store.ts
+new file mode 100644
+index 0000000..c735878
+--- /dev/null
++++ b/server/src/services/task-drain-store.ts
+@@ -0,0 +1,79 @@
++import { eq } from "drizzle-orm";
++import { instanceSettings, type Db } from "@paperclipai/db";
++import { logger } from "../middleware/logger.js";
++import { applyTaskDrain, type TaskDrainState } from "./task-admission.js";
++
++// A separate row keeps the drain out of the settings that people edit and that
++// Paperclip validates. It needs no migration, and a build without this module
++// ignores the row.
++export const TASK_DRAIN_SETTINGS_KEY = "task_drain";
++
++type TaskDrainDb = Pick<Db, "select" | "insert" | "delete">;
++
++/**
++ * Save the drain so the next process starts with it. Call this inside the
++ * transaction that writes the audit record, before `applyTaskDrain`.
++ *
++ * An idle drain is not saved. It lasts at most five minutes, and it also blocks
++ * HTTP requests, so it must not outlive the process that is about to sleep.
++ */
++export async function saveTaskDrain(db: TaskDrainDb, drain: TaskDrainState): Promise<TaskDrainState> {
++  if (drain.ownerId) {
++    await clearSavedTaskDrain(db);
++    return drain;
++  }
++  const now = new Date();
++  const general = {
++    startedAt: drain.startedAt.toISOString(),
++    expiresAt: drain.expiresAt?.toISOString() ?? null,
++  };
++  await db
++    .insert(instanceSettings)
++    .values({ singletonKey: TASK_DRAIN_SETTINGS_KEY, general, createdAt: now, updatedAt: now })
++    .onConflictDoUpdate({ target: instanceSettings.singletonKey, set: { general, updatedAt: now } });
++  return { ...drain, saved: true };
++}
++
++export async function clearSavedTaskDrain(db: TaskDrainDb): Promise<void> {
++  await db.delete(instanceSettings).where(eq(instanceSettings.singletonKey, TASK_DRAIN_SETTINGS_KEY));
++}
++
++function parseDate(value: unknown): Date | null {
++  if (typeof value !== "string") return null;
++  const date = new Date(value);
++  return Number.isNaN(date.getTime()) ? null : date;
++}
++
++/**
++ * Restore the saved drain. Startup must call this before anything can start a
++ * run. A read failure is thrown, so the server does not start without knowing
++ * whether it is held.
++ */
++export async function restoreSavedTaskDrain(db: TaskDrainDb, now = new Date()): Promise<TaskDrainState | null> {
++  const row = await db
++    .select({ general: instanceSettings.general, updatedAt: instanceSettings.updatedAt })
++    .from(instanceSettings)
++    .where(eq(instanceSettings.singletonKey, TASK_DRAIN_SETTINGS_KEY))
++    .then((rows) => rows[0] ?? null);
++  if (!row) return null;
++
++  // The column is JSON, so it can hold null or a value that is not an object.
++  const saved = (row.general ?? {}) as { startedAt?: unknown; expiresAt?: unknown };
++  let startedAt = parseDate(saved.startedAt);
++  let expiresAt = parseDate(saved.expiresAt);
++  if (!startedAt || (saved.expiresAt !== null && !expiresAt)) {
++    // Someone asked for a hold, so keep holding. An administrator can end it
++    // with DELETE /api/instance/task-drain.
++    logger.error("saved task drain is unreadable; holding new runs until the drain is ended");
++    startedAt ??= row.updatedAt;
++    expiresAt = null;
++  }
++  if (expiresAt && expiresAt.getTime() <= now.getTime()) {
++    await clearSavedTaskDrain(db);
++    return null;
++  }
++  const drain: TaskDrainState = { startedAt, expiresAt, saved: true };
++  applyTaskDrain(drain);
++  logger.warn({ startedAt, expiresAt }, "task drain restored; new runs stay queued until it ends");
++  return drain;
++}

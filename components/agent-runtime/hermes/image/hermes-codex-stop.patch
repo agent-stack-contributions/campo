@@ -1,0 +1,174 @@
+diff --git a/agent/codex_runtime.py b/agent/codex_runtime.py
+index 1411637..d3c228f 100644
+--- a/agent/codex_runtime.py
++++ b/agent/codex_runtime.py
+@@ -820,8 +820,12 @@ def run_codex_app_server_turn(agent, *, user_message: str, original_user_message
+     interrupt = _consume_user_interrupt(agent, turn.interrupted)
+     # Wedged client (turn deadline blown, OAuth refresh died, subprocess exited): retire it. Post-tool
+     # silence alone no longer retires — it only logs a warning (#112928).
+-    if getattr(turn, "should_retire", False):
+-        logger.warning("codex app-server session retired (turn error: %s)", turn.error)
++    if turn.interrupted or getattr(turn, "should_retire", False):
++        if getattr(turn, "should_retire", False):
++            logger.warning("codex app-server session retired (turn error: %s)", turn.error)
++        # An interrupted turn must not leave a Codex session alive to own its children.
++        # The cost is deliberate: the next turn starts a fresh Codex thread seeded
++        # from Hermes history instead of reusing this interrupted thread.
+         _close_codex_session(agent)
+     reply = _transform_codex_reply(agent, turn, turn_id)
+     # The binding is published only once the transcript it belongs to is durable, and never for a
+diff --git a/agent/transports/codex_app_server.py b/agent/transports/codex_app_server.py
+index 5c22aae..1fc5c5a 100644
+--- a/agent/transports/codex_app_server.py
++++ b/agent/transports/codex_app_server.py
+@@ -12,6 +12,7 @@ import json
+ import os
+ import queue
+ import re
++import secrets
+ import subprocess
+ import threading
+ from dataclasses import dataclass
+@@ -80,6 +81,40 @@ def _reap_snapshotted(descendants: list[Any]) -> None:
+             child.kill()
+
+
++_CODEX_SESSION_MARKER_ENV = "HERMES_CODEX_SESSION_MARKER"
++
++
++def _marked_processes(marker: str) -> list[Any]:
++    # Find inherited session identities, including children already reparented to PID 1.
++    # Match a complete environment entry and never signal our own Hermes process.
++    # This is cleanup, not a security boundary: environment-clearing processes escape.
++    # Codex native interrupt cleanup, a cgroup, and a child subreaper were considered
++    # alternatives; none supplies this per-session identity in the current runtime.
++    if not marker:
++        return []
++    try:
++        import psutil
++    except Exception:
++        return []
++    expected = f"{_CODEX_SESSION_MARKER_ENV}={marker}".encode()
++    marked = []
++    for process in psutil.process_iter():
++        try:
++            if process.pid == os.getpid():
++                continue
++            with open(f"/proc/{process.pid}/environ", "rb") as stream:
++                entries = stream.read().split(b"\0")
++            if expected in entries:
++                marked.append(process)
++        except (OSError, psutil.Error):
++            continue
++    return marked
++
++
++def _reap_marked(marker: str) -> None:
++    _reap_snapshotted(_marked_processes(marker))
++
++
+ class CodexAppServerClient:
+     """Minimal synchronous JSON-RPC 2.0 client for ``codex app-server`` over stdio.
+
+@@ -137,6 +172,9 @@ class CodexAppServerClient:
+             ]
+         # Codex emits tracing to stderr; default WARN keeps it quiet for users.
+         spawn_env.setdefault("RUST_LOG", "warn")
++        # A random per-session identity survives reparenting and separates concurrent runs.
++        self._session_marker = secrets.token_hex(32)
++        spawn_env[_CODEX_SESSION_MARKER_ENV] = self._session_marker
+
+         # Hide the console the codex child would otherwise flash on Windows (#56747).
+         # Hide-only — stdio pipes stay intact for the app-server wire.
+@@ -148,6 +186,9 @@ class CodexAppServerClient:
+             bufsize=0, env=spawn_env, creationflags=windows_hide_flags(),
+         )
+         self._next_id = 1
++        # Keep identities from before an interrupt; Codex may reparent children as it exits.
++        self._descendants: dict[int, Any] = {}
++        self._descendants_lock = threading.Lock()
+         self._pending: dict[int, queue.Queue] = {}  # request id -> single-slot reply queue
+         self._pending_lock = threading.Lock()
+         self._notifications: queue.Queue = queue.Queue()
+@@ -178,18 +219,35 @@ class CodexAppServerClient:
+         self._initialized = True
+         return result
+
++    def remember_descendants(self) -> None:
++        # close() also sweeps the random session marker, which covers an
++        # already-reparented child that inherited the environment. A process that
++        # deliberately clears its environment escapes; this is cleanup, not isolation.
++        current = _snapshot_descendants(self._proc.pid)
++        with self._descendants_lock:
++            for child in current:
++                self._descendants[child.pid] = child
++
++    def _descendant_snapshot(self) -> list[Any]:
++        self.remember_descendants()
++        with self._descendants_lock:
++            return list(self._descendants.values())
++
+     def close(self, timeout: float = 3.0) -> None:
+         """Close stdin and wait for the subprocess TREE to exit, escalating to kill.
+
+         Codex app-server owns stdio MCP descendants that may sit in their own process
+         groups (``setsid``). Once the root exits they reparent and a parent walk can no
+-        longer find them, so descendants are snapshotted BEFORE the root is retired and
+-        the proven identities (PID + create time) are swept afterwards."""
++        longer find them, so descendants are saved before an interrupt and before the
++        root is retired. Proven identities and processes carrying this session's random
++        marker are swept afterwards. The marker covers already-reparented children;
++        environment-clearing processes escape. This is cleanup, not a security boundary.
++        """
+         if self._closed:
+             return
+         self._closed = True
+         self._fail_pending_requests("codex app-server client is closing")
+-        descendants = _snapshot_descendants(self._proc.pid)
++        descendants = self._descendant_snapshot()
+         with contextlib.suppress(Exception):
+             if self._proc.stdin and not self._proc.stdin.closed:
+                 self._proc.stdin.close()
+@@ -201,7 +259,10 @@ class CodexAppServerClient:
+                 kill_process_tree(self._proc.pid)
+                 self._proc.wait(timeout=1.0)
+         finally:
+-            _reap_snapshotted(descendants)
++            with contextlib.suppress(Exception):
++                _reap_snapshotted(descendants)
++            with contextlib.suppress(Exception):
++                _reap_marked(self._session_marker)
+
+     def _fail_pending_requests(self, reason: str) -> None:
+         """Unblock every thread currently sitting in request() instead of
+diff --git a/agent/transports/codex_app_server_session.py b/agent/transports/codex_app_server_session.py
+index 3b255e8..9752605 100644
+--- a/agent/transports/codex_app_server_session.py
++++ b/agent/transports/codex_app_server_session.py
+@@ -326,7 +326,12 @@ class CodexAppServerSession:
+         self._thread_id = None
+ 
+     def request_interrupt(self) -> None:
+-        """Idempotent: signal the active turn loop to issue turn/interrupt and unwind."""
++        """Idempotent: save the process tree, then signal turn/interrupt and unwind."""
++        if self._client is not None:
++            # Codex can reparent descendants as soon as it handles the interrupt.
++            remember = getattr(self._client, 'remember_descendants', None)
++            if callable(remember):
++                remember()
+         self._interrupt_event.set()
+ 
+     def request_steer(self, text: str) -> bool:
+@@ -687,6 +692,12 @@ class CodexAppServerSession:
+         client = self._client
+         if client is None or self._thread_id is None or turn_id is None:
+             return
++        # Snapshot again at the wire boundary: a child may start after the
++        # request_interrupt() snapshot but before this request. The deadline path
++        # reaches here without an earlier request_interrupt() snapshot.
++        remember = getattr(client, "remember_descendants", None)
++        if callable(remember):
++            remember()
+         try:
+             client.request("turn/interrupt", {"threadId": self._thread_id, "turnId": turn_id}, timeout=5)
+         except CodexAppServerError as exc:
