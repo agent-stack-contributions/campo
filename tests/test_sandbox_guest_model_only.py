@@ -11,14 +11,17 @@ from control_plane.sandbox import (
     experiments,
     guest,
     install,
+    lead_access,
     managed_models,
+    services,
     settings,
     team,
+    vault,
     worker_limits,
 )
 
 
-def _unchanged_model_only(tmp_path, monkeypatch, *, with_policy):
+def _model_files(tmp_path, monkeypatch):
     monkeypatch.setattr(install, "PRIVATE", tmp_path / "private")
     monkeypatch.setattr(install, "STATE", tmp_path / "stack")
     private = install.PRIVATE
@@ -27,7 +30,7 @@ def _unchanged_model_only(tmp_path, monkeypatch, *, with_policy):
     variables = {
         "stack_components": {
             "hermes": {"approvals": approvals.DEFAULT, "roles": []},
-            "forgejo": {},
+            "forgejo": {"endpoint": "http://127.0.0.1:3300"},
         },
         "stack_sensitive": {"hermes": {}},
     }
@@ -42,6 +45,12 @@ def _unchanged_model_only(tmp_path, monkeypatch, *, with_policy):
     monkeypatch.setattr(install, "read_model_key", lambda: None)
     verified = Mock()
     monkeypatch.setattr(guest, "verify", verified)
+    return model, verified
+
+
+def _unchanged_model_only(tmp_path, monkeypatch, *, with_policy):
+    model, verified = _model_files(tmp_path, monkeypatch)
+    private = install.PRIVATE
     configure_models = Mock()
     monkeypatch.setattr(guest, "configure_models", configure_models)
     reconcile = Mock()
@@ -226,3 +235,102 @@ def test_model_only_changed_campo_model_refused_during_live_run(tmp_path, monkey
 
     assert verified.call_count == 1
     assert dashboard.writes(docker) == []
+
+
+@pytest.mark.parametrize("mode", ["unchanged", "changed", "vault_only"])
+@pytest.mark.parametrize(
+    "recovers", [True, False], ids=["reset_then_healthy", "never_healthy"]
+)
+def test_apply_waits_for_paperclip(tmp_path, monkeypatch, mode, recovers):
+    model, verified = _model_files(tmp_path, monkeypatch)
+    directory = install.PRIVATE / "team"
+    directory.mkdir()
+    settings.atomic_json(
+        directory / team.POLICY,
+        {
+            "paperclipApiUrl": "http://127.0.0.1:8000",
+            "companyId": "c",
+            "projectId": "p",
+        },
+    )
+    (install.PRIVATE / "paperclip-password").write_text("fixture")
+    monkeypatch.setattr(install, "play", Mock())
+    monkeypatch.setattr(install, "save_inventory", Mock())
+    monkeypatch.setattr(managed_models, "reconcile", Mock())
+    apply = guest.model_only
+    replies: list[Any] = []
+    if mode == "changed":
+        model = {**model, "name": "new"}
+        monkeypatch.setattr(guest, "change_team_model", Mock(return_value=True))
+        monkeypatch.setattr(guest, "apply_model", Mock())
+        monkeypatch.setattr(guest, "apply_slot_settings", Mock())
+        monkeypatch.setattr(install, "rewrite_firewall", Mock())
+        monkeypatch.setattr(approvals, "apply_team", Mock())
+        replies = [[]]  # live runs
+    elif mode == "vault_only":
+        apply = guest.vault_only
+        replies = _vault_enrollment(directory, monkeypatch)
+
+    clock = Mock()
+    clock.monotonic.side_effect = lambda: clock.sleep.call_count * 2
+    monkeypatch.setattr(services, "time", clock)
+    health = "/api/health"
+    ok = {"status": "ok"}
+    api = Mock(
+        side_effect=[ConnectionResetError(), {"status": "starting"}, ok, {}, *replies]
+    )
+    monkeypatch.setattr(services.Api, "call", api)
+    if not recovers:
+        api.side_effect = ConnectionResetError
+        with pytest.raises(
+            RuntimeError, match="Timed out waiting for Paperclip health"
+        ):
+            apply({"model": model})
+        assert [c.args for c in api.call_args_list] == [(health,)] * (180 // 2)
+        verified.assert_not_called()
+        api.reset_mock()
+        api.side_effect = [ok, {}, *replies]
+
+    apply({"model": model})
+    verified.assert_called_once()
+    paths = [c.args[0] for c in api.call_args_list]
+    expected = [health] * (3 if recovers else 1) + ["/api/auth/sign-in/email"]
+    if mode == "vault_only":
+        expected += [
+            "/api/agents/me",
+            "/api/agents/lead",
+            "/api/projects/p",
+            health,
+            "/api/auth/sign-in/email",
+        ]
+    elif mode == "changed":
+        expected.append("/api/companies/c/live-runs")
+    assert paths == expected
+
+
+def _vault_enrollment(directory, monkeypatch):
+    monkeypatch.setattr(vault, "set_requested_inventory", Mock())
+    monkeypatch.setattr(vault, "update_workers", Mock())
+    monkeypatch.setattr(guest, "apply_slot_settings", Mock())
+    settings.atomic_json(directory / "forgejo-agent-access.json", {})
+    monkeypatch.setattr(team, "admitted_repository", Mock(return_value="demo"))
+    access = Mock()
+    access.read_secret.return_value = b"fixture"
+    access.uuid.side_effect = str
+    access.Enrollment.approved.return_value.repository = f"{team.ORGANIZATION}/demo"
+    monkeypatch.setattr(lead_access, "import_module", Mock(return_value=access))
+    monkeypatch.setattr(lead_access, "container", Mock())
+    monkeypatch.setattr(lead_access, "docker", Mock())
+    return [
+        {"id": "lead"},
+        {
+            "id": "lead",
+            "companyId": "c",
+            "adapterType": "hermes_gateway",
+            "adapterConfig": {"apiBaseUrl": "https://campo-hermes:8443"},
+            "lifecycleState": "ready",
+        },
+        {"leadAgentId": "lead"},
+        {"status": "ok"},
+        {},  # subsequent model_only
+    ]

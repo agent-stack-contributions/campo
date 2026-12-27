@@ -10,12 +10,7 @@ from urllib.parse import urlsplit
 from control_plane.sandbox import compute, experiments, paperclip_cli, relay, vault
 from control_plane.sandbox.deployment_lock import deployment_lock as deployment_lock
 from control_plane.sandbox.install_time import current as install_waits
-from control_plane.sandbox.services import (
-    Api,
-    ApiError,
-    find_or_create,
-    sign_in_paperclip,
-)
+from control_plane.sandbox.services import Api, ApiError, find_or_create
 from control_plane.sandbox.settings import atomic_json
 from control_plane.sandbox.worker_limits import compose as worker_limits
 
@@ -77,10 +72,8 @@ def place_research(
 ) -> None:
     """Move one worker onto the research bridge, behind its own relay.
 
-    Paperclip keeps the slot's gateway and Dashboard ports in its own
-    namespace, the worker keeps its own loopback, and the relay is the only
-    way between them. The worker never joins `campo-team`, so it cannot reach
-    Paperclip, Forgejo, MLflow or the queue directly.
+    Only the relay connects the worker to its ports in Paperclip. The worker
+    never joins `campo-team`, so it cannot reach private services directly.
     """
     worker.pop("network_mode", None)
     worker["networks"] = [relay.RESEARCH_BRIDGE]
@@ -470,9 +463,16 @@ def admitted_repository(directory: Path) -> str | None:
 
 def paperclip_owner(directory: Path, managed: dict[str, Any]) -> Api:
     from control_plane.sandbox.install import EMAIL
+    from control_plane.sandbox.services import sign_in_paperclip, wait
 
     paperclip = Api(managed["paperclipApiUrl"])
     password = (directory.parent / "paperclip-password").read_text().strip()
+    # After a VM restart the guest can resume apply before Paperclip listens.
+    wait(
+        "Paperclip health",
+        lambda: paperclip.object("/api/health"),
+        lambda health: health.get("status") == "ok",
+    )
     sign_in_paperclip(paperclip, EMAIL, password)
     return paperclip
 
