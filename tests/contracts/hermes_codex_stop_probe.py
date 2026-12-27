@@ -6,8 +6,10 @@ import sys
 import threading
 import time
 from pathlib import Path
+from typing import Any
 
-import psutil
+# The contract runs in Hermes' image, which includes psutil but no stub package.
+import psutil  # type: ignore[import-untyped]
 
 if len(sys.argv) != 3:
     raise SystemExit("usage: probe.py HERMES_SOURCE WORK_DIR")
@@ -25,19 +27,21 @@ WORK = ROOT / "contract-work"
 WORK.mkdir(exist_ok=True)
 
 # Keep the real session and turn loop; only model/transcript post-processing is stubbed.
-runtime._ensure_codex_session = lambda agent, messages: None
-runtime._start_codex_thread = lambda agent: agent._codex_session.ensure_started()
-runtime._codex_wire_model = lambda *args: "dummy-model"
-runtime._codex_turn_effort = lambda *args: None
-runtime._codex_turn_service_tier = lambda *args: None
-runtime._transform_codex_reply = lambda agent, turn, turn_id: {
+runtime.__dict__["_ensure_codex_session"] = lambda agent, messages: None
+runtime.__dict__["_start_codex_thread"] = lambda agent: (
+    agent._codex_session.ensure_started()
+)
+runtime.__dict__["_codex_wire_model"] = lambda *args: "dummy-model"
+runtime.__dict__["_codex_turn_effort"] = lambda *args: None
+runtime.__dict__["_codex_turn_service_tier"] = lambda *args: None
+runtime.__dict__["_transform_codex_reply"] = lambda agent, turn, turn_id: {
     "final_response": turn.final_text or "",
     "response_transformed": False,
     "pre_transform_response": turn.final_text or "",
 }
-runtime._persist_projected_messages = lambda *args: False
-runtime._store_codex_thread_id = lambda *args: None
-runtime._finish_codex_turn = lambda *args, **kwargs: {}
+runtime.__dict__["_persist_projected_messages"] = lambda *args: False
+runtime.__dict__["_store_codex_thread_id"] = lambda *args: None
+runtime.__dict__["_finish_codex_turn"] = lambda *args, **kwargs: {}
 
 
 class Agent:
@@ -60,9 +64,9 @@ class Agent:
 for label in ("run-a", "run-b"):
     shutil.rmtree(ROOT / label, ignore_errors=True)
 agents = [Agent("run-a"), Agent("run-b")]
-threads = []
-errors = []
-handles = {}
+threads: list[threading.Thread] = []
+errors: list[str] = []
+handles: dict[str, dict[str, Any]] = {}
 
 
 def run(agent):
@@ -108,7 +112,7 @@ def wait_gone(handle, timeout=8):
 
 
 try:
-    pids = {}
+    pids: dict[str, dict[str, int]] = {}
     handles = {}
     for label in ("run-a", "run-b"):
         markers = ROOT / label / "markers"

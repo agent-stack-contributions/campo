@@ -5,8 +5,10 @@ import sys
 import threading
 import time
 from pathlib import Path
+from typing import Any
 
-import psutil
+# The contract runs in Hermes' image, which includes psutil but no stub package.
+import psutil  # type: ignore[import-untyped]
 
 if len(sys.argv) != 4:
     raise SystemExit("usage: probe.py HERMES_SOURCE WORK_DIR CASE")
@@ -23,8 +25,8 @@ ROOT.mkdir(parents=True, exist_ok=True)
 FAKE = Path(__file__).with_name("hermes_codex_stop_regression_codex.py")
 WORK = ROOT / "contract-work"
 WORK.mkdir(exist_ok=True)
-SESSIONS = []
-PIDS = set()
+SESSIONS: list[Any] = []
+PIDS: set[int] = set()
 
 
 def wait_for(path, timeout=10):
@@ -169,18 +171,20 @@ class Agent:
 def followup_case():
     # Keep the real runtime close path. Only lazy session construction and model /
     # transcript post-processing are replaced with deterministic test doubles.
-    runtime._start_codex_thread = lambda agent: agent._codex_session.ensure_started()
-    runtime._codex_wire_model = lambda *args: "dummy-model"
-    runtime._codex_turn_effort = lambda *args: None
-    runtime._codex_turn_service_tier = lambda *args: None
-    runtime._transform_codex_reply = lambda agent, turn, turn_id: {
+    runtime.__dict__["_start_codex_thread"] = lambda agent: (
+        agent._codex_session.ensure_started()
+    )
+    runtime.__dict__["_codex_wire_model"] = lambda *args: "dummy-model"
+    runtime.__dict__["_codex_turn_effort"] = lambda *args: None
+    runtime.__dict__["_codex_turn_service_tier"] = lambda *args: None
+    runtime.__dict__["_transform_codex_reply"] = lambda agent, turn, turn_id: {
         "final_response": turn.final_text or "",
         "response_transformed": False,
         "pre_transform_response": turn.final_text or "",
     }
-    runtime._persist_projected_messages = lambda *args: False
-    runtime._store_codex_thread_id = lambda *args: None
-    runtime._finish_codex_turn = lambda *args, **kwargs: {}
+    runtime.__dict__["_persist_projected_messages"] = lambda *args: False
+    runtime.__dict__["_store_codex_thread_id"] = lambda *args: None
+    runtime.__dict__["_finish_codex_turn"] = lambda *args, **kwargs: {}
 
     def ensure_session(agent, messages):
         if agent._codex_session is None:
@@ -188,7 +192,7 @@ def followup_case():
             agent._codex_session = make_session("followup", "followup", seed)
             agent._codex_session_prompt = "dummy-prompt"
 
-    runtime._ensure_codex_session = ensure_session
+    runtime.__dict__["_ensure_codex_session"] = ensure_session
     agent = Agent()
     first = []
 
@@ -215,7 +219,9 @@ def followup_case():
     child_pid = wait_for(markers / "followup-child.pid")
     remember_pid(child_pid)
     agent._interrupt_requested = True
-    agent._codex_session.request_interrupt()
+    stopped_session = agent._codex_session
+    assert stopped_session is not None
+    stopped_session.request_interrupt()
     thread.join(15)
     assert not thread.is_alive(), "follow-up setup turn did not return"
     assert agent._codex_session is None, "interrupted turn kept its Codex session"
