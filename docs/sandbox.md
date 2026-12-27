@@ -1150,6 +1150,9 @@ The output names the version the sandbox is on. The commit you confirm replaces 
 `revision` in your YAML file for this run. If the file sets `revision`, set it to the
 same commit, or the next `sandbox apply` goes back.
 
+For the full procedure, what to do after a refusal and a rehearsal on a throwaway
+sandbox, read [Update a sandbox from its own merged work](sandbox-update.md).
+
 ### Troubleshoot a failed update
 
 Before Campo restores the snapshot, it saves diagnostics on the host and prints the
@@ -1351,12 +1354,13 @@ Bring three pinned inputs from the release host: the `forgejo-runner` binary mat
 `config/catalog/forgejo-runner.yml`, a `docker save` archive holding the check image and
 the runner base image (one `name:tag` each), and both image IDs. When
 `config/catalog/check-image.yml` is present in the revision, the check image ID must
-match its recorded pin.
+match its recorded pin. Keep the sealed disk, binary and image archive outside the Campo
+checkout, because `sandbox update` refuses a checkout with untracked files.
 
 ```sh
-./campo sandbox runner create work my-app campo-test.qcow2 \
-  --runner-binary forgejo-runner-13.2.0-linux-amd64 \
-  --images runner-images.tar \
+./campo sandbox runner create work my-app "$HOME/campo-cache/campo-test.qcow2" \
+  --runner-binary "$HOME/campo-cache/forgejo-runner-13.2.0-linux-amd64" \
+  --images "$HOME/campo-cache/runner-images.tar" \
   --check-image-id sha256:<check image ID> \
   --base-image-id sha256:<runner base image ID>
 ./campo sandbox runner status work
