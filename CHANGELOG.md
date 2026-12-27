@@ -7,6 +7,10 @@ The owner must approve the first public release.
 - Install the two Ansible collections Campo uses from their GitHub repositories, pinned
   to commits. Before, setting up Campo and every pull request check failed whenever
   Ansible Galaxy was down.
+- Close three ways around the limit that keeps an agent's hires within its reporting
+  line. The sandbox turns this limit on. Agents under it can no longer install a team
+  from the catalog, import a package that contains agents, or create a built-in agent,
+  not even through their own approval requests. People still can.
 - Check the pinned check image on the Runner VM in `campo sandbox doctor`, using the
   setup recorded by `runner create` for the Runner VM instead of probing the sandbox's
   Docker host, because the sandbox doesn't load the image there and probing it made a
