@@ -120,3 +120,5 @@ def test_a_release_that_fails_keeps_the_record_and_names_recover(held):
         run(held)
 
     assert hold.record(held.sandbox).exists()
+    # The failed release must not strand the Runner VM: restore still ran.
+    held.steps.runner.assert_called_once()

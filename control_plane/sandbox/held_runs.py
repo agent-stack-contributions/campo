@@ -2,14 +2,14 @@
 
 from typing import Any
 
-from control_plane.sandbox.services import Api, ApiError
+from control_plane.sandbox.services import Api
 
 
 def held_drain(api: Api) -> dict[str, Any] | None:
     """The status while a hold is on. Keep in step with ``drain_guest_common``."""
     try:
         status = api.call("/api/instance/task-drain")
-    except ApiError:
+    except Exception:  # no confirmed hold: queued runs keep counting
         return None
     if isinstance(status, dict) and status.get("draining") and status.get("saved"):
         return status

@@ -15,7 +15,15 @@ from control_plane.sandbox.update_idle import run_guest
 if TYPE_CHECKING:
     from control_plane.sandbox.cli import Sandbox
 
-# Extra host time over the guest's own wait, for sign-in and Docker discovery.
+# Extra host time over the guest's own wait, for sign-in and Docker
+# discovery before the guest deadline starts. `begin` adds it to the guest
+# timeout; `seal` and `release` have no guest wait, so it is their whole
+# Lima timeout. Too small and the host kills the guest before its own
+# deadline (a hold or release that may still have succeeded reports as
+# failed); too large and a stuck guest blocks the operator needlessly.
+# Before changing it, run tests/test_sandbox_hold_update.py and
+# tests/test_sandbox_hold_guest.py -- they mock the guest, so also verify
+# the real sign-in plus Docker discovery time on a VM.
 HOST_MARGIN_SECONDS = 120
 
 
@@ -69,6 +77,20 @@ def release(lab: "Sandbox") -> None:
             f"`./campo sandbox recover {name}` to end the hold."
         ) from error
     record(lab).unlink()
+
+
+def release_after_apply(lab: "Sandbox") -> BaseException | None:
+    """End the hold after a successful apply, deferring any failure.
+
+    The upgrade is already applied, so a failed release must not skip
+    recreating the Runner VM. Return the error for the caller to raise
+    only after that restore; the record and its recover message stay.
+    """
+    try:
+        release(lab)
+    except Exception as error:
+        return error
+    return None
 
 
 def end(lab: "Sandbox") -> None:

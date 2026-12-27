@@ -483,7 +483,9 @@ def apply(
         state.backup(lab.state)
         settings.atomic_json(lab.state, target)
         lab.pending.unlink()
-        hold.release(lab)
+        release_error = hold.release_after_apply(lab)
         tidy.after_apply(lab, target, journal.get("bundle"))
         print_apply_result(lab, target, mode)
     runner_memory.restore(lab, target)
+    if release_error is not None:
+        raise release_error

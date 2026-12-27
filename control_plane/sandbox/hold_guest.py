@@ -35,6 +35,12 @@ def supports_hold(api: Paperclip) -> bool:
 
 def timer_pass_running() -> bool:
     """A delivery pass that started before the hold may still open work."""
+    # Local `is-active` normally answers in milliseconds. The 10-second cap
+    # stops a hung systemctl stalling the hold's poll loop; a timeout raises
+    # out of `hold`, which ends the hold and refuses the update. Lower and a
+    # merely slow systemctl aborts a good hold; higher and a hung one delays
+    # every poll. No test covers this timeout (tests mock
+    # `timer_pass_running`), so verify a slow systemctl before changing it.
     states = subprocess.run(  # noqa: S603 -- fixed unit names
         ["/usr/bin/systemctl", "is-active", *TIMER_PASSES],
         capture_output=True,
