@@ -73,6 +73,10 @@ def overlay(source: Path, target: Path, touched: set[Path]) -> None:
                     if path.is_relative_to(relative)
                 },
             )
+        elif relative.name == "__init__.py" and entry.is_file():
+            # Package imports must resolve to this overlay, not through a symlink
+            # to the live Hermes tree and past the patched modules beside it.
+            shutil.copyfile(entry, dest)
         else:
             dest.symlink_to(entry)
 
