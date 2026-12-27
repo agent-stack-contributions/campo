@@ -116,10 +116,8 @@ def test_review_gate_passes_with_a_lead_a_reviewer_and_an_owner_only_allowlist()
     ],
 )
 def test_autonomous_merge_requires_exact_allowlist(users, teams):
-    rules = OWNER_ONLY | {
-        "merge_whitelist_usernames": users,
-        "merge_whitelist_teams": teams,
-    }
+    rules = OWNER_ONLY.copy()
+    rules.update(merge_whitelist_usernames=users, merge_whitelist_teams=teams)
     *_, merge = doctor.review_gate_results(
         {"leadAgentId": LEAD}, agents(LEAD, "reviewer"), rules, autonomous_merge=True
     )
@@ -496,4 +494,5 @@ def test_cli_sends_the_delivery_block_to_the_guest_doctor(tmp_path, monkeypatch)
 
     monkeypatch.setattr(lab, "guest", guest)
     lab.doctor()
-    assert json.loads(sent[-1]) == {"delivery": {"enabled": True}}
+    assert (payload := sent[-1]) is not None
+    assert json.loads(payload) == {"delivery": {"enabled": True}}

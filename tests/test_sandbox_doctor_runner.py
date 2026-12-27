@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -25,7 +26,7 @@ def pin(root: Path, image_id: str = IMAGE) -> None:
     )
 
 
-def record(image_id: str | None = IMAGE) -> dict:
+def record(image_id: str | None = IMAGE) -> dict[str, Any]:
     return {
         "images": {"campo-offline": image_id, "campo-lan": OTHER},
         "tags": {"campo-offline": "campo-check:pinned"},
@@ -104,7 +105,7 @@ def test_recorded_runner_host_is_separate_from_workers():
     assert "Runner VM" in result.detail
 
 
-def fake_lab(tmp_path: Path):
+def fake_lab(tmp_path: Path) -> Any:
     state = tmp_path / "campo-work.json"
     return SimpleNamespace(state=state, read=lambda: {"instance_id": "abc123"})
 
@@ -116,7 +117,9 @@ def test_recorded_setup_reads_environment_json(tmp_path):
     (target / "environment.json").write_text(
         json.dumps({"role": "runner", "images": {"campo-offline": IMAGE}})
     )
-    assert runner_doctor.recorded_setup(lab)["images"] == {"campo-offline": IMAGE}
+    setup = runner_doctor.recorded_setup(lab)
+    assert setup is not None
+    assert setup["images"] == {"campo-offline": IMAGE}
 
 
 @pytest.mark.parametrize("value", [None, {"role": "test"}, "not json"])
@@ -138,10 +141,9 @@ def test_doctor_request_forwards_images_and_running(tmp_path, monkeypatch):
     (target / "environment.json").write_text(
         json.dumps({"role": "runner", "images": {"campo-offline": IMAGE}, "tags": {}})
     )
-    monkeypatch.setattr(
-        runner_doctor.testenv, "service_state", lambda *_a, **_k: "active"
-    )
+    monkeypatch.setattr(testenv, "service_state", lambda *_a, **_k: "active")
     request = runner_doctor.doctor_request(lab)
+    assert request is not None
     assert request["running"] is True
     assert request["record"]["images"]["campo-offline"] == IMAGE
 
@@ -187,8 +189,10 @@ def test_instance_doctor_forwards_the_recorded_runner_setup(monkeypatch):
         lambda lab: {"record": {"images": {"campo-offline": IMAGE}}, "running": True},
     )
     instance.Sandbox.doctor(Lab())  # type: ignore[arg-type]
-    assert json.loads(sent[-1])["runner"]["running"] is True
-    assert json.loads(sent[-1])["runner"]["record"]["images"]["campo-offline"] == IMAGE
+    payload = sent[-1]
+    assert payload is not None
+    assert json.loads(payload)["runner"]["running"] is True
+    assert json.loads(payload)["runner"]["record"]["images"]["campo-offline"] == IMAGE
 
 
 def test_unknown_runner_state_skips_instead_of_passing(tmp_path):

@@ -236,9 +236,9 @@ object, the capability and the fix. It checks:
   file is absent, doctor prints `SKIP` with a fix line instead of `PASS`). The
   Runner VM has no inbound Docker path, so doctor finds it from the setup recorded
   when `runner create` started it. That record is written before the VM starts,
-  so doctor passes it only when the recorded check image matches the pin and
-  the VM is confirmed running; an unreadable running state prints `SKIP`
-  instead of `PASS`, and it never probes the sandbox's Docker host, where
+  so doctor passes it when the recorded check image matches the pin and the
+  VM is confirmed running. An unreadable running state prints `SKIP` instead
+  of `PASS`. Doctor never probes the sandbox's Docker host, where
   the image is not loaded. It also checks that the Runner's Docker host isn't the
   workers' host. `CAMPO_RUNNER_DOCKER_HOST` overrides the recorded setup with a
   `docker -H` probe, and `CAMPO_WORKER_DOCKER_HOST` (or `DOCKER_HOST`) names the
