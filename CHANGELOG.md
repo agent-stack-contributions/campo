@@ -4,6 +4,10 @@
 
 The owner must approve the first public release.
 
+- **Breaking:** the `reporting-line` Paperclip image refuses every `hermes_local` run
+  and connection test. Move agents to `hermes_gateway` with the
+  [migration note](docs/hermes-local-migration.md).
+
 - Add [GitHub issue intake](docs/github-intake.md), a host timer script that creates a
   Paperclip task for each approved issue. It's off until the owner sets it up.
 
