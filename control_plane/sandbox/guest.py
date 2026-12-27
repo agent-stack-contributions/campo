@@ -19,6 +19,7 @@ from control_plane.sandbox import (
     compute,
     dashboard_lease,
     delivery,
+    delivery_pause,
     experiments,
     file_checks,
     forge,
@@ -439,7 +440,7 @@ def main(mode: str, request: dict[str, Any]) -> None:
             else:
                 install.require_installed()
             save_policies(request)
-            with delivery.paused(mode):
+            with delivery_pause.paused(mode):
                 apply_sandbox(mode, request, image=image)
             worker_parking.finish(install.PRIVATE, request)
         case "resume":

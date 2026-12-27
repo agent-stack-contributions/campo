@@ -74,6 +74,10 @@ class JsonClient:
         if urlsplit(origin).scheme not in ("http", "https"):
             raise ValueError("Expected an http or https origin.")
         self.origin = origin.rstrip("/")
+        # Credential wrappers in paperclip.py explicitly mark owner sessions.
+        # A directly constructed JSON client therefore fails closed for Board-
+        # only recovery operations.
+        self.board_owner = False
         self.timeout = timeout
         self.headers = {"Content-Type": "application/json", **(headers or {})}
         if auth_header:

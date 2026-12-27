@@ -1,0 +1,104 @@
+diff --git a/packages/adapters/hermes/src/server/execute.ts b/packages/adapters/hermes/src/server/execute.ts
+index 62f173b..71c433d 100644
+--- a/packages/adapters/hermes/src/server/execute.ts
++++ b/packages/adapters/hermes/src/server/execute.ts
+@@ -50,12 +50,13 @@ import {
+ 
+ import {
+   detectModel,
+   resolveProvider,
+ } from "./detect-model.js";
+ import { reconcileHermesPaperclipSkills } from "./skills.js";
++import { REFUSED, refuseExecution } from "./refuse-hermes-local.js";
+ 
+ // ---------------------------------------------------------------------------
+ // Config helpers
+ // ---------------------------------------------------------------------------
+ 
+ function cfgString(v: unknown): string | undefined {
+@@ -335,12 +336,14 @@ function parseHermesOutput(stdout: string, stderr: string): ParsedOutput {
+ // ---------------------------------------------------------------------------
+ 
+ export async function execute(
+   ctx: AdapterExecutionContext,
+ ): Promise<AdapterExecutionResult> {
+   const config = (ctx.config ?? ctx.agent?.adapterConfig ?? {}) as Record<string, unknown>;
++  // Campo (CAM-966): first, so no chat process starts and no child gets the run token.
++  if (REFUSED) return refuseExecution();
+ 
+   // ── Resolve configuration ──────────────────────────────────────────────
+   const hermesCmd = resolveHermesCommand(config);
+   const model = cfgString(config.model) || DEFAULT_MODEL;
+   const timeoutSec = cfgNumber(config.timeoutSec) || DEFAULT_TIMEOUT_SEC;
+   const graceSec = cfgNumber(config.graceSec) || DEFAULT_GRACE_SEC;
+diff --git a/packages/adapters/hermes/src/server/refuse-hermes-local.ts b/packages/adapters/hermes/src/server/refuse-hermes-local.ts
+new file mode 100644
+index 0000000..6e98e63
+--- /dev/null
++++ b/packages/adapters/hermes/src/server/refuse-hermes-local.ts
+@@ -0,0 +1,32 @@
++// Campo refuses every hermes_local run and connection test (CAM-966): this adapter
++// always adds --yolo, and no Hermes version has been verified as safe to allow.
++export const REFUSAL_CODE = "hermes_local_refused";
++// Typed `boolean` on purpose: after a bare `return`, the upstream code below the hooks
++// is unreachable and TypeScript stops narrowing types there, which fails the check.
++export const REFUSED: boolean = true;
++
++export const REFUSAL_MESSAGE =
++  "hermes_local is refused. Use the hermes_gateway adapter instead; the steps are " +
++  "in Campo's docs/hermes-local-migration.md. hermes_local always adds --yolo, so " +
++  "commands run without approval, and on a shared gateway they could hold another " +
++  "run's token.";
++
++// No errorFamily: Paperclip must not treat the refusal as a transient failure.
++export async function refuseExecution() {
++  return {
++    exitCode: 1,
++    signal: null,
++    timedOut: false,
++    errorCode: REFUSAL_CODE,
++    errorMessage: REFUSAL_MESSAGE,
++  };
++}
++
++export async function refuseEnvironment() {
++  return {
++    adapterType: "hermes_local",
++    status: "fail" as const,
++    checks: [{ level: "error" as const, code: REFUSAL_CODE, message: REFUSAL_MESSAGE }],
++    testedAt: new Date().toISOString(),
++  };
++}
+diff --git a/packages/adapters/hermes/src/server/test.ts b/packages/adapters/hermes/src/server/test.ts
+index 3fd8402..b437a46 100644
+--- a/packages/adapters/hermes/src/server/test.ts
++++ b/packages/adapters/hermes/src/server/test.ts
+@@ -15,12 +15,13 @@ import { execFile } from "node:child_process";
+ import { readFileSync } from "node:fs";
+ import { promisify } from "node:util";
+ 
+ import { HERMES_CLI, DEFAULT_MODEL, ADAPTER_TYPE, VALID_PROVIDERS } from "../shared/constants.js";
+ import { detectModel, resolveProvider, inferProviderFromModel } from "./detect-model.js";
+ import { resolveHermesCommand } from "./execute.js";
++import { REFUSED, refuseEnvironment } from "./refuse-hermes-local.js";
+ 
+ const execFileAsync = promisify(execFile);
+ 
+ function asString(v: unknown): string | undefined {
+   return typeof v === "string" ? v : undefined;
+ }
+@@ -327,12 +328,14 @@ async function checkProviderConsistency(
+ 
+ export async function testEnvironment(
+   ctx: AdapterEnvironmentTestContext,
+ ): Promise<AdapterEnvironmentTestResult> {
+   const config = (ctx.config ?? {}) as Record<string, unknown>;
+   const command = resolveHermesCommand(config);
++  // Campo (CAM-966): before the managed hello probe and every other check.
++  if (REFUSED) return refuseEnvironment();
+   const checks: AdapterEnvironmentCheck[] = [];
+ 
+   // Managed connections must prove the selected destination with the isolated
+   // runtime environment. Host credentials and ~/.hermes are not evidence.
+   if (config.managedAiRouting) {
+     const remote = ctx.executionTarget?.kind === "remote";

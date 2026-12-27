@@ -12,6 +12,8 @@ reporting.
 - `host/`: connected Linux host deployment (`./campo host plan|apply|doctor`).
 - `routing/`: role-pool configuration, provider cooldown availability, deterministic
   candidate selection, and ticket routing.
+- `intake/`: the host timer script that creates Paperclip tasks for approved GitHub
+  issues only.
 - `delivery/`: pull-request delivery sync, reviewer pools, PR checklist validation, and
   opt-in autonomous merge.
 - `discussions/`: moderated multi-agent Zulip roundtable runner, swappable moderator
@@ -25,3 +27,7 @@ reporting.
 Shared capabilities (`advisory`, `catalog`, `common`, `delivery`, `git_access`,
 `git_provider`, `host`, `local_meter`, `routing`, and `clients`) stay independent of
 `sandbox/`, enforced by `.importlinter`.
+
+Some modules can reach the sandbox without the owner reading the change first (the
+inside-only list in `sandbox/update_protected.py`). No other module may import them.
+`.importlinter` enforces that too, so update it when the list changes.

@@ -16,8 +16,10 @@ from control_plane.sandbox import (
     install_time,
     lifecycle,
     preflight,
+    runner_memory,
     runner_vm,
     testenv,
+    update,
 )
 from control_plane.sandbox.cache import image_source
 from control_plane.sandbox.instance import Sandbox as Sandbox
@@ -113,6 +115,7 @@ def main() -> None:
         "review": "Show applied settings or compare a YAML file",
         "preflight": "Check this host and a YAML file before apply, changing nothing",
         "apply": "Create or update a sandbox from YAML",
+        "update": "Show merged work and apply it after you confirm the commit",
         "recover": "Restore an interrupted upgrade",
         "status": "Show VM and apply status",
         "doctor": "Check credentials, review gate and tooling without changing anything",
@@ -125,8 +128,19 @@ def main() -> None:
         sub.add_argument("name")
         if action == "review":
             sub.add_argument("file", nargs="?", type=Path)
-        if action in ("apply", "preflight"):
+        if action in ("apply", "preflight", "update"):
             sub.add_argument("file", type=Path)
+        if action == "update":
+            # The default must equal the alias Campo was imported under. The fetch and the
+            # check both read the record <alias>.json, so another name finds no record or
+            # follows a different repository. Before changing it, run the update tests and
+            # `campo sandbox update` without --repo on a sandbox that has Campo imported.
+            sub.add_argument(
+                "--repo",
+                default="campo",
+                metavar="REPOSITORY",
+                help="the sandbox repository that holds Campo (default: %(default)s)",
+            )
         if action == "apply":
             sub.add_argument(
                 "--build-local",
@@ -285,6 +299,7 @@ def dispatch(lab: Sandbox, args: argparse.Namespace) -> None:
         "task",
         "staff",
         "doctor",
+        "update",
     ):
         raise RuntimeError(
             "Complete the outstanding apply or recover before accessing the sandbox."
@@ -397,21 +412,23 @@ def dispatch_existing(lab: Sandbox, args: argparse.Namespace) -> None:
         case "repo":
             handoff.dispatch(lab, args)
         case "test" | "runner":
-            (testenv if args.action == "test" else runner_vm).dispatch(lab, args)
+            (testenv if args.action == "test" else runner_memory).dispatch(lab, args)
         case "files":
             lab.show_files()
         case "vault":
             lab.export_vault(args.out.absolute())
         case "task":
             lab.owner_task(task_request(args))
-        case "doctor" | "status":
+        case "doctor" | "status" | "stop":
             getattr(lab, args.action)()
         case "credentials":
             lab.urls()
             print("\nSign-in credentials", flush=True)
             # Stream directly to stdout. Capturing would unnecessarily retain the secrets.
             lab.guest("cat", GUEST + "/private/credentials.txt")
-        case "stop":
-            lab.stop()
+        case "update":
+            # It applies the commit, so it takes the same image source as `apply`.
+            lab.image_source = image_source()
+            update.run(lab, args.repo, args.file)
         case "destroy":
             confirmed_destroy(lab, args)

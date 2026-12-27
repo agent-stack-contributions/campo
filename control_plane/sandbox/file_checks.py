@@ -11,6 +11,7 @@ notes and `./campo sandbox doctor` runs the write probe.
 import os
 import shutil
 import stat
+import struct
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,15 @@ WORTH_WARNING = 10 * 1024**3
 PROBE = ".campo-doctor"
 # Stop scanning a folder after this many entries, so a huge folder stays cheap.
 SCAN = 200
+# A POSIX access control list in the system.posix_acl_access extended attribute:
+# a little-endian version followed by 8-byte entries of tag, permissions and
+# user or group id. Reading it directly avoids depending on getfacl.
+ACL_VERSION = 2
+ACL_USER = 0x02
+ACL_GROUP = 0x08
+ACL_MASK = 0x10
+# Show this many names in a warning, then count the rest.
+LISTED_NAMES = 3
 
 
 def _probe_create(probe: Path) -> None:
@@ -47,12 +57,46 @@ def _attempt(folder: Path) -> str | None:
     return None
 
 
+def _acl_allows(entry: Path, wanted: int) -> bool:
+    """Whether an access control list lets a named user or group read the entry.
+
+    Mode bits only name the owner, the owning group and everyone else. An
+    extended access control list can also grant read access to a named user or
+    group, so a file at mode 0600 can still be readable by an agent. The list's
+    mask limits those named entries, just as the kernel applies it.
+    """
+    try:
+        raw = os.getxattr(entry, "system.posix_acl_access")
+    except OSError:  # No list, or a filesystem that does not keep one.
+        return False
+    if len(raw) < 4 or int.from_bytes(raw[:4], "little") != ACL_VERSION:
+        return False
+    mask = 0o7
+    named: list[int] = []
+    for offset in range(4, len(raw) - 7, 8):
+        tag, perms, _id = struct.unpack_from("<HHI", raw, offset)
+        if tag in (ACL_USER, ACL_GROUP):
+            named.append(perms)
+        elif tag == ACL_MASK:
+            mask = perms
+    return any((perms & mask & wanted) == wanted for perms in named)
+
+
+def _listed(names: list[str]) -> str:
+    """Name at most three entries, then count the rest to keep a warning short."""
+    shown = ", ".join(names[:LISTED_NAMES])
+    rest = len(names) - LISTED_NAMES
+    return f"{shown} and {rest} more" if rest > 0 else shown
+
+
 def unreachable(folder: Path) -> list[str]:
     """Names in the folder's top two levels that other users cannot read.
 
     Hidden entries are skipped, so the probe file never shows up here. A
     directory needs other-execute to be entered and a file other-read to be
-    opened; one without it denies every agent, whatever this user can do.
+    opened; one without it denies every agent, whatever this user can do. A
+    POSIX access control list that grants read to a named user or group also
+    reaches them, so it clears the entry.
     """
     blocked: list[str] = []
     queue = [(folder, 1)]
@@ -76,7 +120,10 @@ def unreachable(folder: Path) -> list[str]:
                 blocked.append(f"{entry.name} (a link that does not resolve)")
                 continue
             wanted = 0o005 if stat.S_ISDIR(info.st_mode) else 0o004
-            if stat.S_IMODE(info.st_mode) & wanted != wanted:
+            readable = stat.S_IMODE(info.st_mode) & wanted == wanted or _acl_allows(
+                entry, wanted
+            )
+            if not readable:
                 blocked.append(entry.name)
             elif stat.S_ISDIR(info.st_mode) and depth < 2:
                 queue.append((entry, depth + 1))
@@ -96,7 +143,7 @@ def notes(kind: str, path: Path, state: Path) -> list[str]:
     if blocked:
         lines.append(
             "warning: agents run as other users and cannot read "
-            f"{', '.join(blocked)}. Let them in: chmod o+r on files and o+rx "
+            f"{_listed(blocked)}. Let them in: chmod o+r on files and o+rx "
             "on directories."
         )
     free = shutil.disk_usage(path).free
@@ -135,7 +182,7 @@ def check(kind: str, path: Path) -> Result:
             service,
             str(path),
             False,
-            f"agents cannot read {', '.join(blocked)}",
+            f"agents cannot read {_listed(blocked)}",
             "Make every entry readable by agents: chmod o+r on files and o+rx "
             "on directories, then run doctor again.",
         )

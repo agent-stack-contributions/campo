@@ -5,7 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from control_plane.sandbox import delivery, install, settings
+from control_plane.sandbox import delivery, delivery_pause, install, settings
 
 REVISION = "a" * 40
 AGENT = "11111111-2222-4333-8444-555555555555"
@@ -415,7 +415,7 @@ def test_an_apply_keeps_the_timers_stopped(
 ):
     calls = []
     monkeypatch.setattr(install, "run", lambda *args: calls.append(args))
-    with delivery.paused(mode, tmp_path):
+    with delivery_pause.paused(mode, tmp_path):
         pass
     assert calls == []  # A sandbox without timers has nothing to stop.
 
@@ -424,13 +424,13 @@ def test_an_apply_keeps_the_timers_stopped(
         (tmp_path / name).touch()
     stop = ("sudo", "systemctl", "stop", *timers)
     start = ("sudo", "systemctl", "start", *timers)
-    with delivery.paused(mode, tmp_path):
+    with delivery_pause.paused(mode, tmp_path):
         assert calls == [stop]
     # Normal exit restarts still-present units so unchanged timers stay active.
     assert calls == [stop, start]
 
     calls.clear()
-    with pytest.raises(RuntimeError), delivery.paused(mode, tmp_path):
+    with pytest.raises(RuntimeError), delivery_pause.paused(mode, tmp_path):
         raise RuntimeError
     # A failed update restores a snapshot, and that waits for idle agents.
     assert calls == ([stop, start] if restarted_on_error else [stop])

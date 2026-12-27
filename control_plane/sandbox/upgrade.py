@@ -6,7 +6,7 @@ from shutil import rmtree
 from tempfile import mkdtemp
 from typing import TYPE_CHECKING, Any
 
-from control_plane.sandbox import cache, settings
+from control_plane.sandbox import bundle, cache, settings
 from control_plane.sandbox.release import GUEST, entrypoint, revision_directory
 from control_plane.sandbox.vm import SandboxVM, command, lima_config
 
@@ -33,6 +33,25 @@ def inputs(lab: "Sandbox", target: dict[str, Any]) -> Path | None:
         directory = lab.state.parent / "bundles"
         directory.mkdir(mode=0o700, exist_ok=True)
         archive = directory / f"{fingerprint}.tar"
+        # Refuse before the disposable builder starts. A cached archive gives
+        # the exact size; otherwise use the rounded INT-029 estimate.
+        required = (
+            bundle.prebuild_required_space(archive.stat().st_size)
+            if archive.is_file()
+            else bundle.prebuild_required_space(bundle.PREBUILD_DOWNLOAD)
+        )
+        # Use df rather than a new guest helper so older target revisions can
+        # still be upgraded. The target source is staged above.
+        free = int(
+            lab.guest(
+                "df",
+                "-B1",
+                "--output=avail",
+                str(Path(lab.source(target)).parent),
+                capture=True,
+            ).splitlines()[-1]
+        )
+        bundle.require_space(free, required)
         if not archive.is_file():
             print("Preparing pinned dependencies in a separate Lima VM.", flush=True)
             build_bundle(lab, revision, archive)
@@ -43,6 +62,19 @@ def inputs(lab: "Sandbox", target: dict[str, Any]) -> Path | None:
         archive = None
     lab.manage(target, "preflight")
     return archive
+
+
+def prepare_update(
+    lab: "Sandbox", target: dict[str, Any], journal: dict[str, Any]
+) -> None:
+    """Stage release inputs before stopping the sandbox or retiring its Runner."""
+    old = lab.read()
+    if journal["mode"] == "upgrade":
+        archive = inputs(lab, target)
+        if archive:
+            journal["bundle"] = str(archive)
+    else:
+        lab.boot(old)
 
 
 def build_bundle(lab: "Sandbox", revision: str, archive: Path) -> None:

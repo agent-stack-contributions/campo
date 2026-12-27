@@ -232,15 +232,19 @@ object, the capability and the fix. It checks:
   assignment or the sandbox default. A missing catalog entry or a profile that differs
   from the expected model fails the check.
 - Check-environment readiness: when `config/catalog/check-image.yml` exists in the
-  revision, doctor verifies the pinned check image exists on the Docker host (when the
-  pin file is absent, doctor prints `SKIP` with a fix line instead of `PASS`). It also
-  checks that the Runner's Docker host isn't the workers' host. Set
-  `CAMPO_RUNNER_DOCKER_HOST` where you know the Runner config, and
-  `CAMPO_WORKER_DOCKER_HOST` (or `DOCKER_HOST`) for the workers, in the environment
-  doctor runs in. When both name the same host, or the workers use the default socket
-  the Runner also uses, doctor fails. When `CAMPO_RUNNER_DOCKER_HOST` isn't set, doctor
-  can't see the Runner's config, so it prints `SKIP` with a fix line instead of a
-  `PASS`. A skip doesn't fail the run.
+  revision, doctor verifies the pinned check image on the Runner VM (when the pin file
+  is absent, doctor prints `SKIP` with a fix line instead of `PASS`). The Runner VM has
+  no inbound Docker path. Doctor finds it from the setup recorded when `runner create`
+  started it. `runner create` writes that record before the VM starts. Doctor passes the
+  check when the recorded check image matches the pin and the VM runs. An unreadable
+  running state prints `SKIP` instead of `PASS`. Doctor never probes the sandbox's
+  Docker host: the sandbox doesn't load the image there. It also checks that the
+  Runner's Docker host isn't the workers' host. `CAMPO_RUNNER_DOCKER_HOST` overrides the
+  recorded setup with a `docker -H` probe, and `CAMPO_WORKER_DOCKER_HOST` (or
+  `DOCKER_HOST`) names the workers' host. When both name the same host, or the workers
+  use the default socket the Runner also uses, doctor fails. When neither a recorded
+  Runner VM nor `CAMPO_RUNNER_DOCKER_HOST` is available, doctor prints `SKIP` with a fix
+  line instead of a `PASS`. A skip doesn't fail the run.
 - The delivery reconciler, when the sandbox's `delivery:` block enables it: doctor
   verifies `campo-delivery-reconcile.timer` is active and
   `private/delivery/delivery.env` exists with mode `0600`, naming the object and the fix
@@ -506,6 +510,10 @@ worker_parking:
 Set `idle_minutes` in the same section to change the idle time. Board heads, the
 Secretary and research workers stay on outside this pool. Even after you turn the board
 off, connected workers stay on until you retire them.
+
+Workers of paused agents also stop after the idle time and don't use a place in the warm
+pool. After you resume an agent, its worker starts with the next turn. If you pause an
+agent before its setup finishes, its worker stays on.
 
 Paperclip skips workers with queued or running turns. Campo also skips workers while
 someone uses their Dashboard. A new turn may take longer while the worker starts.
@@ -1091,8 +1099,10 @@ Finish active tasks before updating and wait for the update to finish before sta
 new work. Campo waits for active Paperclip runs, then stops the VM for a
 [Lima disk snapshot](https://lima-vm.io/docs/config/snapshots/). It checks the
 deployment before recording the new revision. If the update fails, Campo restores the
-snapshot and checks the previous revision. After an interruption,
-`./campo sandbox status work` shows the pending update and
+snapshot and checks the previous revision. A restore cancels live Paperclip runs, waits
+up to a minute for them to stop, then applies the snapshot and discards work written
+since the snapshot, even if a run won't stop or Paperclip doesn't answer. After an
+interruption, `./campo sandbox status work` shows the pending update and
 `./campo sandbox recover work` retries recovery. The snapshot is on the same disk as the
 VM. Keep separate backups of work you need to recover after a disk failure.
 
@@ -1107,6 +1117,45 @@ failed update keeps its bundle so a retry can reuse it.
 
 For an upgrade already interrupted by an older Campo version, use the recovery
 instructions at the revision that started it. That upgrade used a backup you prepared.
+
+### Apply merged work
+
+If the sandbox works on Campo itself, update it from its merged `main`. Import the
+repository as `campo`, or name it with `--repo`:
+
+```sh
+./campo sandbox update work "$HOME/.config/campo/sandboxes/work.yml"
+```
+
+The command prints the new commits, the changed files, the `campo/check` result, the
+settings that would change and the age of the newest Paperclip database backup. It
+fetches the commit into the Git data of your Campo checkout. It doesn't check the commit
+out, and it changes nothing in the sandbox until you confirm.
+
+The list starts with protected files, which are the ones that can affect the host. The
+command refuses the update and exits with an error when:
+
+- a protected file differs from the version in your Campo checkout. Read the change,
+  then update the checkout
+- your Campo checkout has uncommitted or untracked files
+- the newest `campo/check` on that exact commit isn't `success`, or the command can't
+  read it
+- the settings file is missing or invalid
+- `main` doesn't contain both the running version and your checkout's commit
+
+When the command finds no reason to refuse, it asks for the commit ID. Type the full ID.
+Any other answer stops the command without changing the sandbox. After a match, Campo
+reads `campo/check` again and applies that commit as `sandbox apply` does, with its idle
+check, snapshot and [restore after a failure](#troubleshoot-a-failed-update). Work
+merged while you read waits for the next run. Other `campo sandbox` commands that change
+something wait until you answer.
+
+The output names the version the sandbox is on. The commit you confirm replaces the
+`revision` in your YAML file for this run. If the file sets `revision`, set it to the
+same commit, or the next `sandbox apply` goes back.
+
+For the full procedure, what to do after a refusal and a rehearsal on a throwaway
+sandbox, read [Update a sandbox from its own merged work](sandbox-update.md).
 
 ### Troubleshoot a failed update
 
@@ -1309,12 +1358,13 @@ Bring three pinned inputs from the release host: the `forgejo-runner` binary mat
 `config/catalog/forgejo-runner.yml`, a `docker save` archive holding the check image and
 the runner base image (one `name:tag` each), and both image IDs. When
 `config/catalog/check-image.yml` is present in the revision, the check image ID must
-match its recorded pin.
+match its recorded pin. Keep the sealed disk, binary and image archive outside the Campo
+checkout, because `sandbox update` refuses a checkout with untracked files.
 
 ```sh
-./campo sandbox runner create work my-app campo-test.qcow2 \
-  --runner-binary forgejo-runner-13.2.0-linux-amd64 \
-  --images runner-images.tar \
+./campo sandbox runner create work my-app "$HOME/campo-cache/campo-test.qcow2" \
+  --runner-binary "$HOME/campo-cache/forgejo-runner-13.2.0-linux-amd64" \
+  --images "$HOME/campo-cache/runner-images.tar" \
   --check-image-id sha256:<check image ID> \
   --base-image-id sha256:<runner base image ID>
 ./campo sandbox runner status work
@@ -1341,9 +1391,37 @@ approve in the repository's delivery policy (`execution_verifier` in
 `docs/forgejo-delivery.md`); it must differ from the reviewer, the authors, `owner` and
 you.
 
-The VM is stateless. `campo sandbox apply` retires it, and `runner status` reports when
-a pin changed; recreate it after every release apply and pin bump. Destroy it before the
-sandbox:
+After a successful `create`, Campo remembers the repository, the three files and both
+image IDs beside the sandbox record. It stores paths, not copies, so keep the files in
+place. The VM is stateless: a release `apply` removes it and creates it again from those
+inputs when it finishes. Any other `apply` creates it again if it isn't running.
+
+Before removing the Runner VM, `apply` checks the remembered inputs and stops with
+nothing updated if it couldn't create the VM again. `preflight` reports the same
+problems, including an image archive that doesn't hold the check image pinned in
+`config/catalog/check-image.yml`.
+
+You still need to do these by hand:
+
+- Run `create` once per sandbox. For a Runner VM created by an earlier release, run it
+  once before the next release `apply`.
+- After a check image pin change, replace the image archive at the same path. Campo
+  takes the new check image ID from the pin. After a `forgejo-runner` pin change,
+  replace the binary at the same path.
+- After a base image change, run `create` again with the new `--base-image-id`.
+- After a pin change without a release `apply`, run `create` again. `runner status`
+  reports it.
+- After a host restart, run `apply` or `create` again.
+
+If a release `apply` fails after it removes the Runner VM, it doesn't create the VM
+again. The error says so and gives the `runner create` command. If an update didn't
+finish, run `recover` first.
+
+Destroy the Runner VM before the sandbox. `destroy` also forgets the inputs, so `apply`
+won't create it again. If `destroy` fails and the VM remains, Campo keeps the inputs, so
+run it again before the next `apply`. If it fails after removing the VM, Campo forgets
+the inputs, but the registrations or tokens can remain. To delete them, run
+`runner create`, then `destroy` again:
 
 ```sh
 ./campo sandbox runner destroy work             # stop the VM, delete registrations
@@ -1403,18 +1481,33 @@ After updating your source checkout, bring the sandbox's copy up to date. Use
 ./campo sandbox repo sync work my-app "$HOME/projects/my-app" --ref HEAD
 ```
 
-The first run proposes a fast-forward of `main` in a sandbox Forgejo pull request. With
-a team, it also assigns the Paperclip lead a task to have the pull request reviewed.
-Branch protection requires an approval from someone other than the owner, so a teammate
-checks every change that enters the team's `main`. The review also tells the team what
-changed.
+The first run proposes an update of `main`, a fast-forward where possible, in a sandbox
+Forgejo pull request. With a team, it also assigns the Paperclip lead a task to have the
+pull request reviewed. Branch protection requires an approval from someone other than
+the owner, so a teammate checks every change that enters the team's `main`. The review
+also tells the team what changed.
 
-Run the same command again after the approval. It merges the pull request with a
-fast-forward, records the new base for future exports and closes the review task. Until
-then it reports what the update is waiting for.
+Run the same command again after the approval. It fast-forwards `main` to the pull
+request, records the new base for future exports and closes the review task. Until then
+it reports what the update is waiting for.
 
-If the sandbox's `main` has commits that your revision doesn't contain, the sync lists
-them. Export them, bring them into your source checkout, and sync from there.
+Work merged in the sandbox can reach your checkout as new, cleaned-up commits. Then
+`main` can't fast-forward. The sync first lists the sandbox changes that your revision's
+content lacks, then proposes a joining commit: both histories are its parents and its
+content is your revision. The pull request and the review task carry the same list.
+Merging it removes the listed changes from `main`'s content. To keep them, close the
+pull request, export them, bring them into your checkout and sync from there. The sync
+compares content, so it doesn't list work you republished unchanged. It lists a file
+that both sides changed differently, even if your version replaces the sandbox's on
+purpose. Each list stops at 200 rows and counts the rest. The pull request's file diff
+shows every changed file.
+
+If the sandbox's `main` moves before the merge, the next sync proposes a new pull
+request. It closes the old one after it creates the new one.
+
+After a join, your checkout doesn't have the joining commit, so later syncs join again.
+If your revision adds nothing and the sandbox's `main` is ahead, the sync lists the
+sandbox commits and changes nothing.
 
 If you decide against an update, close its pull request in Forgejo. Run the sync with a
 corrected revision to propose a fresh pull request, or rerun it with the closed revision

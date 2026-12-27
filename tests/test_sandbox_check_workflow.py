@@ -110,8 +110,11 @@ def test_a_hand_dispatch_only_runs_on_the_default_branch():
     guard = (
         "github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'"
     )
-    for job in ("source", "execute", "publish"):
+    for job in ("source", "execute"):
         assert jobs()[job]["if"] == guard
+    # Publish additionally requires every upstream job to have succeeded, so
+    # a cancelled (or failed) upstream run cannot post a status.
+    assert jobs()["publish"]["if"] == f"success() && ({guard})"
 
 
 def test_the_lan_lane_posts_campo_check_with_the_verifier_token():
@@ -141,10 +144,29 @@ def test_the_source_job_exports_full_history_for_the_check():
     assert "$GITHUB_OUTPUT" in run
 
 
-def test_the_workflow_keeps_least_privilege_and_serialises_runs():
+def test_the_workflow_keeps_least_privilege_and_cancels_only_same_pr():
     assert document()["permissions"] == {"contents": "read"}
-    assert document()["concurrency"]["group"] == "campo-check"
-    assert document()["concurrency"]["cancel-in-progress"] is False
+    concurrency = document()["concurrency"]
+    # pull_request_target runs are grouped by PR number and cancel the
+    # older run for that PR; push and workflow_dispatch fall back to the
+    # shared group and never cancel. Distinct PRs are no longer held by
+    # one workflow-level lock; the capacity-1 lane daemons still serialise
+    # jobs on each lane.
+    assert concurrency["group"] == (
+        "${{ github.event_name == 'pull_request_target' && "
+        "format('campo-check-pr-{0}', github.event.pull_request.number) || "
+        "'campo-check' }}"
+    )
+    assert concurrency["cancel-in-progress"] == (
+        "${{ github.event_name == 'pull_request_target' }}"
+    )
+    # The publish job still needs both upstream jobs, and its condition
+    # requires success(), so a cancelled run cannot post a status.
+    assert sorted(jobs()["publish"]["needs"]) == ["execute", "source"]
+    assert jobs()["publish"]["if"] == (
+        "success() && (github.event_name != 'workflow_dispatch' || "
+        "github.ref == 'refs/heads/main')"
+    )
 
 
 def test_the_check_workflow_matches_the_fixture_contract():
@@ -188,10 +210,17 @@ def publish_script(workflow: Path = WORKFLOW) -> str:
 
 class StatusServer(http.server.BaseHTTPRequestHandler):
     posted: ClassVar[list[dict[str, Any]]] = []
+    #: Remaining 500 answers to hand out per context, for retry tests.
+    fail_next: ClassVar[dict[str, int]] = {}
 
     def do_POST(self) -> None:
         size = int(self.headers["Content-Length"])
         body = json.loads(self.rfile.read(size))
+        if StatusServer.fail_next.get(body["context"], 0):
+            StatusServer.fail_next[body["context"]] -= 1
+            self.send_response(500)
+            self.end_headers()
+            return
         StatusServer.posted.append(body | {"path": self.path})
         self.send_response(201)
         self.end_headers()
@@ -201,10 +230,14 @@ class StatusServer(http.server.BaseHTTPRequestHandler):
 
 
 def publish(
-    tmp_path: Path, workflow: Path = WORKFLOW, **outputs: str
+    tmp_path: Path,
+    workflow: Path = WORKFLOW,
+    fail: dict[str, int] | None = None,
+    **outputs: str,
 ) -> list[tuple[str, str]]:
     """Run the real publish script against a local stand-in for the status API."""
     StatusServer.posted = []
+    StatusServer.fail_next = dict(fail or {})
     server = http.server.HTTPServer(("127.0.0.1", 0), StatusServer)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -256,6 +289,25 @@ def publish(
 def test_publish_posts_docs_as_its_own_context(tmp_path, outputs, posted):
     """A docs result never changes campo/check, and `off` posts no campo/docs."""
     assert publish(tmp_path, **outputs) == posted
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash is not installed")
+def test_publish_retries_a_transient_failure_on_the_second_status(tmp_path):
+    """A 500 on campo/docs retries that post instead of half-posting the pair."""
+    assert publish(tmp_path, EXIT="0", DOCS="0", fail={"campo/docs": 1}) == [
+        (actions.CHECK, "success"),
+        (actions.DOCS, "success"),
+    ]
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash is not installed")
+def test_publish_fails_loudly_when_a_status_stays_down(tmp_path):
+    """Retries exhausted: the job fails instead of reporting a posted pair."""
+    with pytest.raises(subprocess.CalledProcessError):
+        publish(tmp_path, EXIT="0", DOCS="0", fail={"campo/docs": 3})
+    assert [(item["context"], item["state"]) for item in StatusServer.posted] == [
+        (actions.CHECK, "success")
+    ]
 
 
 def starter() -> dict[Any, Any]:

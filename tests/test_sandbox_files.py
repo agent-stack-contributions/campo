@@ -1,8 +1,10 @@
 """Verify the folders a sandbox shares with its agents stay inside their bounds."""
 
 import json
+import os
 import re
 import stat
+import struct
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +12,25 @@ import pytest
 from ruamel.yaml import YAML
 
 from control_plane.sandbox import cli, doctor, file_checks, settings, vault
+
+
+def _write_acl(path: Path, named_tag: int, named_perms: int, mask: int) -> None:
+    """Give a test entry a POSIX access control list with one named user or group."""
+    entries = [
+        (0x01, 0o6, 0xFFFFFFFF),  # owner
+        (0x04, 0o0, 0xFFFFFFFF),  # owning group
+        (0x10, mask, 0xFFFFFFFF),  # mask over named users and groups
+        (0x20, 0o0, 0xFFFFFFFF),  # everyone else
+    ]
+    # Named users sort after the owner; named groups sort after the owning group.
+    entries.insert(1 if named_tag == 0x02 else 2, (named_tag, named_perms, 4242))
+    body = struct.pack("<I", 2) + b"".join(
+        struct.pack("<HHI", tag, perms, qualifier) for tag, perms, qualifier in entries
+    )
+    try:
+        os.setxattr(path, "system.posix_acl_access", body)
+    except OSError as error:
+        pytest.skip(f"the filesystem cannot store access control lists: {error}")
 
 
 def _sandbox(tmp_path: Path, body: str) -> dict[str, Any]:
@@ -391,3 +412,63 @@ def test_require_guest_mounts_checks_vault_and_files_together(monkeypatch, tmp_p
             ("outputs", outputs),
         ]
     ]
+
+
+def test_files_ignores_entries_an_acl_opens_to_agents(tmp_path):
+    outputs = tmp_path / "outputs"
+    outputs.mkdir()
+    outputs.chmod(0o755)
+    shared = outputs / "shared.csv"
+    shared.write_text("x")
+    shared.chmod(0o600)
+    _write_acl(shared, named_tag=0x02, named_perms=0o4, mask=0o4)
+    folder = outputs / "shared-folder"
+    folder.mkdir()
+    folder.chmod(0o700)
+    _write_acl(folder, named_tag=0x08, named_perms=0o5, mask=0o5)
+
+    assert file_checks.unreachable(outputs) == []
+    notes = file_checks.notes("outputs", outputs, tmp_path)
+    assert not any("cannot read" in note for note in notes)
+    assert file_checks.check("outputs", outputs).ok is True
+
+
+def test_files_still_reports_entries_an_acl_does_not_open(tmp_path):
+    outputs = tmp_path / "outputs"
+    outputs.mkdir()
+    outputs.chmod(0o755)
+    secret = outputs / "secret.csv"
+    secret.write_text("x")
+    secret.chmod(0o600)
+    # The named user has read and write, but the mask leaves only write.
+    _write_acl(secret, named_tag=0x02, named_perms=0o6, mask=0o2)
+    closed = outputs / "closed"
+    closed.mkdir()
+    closed.chmod(0o700)
+    # The named group may list the folder but not enter it.
+    _write_acl(closed, named_tag=0x08, named_perms=0o4, mask=0o4)
+
+    assert file_checks.unreachable(outputs) == ["closed", "secret.csv"]
+
+
+def test_files_warning_names_three_entries_and_counts_the_rest(tmp_path):
+    outputs = tmp_path / "outputs"
+    outputs.mkdir()
+    outputs.chmod(0o755)
+    names = ["a.csv", "b.csv", "c.csv", "d.csv", "e.csv"]
+    for name in names:
+        entry = outputs / name
+        entry.write_text("x")
+        entry.chmod(0o600)
+
+    assert file_checks.unreachable(outputs) == names
+    note = next(
+        line
+        for line in file_checks.notes("outputs", outputs, tmp_path)
+        if "cannot read" in line
+    )
+    assert "cannot read a.csv, b.csv, c.csv and 2 more." in note
+    assert "d.csv" not in note
+    assert "e.csv" not in note
+    check = file_checks.check("outputs", outputs)
+    assert check.detail == "agents cannot read a.csv, b.csv, c.csv and 2 more"

@@ -276,11 +276,14 @@ def enroll(lab: "Sandbox", request: dict[str, Any]) -> dict[str, Any]:
 
 def operation(lab: "Sandbox", alias: str) -> str:
     record = lab.repository_state / (actions_alias(alias) + ".json")
-    if not record.is_file() or not json.loads(record.read_text()).get("ready"):
+    value = json.loads(record.read_text()) if record.is_file() else {}
+    if not isinstance(value, dict):
+        raise ValueError(f"The repository record {record} is invalid.")
+    if not value.get("ready"):
         raise ValueError(
             f"Import {alias} into this sandbox before starting its Runner."
         )
-    return str(json.loads(record.read_text())["operation"])
+    return str(value["operation"])
 
 
 def actions_alias(alias: str) -> str:
