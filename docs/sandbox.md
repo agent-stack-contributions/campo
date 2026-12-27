@@ -1284,6 +1284,7 @@ actions:
   runner: # optional bounds for the Runner VM
     cpus: 2 # 1 to 3
     memory_gib: 4 # 2 to 8
+    # capacity: 1  # optional: fix the number of offline jobs at 1, 2 or 3
   docs_check: true # optional; false turns off the campo/docs check
 ```
 
@@ -1381,6 +1382,24 @@ one with `campo-lan`. It never registers `ubuntu-*` labels. At boot the VM check
 binary's SHA-256 and each image ID before starting, then `create` waits until both
 runners are online. It uses 2 CPUs and 4 GiB by default (`actions.runner`) on a
 copy-on-write overlay of the sealed disk (up to 64 GiB virtual size).
+
+The Runner uses the size of its own VM, not the host. The default VM runs one
+`campo-offline` check at a time. With at least 2 CPUs and 6 GiB it runs two. With 3 CPUs
+and 8 GiB it runs three. These are estimates. Allow 2 GiB for Linux, Docker and the one
+`campo-lan` job that fetches source or posts results. Allow one CPU and 2 GiB per check,
+including up to 1 GiB for files in `/tmp`. Jobs have no CPU or memory limits. If they
+compete for memory, checks can slow down or fail. Set `actions.runner.capacity` to
+override the estimate. Start with two on an 8 GiB VM and measure peak memory before
+trying three.
+
+Each offline job has its own network stack with no outside access. Tests can reuse local
+ports. The check workflow names its Docker volume after the run (`campo-check-` followed
+by the run ID), so separate runs don't share files.
+
+To change the size or capacity, wait for jobs to finish. Run
+`./campo sandbox apply work "$HOME/.config/campo/sandboxes/work.yml"` with the new
+settings. An ordinary `apply` leaves an online Runner alone. Run the `create` command
+above again with the original inputs, then check `runner status`.
 
 `create` also provisions the execution verifier. Campo creates a dedicated
 `campo-verifier` Forgejo account (with repository `write` collaborator access so Forgejo

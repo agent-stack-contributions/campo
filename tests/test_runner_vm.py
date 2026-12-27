@@ -86,7 +86,7 @@ def test_a_role_cannot_exceed_the_shared_vm_budget(monkeypatch, tmp_path):
 
 def test_each_lane_runs_one_label_and_offline_has_no_network():
     configs = {
-        runner["label"]: runner_vm.runner_config(3000, runner, TAGS)
+        runner["label"]: runner_vm.runner_config(3000, runner, {"tags": TAGS})
         for runner in RUNNERS
     }
     assert configs["campo-offline"]["container"]["network"] == "none"
@@ -107,10 +107,41 @@ def test_each_lane_runs_one_label_and_offline_has_no_network():
     assert "ubuntu" not in json.dumps(configs)
 
 
+@pytest.mark.parametrize(
+    ("cpus", "memory", "expected"),
+    [(1, 2, 1), (2, 4, 1), (3, 5, 1), (3, 6, 2), (2, 8, 2), (3, 8, 3)],
+)
+def test_capacity_uses_both_vm_limits_without_saving_a_default(cpus, memory, expected):
+    size = {"cpus": cpus, "memory_gib": memory}
+    saved = actions.parse({"runner": size})["runner"]
+    assert saved == size
+    assert actions.offline_capacity(saved) == expected
+
+
+@pytest.mark.parametrize("value", [None, False, True, 0, 4, 2.0, "2"])
+def test_capacity_requires_an_integer_from_one_to_three(value):
+    with pytest.raises(ValueError, match=r"actions\.runner\.capacity"):
+        actions.parse({"runner": {"capacity": value}})
+
+
+def test_override_reaches_only_the_offline_daemon():
+    size = {"cpus": 3, "memory_gib": 8, "capacity": 2}
+    saved = actions.parse({"runner": size})["runner"]
+    assert saved == size
+    images = {"tags": TAGS, "ids": IDS, "size": saved}
+    seed = runner_vm.seed_config(3000, RUNNERS, images, "f" * 64, None)
+    capacities = {
+        Path(item["path"]).stem: json.loads(item["content"])["runner"]["capacity"]
+        for item in seed["write_files"]
+        if item["path"].endswith(".yml")
+    }
+    assert capacities == {"campo-offline": 2, "campo-lan": 1}
+
+
 def test_every_job_sees_the_docs_check_switch():
     for runner in RUNNERS:
-        on = runner_vm.runner_config(3000, runner, TAGS)
-        off = runner_vm.runner_config(3000, runner, TAGS, docs=False)
+        on = runner_vm.runner_config(3000, runner, {"tags": TAGS})
+        off = runner_vm.runner_config(3000, runner, {"tags": TAGS, "docs": False})
         assert on["runner"]["envs"] == {actions.DOCS_SWITCH: "on"}
         assert off["runner"]["envs"] == {actions.DOCS_SWITCH: "off"}
     seed = runner_vm.seed_config(

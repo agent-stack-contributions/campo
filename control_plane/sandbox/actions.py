@@ -53,11 +53,13 @@ def parse(value: object) -> dict[str, Any]:
     if len(set(repositories)) != len(repositories):
         raise ValueError("actions.repositories must not repeat an alias")
     runner = DEFAULT_RUNNER | settings.mapping(
-        conf.get("runner", {}), set(DEFAULT_RUNNER), "actions.runner"
+        conf.get("runner", {}), {*DEFAULT_RUNNER, "capacity"}, "actions.runner"
     )
     # Bounds match the companion VM capacity budget documented on DEFAULT_RUNNER.
     settings.integer(runner["cpus"], 1, 3, "actions.runner.cpus")
     settings.integer(runner["memory_gib"], 2, 8, "actions.runner.memory_gib")
+    if "capacity" in runner:
+        settings.integer(runner["capacity"], 1, 3, "actions.runner.capacity")
     parsed: dict[str, Any] = {"repositories": list(repositories), "runner": runner}
     # Saved only when set, so an unchanged YAML keeps the saved policy that an
     # older release can still read.
@@ -66,6 +68,15 @@ def parse(value: object) -> dict[str, Any]:
             raise ValueError("actions.docs_check must be true or false")
         parsed["docs_check"] = conf["docs_check"]
     return parsed
+
+
+def offline_capacity(size: dict[str, int]) -> int:
+    # Budget 2 GiB for Linux, Docker and the network job, then one CPU and
+    # 2 GiB per check (including up to 1 GiB for /tmp). These are estimates,
+    # not job limits. Measure peak memory under load before packing more in.
+    if "capacity" in size:
+        return size["capacity"]
+    return max(1, min(size["cpus"], (size["memory_gib"] - 2) // 2))
 
 
 def docs_check(conf: dict[str, Any] | None) -> bool:
