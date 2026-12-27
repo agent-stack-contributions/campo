@@ -1,5 +1,6 @@
 # Patch followed by the image variants that use it, in apply order.
 paperclip-readiness.patch baseline managed reporting-line
+paperclip-hermes-requested-permission.patch baseline managed reporting-line
 paperclip-hermes-cache-reads.patch baseline managed reporting-line
 paperclip-hermes-served-model.patch baseline managed reporting-line
 paperclip-hermes-cache-writes.patch baseline managed reporting-line
