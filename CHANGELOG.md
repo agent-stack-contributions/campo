@@ -8,6 +8,9 @@ The owner must approve the first public release.
   and connection test. Move agents to `hermes_gateway` with the
   [migration note](docs/hermes-local-migration.md).
 
+- Add [GitHub issue intake](docs/github-intake.md), a host timer script that creates a
+  Paperclip task for each approved issue. It's off until the owner sets it up.
+
 - `campo sandbox recover` and a failed update's restore now cancel live Paperclip runs
   and continue, instead of waiting for them or refusing when Paperclip doesn't answer.
   They wait at most a minute for cancelled runs to stop, then apply the snapshot anyway.

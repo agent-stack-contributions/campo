@@ -1,0 +1,13 @@
+[Unit]
+Description=Create Paperclip tasks for approved GitHub issues
+
+[Service]
+Type=oneshot
+# The checkout and its Python environment.
+WorkingDirectory=%h/campo
+# Holds CAMPO_INTAKE_GITHUB_TOKEN and CAMPO_INTAKE_PAPERCLIP_KEY. Mode 0600.
+EnvironmentFile=%h/.config/campo/github-intake.env
+StateDirectory=campo-github-intake
+UMask=0077
+NoNewPrivileges=true
+ExecStart=%h/campo/.venv/bin/python -m control_plane.intake.github_sync %h/.config/campo/github-intake.yml
