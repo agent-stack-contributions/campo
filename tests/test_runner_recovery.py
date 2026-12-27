@@ -30,7 +30,7 @@ REAL_RUNNER_DESTROY = runner_vm.destroy
 
 
 def fail_step(monkeypatch, events, name):
-    def fail(*_args):
+    def fail(*_args, **_kwargs):
         events.append(f"{name}-failed")
         raise RuntimeError(f"{name} broke")
 
@@ -52,7 +52,7 @@ def prepare_failing_update(world, monkeypatch, step):
     stub_rollback(monkeypatch, lab)
     if step == "activate":
         # The real snapshot step records the tag that the rollback needs.
-        def snapshot(_lab, _target, journal):
+        def snapshot(_lab, _target, journal, **_k):
             journal["snapshot"] = "tag"
             settings.atomic_json(lab.pending, journal)
 
@@ -96,7 +96,7 @@ def test_a_failed_update_reports_runner_removal_only_after_retirement(
         assert events == expected
     # A later apply that succeeds creates the VM from the kept inputs.
     monkeypatch.setattr(
-        upgrade if step == "prepare_update" else lifecycle, step, lambda *_a: None
+        upgrade if step == "prepare_update" else lifecycle, step, lambda *_a, **_k: None
     )
     events.clear()
     lifecycle.apply(lab, Path("sandbox.yml"))
@@ -147,7 +147,7 @@ def test_apply_unregisters_runner_before_stopping_sandbox(world, monkeypatch):
     def enroll(_lab, request):
         events.append((request["action"], status["sandbox"]))
 
-    def snapshot(_lab, _target, _journal):
+    def snapshot(_lab, _target, _journal, **_k):
         # Model the real snapshot stopping the sandbox after Runner retirement.
         status["sandbox"] = "Stopped"
         events.append(("snapshot", status["sandbox"]))

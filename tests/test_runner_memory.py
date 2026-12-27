@@ -114,7 +114,7 @@ def stub_upgrade(monkeypatch, lab, events):
         "sandbox_settings": lambda *_a: {},
         "operation": lambda *_a: ("upgrade", target),
         "preflight_models": lambda _target: {},
-        "snapshot_before_update": lambda *_a: events.append("snapshot"),
+        "snapshot_before_update": lambda *_a, **_k: events.append("snapshot"),
         "activate": lambda *_a: events.append("activate"),
         "print_apply_result": lambda *_a: None,
     }

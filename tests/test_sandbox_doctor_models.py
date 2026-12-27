@@ -88,8 +88,8 @@ def test_doctor_checks_ready_profiles_read_only(tmp_path, monkeypatch, drift):
             return {"leadAgentId": "external-id"}
 
         def call(self, path):
-            assert path == "/api/companies/c/agents"
-            return agents
+            assert path in ("/api/instance/task-drain", "/api/companies/c/agents")
+            return {"draining": False} if path.endswith("drain") else agents
 
     monkeypatch.setattr(
         sync_review,

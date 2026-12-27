@@ -1,0 +1,172 @@
+"""The guest side of the hold on new runs during an update."""
+
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+from control_plane.delivery import merge, reconcile
+from control_plane.sandbox import drain_guest_common, hold_guest
+
+HOUR_MS = 60 * 60 * 1000
+
+
+class Server:
+    """Paperclip's drain, live runs and a clock the tests can move."""
+
+    def __init__(self, runs=(), *, active=0, supported=True):
+        self.runs = list(runs)
+        self.active = active
+        self.supported = supported
+        self.now = 0
+        self.expires: int | None = 0
+        self.draining = False
+
+    def call(self, path, body=None, *, method=None):
+        if path == "/api/companies":
+            return [{"id": "c"}]
+        if path.endswith("/live-runs"):
+            return self.runs[:50]
+        assert path == hold_guest.DRAIN
+        if method == "DELETE":
+            self.draining = False
+        elif body is not None:
+            ttl = body["ttlMs"]
+            self.draining = True
+            self.expires = None if ttl is None else self.now + ttl
+        held = self.draining and (self.expires is None or self.now < self.expires)
+        status = {"draining": held, "activeRuns": self.active, "pendingWakes": 0}
+        if self.supported:
+            status |= {"saved": held, "expiresAt": self.expires}
+        return status
+
+
+@pytest.fixture(autouse=True)
+def clock(monkeypatch):
+    now = [0.0]
+
+    def sleep(seconds):
+        now[0] += seconds
+
+    fake = SimpleNamespace(monotonic=lambda: now[0], sleep=sleep)
+    monkeypatch.setattr(hold_guest, "time", fake)
+    monkeypatch.setattr(hold_guest, "timer_pass_running", lambda: False)
+
+
+def queued(count):
+    return [{"id": f"run-{n}", "status": "queued"} for n in range(count)]
+
+
+@pytest.mark.parametrize("count", [1, 51])
+def test_queued_runs_wait_under_the_hold(count):
+    server = Server(queued(count))
+
+    hold_guest.hold(server, 60, 60, lambda: None)
+
+    assert server.draining
+
+
+def test_a_running_run_hidden_behind_a_long_queue_refuses_and_releases():
+    server = Server(queued(51), active=1)
+
+    with pytest.raises(drain_guest_common.DrainError, match="did not drain"):
+        hold_guest.hold(server, 60, 60, lambda: None)
+
+    assert not server.draining
+
+
+@pytest.mark.parametrize("failure", [SystemExit("paused"), KeyboardInterrupt()])
+def test_a_failed_agent_check_ends_the_hold(failure):
+    server = Server()
+
+    def check():
+        raise failure
+
+    with pytest.raises(type(failure)):
+        hold_guest.hold(server, 60, 60, check)
+
+    assert not server.draining
+
+
+def test_a_delivery_pass_already_running_is_waited_for(monkeypatch):
+    passes = [True, True, False]
+    monkeypatch.setattr(hold_guest, "timer_pass_running", lambda: passes.pop(0))
+
+    hold_guest.hold(Server(), 60, 60, lambda: None)
+
+    assert not passes
+
+
+def test_a_server_that_cannot_keep_a_hold_says_so():
+    server = Server(supported=False)
+
+    with pytest.raises(SystemExit) as stopped:
+        hold_guest.hold(server, 60, 60, lambda: None)
+
+    assert stopped.value.code == hold_guest.NO_HOLD_EXIT
+    assert not server.draining
+
+
+def test_an_unsealed_hold_ends_by_itself_and_a_sealed_one_does_not():
+    server = Server()
+    hold_guest.hold(server, 60, 60, lambda: None)
+    server.now = 3 * HOUR_MS
+    assert not server.call(hold_guest.DRAIN)["draining"]
+
+    hold_guest.hold(server, 60, 60, lambda: None)
+    hold_guest.seal(server)
+    server.now += 3 * HOUR_MS
+
+    assert server.call(hold_guest.DRAIN)["draining"]
+    hold_guest.release(server)
+    assert not server.call(hold_guest.DRAIN)["draining"]
+
+
+class Delivery:
+    def __init__(self, draining):
+        self.draining = draining
+        self.calls: list[str] = []
+
+    def __call__(self, path, body=None, method=None):
+        self.calls.append(path)
+        if isinstance(self.draining, Exception):
+            raise self.draining
+        return {"draining": self.draining}
+
+
+def pass_argv(module):
+    argv = [module.__name__, "--repository", "o/r", "--company-id", "c"]
+    argv += ["--project-id", "p"]
+    if module is merge:
+        return [*argv, "--lead", "a", "--git-url", "http://forge"]
+    return [*argv, "--reviewer-pool", "reviewer"]
+
+
+@pytest.mark.parametrize("module", [merge, reconcile])
+@pytest.mark.parametrize("draining", [True, RuntimeError("Paperclip is down")])
+def test_no_delivery_pass_works_while_runs_are_held(monkeypatch, module, draining):
+    # Each pass is a new process, as after a reboot: it asks Paperclip every time.
+    paperclip = Delivery(draining)
+    monkeypatch.setattr(sys, "argv", pass_argv(module))
+    monkeypatch.setenv("CAMPO_MERGE_TOKEN", "fake")
+    monkeypatch.setattr(module, "paperclip_from_env", lambda: paperclip)
+    if module is reconcile:
+        monkeypatch.setattr(module, "provider_from_cli", lambda *_a, **_k: None)
+
+    with pytest.raises(SystemExit) as stopped:
+        module.main()
+
+    assert stopped.value.code == 0
+    assert paperclip.calls == [hold_guest.DRAIN]
+
+
+def test_delivery_passes_work_again_after_release(monkeypatch):
+    paperclip = Delivery(False)
+    monkeypatch.setattr(sys, "argv", pass_argv(merge))
+    monkeypatch.setenv("CAMPO_MERGE_TOKEN", "fake")
+    monkeypatch.setattr(merge, "paperclip_from_env", lambda: paperclip)
+    monkeypatch.setattr(merge, "run", lambda *_a, **_k: {})
+
+    merge.main()
+
+    assert paperclip.calls == [hold_guest.DRAIN]

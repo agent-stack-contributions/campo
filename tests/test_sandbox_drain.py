@@ -34,8 +34,10 @@ def paperclip():
         def do_GET(self):
             assert self.headers["Cookie"] == "session=fixture"
             seen.append(self.path)
-            if self.path == "/api/companies":
-                result: object = [{"id": "first"}, {"id": "second"}]
+            if self.path == "/api/instance/task-drain":
+                result: object = {"draining": False}
+            elif self.path == "/api/companies":
+                result = [{"id": "first"}, {"id": "second"}]
             elif self.path == "/api/companies/first/live-runs":
                 result = []
             elif self.path == "/api/issues/issue-1":
@@ -91,9 +93,11 @@ def test_drains_every_company(sandbox, paperclip):
     shutdown.quiesce(lab)
     assert seen == [
         "/api/auth/sign-in/email",
+        "/api/instance/task-drain",
         "/api/companies",
         "/api/companies/first/live-runs",
         "/api/companies/second/live-runs",
+        "/api/instance/task-drain",
         "/api/companies",
         "/api/companies/first/live-runs",
         "/api/companies/second/live-runs",

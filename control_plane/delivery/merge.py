@@ -40,7 +40,7 @@ from urllib.parse import urlencode
 from control_plane.clients.forgejo import ForgejoClient, paginate
 from control_plane.clients.http import ClientError
 from control_plane.clients.paperclip import Call, paperclip_from_env
-from control_plane.delivery import board, heads, scratch, states
+from control_plane.delivery import board, heads, hold, scratch, states
 from control_plane.delivery.policy import OWNER_GATED as OWNER_GATED
 from control_plane.delivery.policy import gated as gated
 from control_plane.delivery.policy import glob_regex as glob_regex
@@ -466,6 +466,7 @@ def main() -> None:
     # Tokens come from the environment so they never appear in a command line.
     forge = ForgejoClient(args.git_url, os.environ["CAMPO_MERGE_TOKEN"])
     paperclip = paperclip_from_env()
+    hold.exit_if_held(paperclip)
     result = run(
         forge,
         paperclip,

@@ -11,6 +11,7 @@ from uuid import uuid4
 from control_plane.sandbox import (
     access,
     diagnostics,
+    hold,
     models,
     preflight,
     runner_memory,
@@ -227,7 +228,11 @@ def delete_old_snapshot(lab: "Sandbox", value: str) -> None:
 
 
 def snapshot_before_update(
-    lab: "Sandbox", target: dict[str, Any], journal: dict[str, Any]
+    lab: "Sandbox",
+    target: dict[str, Any],
+    journal: dict[str, Any],
+    *,
+    held: bool = False,
 ) -> None:
     """Stop the old sandbox and save the snapshot used for rollback."""
     old = lab.read()
@@ -235,6 +240,8 @@ def snapshot_before_update(
     # A timeout here leaves the old mount in place. Rehearse detach with the
     # update service enabled, after any active package updates finish.
     print("Saving a recovery snapshot of the sandbox.", flush=True)
+    if held:
+        hold.seal(lab)
     shutdown_for_snapshot(lab)
     tag = snapshot_tag("campo-" + uuid4().hex)
     try:
@@ -361,8 +368,13 @@ def fail_update(
     print(f"Update failed: {reason}\nDiagnostics saved in {evidence}", flush=True)
     name = lab.name.removeprefix("campo-")
     if keep_failed:
+        idle = (
+            "Agents stay idle: new runs are held until then. "
+            if hold.record(lab).exists()
+            else ""
+        )
         raise RuntimeError(
-            "The failed update was left in place for inspection. Run "
+            f"{idle}The failed update was left in place for inspection. Run "
             f"`./campo sandbox recover {name}` to restore the previous sandbox."
         ) from error
     print("Restoring the previous sandbox.", flush=True)
@@ -381,6 +393,30 @@ def fail_update(
         f"The previous sandbox was restored after the update failed: {reason} "
         f"Diagnostics: {evidence}"
     ) from error
+
+
+def stop_for_update(
+    lab: "Sandbox",
+    target: dict[str, Any],
+    journal: dict[str, Any],
+    *,
+    retiring: bool,
+) -> None:
+    """Hold new runs, then retire the Runner and journal or snapshot the update."""
+    mode = journal["mode"]
+    # Hold before anything stops, so a refusal leaves the Runner VM up.
+    held = mode in update_idle.IDLE_MODES and hold.begin(lab)
+    try:
+        # Retire while the sandbox is still running so destroy can unregister
+        # the Runner. A failed stop therefore cannot strand a stopped sandbox.
+        runner_memory.retire(lab, retiring)
+        if mode in SNAPSHOT_MODES:
+            snapshot_before_update(lab, target, journal, held=held)
+        else:
+            settings.atomic_json(lab.pending, journal)
+    except BaseException:
+        hold.end(lab)
+        raise
 
 
 def apply(
@@ -433,25 +469,21 @@ def apply(
         # builder and Runner can overlap; watch host memory on the next live upgrade.
         if mode in SNAPSHOT_MODES:
             upgrade.prepare_update(lab, target, journal)
-        # Retire while the sandbox is still running so destroy can unregister the
-        # Runner. A failed Runner stop therefore cannot strand a stopped sandbox.
-        runner_memory.retire(lab, retiring)
-        if mode in SNAPSHOT_MODES:
-            snapshot_before_update(lab, target, journal)
-        else:
-            settings.atomic_json(lab.pending, journal)
+        stop_for_update(lab, target, journal, retiring=retiring)
         try:
             if previous_snapshot:
                 delete_old_snapshot(lab, previous_snapshot)
             activate(lab, target, mode, keys, hosted)
         except UPGRADE_ERRORS as error:
             if mode not in SNAPSHOT_MODES:
+                hold.end(lab)
                 raise
             fail_update(lab, journal, error, keep_failed=keep_failed)
         settings.atomic_json(lab.pending, journal | {"publish_ready": True})
         state.backup(lab.state)
         settings.atomic_json(lab.state, target)
         lab.pending.unlink()
+        hold.release(lab)
         tidy.after_apply(lab, target, journal.get("bundle"))
         print_apply_result(lab, target, mode)
     runner_memory.restore(lab, target)

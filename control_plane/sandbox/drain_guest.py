@@ -45,7 +45,9 @@ from control_plane.sandbox.drain_guest_common import (
     collect_live_runs as collect_live_runs,
 )
 from control_plane.sandbox.drain_guest_common import has_live_runs as has_live_runs
+from control_plane.sandbox.drain_guest_common import held_drain as held_drain
 from control_plane.sandbox.drain_guest_common import retry_delay as retry_delay
+from control_plane.sandbox.hold_guest import hold, release, seal, supports_hold
 
 
 def _saved_team_policy(password_file: Path) -> dict[str, Any] | None:
@@ -236,7 +238,9 @@ def cancel_live_runs(port: int, password_file: Path, timeout: int = 60) -> None:
         cancelled: set[str] = set()
         while True:
             try:
-                live, complete = _collect_live_runs(api, best_effort=True)
+                live, complete = _collect_live_runs(
+                    api, best_effort=True, held=held_drain(api) is not None
+                )
             except Exception as error:
                 # A failed sweep is retried like a failed cancel until
                 # the deadline, instead of ending the whole attempt.
@@ -273,9 +277,8 @@ def drain(
     # so it cannot import `install.EMAIL`. Paperclip exposes `/api/companies`
     # and `/api/companies/<id>/live-runs` only to an authenticated owner
     # session, seeded with `owner@example.test` (`install.EMAIL`) and the
-    # `paperclip-password` file. If the seeded owner email or these endpoints
-    # change, every planned stop fails closed; re-test with a live Paperclip
-    # drain before changing them.
+    # `paperclip-password` file. If that email or these endpoints change, every
+    # planned stop fails closed; re-test with a live Paperclip drain first.
     deadline = time.monotonic() + (timeout or PROBE_SECONDS)
     api = Paperclip(port, deadline)
     login = {
@@ -285,7 +288,8 @@ def drain(
     try:
         _sign_in(api, login, deadline)
         while True:
-            active = has_live_runs(api)
+            # Where runs can be held, the update waits for them under the hold.
+            active = not (check_agents and supports_hold(api)) and has_live_runs(api)
             if check_agents:
                 require_active_agents(api, password_file)
             remaining = deadline - time.monotonic()
@@ -414,6 +418,30 @@ def _cancel_action(password_file: Path, timeout: int) -> None:
         )
 
 
+def _hold_action(action: str, port: int, password_file: Path, timeout: int) -> None:
+    deadline = time.monotonic() + (max(timeout, 0) or PROBE_SECONDS)
+    api = Paperclip(port, deadline)
+    password = password_file.read_text().strip()
+    _sign_in(api, {"email": "owner@example.test", "password": password}, deadline)
+    if action == "seal":
+        seal(api)
+    elif action == "release":
+        release(api)
+    else:
+        hold(api, timeout, deadline, lambda: require_active_agents(api, password_file))
+
+
+def _server(action: str) -> str | None:
+    servers = containers("server")
+    if len(servers) == 1:
+        return servers[0]
+    if servers:
+        raise DrainError("Expected one Paperclip server in the guest.")
+    if action not in ("hold", "seal", "release"):
+        return None  # A fresh VM or upgrade builder has no server.
+    raise DrainError("No running Paperclip server to hold runs in.")
+
+
 def _drain_action(action: str, password_file: Path, timeout: int) -> None:
     marker = password_file.with_name("quiesced-containers.json")
     try:
@@ -428,12 +456,11 @@ def _drain_action(action: str, password_file: Path, timeout: int) -> None:
             # A fresh VM before Docker and Paperclip setup has no server to drain.
             # If paperclip-password exists without Docker, fall through and fail closed.
             return
-        servers = containers("server")
-        if not servers:
-            return  # A fresh VM or upgrade builder has no server to drain.
-        if len(servers) != 1:
-            raise DrainError("Expected one Paperclip server in the guest.")
-        server = servers[0]
+        if (server := _server(action)) is None:
+            return
+        if action in ("hold", "seal", "release"):
+            _hold_action(action, paperclip_port(server), password_file, timeout)
+            return
         drain(
             paperclip_port(server),
             password_file,

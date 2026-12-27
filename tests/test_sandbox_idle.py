@@ -13,6 +13,8 @@ def api_for(runs, issues):
 
     def call(path, body=None, **kwargs):
         del body, kwargs
+        if path == "/api/instance/task-drain":
+            return {"draining": False}
         if path == "/api/companies":
             return [{"id": "company-1"}]
         if path.endswith("/live-runs"):
@@ -41,7 +43,7 @@ def test_require_idle_ignores_queued_runs_on_terminal_issues(issue_status):
 
     managed_models.require_idle(api, "team")
 
-    assert api.call.call_count == 2
+    assert api.call.call_count == 3
 
 
 def test_require_idle_finds_issue_through_run_context():

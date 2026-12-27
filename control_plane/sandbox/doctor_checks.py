@@ -16,10 +16,26 @@ from typing import Any
 
 from control_plane.sandbox import guest_network, install
 from control_plane.sandbox.doctor_result import Result
+from control_plane.sandbox.held_runs import held_drain
 from control_plane.sandbox.release import PACKAGE_DIR
-from control_plane.sandbox.services import run_timeout_of
+from control_plane.sandbox.services import Api, run_timeout_of
 
 DISK_WARN_PERCENT = 90
+
+
+def hold_results(paperclip: Api) -> list[Result]:
+    """Report a hold on new runs. Doctor does not run as part of an update."""
+    if held_drain(paperclip) is None:
+        return []
+    return [
+        Result(
+            "paperclip",
+            "new runs",
+            False,
+            "held, so no new run starts",
+            "If no update is running, run `./campo sandbox recover NAME`.",
+        )
+    ]
 
 
 def _normalize_nft(text: str) -> str:
