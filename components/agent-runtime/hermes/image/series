@@ -7,3 +7,4 @@ hermes-usage-reported-cost.patch baseline managed
 hermes-managed-profile.patch managed
 hermes-tool-output-secret-redaction.patch baseline managed
 hermes-codex-stop.patch baseline managed
+hermes-web-search-cap.patch baseline managed

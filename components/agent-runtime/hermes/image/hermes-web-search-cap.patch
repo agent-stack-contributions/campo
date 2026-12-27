@@ -1,0 +1,180 @@
+Upstream: NousResearch/hermes-agent caafe5389ae585ef77387a962aee05b1bcf17029
+Campo GH #298: remove once upstream allows synthesis after the cap and reports guardrail halts as failed runs.
+
+Direct web_search calls warn ten slots before the cap (from the first call for
+small caps). A refused batch leaves other tools available for synthesis. Three
+further rounds containing refusals stop the turn. Nested execute_code searches
+are outside this guard. The shared API mapper reports halts as failed without
+changing finalizer accounting. Paperclip can retry once and may mark the agent
+in error until a successful run. Remove from series and rebuild to roll back.
+
+diff --git a/agent/tool_executor.py b/agent/tool_executor.py
+index 55cbaae..115e6cc 100644
+--- a/agent/tool_executor.py
++++ b/agent/tool_executor.py
+@@ -1114,6 +1114,8 @@ def _commit_tool_result(
+             function_result = agent._append_guardrail_observation(
+                 function_name, function_args, function_result, failed=is_error, tool_call_id=tool_call_id,
+             )
++            if function_name == "web_search":
++                function_result += agent._tool_guardrails.search_guidance()
+         if is_error:
+             logger.warning("Tool %s returned error (%.2fs): %s", function_name, tool_duration, error_preview(function_result))
+         elif success_log_chars is not None:
+diff --git a/agent/tool_guardrails.py b/agent/tool_guardrails.py
+index baecb29..6aa30d8 100644
+--- a/agent/tool_guardrails.py
++++ b/agent/tool_guardrails.py
+@@ -9,6 +9,7 @@ from __future__ import annotations
+
+ import hashlib
+ import json
++import threading
+ from collections import deque
+ from dataclasses import asdict, dataclass, field, fields
+ from typing import Any, Mapping
+@@ -173,7 +174,7 @@ class ToolCallSignature:
+ class ToolGuardrailDecision:
+     """Decision returned by the tool-call guardrail controller."""
+
+-    action: str = "allow"  # allow | warn | block | halt
++    action: str = "allow"  # allow | warn | refuse | block | halt
+     code: str = "allow"
+     message: str = ""
+     tool_name: str = ""
+@@ -270,7 +271,7 @@ _DECISION_MESSAGES: dict[str, str] = {
+     ),
+     "loop_web_search_cap": (
+         "Blocked web_search: this turn has already made {cap} web searches, the per-turn limit. "
+-        "This looks like a runaway search loop. Work with the results you already have and give the user your answer."
++        "Do not search another way. Synthesize and save your findings now, then answer."
+     ),
+     "loop_subagent_cap": (
+         "Blocked delegate_task: this turn has already spawned {count} subagents (limit {cap}). "
+@@ -330,7 +331,10 @@ class ToolCallGuardrailController:
+         self._call_history: deque[tuple[ToolCallSignature, str, bool]] = deque(maxlen=_STALL_GUARD_CYCLE_HISTORY)
+         # tool_call_id -> spillover path, so a stub referencing a persisted-output preview can't dangle.
+         self._persisted_result_paths: dict[str, str] = {}
++        self._cap_lock = threading.Lock()
+         self._turn_web_search_count = 0
++        self._search_refusal_rounds = 0
++        self._refused_this_round = False
+         self._turn_subagent_count = 0
+
+     @property
+@@ -355,7 +359,9 @@ class ToolCallGuardrailController:
+         allow = ToolGuardrailDecision(tool_name=tool_name, signature=signature)
+
+         # Loop caps apply regardless of hard_stop_enabled (which only governs the detector).
+-        cap_block = self._check_loop_cap(tool_name, args, signature)
++        # Parallel workers share the last search slots and a single refusal round.
++        with self._cap_lock:
++            cap_block = self._check_loop_cap(tool_name, args, signature)
+         if cap_block is not None or not self.config.hard_stop_enabled:
+             return cap_block or allow
+         # A mutation since this call last failed makes the retry a new experiment.
+@@ -546,6 +552,20 @@ class ToolCallGuardrailController:
+             stub += f"\n[The referenced result was persisted to: {spill_path} — page through it with read_file if you need the full content.]"
+         return stub
+
++    def begin_tool_round(self) -> None:
++        self._refused_this_round = False
++
++    def search_guidance(self) -> str:
++        cap = self.config.loop_caps.max_web_searches
++        used = self._turn_web_search_count
++        # Ten slots leave room to finish a batch before synthesis. More warns
++        # too early; fewer risks hitting the cap before the model can adjust.
++        # Recheck test_search_warning_at_40_of_50 before changing this.
++        if not cap or not self.config.warnings_enabled or used < max(1, cap - 10):
++            return ""
++        return (f"\n\n[Web searches used: {used}/{cap}. Stop searching. "
++                "Synthesize and save your findings now, then answer.]")
++
+     def _check_loop_cap(
+         self, tool_name: str, args: Mapping[str, Any], signature: ToolCallSignature,
+     ) -> ToolGuardrailDecision | None:
+@@ -558,6 +578,15 @@ class ToolCallGuardrailController:
+         cap, count = getattr(self.config.loop_caps, cap_field), getattr(self, count_attr)
+         increment = 1 if tool_name == "web_search" else (_subagent_spawn_count(args) if cap else 0)
+         if increment and cap and count >= cap:
++            if tool_name == "web_search":
++                if not self._refused_this_round:
++                    self._refused_this_round = True
++                    self._search_refusal_rounds += 1
++                # First refusal plus two retries: fewer can cut off synthesis;
++                # more wastes iterations on searches that cannot run. Recheck
++                # test_search_halts_on_third_extra_round before changing this.
++                if self._search_refusal_rounds <= 3:
++                    return self._decide("refuse", code, tool_name, count, signature, cap=cap)
+             return self._decide("block", code, tool_name, count, signature, cap=cap)
+         setattr(self, count_attr, count + increment)
+         return None
+diff --git a/agent/turn_tool_round.py b/agent/turn_tool_round.py
+index 7f3b7b1..b2ec3f1 100644
+--- a/agent/turn_tool_round.py
++++ b/agent/turn_tool_round.py
+@@ -169,6 +169,7 @@ def run_tool_round(
+     from agent.prepared_compaction import maybe_prepare
+     maybe_prepare(agent, messages, origin="tool-batch")
+
++    agent._tool_guardrails.begin_tool_round()
+     agent._execute_tool_calls(assistant_message, messages, effective_task_id, api_call_count)
+     from hermes_cli.observability.shared_metrics_harness import finish_tool_round
+
+diff --git a/gateway/platforms/api_server_authority_runs.py b/gateway/platforms/api_server_authority_runs.py
+index c1b599d..922d387 100644
+--- a/gateway/platforms/api_server_authority_runs.py
++++ b/gateway/platforms/api_server_authority_runs.py
+@@ -75,6 +75,7 @@ def run_projection(adapter, run_id):
+     from gateway.platforms.api_server_store import authority_store
+     saved = admission_result(authority_store(authority), row['admission_id'])
+     result = saved.get('result', {}) if saved else {}
++    fields = {}
+     if row['status'] == 'terminal':
+         if result.get('interrupted') or row['outcome'] == 'interrupted':
+             status = 'cancelled'
+@@ -85,7 +86,7 @@ def run_projection(adapter, run_id):
+             # budget, truncation) settles with outcome `completed` but is a failed run there,
+             # so polling must not report `completed` for the same receipt.
+             from gateway.platforms.api_server_runs import terminal_run_status
+-            status = terminal_run_status(result)[0]
++            status, fields = terminal_run_status(result)
+     pending, progress = [], {}
+     live = authority.sessions.get(row['target_session_id'])
+     if live is not None and row['status'] == 'started':
+@@ -93,7 +94,7 @@ def run_projection(adapter, run_id):
+         pending = list(live.controls.snapshot(row['target_session_id'], row['generation']))
+         if any(prompt.get('kind') == 'approval' for prompt in pending):
+             status = 'waiting_for_approval'  # the documented run state main's run store reports
+-    return {**progress, 'pending_controls': pending, 'run_id': run_id, 'status': status, 'session_id': row['target_session_id'],
++    return {**progress, **fields, 'pending_controls': pending, 'run_id': run_id, 'status': status, 'session_id': row['target_session_id'],
+             'admission_id': row['admission_id'], 'execution_generation': row['generation'],
+             'output': result.get('final_response', ''), 'usage': saved.get('usage', {}) if saved else {}}
+
+diff --git a/gateway/platforms/api_server_runs.py b/gateway/platforms/api_server_runs.py
+index 868ed43..02464e4 100644
+--- a/gateway/platforms/api_server_runs.py
++++ b/gateway/platforms/api_server_runs.py
+@@ -233,14 +233,20 @@ def terminal_run_status(result: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+     without finishing (``failed``, ``partial``, or ``completed=False`` such as the iteration
+     budget) is ``failed``, so ``completed: true`` never rides next to ``partial: true``."""
+     interrupted = bool(result.get("interrupted"))
++    halted = result.get("turn_exit_reason") == "guardrail_halt"
+     finished = (
+-        not interrupted and not result.get("failed") and not result.get("partial")
++        not halted and not interrupted and not result.get("failed") and not result.get("partial")
+         and result.get("completed") is not False
+     )
+     status = "cancelled" if interrupted else "completed" if finished else "failed"
+     fields: dict[str, Any] = {
+         "completed": finished, "partial": bool(result.get("partial")), "interrupted": interrupted,
+     }
++    if halted and not interrupted and not result.get("failed"):
++        # Never route a tool error as a provider quota event. Keep usage on _finish.
++        guard = result.get("guardrail") or {}
++        code, count = guard.get("code", "unknown"), guard.get("count", 0)
++        fields["error"] = f"guardrail_halt: {code} (count={count})"
+     if not finished and result.get("turn_exit_reason"):
+         fields["turn_exit_reason"] = str(result["turn_exit_reason"])
+     if result.get("pending_steer"):
