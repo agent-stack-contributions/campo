@@ -205,7 +205,10 @@ def live_search_rounds() -> list[dict[str, Any]]:
     agent.valid_tool_names = {"web_search"}
     messages = [{"role": "user", "content": "research"}]
     results = []
-    with patch("model_tools.handle_function_call", return_value="search result"):
+    with patch(
+        "model_tools.handle_function_call",
+        return_value="search result " + "snippet " * 30,
+    ):
         for index in range(1, 55):
             call = SimpleNamespace(
                 id=f"search_{index}",

@@ -219,9 +219,17 @@ def test_codex_stop_interrupt_regressions(
 
 def test_search_tool_round_wiring(replies: dict[str, Any]) -> None:
     rounds = replies["rounds"]
-    assert rounds[38]["content"] == "search result"
-    assert "search result\n\n[Web searches used: 40/50" in rounds[39]["content"]
-    assert "[Web searches used: 50/50" in rounds[49]["content"]
+    tag = "</untrusted_tool_result>"
+    assert "search result" in rounds[38]["content"]
+    assert tag in rounds[38]["content"]
+    assert "[Web searches used:" not in rounds[38]["content"]
+    before_39, after_39 = rounds[39]["content"].split(tag, 1)
+    assert "search result" in before_39
+    assert "[Web searches used: 40/50" not in before_39
+    assert "[Web searches used: 40/50" in after_39
+    before_49, after_49 = rounds[49]["content"].split(tag, 1)
+    assert "[Web searches used: 50/50" not in before_49
+    assert "[Web searches used: 50/50" in after_49
     assert [r["action"] for r in rounds[50:]] == ["continue"] * 3 + ["break"]
     assert all("Do not search another way" in r["content"] for r in rounds[50:])
     assert rounds[-1]["reason"] == "guardrail_halt"

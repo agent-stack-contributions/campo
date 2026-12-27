@@ -9,18 +9,20 @@ changing finalizer accounting. Paperclip can retry once and may mark the agent
 in error until a successful run. Remove from series and rebuild to roll back.
 
 diff --git a/agent/tool_executor.py b/agent/tool_executor.py
-index 55cbaae..115e6cc 100644
 --- a/agent/tool_executor.py
 +++ b/agent/tool_executor.py
-@@ -1114,6 +1114,8 @@ def _commit_tool_result(
-             function_result = agent._append_guardrail_observation(
-                 function_name, function_args, function_result, failed=is_error, tool_call_id=tool_call_id,
-             )
-+            if function_name == "web_search":
-+                function_result += agent._tool_guardrails.search_guidance()
-         if is_error:
-             logger.warning("Tool %s returned error (%.2fs): %s", function_name, tool_duration, error_preview(function_result))
-         elif success_log_chars is not None:
+@@ -1166,6 +1166,11 @@
+     # are told on this new row (outside any untrusted-data wrapper).
+     lsp_deferred.forward_to_agent(agent)
+     plugin_live_notes.attach_to_tool_message(agent, tool_message)
++    if observed and not blocked and function_name == "web_search":
++        # Place runtime search-cap guidance outside any untrusted-data wrapper.
++        guidance = agent._tool_guardrails.search_guidance()
++        if guidance:
++            plugin_live_notes._append(tool_message, guidance.lstrip("\n"))
+     # Prepare presentation data before the append. The emitting completion callback
+     # stays below the durability fence; raw tool/model content remains unchanged.
+     prepare_metadata = getattr(agent, "tool_result_metadata_callback", None)
 diff --git a/agent/tool_guardrails.py b/agent/tool_guardrails.py
 index baecb29..6aa30d8 100644
 --- a/agent/tool_guardrails.py
