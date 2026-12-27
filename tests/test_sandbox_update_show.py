@@ -34,7 +34,9 @@ def snapshot(checkout):
             path.read_bytes() if path.is_file() else None,
         )
         for path in checkout.rglob("*")
-        if not path.relative_to(checkout).as_posix().startswith(".git/objects")
+        if not path.relative_to(checkout)
+        .as_posix()
+        .startswith((".git/objects", ".git/info/refs"))
     }
 
 
@@ -46,6 +48,8 @@ def lab(tmp_path, monkeypatch):
     git(forgejo, "init", "--initial-branch=main")
     git(forgejo, "config", "user.name", "Local fixture")
     git(forgejo, "config", "user.email", "local@example.test")
+    git(forgejo, "config", "gc.auto", "0")
+    git(forgejo, "config", "maintenance.auto", "0")
     applied = commit(forgejo, "Applied", {PROTECTED: "old\n", INSIDE: "old\n"})
     host = tmp_path / "host"
     shutil.copytree(forgejo, host)
