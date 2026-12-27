@@ -207,6 +207,9 @@ def test_relay_containers_are_found_by_their_own_service_names(monkeypatch):
 
 def test_fresh_guest_without_docker_or_password_skips_drain(tmp_path, monkeypatch):
     monkeypatch.setattr(drain_guest, "DOCKER_BIN", tmp_path / "missing-docker")
+    monkeypatch.setattr(
+        drain_guest_common, "DOCKER_BIN", tmp_path / "missing-docker"
+    )
     password_file = tmp_path / "paperclip-password"
     # Fresh VM: neither Docker nor Paperclip password exists yet.
     drain_guest.main("quiesce", password_file, 15)
