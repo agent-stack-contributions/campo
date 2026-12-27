@@ -46,23 +46,52 @@ jobs:
           "
   native-installation:
     name: native-installation
-    if: ${{ github.event_name == 'workflow_dispatch' }}
+    # Always reports on pull_request (forks included) and workflow_dispatch.
+    # On push to main it compares github.event.before...after, so the
+    # post-merge suite runs only when relevant files changed in the
+    # push (an all-zero before SHA fails closed, as before). Detection
+    # below gates the Docker suite; unrelated PRs pass as
+    # not-applicable. Read-only permissions, no secrets.
+    permissions:
+      contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # fetch-depth: 0 is required: the detect step runs
+          # `git diff base...head`, and the three-dot diff needs the merge
+          # base, which a shallow clone does not contain. Without it
+          # `git diff` fails, detection fails closed (applicable=true),
+          # and the 30-minute Docker suite then runs silently on every
+          # PR. Before changing this, test detect("pull_request", base,
+          # head) against a shallow clone and confirm applicable=false
+          # for an unrelated change and applicable=true on a diff
+          # failure.
+          fetch-depth: 0
+      - name: Detect Forgejo integration changes
+        id: detect
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.after }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: >-
+          python3 .github/scripts/forgejo_integration_paths.py --event-name
+          "$EVENT_NAME" --base "$BASE_SHA" --head "$HEAD_SHA"
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        if: ${{ steps.detect.outputs.applicable == 'true' }}
         with:
           version: 2026.11.10
           install: true
           install_args: --locked
       - name: Install pinned tools
+        if: ${{ steps.detect.outputs.applicable == 'true' }}
         run: "mise run setup
 
           "
       - name: Fetch and verify the published native Runner
+        if: ${{ steps.detect.outputs.applicable == 'true' }}
         run: |
           mise exec -- python - "$RUNNER_TEMP/forgejo-runner" <<'PYTHON'
           import hashlib, pathlib, sys, urllib.request, yaml
@@ -76,6 +105,8 @@ jobs:
           PYTHON
       - name:
           Exercise native installation, convergence, restart and external integration
+        id: exercise
+        if: ${{ steps.detect.outputs.applicable == 'true' }}
         env:
           RUN_NATIVE_STACK_INTEGRATION: "1"
           RUN_NATIVE_RUNNER_INTEGRATION: "1"
@@ -86,8 +117,13 @@ jobs:
           mkdir -p artifacts
           mise exec -- python -m pytest tests/test_ansible_integration.py tests/forgejo \
             -v --tb=short --junitxml=artifacts/native-installation.xml
+      - name: Fail if any live test was skipped
+        if: ${{ always() && steps.detect.outputs.applicable == 'true' }}
+        run:
+          python3 .github/scripts/forgejo_integration_paths.py --check-junit
+          artifacts/native-installation.xml
       - name: Retain native policy results including failed attempts
-        if: ${{ always() }}
+        if: ${{ always() && steps.detect.outputs.applicable == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-installation-results
