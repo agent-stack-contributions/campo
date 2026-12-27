@@ -1,0 +1,81 @@
+diff --git a/agent/transports/codex_app_server.py b/agent/transports/codex_app_server.py
+--- a/agent/transports/codex_app_server.py
++++ b/agent/transports/codex_app_server.py
+@@ -148,6 +148,9 @@
+             bufsize=0, env=spawn_env, creationflags=windows_hide_flags(),
+         )
+         self._next_id = 1
++        # Keep identities from before an interrupt; Codex may reparent children as it exits.
++        self._descendants: dict[int, Any] = {}
++        self._descendants_lock = threading.Lock()
+         self._pending: dict[int, queue.Queue] = {}  # request id -> single-slot reply queue
+         self._pending_lock = threading.Lock()
+         self._notifications: queue.Queue = queue.Queue()
+@@ -178,18 +181,31 @@
+         self._initialized = True
+         return result
+ 
++    def remember_descendants(self) -> None:
++        """Remember descendants before an interrupt lets Codex reparent them."""
++        current = _snapshot_descendants(self._proc.pid)
++        with self._descendants_lock:
++            for child in current:
++                self._descendants[child.pid] = child
++
++    def _descendant_snapshot(self) -> list[Any]:
++        self.remember_descendants()
++        with self._descendants_lock:
++            return list(self._descendants.values())
++
+     def close(self, timeout: float = 3.0) -> None:
+         """Close stdin and wait for the subprocess TREE to exit, escalating to kill.
+ 
+         Codex app-server owns stdio MCP descendants that may sit in their own process
+         groups (``setsid``). Once the root exits they reparent and a parent walk can no
+-        longer find them, so descendants are snapshotted BEFORE the root is retired and
+-        the proven identities (PID + create time) are swept afterwards."""
++        longer find them, so descendants are saved before an interrupt and before the
++        root is retired. The proven identities (PID + create time) are swept afterwards.
++        """
+         if self._closed:
+             return
+         self._closed = True
+         self._fail_pending_requests("codex app-server client is closing")
+-        descendants = _snapshot_descendants(self._proc.pid)
++        descendants = self._descendant_snapshot()
+         with contextlib.suppress(Exception):
+             if self._proc.stdin and not self._proc.stdin.closed:
+                 self._proc.stdin.close()
+diff --git a/agent/transports/codex_app_server_session.py b/agent/transports/codex_app_server_session.py
+--- a/agent/transports/codex_app_server_session.py
++++ b/agent/transports/codex_app_server_session.py
+@@ -326,7 +326,12 @@
+         self._thread_id = None
+ 
+     def request_interrupt(self) -> None:
+-        """Idempotent: signal the active turn loop to issue turn/interrupt and unwind."""
++        """Idempotent: save the process tree, then signal turn/interrupt and unwind."""
++        if self._client is not None:
++            # Codex can reparent descendants as soon as it handles the interrupt.
++            remember = getattr(self._client, 'remember_descendants', None)
++            if callable(remember):
++                remember()
+         self._interrupt_event.set()
+ 
+     def request_steer(self, text: str) -> bool:
+diff --git a/agent/codex_runtime.py b/agent/codex_runtime.py
+--- a/agent/codex_runtime.py
++++ b/agent/codex_runtime.py
+@@ -820,8 +820,10 @@
+     interrupt = _consume_user_interrupt(agent, turn.interrupted)
+     # Wedged client (turn deadline blown, OAuth refresh died, subprocess exited): retire it. Post-tool
+     # silence alone no longer retires — it only logs a warning (#112928).
+-    if getattr(turn, "should_retire", False):
+-        logger.warning("codex app-server session retired (turn error: %s)", turn.error)
++    if turn.interrupted or getattr(turn, "should_retire", False):
++        if getattr(turn, "should_retire", False):
++            logger.warning("codex app-server session retired (turn error: %s)", turn.error)
++        # An interrupted turn must not leave a Codex session alive to own its children.
+         _close_codex_session(agent)
+     reply = _transform_codex_reply(agent, turn, turn_id)
+     # The binding is published only once the transcript it belongs to is durable, and never for a
