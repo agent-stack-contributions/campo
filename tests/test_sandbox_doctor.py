@@ -13,6 +13,7 @@ from control_plane.sandbox import (
     cli,
     doctor,
     doctor_resources,
+    doctor_runner,
     install,
     sync_review,
     team,
@@ -115,10 +116,8 @@ def test_review_gate_passes_with_a_lead_a_reviewer_and_an_owner_only_allowlist()
     ],
 )
 def test_autonomous_merge_requires_exact_allowlist(users, teams):
-    rules = OWNER_ONLY | {
-        "merge_whitelist_usernames": users,
-        "merge_whitelist_teams": teams,
-    }
+    rules = OWNER_ONLY.copy()
+    rules.update(merge_whitelist_usernames=users, merge_whitelist_teams=teams)
     *_, merge = doctor.review_gate_results(
         {"leadAgentId": LEAD}, agents(LEAD, "reviewer"), rules, autonomous_merge=True
     )
@@ -192,7 +191,7 @@ def pin(root: Path, image_id: str) -> None:
     )
 
 
-def test_check_image_states(tmp_path):
+def test_check_image_states(tmp_path, monkeypatch):
     (result,) = doctor.check_image_results(tmp_path)
     assert result.ok
     assert result.skipped
@@ -206,14 +205,27 @@ def test_check_image_states(tmp_path):
     inspected: list[str] = []
     (result,) = doctor.check_image_results(tmp_path, inspected.append)
     assert result.ok
+    assert result.skipped
+    assert inspected == []
+    assert "CAMPO_RUNNER_DOCKER_HOST" in str(result)
+    host = "tcp://runner-host:2376"
+    (result,) = doctor.check_image_results(tmp_path, inspected.append, docker_host=host)
+    assert result.ok
+    assert not result.skipped
     assert inspected == ["sha256:abc"]
+    calls = []
+    monkeypatch.setattr(doctor_runner, "docker", lambda *args: calls.append(args))
+    assert doctor.check_image_results(tmp_path, docker_host=host)[0].ok
+    assert calls == [("-H", host, "image", "inspect", "sha256:abc")]
 
     def missing(value):
         raise RuntimeError("No such image")
 
-    (result,) = doctor.check_image_results(tmp_path, missing)
+    (result,) = doctor.check_image_results(tmp_path, missing, docker_host=host)
     assert not result.ok
     assert "sha256:abc" in result.detail
+    assert host in result.detail
+    assert "Runner VM" in result.fix
 
 
 def test_render_summarizes_and_counts_failures():
@@ -482,6 +494,5 @@ def test_cli_sends_the_delivery_block_to_the_guest_doctor(tmp_path, monkeypatch)
 
     monkeypatch.setattr(lab, "guest", guest)
     lab.doctor()
-    payload = sent[-1]
-    assert payload is not None
+    assert (payload := sent[-1]) is not None
     assert json.loads(payload) == {"delivery": {"enabled": True}}

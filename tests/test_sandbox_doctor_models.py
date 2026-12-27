@@ -97,7 +97,7 @@ def test_doctor_checks_ready_profiles_read_only(tmp_path, monkeypatch, drift):
         lambda _: (Paperclip(), {"companyId": "c", "projectId": "p"}),
     )
     monkeypatch.setattr(team, "admitted_repository", lambda _: None)
-    monkeypatch.setattr(doctor, "check_image_results", lambda _: [])
+    monkeypatch.setattr(doctor, "check_image_results", lambda *a, **k: [])
     results = [r for r in doctor.collect(directory) if r.service == "hermes"]
     assert reads == list(files)
     assert {path: path.read_bytes() for path in files.values()} == original
