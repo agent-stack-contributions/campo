@@ -11,10 +11,11 @@ from control_plane.sandbox import drain_guest_common, hold_guest
 HOUR_MS = 60 * 60 * 1000
 
 
-class Server:
+class Server(drain_guest_common.Paperclip):
     """Paperclip's drain, live runs and a clock the tests can move."""
 
     def __init__(self, runs=(), *, active=0, supported=True):
+        super().__init__(0, 0)
         self.runs = list(runs)
         self.active = active
         self.supported = supported

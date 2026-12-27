@@ -19,17 +19,18 @@ to five minutes to answer through the host port before recovery fails.
 ## New runs are held during an update
 
 From before the snapshot until the update ends, Paperclip starts no new run. Work that
-arrives waits and runs afterwards, and both delivery timers in the sandbox skip their
-passes. Updates without a snapshot, such as a model change, are held too.
+arrives waits and runs afterward, and both delivery timers in the sandbox skip their
+passes. Updates without a snapshot, such as a model change, hold new runs too.
 
-- If the update is refused or fails and is restored, the hold ends with it.
+- If Campo refuses the update, or the update fails and Campo restores the snapshot, the
+  hold ends with it.
 - If the command dies before the snapshot, or during an update without one, the hold
   ends by itself after two hours.
 - If it dies after the snapshot, or you used `--keep-failed`, agents stay idle until
   `./campo sandbox recover <name>` succeeds. `doctor` reports the hold.
-- A restore discards everything written in the sandbox since the snapshot. It can't
-  undo what runs already did outside the sandbox.
+- A restore discards everything written in the sandbox since the snapshot. It can't undo
+  what runs already did outside the sandbox.
 
-The update that first installs this is not protected: it starts the old Paperclip and
+The update that first installs this isn't protected: it starts the old Paperclip and
 timer services. Run it by hand at a quiet time. An update on a sandbox that can't keep a
-hold across a restart says that new runs are not held.
+hold across a restart says that it doesn't hold new runs.
