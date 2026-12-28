@@ -8,3 +8,4 @@ hermes-managed-profile.patch managed
 hermes-tool-output-secret-redaction.patch baseline managed
 hermes-codex-stop.patch baseline managed
 hermes-web-search-cap.patch baseline managed
+hermes-run-credentials.patch baseline managed

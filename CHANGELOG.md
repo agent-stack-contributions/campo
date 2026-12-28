@@ -24,6 +24,12 @@ The owner must approve the first public release.
   and connection test. Move agents to `hermes_gateway` with the
   [migration note](docs/hermes-local-migration.md).
 
+- Hermes images accept
+  [per-run credentials](components/agent-runtime/hermes/README.md#per-run-credentials)
+  on `POST /v1/runs`. One run's Paperclip identity then stays with that run's terminal
+  commands and Codex process. Rebuild the image to get it. Paperclip doesn't send them
+  yet.
+
 - Add [GitHub issue intake](docs/github-intake.md), a host timer script that creates a
   Paperclip task for each approved issue. It's off until the owner sets it up.
 - A sandbox update now holds new Paperclip runs from before the snapshot until it ends,
