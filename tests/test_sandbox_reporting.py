@@ -28,8 +28,8 @@ class ToolError(Exception):
     """Stand in for the MCP SDK's tool execution error."""
 
 
-@pytest.fixture
-def report_module(monkeypatch):
+@pytest.fixture(params=["/", "/api/"])
+def report_module(monkeypatch, request):
     mcpserver = ModuleType("mcp.server.mcpserver")
     monkeypatch.setattr(
         mcpserver,
@@ -46,7 +46,7 @@ def report_module(monkeypatch):
         raise OSError("no network in tests")
 
     monkeypatch.setattr(urllib.request, "urlopen", unreachable)
-    monkeypatch.setenv("PAPERCLIP_API_URL", "http://paperclip.example.test")
+    monkeypatch.setenv("PAPERCLIP_API_URL", "http://api" + request.param)
     monkeypatch.setenv("PAPERCLIP_BRIDGE_API_KEY", "sample-not-a-credential")
     return runpy.run_path(str(REPORT_TOOL))
 
@@ -70,6 +70,7 @@ def test_rejection_tells_agent_how_to_recover(
 ):
     def rejected(command, *, env, **_kwargs):
         assert command[command.index("--issue") + 1] == "CAM-1 Task title"
+        assert env["PAPERCLIP_API_URL"] == "http://api/api"
         assert env["PAPERCLIP_RUN_ID"] == "00000000-0000-4000-8000-000000000001"
         return subprocess.CompletedProcess(
             command,
@@ -143,7 +144,7 @@ def test_blocked_report_with_all_blockers_done_is_not_sent(report_tool, monkeypa
     stub_paperclip(monkeypatch, report_tool, issue, calls)
     result = report_tool("CAM-22", "blocked", "No review path.", RUN)
     assert result["sent"] is False
-    assert ("helper", "blocked") not in calls
+    assert calls == [("GET", "http://api/api/issues/CAM-22")]
 
 
 @pytest.mark.parametrize(
@@ -255,7 +256,7 @@ def test_list_issue_documents_returns_bounded_metadata(report_module, monkeypatc
     assert seen == [
         (
             "GET",
-            "http://paperclip.example.test/api/issues/CAM-42/documents",
+            "http://api/api/issues/CAM-42/documents",
             "Bearer sample-not-a-credential",
         )
     ]
@@ -293,9 +294,7 @@ def test_get_issue_document_normalizes_key_and_truncates_large_body(
 
     monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
     result = report_module["get_issue_document"]("CAM-42", "  Test_Report  ")
-    assert seen == [
-        "http://paperclip.example.test/api/issues/CAM-42/documents/test_report"
-    ]
+    assert seen == ["http://api/api/issues/CAM-42/documents/test_report"]
     assert result["key"] == "test_report"
     assert result["truncated"] is True
     assert (
@@ -337,7 +336,7 @@ def test_document_tools_accept_canonical_uuid_issue_ref(report_module, monkeypat
 
     monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
     result = report_module["list_issue_documents"](issue_uuid)
-    assert seen == [f"http://paperclip.example.test/api/issues/{issue_uuid}/documents"]
+    assert seen == [f"http://api/api/issues/{issue_uuid}/documents"]
     assert result == {"issue": issue_uuid, "documents": []}
 
 
@@ -396,3 +395,28 @@ def test_policy_example_allowlists_only_report_and_readonly_document_tools():
         "list_issue_documents",
         "get_issue_document",
     ]
+
+
+def test_native_helper_patch_url(report_tool, monkeypatch, tmp_path):
+    preload = tmp_path / "capture.mjs"
+    preload.write_text(
+        "globalThis.fetch = (url, opts) => {\n"
+        '  const run = opts.headers["X-Paperclip-Run-Id"];\n'
+        "  console.log(JSON.stringify({url, method: opts.method, run}));\n"
+        "  process.exit(0);\n"
+        "};\n"
+    )
+    run = subprocess.run
+
+    def intercept(command, **kwargs):
+        if not Path(command[1]).is_file():
+            pytest.skip("Native task helper not installed")
+        return run([command[0], "--import", str(preload), *command[1:]], **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", intercept)
+    run_id = UUID("00000000-0000-4000-8000-000000000001")
+    assert report_tool("CAM-1", "done", "Result", run_id) == {
+        "url": "http://api/api/issues/CAM-1",
+        "method": "PATCH",
+        "run": str(run_id),
+    }

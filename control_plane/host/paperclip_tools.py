@@ -7,6 +7,7 @@ stored in a `0600` env file rather than YAML.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import stat
@@ -341,6 +342,7 @@ def render_paperclip_mcp_entry(
     paperclip: PaperclipConfig,
     profile_paperclip: ProfilePaperclipConfig,
     role: str,
+    launcher: Path,
 ) -> dict[str, Any]:
     """Build Hermes `mcp_servers.paperclip` stdio config referencing `${PAPERCLIP_API_KEY}`."""
     env: dict[str, str] = {
@@ -350,9 +352,18 @@ def render_paperclip_mcp_entry(
     }
     env.update(profile_paperclip_env(paperclip, profile_paperclip))
     preset = resolve_tool_preset(profile_paperclip, role)
+    command = profile_paperclip.mcp_command
+    args = list(profile_paperclip.mcp_args)
+    if command == DEFAULT_PAPERCLIP_MCP_COMMAND and not args:
+        reads = (*_READONLY_TOOLS, "paperclipListIssueApprovals")
+        modes = {
+            name: "read" if name in reads else "write"
+            for name in PAPERCLIP_TOOL_PRESETS[preset]
+        }
+        command, args = "node", [str(launcher), json.dumps(modes)]
     return {
-        "command": profile_paperclip.mcp_command,
-        "args": list(profile_paperclip.mcp_args),
+        "command": command,
+        "args": args,
         "env": env,
         "tools": {
             "include": list(PAPERCLIP_TOOL_PRESETS[preset]),

@@ -12,8 +12,11 @@ The check needs four public facts that it can't read from the sandbox on its own
    `18768`. Set `models` and `default_model` in your copy of the fixture to match.
 2. A Forgejo repository in the sandbox that the data scientist may push the locked
    project to. The repository has to accept a new branch on first push.
-3. A Paperclip issue ID for the relay comment. The research worker reports to that issue
-   through the scoped relay, so use a throwaway issue rather than real work.
+3. A Paperclip issue ID whose comments the research worker can read. The native check
+   starts a separate `docker exec` outside the gateway turn. It has no worker run ID, so
+   it reads the comments through the relay and checks the response format. It never
+   posts a comment. The check can pass even if the relay blocks all comment writes.
+   Never pass a host run ID to the worker.
 4. A package proxy. Set `packages` in your copy of the fixture and leave
    `internet_access` unset, because `compute.queue` needs private networking.
 

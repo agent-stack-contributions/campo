@@ -142,7 +142,9 @@ def paperclip_owner(
 
 def paperclip_from_env(*, timeout: float = 15) -> Call:
     """Build a Paperclip caller from environment credentials."""
-    origin = os.environ["PAPERCLIP_API_URL"]
+    parts = urlsplit(os.environ["PAPERCLIP_API_URL"])
+    path = parts.path.rstrip("/").removesuffix("/api")
+    origin = parts._replace(path=path).geturl()
     email = os.environ.get("PAPERCLIP_OWNER_EMAIL", "").strip()
     password = os.environ.get("PAPERCLIP_OWNER_PASSWORD", "").strip()
     if email and password:

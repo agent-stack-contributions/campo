@@ -409,14 +409,16 @@ def render_all(
             gateway_env,
             f"API_SERVER_KEY={secrets.token_urlsafe(32)}\n",
         )
+        if profile.paperclip and profile.paperclip.mcp_enabled:
+            launcher = repo_root / "components/agent-runtime/hermes/paperclip.mjs"
+            (pdir / launcher.name).write_bytes(launcher.read_bytes())
         (pdir / "config.yaml").write_text(
             yaml.safe_dump(
                 hermes_profile_config(
                     profile,
+                    profile_dir=pdir,
                     skills_dir=skills_dir,
-                    paperclip=config.paperclip,
-                    runtime=config.hermes.runtime,
-                    zulip_ingress=config.zulip.ingress,
+                    config=config,
                 ),
                 sort_keys=False,
             ),

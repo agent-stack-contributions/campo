@@ -2,7 +2,7 @@
 
 The operator supplies the facts the scenario cannot read from the sandbox by
 itself: the model route to probe, the forge repository the lock file is
-committed to, and the Paperclip issue the relay check reports to. None of them
+committed to, and the Paperclip issue the relay check reads. None of them
 is a credential; every worker uses its own profile.
 """
 
@@ -38,6 +38,18 @@ MOUNT_LINE = "PASS worker mounts slot-"
 HEALTHY = "PASS experiments mlflow service: healthy"
 QUEUE_LINE = "PASS jobs queue length:"
 ISOLATION = "mlflow unreachable from research"
+
+
+def worker_source() -> str:
+    """Bundle both modules for python -I -c without mounting the checkout."""
+    probes = (SOURCE / "probes.py").read_text(encoding="utf-8")
+    worker = (SOURCE / "worker.py").read_text(encoding="utf-8")
+    return (
+        "from types import ModuleType\n"
+        "probes = ModuleType('probes')\n"
+        f"exec({probes!r}, vars(probes))\n"
+        f"exec({worker!r})\n"
+    )
 
 
 class Native:
@@ -94,7 +106,7 @@ class Native:
     def worker(self, identity: str, operation: str, **fields: Any) -> Any:
         packet = {
             "identity": identity,
-            "source": (SOURCE / "worker.py").read_text(encoding="utf-8"),
+            "source": worker_source(),
             "task": {"operation": operation, **self.facts, **fields},
         }
         output = self.lab.guest(
@@ -156,7 +168,9 @@ def main() -> None:
     parser.add_argument("--route", required=True, help="the model route to probe")
     parser.add_argument("--remote", required=True, help="the forge repository URL")
     parser.add_argument(
-        "--issue", required=True, help="the Paperclip issue id to report to"
+        "--issue",
+        required=True,
+        help="the Paperclip issue ID for the read-only comments check",
     )
     parser.add_argument("--evidence", required=True, type=Path)
     args = parser.parse_args()

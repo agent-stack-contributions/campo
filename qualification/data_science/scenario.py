@@ -431,7 +431,7 @@ def run(
 
     `facts` carries the three public values the sandbox cannot read by itself:
     the model route to probe, the forge repository holding the lock file, and the
-    Paperclip issue the relay check reports to.
+    Paperclip issue the relay check reads.
     """
     fixture = render.load(FIXTURE / "sandbox.yml")
     files = {name: (PROJECT / name).read_text(encoding="utf-8") for name in STREAMS}
