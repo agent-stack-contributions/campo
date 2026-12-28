@@ -9,7 +9,8 @@ What it touches, and what it never does:
 
 * a ticket must carry exactly one `pool:<name>` label. A ticket without one is
   never touched, so a direct assignment stays the Lead's override;
-* an unassigned `todo` ticket is routed. A `todo` ticket is moved again only
+* an unassigned `todo` ticket is routed, most urgent first, once every issue
+  that blocks it is `done`. A `todo` ticket is moved again only
   when its latest routing marker names its current assignee, no run of it has
   started, and that member is now unavailable;
 * `in_progress`, `in_review` and `blocked` work is never reassigned, and a ticket
@@ -32,7 +33,15 @@ from typing import Any
 from urllib.parse import urlencode
 
 from control_plane import identity_score
-from control_plane.routing import availability, pauses, recovery, selector, standby
+from control_plane.routing import (
+    availability,
+    notes,
+    pauses,
+    ready,
+    recovery,
+    selector,
+    standby,
+)
 
 Call = Callable[..., Any]
 
@@ -85,11 +94,15 @@ def names(issue: Mapping[str, Any]) -> list[str]:
     ]
 
 
-def listing(api: Call, company: str, statuses: str) -> list[dict[str, Any]]:
+def listing(
+    api: Call, company: str, statuses: str, **extra: str
+) -> list[dict[str, Any]]:
     """Every issue of the company in these statuses, paged."""
     rows: list[dict[str, Any]] = []
     for page in range(PAGE_BOUND):
-        query = urlencode({"status": statuses, "limit": LIMIT, "offset": page * LIMIT})
+        query = urlencode(
+            {"status": statuses, "limit": LIMIT, "offset": page * LIMIT, **extra}
+        )
         batch = api(f"/api/companies/{company}/issues?{query}") or []
         rows += batch
         if len(batch) < LIMIT:
@@ -194,21 +207,6 @@ def comment(api: Call, issue: str, body: str, marker: str) -> None:
     api(f"/api/issues/{issue}/comments", {"body": note})
 
 
-def skipped(
-    result: Mapping[str, Any], facts: Facts, by_identity: Mapping[str, str]
-) -> list[str]:
-    lines = []
-    for item in result["candidates"]:
-        if item["status"] == "candidate":
-            continue
-        why = item["status"]
-        state = facts.unavailable.get(by_identity[item["identity"]])
-        if item["status"] == "unavailable" and state is not None:
-            why = state.reason
-        lines.append(f"{item['identity']}: {why}")
-    return lines
-
-
 def pick(  # noqa: PLR0913 -- one ticket's selector inputs
     issue: Mapping[str, Any],
     pool: str,
@@ -270,6 +268,10 @@ def stalled(  # noqa: PLR0913 -- the pass's shared inputs plus the verdict
     `result["selected"] is None` covers `no_available_member` and
     `no_eligible_member` alike, so the standby is re-checked against the
     ticket's tier and its own open count before it takes the work.
+
+    An available member who is only at `max_open` will free up, so the ticket
+    stays queued: no comment and no escalation, which would cost the Lead a turn.
+    A limit of 0 never frees up, so it doesn't count as busy.
     """
     stand = standby.standby_agent(pool, routing, facts)
     cap = routing["pools"][pool]["max_open"]
@@ -277,6 +279,13 @@ def stalled(  # noqa: PLR0913 -- the pass's shared inputs plus the verdict
         return standby.handoff(
             api, issue, result, facts, stand, assignee, seq, now, comment
         )
+    if any(
+        item["status"] == "over_max_open"
+        and item["available"]
+        and cap[item["seniority"]] > 0
+        for item in result["candidates"]
+    ):
+        return "queued"
     return wait(api, place, routing, facts, issue, result, by_identity, seq, now)
 
 
@@ -328,6 +337,7 @@ def route_issue(  # noqa: PLR0913 -- the pass's shared inputs
     if (
         fresh.get("status") != "todo"
         or str(fresh.get("assigneeAgentId") or "") != assignee
+        or ready.blockers(fresh)
     ):
         return "left-alone"
     api(f"/api/issues/{issue['id']}", {"assigneeAgentId": chosen}, "PATCH")
@@ -338,49 +348,10 @@ def route_issue(  # noqa: PLR0913 -- the pass's shared inputs
     comment(
         api,
         issue["id"],
-        explanation(result, facts, by_identity, assignee),
+        notes.explanation(result, facts, by_identity, assignee),
         f"campo:routing:{ident}:{result['selected']}:{seq}",
     )
     return f"routed to {result['selected']}"
-
-
-def explanation(
-    result: Mapping[str, Any],
-    facts: Facts,
-    by_identity: Mapping[str, str],
-    previous: str,
-) -> str:
-    lines = [
-        f"Routed to {result['selected']} from pool {result['pool']} "
-        f"(tier {result['tier']}, reason: {result['reason']}).",
-        f"Ranking: {', '.join(result['ranking'])}.",
-    ]
-    snapshot = result["snapshot"]
-    reasons = result["track_record"]["skip_reasons"]
-    if snapshot["status"] != "ok":
-        lines.append(f"Track record: {facts.context.scores.reason}.")
-    else:
-        records = "; ".join(
-            f"{item['identity']}: n={item['n']}, score={item['score']}"
-            for item in result["candidates"]
-            if item["status"] == "candidate"
-        )
-        suffix = f"; {', '.join(reasons)}" if reasons else ""
-        lines.append(
-            f"Track record ({snapshot['age_seconds']}s old{suffix}): {records}."
-        )
-    if previous:
-        lines.append("Moved from a member that became unavailable.")
-    rest = skipped(result, facts, by_identity)
-    if rest:
-        lines.append("Skipped: " + "; ".join(rest) + ".")
-    if facts.cooling:
-        lines.append(
-            "Cooling: "
-            + "; ".join(f"{g} until {c.until:%H:%MZ}" for g, c in facts.cooling.items())
-            + "."
-        )
-    return "\n".join(lines)
 
 
 def wait(  # noqa: PLR0913 -- the same inputs as route_issue plus the verdict
@@ -402,7 +373,7 @@ def wait(  # noqa: PLR0913 -- the same inputs as route_issue plus the verdict
     if waiting is None:
         earliest = min((c.until for c in facts.cooling.values()), default=None)
         until = f"; earliest {earliest:%H:%MZ}" if earliest else ""
-        lines = skipped(result, facts, by_identity)
+        lines = notes.skipped(result, facts, by_identity)
         comment(
             api,
             issue["id"],
@@ -484,14 +455,19 @@ def run(  # noqa: PLR0913 -- routing, score, and credential inputs
         facts.context.scores = identity_score.read(score_path, moment)
     pooled = [
         issue
-        for issue in listing(api, place.company, LISTED)
+        for issue in listing(api, place.company, LISTED, includeBlockedBy="true")
         if any(n.startswith(POOL) for n in names(issue))
         and issue.get("status") == "todo"
     ]
-    for issue in sorted(pooled, key=lambda i: str(i.get("createdAt"))):
+    for issue in sorted(pooled, key=ready.urgency):
         key = f"routing:{issue.get('identifier') or issue['id']}"
         try:
-            done[key] = route_issue(api, place, routing, facts, issue, moment)
+            waiting_on = ready.blockers(issue)
+            done[key] = (
+                f"blocked by {', '.join(waiting_on)}"
+                if waiting_on
+                else route_issue(api, place, routing, facts, issue, moment)
+            )
         except Exception as error:
             done[key] = f"failed: {error}"
     return {k: v for k, v in done.items() if v != "left-alone"}

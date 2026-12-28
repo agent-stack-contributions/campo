@@ -768,7 +768,8 @@ holds at once: the ones assigned to it that are `todo` or `in_progress`.
 `cooldown.default_minutes` is the wait a provider 429 imposes when its error carries no
 reset time, doubling with each consecutive hit. `cooldown.max_hours` clamps that wait
 (weekly caps). `escalate_after_hours` is when a pooled ticket nobody could take goes to
-the Lead, once. Campo refuses an unknown key in the block.
+the Lead, once. A ticket that waits for a busy member isn't escalated. Campo refuses an
+unknown key in the block.
 
 When `routing.enabled`, a pooled model can't fall back; the pool serves as the fallback.
 Remove `fallback` from the entry or move the entry outside every pool. A model entry may
@@ -784,8 +785,18 @@ probes any keyless local endpoint at `<base>/models` before assigning work to it
 members.
 
 On each reconciler pass, the router checks `todo` tickets that carry one `pool:<name>`
-label and no user assignee:
+label and no user assignee. These tickets are the team's ready queue: the Lead sets the
+label and priority once, and members get the next ticket without another Lead turn.
 
+- The router takes tickets by priority, then oldest first.
+- A ticket waits while any issue that blocks it isn't `done`. To hold a ticket yourself,
+  move it to `backlog` or `blocked`. The router can't see a Paperclip tree pause, so
+  don't rely on one to keep a ticket out of the queue.
+- When every suitable member is at `max_open`, the ticket stays queued without a comment
+  or escalation. A ticket in `in_review` doesn't count towards `max_open`, so set
+  `max_open` to 1 if a member should hold one `todo` or `in_progress` ticket at a time.
+- Assignment wakes the member through Paperclip. A pass runs about every two minutes and
+  uses no model calls.
 - The router assigns unassigned `todo` tickets (`assigneeAgentId`) to the highest-ranked
   available member of the pool; direct assignments without a `pool:` label stay
   untouched, and Campo never reassigns `in_progress`, `in_review`, or `blocked` tickets.

@@ -16,7 +16,7 @@ only when no primary member is free.
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from control_plane.routing import availability
+from control_plane.routing import availability, ready
 
 Call = Callable[..., Any]
 
@@ -106,6 +106,7 @@ def handoff(  # noqa: PLR0913 -- the pass's shared inputs plus the standby
     if (
         fresh.get("status") != "todo"
         or str(fresh.get("assigneeAgentId") or "") != assignee
+        or ready.blockers(fresh)
     ):
         return "left-alone"
     api(f"/api/issues/{issue['id']}", {"assigneeAgentId": stand}, "PATCH")

@@ -75,6 +75,11 @@ class Desk:
             wanted = set(query["status"].split(","))
             rows = [i for i in self.issues.values() if i["status"] in wanted]
             offset, limit = int(query["offset"]), int(query["limit"])
+            # Like Paperclip, a list row names its blockers only on request.
+            if query.get("includeBlockedBy") != "true":
+                rows = [
+                    {k: v for k, v in row.items() if k != "blockedBy"} for row in rows
+                ]
             return rows[offset : offset + limit]
         if parts[-1] == "comments":
             return self.comment(parts[-2], body)
