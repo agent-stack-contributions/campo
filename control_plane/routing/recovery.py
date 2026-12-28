@@ -103,6 +103,9 @@ def _matches_hold(
     issue: Mapping[str, Any], action: Mapping[str, Any] | None, run: Mapping[str, Any]
 ) -> bool:
     run_id = str(run.get("id") or "")
+    # A projected hold blocks resume but is not a stored resolution target.
+    if action and action.get("executionBlockerOnly"):
+        return False
     blocker = _blocker_for(issue)
     sources = [source for source in (action, blocker) if source is not None]
     if not sources or not any(source.get("cause") == CAUSE for source in sources):

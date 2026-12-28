@@ -141,6 +141,7 @@ def decision(
         action = api.object(f"{path}/recovery-actions")["active"]
     if (
         action is not None
+        and not action.get("executionBlockerOnly")
         and action["cause"] == CAUSE
         and action["status"]
         in (
