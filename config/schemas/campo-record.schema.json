@@ -1,0 +1,610 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "campo-record/1",
+  "title": "Campo record",
+  "description": "Shared record envelope for Waves 2 and 3. The server fills schema, id, company_id, issue_id, created_at, actor, payload_sha256 and blind; GET list responses also include the server-computed boolean stale field. Payloads use ASCII keys and integer numbers only, so the Python and TypeScript hash helpers agree.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "kind",
+    "id",
+    "company_id",
+    "issue_id",
+    "created_at",
+    "actor",
+    "key",
+    "payload",
+    "payload_sha256"
+  ],
+  "properties": {
+    "schema": {
+      "const": "campo-record/1"
+    },
+    "kind": {
+      "enum": [
+        "deliverable",
+        "receipt",
+        "evidence",
+        "observation",
+        "finding",
+        "job",
+        "decision",
+        "provider_incident"
+      ]
+    },
+    "id": {
+      "type": "string"
+    },
+    "company_id": {
+      "type": "string"
+    },
+    "issue_id": {
+      "type": "string"
+    },
+    "created_at": {
+      "type": "string"
+    },
+    "actor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "agent_id", "user_id", "run_id", "source"],
+      "properties": {
+        "type": {
+          "enum": ["agent", "board"]
+        },
+        "agent_id": {
+          "type": ["string", "null"]
+        },
+        "user_id": {
+          "type": ["string", "null"]
+        },
+        "run_id": {
+          "type": ["string", "null"]
+        },
+        "source": {
+          "type": ["string", "null"]
+        }
+      }
+    },
+    "key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "supersedes": {
+      "type": ["string", "null"]
+    },
+    "blind": {
+      "type": ["string", "null"],
+      "enum": ["api_enforced", "not_enforced", null]
+    },
+    "payload": {
+      "type": "object"
+    },
+    "payload_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "stale": {
+      "type": "boolean"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "deliverable"
+          }
+        },
+        "required": ["kind"]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "#/$defs/deliverable"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "receipt"
+          }
+        },
+        "required": ["kind"]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "#/$defs/receipt"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "evidence"
+          }
+        },
+        "required": ["kind"]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "#/$defs/evidence"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "observation"
+          }
+        },
+        "required": ["kind"]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "#/$defs/observation"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "finding"
+          }
+        },
+        "required": ["kind"]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "#/$defs/finding"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "job"
+          }
+        },
+        "required": ["kind"]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "#/$defs/job"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "decision"
+          }
+        },
+        "required": ["kind"]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "#/$defs/decision"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "provider_incident"
+          }
+        },
+        "required": ["kind"]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "#/$defs/provider_incident"
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "deliverable": {
+      "type": "object",
+      "required": ["outcome", "audience", "owner", "destination", "required"],
+      "properties": {
+        "outcome": {
+          "type": "string",
+          "minLength": 1
+        },
+        "audience": {
+          "type": "string",
+          "minLength": 1
+        },
+        "owner": {
+          "type": "string",
+          "minLength": 1
+        },
+        "destination": {
+          "enum": ["jira:comment", "git:pr", "doc:revision", "private:internal"]
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "namedDependency": {
+          "type": "string"
+        },
+        "brief_revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "review_issue_id": {
+          "type": "string"
+        }
+      }
+    },
+    "receipt": {
+      "type": "object",
+      "required": [
+        "deliverable_id",
+        "stage",
+        "external_id",
+        "publisher",
+        "read_back_sha256"
+      ],
+      "properties": {
+        "deliverable_id": {
+          "type": "string"
+        },
+        "stage": {
+          "enum": [
+            "implemented",
+            "verified",
+            "published",
+            "staged",
+            "exposed",
+            "outcome_measured",
+            "accepted",
+            "denied"
+          ]
+        },
+        "external_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "link": {
+          "type": "string"
+        },
+        "commit": {
+          "type": "string"
+        },
+        "publisher": {
+          "type": "string",
+          "minLength": 1
+        },
+        "read_back_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "evidence_id": {
+          "type": "string"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "stage": {
+                "enum": ["verified", "accepted"]
+              }
+            },
+            "required": ["stage"]
+          },
+          "then": {
+            "required": ["evidence_id"]
+          }
+        }
+      ]
+    },
+    "evidence": {
+      "type": "object",
+      "required": [
+        "deliverable_id",
+        "base",
+        "tree",
+        "diff_sha256",
+        "acceptance",
+        "source_excerpts",
+        "test_inputs",
+        "commands",
+        "results",
+        "limitations",
+        "addresses",
+        "files"
+      ],
+      "properties": {
+        "deliverable_id": {
+          "type": "string"
+        },
+        "base": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "tree": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "diff_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "acceptance": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "source_excerpts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "test_inputs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "commands": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "results": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["expected", "actual"],
+            "properties": {
+              "expected": {
+                "type": "string"
+              },
+              "actual": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "limitations": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "addresses": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["path", "sha256"],
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            }
+          }
+        }
+      }
+    },
+    "observation": {
+      "type": "object",
+      "required": ["evidence_id", "level", "commands_run", "hand_traced", "conclusion"],
+      "properties": {
+        "evidence_id": {
+          "type": "string"
+        },
+        "level": {
+          "enum": ["read_code", "verified_artifact", "reproduced"]
+        },
+        "commands_run": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "hand_traced": {
+          "type": "boolean"
+        },
+        "reported_exposure": {
+          "type": "string"
+        },
+        "conclusion": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "finding": {
+      "type": "object",
+      "required": [
+        "ledger_key",
+        "class",
+        "origin",
+        "event",
+        "affected",
+        "evidence",
+        "smallest_fix",
+        "state"
+      ],
+      "properties": {
+        "ledger_key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "class": {
+          "enum": ["mandatory_control", "material_defect", "advisory"]
+        },
+        "origin": {
+          "enum": ["new_regression", "existing_risk", "unsupported_claim", "unrelated"]
+        },
+        "event": {
+          "type": "string",
+          "minLength": 1
+        },
+        "affected": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "smallest_fix": {
+          "type": "string",
+          "minLength": 1
+        },
+        "state": {
+          "enum": ["open", "closed"]
+        }
+      }
+    },
+    "job": {
+      "type": "object",
+      "required": [
+        "job_id",
+        "source_revision",
+        "command",
+        "directory",
+        "expected_checks",
+        "state",
+        "results"
+      ],
+      "properties": {
+        "job_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source_revision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "command": {
+          "type": "string",
+          "minLength": 1
+        },
+        "directory": {
+          "type": "string",
+          "minLength": 1
+        },
+        "expected_checks": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "state": {
+          "enum": ["queued", "running", "passed", "failed", "lost"]
+        },
+        "output_ref": {
+          "type": "string"
+        },
+        "results": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["check", "result"],
+            "properties": {
+              "check": {
+                "type": "string"
+              },
+              "result": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "decision": {
+      "type": "object",
+      "required": ["question", "choice", "reason", "evidence_ids"],
+      "properties": {
+        "question": {
+          "type": "string",
+          "minLength": 1
+        },
+        "choice": {
+          "enum": ["invest", "maintain", "simplify", "stop", "gather_fact"]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "evidence_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "native_decision_id": {
+          "type": "string"
+        }
+      }
+    },
+    "provider_incident": {
+      "type": "object",
+      "required": ["provider", "limit_scope", "next_eligible_at", "state"],
+      "properties": {
+        "provider": {
+          "type": "string",
+          "minLength": 1
+        },
+        "limit_scope": {
+          "type": "string",
+          "minLength": 1
+        },
+        "next_eligible_at": {
+          "type": "string"
+        },
+        "state": {
+          "enum": ["active", "cleared"]
+        }
+      }
+    }
+  }
+}

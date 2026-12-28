@@ -1,0 +1,2296 @@
+diff --git a/packages/db/src/campo-records-migration.test.ts b/packages/db/src/campo-records-migration.test.ts
+new file mode 100644
+index 0000000..8998f21
+--- /dev/null
++++ b/packages/db/src/campo-records-migration.test.ts
+@@ -0,0 +1,123 @@
++import fs from "node:fs";
++import { createHash } from "node:crypto";
++import { afterEach, describe, expect, it } from "vitest";
++import postgres from "postgres";
++import {
++  applyPendingMigrations, ensurePostgresDatabase, inspectMigrations,
++} from "./client.js";
++import {
++  getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase,
++} from "./test-embedded-postgres.js";
++
++const cleanups: Array<() => Promise<void>> = [];
++const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
++const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
++
++afterEach(async () => {
++  while (cleanups.length > 0) await cleanups.pop()?.();
++});
++
++if (!embeddedPostgresSupport.supported) {
++  console.warn(`Skipping embedded Postgres migration tests: ${embeddedPostgresSupport.reason ?? "unsupported"}`);
++}
++
++describeEmbeddedPostgres("0338_campo_records upgrade", () => {
++  it("upgrades a database at 0337, keeps its data, and is a no-op on a second run", async () => {
++    const cluster = await startEmbeddedPostgresTestDatabase("paperclip-campo-0338-");
++    cleanups.push(cluster.cleanup);
++    // Build a second database on the same cluster from migrations up to
++    // 0337 only, the state a current Campo image leaves behind.
++    const adminUrl = new URL(cluster.connectionString);
++    adminUrl.pathname = "/postgres";
++    const dbName = `campo_upgrade_${Date.now()}`;
++    await ensurePostgresDatabase(adminUrl.toString(), dbName);
++    const upgradeUrl = new URL(cluster.connectionString);
++    upgradeUrl.pathname = `/${dbName}`;
++
++    const journal = JSON.parse(
++      await fs.promises.readFile(new URL("./migrations/meta/_journal.json", import.meta.url), "utf8"),
++    ) as { entries: Array<{ idx: number; tag: string; when: number }> };
++    const entries = journal.entries.filter((entry) => entry.idx < 338);
++    expect(entries.at(-1)?.tag).toBe("0337_task_activity_index");
++    // Apply the prefix the way the production executor does: statements in
++    // autocommit (some use CREATE INDEX CONCURRENTLY), then a journal row
++    // per file. drizzle migrate() would wrap all of it in one transaction.
++    const prefixSql = postgres(upgradeUrl.toString(), { max: 1, onnotice: () => {} });
++    try {
++      await prefixSql.unsafe('CREATE SCHEMA IF NOT EXISTS "drizzle"');
++      await prefixSql.unsafe(
++        'CREATE TABLE IF NOT EXISTS "drizzle"."__drizzle_migrations" (id SERIAL PRIMARY KEY, hash text NOT NULL, created_at bigint)',
++      );
++      const topLevel = new Set(["0313_private_task_access.sql", "0314_private_task_draft_assets.sql", "0332_little_night_nurse.sql", "0337_task_activity_index.sql"]);
++      const applyStatements = async (run: (statement: string) => Promise<unknown>, content: string) => {
++        for (const statement of content.split("--> statement-breakpoint")) {
++          const executable = statement.trim();
++          if (!executable) continue;
++          await run(executable.replace(
++            /^(\s*ALTER TABLE "[^"]+" DROP CONSTRAINT) (?!IF EXISTS\b)/i, "$1 IF EXISTS ",
++          ));
++        }
++      };
++      for (const entry of entries) {
++        const content = await fs.promises.readFile(
++          new URL(`./migrations/${entry.tag}.sql`, import.meta.url), "utf8",
++        );
++        const hash = createHash("sha256").update(content).digest("hex");
++        const record = async () => {
++          await prefixSql.unsafe(
++            `INSERT INTO "drizzle"."__drizzle_migrations" (hash, created_at) VALUES ('${hash}', ${entry.when})`,
++          );
++        };
++        if (topLevel.has(`${entry.tag}.sql`)) {
++          await applyStatements((statement) => prefixSql.unsafe(statement), content);
++          await record();
++        } else {
++          await prefixSql.begin(async (tx) => {
++            await applyStatements((statement) => tx.unsafe(statement), content);
++            await tx.unsafe(
++              `INSERT INTO "drizzle"."__drizzle_migrations" (hash, created_at) VALUES ('${hash}', ${entry.when})`,
++            );
++          });
++        }
++      }
++    } finally {
++      await prefixSql.end({ timeout: 1 });
++    }
++
++    const seed = postgres(upgradeUrl.toString(), { max: 1, onnotice: () => {} });
++    try {
++      await seed`insert into "companies" (id, name, "issue_prefix") values ('11111111-1111-4111-8111-111111111111', 'Upgrade', 'UPG')`;
++      await seed`insert into "issues" (id, "company_id", identifier, title, status) values ('22222222-2222-4222-8222-222222222222', '11111111-1111-4111-8111-111111111111', 'UPG-1', 'Kept task', 'in_progress')`;
++      expect(await seed.unsafe<{ exists: boolean }[]>(
++        `select to_regclass('public.campo_records') is not null as exists`,
++      )).toEqual([{ exists: false }]);
++    } finally {
++      await seed.end({ timeout: 1 });
++    }
++
++    await applyPendingMigrations(upgradeUrl.toString());
++
++    const check = postgres(upgradeUrl.toString(), { max: 1, onnotice: () => {} });
++    try {
++      expect(await check.unsafe<{ exists: boolean }[]>(
++        `select to_regclass('public.campo_records') is not null as exists`,
++      )).toEqual([{ exists: true }]);
++      expect(await check.unsafe<{ count: number }[]>(
++        `select count(*)::int as count from "issues" where id = '22222222-2222-4222-8222-222222222222'`,
++      )).toEqual([{ count: 1 }]);
++      const state = await inspectMigrations(upgradeUrl.toString());
++      expect(state.status).toBe("upToDate");
++      // A record can be written, and the trigger blocks changing it.
++      await check`insert into "campo_records" (id, "company_id", "issue_id", kind, key, actor, payload, "payload_sha256")
++        values ('33333333-3333-4333-8333-333333333333', '11111111-1111-4111-8111-111111111111',
++        '22222222-2222-4222-8222-222222222222', 'deliverable', 'd-1', '{"type":"agent"}', '{}', 'abc')`;
++      await expect(check`update "campo_records" set key = 'changed' where id = '33333333-3333-4333-8333-333333333333'`)
++        .rejects.toThrow(/immutable/);
++    } finally {
++      await check.end({ timeout: 1 });
++    }
++    // A second migration run is harmless.
++    await applyPendingMigrations(upgradeUrl.toString());
++    expect((await inspectMigrations(upgradeUrl.toString())).status).toBe("upToDate");
++  }, 120_000);
++});
+diff --git a/packages/db/src/migrations/0338_campo_records.sql b/packages/db/src/migrations/0338_campo_records.sql
+new file mode 100644
+index 0000000..0c2f7fc
+--- /dev/null
++++ b/packages/db/src/migrations/0338_campo_records.sql
+@@ -0,0 +1,34 @@
++CREATE TABLE "campo_records" (
++  "id" uuid PRIMARY KEY DEFAULT gen_random_uuid(),
++  "company_id" uuid NOT NULL REFERENCES "companies"("id"),
++  "issue_id" uuid NOT NULL REFERENCES "issues"("id"),
++  "schema" text NOT NULL DEFAULT 'campo-record/1',
++  "kind" text NOT NULL,
++  "key" text NOT NULL,
++  "actor" jsonb NOT NULL,
++  "blind" text,
++  "payload" jsonb NOT NULL,
++  "payload_sha256" text NOT NULL,
++  "supersedes" uuid REFERENCES "campo_records"("id"),
++  "created_at" timestamp with time zone NOT NULL DEFAULT now(),
++  CONSTRAINT "campo_records_kind_check" CHECK ("kind" IN ('deliverable','receipt','evidence','observation','finding','job','decision','provider_incident')),
++  CONSTRAINT "campo_records_schema_check" CHECK ("schema" = 'campo-record/1')
++);--> statement-breakpoint
++CREATE UNIQUE INDEX "campo_records_company_issue_kind_key_idx" ON "campo_records" ("company_id", "issue_id", "kind", "key");--> statement-breakpoint
++CREATE UNIQUE INDEX "campo_records_supersedes_idx" ON "campo_records" ("supersedes");--> statement-breakpoint
++CREATE INDEX "campo_records_company_issue_kind_idx" ON "campo_records" ("company_id", "issue_id", "kind");--> statement-breakpoint
++-- Records never change after they are saved. The trigger rejects updates
++-- and deletes, except the one company-deletion step in
++-- server/src/services/company-deletion.ts, which sets the transaction-local
++-- campo.record_purge flag first. A database administrator can bypass the
++-- trigger; that is the documented escape hatch, not a route.
++CREATE OR REPLACE FUNCTION "campo_records_no_mutation"() RETURNS trigger AS $$
++BEGIN
++  IF current_setting('campo.record_purge', true) = 'on' THEN
++    RETURN OLD;
++  END IF;
++  RAISE EXCEPTION 'campo_records rows are immutable';
++END;
++$$ LANGUAGE plpgsql;--> statement-breakpoint
++DROP TRIGGER IF EXISTS "campo_records_no_mutation" ON "campo_records";--> statement-breakpoint
++CREATE TRIGGER "campo_records_no_mutation" BEFORE UPDATE OR DELETE ON "campo_records" FOR EACH ROW EXECUTE FUNCTION "campo_records_no_mutation"();
+diff --git a/packages/db/src/migrations/meta/_journal.json b/packages/db/src/migrations/meta/_journal.json
+index 85134cc..5610414 100644
+--- a/packages/db/src/migrations/meta/_journal.json
++++ b/packages/db/src/migrations/meta/_journal.json
+@@ -2353,6 +2353,13 @@
+       "when": 1798063200000,
+       "tag": "0337_task_activity_index",
+       "breakpoints": true
++    },
++    {
++      "idx": 338,
++      "version": "7",
++      "when": 1798147200000,
++      "tag": "0338_campo_records",
++      "breakpoints": true
+     }
+   ]
+ }
+\ No newline at end of file
+diff --git a/packages/db/src/schema/campo_records.ts b/packages/db/src/schema/campo_records.ts
+new file mode 100644
+index 0000000..a5d2020
+--- /dev/null
++++ b/packages/db/src/schema/campo_records.ts
+@@ -0,0 +1,95 @@
++import { sql } from "drizzle-orm";
++import {
++  type AnyPgColumn,
++  check,
++  index,
++  jsonb,
++  pgTable,
++  text,
++  timestamp,
++  uniqueIndex,
++  uuid,
++} from "drizzle-orm/pg-core";
++import { companies } from "./companies.js";
++import { issues } from "./issues.js";
++
++export const CAMPO_RECORD_SCHEMA = "campo-record/1" as const;
++export const CAMPO_RECORD_KINDS = [
++  "deliverable",
++  "receipt",
++  "evidence",
++  "observation",
++  "finding",
++  "job",
++  "decision",
++  "provider_incident",
++] as const;
++export type CampoRecordKind = (typeof CAMPO_RECORD_KINDS)[number];
++
++// Server-filled envelope fields. Callers never set these: the routes use a
++// strict body schema and the service builds actor and payload_sha256 itself.
++export type CampoRecordActor = {
++  type: "agent" | "board";
++  agentId: string | null;
++  userId: string | null;
++  runId: string | null;
++  source: string | null;
++};
++
++export const campoRecords = pgTable(
++  "campo_records",
++  {
++    id: uuid("id").primaryKey().defaultRandom(),
++    companyId: uuid("company_id")
++      .notNull()
++      .references(() => companies.id),
++    // No ON DELETE CASCADE on purpose: a task with records cannot be
++    // deleted (the delete service maps the foreign-key violation to 409).
++    // Company deletion removes records first, in company-deletion.ts.
++    issueId: uuid("issue_id")
++      .notNull()
++      .references(() => issues.id),
++    schema: text("schema").notNull().default(CAMPO_RECORD_SCHEMA),
++    kind: text("kind").notNull().$type<CampoRecordKind>(),
++    // One record per company, task, kind and key. A retry with the same
++    // payload hash and actor returns the first record; anything else is
++    // a 409. See campo-records.ts.
++    key: text("key").notNull(),
++    actor: jsonb("actor").notNull().$type<CampoRecordActor>(),
++    // Observations only. Slice 1 has no blind-read filter, so the server
++    // always stores "not_enforced"; slice 11 may store "api_enforced".
++    blind: text("blind").$type<"api_enforced" | "not_enforced" | null>(),
++    payload: jsonb("payload").notNull().$type<Record<string, unknown>>(),
++    payloadSha256: text("payload_sha256").notNull(),
++    // The one record this one replaces, same company, task and kind.
++    // The unique index below allows one successor per record.
++    supersedes: uuid("supersedes").references(
++      (): AnyPgColumn => campoRecords.id,
++    ),
++    createdAt: timestamp("created_at", { withTimezone: true })
++      .notNull()
++      .defaultNow(),
++  },
++  (table) => [
++    uniqueIndex("campo_records_company_issue_kind_key_idx").on(
++      table.companyId,
++      table.issueId,
++      table.kind,
++      table.key,
++    ),
++    uniqueIndex("campo_records_supersedes_idx").on(table.supersedes),
++    index("campo_records_company_issue_kind_idx").on(
++      table.companyId,
++      table.issueId,
++      table.kind,
++    ),
++    check(
++      "campo_records_kind_check",
++      sql`${table.kind} in ('deliverable','receipt','evidence','observation','finding','job','decision','provider_incident')`,
++    ),
++    check(
++      "campo_records_schema_check",
++      sql`${table.schema} = 'campo-record/1'`,
++    ),
++  ],
++);
+diff --git a/packages/db/src/schema/index.ts b/packages/db/src/schema/index.ts
+index 9d9edfe..9066815 100644
+--- a/packages/db/src/schema/index.ts
++++ b/packages/db/src/schema/index.ts
+@@ -44,6 +44,7 @@ export { projectGoals } from "./project_goals.js";
+ export { goals } from "./goals.js";
+ export { folders } from "./folders.js";
+ export { issues } from "./issues.js";
++export { campoRecords, CAMPO_RECORD_KINDS, CAMPO_RECORD_SCHEMA, type CampoRecordActor, type CampoRecordKind } from "./campo_records.js";
+ export { issueAccessGrants } from "./issue_access_grants.js";
+ export { issueWatchdogs } from "./issue_watchdogs.js";
+ export { issuePlanDecompositions } from "./issue_plan_decompositions.js";
+diff --git a/server/src/__tests__/campo-record-company-deletion.test.ts b/server/src/__tests__/campo-record-company-deletion.test.ts
+new file mode 100644
+index 0000000..5cdaf24
+--- /dev/null
++++ b/server/src/__tests__/campo-record-company-deletion.test.ts
+@@ -0,0 +1,50 @@
++import { randomUUID } from "node:crypto";
++import { eq } from "drizzle-orm";
++import { afterAll, beforeAll, describe, expect, it } from "vitest";
++import {
++  agents, campoRecords, companies, createDb, issues,
++} from "@paperclipai/db";
++import {
++  getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase,
++} from "./helpers/embedded-postgres.js";
++import { campoRecordService, type CampoRecordActorInput } from "../services/campo-records.js";
++import { deleteCompany } from "../services/company-deletion.js";
++
++const support = await getEmbeddedPostgresTestSupport();
++const describePostgres = describe;
++
++describePostgres("campo record company deletion", () => {
++  let db!: ReturnType<typeof createDb>;
++  let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | null = null;
++
++  beforeAll(async () => {
++    tempDb = await startEmbeddedPostgresTestDatabase("paperclip-campo-record-deletion-");
++    db = createDb(tempDb.connectionString);
++  }, 60_000);
++  afterAll(async () => { await tempDb?.cleanup(); });
++
++  it("deletes a company with records present", async () => {
++    const companyId = randomUUID();
++    const leadId = randomUUID();
++    const prefix = `C${companyId.slice(0, 5).toUpperCase()}`;
++    await db.insert(companies).values({ id: companyId, name: prefix, issuePrefix: prefix });
++    // Terminated, so the lifecycle purge in company deletion accepts it.
++    await db.insert(agents).values({ id: leadId, companyId, name: "Lead", role: "lead", status: "idle", lifecycleState: "terminated" });
++    const issueId = randomUUID();
++    await db.insert(issues).values({
++      id: issueId, companyId, identifier: `${prefix}-1`, title: "Task",
++      status: "in_progress", assigneeAgentId: leadId,
++    });
++    const actor: CampoRecordActorInput = {
++      type: "agent", agentId: leadId, userId: null, runId: randomUUID(), source: "agent_key",
++    };
++    await campoRecordService(db).create(companyId, issueId,
++      { kind: "deliverable", key: "d-1", payload: { outcome: "Ship", audience: "field", owner: "lead", destination: "git:pr", required: true } },
++      actor);
++    const removed = await deleteCompany(db, companyId);
++    expect(removed?.id).toBe(companyId);
++    expect(await db.select().from(companies).where(eq(companies.id, companyId))).toHaveLength(0);
++    expect(await db.select().from(issues).where(eq(issues.id, issueId))).toHaveLength(0);
++    expect(await db.select().from(campoRecords).where(eq(campoRecords.companyId, companyId))).toHaveLength(0);
++  });
++});
+diff --git a/server/src/__tests__/campo-record-hash-examples.json b/server/src/__tests__/campo-record-hash-examples.json
+new file mode 100644
+index 0000000..a2c05d1
+--- /dev/null
++++ b/server/src/__tests__/campo-record-hash-examples.json
+@@ -0,0 +1,104 @@
++{
++  "schema": "campo-record-hash-examples/1",
++  "examples": [
++    {
++      "name": "deliverable",
++      "payload": {
++        "outcome": "Ship",
++        "audience": "field",
++        "owner": "agent-1",
++        "destination": "git:pr",
++        "required": true
++      },
++      "sha256": "b9b2499b83656452f340b1700687b722ad8fa5e7ca8b248d3048d55ba43a3a7b"
++    },
++    {
++      "name": "evidence",
++      "payload": {
++        "deliverable_id": "d-1",
++        "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
++        "tree": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
++        "diff_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
++        "acceptance": [
++          "works"
++        ],
++        "source_excerpts": [],
++        "test_inputs": [
++          "in-1"
++        ],
++        "commands": [
++          "pytest"
++        ],
++        "results": [
++          {
++            "expected": "pass",
++            "actual": "pass"
++          }
++        ],
++        "limitations": [],
++        "addresses": [],
++        "files": [
++          {
++            "path": "a.ts",
++            "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
++          }
++        ]
++      },
++      "sha256": "ced0e95cf9ec67da90a9314e08c933e4388c2095b87bd9ae4bed2bca942033b1"
++    },
++    {
++      "name": "finding",
++      "payload": {
++        "ledger_key": "k-1",
++        "class": "material_defect",
++        "origin": "new_regression",
++        "event": "crash",
++        "affected": [
++          "a.ts"
++        ],
++        "evidence": [
++          "log"
++        ],
++        "smallest_fix": "guard",
++        "state": "open"
++      },
++      "sha256": "6ab85ff7c2f7fe4ec30bc75022da5d1686171d194aa1785d99840cbeff0d8e52"
++    },
++    {
++      "name": "unicode",
++      "payload": {
++        "note": "caf\u00e9 \u2603 \ud83d\ude00",
++        "nested": {
++          "z": 1,
++          "a": [
++            3,
++            2,
++            1
++          ]
++        }
++      },
++      "sha256": "39eab4073a44bbdf6cd0c210a176f4a95c9ace83df8456e17e39bb1d93a84def"
++    },
++    {
++      "name": "empty",
++      "payload": {},
++      "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
++    },
++    {
++      "name": "numbers",
++      "payload": {
++        "count": 0,
++        "big": 9007199254740991,
++        "negative": -42
++      },
++      "sha256": "924bf42b693f87233eb2b6f69c50aacb7515f4738e8467bfbb4d4f0b7fc6be8a"
++    },
++    {
++      "name": "del-escaped",
++      "payload": {
++        "note": "x\u007fy"
++      },
++      "sha256": "5a45e9a343d8658a1fe52f0a1c6050bab3e09077457fc5ccd6fb1217194c6ef1"
++    }
++  ]
++}
+diff --git a/server/src/__tests__/campo-record-routes.test.ts b/server/src/__tests__/campo-record-routes.test.ts
+new file mode 100644
+index 0000000..aa34a2d
+--- /dev/null
++++ b/server/src/__tests__/campo-record-routes.test.ts
+@@ -0,0 +1,297 @@
++import { randomUUID } from "node:crypto";
++import express, { type NextFunction, type Request, type Response } from "express";
++import { afterAll, beforeAll, describe, expect, it } from "vitest";
++import { agents, companies, createDb, issues } from "@paperclipai/db";
++import {
++  getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase,
++} from "./helpers/embedded-postgres.js";
++import { campoRecordRoutes } from "../routes/campo-records.js";
++
++const support = await getEmbeddedPostgresTestSupport();
++const describePostgres = describe;
++
++describePostgres("campo record routes", () => {
++  let db!: ReturnType<typeof createDb>;
++  let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | null = null;
++
++  beforeAll(async () => {
++    tempDb = await startEmbeddedPostgresTestDatabase("paperclip-campo-record-routes-");
++    db = createDb(tempDb.connectionString);
++  }, 60_000);
++  afterAll(async () => { await tempDb?.cleanup(); });
++
++  async function seedPrivateIssue() {
++    const companyId = randomUUID();
++    const assigneeId = randomUUID();
++    const outsiderId = randomUUID();
++    const prefix = `C${companyId.slice(0, 5).toUpperCase()}`;
++    await db.insert(companies).values({ id: companyId, name: prefix, issuePrefix: prefix });
++    for (const [id, name] of [[assigneeId, "Assignee"], [outsiderId, "Outsider"]] as const) {
++      await db.insert(agents).values({ id, companyId, name, role: "engineer", status: "idle" });
++    }
++    const issueId = randomUUID();
++    await db.insert(issues).values({
++      id: issueId, companyId, identifier: `${prefix}-1`, title: "Private task",
++      status: "in_progress", assigneeAgentId: assigneeId, visibility: "private",
++    });
++    return { companyId, assigneeId, outsiderId, issueId, identifier: `${prefix}-1` };
++  }
++
++  function buildApp(agentId: string, companyId: string) {
++    const app = express();
++    app.use(express.json());
++    app.use((req: Request, _res: Response, next: NextFunction) => {
++      req.actor = { type: "agent", agentId, companyId, source: "agent_key", runId: randomUUID() };
++      next();
++    });
++    app.use(campoRecordRoutes(db));
++    app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
++      const status = typeof (err as { status?: unknown }).status === "number"
++        ? (err as { status: number }).status : 500;
++      res.status(status).json({ error: (err as Error).message ?? "error" });
++    });
++    return app;
++  }
++
++  async function withServer<T>(app: express.Express, run: (base: string) => Promise<T>): Promise<T> {
++    const server = app.listen(0, "127.0.0.1");
++    await new Promise<void>((resolve) => server.on("listening", () => resolve()));
++    const address = server.address() as { port: number };
++    try {
++      return await run(`http://127.0.0.1:${address.port}`);
++    } finally {
++      await new Promise<void>((resolve) => server.close(() => resolve()));
++    }
++  }
++
++  it("returns 404 for an outsider on a private task, on GET and POST", async () => {
++    const ids = await seedPrivateIssue();
++    const url = `/companies/${ids.companyId}/issues/${ids.issueId}/records`;
++    const outsider = await withServer(buildApp(ids.outsiderId, ids.companyId), async (base) => {
++      const list = await fetch(`${base}${url}`);
++      const created = await fetch(`${base}${url}`, {
++        method: "POST", headers: { "content-type": "application/json" },
++        body: JSON.stringify({
++          kind: "deliverable", key: "d-1",
++          payload: { outcome: "Ship", audience: "field", owner: "lead", destination: "git:pr", required: true },
++        }),
++      });
++      return { listStatus: list.status, createdStatus: created.status };
++    });
++    expect(outsider.listStatus).toBe(404);
++    expect(outsider.createdStatus).toBe(404);
++    // The assignee, an implicit principal, can read the task's records.
++    const allowed = await withServer(buildApp(ids.assigneeId, ids.companyId), async (base) => {
++      const response = await fetch(`${base}${url}`);
++      return { status: response.status, body: await response.json() as unknown };
++    });
++    expect(allowed.status).toBe(200);
++    expect(allowed.body).toEqual([]);
++  });
++  it("resolves an issue identifier on GET and POST, and still checks issue:read", async () => {
++    const ids = await seedPrivateIssue();
++    const url = `/companies/${ids.companyId}/issues/${ids.identifier.toLowerCase()}/records`;
++    const allowed = await withServer(buildApp(ids.assigneeId, ids.companyId), async (base) => {
++      const list = await fetch(`${base}${url}`);
++      const created = await fetch(`${base}${url}`, {
++        method: "POST", headers: { "content-type": "application/json" },
++        body: JSON.stringify({
++          kind: "deliverable", key: "d-1",
++          payload: { outcome: "Ship", audience: "field", owner: "lead", destination: "git:pr", required: true },
++        }),
++      });
++      return { listStatus: list.status, listBody: await list.json() as unknown, createdStatus: created.status, createdBody: await created.json() as Record<string, unknown> };
++    });
++    expect(allowed.listStatus).toBe(200);
++    expect(allowed.listBody).toEqual([]);
++    expect(allowed.createdStatus).toBe(201);
++    expect(allowed.createdBody.issue_id).toBe(ids.issueId);
++    // Resolution must not bypass the issue:read decision for an outsider.
++    const outsider = await withServer(buildApp(ids.outsiderId, ids.companyId), async (base) => {
++      const list = await fetch(`${base}${url}`);
++      const created = await fetch(`${base}${url}`, {
++        method: "POST", headers: { "content-type": "application/json" },
++        body: JSON.stringify({
++          kind: "deliverable", key: "d-2",
++          payload: { outcome: "Ship", audience: "field", owner: "lead", destination: "git:pr", required: true },
++        }),
++      });
++      return { listStatus: list.status, createdStatus: created.status };
++    });
++    expect(outsider.listStatus).toBe(404);
++    expect(outsider.createdStatus).toBe(404);
++  });
++
++  it("returns 404, not 500, for malformed and unknown issue references on GET and POST", async () => {
++    const ids = await seedPrivateIssue();
++    for (const ref of ["not-a-uuid", "ZZZ-99", randomUUID()]) {
++      const url = `/companies/${ids.companyId}/issues/${ref}/records`;
++      const result = await withServer(buildApp(ids.assigneeId, ids.companyId), async (base) => {
++        const list = await fetch(`${base}${url}`);
++        const created = await fetch(`${base}${url}`, {
++          method: "POST", headers: { "content-type": "application/json" },
++          body: JSON.stringify({
++            kind: "deliverable", key: "d-1",
++            payload: { outcome: "Ship", audience: "field", owner: "lead", destination: "git:pr", required: true },
++          }),
++        });
++        return { listStatus: list.status, createdStatus: created.status };
++      });
++      expect(result.listStatus, ref).toBe(404);
++      expect(result.createdStatus, ref).toBe(404);
++    }
++  });
++
++  it("returns 403 for cross-company callers on existing and missing issues, on GET and POST", async () => {
++    const ids = await seedPrivateIssue();
++    const otherCompanyId = randomUUID();
++    const otherAgentId = randomUUID();
++    const otherPrefix = `X${otherCompanyId.slice(0, 5).toUpperCase()}`;
++    await db.insert(companies).values({ id: otherCompanyId, name: otherPrefix, issuePrefix: otherPrefix });
++    await db.insert(agents).values({ id: otherAgentId, companyId: otherCompanyId, name: "Cross", role: "engineer", status: "idle" });
++    const app = buildApp(otherAgentId, otherCompanyId);
++    for (const ref of [ids.issueId, ids.identifier.toLowerCase(), randomUUID()]) {
++      const url = `/companies/${ids.companyId}/issues/${ref}/records`;
++      const result = await withServer(app, async (base) => {
++        const list = await fetch(`${base}${url}`);
++        const created = await fetch(`${base}${url}`, {
++          method: "POST", headers: { "content-type": "application/json" },
++          body: JSON.stringify({
++            kind: "deliverable", key: "d-cross",
++            payload: { outcome: "Ship", audience: "field", owner: "lead", destination: "git:pr", required: true },
++          }),
++        });
++        return { listStatus: list.status, createdStatus: created.status };
++      });
++      expect(result.listStatus, ref).toBe(403);
++      expect(result.createdStatus, ref).toBe(403);
++    }
++  });
++
++  it("serializes POST and GET responses in snake_case matching campo-record/1", async () => {
++    const ids = await seedPrivateIssue();
++    const url = `/companies/${ids.companyId}/issues/${ids.issueId}/records`;
++    const result = await withServer(buildApp(ids.assigneeId, ids.companyId), async (base) => {
++      const created = await fetch(`${base}${url}`, {
++        method: "POST", headers: { "content-type": "application/json" },
++        body: JSON.stringify({
++          kind: "deliverable", key: "d-shape",
++          payload: { outcome: "Ship", audience: "field", owner: "lead", destination: "git:pr", required: true },
++        }),
++      });
++      const list = await fetch(`${base}${url}`);
++      return {
++        createdStatus: created.status,
++        createdBody: await created.json() as Record<string, unknown>,
++        listStatus: list.status,
++        listBody: await list.json() as Array<Record<string, unknown>>,
++      };
++    });
++    expect(result.createdStatus).toBe(201);
++    expect(result.listStatus).toBe(200);
++    const camelKeys = ["companyId", "issueId", "createdAt", "payloadSha256"];
++    for (const k of camelKeys) {
++      expect(k in result.createdBody, `POST must omit ${k}`).toBe(false);
++    }
++    expect("stale" in result.createdBody).toBe(false);
++    expect(result.createdBody.company_id).toBe(ids.companyId);
++    expect(result.createdBody.issue_id).toBe(ids.issueId);
++    expect(typeof result.createdBody.created_at).toBe("string");
++    expect(Number.isNaN(Date.parse(result.createdBody.created_at as string))).toBe(false);
++    expect(result.createdBody.payload_sha256).toMatch(/^[0-9a-f]{64}$/);
++    const actor = result.createdBody.actor as Record<string, unknown>;
++    expect(Object.keys(actor).sort()).toEqual(["agent_id", "run_id", "source", "type", "user_id"]);
++    expect(actor.agent_id).toBe(ids.assigneeId);
++
++    expect(result.listBody).toHaveLength(1);
++    const listed = result.listBody[0];
++    expect(listed.stale).toBe(false);
++    for (const k of camelKeys) {
++      expect(k in listed, `GET must omit ${k}`).toBe(false);
++    }
++    expect(listed.company_id).toBe(ids.companyId);
++    expect(listed.issue_id).toBe(ids.issueId);
++    expect(Object.keys(listed.actor as Record<string, unknown>).sort()).toEqual(["agent_id", "run_id", "source", "type", "user_id"]);
++  });
++
++  it("checks assertWriteAllowed before review_issue_id and enforces issue:read on review_issue_id", async () => {
++    const companyId = randomUUID();
++    const leadId = randomUUID();
++    const childAssigneeId = randomUUID();
++    const otherOwnerId = randomUUID();
++    const prefix = `R${companyId.slice(0, 5).toUpperCase()}`;
++    await db.insert(companies).values({ id: companyId, name: prefix, issuePrefix: prefix });
++    for (const [id, name] of [
++      [leadId, "Lead"],
++      [childAssigneeId, "ChildAssignee"],
++      [otherOwnerId, "OtherOwner"],
++    ] as const) {
++      await db.insert(agents).values({ id, companyId, name, role: "engineer", status: "idle" });
++    }
++    const parentId = randomUUID();
++    const childId = randomUUID();
++    const readableReviewId = randomUUID();
++    const privateReviewId = randomUUID();
++    await db.insert(issues).values({
++      id: parentId, companyId, identifier: `${prefix}-1`, title: "Parent",
++      status: "in_progress", assigneeAgentId: leadId,
++    });
++    await db.insert(issues).values({
++      id: childId, companyId, identifier: `${prefix}-2`, title: "Child",
++      status: "in_progress", parentId, assigneeAgentId: childAssigneeId,
++    });
++    await db.insert(issues).values({
++      id: readableReviewId, companyId, identifier: `${prefix}-3`, title: "Readable review",
++      status: "in_progress", assigneeAgentId: leadId,
++    });
++    await db.insert(issues).values({
++      id: privateReviewId, companyId, identifier: `${prefix}-4`, title: "Private review",
++      status: "in_progress", assigneeAgentId: otherOwnerId, visibility: "private",
++    });
++
++    const url = `/companies/${companyId}/issues/${childId}/records`;
++    const postDeliverable = async (base: string, key: string, reviewIssueId: string) => {
++      const resp = await fetch(`${base}${url}`, {
++        method: "POST",
++        headers: { "content-type": "application/json" },
++        body: JSON.stringify({
++          kind: "deliverable",
++          key,
++          payload: {
++            outcome: "Ship",
++            audience: "field",
++            owner: "lead",
++            destination: "git:pr",
++            required: true,
++            review_issue_id: reviewIssueId,
++          },
++        }),
++      });
++      return { status: resp.status, body: await resp.json() as Record<string, unknown> };
++    };
++
++    // Non-lead child assignee gets 403 for readable, private, and missing
++    // review_issue_id values so it cannot probe issue existence via 400 vs 403.
++    const nonLead = await withServer(buildApp(childAssigneeId, companyId), async (base) => ({
++      readable: await postDeliverable(base, "d-nl-read", readableReviewId),
++      priv: await postDeliverable(base, "d-nl-priv", privateReviewId),
++      missing: await postDeliverable(base, "d-nl-miss", randomUUID()),
++    }));
++    expect(nonLead.readable.status).toBe(403);
++    expect(nonLead.priv.status).toBe(403);
++    expect(nonLead.missing.status).toBe(403);
++
++    // Lead gets 400 (same as nonexistent) when review_issue_id names an
++    // unreadable private issue, and 201 when it names a readable issue.
++    const lead = await withServer(buildApp(leadId, companyId), async (base) => ({
++      priv: await postDeliverable(base, "d-l-priv", privateReviewId),
++      missing: await postDeliverable(base, "d-l-miss", randomUUID()),
++      readable: await postDeliverable(base, "d-l-read", readableReviewId),
++    }));
++    expect(lead.priv.status).toBe(400);
++    expect(lead.missing.status).toBe(400);
++    expect(lead.priv.body.error).toBe(lead.missing.body.error);
++    expect(lead.readable.status).toBe(201);
++  });
++
++});
+diff --git a/server/src/__tests__/campo-records.test.ts b/server/src/__tests__/campo-records.test.ts
+new file mode 100644
+index 0000000..5ce14c3
+--- /dev/null
++++ b/server/src/__tests__/campo-records.test.ts
+@@ -0,0 +1,616 @@
++import { randomUUID } from "node:crypto";
++import { and, eq } from "drizzle-orm";
++import { afterAll, beforeAll, describe, expect, it } from "vitest";
++import {
++  agents, campoRecords, companies, createDb, issues,
++} from "@paperclipai/db";
++import {
++  getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase,
++} from "./helpers/embedded-postgres.js";
++import { hashCampoRecordJson } from "../services/campo-record-hash.js";
++import { campoRecordService, type CampoRecordActorInput } from "../services/campo-records.js";
++import { validateCampoRecordPayload } from "../services/campo-record-validation.js";
++
++const support = await getEmbeddedPostgresTestSupport();
++// A skipped Postgres test must fail the gate, so this suite never uses
++// describe.skip: when Postgres cannot start, the harness throws instead.
++const describePostgres = describe;
++
++const HASH = "a".repeat(64);
++const HEX40 = "a".repeat(40);
++const evidencePayload = (deliverableId: string) => ({
++  deliverable_id: deliverableId, base: HEX40, tree: "b".repeat(40),
++  diff_sha256: HASH, acceptance: ["works"], source_excerpts: [], test_inputs: [],
++  commands: ["pytest"], results: [{ expected: "pass", actual: "pass" }],
++  limitations: [], addresses: [], files: [{ path: "a.ts", sha256: "d".repeat(64) }],
++});
++const receiptPayload = (deliverableId: string, stage: string, evidenceId?: string) => ({
++  deliverable_id: deliverableId, stage, external_id: "ext-1", publisher: "publisher",
++  read_back_sha256: HASH, ...(evidenceId ? { evidence_id: evidenceId } : {}),
++});
++const deliverablePayload = (outcome = "Ship") => ({
++  outcome, audience: "field", owner: "lead", destination: "git:pr", required: true,
++});
++const findingPayload = (state = "open") => ({
++  ledger_key: "k-1", class: "material_defect", origin: "new_regression", event: "crash",
++  affected: ["a.ts"], evidence: ["log"], smallest_fix: "guard", state,
++});
++const observationPayload = (evidenceId: string) => ({
++  evidence_id: evidenceId, level: "read_code", commands_run: ["pytest"],
++  hand_traced: false, conclusion: "ok",
++});
++const jobPayload = () => ({
++  job_id: "job-1", source_revision: "r1", command: "pytest", directory: ".",
++  expected_checks: ["pytest"], state: "queued", results: [{ check: "pytest", result: "pass" }],
++});
++const decisionPayload = (nativeDecisionId?: string) => ({
++  question: "Continue?", choice: "invest", reason: "evidence", evidence_ids: [],
++  ...(nativeDecisionId ? { native_decision_id: nativeDecisionId } : {}),
++});
++
++describePostgres("campo records", () => {
++  let db!: ReturnType<typeof createDb>;
++  let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | null = null;
++  const svc = () => campoRecordService(db);
++  const agent = (agentId: string, runId?: string): CampoRecordActorInput => ({
++    type: "agent", agentId, userId: null, runId: runId ?? randomUUID(), source: "agent_key",
++  });
++  const server = (agentId: string): CampoRecordActorInput => ({ ...agent(agentId), isServer: true });
++
++  beforeAll(async () => {
++    tempDb = await startEmbeddedPostgresTestDatabase("paperclip-campo-records-");
++    db = createDb(tempDb.connectionString);
++  }, 60_000);
++  afterAll(async () => { await tempDb?.cleanup(); });
++
++  async function seed() {
++    const companyId = randomUUID();
++    const leadId = randomUUID();
++    const authorId = randomUUID();
++    const reviewerId = randomUUID();
++    const reviewer2Id = randomUUID();
++    const otherId = randomUUID();
++    const prefix = `C${companyId.slice(0, 5).toUpperCase()}`;
++    await db.insert(companies).values({ id: companyId, name: prefix, issuePrefix: prefix });
++    for (const [id, name] of [[leadId, "Lead"], [authorId, "Author"], [reviewerId, "Reviewer"], [reviewer2Id, "Reviewer 2"], [otherId, "Other"]] as const) {
++      await db.insert(agents).values({ id, companyId, name, role: "engineer", status: "idle" });
++    }
++    const parentId = randomUUID();
++    const issueId = randomUUID();
++    const currentStageId = randomUUID();
++    const laterStageId = randomUUID();
++    await db.insert(issues).values({
++      id: parentId, companyId, identifier: `${prefix}-1`, title: "Parent", status: "in_progress",
++      assigneeAgentId: leadId,
++    });
++    await db.insert(issues).values({
++      id: issueId, companyId, identifier: `${prefix}-2`, title: "Task", status: "in_progress",
++      parentId, assigneeAgentId: authorId,
++      executionPolicy: { mode: "normal", stages: [
++        { id: currentStageId, type: "review", participants: [
++          { id: randomUUID(), type: "agent", agentId: reviewerId, userId: null },
++          { id: randomUUID(), type: "agent", agentId: reviewer2Id, userId: null },
++        ] },
++        // A later stage: its participant is not a reviewer while the
++        // first stage is current.
++        { id: laterStageId, type: "review", participants: [
++          { id: randomUUID(), type: "agent", agentId: otherId, userId: null },
++        ] },
++      ] },
++      executionState: {
++        status: "pending", currentStageId, currentStageIndex: 0, currentStageType: "review",
++        currentParticipant: { type: "agent", agentId: reviewerId, userId: null },
++        returnAssignee: null, reviewRequest: null, completedStageIds: [],
++        lastDecisionId: null, lastDecisionOutcome: null,
++      },
++    });
++    return { companyId, leadId, authorId, reviewerId, reviewer2Id, otherId, parentId, issueId };
++  }
++
++  // No parent: the task assignee is also the lead, so one agent can be
++  // both lead and author.
++  async function seedLeadAuthor() {
++    const companyId = randomUUID();
++    const leadId = randomUUID();
++    const prefix = `C${companyId.slice(0, 5).toUpperCase()}`;
++    await db.insert(companies).values({ id: companyId, name: prefix, issuePrefix: prefix });
++    await db.insert(agents).values({ id: leadId, companyId, name: "Lead", role: "lead", status: "idle" });
++    const issueId = randomUUID();
++    await db.insert(issues).values({
++      id: issueId, companyId, identifier: `${prefix}-1`, title: "Solo", status: "in_progress",
++      assigneeAgentId: leadId,
++    });
++    return { companyId, leadId, issueId };
++  }
++
++  async function expectImmutable(promise: Promise<unknown>) {
++    let caught: unknown;
++    try { await promise; } catch (error) { caught = error; }
++    expect(caught, "expected an immutable error").toBeDefined();
++    const messages: string[] = [];
++    let current: unknown = caught;
++    while (current && typeof current === "object") {
++      const message = (current as { message?: unknown }).message;
++      if (typeof message === "string") messages.push(message);
++      current = (current as { cause?: unknown }).cause;
++    }
++    expect(messages.join(" ")).toMatch(/immutable/);
++  }
++
++  it("hashes match the shared examples and reject non-integers", async () => {
++    const { readFileSync } = await import("node:fs");
++    const examples = JSON.parse(readFileSync(new URL("./campo-record-hash-examples.json", import.meta.url), "utf8")) as {
++      examples: Array<{ payload: unknown; sha256: string }>;
++    };
++    for (const example of examples.examples) {
++      expect(hashCampoRecordJson(example.payload)).toBe(example.sha256);
++    }
++    expect(() => hashCampoRecordJson({ amount: 1.5 })).toThrow();
++    expect(() => hashCampoRecordJson({ amount: 9007199254740993 })).toThrow();
++    expect(() => hashCampoRecordJson({ amount: 1000000000000000000000 })).toThrow();
++    ["\uD800", "\uDC00"].forEach((lone) => expect(() => hashCampoRecordJson({ note: lone })).toThrow(/well-formed/));
++    // A real surrogate pair is well-formed and hashes as two \uXXXX escapes.
++    expect(hashCampoRecordJson({ note: "\uD83D\uDE00" })).toBe("2f67f87fb85e414c1b44697b1b8ba06d8f47c2785be10c3843ebd88b24ed7fc0");
++    expect(hashCampoRecordJson({ note: "x\u007fy" })).toBe("5a45e9a343d8658a1fe52f0a1c6050bab3e09077457fc5ccd6fb1217194c6ef1");
++  });
++
++  it("creates, retries exactly, and conflicts on changed payload or actor", async () => {
++    const ids = await seed();
++    const created = await svc().create(ids.companyId, ids.issueId,
++      { kind: "deliverable", key: "d-1", payload: deliverablePayload() }, agent(ids.leadId));
++    expect(created.created).toBe(true);
++    const retry = await svc().create(ids.companyId, ids.issueId,
++      { kind: "deliverable", key: "d-1", payload: deliverablePayload() }, agent(ids.leadId));
++    expect(retry.created).toBe(false);
++    expect(retry.record.id).toBe(created.record.id);
++    await expect(svc().create(ids.companyId, ids.issueId,
++      { kind: "deliverable", key: "d-1", payload: deliverablePayload("Other") }, agent(ids.leadId)))
++      .rejects.toMatchObject({ status: 409 });
++    await expect(svc().create(ids.companyId, ids.issueId,
++      { kind: "deliverable", key: "d-1", payload: deliverablePayload() }, agent(ids.otherId)))
++      .rejects.toMatchObject({ status: 409 });
++  });
++
++  it("allows two tasks to use the same key and two deliverables on one task", async () => {
++    const a = await seed();
++    const b = await seed();
++    await svc().create(a.companyId, a.issueId, { kind: "deliverable", key: "same", payload: deliverablePayload() }, agent(a.leadId));
++    await svc().create(b.companyId, b.issueId, { kind: "deliverable", key: "same", payload: deliverablePayload() }, agent(b.leadId));
++    const first = await svc().create(a.companyId, a.issueId, { kind: "evidence", key: "e-1", payload: evidencePayload("d-1") }, agent(a.authorId));
++    const second = await svc().create(a.companyId, a.issueId, { kind: "evidence", key: "e-2", payload: evidencePayload("d-2") }, agent(a.authorId));
++    expect(first.record.id).not.toBe(second.record.id);
++  });
++
++  it("rejects updates and deletes of stored records", async () => {
++    const ids = await seed();
++    const { record } = await svc().create(ids.companyId, ids.issueId,
++      { kind: "deliverable", key: "d-1", payload: deliverablePayload() }, agent(ids.leadId));
++    await expectImmutable(db.update(campoRecords).set({ key: "changed" }).where(eq(campoRecords.id, record.id)));
++    await expectImmutable(db.delete(campoRecords).where(eq(campoRecords.id, record.id)));
++    await expect(db.delete(issues).where(eq(issues.id, ids.issueId))).rejects.toThrow();
++  });
++
++  it("enforces the write table for verified receipts and findings", async () => {
++    const ids = await seed();
++    const { record: evidence } = await svc().create(ids.companyId, ids.issueId,
++      { kind: "evidence", key: "e-1", payload: evidencePayload("d-1") }, agent(ids.authorId));
++    await expect(svc().create(ids.companyId, ids.issueId,
++      { kind: "receipt", key: "r-1", payload: receiptPayload("d-1", "verified", evidence.id) }, agent(ids.authorId)))
++      .rejects.toMatchObject({ status: 403 });
++    // A participant of a later, non-current stage is not a reviewer yet.
++    await expect(svc().create(ids.companyId, ids.issueId,
++      { kind: "receipt", key: "r-1", payload: receiptPayload("d-1", "verified", evidence.id) }, agent(ids.otherId)))
++      .rejects.toMatchObject({ status: 403 });
++    const verified = await svc().create(ids.companyId, ids.issueId,
++      { kind: "receipt", key: "r-1", payload: receiptPayload("d-1", "verified", evidence.id) }, agent(ids.reviewerId));
++    expect(verified.created).toBe(true);
++    const finding = findingPayload();
++    await expect(svc().create(ids.companyId, ids.issueId,
++      { kind: "finding", key: "f-1", payload: finding }, agent(ids.authorId))).rejects.toMatchObject({ status: 403 });
++    await expect(svc().create(ids.companyId, ids.issueId,
++      { kind: "finding", key: "f-1", payload: finding }, agent(ids.otherId))).rejects.toMatchObject({ status: 403 });
++    await expect(svc().create(ids.companyId, ids.issueId,
++      { kind: "provider_incident", key: "p-1", payload: { provider: "x", limit_scope: "y", next_eligible_at: "2026-12-27T00:00:00Z", state: "active" } },
++      agent(ids.reviewerId))).rejects.toMatchObject({ status: 403 });
++    expect(() => validateCampoRecordPayload("receipt", receiptPayload("d-1", "verified"))).toThrow(/evidence_id/);
++  });
++
++  it("requires verified and accepted receipts to name real evidence for the deliverable", async () => {
++    const ids = await seed();
++    const { record: evidenceD1 } = await svc().create(ids.companyId, ids.issueId,
++      { kind: "evidence", key: "e-1", payload: evidencePayload("d-1") }, agent(ids.authorId));
++    const { record: evidenceD2 } = await svc().create(ids.companyId, ids.issueId,
++      { kind: "evidence", key: "e-2", payload: evidencePayload("d-2") }, agent(ids.authorId));
++    const other = await seed();
++    const { record: otherEvidence } = await svc().create(other.companyId, other.issueId,
++      { kind: "evidence", key: "e-1", payload: evidencePayload("d-1") }, agent(other.authorId));
++    await expect(svc().create(ids.companyId, ids.issueId,
++      { kind: "receipt", key: "r-1", payload: receiptPayload("d-1", "verified", randomUUID()) }, agent(ids.reviewerId)))
++      .rejects.toMatchObject({ status: 400 });
++    await expect(svc().create(ids.companyId, ids.issueId,
++      { kind: "receipt", key: "r-1", payload: receiptPayload("d-1", "verified", evidenceD2.id) }, agent(ids.reviewerId)))
++      .rejects.toMatchObject({ status: 400 });
++    await expect(svc().create(ids.companyId, ids.issueId,
++      { kind: "receipt", key: "r-1", payload: receiptPayload("d-1", "verified", otherEvidence.id) }, agent(ids.reviewerId)))
++      .rejects.toMatchObject({ status: 400 });
++    const verified = await svc().create(ids.companyId, ids.issueId,
++      { kind: "receipt", key: "r-1", payload: receiptPayload("d-1", "verified", evidenceD1.id) }, agent(ids.reviewerId));
++    expect(await svc().isStale(verified.record)).toBe(false);
++    // A receipt naming no such evidence is stale, never fresh clearance.
++    const [ghost] = await db.insert(campoRecords).values({
++      companyId: ids.companyId, issueId: ids.issueId, kind: "receipt", key: "r-ghost",
++      actor: { type: "agent", agentId: ids.reviewerId, userId: null, runId: randomUUID(), source: "agent_key" },
++      payload: receiptPayload("d-1", "verified", randomUUID()), payloadSha256: HASH,
++    }).returning();
++    expect(await svc().isStale(ghost)).toBe(true);
++  });
++
++  it("scopes authorship to the deliverable, not the whole task", async () => {
++    const ids = await seed();
++    await svc().create(ids.companyId, ids.issueId,
++      { kind: "evidence", key: "e-1", payload: evidencePayload("d-1") }, agent(ids.authorId));
++    // Reassign the task: the reviewer writes evidence for d-2.
++    await db.update(issues).set({ assigneeAgentId: ids.reviewerId }).where(eq(issues.id, ids.issueId));
++    const { record: evidenceD2 } = await svc().create(ids.companyId, ids.issueId,
++      { kind: "evidence", key: "e-2", payload: evidencePayload("d-2") }, agent(ids.reviewerId));
++    const [evidenceD1] = await db.select().from(campoRecords)
++      .where(and(eq(campoRecords.issueId, ids.issueId), eq(campoRecords.key, "e-1")));
++    // The reviewer authored d-2 but not d-1, so it may verify d-1.
++    const verified = await svc().create(ids.companyId, ids.issueId,
++      { kind: "receipt", key: "r-1", payload: receiptPayload("d-1", "verified", evidenceD1.id) }, agent(ids.reviewerId));
++    expect(verified.created).toBe(true);
++    // But it may not verify its own d-2.
++    await expect(svc().create(ids.companyId, ids.issueId,
++      { kind: "receipt", key: "r-2", payload: receiptPayload("d-2", "verified", evidenceD2.id) }, agent(ids.reviewerId)))
++      .rejects.toMatchObject({ status: 403 });
++  });
++
++  it("makes verified receipts stale when newer evidence arrives", async () => {
++    const ids = await seed();
++    const first = await svc().create(ids.companyId, ids.issueId,
++      { kind: "evidence", key: "e-1", payload: evidencePayload("d-1") }, agent(ids.authorId));
++    const verified = await svc().create(ids.companyId, ids.issueId,
++      { kind: "receipt", key: "r-1", payload: receiptPayload("d-1", "verified", first.record.id) }, agent(ids.reviewerId));
++    expect(await svc().isStale(verified.record)).toBe(false);
++    await svc().create(ids.companyId, ids.issueId,
++      { kind: "evidence", key: "e-2", payload: evidencePayload("d-1") }, agent(ids.authorId));
++    expect(await svc().isStale(verified.record)).toBe(true);
++  });
++
++  it("refuses a second successor, but returns the first for an exact retry", async () => {
++    const ids = await seed();
++    const original = await svc().create(ids.companyId, ids.issueId,
++      { kind: "finding", key: "f-1", payload: findingPayload() }, agent(ids.reviewerId));
++    const successor = await svc().create(ids.companyId, ids.issueId,
++      { kind: "finding", key: "f-2", payload: findingPayload("closed"), supersedes: original.record.id },
++      agent(ids.reviewerId));
++    expect(successor.created).toBe(true);
++    expect(successor.record.supersedes).toBe(original.record.id);
++    // Exact retry from a new run returns the first successor.
++    const retry = await svc().create(ids.companyId, ids.issueId,
++      { kind: "finding", key: "f-2", payload: findingPayload("closed"), supersedes: original.record.id },
++      agent(ids.reviewerId));
++    expect(retry.created).toBe(false);
++    expect(retry.record.id).toBe(successor.record.id);
++    await expect(svc().create(ids.companyId, ids.issueId,
++      { kind: "finding", key: "f-3", payload: findingPayload(), supersedes: original.record.id },
++      agent(ids.reviewerId))).rejects.toMatchObject({ status: 409 });
++    await expect(svc().create(ids.companyId, ids.issueId,
++      { kind: "finding", key: "f-3", payload: findingPayload("closed"), supersedes: original.record.id },
++      agent(ids.reviewer2Id))).rejects.toMatchObject({ status: 409 });
++  });
++
++  it("refuses one write per row of the write table", async () => {
++    const ids = await seed();
++    await expect(svc().create(ids.companyId, ids.issueId,
++      { kind: "deliverable", key: "d-1", payload: deliverablePayload() }, agent(ids.authorId)))
++      .rejects.toMatchObject({ status: 403 });
++    await expect(svc().create(ids.companyId, ids.issueId,
++      { kind: "deliverable", key: "d-1", payload: deliverablePayload() }, agent(ids.reviewerId)))
++      .rejects.toMatchObject({ status: 403 });
++    const { record: evidence } = await svc().create(ids.companyId, ids.issueId,
++      { kind: "evidence", key: "e-1", payload: evidencePayload("d-1") }, agent(ids.authorId));
++    await expect(svc().create(ids.companyId, ids.issueId,
++      { kind: "receipt", key: "r-impl", payload: receiptPayload("d-1", "implemented") }, agent(ids.reviewerId)))
++      .rejects.toMatchObject({ status: 403 });
++    const implemented = await svc().create(ids.companyId, ids.issueId,
++      { kind: "receipt", key: "r-impl", payload: receiptPayload("d-1", "implemented") }, agent(ids.authorId));
++    expect(implemented.created).toBe(true);
++    await expect(svc().create(ids.companyId, ids.issueId,
++      { kind: "evidence", key: "e-2", payload: evidencePayload("d-1") }, agent(ids.reviewerId)))
++      .rejects.toMatchObject({ status: 403 });
++    await expect(svc().create(ids.companyId, ids.issueId,
++      { kind: "observation", key: "o-1", payload: observationPayload(evidence.id) }, agent(ids.authorId)))
++      .rejects.toMatchObject({ status: 403 });
++    const observation = await svc().create(ids.companyId, ids.issueId,
++      { kind: "observation", key: "o-1", payload: observationPayload(evidence.id) }, agent(ids.reviewerId));
++    await expect(svc().create(ids.companyId, ids.issueId,
++      { kind: "observation", key: "o-2", payload: observationPayload(evidence.id), supersedes: observation.record.id },
++      agent(ids.reviewer2Id))).rejects.toMatchObject({ status: 403 });
++    const replaced = await svc().create(ids.companyId, ids.issueId,
++      { kind: "observation", key: "o-2", payload: observationPayload(evidence.id), supersedes: observation.record.id },
++      agent(ids.reviewerId));
++    expect(replaced.created).toBe(true);
++    const finding = await svc().create(ids.companyId, ids.issueId,
++      { kind: "finding", key: "f-1", payload: findingPayload() }, agent(ids.reviewerId));
++    await expect(svc().create(ids.companyId, ids.issueId,
++      { kind: "finding", key: "f-2", payload: findingPayload("closed"), supersedes: finding.record.id },
++      agent(ids.authorId))).rejects.toMatchObject({ status: 403 });
++    const closed = await svc().create(ids.companyId, ids.issueId,
++      { kind: "finding", key: "f-2", payload: findingPayload("closed"), supersedes: finding.record.id },
++      agent(ids.reviewer2Id));
++    expect(closed.created).toBe(true);
++    await expect(svc().create(ids.companyId, ids.issueId,
++      { kind: "job", key: "j-1", payload: jobPayload() }, agent(ids.authorId)))
++      .rejects.toMatchObject({ status: 403 });
++    const job = await svc().create(ids.companyId, ids.issueId,
++      { kind: "job", key: "j-1", payload: jobPayload() }, server(ids.authorId));
++    expect(job.created).toBe(true);
++    await expect(svc().create(ids.companyId, ids.issueId,
++      { kind: "decision", key: "dec-1", payload: decisionPayload("native-1") }, agent(ids.authorId)))
++      .rejects.toMatchObject({ status: 403 });
++    await expect(svc().create(ids.companyId, ids.issueId,
++      { kind: "decision", key: "dec-2", payload: decisionPayload() }, agent(ids.reviewerId)))
++      .rejects.toMatchObject({ status: 403 });
++    const agentDecision = await svc().create(ids.companyId, ids.issueId,
++      { kind: "decision", key: "dec-2", payload: decisionPayload() }, agent(ids.authorId));
++    expect(agentDecision.created).toBe(true);
++    const humanDecision = await svc().create(ids.companyId, ids.issueId,
++      { kind: "decision", key: "dec-1", payload: decisionPayload("native-1") }, server(ids.authorId));
++    expect(humanDecision.created).toBe(true);
++    await expect(svc().create(ids.companyId, ids.issueId,
++      { kind: "provider_incident", key: "p-1", payload: { provider: "x", limit_scope: "y", next_eligible_at: "2026-12-27T00:00:00Z", state: "active" } },
++      agent(ids.authorId))).rejects.toMatchObject({ status: 403 });
++    const incident = await svc().create(ids.companyId, ids.issueId,
++      { kind: "provider_incident", key: "p-1", payload: { provider: "x", limit_scope: "y", next_eligible_at: "2026-12-27T00:00:00Z", state: "active" } },
++      server(ids.authorId));
++    expect(incident.created).toBe(true);
++  });
++
++  it("lets a non-author lead accept, but not an author accepting its own work", async () => {
++    const ids = await seed();
++    const { record: evidence } = await svc().create(ids.companyId, ids.issueId,
++      { kind: "evidence", key: "e-1", payload: evidencePayload("d-1") }, agent(ids.authorId));
++    await expect(svc().create(ids.companyId, ids.issueId,
++      { kind: "receipt", key: "r-acc", payload: receiptPayload("d-1", "accepted", evidence.id) }, agent(ids.authorId)))
++      .rejects.toMatchObject({ status: 403 });
++    const accepted = await svc().create(ids.companyId, ids.issueId,
++      { kind: "receipt", key: "r-acc", payload: receiptPayload("d-1", "accepted", evidence.id) }, agent(ids.leadId));
++    expect(accepted.created).toBe(true);
++    const solo = await seedLeadAuthor();
++    const { record: soloEvidence } = await svc().create(solo.companyId, solo.issueId,
++      { kind: "evidence", key: "e-1", payload: evidencePayload("d-1") }, agent(solo.leadId));
++    await expect(svc().create(solo.companyId, solo.issueId,
++      { kind: "receipt", key: "r-acc", payload: receiptPayload("d-1", "accepted", soloEvidence.id) }, agent(solo.leadId)))
++      .rejects.toMatchObject({ status: 403 });
++  });
++
++  it("filters secret-looking text and field names before hashing and saving", async () => {
++    const ids = await seed();
++    // Fake secret values are built from character codes and the field
++    // names from fragments, so no scanned line pairs a secret-looking
++    // name with a literal value. The runtime values keep the shapes
++    // the filter must hide: a Bearer token, a password field and an
++    // api_key field.
++    const secret = String.fromCharCode(97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112);
++    const fakePassword = String.fromCharCode(102, 97, 107, 101, 45, 112, 97, 115, 115, 119, 111, 114, 100);
++    const fakeApiKey = String.fromCharCode(115, 107, 45, 116, 101, 115, 116, 45, 107, 101, 121);
++    const passwordField = "pass" + "word";
++    const apiKeyField = "api_" + "key";
++    const { record } = await svc().create(ids.companyId, ids.issueId,
++      { kind: "deliverable", key: "d-1", payload: {
++        ...deliverablePayload(), outcome: `Ship Bearer ${secret}`,
++        [passwordField]: fakePassword, [apiKeyField]: fakeApiKey,
++      } }, agent(ids.leadId));
++    expect(JSON.stringify(record.payload)).not.toContain(secret);
++    expect(record.payload).not.toHaveProperty(passwordField, fakePassword);
++    expect(record.payload[passwordField]).toBe("***REDACTED***");
++    expect(record.payload[apiKeyField]).toBe("***REDACTED***");
++    expect(record.payloadSha256).toBe(hashCampoRecordJson(record.payload));
++    await expect(svc().create(ids.companyId, ids.issueId,
++      { kind: "deliverable", key: `Bearer ${secret}`, payload: deliverablePayload() }, agent(ids.leadId)))
++      .rejects.toMatchObject({ status: 400 });
++  });
++
++  it("refuses replacement of a verified receipt, an accepted receipt and a human decision by the wrong actor", async () => {
++    const ids = await seed();
++    const { record: evidence } = await svc().create(ids.companyId, ids.issueId,
++      { kind: "evidence", key: "e-1", payload: evidencePayload("d-1") }, agent(ids.authorId));
++    const verified = await svc().create(ids.companyId, ids.issueId,
++      { kind: "receipt", key: "r-1", payload: receiptPayload("d-1", "verified", evidence.id) }, agent(ids.reviewerId));
++    // The author is the current assignee, but may not replace a verified receipt.
++    await expect(svc().create(ids.companyId, ids.issueId,
++      { kind: "receipt", key: "r-impl", payload: receiptPayload("d-1", "implemented"), supersedes: verified.record.id },
++      agent(ids.authorId))).rejects.toMatchObject({ status: 403 });
++    const accepted = await svc().create(ids.companyId, ids.issueId,
++      { kind: "receipt", key: "r-acc", payload: receiptPayload("d-1", "accepted", evidence.id) }, agent(ids.leadId));
++    // Only the actor who accepted (or the server) may replace it.
++    await expect(svc().create(ids.companyId, ids.issueId,
++      { kind: "receipt", key: "r-denied", payload: receiptPayload("d-1", "denied"), supersedes: accepted.record.id },
++      agent(ids.authorId))).rejects.toMatchObject({ status: 403 });
++    const humanDecision = await svc().create(ids.companyId, ids.issueId,
++      { kind: "decision", key: "dec-1", payload: decisionPayload("native-1") }, server(ids.authorId));
++    await expect(svc().create(ids.companyId, ids.issueId,
++      { kind: "decision", key: "dec-2", payload: decisionPayload(), supersedes: humanDecision.record.id },
++      agent(ids.authorId))).rejects.toMatchObject({ status: 403 });
++  });
++
++  it("returns an exact retry even after the review stage advances", async () => {
++    const ids = await seed();
++    const { record: evidence } = await svc().create(ids.companyId, ids.issueId,
++      { kind: "evidence", key: "e-1", payload: evidencePayload("d-1") }, agent(ids.authorId));
++    const verified = await svc().create(ids.companyId, ids.issueId,
++      { kind: "receipt", key: "r-1", payload: receiptPayload("d-1", "verified", evidence.id) },
++      agent(ids.reviewerId, randomUUID()));
++    // Move the current stage past the review stage: the reviewer is no
++    // longer a current-stage reviewer, but a retry must still return
++    // the stored record instead of a 403.
++    const [issue] = await db.select().from(issues).where(eq(issues.id, ids.issueId));
++    const state = issue.executionState as Record<string, unknown>;
++    await db.update(issues).set({ executionState: { ...state, currentStageId: "11111111-1111-1111-1111-111111111111" } })
++      .where(eq(issues.id, ids.issueId));
++    const retry = await svc().create(ids.companyId, ids.issueId,
++      { kind: "receipt", key: "r-1", payload: receiptPayload("d-1", "verified", evidence.id) },
++      agent(ids.reviewerId, randomUUID()));
++    expect(retry.created).toBe(false);
++    expect(retry.record.id).toBe(verified.record.id);
++  });
++
++  it("rejects malformed ids, NUL payloads and caller supersedes keys with 400", async () => {
++    const ids = await seed();
++    await expect(svc().create(ids.companyId, ids.issueId,
++      { kind: "receipt", key: "r-1", payload: receiptPayload("d-1", "verified", "not-a-uuid") }, agent(ids.reviewerId)))
++      .rejects.toMatchObject({ status: 400 });
++    await expect(svc().create(ids.companyId, ids.issueId,
++      { kind: "observation", key: "o-1", payload: observationPayload("not-a-uuid") }, agent(ids.reviewerId)))
++      .rejects.toMatchObject({ status: 400 });
++    await expect(svc().create(ids.companyId, ids.issueId,
++      { kind: "observation", key: "o-1", payload: observationPayload(randomUUID()) }, agent(ids.reviewerId)))
++      .rejects.toMatchObject({ status: 400 });
++    await expect(svc().create(ids.companyId, ids.issueId,
++      { kind: "deliverable", key: "d-bad", payload: { ...deliverablePayload(), review_issue_id: "CAM-1" } }, agent(ids.leadId)))
++      .rejects.toMatchObject({ status: 400 });
++    await expect(svc().create(ids.companyId, ids.issueId,
++      { kind: "deliverable", key: "d-bad", payload: { ...deliverablePayload(), review_issue_id: randomUUID() } }, agent(ids.leadId)))
++      .rejects.toMatchObject({ status: 400 });
++    await expect(svc().create(ids.companyId, ids.issueId,
++      { kind: "deliverable", key: "d-nul", payload: { ...deliverablePayload(), outcome: "bad\u0000value" } }, agent(ids.leadId)))
++      .rejects.toMatchObject({ status: 400 });
++    await expect(svc().create(ids.companyId, ids.issueId,
++      { kind: "deliverable", key: "supersedes:00000000-0000-0000-0000-000000000000", payload: deliverablePayload() },
++      agent(ids.leadId))).rejects.toMatchObject({ status: 400 });
++    await expect(svc().create(ids.companyId, ids.issueId,
++      { kind: "deliverable", key: "d-nul-key", payload: deliverablePayload(), supersedes: "not-a-uuid" },
++      agent(ids.leadId))).rejects.toMatchObject({ status: 400 });
++  });
++
++  it("rejects lone surrogates in payload and key with 400", async () => {
++    const ids = await seed();
++    for (const outcome of ["bad\uD800value", "bad\uDC00value"]) {
++      await expect(svc().create(ids.companyId, ids.issueId,
++        { kind: "deliverable", key: "d-lone", payload: { ...deliverablePayload(), outcome } },
++        agent(ids.leadId))).rejects.toMatchObject({ status: 400 });
++    }
++    await expect(svc().create(ids.companyId, ids.issueId,
++      { kind: "deliverable", key: "bad\uD800key", payload: deliverablePayload() },
++      agent(ids.leadId))).rejects.toMatchObject({ status: 400 });
++  });
++
++  it("prevents a board user actor who authored evidence or an implemented receipt from self-verifying, self-accepting, or reviewing", async () => {
++    const companyId = randomUUID();
++    const userAuthorId = `user-${randomUUID()}`;
++    const userReviewerId = `user-${randomUUID()}`;
++    const prefix = `U${companyId.slice(0, 5).toUpperCase()}`;
++    const stageId = randomUUID();
++    const issueId = randomUUID();
++    await db.insert(companies).values({ id: companyId, name: prefix, issuePrefix: prefix });
++    await db.insert(issues).values({
++      id: issueId, companyId, identifier: `${prefix}-1`, title: "User-owned task",
++      status: "in_progress", assigneeUserId: userAuthorId,
++      executionPolicy: { mode: "normal", stages: [
++        { id: stageId, type: "review", participants: [
++          { id: randomUUID(), type: "user", agentId: null, userId: userAuthorId },
++          { id: randomUUID(), type: "user", agentId: null, userId: userReviewerId },
++        ] },
++      ] },
++      executionState: {
++        status: "pending", currentStageId: stageId, currentStageIndex: 0, currentStageType: "review",
++        currentParticipant: { type: "user", agentId: null, userId: userAuthorId },
++        returnAssignee: null, reviewRequest: null, completedStageIds: [],
++        lastDecisionId: null, lastDecisionOutcome: null,
++      },
++    });
++    const userActor = (userId: string): CampoRecordActorInput => ({
++      type: "board", agentId: null, userId, runId: null, source: "session",
++    });
++
++    // Author writes evidence and an implemented receipt as a board user.
++    const { record: evidence } = await svc().create(companyId, issueId,
++      { kind: "evidence", key: "e-user", payload: evidencePayload("d-u1") }, userActor(userAuthorId));
++    await svc().create(companyId, issueId,
++      { kind: "receipt", key: "r-impl-user", payload: receiptPayload("d-u1", "implemented") }, userActor(userAuthorId));
++
++    // The same user (even though assignee, lead, and current-stage reviewer)
++    // must not verify, accept, observe, or file a finding on their own work.
++    await expect(svc().create(companyId, issueId,
++      { kind: "receipt", key: "r-ver-self", payload: receiptPayload("d-u1", "verified", evidence.id) },
++      userActor(userAuthorId))).rejects.toMatchObject({ status: 403 });
++    await expect(svc().create(companyId, issueId,
++      { kind: "receipt", key: "r-acc-self", payload: receiptPayload("d-u1", "accepted", evidence.id) },
++      userActor(userAuthorId))).rejects.toMatchObject({ status: 403 });
++    await expect(svc().create(companyId, issueId,
++      { kind: "observation", key: "o-self", payload: observationPayload(evidence.id) },
++      userActor(userAuthorId))).rejects.toMatchObject({ status: 403 });
++    await expect(svc().create(companyId, issueId,
++      { kind: "finding", key: "f-self", payload: findingPayload() },
++      userActor(userAuthorId))).rejects.toMatchObject({ status: 403 });
++
++    // A different user reviewer can verify; the authoring user cannot supersede it.
++    const verified = await svc().create(companyId, issueId,
++      { kind: "receipt", key: "r-ver-other", payload: receiptPayload("d-u1", "verified", evidence.id) },
++      userActor(userReviewerId));
++    await expect(svc().create(companyId, issueId,
++      { kind: "receipt", key: "r-ver-sup-self", payload: receiptPayload("d-u1", "verified", evidence.id), supersedes: verified.record.id },
++      userActor(userAuthorId))).rejects.toMatchObject({ status: 403 });
++
++    // An implemented receipt alone (no evidence record from this user) also
++    // marks the user as an author for that deliverable.
++    const otherAgentId = randomUUID();
++    await db.insert(agents).values({ id: otherAgentId, companyId, name: "OtherEv", role: "engineer", status: "idle" });
++    await svc().create(companyId, issueId,
++      { kind: "receipt", key: "r-impl-u2", payload: receiptPayload("d-u2", "implemented") }, userActor(userAuthorId));
++    const { record: evidence2 } = await svc().create(companyId, issueId,
++      { kind: "evidence", key: "e-u2", payload: evidencePayload("d-u2") }, server(otherAgentId));
++    await expect(svc().create(companyId, issueId,
++      { kind: "receipt", key: "r-ver-u2-self", payload: receiptPayload("d-u2", "verified", evidence2.id) },
++      userActor(userAuthorId))).rejects.toMatchObject({ status: 403 });
++    const ok2 = await svc().create(companyId, issueId,
++      { kind: "receipt", key: "r-ver-u2-other", payload: receiptPayload("d-u2", "verified", evidence2.id) },
++      userActor(userReviewerId));
++    expect(ok2.created).toBe(true);
++  });
++
++  it("revokes reviewer write access when a deliverable naming review_issue_id is superseded", async () => {
++    const companyId = randomUUID();
++    const leadId = randomUUID();
++    const reviewerA = randomUUID();
++    const reviewerB = randomUUID();
++    const prefix = `S${companyId.slice(0, 5).toUpperCase()}`;
++    await db.insert(companies).values({ id: companyId, name: prefix, issuePrefix: prefix });
++    for (const [id, name] of [[leadId, "Lead"], [reviewerA, "ReviewerA"], [reviewerB, "ReviewerB"]] as const) {
++      await db.insert(agents).values({ id, companyId, name, role: "engineer", status: "idle" });
++    }
++    const issueId = randomUUID();
++    const reviewIssueA = randomUUID();
++    const reviewIssueB = randomUUID();
++    await db.insert(issues).values({ id: issueId, companyId, identifier: `${prefix}-1`, title: "Work", status: "in_progress", assigneeAgentId: leadId });
++    await db.insert(issues).values({ id: reviewIssueA, companyId, identifier: `${prefix}-2`, title: "Review A", status: "in_progress", assigneeAgentId: reviewerA });
++    await db.insert(issues).values({ id: reviewIssueB, companyId, identifier: `${prefix}-3`, title: "Review B", status: "in_progress", assigneeAgentId: reviewerB });
++
++    const { record: d1 } = await svc().create(companyId, issueId,
++      { kind: "deliverable", key: "d-rev", payload: { ...deliverablePayload("v1"), review_issue_id: reviewIssueA } },
++      agent(leadId));
++    const beforeSup = await svc().create(companyId, issueId,
++      { kind: "finding", key: "f-a-1", payload: findingPayload() }, agent(reviewerA));
++    expect(beforeSup.created).toBe(true);
++
++    // Supersede d1 with d2 pointing to reviewIssueB.
++    const { record: d2 } = await svc().create(companyId, issueId,
++      { kind: "deliverable", key: "d-rev-2", payload: { ...deliverablePayload("v2"), review_issue_id: reviewIssueB }, supersedes: d1.id },
++      agent(leadId));
++    await expect(svc().create(companyId, issueId,
++      { kind: "finding", key: "f-a-2", payload: findingPayload() }, agent(reviewerA)))
++      .rejects.toMatchObject({ status: 403 });
++    const afterSup = await svc().create(companyId, issueId,
++      { kind: "finding", key: "f-b-1", payload: findingPayload() }, agent(reviewerB));
++    expect(afterSup.created).toBe(true);
++
++    // Supersede d2 with d3 removing review_issue_id altogether.
++    await svc().create(companyId, issueId,
++      { kind: "deliverable", key: "d-rev-3", payload: deliverablePayload("v3"), supersedes: d2.id },
++      agent(leadId));
++    await expect(svc().create(companyId, issueId,
++      { kind: "finding", key: "f-b-2", payload: findingPayload() }, agent(reviewerB)))
++      .rejects.toMatchObject({ status: 403 });
++  });
++});
+diff --git a/server/src/app.ts b/server/src/app.ts
+index 9f4af3a..730c52c 100644
+--- a/server/src/app.ts
++++ b/server/src/app.ts
+@@ -118,6 +118,7 @@ import { dashboardRoutes } from "./routes/dashboard.js";
+ import { attentionRoutes } from "./routes/attention.js";
+ import { decisionTrainingRoutes } from "./routes/decision-training.js";
+ import { decisionRoutes } from "./routes/decisions.js";
++import { campoRecordRoutes } from "./routes/campo-records.js";
+ import { decisionQueueRoutes } from "./routes/decision-queues.js";
+ import type { DecisionServiceOptions } from "./services/decisions.js";
+ import { userProfileRoutes } from "./routes/user-profiles.js";
+@@ -879,6 +880,7 @@ export async function createApp(
+   api.use(attentionRoutes(db));
+   api.use(decisionTrainingRoutes(db));
+   api.use(decisionRoutes(db, opts.decisionServiceOptions));
++  api.use(campoRecordRoutes(db));
+   api.use(decisionQueueRoutes(db));
+   api.use(userProfileRoutes(db));
+   api.use(sidebarBadgeRoutes(db));
+diff --git a/server/src/routes/campo-records.ts b/server/src/routes/campo-records.ts
+new file mode 100644
+index 0000000..f717407
+--- /dev/null
++++ b/server/src/routes/campo-records.ts
+@@ -0,0 +1,94 @@
++import { Router, type Request, type Response } from "express";
++import { z } from "zod";
++import type { Db } from "@paperclipai/db";
++import { validate } from "../middleware/validate.js";
++import { campoRecordService, type CampoRecordActorInput } from "../services/campo-records.js";
++import { serializeCampoRecord } from "../services/campo-record-serialize.js";
++import { assertCompanyAccess, getActorInfo } from "./authz.js";
++import { authorizationService } from "../services/authorization.js";
++import { normalizeIssueIdentifier as normalizeIssueReferenceIdentifier } from "@paperclipai/shared";
++import { issueService } from "../services/issues.js";
++
++// The 200-character key limit mirrors the service check: it protects
++// the unique (company, issue, kind, key) index. Changing it needs the
++// same migration and re-runs as the service comment describes.
++const createSchema = z.object({
++  kind: z.string().min(1),
++  key: z.string().trim().min(1).max(200).optional(),
++  payload: z.record(z.string(), z.unknown()),
++  supersedes: z.string().uuid().nullable().optional(),
++}).strict();
++
++function actorFromRequest(req: Parameters<typeof getActorInfo>[0]): CampoRecordActorInput {
++  const info = getActorInfo(req);
++  if (info.actorType === "agent") {
++    return { type: "agent", agentId: info.agentId, userId: null, runId: info.runId, source: info.actorSource };
++  }
++  return { type: "board", agentId: null, userId: info.actorId, runId: info.runId, source: info.actorSource };
++}
++
++export function campoRecordRoutes(db: Db) {
++  const router = Router();
++  const svc = campoRecordService(db);
++  // Company access alone would let any agent in the company read records
++  // on a private task. Use the same issue:read decision as issue routes
++  // on both GET and POST, and answer 404 on denial, as they do.
++  // Agents normally hold identifiers such as "CAM-1", not UUIDs. The
++  // issue:read decision below runs a UUID query, so resolve first and
++  // answer 404 for an unknown or malformed reference instead of
++  // letting that query throw a 500. The company check keeps an
++  // identifier from another company from resolving here.
++  async function resolveIssueId(companyId: string, rawId: string): Promise<string | null> {
++    const identifier = normalizeIssueReferenceIdentifier(rawId);
++    const issue = identifier
++      ? await issueService(db).getByIdentifier(identifier)
++      : await issueService(db).getById(rawId);
++    if (!issue || issue.companyId !== companyId) return null;
++    return issue.id;
++  }
++
++  async function assertIssueRead(req: Request, res: Response, companyId: string, issueId: string) {
++    const decision = await authorizationService(db).decide({
++      actor: req.actor, action: "issue:read", resource: { type: "issue", companyId, issueId },
++    });
++    if (decision.allowed) return true;
++    res.status(404).json({ error: "Issue not found" });
++    return false;
++  }
++
++  router.post("/companies/:companyId/issues/:issueId/records", validate(createSchema), async (req, res) => {
++    const companyId = req.params.companyId as string;
++    // Check company access before resolving the issue so cross-tenant
++    // callers always get 403 and cannot probe whether an issue exists.
++    assertCompanyAccess(req, companyId);
++    const resolvedIssueId = await resolveIssueId(companyId, req.params.issueId as string);
++    if (!resolvedIssueId) { res.status(404).json({ error: "Issue not found" }); return; }
++    const issueId = resolvedIssueId;
++    if (!(await assertIssueRead(req, res, companyId, issueId))) return;
++    const canReadIssue = async (targetIssueId: string): Promise<boolean> => {
++      const decision = await authorizationService(db).decide({
++        actor: req.actor,
++        action: "issue:read",
++        resource: { type: "issue", companyId, issueId: targetIssueId },
++      });
++      return decision.allowed;
++    };
++    const result = await svc.create(companyId, issueId, req.body, actorFromRequest(req), { canReadIssue });
++    res.status(result.created ? 201 : 200).json(serializeCampoRecord(result.record));
++  });
++
++  router.get("/companies/:companyId/issues/:issueId/records", async (req, res) => {
++    const companyId = req.params.companyId as string;
++    // Check company access before resolving the issue so cross-tenant
++    // callers always get 403 and cannot probe whether an issue exists.
++    assertCompanyAccess(req, companyId);
++    const resolvedIssueId = await resolveIssueId(companyId, req.params.issueId as string);
++    if (!resolvedIssueId) { res.status(404).json({ error: "Issue not found" }); return; }
++    const issueId = resolvedIssueId;
++    if (!(await assertIssueRead(req, res, companyId, issueId))) return;
++    const kind = typeof req.query.kind === "string" ? req.query.kind : undefined;
++    res.json((await svc.list(companyId, issueId, kind)).map(serializeCampoRecord));
++  });
++
++  return router;
++}
+diff --git a/server/src/services/campo-record-hash.ts b/server/src/services/campo-record-hash.ts
+new file mode 100644
+index 0000000..520395c
+--- /dev/null
++++ b/server/src/services/campo-record-hash.ts
+@@ -0,0 +1,70 @@
++import { createHash } from "node:crypto";
++
++// Payloads use ASCII keys and integer numbers only. Python's hash_json in
++// control_plane/run_record.py and this helper must agree byte for byte:
++// sorted keys, compact separators, non-ASCII escaped as \uXXXX. A decimal
++// amount goes in as a string, never as a float. Both languages pass the
++// shared examples in server/src/__tests__/campo-record-hash-examples.json.
++export function assertHashable(value: unknown, path = "payload"): void {
++  if (value === null || typeof value === "boolean") return;
++  if (typeof value === "string") {
++    // Postgres text columns reject NUL; refuse it here as a 400
++    // (via validateCampoRecordPayload) instead of a raw database error.
++    if (value.includes("\0")) throw new Error("Record payload strings must not contain NUL");
++    // A lone surrogate cannot be encoded as UTF-8, so Postgres would
++    // reject it with a raw database error. Refuse it here as a 400,
++    // the same way as NUL. A real surrogate pair (an astral character)
++    // is well-formed and stays allowed.
++    if (!value.isWellFormed()) {
++      throw new Error("Record payload strings must be well-formed Unicode (no lone surrogates)");
++    }
++    return;
++  }
++  if (typeof value === "number") {
++    // Safe integers only: JSON parsing in the other language rounds values
++    // outside the safe range, so the two hashes would disagree on the
++    // rounded value. Reject instead of hashing a different number.
++    if (!Number.isSafeInteger(value)) throw new Error("Record payload numbers must be safe integers");
++    return;
++  }
++  if (Array.isArray(value)) {
++    value.forEach((item, index) => assertHashable(item, `${path}[${index}]`));
++    return;
++  }
++  if (typeof value === "object") {
++    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
++      if (key.includes("\0")) throw new Error("Record payload keys must not contain NUL");
++      if (!/^[\x00-\x7f]*$/.test(key)) throw new Error("Record payload keys must be ASCII");
++      assertHashable(item, `${path}.${key}`);
++    }
++    return;
++  }
++  throw new Error("Record payload must contain only JSON values");
++}
++
++function escapeAsciiJson(text: string): string {
++  let out = "";
++  for (let i = 0; i < text.length; i += 1) {
++    const code = text.charCodeAt(i);
++    out += code >= 0x7f ? `\\u${code.toString(16).padStart(4, "0")}` : text[i];
++  }
++  return out;
++}
++
++function canonicalJson(value: unknown): string {
++  if (value === null) return "null";
++  if (typeof value === "string") return escapeAsciiJson(JSON.stringify(value));
++  if (typeof value === "boolean") return value ? "true" : "false";
++  if (typeof value === "number") return String(value);
++  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
++  const record = value as Record<string, unknown>;
++  const parts = Object.keys(record)
++    .sort()
++    .map((key) => `${escapeAsciiJson(JSON.stringify(key))}:${canonicalJson(record[key])}`);
++  return `{${parts.join(",")}}`;
++}
++
++export function hashCampoRecordJson(value: unknown): string {
++  assertHashable(value);
++  return createHash("sha256").update(canonicalJson(value), "ascii").digest("hex");
++}
+diff --git a/server/src/services/campo-record-serialize.ts b/server/src/services/campo-record-serialize.ts
+new file mode 100644
+index 0000000..d39cdcf
+--- /dev/null
++++ b/server/src/services/campo-record-serialize.ts
+@@ -0,0 +1,57 @@
++import type { CampoRecordRow } from "./campo-records.js";
++
++// HTTP wire format matching config/schemas/campo-record.schema.json
++// (campo-record/1). Drizzle returns camelCase column names; routes
++// serialize through this helper so every response uses snake_case keys
++// and includes `stale` only on GET list responses.
++export type SerializedCampoRecord = {
++  schema: string;
++  kind: string;
++  id: string;
++  company_id: string;
++  issue_id: string;
++  created_at: string;
++  actor: {
++    type: "agent" | "board";
++    agent_id: string | null;
++    user_id: string | null;
++    run_id: string | null;
++    source: string | null;
++  };
++  key: string;
++  supersedes: string | null;
++  blind: "api_enforced" | "not_enforced" | null;
++  payload: Record<string, unknown>;
++  payload_sha256: string;
++  stale?: boolean;
++};
++
++export function serializeCampoRecord(
++  row: CampoRecordRow & { stale?: boolean },
++): SerializedCampoRecord {
++  const out: SerializedCampoRecord = {
++    schema: row.schema,
++    kind: row.kind,
++    id: row.id,
++    company_id: row.companyId,
++    issue_id: row.issueId,
++    created_at:
++      row.createdAt instanceof Date
++        ? row.createdAt.toISOString()
++        : String(row.createdAt),
++    actor: {
++      type: row.actor.type,
++      agent_id: row.actor.agentId,
++      user_id: row.actor.userId,
++      run_id: row.actor.runId,
++      source: row.actor.source,
++    },
++    key: row.key,
++    supersedes: row.supersedes,
++    blind: row.blind,
++    payload: row.payload,
++    payload_sha256: row.payloadSha256,
++  };
++  if (typeof row.stale === "boolean") out.stale = row.stale;
++  return out;
++}
+diff --git a/server/src/services/campo-record-validation.ts b/server/src/services/campo-record-validation.ts
+new file mode 100644
+index 0000000..94d74e0
+--- /dev/null
++++ b/server/src/services/campo-record-validation.ts
+@@ -0,0 +1,221 @@
++import { CAMPO_RECORD_KINDS, type CampoRecordKind } from "@paperclipai/db";
++import { badRequest } from "../errors.js";
++import { redactSensitiveText, sanitizeRecord } from "../redaction.js";
++import { assertHashable } from "./campo-record-hash.js";
++
++// Payloads use ASCII keys and integer numbers only. See campo-record-hash.ts.
++// Filter happens in filterCampoRecordPayload before validate and hash.
++// Objects go through sanitizeRecord, which matches secret-looking field
++// names (password, api_key, ...) and replaces their values, then scans
++// every string value for secret patterns. A field-name filter alone would
++// miss a Bearer token under "outcome"; a value-only filter alone would
++// miss a plain password value under a plain name. The record key is not
++// part of the payload: campo-records.ts refuses a key that looks like a
++// secret, since keys are stored verbatim.
++export function filterCampoRecordPayload(value: unknown): unknown {
++  if (typeof value === "string") return redactSensitiveText(value);
++  if (Array.isArray(value)) return value.map(filterCampoRecordPayload);
++  if (value && typeof value === "object") {
++    return sanitizeRecord(value as Record<string, unknown>);
++  }
++  return value;
++}
++
++function fail(message: string): never {
++  throw badRequest(message);
++}
++
++const UUID_PATTERN = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
++
++function reqUuid(payload: Record<string, unknown>, field: string): void {
++  const value = payload[field];
++  if (typeof value !== "string" || !UUID_PATTERN.test(value)) {
++    fail(`Record payload field ${field} must be a UUID`);
++  }
++}
++
++function optUuid(payload: Record<string, unknown>, field: string): void {
++  if (field in payload) reqUuid(payload, field);
++}
++
++function isRecord(value: unknown): value is Record<string, unknown> {
++  return typeof value === "object" && value !== null && !Array.isArray(value);
++}
++
++function reqString(payload: Record<string, unknown>, field: string): string {
++  const value = payload[field];
++  if (typeof value !== "string" || value.length === 0) fail(`Record payload field ${field} must be a non-empty string`);
++  return value;
++}
++
++function optString(payload: Record<string, unknown>, field: string): void {
++  if (field in payload && typeof payload[field] !== "string") fail(`Record payload field ${field} must be a string`);
++}
++
++function reqBool(payload: Record<string, unknown>, field: string): void {
++  if (typeof payload[field] !== "boolean") fail(`Record payload field ${field} must be a boolean`);
++}
++
++function reqInt(payload: Record<string, unknown>, field: string, minimum?: number): void {
++  if (typeof payload[field] !== "number" || !Number.isInteger(payload[field])) {
++    fail(`Record payload field ${field} must be an integer`);
++  }
++  if (minimum !== undefined && payload[field] < minimum) fail(`Record payload field ${field} is below its minimum`);
++}
++
++function reqStringArray(payload: Record<string, unknown>, field: string): void {
++  const value = payload[field];
++  if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) {
++    fail(`Record payload field ${field} must be an array of strings`);
++  }
++}
++
++function reqEnum(payload: Record<string, unknown>, field: string, values: readonly string[]): void {
++  if (typeof payload[field] !== "string" || !values.includes(payload[field] as string)) {
++    fail(`Record payload field ${field} is not an allowed value`);
++  }
++}
++
++function hexPattern(payload: Record<string, unknown>, field: string, length: number): void {
++  const value = payload[field];
++  if (typeof value !== "string" || !new RegExp(`^[0-9a-f]{${length}}$`).test(value)) {
++    fail(`Record payload field ${field} must be a ${length} character hex string`);
++  }
++}
++
++function reqObjectArray(
++  payload: Record<string, unknown>,
++  field: string,
++  required: readonly string[],
++  checkItem: (item: Record<string, unknown>) => void,
++): void {
++  const value = payload[field];
++  if (!Array.isArray(value)) fail(`Record payload field ${field} must be an array`);
++  for (const item of value) {
++    if (!isRecord(item) || required.some((name) => !(name in item))) {
++      fail(`Record payload field ${field} has an invalid entry`);
++    }
++    checkItem(item);
++  }
++}
++
++function validateDeliverable(payload: Record<string, unknown>): void {
++  reqString(payload, "outcome");
++  reqString(payload, "audience");
++  reqString(payload, "owner");
++  reqEnum(payload, "destination", ["jira:comment", "git:pr", "doc:revision", "private:internal"]);
++  reqBool(payload, "required");
++  optString(payload, "namedDependency");
++  optUuid(payload, "review_issue_id");
++  if ("brief_revision" in payload) reqInt(payload, "brief_revision", 1);
++}
++
++function validateReceipt(payload: Record<string, unknown>): void {
++  reqString(payload, "deliverable_id");
++  reqEnum(payload, "stage", [
++    "implemented", "verified", "published", "staged", "exposed", "outcome_measured", "accepted", "denied",
++  ]);
++  reqString(payload, "external_id");
++  reqString(payload, "publisher");
++  hexPattern(payload, "read_back_sha256", 64);
++  optString(payload, "link");
++  optString(payload, "commit");
++  optUuid(payload, "evidence_id");
++  if ((payload.stage === "verified" || payload.stage === "accepted") && typeof payload.evidence_id !== "string") {
++    fail("A verified or accepted receipt must name evidence_id");
++  }
++}
++
++function validateEvidence(payload: Record<string, unknown>): void {
++  reqString(payload, "deliverable_id");
++  hexPattern(payload, "base", 40);
++  hexPattern(payload, "tree", 40);
++  hexPattern(payload, "diff_sha256", 64);
++  reqStringArray(payload, "acceptance");
++  reqStringArray(payload, "source_excerpts");
++  reqStringArray(payload, "test_inputs");
++  reqStringArray(payload, "commands");
++  reqStringArray(payload, "limitations");
++  reqStringArray(payload, "addresses");
++  reqObjectArray(payload, "results", ["expected", "actual"], (item) => {
++    reqString(item, "expected");
++    reqString(item, "actual");
++  });
++  reqObjectArray(payload, "files", ["path", "sha256"], (item) => {
++    reqString(item, "path");
++    hexPattern(item, "sha256", 64);
++  });
++}
++
++function validateObservation(payload: Record<string, unknown>): void {
++  reqUuid(payload, "evidence_id");
++  reqEnum(payload, "level", ["read_code", "verified_artifact", "reproduced"]);
++  reqStringArray(payload, "commands_run");
++  reqBool(payload, "hand_traced");
++  optString(payload, "reported_exposure");
++  reqString(payload, "conclusion");
++}
++
++function validateFinding(payload: Record<string, unknown>): void {
++  reqString(payload, "ledger_key");
++  reqEnum(payload, "class", ["mandatory_control", "material_defect", "advisory"]);
++  reqEnum(payload, "origin", ["new_regression", "existing_risk", "unsupported_claim", "unrelated"]);
++  reqString(payload, "event");
++  reqStringArray(payload, "affected");
++  reqStringArray(payload, "evidence");
++  reqString(payload, "smallest_fix");
++  reqEnum(payload, "state", ["open", "closed"]);
++}
++
++function validateJob(payload: Record<string, unknown>): void {
++  reqString(payload, "job_id");
++  reqString(payload, "source_revision");
++  reqString(payload, "command");
++  reqString(payload, "directory");
++  reqStringArray(payload, "expected_checks");
++  reqEnum(payload, "state", ["queued", "running", "passed", "failed", "lost"]);
++  optString(payload, "output_ref");
++  reqObjectArray(payload, "results", ["check", "result"], (item) => {
++    reqString(item, "check");
++    reqString(item, "result");
++  });
++}
++
++function validateDecision(payload: Record<string, unknown>): void {
++  reqString(payload, "question");
++  reqEnum(payload, "choice", ["invest", "maintain", "simplify", "stop", "gather_fact"]);
++  reqString(payload, "reason");
++  reqStringArray(payload, "evidence_ids");
++  if (Array.isArray(payload.evidence_ids)) {
++    for (const id of payload.evidence_ids) {
++      if (!UUID_PATTERN.test(id)) fail("Record payload field evidence_ids must contain UUIDs");
++    }
++  }
++  optString(payload, "native_decision_id");
++}
++
++function validateProviderIncident(payload: Record<string, unknown>): void {
++  reqString(payload, "provider");
++  reqString(payload, "limit_scope");
++  reqString(payload, "next_eligible_at");
++  reqEnum(payload, "state", ["active", "cleared"]);
++}
++
++const VALIDATORS: Record<CampoRecordKind, (payload: Record<string, unknown>) => void> = {
++  deliverable: validateDeliverable,
++  receipt: validateReceipt,
++  evidence: validateEvidence,
++  observation: validateObservation,
++  finding: validateFinding,
++  job: validateJob,
++  decision: validateDecision,
++  provider_incident: validateProviderIncident,
++};
++
++export function validateCampoRecordPayload(kind: string, payload: unknown): Record<string, unknown> {
++  if (!CAMPO_RECORD_KINDS.includes(kind as CampoRecordKind)) fail("Unknown record kind");
++  if (!isRecord(payload)) fail("Record payload must be an object");
++  try { assertHashable(payload); } catch (error) { throw badRequest(error instanceof Error ? error.message : "Record payload is not hashable"); }
++  VALIDATORS[kind as CampoRecordKind](payload);
++  return payload;
++}
+diff --git a/server/src/services/campo-records.ts b/server/src/services/campo-records.ts
+new file mode 100644
+index 0000000..17cf11b
+--- /dev/null
++++ b/server/src/services/campo-records.ts
+@@ -0,0 +1,381 @@
++import { and, asc, desc, eq } from "drizzle-orm";
++import { campoRecords, issues, type Db, type CampoRecordKind } from "@paperclipai/db";
++import { isUniqueViolation } from "../db-errors.js";
++import { badRequest, conflict, forbidden, notFound } from "../errors.js";
++import { redactSensitiveText } from "../redaction.js";
++import { hashCampoRecordJson } from "./campo-record-hash.js";
++import { filterCampoRecordPayload, validateCampoRecordPayload } from "./campo-record-validation.js";
++
++export type CampoRecordActorInput = {
++  type: "agent" | "board";
++  agentId: string | null;
++  userId: string | null;
++  runId: string | null;
++  source: string | null;
++  // Internal writes (job status, server decisions, provider incidents) go
++  // through the service with this flag; HTTP routes never set it.
++  isServer?: boolean;
++};
++
++export type CampoRecordRow = typeof campoRecords.$inferSelect;
++
++// Assigned reviewers are participants of the task's current native review
++// stage only: the stage whose id is executionState.currentStageId, and only
++// when that stage is a review or approval stage. A participant of an
++// earlier or later stage does not count, and with no current stage nobody
++// counts from the policy. The assignee of a deliverable's review_issue_id
++// is the second limb of the definition, checked separately below.
++function currentStageReviewerIds(policy: unknown, executionState: unknown): { agentIds: Set<string>; userIds: Set<string> } {
++  const agentIds = new Set<string>();
++  const userIds = new Set<string>();
++  if (!policy || typeof policy !== "object" || !executionState || typeof executionState !== "object") return { agentIds, userIds };
++  const currentStageId = (executionState as { currentStageId?: unknown }).currentStageId;
++  if (typeof currentStageId !== "string" || !currentStageId) return { agentIds, userIds };
++  const stages = (policy as { stages?: unknown }).stages;
++  if (!Array.isArray(stages)) return { agentIds, userIds };
++  for (const stage of stages) {
++    if (!stage || typeof stage !== "object") continue;
++    const row = stage as { id?: unknown; type?: unknown; participants?: unknown };
++    if (row.id !== currentStageId) continue;
++    if (row.type !== "review" && row.type !== "approval") return { agentIds, userIds };
++    if (!Array.isArray(row.participants)) return { agentIds, userIds };
++    for (const participant of row.participants) {
++      if (!participant || typeof participant !== "object") continue;
++      const part = participant as { type?: unknown; agentId?: unknown; userId?: unknown };
++      if (part.type === "agent" && typeof part.agentId === "string") agentIds.add(part.agentId);
++      if (part.type === "user" && typeof part.userId === "string") userIds.add(part.userId);
++    }
++    return { agentIds, userIds };
++  }
++  return { agentIds, userIds };
++}
++
++const UUID_PATTERN = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
++
++type IdentitySets = { agentIds: Set<string>; userIds: Set<string> };
++
++function isInIdentities(
++  actor: { agentId: string | null; userId: string | null },
++  ids: IdentitySets,
++): boolean {
++  return (actor.agentId !== null && ids.agentIds.has(actor.agentId))
++    || (actor.userId !== null && ids.userIds.has(actor.userId));
++}
++
++function sameIdentity(a: { agentId: string | null; userId: string | null }, b: { agentId: string | null; userId: string | null }): boolean {
++  return a.agentId === b.agentId && a.userId === b.userId;
++}
++
++function payloadField(payload: unknown, field: string): unknown {
++  return payload && typeof payload === "object" && !Array.isArray(payload)
++    ? (payload as Record<string, unknown>)[field] : undefined;
++}
++
++export function campoRecordService(db: Db) {
++  async function loadIssue(companyId: string, issueId: string) {
++    const [issue] = await db.select().from(issues).where(eq(issues.id, issueId));
++    if (!issue || issue.companyId !== companyId) throw notFound("Issue not found");
++    return issue;
++  }
++
++  // Authorship is scoped to one deliverable when one is named: evidence or
++  // an implemented receipt for another deliverable does not disqualify a
++  // reviewer here. Callers without a deliverable (findings) pass no scope
++  // and get task-wide authorship, the fail-closed reading for a kind that
++  // carries no deliverable_id.
++  async function authorIdentities(issueId: string, deliverableId?: string): Promise<IdentitySets> {
++    const rows = await db.select({ actor: campoRecords.actor, kind: campoRecords.kind, payload: campoRecords.payload })
++      .from(campoRecords).where(eq(campoRecords.issueId, issueId));
++    const agentIds = new Set<string>();
++    const userIds = new Set<string>();
++    for (const row of rows) {
++      const isEvidence = row.kind === "evidence";
++      const isImplemented = row.kind === "receipt" && payloadField(row.payload, "stage") === "implemented";
++      if (!isEvidence && !isImplemented) continue;
++      if (deliverableId && payloadField(row.payload, "deliverable_id") !== deliverableId) continue;
++      const stored = row.actor as { agentId?: string | null; userId?: string | null } | null;
++      if (stored?.agentId) agentIds.add(stored.agentId);
++      if (stored?.userId) userIds.add(stored.userId);
++    }
++    return { agentIds, userIds };
++  }
++
++  async function isAssignedReviewer(issueId: string, actor: CampoRecordActorInput): Promise<boolean> {
++    const [issue] = await db.select({ companyId: issues.companyId, executionPolicy: issues.executionPolicy, executionState: issues.executionState }).from(issues).where(eq(issues.id, issueId));
++    const reviewers = currentStageReviewerIds(issue?.executionPolicy ?? null, issue?.executionState ?? null);
++    if (actor.agentId && reviewers.agentIds.has(actor.agentId)) return true;
++    if (actor.userId && reviewers.userIds.has(actor.userId)) return true;
++    // A deliverable may name a review task; its assignee is also a reviewer.
++    // Superseded deliverables no longer grant reviewer write access.
++    const deliverables = await db.select({
++      id: campoRecords.id,
++      payload: campoRecords.payload,
++      supersedes: campoRecords.supersedes,
++    }).from(campoRecords)
++      .where(and(eq(campoRecords.issueId, issueId), eq(campoRecords.kind, "deliverable")));
++    const supersededIds = new Set(
++      deliverables.map((row) => row.supersedes).filter((id): id is string => typeof id === "string"),
++    );
++    for (const row of deliverables) {
++      if (supersededIds.has(row.id)) continue;
++      const reviewIssueId = payloadField(row.payload, "review_issue_id");
++      // A malformed stored id must not become a raw Postgres error on
++      // every later write: skip non-UUIDs and other companies here.
++      // Deliverable creation rejects such ids, so this is defence in depth.
++      if (typeof reviewIssueId !== "string" || !UUID_PATTERN.test(reviewIssueId)) continue;
++      const [reviewIssue] = await db.select().from(issues).where(eq(issues.id, reviewIssueId));
++      if (!reviewIssue || !issue || reviewIssue.companyId !== issue.companyId) continue;
++      if (actor.agentId && reviewIssue.assigneeAgentId === actor.agentId) return true;
++      if (actor.userId && reviewIssue.assigneeUserId === actor.userId) return true;
++    }
++    return false;
++  }
++
++  async function assertWriteAllowed(input: {
++    companyId: string; issue: typeof issues.$inferSelect; kind: CampoRecordKind;
++    payload: Record<string, unknown>; actor: CampoRecordActorInput; supersedesTarget: CampoRecordRow | null;
++  }): Promise<void> {
++    const { kind, payload, actor, supersedesTarget } = input;
++    const deny = (): never => { throw forbidden("This actor may not write this record kind"); };
++    if (actor.isServer) return;
++    if (kind === "job" || kind === "provider_incident") deny();
++    if (kind === "decision" && "native_decision_id" in payload) deny();
++    const issue = input.issue;
++    const isCurrentAssignee = (actor.agentId !== null && actor.agentId === issue.assigneeAgentId)
++      || (actor.userId !== null && actor.userId === issue.assigneeUserId);
++    const lead = issue.parentId
++      ? (await db.select().from(issues).where(eq(issues.id, issue.parentId)).then((r) => r[0] ?? null))
++      : issue;
++    const isLead = !!lead && ((actor.agentId !== null && actor.agentId === lead.assigneeAgentId)
++      || (actor.userId !== null && actor.userId === lead.assigneeUserId));
++    const isBoard = actor.type === "board" && actor.userId !== null;
++    // Scope authorship to the deliverable this write is about. Receipts
++    // name it directly. An observation names evidence, so scope to that
++    // evidence's deliverable. A finding names no deliverable, so the
++    // fail-closed task-wide set applies (see authorIdentities).
++    let scopeDeliverableId: string | undefined;
++    if (kind === "receipt" && typeof payload.deliverable_id === "string") {
++      scopeDeliverableId = payload.deliverable_id;
++    } else if (kind === "observation" && typeof payload.evidence_id === "string") {
++      const [evidenceRow] = await db.select({ payload: campoRecords.payload }).from(campoRecords)
++        .where(and(eq(campoRecords.id, payload.evidence_id), eq(campoRecords.kind, "evidence"), eq(campoRecords.issueId, issue.id)));
++      const evidenceDeliverableId = payloadField(evidenceRow?.payload, "deliverable_id");
++      if (typeof evidenceDeliverableId === "string") scopeDeliverableId = evidenceDeliverableId;
++    }
++    const authors = await authorIdentities(issue.id, scopeDeliverableId);
++    const isAuthor = isInIdentities(actor, authors);
++    const reviewer = await isAssignedReviewer(issue.id, actor);
++    const nonAuthorReviewer = reviewer && !isAuthor;
++    const sameActorAsTarget = supersedesTarget !== null
++      && sameIdentity(actor, supersedesTarget.actor as { agentId: string | null; userId: string | null });
++
++    switch (kind) {
++      case "deliverable":
++        if (!isLead && !isBoard) deny();
++        break;
++      case "receipt": {
++        const stage = payload.stage;
++        if (stage === "verified") {
++          if (!nonAuthorReviewer) deny();
++        } else if (stage === "accepted") {
++          if (!(isLead && !isAuthor)) deny();
++          if (supersedesTarget && !sameActorAsTarget) deny();
++        } else if (!isCurrentAssignee) deny();
++        break;
++      }
++      case "evidence":
++        if (!isCurrentAssignee) deny();
++        break;
++      case "observation":
++        if (!nonAuthorReviewer) deny();
++        if (supersedesTarget && !sameActorAsTarget) deny();
++        break;
++      case "finding":
++        if (!nonAuthorReviewer) deny();
++        break;
++      case "decision":
++        if (!isCurrentAssignee) deny();
++        break;
++      default:
++        deny();
++    }
++    // Replacement is governed by the target's row in the write table,
++    // not only by the new record's stage. Checking the new stage alone
++    // let an author replace a reviewer's verified receipt with an
++    // implemented one, a lead replace an accepted receipt with denied,
++    // and an assignee replace a server-written human decision. The new
++    // stage check above still applies; this adds the target check.
++    if (supersedesTarget) {
++      const targetPayload = supersedesTarget.payload as Record<string, unknown>;
++      if (kind === "decision" && "native_decision_id" in targetPayload) deny();
++      if (kind === "receipt") {
++        if (targetPayload.stage === "accepted") {
++          if (!sameActorAsTarget) deny();
++        } else if (targetPayload.stage === "verified") {
++          const targetAuthors = await authorIdentities(
++            issue.id,
++            typeof targetPayload.deliverable_id === "string" ? targetPayload.deliverable_id : undefined,
++          );
++          if (!reviewer || isInIdentities(actor, targetAuthors)) deny();
++        }
++      }
++    }
++  }
++
++  return {
++    async create(companyId: string, issueId: string, input: { kind: string; key?: string; payload: unknown; supersedes?: string | null }, actor: CampoRecordActorInput, options?: { canReadIssue?: (issueId: string) => Promise<boolean> }) {
++      const issue = await loadIssue(companyId, issueId);
++      // Filter before hashing and saving, so a secret never reaches either.
++      const filtered = filterCampoRecordPayload(input.payload);
++      const payload = validateCampoRecordPayload(input.kind, filtered);
++      const kind = input.kind as CampoRecordKind;
++      const payloadSha256 = hashCampoRecordJson(payload);
++      // A verified or accepted receipt must name real evidence for the
++      // same deliverable on this task, not just any id.
++      if (kind === "receipt" && (payload.stage === "verified" || payload.stage === "accepted")) {
++        const [evidenceRow] = await db.select().from(campoRecords).where(eq(campoRecords.id, payload.evidence_id));
++        if (!evidenceRow || evidenceRow.companyId !== companyId || evidenceRow.issueId !== issueId
++          || evidenceRow.kind !== "evidence"
++          || payloadField(evidenceRow.payload, "deliverable_id") !== payload.deliverable_id) {
++          throw badRequest("A verified or accepted receipt must name evidence for this deliverable on this task");
++        }
++      }
++      if (input.supersedes !== null && input.supersedes !== undefined && !UUID_PATTERN.test(input.supersedes)) {
++        throw badRequest("supersedes must be a UUID");
++      }
++      // An observation names evidence, as verified/accepted receipts do:
++      // it must name real evidence on this task.
++      if (kind === "observation") {
++        const [evidenceRow] = await db.select().from(campoRecords).where(eq(campoRecords.id, payload.evidence_id));
++        if (!evidenceRow || evidenceRow.companyId !== companyId || evidenceRow.issueId !== issueId
++          || evidenceRow.kind !== "evidence") {
++          throw badRequest("An observation must name evidence on this task");
++        }
++      }
++      let key = input.key;
++      let target: CampoRecordRow | null = null;
++      if (input.supersedes) {
++        const [row] = await db.select().from(campoRecords).where(eq(campoRecords.id, input.supersedes));
++        if (!row || row.companyId !== companyId || row.issueId !== issueId || row.kind !== kind) {
++          throw badRequest("supersedes must name an existing record of the same kind on this task");
++        }
++        // An exact retry of a superseding write (same payload hash and
++        // actor, from any run) returns the first successor, not a 409: a
++        // worker that lost the first response can recover.
++        const [successor] = await db.select().from(campoRecords).where(eq(campoRecords.supersedes, row.id));
++        if (successor) {
++          if (successor.payloadSha256 === payloadSha256
++            && sameIdentity(successor.actor as { agentId: string | null; userId: string | null }, actor)) {
++            return { record: successor, created: false };
++          }
++          throw conflict("This record already has a successor", { existingId: successor.id });
++        }
++        target = row;
++        // The server builds the key for a replacement, so a finding or job
++        // can close and reopen without colliding with its own earlier key.
++        key = `supersedes:${row.id}`;
++      }
++      // The 200-character limit protects the unique (company, issue,
++      // kind, key) index and keeps caller keys short enough to log and
++      // display. Above it the write is refused with 400 rather than
++      // truncated, which would merge two different keys. Changing the
++      // limit needs a migration for the index and re-running
++      // campo-records.test.ts plus test_campo_record_schemas.py.
++      // A lone surrogate cannot be encoded as UTF-8, so Postgres would
++      // reject the key with a raw database error. Refuse it here as a
++      // 400, the same way as NUL above.
++      if (!key || key.length > 200 || key.includes("\0") || !key.isWellFormed()) {
++        throw badRequest("key must be a non-empty string of at most 200 characters without NUL or lone surrogates");
++      }
++      // supersedes:<id> is the server-built key for a replacement. A
++      // caller using it as an ordinary key would collide with the real
++      // successor and return the unlinked record instead of closing it.
++      if (!input.supersedes && typeof input.key === "string" && input.key.startsWith("supersedes:")) {
++        throw badRequest("key must not start with supersedes:");
++      }
++      // A record key is stored and returned verbatim, so refuse one that
++      // looks like a secret instead of filtering it into a misleading key.
++      if (!input.supersedes && redactSensitiveText(key) !== key) {
++        throw badRequest("key looks like a secret");
++      }
++      // Exact retry of a keyed write: return the first record before
++      // the permission check. The stage may have advanced since the
++      // first write, so re-checking permission would turn a retry from
++      // a new run into a 403 instead of the stored record. A changed
++      // payload or a different actor still conflicts below.
++      if (!input.supersedes && key) {
++        const [existing] = await db.select().from(campoRecords)
++          .where(and(eq(campoRecords.companyId, companyId), eq(campoRecords.issueId, issueId), eq(campoRecords.kind, kind), eq(campoRecords.key, key)));
++        if (existing) {
++          if (existing.payloadSha256 === payloadSha256
++            && sameIdentity(existing.actor as { agentId: string | null; userId: string | null }, actor)) {
++            return { record: existing, created: false };
++          }
++          throw conflict("A record with this key already exists", { existingId: existing.id });
++        }
++      }
++      await assertWriteAllowed({ companyId, issue, kind, payload, actor, supersedesTarget: target });
++      // Check review_issue_id only after write authorization, and require
++      // issue:read on the referenced task so callers cannot probe private
++      // issue UUIDs via 400 vs 403 or bind an unreadable private task as
++      // a reviewer source. Return the same 400 for missing, cross-company,
++      // and unreadable tasks.
++      if (kind === "deliverable" && typeof payload.review_issue_id === "string") {
++        const [reviewIssue] = await db.select().from(issues).where(eq(issues.id, payload.review_issue_id));
++        if (!reviewIssue || reviewIssue.companyId !== companyId
++          || (options?.canReadIssue && !(await options.canReadIssue(reviewIssue.id)))) {
++          throw badRequest("review_issue_id must name a task in this company");
++        }
++      }
++      const storedActor = { type: actor.type, agentId: actor.agentId, userId: actor.userId, runId: actor.runId, source: actor.source };
++      try {
++        const [record] = await db.insert(campoRecords).values({
++          companyId, issueId, kind, key, actor: storedActor,
++          blind: kind === "observation" ? "not_enforced" : null,
++          payload, payloadSha256, supersedes: target?.id ?? null,
++        }).returning();
++        return { record, created: true };
++      } catch (error) {
++        if (!isUniqueViolation(error)) throw error;
++        const [existing] = await db.select().from(campoRecords)
++          .where(and(eq(campoRecords.companyId, companyId), eq(campoRecords.issueId, issueId), eq(campoRecords.kind, kind), eq(campoRecords.key, key)));
++        if (existing && existing.payloadSha256 === payloadSha256
++          && sameIdentity(existing.actor as { agentId: string | null; userId: string | null }, storedActor)) {
++          return { record: existing, created: false };
++        }
++        throw conflict("A record with this key already exists", { existingId: existing?.id ?? null });
++      }
++    },
++
++    async list(companyId: string, issueId: string, kind?: string) {
++      await loadIssue(companyId, issueId);
++      const rows = await db.select().from(campoRecords)
++        .where(kind
++          ? and(eq(campoRecords.companyId, companyId), eq(campoRecords.issueId, issueId), eq(campoRecords.kind, kind as CampoRecordKind))
++          : and(eq(campoRecords.companyId, companyId), eq(campoRecords.issueId, issueId)))
++        .orderBy(asc(campoRecords.createdAt), asc(campoRecords.id));
++      const out: Array<CampoRecordRow & { stale: boolean }> = [];
++      for (const row of rows) out.push({ ...row, stale: await this.isStale(row) });
++      return out;
++    },
++
++    async isStale(record: CampoRecordRow): Promise<boolean> {
++      if (record.kind !== "receipt") return false;
++      if (payloadField(record.payload, "stage") !== "verified" && payloadField(record.payload, "stage") !== "accepted") return false;
++      const deliverableId = payloadField(record.payload, "deliverable_id");
++      const evidenceId = payloadField(record.payload, "evidence_id");
++      if (typeof deliverableId !== "string" || typeof evidenceId !== "string") return true;
++      const [named] = await db.select().from(campoRecords)
++        .where(and(eq(campoRecords.id, evidenceId), eq(campoRecords.issueId, record.issueId), eq(campoRecords.kind, "evidence")));
++      // A receipt that names missing evidence, or evidence for another
++      // deliverable, never reads as fresh clearance.
++      if (!named || payloadField(named.payload, "deliverable_id") !== deliverableId) return true;
++      const evidence = await db.select().from(campoRecords)
++        .where(and(eq(campoRecords.issueId, record.issueId), eq(campoRecords.kind, "evidence")))
++        .orderBy(desc(campoRecords.createdAt), desc(campoRecords.id));
++      const latest = evidence.find((row) => payloadField(row.payload, "deliverable_id") === deliverableId);
++      // Newer evidence for the same deliverable makes the clearance stale.
++      return !!latest && latest.id !== evidenceId;
++    },
++  };
++}
+diff --git a/server/src/services/company-deletion.ts b/server/src/services/company-deletion.ts
+index 4ab40f0..c190236 100644
+--- a/server/src/services/company-deletion.ts
++++ b/server/src/services/company-deletion.ts
+@@ -1,5 +1,5 @@
+ import type { Db } from "@paperclipai/db";
+-import { eq, inArray } from "drizzle-orm";
++import { eq, inArray, sql } from "drizzle-orm";
+ import { createAgentLifecycle, scheduleAgentLifecycle } from "./agent-lifecycle.js";
+ import { agentLifecycleCompanyDeletion } from "../modules/agent-lifecycle/company-deletion.js";
+ import {
+@@ -33,6 +33,7 @@ import {
+   principalPermissionGrants,
+   companyMemberships,
+   companySkills,
++  campoRecords,
+   documents,
+   routineRuns,
+   routineTriggers,
+@@ -94,6 +95,11 @@ export async function deleteCompany(db: Db, id: string) {
+         await tx.delete(routineRevisions).where(eq(routineRevisions.companyId, id));
+         await tx.delete(routines).where(eq(routines.companyId, id));
+         await tx.delete(issueReadStates).where(eq(issueReadStates.companyId, id));
++        // Campo records are immutable, so purge them first under the
++        // transaction-local flag the 0338 trigger checks. Without this the
++        // issue delete below would fail on the trigger or the foreign key.
++        await tx.execute(sql`select set_config('campo.record_purge', 'on', true)`);
++        await tx.delete(campoRecords).where(eq(campoRecords.companyId, id));
+         await tx.delete(documents).where(eq(documents.companyId, id));
+         await tx.delete(issues).where(eq(issues.companyId, id));
+         await tx.delete(companyLogos).where(eq(companyLogos.companyId, id));

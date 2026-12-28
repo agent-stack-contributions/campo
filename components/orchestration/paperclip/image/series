@@ -39,3 +39,4 @@ paperclip-secret-redaction-boundaries.patch reporting-line
 paperclip-task-drain-survives-restart.patch reporting-line
 paperclip-hermes-local-refusal.patch reporting-line
 paperclip-hermes-lost-run.patch baseline managed reporting-line
+paperclip-campo-records.patch reporting-line
