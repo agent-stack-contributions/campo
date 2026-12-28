@@ -160,6 +160,9 @@ def report(bundles: list[Row], since: datetime | None, as_of: datetime) -> Row:
                 "team": name,
                 **_runs(group, window),
                 "ready_without_worker_minutes": _wait(group, window),
+                # Missing links do not prove zero delivery (especially in --runs-only
+                # exports that skip comments and Git reads), so emit None (unknown)
+                # rather than 0 to avoid reporting unlinked exports as zero output.
                 "linked_deliveries": len(receipts) or None,
                 "receipts": receipts,
             }

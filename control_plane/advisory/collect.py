@@ -100,9 +100,6 @@ def _run(raw: Row) -> Row:
         "timedOut": raw.get("timedOut"),
         "usageJson": usage if isinstance(usage, dict) else {},
     }
-    context = raw.get("contextSnapshot")
-    if isinstance(context, dict) and context.get("wakeReason"):
-        projected["wakeReason"] = context["wakeReason"]
     for key in (
         "costUsd",
         "costStatus",
@@ -115,6 +112,15 @@ def _run(raw: Row) -> Row:
     ):
         if key in raw:
             projected[key] = raw[key]
+    context = raw.get("contextSnapshot")
+    # Fall back to contextSnapshot only when top-level wakeReason is absent or empty,
+    # so a nullable top-level wakeReason never wipes out setup_probe / monitor_due.
+    if (
+        not projected.get("wakeReason")
+        and isinstance(context, dict)
+        and context.get("wakeReason")
+    ):
+        projected["wakeReason"] = context["wakeReason"]
     mode = paperclip_evidence.billing_mode(raw)
     if mode:
         projected["billingMode"] = mode

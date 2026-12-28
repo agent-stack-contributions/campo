@@ -274,3 +274,33 @@ def test_collected_history_before_newest_page(monkeypatch, paged):
             "unknown successful runs | mean unknown, peak unknown workers | unknown idle min"
             in throughput.render(later)
         )
+
+
+def test_run_keeps_context_snapshot_wake_reason_when_top_level_is_empty():
+    null_top = collect._run(
+        {
+            "agentId": "w1",
+            "status": "succeeded",
+            "wakeReason": None,
+            "contextSnapshot": {"wakeReason": "setup_probe"},
+        }
+    )
+    assert null_top["wakeReason"] == "setup_probe"
+    empty_top = collect._run(
+        {
+            "agentId": "w1",
+            "status": "succeeded",
+            "wakeReason": "",
+            "contextSnapshot": {"wakeReason": "issue_monitor_due"},
+        }
+    )
+    assert empty_top["wakeReason"] == "issue_monitor_due"
+    explicit_top = collect._run(
+        {
+            "agentId": "w1",
+            "status": "succeeded",
+            "wakeReason": "manual",
+            "contextSnapshot": {"wakeReason": "issue_monitor_due"},
+        }
+    )
+    assert explicit_top["wakeReason"] == "manual"
