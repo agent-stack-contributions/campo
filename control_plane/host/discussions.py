@@ -359,14 +359,21 @@ def install_moderator_plugin(
     hermes_config: dict[str, Any],
 ) -> None:
     """Add the tool-free moderator route to the gateway that moderates, if any."""
+    target = profile_dir / "plugins" / "campo-moderator"
     disc = config.zulip.discussions
-    if not disc.enabled or disc.moderator_url is not None:
-        return
-    if _find_moderator_profile(disc, config.hermes.profiles).id != profile.id:
+    if (
+        not disc.enabled
+        or disc.moderator_url is not None
+        or _find_moderator_profile(disc, config.hermes.profiles).id != profile.id
+    ):
+        if target.is_symlink() or target.is_file():
+            target.unlink()
+        elif target.exists():
+            shutil.rmtree(target)
         return
     shutil.copytree(
         MODERATOR_PLUGIN_DIR,
-        profile_dir / "plugins" / "campo-moderator",
+        target,
         dirs_exist_ok=True,
         ignore=shutil.ignore_patterns("__pycache__"),
     )

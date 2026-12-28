@@ -9,7 +9,7 @@ The owner must approve the first public release.
   successful Zulip JSON response instead of accepting an SSO page.
 - Moderator decisions in discussions now use a tool-free route that a small Campo plugin
   adds to the moderating Hermes profile, so they no longer carry the profile's persona
-  and tool definitions. A test decision went from 18,711 to 2,739 prompt tokens. Run
+  and tool definitions. Run
   `./campo host apply`, then restart that profile's gateway. Until then the moderator
   keeps using the full route and logs a warning.
 - An old provider limit error can't pause an agent again. A pause now needs a reset time

@@ -357,3 +357,48 @@ def test_cut_off_reply_from_the_full_route_uses_the_fallback_decision() -> None:
     assert outcome.fallback_used
     assert "IncompleteRead" in str(outcome.error)
     assert paths == ["/campo/v1/chat/completions", "/v1/chat/completions"]
+
+
+@pytest.mark.parametrize(
+    ("extra_zulip", "expected_owner"),
+    [
+        ("  discussions:\n    enabled: false\n", None),
+        (
+            "  discussions:\n    enabled: true\n"
+            "    moderator_url: http://127.0.0.1:8000/v1\n    streams: [strategy]\n",
+            None,
+        ),
+        (
+            "  discussions:\n    enabled: true\n"
+            "    moderator_model: strong-lead\n    streams: [strategy]\n",
+            "lead",
+        ),
+    ],
+    ids=["disabled", "moderator_url", "moved_profile"],
+)
+def test_rerender_removes_stale_moderator_plugin(
+    tmp_path: Path, extra_zulip: str, expected_owner: str | None
+) -> None:
+    """Disabling, overriding, or moving moderation must delete stale plugin files."""
+    first = load(
+        _write_host_yaml(
+            tmp_path,
+            """  discussions:
+    enabled: true
+    moderator_model: fast-mod
+    streams: [strategy]
+""",
+        )
+    )
+    render_all(first, systemd_dir=tmp_path / "units")
+    arch_plugin = first.state_dir / "hermes" / "arch" / "plugins" / "campo-moderator"
+    assert (arch_plugin / "__init__.py").is_file()
+
+    second = load(_write_host_yaml(tmp_path, extra_zulip))
+    render_all(second, systemd_dir=tmp_path / "units")
+    assert not arch_plugin.exists()
+    if expected_owner is not None:
+        owner_plugin = (
+            second.state_dir / "hermes" / expected_owner / "plugins" / "campo-moderator"
+        )
+        assert (owner_plugin / "__init__.py").is_file()
