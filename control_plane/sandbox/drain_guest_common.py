@@ -268,25 +268,51 @@ def collect_live_runs(
     return live
 
 
-def held_drain(api: Paperclip) -> dict[str, Any] | None:
-    """The drain status while a hold that survives a restart is on."""
+def _drain_status(api: Paperclip) -> dict[str, Any]:
     try:
         status = api.call("/api/instance/task-drain")
     except Exception:  # no confirmed hold: queued runs keep counting
-        return None
-    if isinstance(status, dict) and status.get("draining") and status.get("saved"):
-        return status
-    return None
+        return {}
+    return status if isinstance(status, dict) else {}
 
 
-def has_live_runs(api: Paperclip) -> bool:
+def is_saved_hold(status: dict[str, Any]) -> bool:
+    """Only explicit boolean confirmations protect queued runs."""
+    return status.get("draining") is True and status.get("saved") is True
+
+
+def held_drain(api: Paperclip) -> dict[str, Any] | None:
+    """The drain status while a hold that survives a restart is on."""
+    status = _drain_status(api)
+    return status if is_saved_hold(status) else None
+
+
+def has_live_runs(
+    api: Paperclip, *, require_status: bool = False, require_hold: bool = False
+) -> bool:
     """Whether work is running. Under a confirmed hold queued runs never start.
 
     ``live-runs`` returns at most 50 rows, newest first, so a long queue can
     hide a running one: the drain's own counters must be zero too.
     """
-    status = held_drain(api)
-    live = collect_live_runs(api, held=status is not None)
-    if status is None:
-        return bool(live)
-    return bool(live or status.get("activeRuns") or status.get("pendingWakes"))
+    status = _drain_status(api)
+    if (require_status or require_hold) and (
+        not isinstance(status.get("draining"), bool)
+        or any(
+            type(status.get(key)) is not int for key in ("activeRuns", "pendingWakes")
+        )
+    ):
+        raise DrainError("Could not confirm Paperclip drain status.")
+    held = is_saved_hold(status)
+    if require_hold and not held:
+        raise DrainError("Paperclip lost the saved hold while draining.")
+    live = collect_live_runs(api, held=held)
+    if status.get("activeRuns") or status.get("pendingWakes"):
+        return True
+    if status.get("draining") and not held and live:
+        if all(run.get("status") == "queued" for run in live):
+            raise DrainError(
+                "Queued runs cannot start under an unsaved drain. "
+                "Please end the drain or cancel the listed runs before retrying."
+            )
+    return bool(live)

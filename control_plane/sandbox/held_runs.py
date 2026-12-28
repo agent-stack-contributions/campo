@@ -2,6 +2,7 @@
 
 from typing import Any
 
+from control_plane.sandbox.drain_guest_common import is_saved_hold
 from control_plane.sandbox.services import Api
 
 
@@ -11,6 +12,6 @@ def held_drain(api: Api) -> dict[str, Any] | None:
         status = api.call("/api/instance/task-drain")
     except Exception:  # no confirmed hold: queued runs keep counting
         return None
-    if isinstance(status, dict) and status.get("draining") and status.get("saved"):
+    if isinstance(status, dict) and is_saved_hold(status):
         return status
     return None

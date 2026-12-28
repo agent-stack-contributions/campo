@@ -14,11 +14,15 @@ from control_plane.sandbox.drain_guest_common import (
     DrainError,
     Paperclip,
     has_live_runs,
+    held_drain,
+    is_saved_hold,
 )
 
 DRAIN = "/api/instance/task-drain"
 # The host treats this exit code as "this Paperclip cannot keep a hold".
 NO_HOLD_EXIT = 3
+# Refused before POST: the host must not release an unrelated drain.
+REFUSED_BEFORE_HOLD = 4
 # Two hours is the fallback for a hold that is never sealed: long enough
 # for the drain, Runner retirement and seal/snapshot steps that follow
 # `hold`, but finite, so a command that dies before `seal` (or a
@@ -34,13 +38,18 @@ HOLD_LIMIT_MS = 2 * 60 * 60 * 1000
 TIMER_PASSES = ("campo-delivery-reconcile.service", "campo-delivery-merge.service")
 
 
-def supports_hold(api: Paperclip) -> bool:
+def supports_hold(api: Paperclip, *, for_probe: bool = False) -> bool:
     """Whether this Paperclip keeps a drain across a restart."""
     try:
         status = api.call(DRAIN)
     except Exception:  # an older server, or no answer: never claim a hold
         return False
-    return isinstance(status, dict) and "saved" in status
+    if not isinstance(status, dict):
+        return False
+    # Capability alone cannot protect work under an existing unsaved drain.
+    if for_probe and status.get("draining"):
+        return is_saved_hold(status)
+    return "saved" in status
 
 
 def timer_pass_running() -> bool:
@@ -64,7 +73,7 @@ def timer_pass_running() -> bool:
 def _start(api: Paperclip, ttl: int | None, what: str) -> None:
     api.call(DRAIN, {"ttlMs": ttl})
     status = api.call(DRAIN)
-    if not (status.get("draining") and status.get("saved")):
+    if not isinstance(status, dict) or not is_saved_hold(status):
         raise DrainError(f"Paperclip did not confirm {what}.")
     if ttl is None and status.get("expiresAt") is not None:
         raise DrainError("Paperclip did not remove the hold's time limit.")
@@ -73,6 +82,19 @@ def _start(api: Paperclip, ttl: int | None, what: str) -> None:
 def release(api: Paperclip) -> None:
     api.call(DRAIN, method="DELETE")
     print("New Paperclip runs start again.", flush=True)
+
+
+def _check_unheld(api: Paperclip) -> None:
+    # The idle probe may have deferred to us. Check once without deferring
+    # before allowing Runner retirement on the legacy path.
+    try:
+        busy = has_live_runs(api, require_status=True)
+    except Exception as error:
+        print("Could not check for live Paperclip runs.", flush=True)
+        raise SystemExit(REFUSED_BEFORE_HOLD) from error
+    if busy:
+        print("Paperclip has live runs and no confirmed hold.", flush=True)
+        raise SystemExit(REFUSED_BEFORE_HOLD)
 
 
 def hold(
@@ -84,16 +106,23 @@ def hold(
     the hold before it is reported.
     """
     if not supports_hold(api):
+        if timeout >= 0:
+            _check_unheld(api)
         raise SystemExit(NO_HOLD_EXIT)
     try:
         _start(api, HOLD_LIMIT_MS, "the hold")
         print("New Paperclip runs are held.", flush=True)
-        while timeout >= 0 and (has_live_runs(api) or timer_pass_running()):
+        while timeout >= 0 and (
+            has_live_runs(api, require_hold=True) or timer_pass_running()
+        ):
             remaining = deadline - time.monotonic()
             if remaining <= 0 or timeout == 0:
                 raise DrainError(f"Paperclip did not drain within {timeout} seconds.")
             time.sleep(min(POLL_SECONDS, remaining))
         check_agents()
+        # Readiness takes time, and --force skips the polling loop entirely.
+        if held_drain(api) is None:
+            raise DrainError("Paperclip lost the saved hold during readiness checks.")
     except BaseException:
         try:
             release(api)

@@ -2,11 +2,12 @@
 
 import sys
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
 from control_plane.delivery import merge, reconcile
-from control_plane.sandbox import drain_guest_common, hold_guest
+from control_plane.sandbox import drain_guest_common, held_runs, hold_guest
 
 HOUR_MS = 60 * 60 * 1000
 
@@ -65,6 +66,36 @@ def test_queued_runs_wait_under_the_hold(count):
     hold_guest.hold(server, 60, 60, lambda: None)
 
     assert server.draining
+
+
+class MalformedConfirmation(Server):
+    def call(self, path, body=None, *, method=None):
+        status = super().call(path, body, method=method)
+        if self.draining and body is None and path == hold_guest.DRAIN:
+            status["saved"] = "false"
+        return status
+
+
+def test_unconfirmed_hold_keeps_queued_runs_visible():
+    server = MalformedConfirmation()
+    server.call(hold_guest.DRAIN, {"ttlMs": None})
+    assert held_runs.held_drain(Mock(wraps=server)) is None
+    assert drain_guest_common.held_drain(server) is None
+
+
+def test_force_releases_an_unconfirmed_hold():
+    server = MalformedConfirmation()
+    with pytest.raises(drain_guest_common.DrainError, match="did not confirm"):
+        hold_guest.hold(server, -1, 0, lambda: None)
+    assert server.expires == hold_guest.HOLD_LIMIT_MS
+    assert not server.draining
+
+
+def test_seal_refuses_an_unconfirmed_hold():
+    server = MalformedConfirmation()
+    with pytest.raises(drain_guest_common.DrainError, match="did not confirm"):
+        hold_guest.seal(server)
+    assert server.expires is None
 
 
 def test_a_running_run_hidden_behind_a_long_queue_refuses_and_releases():

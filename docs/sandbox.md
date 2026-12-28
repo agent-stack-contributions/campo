@@ -1100,6 +1100,21 @@ a temporary Lima VM with internet access. The work VM keeps its network settings
 never sends its projects or credentials to the builder. The first update takes longer
 when the cache is empty.
 
+For upgrades and vault, model or package changes, `apply` waits up to 600 seconds for
+runs to finish. Use `--drain-timeout SECONDS` to change the wait or `0` to check once.
+If Paperclip loses a saved hold while Campo waits, Campo refuses the update. On older
+guests that can't keep a hold across a restart, new runs can start after the first
+check. Without a confirmed hold, Campo checks once more before it removes the Runner. If
+work is active or the check fails, Campo refuses the update. Campo also checks before
+shutdown, so the total wait can be about twice the timeout. During an unsaved drain,
+Campo waits for active runs and pending wakes to finish. If all remaining runs have
+`queued` status, Campo refuses the update. End the drain or cancel the listed runs
+yourself. Campo won't cancel them during the check.
+
+`--force` skips the wait, not sign-in, required agent checks or the snapshot. The
+upgrade can interrupt active work. Without a saved hold, queued runs may start during
+the upgrade and repeat after a rollback.
+
 Finish active tasks before updating and wait for the update to finish before starting
 new work. Campo waits for active Paperclip runs, then stops the VM for a
 [Lima disk snapshot](https://lima-vm.io/docs/config/snapshots/). It checks the

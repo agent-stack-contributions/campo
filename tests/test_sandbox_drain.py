@@ -35,7 +35,7 @@ def paperclip():
             assert self.headers["Cookie"] == "session=fixture"
             seen.append(self.path)
             if self.path == "/api/instance/task-drain":
-                result: object = {"draining": False}
+                result: object = {"draining": False, "activeRuns": 0, "pendingWakes": 0}
             elif self.path == "/api/companies":
                 result = [{"id": "first"}, {"id": "second"}]
             elif self.path == "/api/companies/first/live-runs":
@@ -290,6 +290,8 @@ def test_drain_retries_http_429_within_deadline(tmp_path, monkeypatch):
 
         def call(self, path, body=None):
             nonlocal calls
+            if path == "/api/instance/task-drain":
+                return {"draining": False, "activeRuns": 0, "pendingWakes": 0}
             if path == "/api/auth/sign-in/email":
                 calls += 1
                 if calls == 1:
@@ -375,6 +377,10 @@ def test_drain_retry_delay_and_paperclip_http_429(tmp_path, monkeypatch):
 
         def do_GET(self):
             raw = b"[]"
+            if self.path == "/api/instance/task-drain":
+                raw = json.dumps(
+                    {"draining": False, "activeRuns": 0, "pendingWakes": 0}
+                ).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(raw)))
