@@ -27,7 +27,14 @@ REVIEW_CHECKLIST = (
     "4. Reuse before custom code: confirm the pull request names which existing "
     "platform features or open-source libraries were checked, and request "
     "simplification if custom code reimplements an existing capability without "
-    "a documented reason."
+    "a documented reason.\n"
+    "5. Converge without scope creep: list every blocking finding in one pass "
+    "instead of holding issues back across commits. On a re-review, check the "
+    "requested fixes and any regression they introduced; file unrelated or "
+    "pre-existing hardening ideas as follow-up issues instead of blocking merge. "
+    "If the only remaining blocker is external evidence the author cannot run "
+    "here, state it once and ask the lead to arrange it instead of requesting "
+    "changes on unrelated formatting or rebase commits."
 )
 
 
@@ -96,3 +103,165 @@ def remind_reviewers(paperclip: Call, target: Any, task: Head, facts: Facts) -> 
         if target.roster and target.roster.cooling(agent):
             continue
         _ask_again(paperclip, target, task, agent, int(row["id"]))
+
+
+def escalate_review_rounds(  # noqa: PLR0913 -- mirrors reconcile helpers
+    paperclip: Call,
+    target: Any,
+    task: Head,
+    verdict: states.Verdict,
+    rounds: int,
+    *,
+    lead: str,
+    deferred: str,
+) -> str:
+    """Escalate a pull request that reached the change-request round limit."""
+    from control_plane.delivery import board
+
+    if lead:
+        updated = board.assign(paperclip, task.where, lead, busy=target.busy_issues)
+        if updated.get("assigneeAgentId") != lead:
+            return deferred
+    board.comment_once(
+        paperclip,
+        task.where["id"],
+        f"Pull request #{task.number} reached {rounds} distinct change-request "
+        f"rounds (limit {target.max_review_rounds}) at `{task.head}` "
+        f"(latest review `{verdict.review_id}` from `{verdict.login}`). "
+        "Automatic author/reviewer ping-pong is paused. Lead: decide how to "
+        "converge — cut scope, file follow-up issues for non-blocking hardening, "
+        "arrange external operator evidence if needed, or move the pull request "
+        "to draft.",
+        task.stamp("review-rounds"),
+    )
+    return states.REVIEW_ESCALATED
+
+
+def _author_cooling(  # noqa: PLR0913 -- one wait comment's parts
+    paperclip: Call,
+    roster: Any,
+    task: Head,
+    author: str,
+    note: str,
+    mark: str,
+) -> bool:
+    """Hold the head while its author is cooling: the fix is that identity's."""
+    from control_plane.delivery import board
+
+    why = roster.cooling(author) if roster else ""
+    if not why:
+        return False
+    board.comment_once(
+        paperclip,
+        task.where["id"],
+        f"{note}\n\nThe author is not available ({why}). Nobody is woken: the "
+        "fix stays with that identity and resumes when it is available.",
+        task.stamp(mark),
+    )
+    return True
+
+
+def _wake_author(  # noqa: PLR0913 -- shared author wake helper
+    paperclip: Call,
+    task: Head,
+    note: str,
+    result: str,
+    prefix: str,
+    roster: Any = None,
+    busy: frozenset[str] | None = frozenset(),
+    *,
+    waiting: str = "waiting",
+    deferred: str = "deferred",
+) -> str:
+    from control_plane.delivery import board
+
+    author = author_agent(task.pull)
+    if not author:
+        board.comment_once(
+            paperclip, task.where["id"], note, task.stamp(f"{prefix}-human")
+        )
+        return result
+    if _author_cooling(paperclip, roster, task, author, note, f"{prefix}-wait"):
+        return waiting
+    updated = board.assign(paperclip, task.where, author, busy=busy)
+    if updated.get("assigneeAgentId") != author:
+        return deferred
+    board.comment_once(paperclip, task.where["id"], note, task.stamp(prefix))
+    return result
+
+
+def dispatch(  # noqa: PLR0913 -- single route_pull handoff
+    paperclip: Call,
+    target: Any,
+    task: Head,
+    verdict: states.Verdict,
+    facts: Facts,
+    *,
+    review_fn: Any,
+    wake_pending_fn: Any,
+    lead: str,
+    waiting: str,
+    deferred: str,
+) -> tuple[str, tuple[str, ...]]:
+    """Apply the non-draft delivery verdict and return (action, pending_reviewers)."""
+    state = verdict.state
+    pending: tuple[str, ...] = ()
+    if state in (states.NEEDS_REVIEW, states.STALE_APPROVAL):
+        return review_fn(paperclip, target, task), pending
+    if state == states.APPROVED:
+        pending = states.pending_requested_agents(
+            task.pull,
+            facts.reviews,
+            head=task.head,
+            inactive_reviewers=facts.inactive_reviewers,
+        )
+        if pending:
+            return wake_pending_fn(paperclip, target, task, pending), pending
+        return state, pending
+    if state == states.CHANGES_REQUESTED:
+        note = (
+            f"Changes requested on `{task.head}` by review `{verdict.review_id}` from "
+            f"`{verdict.login}`. Push any fixes to the branch: the reviewer then "
+            "reviews the new head."
+        )
+        action = _wake_author(
+            paperclip,
+            task,
+            note,
+            states.CHANGES_REQUESTED,
+            "changes",
+            target.roster,
+            target.busy_issues,
+            waiting=waiting,
+            deferred=deferred,
+        )
+        remind_reviewers(paperclip, target, task, facts)
+        return action, pending
+    if state == states.REVIEW_ESCALATED:
+        rounds = states.change_request_rounds(facts.reviews, states.author(task.pull))
+        return (
+            escalate_review_rounds(
+                paperclip, target, task, verdict, rounds, lead=lead, deferred=deferred
+            ),
+            pending,
+        )
+    if state == states.CHECK_FAILED:
+        note = (
+            f"{verdict.reason} Push the fix: a green check on the new head lets "
+            "delivery continue."
+        )
+        return (
+            _wake_author(
+                paperclip,
+                task,
+                note,
+                states.CHECK_FAILED,
+                "check-failed",
+                target.roster,
+                target.busy_issues,
+                waiting=waiting,
+                deferred=deferred,
+            ),
+            pending,
+        )
+    return state, pending
