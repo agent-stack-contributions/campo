@@ -47,6 +47,7 @@ from control_plane.delivery import (
     landing,
     merge,
     pool,
+    recognition,
     review_tasks,
     routing,
     states,
@@ -229,15 +230,22 @@ def route_pull(
 
 
 def _supersede(paperclip: Call, target: Target, task: heads.Head) -> None:
-    """Close the tracker's open children for other heads.
+    """Close the tracker's open review tasks for other heads.
 
     A head's task is found by its title carrying that head's first twelve
     characters. A collision would spare a task for one run, never close the
     wrong one, and twelve characters of a SHA is far past the point where that
-    can happen by accident.
+    can happen by accident. Ordinary sub-issues under a delivery tracker (such
+    as operator verification tasks) are left alone, matching `board.py`.
     """
     head = task.head
     for child in board.children(paperclip, target, task.where):
+        # Only Campo's own review tasks are superseded on push; closing an
+        # ordinary child with an active review stage fails with HTTP 403.
+        if not (
+            recognition.has_review_title(child) or recognition.is_review_task(child)
+        ):
+            continue
         if child.get("status") in states.DONE or head[:12] in str(
             child.get("title") or ""
         ):

@@ -10,6 +10,7 @@ from tests.test_delivery import (
     NOW,
     OLD,
     OTHER,
+    TARGET,
     FakeGitProvider,
     Paperclip,
     pull,
@@ -110,9 +111,82 @@ def test_change_request_rounds_counts_distinct_independent_commits() -> None:
         _rc("1" * 40, 2),  # duplicate on same commit = still 1 round
         _rc("2" * 40, 3),
         _rc("3" * 40, 4, login=author_login),  # author self-review ignored
-        {**_rc("4" * 40, 5), "dismissed": True},  # dismissed ignored
+        {
+            **_rc("4" * 40, 5),
+            "dismissed": True,
+        },  # Forgejo dismisses on push; still counts
+        review(commit="5" * 40, id=6),  # APPROVED ignored
+        {**_rc("6" * 40, 7), "state": "COMMENT"},  # COMMENT ignored
+        {**_rc("7" * 40, 8), "state": "PENDING"},  # PENDING ignored
     ]
-    assert states.change_request_rounds(revs, author_login) == 2
+    assert states.change_request_rounds(revs, author_login) == 3
+
+
+def test_classify_escalates_with_dismissed_history_and_clears_on_approval() -> None:
+    author = {"login": "pc-" + AGENT.replace("-", "")}
+    policy = states.Policy(reviewer="qa", lead=LEAD, max_review_rounds=4)
+    dismissed_history = [
+        {**_rc("1" * 40, 1), "dismissed": True},
+        {**_rc("2" * 40, 2), "dismissed": True},
+        {**_rc("3" * 40, 3), "dismissed": True},
+    ]
+    escalated = states.classify(
+        pull(user=author), [*dismissed_history, _rc(HEAD, 4)], [], policy, NOW
+    )
+    assert escalated.state == states.REVIEW_ESCALATED
+    assert escalated.assignee == LEAD
+
+    approved = states.classify(
+        pull(user=author),
+        [
+            *dismissed_history,
+            {**_rc("4" * 40, 4), "dismissed": True},
+            review(commit=HEAD, id=5),
+        ],
+        [],
+        policy,
+        NOW,
+    )
+    assert approved.state == states.APPROVED
+
+
+def test_supersede_closes_old_review_task_but_keeps_non_review_child() -> None:
+    desk = Paperclip()
+    assert reconcile.reconcile(
+        FakeGitProvider([pull(head=OLD, user={"login": "human"})], [], []),
+        desk,
+        TARGET,
+        NOW,
+    ) == {f"PR-6@{OLD}": "open"}
+    tracker = desk.one("PR-6")
+    old_review = desk.one(f"PR-6@{OLD}")
+    child = desk(
+        "/api/companies/co/issues",
+        {
+            "title": "Arrange a disposable Lima guest check for PR #6",
+            "description": "Operator check requested by the author.",
+            "projectId": "proj",
+            "parentId": tracker["id"],
+            "status": "in_review",
+            "idempotencyKey": "manual-check-6",
+        },
+    )
+    before = len(desk.sent)
+    assert reconcile.reconcile(
+        FakeGitProvider([pull(head=HEAD, user={"login": "human"})], [], []),
+        desk,
+        TARGET,
+        NOW,
+    ) == {f"PR-6@{HEAD}": "open"}
+    assert desk.one(f"PR-6@{OLD}")["id"] == old_review["id"]
+    assert desk.one(f"PR-6@{OLD}")["status"] == "done"
+    assert desk.issues["manual-check-6"]["status"] == "in_review"
+    child_patches = [
+        path
+        for method, path, _ in desk.sent[before:]
+        if method == "PATCH" and path == f"/api/issues/{child['id']}"
+    ]
+    assert child_patches == []
 
 
 def test_reconcile_escalates_repeated_change_requests_to_lead_once() -> None:
