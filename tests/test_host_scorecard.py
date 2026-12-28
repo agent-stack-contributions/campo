@@ -13,7 +13,7 @@ import pytest
 import yaml
 
 from control_plane.advisory import collect
-from control_plane.host import cli, config, render, scorecard
+from control_plane.host import cli, config, render, scorecard, scorecard_html
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -99,15 +99,19 @@ def test_render_writes_scorecard_timer_and_web_assets(tmp_path: Path) -> None:
     landing = (web_dir / "index.html").read_text(encoding="utf-8")
     assert "https://paperclip.example.com" in landing
     assert "https://chat.example.com" in landing
-    assert 'href="scorecard.html"' in landing
+    assert 'href="scorecard/"' in landing
     assert 'href="scorecard.json"' in landing
 
+    nested = (web_dir / "scorecard/index.html").read_text(encoding="utf-8")
+    assert 'href="../index.html"' in nested
+    assert 'href="../scorecard.json"' in nested
     html_page = (web_dir / "scorecard.html").read_text(encoding="utf-8")
     assert 'href="index.html"' in html_page
     assert 'href="scorecard.json"' in html_page
 
     svc = (unit_dir / "campo-scorecard-team-vm.service").read_text(encoding="utf-8")
     assert "control_plane.host.scorecard" in svc
+    assert f"--snapshot-dir {cfg.state_dir}" in svc
     assert "--company-id co-1" in svc
     assert f"--git-token-file {tmp_path / 'github.token'}" in svc
     assert "EnvironmentFile=-" not in svc
@@ -183,8 +187,9 @@ def test_apply_live_and_doctor_include_scorecard(
     assert results["scorecard"].ok is True
 
 
+@pytest.mark.parametrize("publish", [True, False])
 def test_scorecard_main_runs_collect_with_temp_bundles_and_publishes_all_outputs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, publish: bool
 ) -> None:
     out_dir = tmp_path / "web"
     token_file = tmp_path / "github.token"
@@ -218,6 +223,8 @@ def test_scorecard_main_runs_collect_with_temp_bundles_and_publishes_all_outputs
             ),
             encoding="utf-8",
         )
+        if not publish:
+            return
         (Path(cmd[snap_idx]) / "score-snapshot.json").write_text(
             '{"schema": "campo-scores/1"}\n', encoding="utf-8"
         )
@@ -249,7 +256,8 @@ def test_scorecard_main_runs_collect_with_temp_bundles_and_publishes_all_outputs
     assert "--company-id" in seen_cmd
     assert "--git-token-file" in seen_cmd
     assert not (out_dir / "bundles.json").exists()
-    assert (out_dir / "score-snapshot.json").is_file()
+    assert (out_dir.parent / "score-snapshot.json").is_file() is publish
+    assert (out_dir / "scorecard/index.html").is_file()
     assert (out_dir / "scorecard.txt").is_file()
     assert (out_dir / "scorecard.html").is_file()
     parsed = json.loads((out_dir / "scorecard.json").read_text(encoding="utf-8"))
@@ -413,10 +421,65 @@ def test_refresh_scorecard_args_accepted_by_advisory_collect(
             str(token_file),
         ]
     )
-    snap = json.loads((out_dir / "score-snapshot.json").read_text(encoding="utf-8"))
+    snap = json.loads(
+        (out_dir.parent / "score-snapshot.json").read_text(encoding="utf-8")
+    )
     assert isinstance(snap, dict)
     card = json.loads((out_dir / "scorecard.json").read_text(encoding="utf-8"))
     assert any(r["name"] == "miriam" for r in card["by_identity"])
     assert any(r["name"] == "gpt-5.4" for r in card["by_model"])
     assert "miriam" in (out_dir / "scorecard.html").read_text(encoding="utf-8")
     assert "miriam" in (out_dir / "scorecard.txt").read_text(encoding="utf-8")
+
+    assert (out_dir.parent / "score-snapshot.json").stat().st_mode & 0o777 == 0o600
+    assert "miriam" in (out_dir / "scorecard/index.html").read_text(encoding="utf-8")
+    for path in out_dir.rglob("*"):
+        if path.is_file():
+            text = path.read_text(encoding="utf-8")
+            for private in (
+                "Demo task",
+                "pc_test_key",
+                "ghp_fixture",
+                "ACME-1",
+                agent_id,
+            ):
+                assert private not in text
+            assert not path.name.startswith("score-snapshot")
+
+
+def test_scorecard_omits_links_with_credentials() -> None:
+    page = scorecard_html.render_scorecard_html(
+        {},
+        host_name="vm",
+        paperclip_url="https://user:fixture@example.com",
+        zulip_url="https://chat.example.com/?token=fixture",
+    )
+    assert "fixture" not in page
+
+
+def test_upgrade_adds_directory_index_without_resetting_results(tmp_path: Path) -> None:
+    cfg = config.load(
+        _write_yaml(tmp_path / "host.yml", _host_with_scorecard(tmp_path))
+    )
+    web = scorecard.write_initial_web_assets(cfg)
+    (web / "scorecard/index.html").unlink()
+    legacy = [
+        web / name
+        for name in (
+            "score-snapshot.json",
+            "score-snapshot.lock",
+            "score-snapshot.json.tmp-123",
+        )
+    ]
+    for path in legacy:
+        path.write_text("private", encoding="utf-8")
+    saved = json.dumps(
+        {"as_of": "2026-12-20T12:00:00Z", "by_identity": [], "by_model": []}
+    )
+    (web / "scorecard.json").write_text(saved, encoding="utf-8")
+    scorecard.write_initial_web_assets(cfg)
+    assert not any(path.exists() for path in legacy)
+    assert (web / "scorecard.json").read_text(encoding="utf-8") == saved
+    assert "2026-12-20T12:00:00Z" in (web / "scorecard/index.html").read_text(
+        encoding="utf-8"
+    )

@@ -47,6 +47,7 @@ from control_plane.delivery import (
     landing,
     merge,
     pool,
+    review_tasks,
     routing,
     states,
 )
@@ -171,7 +172,7 @@ def _changes_requested(
     author = heads.author_agent(task.pull)
     note = (
         f"Changes requested on `{head}` by review "
-        f"`{verdict.review_id}` from `{verdict.login}`. Push to the branch: the "
+        f"`{verdict.review_id}` from `{verdict.login}`. Push any fixes to the branch: the "
         "reviewer then reviews the new head."
     )
     if not author:
@@ -299,6 +300,7 @@ def route_pull(
         action = _changes_requested(
             paperclip, task, verdict, target.roster, target.busy_issues
         )
+        review_tasks.remind_reviewers(paperclip, target, task, facts)
     elif state == states.CHECK_FAILED:
         action = _check_failed(
             paperclip, task, verdict, target.roster, target.busy_issues

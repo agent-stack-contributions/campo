@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import html
 import json
 import shlex
 import subprocess
@@ -18,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 from control_plane.advisory.scorecard import aggregate, render_table
 from control_plane.common.constants import CheckResult
 from control_plane.common.yaml_io import atomic_write_text
+from control_plane.host.scorecard_html import render_landing_html, render_scorecard_html
 from control_plane.systemd import ServiceSpec, TimerSpec, render_service, render_timer
 
 if TYPE_CHECKING:
@@ -178,6 +178,8 @@ def scorecard_service_unit(config: HostConfig, repo_root: Path) -> str:
         gp.repository,
         "--output-dir",
         str(out_dir),
+        "--snapshot-dir",
+        str(config.state_dir),
         "--host-name",
         config.name,
         "--public-paperclip-url",
@@ -216,131 +218,17 @@ def scorecard_timer_unit(config: HostConfig) -> str:
     )
 
 
-def _escape(value: object) -> str:
-    return html.escape("-" if value is None else str(value), quote=True)
-
-
-def _render_rows(rows: list[dict[str, Any]]) -> str:
-    if not rows:
-        return '<tr><td colspan="9">No rows yet.</td></tr>'
-    rendered: list[str] = []
-    for row in rows:
-        wilson = row.get("wilson_95")
-        interval = f"[{wilson[0]:.3f}, {wilson[1]:.3f}]" if wilson else "-"
-        rounds = row.get("review_rounds") or {}
-        mean = f"{rounds['mean']:.2f}" if rounds.get("mean") is not None else "-"
-        name = row.get("name") or "[unattributed]"
-        rendered.append(
-            "<tr>"
-            f"<td>{_escape(name)}</td>"
-            f"<td>{_escape(row.get('delivered'))}</td>"
-            f"<td>{_escape(row.get('accepted'))}</td>"
-            f"<td>{_escape(interval)}</td>"
-            f"<td>{_escape(mean)}</td>"
-            f"<td>{_escape(row.get('runs_total'))}</td>"
-            f"<td>{_escape(row.get('failure_or_timeout_rate'))}</td>"
-            f"<td>{_escape(row.get('marginal_cost_usd'))}</td>"
-            f"<td>{_escape(row.get('cost_per_accepted_usd'))}</td>"
-            "</tr>"
-        )
-    return "\n".join(rendered)
-
-
-def _safe_href(url: str) -> str:
-    cleaned = url.strip()
-    if cleaned.startswith(("https://", "http://", "/")):
-        return html.escape(cleaned, quote=True)
-    return ""
-
-
-def render_scorecard_html(
-    scorecard: dict[str, Any],
-    *,
-    host_name: str,
-    paperclip_url: str = "",
-    zulip_url: str = "",
-) -> str:
-    """Render a self-contained, escaped HTML quality and marginal-cost scorecard."""
-    nav_links = [
-        '<a href="index.html">Home</a>',
-        '<a href="scorecard.json">JSON</a>',
-    ]
-    safe_pc = _safe_href(paperclip_url)
-    if safe_pc:
-        nav_links.append(f'<a href="{safe_pc}">Paperclip</a>')
-    safe_z = _safe_href(zulip_url)
-    if safe_z:
-        nav_links.append(f'<a href="{safe_z}">Zulip</a>')
-    header = (
-        "<tr><th>Group</th><th>Delivered</th><th>Accepted</th><th>Wilson 95%</th>"
-        "<th>Mean rounds</th><th>Runs</th><th>Fail/timeout</th>"
-        "<th>Marginal USD</th><th>USD/accepted</th></tr>"
-    )
-    as_of = _escape(scorecard.get("as_of") or "pending")
-    title = _escape(host_name)
-    return f"""<!doctype html>
-<html lang="en">
-<head><meta charset="utf-8"><title>Campo Scorecard - {title}</title><style>
-body {{ font-family: system-ui, sans-serif; max-width: 960px; margin: 2rem auto; padding: 0 1rem; color: #1f2937; }}
-nav a {{ margin-right: 1rem; color: #2563eb; }}
-table {{ border-collapse: collapse; width: 100%; margin: 1rem 0 2rem; }}
-th, td {{ border: 1px solid #d1d5db; padding: 0.45rem 0.6rem; text-align: left; font-size: 0.92rem; }}
-th {{ background: #f3f4f6; }}
-</style></head>
-<body>
-<nav>{" | ".join(nav_links)}</nav>
-<h1>Campo Scorecard ({title})</h1>
-<p>Snapshot time: <code>{as_of}</code></p>
-<h2>By identity</h2>
-<table><thead>{header}</thead><tbody>{_render_rows(scorecard.get("by_identity") or [])}</tbody></table>
-<h2>By model</h2>
-<table><thead>{header}</thead><tbody>{_render_rows(scorecard.get("by_model") or [])}</tbody></table>
-</body>
-</html>
-"""
-
-
-def render_landing_html(config: HostConfig) -> str:
-    """Render a minimal landing page linking host apps and scorecard outputs."""
-    items: list[str] = []
-    safe_pc = _safe_href(config.paperclip.public_url)
-    if safe_pc:
-        items.append(f'<li><a href="{safe_pc}">Paperclip</a></li>')
-    if config.zulip.enabled:
-        safe_z = _safe_href(config.zulip.url)
-        if safe_z:
-            items.append(f'<li><a href="{safe_z}">Zulip</a></li>')
-    if config.scorecard.enabled:
-        items.append(
-            '<li><a href="scorecard.html">Quality &amp; Cost Scorecard</a></li>'
-        )
-        items.append('<li><a href="scorecard.json">Scorecard JSON</a></li>')
-    title = _escape(config.name)
-    return f"""<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<title>Campo - {title}</title>
-<style>
-body {{ font-family: system-ui, sans-serif; max-width: 640px; margin: 2rem auto; padding: 0 1rem; color: #1f2937; }}
-a {{ color: #2563eb; }}
-li {{ margin: 0.5rem 0; }}
-</style>
-</head>
-<body>
-<h1>Campo ({title})</h1>
-<ul>
-{"".join(items)}
-</ul>
-</body>
-</html>
-"""
-
-
 def write_initial_web_assets(config: HostConfig) -> Path:
     """Write `index.html` and placeholder scorecard files when absent."""
     out_dir = scorecard_output_dir(config)
     out_dir.mkdir(parents=True, exist_ok=True)
+    # Older installs published private files beside the public pages.
+    for path in (
+        out_dir / "score-snapshot.json",
+        out_dir / "score-snapshot.lock",
+        *out_dir.glob("score-snapshot.json.tmp-*"),
+    ):
+        path.unlink(missing_ok=True)
     atomic_write_text(out_dir / "index.html", render_landing_html(config), mode=0o644)
     score_json = out_dir / "scorecard.json"
     if not score_json.exists():
@@ -354,16 +242,14 @@ def write_initial_web_assets(config: HostConfig) -> Path:
             score_json, json.dumps(empty, indent=2, sort_keys=True) + "\n", mode=0o644
         )
         atomic_write_text(out_dir / "scorecard.txt", "No scorecard rows.\n", mode=0o644)
-        atomic_write_text(
-            out_dir / "scorecard.html",
-            render_scorecard_html(
-                empty,
-                host_name=config.name,
-                paperclip_url=config.paperclip.public_url,
-                zulip_url=config.zulip.url if config.zulip.enabled else "",
-            ),
-            mode=0o644,
-        )
+    # Refresh both HTML paths on upgrade without resetting the last collection.
+    _write_pages(
+        out_dir,
+        json.loads(score_json.read_text(encoding="utf-8")),
+        host_name=config.name,
+        paperclip_url=config.paperclip.public_url,
+        zulip_url=config.zulip.url if config.zulip.enabled else "",
+    )
     return out_dir
 
 
@@ -385,21 +271,30 @@ def write_scorecard_outputs(
     atomic_write_text(
         output_dir / "scorecard.txt", render_table(scorecard) + "\n", mode=0o644
     )
-    atomic_write_text(
-        output_dir / "scorecard.html",
-        render_scorecard_html(
-            scorecard,
-            host_name=host_name,
-            paperclip_url=paperclip_url,
-            zulip_url=zulip_url,
-        ),
-        mode=0o644,
+    _write_pages(
+        output_dir,
+        scorecard,
+        host_name=host_name,
+        paperclip_url=paperclip_url,
+        zulip_url=zulip_url,
     )
+
+
+def _write_pages(directory: Path, scorecard: dict[str, Any], **links: str) -> None:
+    # Static servers resolve /scorecard via a directory index. Keep old bookmarks.
+    for path in (Path("scorecard.html"), Path("scorecard/index.html")):
+        page = render_scorecard_html(scorecard, nested=len(path.parts) > 1, **links)
+        atomic_write_text(directory / path, page, mode=0o644)
 
 
 def refresh_scorecard(args: argparse.Namespace) -> dict[str, Any]:
     """Run `control_plane.advisory.collect` and write JSON/TXT/HTML outputs."""
     out_dir: Path = args.output_dir
+    snapshot_dir: Path = args.snapshot_dir or out_dir.parent
+    if snapshot_dir.resolve().is_relative_to(out_dir.resolve()):
+        raise ValueError(
+            "Keep the private snapshot outside the scorecard web directory"
+        )
     out_dir.mkdir(parents=True, exist_ok=True)
     as_of = datetime.now(UTC)
     # Keep raw trace bundles in a private temp dir so serving `out_dir` never
@@ -423,7 +318,7 @@ def refresh_scorecard(args: argparse.Namespace) -> dict[str, Any]:
             "--out",
             str(bundles_path),
             "--publish-scores",
-            str(out_dir),
+            tmp,
             "--as-of",
             as_of.isoformat(),
             "--format",
@@ -435,7 +330,15 @@ def refresh_scorecard(args: argparse.Namespace) -> dict[str, Any]:
         bundles = json.loads(
             bundles_path.read_text(encoding="utf-8"), parse_float=Decimal
         )
-    scorecard = aggregate(bundles, as_of=as_of)
+        scorecard = aggregate(bundles, as_of=as_of)
+        # Only for manual inspection. The router reads its own copy in delivery/.
+        snapshot = Path(tmp) / "score-snapshot.json"
+        if snapshot.is_file():
+            atomic_write_text(
+                snapshot_dir / snapshot.name,
+                snapshot.read_text(encoding="utf-8"),
+                mode=0o600,
+            )
     write_scorecard_outputs(
         out_dir,
         scorecard,
@@ -487,6 +390,12 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--git-url", required=True)
     parser.add_argument("--repository", required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument(
+        "--snapshot-dir",
+        type=Path,
+        help="Private directory outside --output-dir (default: its parent). "
+        "The run stops with an error if this is the web directory or inside it.",
+    )
     parser.add_argument("--host-name", required=True)
     parser.add_argument("--public-paperclip-url", default="")
     parser.add_argument("--public-zulip-url", default="")
