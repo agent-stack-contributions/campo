@@ -115,6 +115,51 @@ def test_delivery_auto_enables_and_disabled_ignores_empty_placeholders(
     assert cfg_no_proj.delivery.enabled is False
 
 
+@pytest.mark.parametrize("opt_out", [False, True])
+def test_fresh_apply_starts_the_default_review_timer_unless_opted_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, opt_out: bool
+) -> None:
+    raw = _base_host(tmp_path, with_token_file=True)
+    if opt_out:
+        raw["delivery"] = {"enabled": False}
+    cfg = config.load(_write_yaml(tmp_path / "host.yml", raw))
+    units = tmp_path / "units"
+    rendered = render.render_all(cfg, systemd_dir=units, repo_root=REPO_ROOT)
+    commands: list[list[str]] = []
+
+    def record(argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        commands.append(argv)
+        return subprocess.CompletedProcess(argv, 0, stdout="Linger=no\n", stderr="")
+
+    monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(subprocess, "run", record)
+    cli._apply_live(cfg, rendered)  # pylint: disable=protected-access
+
+    timer = units / "campo-delivery-team-vm.timer"
+    service = units / "campo-delivery-team-vm.service"
+    routing = delivery.default_routing_path(cfg)
+    starts = [
+        cmd[-1]
+        for cmd in commands
+        if "enable" in cmd and cmd[-1].startswith("campo-delivery-")
+    ]
+    assert not any("enable-linger" in cmd for cmd in commands)
+    if opt_out:
+        assert not starts
+        assert not any(path.exists() for path in (timer, service, routing))
+        return
+
+    assert starts == [timer.name]
+    assert ["/usr/bin/systemctl", "--user", "enable", "--now", timer.name] in commands
+    lines = timer.read_text(encoding="utf-8").splitlines()
+    assert "OnUnitActiveSec=2min" in lines
+    assert f"Unit={service.name}" in lines
+    command = service.read_text(encoding="utf-8")
+    assert "--reviewer-pool reviewer" in command
+    assert f"--routing {routing}" in command
+    assert reconcile.load_routing(str(routing))["enabled"] is True
+
+
 def test_render_generates_valid_routing_and_works_with_pool_and_router(
     tmp_path: Path,
 ) -> None:
