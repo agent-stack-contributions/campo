@@ -4,6 +4,14 @@
 
 The owner must approve the first public release.
 
+- `campo host doctor` now checks Zulip directly using `zulip.internal_url` or, if unset,
+  `zulip.discussions.zulip_api_url`. It sends the public `Host` and requires a
+  successful Zulip JSON response instead of accepting an SSO page.
+- Moderator decisions in discussions now use a tool-free route that a small Campo plugin
+  adds to the moderating Hermes profile, so they no longer carry the profile's persona
+  and tool definitions. A test decision went from 18,711 to 2,739 prompt tokens. Run
+  `./campo host apply`, then restart that profile's gateway. Until then the moderator
+  keeps using the full route and logs a warning.
 - An old provider limit error can't pause an agent again. A pause now needs a reset time
   that's still ahead. Campo dates the error from the failed run and saves that time as
   `campoLimitFailedAt` when it pauses. It clears the error of an agent whose limit has

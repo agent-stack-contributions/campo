@@ -9,9 +9,11 @@ import threading
 import urllib.error
 import urllib.request
 import urllib.response
+from dataclasses import replace
 from email.message import Message
 from pathlib import Path
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 import yaml
@@ -97,18 +99,115 @@ def test_internal_url_used_by_setup_plan_and_doctor(
     zulip_paperclip.sync_zulip_endpoints(cfg, fake_call)
     assert seen_site_urls == ["https://zulip.internal.local"]
 
-    probed: list[str] = []
-    monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
-    monkeypatch.setattr(cli, "_tcp_open", lambda _host, _port: True)
-
-    def _fake_probe(url: str) -> tuple[bool, str]:
-        probed.append(url)
-        return True, "HTTP 200"
-
-    monkeypatch.setattr(cli, "_http_health", _fake_probe)
+    probe = MagicMock(return_value=(True, "HTTP 200"))
+    monkeypatch.setattr(cli, "zulip_server_health", probe)
+    monkeypatch.setattr(cli, "_http_health", lambda _url: (True, "HTTP 200"))
     results = {r.component: r for r in cli.run_doctor(cfg)}
     assert results["zulip"].ok is True
-    assert "https://zulip.internal.local/api/v1/server_settings" in probed
+    probe.assert_called_once_with(
+        "https://zulip.internal.local/api/v1/server_settings",
+        timeout=cli.PROBE_TIMEOUT_SECONDS,
+        public_url=cfg.zulip.url,
+    )
+
+
+@pytest.mark.parametrize(
+    ("internal", "api", "expected_host"),
+    [
+        ("https://internal.local", "http://127.0.0.1:8080", "chat.example.com"),
+        (None, "http://127.0.0.1:8080", "chat.example.com"),
+        (None, "https://chat.example.com", None),
+    ],
+)
+def test_doctor_direct_origin(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    internal: str | None,
+    api: str,
+    expected_host: str | None,
+) -> None:
+    raw = _zulip_raw(tmp_path, internal_url=internal)
+    cfg = config.load(_write_yaml(tmp_path / "direct.yml", raw))
+    monkeypatch.setattr(cli, "_http_health", lambda _url: (True, "HTTP 200"))
+    discussions = replace(cfg.zulip.discussions, enabled=True, zulip_api_url=api)
+    cfg = replace(cfg, zulip=replace(cfg.zulip, discussions=discussions))
+    monkeypatch.setattr(cli, "doctor_discussions", lambda _cfg: [])
+    opener = MagicMock()
+    response = opener.open.return_value.__enter__.return_value
+    response.status = 200
+    response.read.return_value = b'{"result":"success"}'
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *_args: opener)
+    results = {r.component: r for r in cli.run_doctor(cfg)}
+    assert results["zulip"].ok
+    opener.open.assert_called_once()
+    request = opener.open.call_args.args[0]
+    assert request.full_url == f"{internal or api}/api/v1/server_settings"
+    assert request.get_header("Host") == expected_host
+
+
+@pytest.mark.parametrize("settings", [{"enabled": False}, {}], ids=["off", "omitted"])
+def test_doctor_direct_origin_from_disabled_discussions_yaml(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, settings: dict[str, bool]
+) -> None:
+    # Regression: the disabled path used to return early and drop
+    # zulip_api_url, so doctor fell back to the SSO-gated public URL.
+    raw = _zulip_raw(tmp_path)
+    raw["zulip"]["discussions"] = {
+        **settings,
+        "zulip_api_url": "http://127.0.0.1:8080/",
+    }
+    cfg = config.load(_write_yaml(tmp_path / "disabled.yml", raw))
+    assert cfg.zulip.discussions.enabled is False
+    assert cfg.zulip.discussions.zulip_api_url == "http://127.0.0.1:8080"
+    assert zulip_health.resolve_doctor_origin(cfg.zulip) == (
+        "http://127.0.0.1:8080",
+        True,
+    )
+    monkeypatch.setattr(cli, "_http_health", lambda _url: (True, "HTTP 200"))
+    opener = MagicMock()
+    response = opener.open.return_value.__enter__.return_value
+    response.status = 200
+    response.read.return_value = b'{"result":"success"}'
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *_args: opener)
+    results = {r.component: r for r in cli.run_doctor(cfg)}
+    assert results["zulip"].ok
+    request = opener.open.call_args.args[0]
+    assert request.full_url == "http://127.0.0.1:8080/api/v1/server_settings"
+    assert request.get_header("Host") == "chat.example.com"
+
+
+@pytest.mark.parametrize("field", ["url", "internal_url", "discussions.zulip_api_url"])
+@pytest.mark.parametrize(
+    "address",
+    [
+        "ftp://bad",
+        "http://[::1",
+        "http://:80",
+        "http://localhost:65536",
+        "http://localhost#test",
+        "http://localhost?test",
+        "http://localhost/caf\u00e9",
+        "https://sample-user@localhost",
+        "https://sample-user:sample-pass@localhost",
+    ],
+)
+def test_load_rejects_invalid_zulip_address(
+    tmp_path: Path, field: str, address: str
+) -> None:
+    raw = _zulip_raw(tmp_path, internal_url="http://127.0.0.1:8080")
+    zulip = raw["zulip"]
+    zulip["discussions"] = {"enabled": False}
+    if field == "discussions.zulip_api_url":
+        zulip["discussions"]["zulip_api_url"] = address
+    else:
+        zulip[field] = address
+    with pytest.raises(ValueError, match=r"^zulip\.") as error:
+        config.load(_write_yaml(tmp_path / "bad-address.yml", raw))
+    message = str(error.value)
+    assert message.startswith(f"zulip.{field} ")
+    assert address not in message
+    assert "sample-user" not in message
+    assert "sample-pass" not in message
 
 
 def test_sso_probe_detects_302_and_403_and_rejects_waf_and_html(
@@ -196,37 +295,38 @@ def test_sso_probe_detects_302_and_403_and_rejects_waf_and_html(
     assert ok_json is True
 
 
-def test_no_redirect_handler_stops_real_302_and_rejects_plain_http() -> None:
-    hits = 0
-
-    class _Handler(http.server.BaseHTTPRequestHandler):
+def test_doctor_survives_short_zulip_response(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self) -> None:
-            nonlocal hits
-            hits += 1
-            self.send_response(302)
-            self.send_header(
-                "Location", "https://team.cloudflareaccess.com/cdn-cgi/access/login"
-            )
+            self.send_response(200)
+            self.send_header("Content-Length", "11")
             self.end_headers()
+            self.wfile.write(b"{")
 
-        def log_message(self, _format: str, *_args: Any) -> None:
-            return None
-
-    server = http.server.HTTPServer(("127.0.0.1", 0), _Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        port = server.server_address[1]
-        ok, detail = zulip_health.zulip_server_health(
-            f"http://127.0.0.1:{port}/api/v1/server_settings"
-        )
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=2)
-    assert hits == 1
-    assert ok is False
-    assert "HTTP 302" in detail
+    with http.server.HTTPServer(("127.0.0.1", 0), Handler) as server:
+        origin = f"http://127.0.0.1:{server.server_port}"
+        raw = _zulip_raw(tmp_path)
+        raw["zulip"]["discussions"] = {"enabled": False, "zulip_api_url": origin}
+        cfg = config.load(_write_yaml(tmp_path / "short.yml", raw))
+        monkeypatch.setattr(cli, "_http_health", lambda _url: (True, "HTTP 200"))
+        monkeypatch.setenv("no_proxy", "127.0.0.1")
+        probe = MagicMock(wraps=zulip_health.zulip_server_health)
+        monkeypatch.setattr(cli, "zulip_server_health", probe)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            results = {r.component: r for r in cli.run_doctor(cfg)}
+        finally:
+            server.shutdown()
+            thread.join()
+    probe.assert_called_once()
+    assert probe.call_args.args[0] == f"{origin}/api/v1/server_settings"
+    assert not results["zulip"].ok
+    assert "IncompleteRead" in results["zulip"].detail
+    assert results["paperclip"].ok
+    assert "hermes:lead" in results
 
 
 @pytest.mark.parametrize(

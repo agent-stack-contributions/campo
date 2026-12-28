@@ -14,6 +14,7 @@ from control_plane.chat.zulip import (
     render_zulip_env,
 )
 from control_plane.host.discussions import DiscussionsConfig, parse_discussions_config
+from control_plane.host.zulip_urls import parse_http_url
 
 ZULIP_INGRESS_MODES = ("paperclip", "hermes")
 
@@ -178,10 +179,7 @@ def _int_range(value: Any, min_val: int, max_val: int, label: str) -> int:
 
 
 def _http_url(value: Any, label: str) -> str:
-    url = _single_line(value, label).rstrip("/")
-    if not url.startswith(("http://", "https://")):
-        raise ValueError(f"{label} must start with http:// or https://")
-    return url
+    return parse_http_url(_single_line(value, label), label)
 
 
 def _opt_field(

@@ -236,6 +236,13 @@ zulip:
   dm_policy: allowlist
 ```
 
+For the Zulip server check, `campo host doctor` tries `zulip.internal_url` first, then
+`zulip.discussions.zulip_api_url` if set, even when you turn off discussions. It uses
+the first configured address, sends the public `Host` if the host or port differs, and
+requires HTTP 200 with JSON `result: "success"`. A redirect or failure stops the check
+without a retry at the public address. With neither address set, doctor uses `zulip.url`
+and accepts recognized SSO challenges for Paperclip ingress.
+
 Add `zulip: { email: <bot-email>, env_file: <host-zulip-env> }` under each participating
 entry in `hermes.profiles`. Under `ingress: paperclip`, each profile keeps
 `ZULIP_API_KEY=...` in its own `0600` `zulip.env_file`, separate from the Hermes runtime
@@ -316,13 +323,21 @@ Each discussion runs a parallel blind opening round first, then sequential turns
 controlled by a swappable moderator service (a `models:` key already assigned to a
 Hermes profile, or `moderator_profile`, or an external OpenAI-compatible address via
 `moderator_url`, which accepts either a base address such as `http://127.0.0.1:8645` or
-a `/v1` address such as `http://127.0.0.1:8000/v1`). Routine turn picks stay private to
-the next speaker; visible `[Moderator]` notes appear when opening, challenging premature
-agreement, pivoting, requesting research, or closing. Linked human operators can reply
-`pause`, `stop`, or `wrap up` at any time. Every discussion ends with a four-section
-synthesis covering the agreed direction, dissenting views, untested hypotheses, and the
-cheapest next test, and posts that summary to the linked Paperclip task when you pass
-`issue=`.
+a `/v1` address such as `http://127.0.0.1:8000/v1`).
+
+For a Hermes moderator, `./campo host apply` adds the `campo-moderator` plugin to that
+profile. The plugin serves a route that sends the moderator prompt and the discussion
+snapshot to the profile's model, without its persona or tools. The model credential
+stays in the profile. Restart that profile's gateway after the first apply. Until the
+route exists, the moderator uses the full Hermes route, which uses more tokens, and logs
+a warning.
+
+Routine turn picks stay private to the next speaker; visible `[Moderator]` notes appear
+when opening, challenging premature agreement, pivoting, requesting research, or
+closing. Linked human operators can reply `pause`, `stop`, or `wrap up` at any time.
+Every discussion ends with a four-section synthesis covering the agreed direction,
+dissenting views, untested hypotheses, and the cheapest next test, and posts that
+summary to the linked Paperclip task when you pass `issue=`.
 
 Campo writes logged moderator decisions to `turns.jsonl` under
 `<state_dir>/discussions/<id>/` so you can compare alternative models offline with
