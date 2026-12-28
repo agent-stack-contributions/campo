@@ -106,3 +106,46 @@ for (const url of ["http://api/", "http://api/api/"]) {
     assert.equal(JSON.parse(reply.content[0].text).url, "http://api/api/issues/CAM-1");
   });
 }
+
+test("launcher enforces a process-bound PAPERCLIP_RUN_ID", async (t) => {
+  const boundRun = randomUUID();
+  const otherRun = randomUUID();
+  const api = createServer(async (req, res) => {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    const { body } = JSON.parse(raw);
+    const createdByRunId = req.headers["x-paperclip-run-id"];
+    res.end(JSON.stringify({ body, createdByRunId }));
+  });
+  await new Promise((resolve) => api.listen(0, "127.0.0.1", resolve));
+  t.after(() => api.close());
+  const client = new Client({ name: "test", version: "1" });
+  await client.connect(
+    new StdioClientTransport({
+      command: process.execPath,
+      args: [launcher, JSON.stringify(modes)],
+      env: {
+        PATH: `${bin}:${process.env.PATH}`,
+        PAPERCLIP_API_KEY: "sample-profile",
+        PAPERCLIP_API_URL: `http://127.0.0.1:${api.address().port}/api`,
+        PAPERCLIP_RUN_ID: boundRun,
+      },
+    }),
+  );
+  t.after(() => client.close());
+  const ok = await client.callTool({
+    name: "paperclipAddComment",
+    arguments: { issueId: "CAM-1", body: "match", runId: boundRun },
+  });
+  assert.equal(ok.isError, undefined);
+  assert.deepEqual(JSON.parse(ok.content[0].text), {
+    body: "match",
+    createdByRunId: boundRun,
+  });
+  const mismatch = await client.callTool({
+    name: "paperclipAddComment",
+    arguments: { issueId: "CAM-1", body: "mismatch", runId: otherRun },
+  });
+  assert.equal(mismatch.isError, true);
+  assert.match(mismatch.content[0].text, /conflicts with the process-bound run/);
+});
