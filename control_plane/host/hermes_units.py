@@ -42,10 +42,9 @@ def paperclip_api_url(paperclip: PaperclipConfig, runtime: str) -> str:
 def hermes_profile_config(
     profile: HermesProfile,
     *,
+    profile_dir: Path,
     skills_dir: str | None = None,
-    paperclip: PaperclipConfig | None = None,
-    runtime: str = "host",
-    zulip_ingress: str = "paperclip",
+    config: HostConfig,
 ) -> dict[str, Any]:
     """Minimal Hermes config.yaml keeping Hermes defaults and explicit model binding."""
     model: dict[str, Any] = {
@@ -65,12 +64,13 @@ def hermes_profile_config(
         cfg["skills"] = {"external_dirs": [skills_dir]}
     mcp_servers = render_mcp_servers(profile.mcp_servers) if profile.mcp_servers else {}
     if profile.paperclip is not None and profile.paperclip.mcp_enabled:
-        effective_paperclip = paperclip or PaperclipConfig()
+        runtime = config.hermes.runtime
         mcp_servers["paperclip"] = render_paperclip_mcp_entry(
-            paperclip_api_url(effective_paperclip, runtime),
-            effective_paperclip,
+            paperclip_api_url(config.paperclip, runtime),
+            config.paperclip,
             profile.paperclip,
             profile.role,
+            (profile_dir if runtime == "host" else Path("/opt/data")) / "paperclip.mjs",
         )
     if mcp_servers:
         # Depends on Hermes `mcp_servers` and `tools` filtering support
@@ -82,7 +82,7 @@ def hermes_profile_config(
     if (
         profile.zulip is not None
         and profile.zulip.enabled
-        and zulip_ingress == "hermes"
+        and config.zulip.ingress == "hermes"
     ):
         apply_zulip_config(cfg)
     return cfg

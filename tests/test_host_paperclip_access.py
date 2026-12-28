@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -154,6 +156,22 @@ def test_validation_rejects_inline_secrets_shells_and_mcp_collisions(
     assert loaded.paperclip.project_id == "project-1"
 
 
+def _check_launcher(lead_pc: dict[str, Any], state: Path, runtime: str) -> None:
+    assert lead_pc["command"] == "node"
+    launcher = state / "hermes/lead/paperclip.mjs"
+    assert (
+        launcher.read_bytes()
+        == (REPO_ROOT / "components/agent-runtime/hermes/paperclip.mjs").read_bytes()
+    )
+    assert lead_pc["args"][0] == (
+        str(launcher) if runtime == "host" else "/opt/data/paperclip.mjs"
+    )
+    modes = json.loads(lead_pc["args"][1])
+    assert set(modes) == set(lead_pc["tools"]["include"])
+    assert modes["paperclipAddComment"] == modes["paperclipUpdateIssue"] == "write"
+    assert modes["paperclipGetIssue"] == modes["paperclipListIssueApprovals"] == "read"
+
+
 @pytest.mark.parametrize("runtime", ["host", "container"])
 def test_render_wires_role_scoped_paperclip_mcp_and_env(
     tmp_path: Path, runtime: str
@@ -180,7 +198,7 @@ def test_render_wires_role_scoped_paperclip_mcp_and_env(
         "http://127.0.0.1:3100" if runtime == "host" else "http://paperclip:3100"
     )
     lead_pc = lead_cfg["mcp_servers"]["paperclip"]
-    assert lead_pc["command"] == "paperclip-mcp-server"
+    _check_launcher(lead_pc, state, runtime)
     assert lead_pc["env"] == {
         "PAPERCLIP_API_URL": expected_url,
         "PAPERCLIP_API_KEY": "${PAPERCLIP_API_KEY}",
@@ -229,6 +247,17 @@ def test_render_wires_role_scoped_paperclip_mcp_and_env(
     assert "runId" in skill
     assert "X-Paperclip-Run-Id" in skill
     assert "HTTP 403" in skill
+    command = skill.split("- Set `", 1)[1].split("`", 1)[0]
+    for url in ("http://api/", "http://api/api/"):
+        result = subprocess.run(  # noqa: S603 - execute the generated skill example
+            ["/bin/sh", "-c", command + '; printf %s "$api"'],
+            env={"PAPERCLIP_API_URL": url},
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert result.stdout == "http://api/api"
+    assert "GET $api/issues/{issueId}" in skill
 
 
 def test_doctor_and_plan_report_paperclip_mcp_state(

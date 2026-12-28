@@ -39,6 +39,8 @@ def worker(identity: str) -> tuple[str, str, str]:
 
 def run(request: dict[str, Any]) -> str:
     """Run one worker operation under the worker's own user id."""
+    # Docker exec starts outside the gateway turn. The relay probe reads
+    # comments rather than borrowing a run ID from the host.
     cid, uid, profile = worker(request["identity"])
     return docker(
         "exec",

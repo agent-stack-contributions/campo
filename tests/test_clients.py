@@ -389,7 +389,8 @@ def test_forge_pages_forwards_custom_ca_over_https(tmp_path, serve):
         forge.Repository(untrusted, "campo-team", "demo", "sync").pages("/pulls")
 
 
-def test_paperclip_owner_keeps_cookies_and_refuses_redirects(monkeypatch):
+@pytest.mark.parametrize("suffix", ["", "/api/"])
+def test_paperclip_owner_keeps_cookies_and_refuses_redirects(monkeypatch, suffix):
     seen: list[tuple[str, str, str | None]] = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -428,7 +429,7 @@ def test_paperclip_owner_keeps_cookies_and_refuses_redirects(monkeypatch):
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     try:
         origin = f"http://127.0.0.1:{httpd.server_port}"
-        monkeypatch.setenv("PAPERCLIP_API_URL", origin)
+        monkeypatch.setenv("PAPERCLIP_API_URL", origin + suffix)
         monkeypatch.setenv("PAPERCLIP_OWNER_EMAIL", "owner@example.test")
         monkeypatch.setenv("PAPERCLIP_OWNER_PASSWORD", "pw")
         call = paperclip_from_env()

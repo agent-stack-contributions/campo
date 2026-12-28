@@ -23,7 +23,8 @@ from importlib import import_module
 from pathlib import Path
 from typing import Any
 
-from qualification.data_science import probes
+if __package__:
+    from qualification.data_science import probes
 
 INPUTS = Path("/opt/files/inputs")
 ARTIFACTS = Path("/data/artifacts")
