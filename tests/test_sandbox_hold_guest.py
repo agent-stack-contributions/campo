@@ -2,11 +2,12 @@
 
 import sys
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
 from control_plane.delivery import merge, reconcile
-from control_plane.sandbox import drain_guest_common, hold_guest
+from control_plane.sandbox import drain_guest_common, held_runs, hold_guest
 
 HOUR_MS = 60 * 60 * 1000
 
@@ -65,6 +66,36 @@ def test_queued_runs_wait_under_the_hold(count):
     hold_guest.hold(server, 60, 60, lambda: None)
 
     assert server.draining
+
+
+class MalformedConfirmation(Server):
+    def call(self, path, body=None, *, method=None):
+        status = super().call(path, body, method=method)
+        if self.draining and body is None and path == hold_guest.DRAIN:
+            status["saved"] = "false"
+        return status
+
+
+def test_unconfirmed_hold_keeps_queued_runs_visible():
+    server = MalformedConfirmation()
+    server.call(hold_guest.DRAIN, {"ttlMs": None})
+    assert held_runs.held_drain(Mock(wraps=server)) is None
+    assert drain_guest_common.held_drain(server) is None
+
+
+def test_force_releases_an_unconfirmed_hold():
+    server = MalformedConfirmation()
+    with pytest.raises(drain_guest_common.DrainError, match="did not confirm"):
+        hold_guest.hold(server, -1, 0, lambda: None)
+    assert server.expires == hold_guest.HOLD_LIMIT_MS
+    assert not server.draining
+
+
+def test_seal_refuses_an_unconfirmed_hold():
+    server = MalformedConfirmation()
+    with pytest.raises(drain_guest_common.DrainError, match="did not confirm"):
+        hold_guest.seal(server)
+    assert server.expires is None
 
 
 def test_a_running_run_hidden_behind_a_long_queue_refuses_and_releases():
@@ -171,3 +202,129 @@ def test_delivery_passes_work_again_after_release(monkeypatch):
     merge.main()
 
     assert paperclip.calls == [hold_guest.DRAIN]
+
+
+def test_hold_nonzero_timeout_enforces_deadline(monkeypatch):
+    from typing import Any
+
+    from control_plane.sandbox.drain_guest_common import DrainError
+
+    clock = {"now": 0.0}
+    monkeypatch.setattr(
+        hold_guest,
+        "time",
+        SimpleNamespace(
+            monotonic=lambda: clock["now"],
+            sleep=lambda s: clock.__setitem__("now", clock["now"] + s),
+        ),
+    )
+    monkeypatch.setattr(hold_guest, "timer_pass_running", lambda: False)
+
+    class DeadlineServer:
+        def __init__(self, deadline):
+            self.deadline = deadline
+            self.held = False
+
+        def call(self, path, body=None, *, method=None):
+            if method != "DELETE" and self.deadline - clock["now"] <= 0:
+                raise TimeoutError
+            if path == hold_guest.DRAIN:
+                if body is not None:
+                    self.held = True
+                elif method == "DELETE":
+                    self.held = False
+                return {
+                    "draining": self.held,
+                    "saved": self.held,
+                    "activeRuns": 1,
+                    "pendingWakes": 0,
+                }
+            if path == "/api/companies":
+                return [{"id": "c"}]
+            return [{"id": "busy", "status": "running"}]
+
+    server: Any = DeadlineServer(deadline=3.0)
+    with pytest.raises(DrainError, match="did not drain within 3 seconds"):
+        hold_guest.hold(server, 3, 3.0, lambda: None)
+    assert not server.held
+
+
+def test_hold_maps_in_call_deadline_timeout_to_drain_error(monkeypatch):
+    from typing import Any
+
+    from control_plane.sandbox.drain_guest_common import DrainError
+
+    clock = {"now": 0.0}
+    monkeypatch.setattr(
+        hold_guest,
+        "time",
+        SimpleNamespace(monotonic=lambda: clock["now"], sleep=lambda _s: None),
+    )
+    monkeypatch.setattr(hold_guest, "timer_pass_running", lambda: False)
+
+    class MidCallTimeoutServer:
+        def __init__(self):
+            self.held = False
+            self.calls = 0
+
+        def call(self, path, body=None, *, method=None):
+            self.calls += 1
+            if path == hold_guest.DRAIN:
+                if body is not None:
+                    self.held = True
+                elif method == "DELETE":
+                    self.held = False
+                elif self.calls >= 4:
+                    clock["now"] = 5.0
+                    raise TimeoutError
+                return {
+                    "draining": self.held,
+                    "saved": self.held,
+                    "activeRuns": 1,
+                    "pendingWakes": 0,
+                }
+            return [{"id": "c"}] if path == "/api/companies" else []
+
+    server: Any = MidCallTimeoutServer()
+    with pytest.raises(DrainError, match="did not drain within 5 seconds"):
+        hold_guest.hold(server, 5, 5.0, lambda: None)
+    assert not server.held
+
+
+def test_hold_reraises_timeout_before_deadline(monkeypatch):
+    from typing import Any
+
+    clock = {"now": 0.0}
+    monkeypatch.setattr(
+        hold_guest,
+        "time",
+        SimpleNamespace(monotonic=lambda: clock["now"], sleep=lambda _s: None),
+    )
+    monkeypatch.setattr(hold_guest, "timer_pass_running", lambda: False)
+
+    class EarlyTimeoutServer:
+        def __init__(self):
+            self.held = False
+            self.calls = 0
+
+        def call(self, path, body=None, *, method=None):
+            self.calls += 1
+            if path == hold_guest.DRAIN:
+                if body is not None:
+                    self.held = True
+                elif method == "DELETE":
+                    self.held = False
+                elif self.calls >= 4:
+                    raise TimeoutError
+                return {
+                    "draining": self.held,
+                    "saved": self.held,
+                    "activeRuns": 1,
+                    "pendingWakes": 0,
+                }
+            return [{"id": "c"}] if path == "/api/companies" else []
+
+    server: Any = EarlyTimeoutServer()
+    with pytest.raises(TimeoutError):
+        hold_guest.hold(server, 5, 5.0, lambda: None)
+    assert not server.held

@@ -9,22 +9,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from control_plane.sandbox import settings
-from control_plane.sandbox.hold_guest import NO_HOLD_EXIT
-from control_plane.sandbox.update_idle import run_guest
+from control_plane.sandbox.hold_guest import NO_HOLD_EXIT, REFUSED_BEFORE_HOLD
+from control_plane.sandbox.update_idle import HOST_MARGIN_SECONDS, run_guest
 
 if TYPE_CHECKING:
     from control_plane.sandbox.cli import Sandbox
-
-# Extra host time over the guest's own wait, for sign-in and Docker
-# discovery before the guest deadline starts. `begin` adds it to the guest
-# timeout; `seal` and `release` have no guest wait, so it is their whole
-# Lima timeout. Too small and the host kills the guest before its own
-# deadline (a hold or release that may still have succeeded reports as
-# failed); too large and a stuck guest blocks the operator needlessly.
-# Before changing it, run tests/test_sandbox_hold_update.py and
-# tests/test_sandbox_hold_guest.py -- they mock the guest, so also verify
-# the real sign-in plus Docker discovery time on a VM.
-HOST_MARGIN_SECONDS = 120
 
 
 def record(lab: "Sandbox") -> Path:
@@ -40,6 +29,11 @@ def begin(lab: "Sandbox") -> bool:
             lab, "hold", str(timeout), timeout=max(timeout, 0) + HOST_MARGIN_SECONDS
         )
     except subprocess.CalledProcessError as error:
+        if error.returncode == REFUSED_BEFORE_HOLD:
+            record(lab).unlink()
+            raise RuntimeError(
+                "Update refused: could not confirm an idle sandbox before Runner retirement."
+            ) from error
         if error.returncode == NO_HOLD_EXIT:
             record(lab).unlink()
             print(

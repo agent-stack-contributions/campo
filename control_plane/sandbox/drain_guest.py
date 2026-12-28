@@ -271,27 +271,27 @@ def cancel_live_runs(port: int, password_file: Path, timeout: int = 60) -> None:
 
 
 def drain(
-    port: int, password_file: Path, timeout: int, *, check_agents: bool = False
+    port: int,
+    password_file: Path,
+    timeout: int,
+    *,
+    check_agents: bool = False,
+    skip_runs: bool = False,
 ) -> None:
-    # This script runs standalone over Lima stdin (including on older guests),
-    # so it cannot import `install.EMAIL`. Paperclip exposes `/api/companies`
-    # and `/api/companies/<id>/live-runs` only to an authenticated owner
-    # session, seeded with `owner@example.test` (`install.EMAIL`) and the
-    # `paperclip-password` file. If that email or these endpoints change, every
-    # planned stop fails closed; re-test with a live Paperclip drain first.
+    # Standalone Lima script: keep the seeded owner in sync with install.EMAIL.
     deadline = time.monotonic() + (timeout or PROBE_SECONDS)
     api = Paperclip(port, deadline)
-    login = {
-        "email": "owner@example.test",
-        "password": password_file.read_text().strip(),
-    }
+    password = password_file.read_text().strip()
     try:
-        _sign_in(api, login, deadline)
+        _sign_in(api, {"email": "owner@example.test", "password": password}, deadline)
         while True:
-            # Where runs can be held, the update waits for them under the hold.
-            active = not (check_agents and supports_hold(api)) and has_live_runs(api)
             if check_agents:
                 require_active_agents(api, password_file)
+            # Hold-capable guests wait under the hold. Fail closed when drain
+            # counters are missing so probe, _check_unheld, and stop agree.
+            active = not (
+                skip_runs or (check_agents and supports_hold(api, for_probe=True))
+            ) and has_live_runs(api, require_status=True)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError
@@ -448,9 +448,8 @@ def _drain_action(action: str, password_file: Path, timeout: int) -> None:
         if action == "resume":
             resume(marker)
             return
-        # The idle probe is read-only: do not restore containers from a saved
-        # stop marker while checking whether it is safe to update.
-        if action != "idle":
+        idle = action in ("idle", "idle-skip-runs")
+        if not idle:
             resume(marker)
         if not DOCKER_BIN.is_file() and not password_file.is_file():
             # A fresh VM before Docker and Paperclip setup has no server to drain.
@@ -465,9 +464,10 @@ def _drain_action(action: str, password_file: Path, timeout: int) -> None:
             paperclip_port(server),
             password_file,
             timeout,
-            check_agents=action == "idle",
+            check_agents=idle,
+            skip_runs=action == "idle-skip-runs",
         )
-        if action == "idle":
+        if idle:
             return
         stop_services(marker, server)
     except DrainError as error:

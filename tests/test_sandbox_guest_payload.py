@@ -13,6 +13,7 @@ from control_plane.sandbox import update_idle
     [
         ("cancel", ["60"]),
         ("idle", ["0"]),
+        ("idle-skip-runs", ["0"]),
         ("hold", ["0"]),
         ("seal", ["0"]),
         ("release", ["0"]),
