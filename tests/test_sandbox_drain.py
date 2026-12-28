@@ -402,3 +402,34 @@ def test_drain_retry_delay_and_paperclip_http_429(tmp_path, monkeypatch):
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+def test_drain_status_timeout_reports_drain_timeout(tmp_path, monkeypatch):
+    import time
+
+    clock = {"now": 0.0}
+    monkeypatch.setattr(time, "monotonic", lambda: clock["now"])
+    monkeypatch.setattr(
+        time, "sleep", lambda s: clock.__setitem__("now", clock["now"] + s)
+    )
+    pw = tmp_path / "paperclip-password"
+    pw.write_text("synthetic")
+
+    class DeadlineApi:
+        def __init__(self, port, deadline):
+            self.deadline = deadline
+
+        def call(self, path, body=None, *, method=None):
+            if self.deadline - clock["now"] <= 0:
+                raise TimeoutError
+            if path == "/api/auth/sign-in/email":
+                return {}
+            if path == "/api/instance/task-drain":
+                return {"draining": False, "activeRuns": 1, "pendingWakes": 0}
+            if path == "/api/companies":
+                return [{"id": "c"}]
+            return [{"id": "busy", "status": "running"}]
+
+    monkeypatch.setattr(drain_guest, "Paperclip", DeadlineApi)
+    with pytest.raises(drain_guest.DrainError, match="did not drain within 3 seconds"):
+        drain_guest.drain(3100, pw, 3, check_agents=False, skip_runs=False)

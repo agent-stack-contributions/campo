@@ -271,6 +271,8 @@ def collect_live_runs(
 def _drain_status(api: Paperclip) -> dict[str, Any]:
     try:
         status = api.call("/api/instance/task-drain")
+    except TimeoutError:
+        raise
     except Exception:  # no confirmed hold: queued runs keep counting
         return {}
     return status if isinstance(status, dict) else {}

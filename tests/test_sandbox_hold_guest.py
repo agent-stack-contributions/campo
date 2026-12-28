@@ -202,3 +202,45 @@ def test_delivery_passes_work_again_after_release(monkeypatch):
     merge.main()
 
     assert paperclip.calls == [hold_guest.DRAIN]
+
+
+def test_hold_nonzero_timeout_enforces_deadline(monkeypatch):
+    import time
+    from typing import Any
+
+    from control_plane.sandbox.drain_guest_common import DrainError
+
+    clock = {"now": 0.0}
+    monkeypatch.setattr(time, "monotonic", lambda: clock["now"])
+    monkeypatch.setattr(
+        time, "sleep", lambda s: clock.__setitem__("now", clock["now"] + s)
+    )
+    monkeypatch.setattr(hold_guest, "timer_pass_running", lambda: False)
+
+    class DeadlineServer:
+        def __init__(self, deadline):
+            self.deadline = deadline
+            self.held = False
+
+        def call(self, path, body=None, *, method=None):
+            if method != "DELETE" and self.deadline - clock["now"] <= 0:
+                raise TimeoutError
+            if path == hold_guest.DRAIN:
+                if body is not None:
+                    self.held = True
+                elif method == "DELETE":
+                    self.held = False
+                return {
+                    "draining": self.held,
+                    "saved": self.held,
+                    "activeRuns": 1,
+                    "pendingWakes": 0,
+                }
+            if path == "/api/companies":
+                return [{"id": "c"}]
+            return [{"id": "busy", "status": "running"}]
+
+    server: Any = DeadlineServer(deadline=3.0)
+    with pytest.raises(DrainError, match="did not drain within 3 seconds"):
+        hold_guest.hold(server, 3, 3.0, lambda: None)
+    assert not server.held

@@ -97,6 +97,26 @@ def _check_unheld(api: Paperclip) -> None:
         raise SystemExit(REFUSED_BEFORE_HOLD)
 
 
+def _wait_for_idle(api: Paperclip, timeout: int, deadline: float) -> None:
+    while timeout >= 0:
+        if timeout > 0 and deadline - time.monotonic() <= 0:
+            raise DrainError(f"Paperclip did not drain within {timeout} seconds.")
+        try:
+            busy = has_live_runs(api, require_hold=True) or timer_pass_running()
+        except TimeoutError:
+            if deadline - time.monotonic() <= 0:
+                raise DrainError(
+                    f"Paperclip did not drain within {timeout} seconds."
+                ) from None
+            raise
+        if not busy:
+            return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or timeout == 0:
+            raise DrainError(f"Paperclip did not drain within {timeout} seconds.")
+        time.sleep(min(POLL_SECONDS, remaining))
+
+
 def hold(
     api: Paperclip, timeout: int, deadline: float, check_agents: Callable[[], None]
 ) -> None:
@@ -112,13 +132,7 @@ def hold(
     try:
         _start(api, HOLD_LIMIT_MS, "the hold")
         print("New Paperclip runs are held.", flush=True)
-        while timeout >= 0 and (
-            has_live_runs(api, require_hold=True) or timer_pass_running()
-        ):
-            remaining = deadline - time.monotonic()
-            if remaining <= 0 or timeout == 0:
-                raise DrainError(f"Paperclip did not drain within {timeout} seconds.")
-            time.sleep(min(POLL_SECONDS, remaining))
+        _wait_for_idle(api, timeout, deadline)
         check_agents()
         # Readiness takes time, and --force skips the polling loop entirely.
         if held_drain(api) is None:
