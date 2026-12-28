@@ -17,8 +17,8 @@ name: Paperclip patch tests
 permissions: {}
 
 concurrency:
-  group: paperclip-patches-${{ github.ref }}
-  cancel-in-progress: true
+  group: paperclip-patches-${{ github.ref }}-${{ github.event.pull_request.head.sha || github.sha }}
+  cancel-in-progress: false
 
 jobs:
   paperclip-patches:

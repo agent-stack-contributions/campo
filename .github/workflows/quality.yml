@@ -10,8 +10,8 @@ name: Deterministic quality
 permissions:
   contents: read
 concurrency:
-  group: quality-${{ github.ref }}
-  cancel-in-progress: true
+  group: quality-${{ github.ref }}-${{ github.event.pull_request.head.sha || github.sha }}
+  cancel-in-progress: false
 jobs:
   quality:
     name: quality

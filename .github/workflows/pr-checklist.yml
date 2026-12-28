@@ -8,8 +8,8 @@ name: PR checklist
 permissions:
   contents: read
 concurrency:
-  group: pr-checklist-${{ github.ref }}
-  cancel-in-progress: true
+  group: pr-checklist-${{ github.ref }}-${{ github.event.pull_request.head.sha || github.sha }}
+  cancel-in-progress: false
 jobs:
   pr-checklist:
     name: pr-checklist

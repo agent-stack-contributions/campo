@@ -8,8 +8,8 @@ name: Qualification
 permissions:
   contents: read
 concurrency:
-  group: qualification-${{ github.ref }}
-  cancel-in-progress: true
+  group: qualification-${{ github.ref }}-${{ github.event.pull_request.head.sha || github.sha }}
+  cancel-in-progress: false
 jobs:
   qualification:
     name: qualification
