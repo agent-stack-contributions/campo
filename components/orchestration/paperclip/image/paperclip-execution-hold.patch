@@ -1,0 +1,114 @@
+diff --git a/server/src/__tests__/agent-cross-tenant-authz-routes.test.ts b/server/src/__tests__/agent-cross-tenant-authz-routes.test.ts
+index 782be4c..fd83173 100644
+--- a/server/src/__tests__/agent-cross-tenant-authz-routes.test.ts
++++ b/server/src/__tests__/agent-cross-tenant-authz-routes.test.ts
+@@ -447,6 +447,19 @@ describe("agent cross-tenant route authorization", () => {
+     expect(mockAgentService.clearError).not.toHaveBeenCalled();
+   });
+
++  it("directs the board to clear an error without clearing it on resume", async () => {
++    const failed = { ...baseAgent, status: "error" };
++    mockAgentService.getById.mockResolvedValue(failed);
++    mockAgentService.resume.mockResolvedValue(failed);
++    const app = await createApp({ type: "board", userId: "board-user", companyIds: [companyId],
++      source: "local_implicit", isInstanceAdmin: true });
++    const res = await requestApp(app, baseUrl => request(baseUrl).post(`/api/agents/${agentId}/resume`).send({}));
++    expect(res.status).toBe(200);
++    expect(res.body.status).toBe("error");
++    expect(res.body.nextAction).toContain(`POST /api/agents/${agentId}/clear-error`);
++    expect(mockAgentService.clearError).not.toHaveBeenCalled();
++  });
++
+   it("preserves board resume access", async () => {
+     const pausedAgent = { ...baseAgent, status: "paused", pauseReason: "manual", pausedAt: new Date() };
+     mockAgentService.getById.mockResolvedValue(pausedAgent);
+diff --git a/server/src/__tests__/workspace-restore-repair-route.test.ts b/server/src/__tests__/workspace-restore-repair-route.test.ts
+index dd1f072..d471b3d 100644
+--- a/server/src/__tests__/workspace-restore-repair-route.test.ts
++++ b/server/src/__tests__/workspace-restore-repair-route.test.ts
+@@ -100,6 +100,23 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
+     expect(await db.select().from(heartbeatRuns).where(inArray(heartbeatRuns.id, [f.sourceRunId, f.currentRunId]))).toHaveLength(2);
+   }
+
++  it.each([true, false])("projects a resolved no-replay hold once (workspace: %s)", async workspace => {
++    const f = await seed();
++    if (!workspace) await db.update(issueRecoveryActions).set({
++      evidence: { sourceRunId: f.sourceRunId, automaticRecovery: { replay: "blocked" } },
++    }).where(eq(issueRecoveryActions.id, f.actionId));
++    const { app } = appFor();
++    const response = await request(app).get(`/api/issues/${f.issueId}/recovery-actions`).expect(200);
++    expect(response.body.active).toMatchObject({
++      id: f.actionId, cause: "legacy_execution_requires_reconciliation", status: "active",
++      evidence: { runId: f.sourceRunId }, executionBlockerOnly: true,
++    });
++    expect(response.body.actions.map((a: { id: string }) => a.id)).toEqual([f.actionId]);
++    const [stored] = await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, f.actionId));
++    expect(stored.status).toBe("resolved");
++    await assertSourceUnchanged(f);
++  });
++
+   it.each(["reassigned", "conversation_reset", "unassigned"])("records board repair after %s without restarting or changing the current task", async scenario => {
+     const f = await seed({ conversationReset: scenario === "conversation_reset", noCurrentOwner: scenario === "unassigned" });
+     const { app, wake } = appFor();
+diff --git a/server/src/routes/agents.ts b/server/src/routes/agents.ts
+index 1d56740..fe2df00 100644
+--- a/server/src/routes/agents.ts
++++ b/server/src/routes/agents.ts
+@@ -5458,6 +5458,13 @@ export function agentRoutes(
+       entityId: agent.id,
+     });
+
++    if (agent.status === "error") {
++      res.json({
++        ...redactAgentRowForResponse(agent),
++        nextAction: `Ask the board to inspect the failure and POST /api/agents/${agent.id}/clear-error.`,
++      });
++      return;
++    }
+     res.json(redactAgentRowForResponse(agent));
+   });
+
+diff --git a/server/src/routes/issues.ts b/server/src/routes/issues.ts
+index b03edea..f224096 100644
+--- a/server/src/routes/issues.ts
++++ b/server/src/routes/issues.ts
+@@ -9498,7 +9498,7 @@ export function issueRoutes(
+     );
+     if (!issue) return;
+     if (!(await assertIssueReadAllowed(req, res, issue))) return;
+-    const active = await revalidateActiveSourceRecoveryForRead({
++    const stored = await revalidateActiveSourceRecoveryForRead({
+       issue,
+       trigger: "read_projection",
+       actor: getActorInfo(req),
+@@ -9508,11 +9508,25 @@ export function issueRoutes(
+       sql`${issueRecoveryActions.evidence}->'workspaceRestoreRecovery'->>'schema' = ${LEGACY_WORKSPACE_RECOVERY_SCHEMA}`,
+       sql`${issueRecoveryActions.evidence}->'automaticRecovery'->>'replay' = 'blocked'`,
+     )).orderBy(desc(issueRecoveryActions.createdAt));
+-    res.json({
+-      active,
+-      actions: [...(active ? [active] : []), ...retainedHolds
+-        .filter(action => action.id !== active?.id).map(issueRecoveryActionReadModel)],
+-    });
++    // A resolved row can still forbid replay. Only project the effective hold;
++    // conversation ownership without a recovery action is not a recovery target.
++    const blocker = stored ? null : await getExecutionBlocker(db, issue.companyId, issue.id);
++    const retained = retainedHolds.map(issueRecoveryActionReadModel);
++    const active = stored ?? (blocker?.recoveryActionId ? {
++      id: blocker.recoveryActionId,
++      cause: blocker.cause,
++      status: "active",
++      nextAction: blocker.nextAction,
++      evidence: { runId: blocker.runId },
++      executionBlockerOnly: true,
++    } : null);
++    // Preserve the full repair record (including lease evidence) in history.
++    const actions = retained.filter(action => action.id !== stored?.id);
++    if (active && !actions.some(action => action.id === active.id)) {
++      res.json({ active, actions: [active, ...actions] });
++      return;
++    }
++    res.json({ active, actions });
+   });
+
+   router.post("/issues/:id/recovery-actions/retry-workspace-export", validate(retryWorkspaceExportSchema), async (req, res) => {

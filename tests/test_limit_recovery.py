@@ -277,3 +277,81 @@ def test_escalated_owner_decision_is_not_automatically_released() -> None:
     assert result == {"recovery:issue-1": "held:other-blocker"}
     assert desk.writes == []
     assert issue["activeRecoveryAction"] is not None
+
+
+def test_projected_hold_preserves_router_decision_and_writes() -> None:
+    class PinnedDesk(RecoveryDesk):
+        projected = False
+        fallback_reads = 0
+
+        def __call__(
+            self, path: str, body: Any = None, method: str | None = None
+        ) -> Any:
+            if path.endswith("/execution"):
+                return {
+                    "runId": "run-limit",
+                    "agentId": "agent-a",
+                    "recoveryAction": None,
+                    "execution": {},
+                }
+            if path.endswith("/recovery-actions"):
+                self.fallback_reads += 1
+                hold = {
+                    "id": "action-1",
+                    "cause": recovery.CAUSE,
+                    "status": "active",
+                    "evidence": {"runId": run_id},
+                    "executionBlockerOnly": True,
+                }
+                return (
+                    {"active": hold, "actions": [hold]}
+                    if self.projected
+                    else {"active": None, "actions": []}
+                )
+            if path.endswith("/recovery-actions/resolve"):
+                # The row behind the blocker is already resolved.
+                self.writes.append(("resolve", self.issue["id"], body))
+                raise ClientError("POST", path, 404)
+            return super().__call__(path, body, method)
+
+    for run_id in ("run-limit", "other-run"):
+        outcomes = []
+        for projected in (False, True):
+            issue = held_issue()
+            issue["activeRecoveryAction"] = None
+            issue["executionBlocker"] = {
+                "cause": recovery.CAUSE,
+                "recoveryActionId": "action-1",
+                "runId": run_id,
+            }
+            desk = PinnedDesk(issue, [failed_run()])
+            desk.projected = projected
+            result = recovery.reconcile_limits(
+                desk, desk.runs, [ready_agent()], NOW, reconciler=desk
+            )
+            outcomes.append((result, desk.writes))
+        assert outcomes[0] == outcomes[1]
+        if run_id == "run-limit":
+            assert outcomes[0][0] == {"recovery:issue-1": "held:resolve-failed"}
+            assert [op for op, _, _ in outcomes[0][1]] == [
+                "comment",
+                "resolve",
+                "delete_comment",
+            ]
+        else:
+            assert outcomes[0] == ({"recovery:issue-1": "held:other-blocker"}, [])
+
+    run_id = "run-limit"
+    for projected in (False, True):
+        issue = held_issue()
+        issue.pop("activeRecoveryAction")
+        issue.pop("executionBlocker", None)
+        desk = PinnedDesk(issue, [failed_run()])
+        desk.projected = projected
+        result = recovery.reconcile_limits(
+            desk, desk.runs, [ready_agent()], NOW, reconciler=desk
+        )
+        assert desk.fallback_reads == 1
+        assert desk.writes == []
+        assert result == {"recovery:issue-1": "held:other-blocker"}
+        assert recovery._hold_clear({"id": "issue-1"}, desk, run_id) is not projected
