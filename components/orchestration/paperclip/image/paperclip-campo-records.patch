@@ -467,10 +467,10 @@ index 0000000..a2c05d1
 +}
 diff --git a/server/src/__tests__/campo-record-routes.test.ts b/server/src/__tests__/campo-record-routes.test.ts
 new file mode 100644
-index 0000000..121cd13
+index 0000000..aa34a2d
 --- /dev/null
 +++ b/server/src/__tests__/campo-record-routes.test.ts
-@@ -0,0 +1,217 @@
+@@ -0,0 +1,297 @@
 +import { randomUUID } from "node:crypto";
 +import express, { type NextFunction, type Request, type Response } from "express";
 +import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -685,6 +685,86 @@ index 0000000..121cd13
 +    expect(listed.company_id).toBe(ids.companyId);
 +    expect(listed.issue_id).toBe(ids.issueId);
 +    expect(Object.keys(listed.actor as Record<string, unknown>).sort()).toEqual(["agent_id", "run_id", "source", "type", "user_id"]);
++  });
++
++  it("checks assertWriteAllowed before review_issue_id and enforces issue:read on review_issue_id", async () => {
++    const companyId = randomUUID();
++    const leadId = randomUUID();
++    const childAssigneeId = randomUUID();
++    const otherOwnerId = randomUUID();
++    const prefix = `R${companyId.slice(0, 5).toUpperCase()}`;
++    await db.insert(companies).values({ id: companyId, name: prefix, issuePrefix: prefix });
++    for (const [id, name] of [
++      [leadId, "Lead"],
++      [childAssigneeId, "ChildAssignee"],
++      [otherOwnerId, "OtherOwner"],
++    ] as const) {
++      await db.insert(agents).values({ id, companyId, name, role: "engineer", status: "idle" });
++    }
++    const parentId = randomUUID();
++    const childId = randomUUID();
++    const readableReviewId = randomUUID();
++    const privateReviewId = randomUUID();
++    await db.insert(issues).values({
++      id: parentId, companyId, identifier: `${prefix}-1`, title: "Parent",
++      status: "in_progress", assigneeAgentId: leadId,
++    });
++    await db.insert(issues).values({
++      id: childId, companyId, identifier: `${prefix}-2`, title: "Child",
++      status: "in_progress", parentId, assigneeAgentId: childAssigneeId,
++    });
++    await db.insert(issues).values({
++      id: readableReviewId, companyId, identifier: `${prefix}-3`, title: "Readable review",
++      status: "in_progress", assigneeAgentId: leadId,
++    });
++    await db.insert(issues).values({
++      id: privateReviewId, companyId, identifier: `${prefix}-4`, title: "Private review",
++      status: "in_progress", assigneeAgentId: otherOwnerId, visibility: "private",
++    });
++
++    const url = `/companies/${companyId}/issues/${childId}/records`;
++    const postDeliverable = async (base: string, key: string, reviewIssueId: string) => {
++      const resp = await fetch(`${base}${url}`, {
++        method: "POST",
++        headers: { "content-type": "application/json" },
++        body: JSON.stringify({
++          kind: "deliverable",
++          key,
++          payload: {
++            outcome: "Ship",
++            audience: "field",
++            owner: "lead",
++            destination: "git:pr",
++            required: true,
++            review_issue_id: reviewIssueId,
++          },
++        }),
++      });
++      return { status: resp.status, body: await resp.json() as Record<string, unknown> };
++    };
++
++    // Non-lead child assignee gets 403 for readable, private, and missing
++    // review_issue_id values so it cannot probe issue existence via 400 vs 403.
++    const nonLead = await withServer(buildApp(childAssigneeId, companyId), async (base) => ({
++      readable: await postDeliverable(base, "d-nl-read", readableReviewId),
++      priv: await postDeliverable(base, "d-nl-priv", privateReviewId),
++      missing: await postDeliverable(base, "d-nl-miss", randomUUID()),
++    }));
++    expect(nonLead.readable.status).toBe(403);
++    expect(nonLead.priv.status).toBe(403);
++    expect(nonLead.missing.status).toBe(403);
++
++    // Lead gets 400 (same as nonexistent) when review_issue_id names an
++    // unreadable private issue, and 201 when it names a readable issue.
++    const lead = await withServer(buildApp(leadId, companyId), async (base) => ({
++      priv: await postDeliverable(base, "d-l-priv", privateReviewId),
++      missing: await postDeliverable(base, "d-l-miss", randomUUID()),
++      readable: await postDeliverable(base, "d-l-read", readableReviewId),
++    }));
++    expect(lead.priv.status).toBe(400);
++    expect(lead.missing.status).toBe(400);
++    expect(lead.priv.body.error).toBe(lead.missing.body.error);
++    expect(lead.readable.status).toBe(201);
 +  });
 +
 +});
@@ -1332,10 +1412,10 @@ index 9f4af3a..730c52c 100644
    api.use(sidebarBadgeRoutes(db));
 diff --git a/server/src/routes/campo-records.ts b/server/src/routes/campo-records.ts
 new file mode 100644
-index 0000000..5789032
+index 0000000..f717407
 --- /dev/null
 +++ b/server/src/routes/campo-records.ts
-@@ -0,0 +1,86 @@
+@@ -0,0 +1,94 @@
 +import { Router, type Request, type Response } from "express";
 +import { z } from "zod";
 +import type { Db } from "@paperclipai/db";
@@ -1403,7 +1483,15 @@ index 0000000..5789032
 +    if (!resolvedIssueId) { res.status(404).json({ error: "Issue not found" }); return; }
 +    const issueId = resolvedIssueId;
 +    if (!(await assertIssueRead(req, res, companyId, issueId))) return;
-+    const result = await svc.create(companyId, issueId, req.body, actorFromRequest(req));
++    const canReadIssue = async (targetIssueId: string): Promise<boolean> => {
++      const decision = await authorizationService(db).decide({
++        actor: req.actor,
++        action: "issue:read",
++        resource: { type: "issue", companyId, issueId: targetIssueId },
++      });
++      return decision.allowed;
++    };
++    const result = await svc.create(companyId, issueId, req.body, actorFromRequest(req), { canReadIssue });
 +    res.status(result.created ? 201 : 200).json(serializeCampoRecord(result.record));
 +  });
 +
@@ -1790,10 +1878,10 @@ index 0000000..94d74e0
 +}
 diff --git a/server/src/services/campo-records.ts b/server/src/services/campo-records.ts
 new file mode 100644
-index 0000000..8d7eb5a
+index 0000000..17cf11b
 --- /dev/null
 +++ b/server/src/services/campo-records.ts
-@@ -0,0 +1,378 @@
+@@ -0,0 +1,381 @@
 +import { and, asc, desc, eq } from "drizzle-orm";
 +import { campoRecords, issues, type Db, type CampoRecordKind } from "@paperclipai/db";
 +import { isUniqueViolation } from "../db-errors.js";
@@ -2019,7 +2107,7 @@ index 0000000..8d7eb5a
 +  }
 +
 +  return {
-+    async create(companyId: string, issueId: string, input: { kind: string; key?: string; payload: unknown; supersedes?: string | null }, actor: CampoRecordActorInput) {
++    async create(companyId: string, issueId: string, input: { kind: string; key?: string; payload: unknown; supersedes?: string | null }, actor: CampoRecordActorInput, options?: { canReadIssue?: (issueId: string) => Promise<boolean> }) {
 +      const issue = await loadIssue(companyId, issueId);
 +      // Filter before hashing and saving, so a secret never reaches either.
 +      const filtered = filterCampoRecordPayload(input.payload);
@@ -2038,15 +2126,6 @@ index 0000000..8d7eb5a
 +      }
 +      if (input.supersedes !== null && input.supersedes !== undefined && !UUID_PATTERN.test(input.supersedes)) {
 +        throw badRequest("supersedes must be a UUID");
-+      }
-+      // A deliverable names its review task by id; a bad id would break
-+      // every later permission check on this task, and records cannot be
-+      // edited, so require it to name a task in this company up front.
-+      if (kind === "deliverable" && typeof payload.review_issue_id === "string") {
-+        const [reviewIssue] = await db.select().from(issues).where(eq(issues.id, payload.review_issue_id));
-+        if (!reviewIssue || reviewIssue.companyId !== companyId) {
-+          throw badRequest("review_issue_id must name a task in this company");
-+        }
 +      }
 +      // An observation names evidence, as verified/accepted receipts do:
 +      // it must name real evidence on this task.
@@ -2120,6 +2199,18 @@ index 0000000..8d7eb5a
 +        }
 +      }
 +      await assertWriteAllowed({ companyId, issue, kind, payload, actor, supersedesTarget: target });
++      // Check review_issue_id only after write authorization, and require
++      // issue:read on the referenced task so callers cannot probe private
++      // issue UUIDs via 400 vs 403 or bind an unreadable private task as
++      // a reviewer source. Return the same 400 for missing, cross-company,
++      // and unreadable tasks.
++      if (kind === "deliverable" && typeof payload.review_issue_id === "string") {
++        const [reviewIssue] = await db.select().from(issues).where(eq(issues.id, payload.review_issue_id));
++        if (!reviewIssue || reviewIssue.companyId !== companyId
++          || (options?.canReadIssue && !(await options.canReadIssue(reviewIssue.id)))) {
++          throw badRequest("review_issue_id must name a task in this company");
++        }
++      }
 +      const storedActor = { type: actor.type, agentId: actor.agentId, userId: actor.userId, runId: actor.runId, source: actor.source };
 +      try {
 +        const [record] = await db.insert(campoRecords).values({
