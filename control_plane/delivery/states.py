@@ -203,17 +203,52 @@ def state(reviews: list[dict[str, Any]], head: str, author: str = "") -> str:
     return NEEDS_REVIEW
 
 
-def _latest_status(statuses: list[dict[str, Any]], context: str, head: str) -> str:
+def _latest_row(
+    statuses: list[dict[str, Any]], context: str, head: str
+) -> dict[str, Any]:
     rows = [
         row
         for row in statuses
         if row.get("context") == context
         and (not head or not row.get("commit_id") or row.get("commit_id") == head)
     ]
-    if not rows:
-        return ""
-    latest = max(rows, key=lambda row: int(row.get("id") or 0))
-    return str(latest.get("status") or "")
+    return max(rows, key=lambda row: int(row.get("id") or 0), default={})
+
+
+def _latest_status(statuses: list[dict[str, Any]], context: str, head: str) -> str:
+    return str(_latest_row(statuses, context, head).get("status") or "")
+
+
+def _timestamp(value: Any) -> datetime | None:
+    try:
+        stamp = datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+    return stamp if stamp.tzinfo else None
+
+
+def reviews_before_green(
+    pull: dict[str, Any], reviews: list[dict[str, Any]], statuses: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Find live objections posted at or before a passing result."""
+    head = head_of(pull)
+    if not head or check(statuses, head) != "success":
+        return []
+    results = [
+        _timestamp(_latest_row(statuses, context, head).get("created_at"))
+        for context in (CHECK, DOCS)
+    ]
+    # Forgejo has no structured reason for a change request. Never infer
+    # approval from its text: only the same reviewer can resolve it.
+    return [
+        row
+        for row in latest_per_reviewer(reviews, head, author(pull))
+        if row.get("state") == "REQUEST_CHANGES"
+        and row.get("id")
+        and (submitted := _timestamp(row.get("submitted_at"))) is not None
+        # Forgejo reports whole seconds. On a tie, remind once rather than miss it.
+        and any(result and result >= submitted for result in results)
+    ]
 
 
 def check(statuses: list[dict[str, Any]], head: str = "") -> str:

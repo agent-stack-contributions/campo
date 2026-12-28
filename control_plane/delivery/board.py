@@ -20,23 +20,15 @@ from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlencode
 
-from control_plane.delivery import closing, policy, recognition, states
-from control_plane.delivery.heads import Head, author_agent, key
+from control_plane.delivery import closing, policy, recognition, review_tasks, states
+from control_plane.delivery.heads import Head, key
+from control_plane.delivery.review_tasks import REVIEW_CHECKLIST as REVIEW_CHECKLIST
 
 # One JSON call to Paperclip: (path, body=None, method="GET") -> parsed body.
 Call = Callable[..., Any]
 # Page size and safety bound for listing a company's issues.
 LIMIT = 100
 PAGE_BOUND = 100
-
-
-def _create(api: Call, target: Any, payload: dict[str, Any]) -> dict[str, Any]:
-    issue = api(f"/api/companies/{target.company_id}/issues", payload)
-    # A wake raised in the wrong project would be an invisible issue: refuse it
-    # loudly instead of routing work where no board reads.
-    if issue.get("projectId") != target.project_id:
-        raise RuntimeError("The review task is outside the configured project.")
-    return dict(issue)
 
 
 def tracker(api: Call, target: Any, pull: dict[str, Any]) -> dict[str, Any]:
@@ -47,7 +39,7 @@ def tracker(api: Call, target: Any, pull: dict[str, Any]) -> dict[str, Any]:
     )
     if existing is not None:
         return existing
-    return _create(
+    return review_tasks.create_issue(
         api,
         target,
         {
@@ -64,26 +56,6 @@ def tracker(api: Call, target: Any, pull: dict[str, Any]) -> dict[str, Any]:
             "allowDuplicate": True,
         },
     )
-
-
-REVIEW_CHECKLIST = (
-    "\n\nBefore approving, verify:\n"
-    "1. Failure modes and boundaries: check partial failures (what happens if a "
-    "second write/call fails after the first succeeds?), malformed or boundary "
-    "inputs (units, concurrency, quoting), and confirm tests exercise the real "
-    "production path instead of masking it via mocks or env overrides.\n"
-    "2. Rationale for non-obvious limits and defaults: require a short inline "
-    "comment beside any new timeout, cap, default permission, regex threshold, "
-    "or CLI flag stating the constraint, what breaks if exceeded, and what to "
-    "test before changing it.\n"
-    "3. Real-path evidence and gates: confirm `campo/check` and `campo/docs` "
-    "are green and that changes to external services, containers, or endpoints "
-    "include executed evidence rather than only in-process doubles.\n"
-    "4. Reuse before custom code: confirm the pull request names which existing "
-    "platform features or open-source libraries were checked, and request "
-    "simplification if custom code reimplements an existing capability without "
-    "a documented reason."
-)
 
 
 # Paperclip agent `status` and `lifecycleState` values (from
@@ -177,19 +149,15 @@ def _ensure_review_task(  # noqa: PLR0913 -- shared helper for review task creat
     description: str,
     busy: frozenset[str] | None = frozenset(),
 ) -> tuple[str, dict[str, Any]]:
-    number, head, where = task.number, task.head, task.where
-    payload: dict[str, Any] = {
-        "title": f"Review PR #{number} at {head[:12]}",
-        "description": description,
-        "projectId": target.project_id,
-        "parentId": where["id"],
-        "assigneeAgentId": assignee,
-        "status": "todo",
-        "idempotencyKey": idempotency_key,
-        "allowDuplicate": True,
-    }
-    payload.update(policy.review_policy(assignee, author_agent(task.pull)))
-    issue = _create(api, target, payload)
+    head = task.head
+    issue = review_tasks.create_review(
+        api,
+        target,
+        task,
+        assignee,
+        idempotency_key=idempotency_key,
+        description=description,
+    )
     if issue.get("status") in states.DONE:
         if issue.get("assigneeAgentId") != assignee and is_busy(issue, busy):
             return "deferred", issue

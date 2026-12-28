@@ -172,9 +172,18 @@ operating discipline onto the VM alongside Paperclip and Hermes:
 - **Quality and cost scorecard timer (`scorecard:`):** Campo turns on
   `campo-scorecard-<name>.timer` (every 15 minutes) automatically when your config sets
   `git_provider.repository` and `paperclip.company_id` (set `scorecard.enabled: false`
-  to opt out). Each run writes `scorecard.json`, `scorecard.txt`, `scorecard.html`, and
-  `score-snapshot.json` into `<state_dir>/web` alongside a simple `index.html` landing
-  page linking Paperclip, Zulip, and the scorecard.
+  to opt out). The timer uses the delivery environment file unless you set
+  `scorecard.env_file`. It needs `PAPERCLIP_API_KEY` and the Git credential. The landing
+  page in `<state_dir>/web` links to `scorecard/` and `scorecard.json`. Static servers
+  with directory indexes resolve `/scorecard` to `/scorecard/`. Each run also updates
+  `scorecard.txt` and keeps `scorecard.html` for old links. Campo opens no port. Keep
+  the entire web directory behind the same access control as the landing page. Never
+  serve the parent state directory. When collection produces a snapshot, Campo saves it
+  in `<state_dir>/score-snapshot.json` for manual inspection. The router reads a
+  separate file in `<state_dir>/delivery`. If collection skips the snapshot, Campo still
+  updates the public pages and keeps the last private snapshot. On upgrade,
+  `campo host apply` removes the old snapshot, its lock and any temporary snapshot files
+  from the web directory.
 - **Target repositories:** Copy `examples/repository/` (`AGENTS.md`, `GLOSSARY.md`,
   `.vale.ini`, `.github/pull_request_template.md`, and `.github/workflows/`) into the
   project repositories your VM team works on.

@@ -16,6 +16,12 @@ review verdict counts while live: `APPROVED` or `REQUEST_CHANGES`, from someone 
 than the author, not dismissed, not stale, and on that exact commit. Each reviewer's
 latest live verdict wins.
 
+If checks pass on the same commit after an agent requests changes, Campo asks that
+reviewer to look again once per review. This includes results recorded in the same
+second as the review. Forgejo doesn't say whether the reviewer had other concerns. The
+request still blocks landing until the reviewer resolves it. Campo notifies the author
+and leaves completed reminders closed.
+
 | State               | When                                                         | What the check does                                                          |
 | ------------------- | ------------------------------------------------------------ | ---------------------------------------------------------------------------- |
 | `draft`             | the pull request has the draft flag set                      | nothing                                                                      |
