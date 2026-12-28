@@ -467,10 +467,10 @@ index 0000000..a2c05d1
 +}
 diff --git a/server/src/__tests__/campo-record-routes.test.ts b/server/src/__tests__/campo-record-routes.test.ts
 new file mode 100644
-index 0000000..7cf801f
+index 0000000..121cd13
 --- /dev/null
 +++ b/server/src/__tests__/campo-record-routes.test.ts
-@@ -0,0 +1,145 @@
+@@ -0,0 +1,217 @@
 +import { randomUUID } from "node:crypto";
 +import express, { type NextFunction, type Request, type Response } from "express";
 +import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -573,12 +573,12 @@ index 0000000..7cf801f
 +          payload: { outcome: "Ship", audience: "field", owner: "lead", destination: "git:pr", required: true },
 +        }),
 +      });
-+      return { listStatus: list.status, listBody: await list.json() as unknown, createdStatus: created.status, createdBody: await created.json() as { issueId?: string } };
++      return { listStatus: list.status, listBody: await list.json() as unknown, createdStatus: created.status, createdBody: await created.json() as Record<string, unknown> };
 +    });
 +    expect(allowed.listStatus).toBe(200);
 +    expect(allowed.listBody).toEqual([]);
 +    expect(allowed.createdStatus).toBe(201);
-+    expect(allowed.createdBody.issueId).toBe(ids.issueId);
++    expect(allowed.createdBody.issue_id).toBe(ids.issueId);
 +    // Resolution must not bypass the issue:read decision for an outsider.
 +    const outsider = await withServer(buildApp(ids.outsiderId, ids.companyId), async (base) => {
 +      const list = await fetch(`${base}${url}`);
@@ -615,13 +615,85 @@ index 0000000..7cf801f
 +    }
 +  });
 +
++  it("returns 403 for cross-company callers on existing and missing issues, on GET and POST", async () => {
++    const ids = await seedPrivateIssue();
++    const otherCompanyId = randomUUID();
++    const otherAgentId = randomUUID();
++    const otherPrefix = `X${otherCompanyId.slice(0, 5).toUpperCase()}`;
++    await db.insert(companies).values({ id: otherCompanyId, name: otherPrefix, issuePrefix: otherPrefix });
++    await db.insert(agents).values({ id: otherAgentId, companyId: otherCompanyId, name: "Cross", role: "engineer", status: "idle" });
++    const app = buildApp(otherAgentId, otherCompanyId);
++    for (const ref of [ids.issueId, ids.identifier.toLowerCase(), randomUUID()]) {
++      const url = `/companies/${ids.companyId}/issues/${ref}/records`;
++      const result = await withServer(app, async (base) => {
++        const list = await fetch(`${base}${url}`);
++        const created = await fetch(`${base}${url}`, {
++          method: "POST", headers: { "content-type": "application/json" },
++          body: JSON.stringify({
++            kind: "deliverable", key: "d-cross",
++            payload: { outcome: "Ship", audience: "field", owner: "lead", destination: "git:pr", required: true },
++          }),
++        });
++        return { listStatus: list.status, createdStatus: created.status };
++      });
++      expect(result.listStatus, ref).toBe(403);
++      expect(result.createdStatus, ref).toBe(403);
++    }
++  });
++
++  it("serializes POST and GET responses in snake_case matching campo-record/1", async () => {
++    const ids = await seedPrivateIssue();
++    const url = `/companies/${ids.companyId}/issues/${ids.issueId}/records`;
++    const result = await withServer(buildApp(ids.assigneeId, ids.companyId), async (base) => {
++      const created = await fetch(`${base}${url}`, {
++        method: "POST", headers: { "content-type": "application/json" },
++        body: JSON.stringify({
++          kind: "deliverable", key: "d-shape",
++          payload: { outcome: "Ship", audience: "field", owner: "lead", destination: "git:pr", required: true },
++        }),
++      });
++      const list = await fetch(`${base}${url}`);
++      return {
++        createdStatus: created.status,
++        createdBody: await created.json() as Record<string, unknown>,
++        listStatus: list.status,
++        listBody: await list.json() as Array<Record<string, unknown>>,
++      };
++    });
++    expect(result.createdStatus).toBe(201);
++    expect(result.listStatus).toBe(200);
++    const camelKeys = ["companyId", "issueId", "createdAt", "payloadSha256"];
++    for (const k of camelKeys) {
++      expect(k in result.createdBody, `POST must omit ${k}`).toBe(false);
++    }
++    expect("stale" in result.createdBody).toBe(false);
++    expect(result.createdBody.company_id).toBe(ids.companyId);
++    expect(result.createdBody.issue_id).toBe(ids.issueId);
++    expect(typeof result.createdBody.created_at).toBe("string");
++    expect(Number.isNaN(Date.parse(result.createdBody.created_at as string))).toBe(false);
++    expect(result.createdBody.payload_sha256).toMatch(/^[0-9a-f]{64}$/);
++    const actor = result.createdBody.actor as Record<string, unknown>;
++    expect(Object.keys(actor).sort()).toEqual(["agent_id", "run_id", "source", "type", "user_id"]);
++    expect(actor.agent_id).toBe(ids.assigneeId);
++
++    expect(result.listBody).toHaveLength(1);
++    const listed = result.listBody[0];
++    expect(listed.stale).toBe(false);
++    for (const k of camelKeys) {
++      expect(k in listed, `GET must omit ${k}`).toBe(false);
++    }
++    expect(listed.company_id).toBe(ids.companyId);
++    expect(listed.issue_id).toBe(ids.issueId);
++    expect(Object.keys(listed.actor as Record<string, unknown>).sort()).toEqual(["agent_id", "run_id", "source", "type", "user_id"]);
++  });
++
 +});
 diff --git a/server/src/__tests__/campo-records.test.ts b/server/src/__tests__/campo-records.test.ts
 new file mode 100644
-index 0000000..dbb2de9
+index 0000000..5ce14c3
 --- /dev/null
 +++ b/server/src/__tests__/campo-records.test.ts
-@@ -0,0 +1,498 @@
+@@ -0,0 +1,616 @@
 +import { randomUUID } from "node:crypto";
 +import { and, eq } from "drizzle-orm";
 +import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -1119,6 +1191,124 @@ index 0000000..dbb2de9
 +      { kind: "deliverable", key: "bad\uD800key", payload: deliverablePayload() },
 +      agent(ids.leadId))).rejects.toMatchObject({ status: 400 });
 +  });
++
++  it("prevents a board user actor who authored evidence or an implemented receipt from self-verifying, self-accepting, or reviewing", async () => {
++    const companyId = randomUUID();
++    const userAuthorId = `user-${randomUUID()}`;
++    const userReviewerId = `user-${randomUUID()}`;
++    const prefix = `U${companyId.slice(0, 5).toUpperCase()}`;
++    const stageId = randomUUID();
++    const issueId = randomUUID();
++    await db.insert(companies).values({ id: companyId, name: prefix, issuePrefix: prefix });
++    await db.insert(issues).values({
++      id: issueId, companyId, identifier: `${prefix}-1`, title: "User-owned task",
++      status: "in_progress", assigneeUserId: userAuthorId,
++      executionPolicy: { mode: "normal", stages: [
++        { id: stageId, type: "review", participants: [
++          { id: randomUUID(), type: "user", agentId: null, userId: userAuthorId },
++          { id: randomUUID(), type: "user", agentId: null, userId: userReviewerId },
++        ] },
++      ] },
++      executionState: {
++        status: "pending", currentStageId: stageId, currentStageIndex: 0, currentStageType: "review",
++        currentParticipant: { type: "user", agentId: null, userId: userAuthorId },
++        returnAssignee: null, reviewRequest: null, completedStageIds: [],
++        lastDecisionId: null, lastDecisionOutcome: null,
++      },
++    });
++    const userActor = (userId: string): CampoRecordActorInput => ({
++      type: "board", agentId: null, userId, runId: null, source: "session",
++    });
++
++    // Author writes evidence and an implemented receipt as a board user.
++    const { record: evidence } = await svc().create(companyId, issueId,
++      { kind: "evidence", key: "e-user", payload: evidencePayload("d-u1") }, userActor(userAuthorId));
++    await svc().create(companyId, issueId,
++      { kind: "receipt", key: "r-impl-user", payload: receiptPayload("d-u1", "implemented") }, userActor(userAuthorId));
++
++    // The same user (even though assignee, lead, and current-stage reviewer)
++    // must not verify, accept, observe, or file a finding on their own work.
++    await expect(svc().create(companyId, issueId,
++      { kind: "receipt", key: "r-ver-self", payload: receiptPayload("d-u1", "verified", evidence.id) },
++      userActor(userAuthorId))).rejects.toMatchObject({ status: 403 });
++    await expect(svc().create(companyId, issueId,
++      { kind: "receipt", key: "r-acc-self", payload: receiptPayload("d-u1", "accepted", evidence.id) },
++      userActor(userAuthorId))).rejects.toMatchObject({ status: 403 });
++    await expect(svc().create(companyId, issueId,
++      { kind: "observation", key: "o-self", payload: observationPayload(evidence.id) },
++      userActor(userAuthorId))).rejects.toMatchObject({ status: 403 });
++    await expect(svc().create(companyId, issueId,
++      { kind: "finding", key: "f-self", payload: findingPayload() },
++      userActor(userAuthorId))).rejects.toMatchObject({ status: 403 });
++
++    // A different user reviewer can verify; the authoring user cannot supersede it.
++    const verified = await svc().create(companyId, issueId,
++      { kind: "receipt", key: "r-ver-other", payload: receiptPayload("d-u1", "verified", evidence.id) },
++      userActor(userReviewerId));
++    await expect(svc().create(companyId, issueId,
++      { kind: "receipt", key: "r-ver-sup-self", payload: receiptPayload("d-u1", "verified", evidence.id), supersedes: verified.record.id },
++      userActor(userAuthorId))).rejects.toMatchObject({ status: 403 });
++
++    // An implemented receipt alone (no evidence record from this user) also
++    // marks the user as an author for that deliverable.
++    const otherAgentId = randomUUID();
++    await db.insert(agents).values({ id: otherAgentId, companyId, name: "OtherEv", role: "engineer", status: "idle" });
++    await svc().create(companyId, issueId,
++      { kind: "receipt", key: "r-impl-u2", payload: receiptPayload("d-u2", "implemented") }, userActor(userAuthorId));
++    const { record: evidence2 } = await svc().create(companyId, issueId,
++      { kind: "evidence", key: "e-u2", payload: evidencePayload("d-u2") }, server(otherAgentId));
++    await expect(svc().create(companyId, issueId,
++      { kind: "receipt", key: "r-ver-u2-self", payload: receiptPayload("d-u2", "verified", evidence2.id) },
++      userActor(userAuthorId))).rejects.toMatchObject({ status: 403 });
++    const ok2 = await svc().create(companyId, issueId,
++      { kind: "receipt", key: "r-ver-u2-other", payload: receiptPayload("d-u2", "verified", evidence2.id) },
++      userActor(userReviewerId));
++    expect(ok2.created).toBe(true);
++  });
++
++  it("revokes reviewer write access when a deliverable naming review_issue_id is superseded", async () => {
++    const companyId = randomUUID();
++    const leadId = randomUUID();
++    const reviewerA = randomUUID();
++    const reviewerB = randomUUID();
++    const prefix = `S${companyId.slice(0, 5).toUpperCase()}`;
++    await db.insert(companies).values({ id: companyId, name: prefix, issuePrefix: prefix });
++    for (const [id, name] of [[leadId, "Lead"], [reviewerA, "ReviewerA"], [reviewerB, "ReviewerB"]] as const) {
++      await db.insert(agents).values({ id, companyId, name, role: "engineer", status: "idle" });
++    }
++    const issueId = randomUUID();
++    const reviewIssueA = randomUUID();
++    const reviewIssueB = randomUUID();
++    await db.insert(issues).values({ id: issueId, companyId, identifier: `${prefix}-1`, title: "Work", status: "in_progress", assigneeAgentId: leadId });
++    await db.insert(issues).values({ id: reviewIssueA, companyId, identifier: `${prefix}-2`, title: "Review A", status: "in_progress", assigneeAgentId: reviewerA });
++    await db.insert(issues).values({ id: reviewIssueB, companyId, identifier: `${prefix}-3`, title: "Review B", status: "in_progress", assigneeAgentId: reviewerB });
++
++    const { record: d1 } = await svc().create(companyId, issueId,
++      { kind: "deliverable", key: "d-rev", payload: { ...deliverablePayload("v1"), review_issue_id: reviewIssueA } },
++      agent(leadId));
++    const beforeSup = await svc().create(companyId, issueId,
++      { kind: "finding", key: "f-a-1", payload: findingPayload() }, agent(reviewerA));
++    expect(beforeSup.created).toBe(true);
++
++    // Supersede d1 with d2 pointing to reviewIssueB.
++    const { record: d2 } = await svc().create(companyId, issueId,
++      { kind: "deliverable", key: "d-rev-2", payload: { ...deliverablePayload("v2"), review_issue_id: reviewIssueB }, supersedes: d1.id },
++      agent(leadId));
++    await expect(svc().create(companyId, issueId,
++      { kind: "finding", key: "f-a-2", payload: findingPayload() }, agent(reviewerA)))
++      .rejects.toMatchObject({ status: 403 });
++    const afterSup = await svc().create(companyId, issueId,
++      { kind: "finding", key: "f-b-1", payload: findingPayload() }, agent(reviewerB));
++    expect(afterSup.created).toBe(true);
++
++    // Supersede d2 with d3 removing review_issue_id altogether.
++    await svc().create(companyId, issueId,
++      { kind: "deliverable", key: "d-rev-3", payload: deliverablePayload("v3"), supersedes: d2.id },
++      agent(leadId));
++    await expect(svc().create(companyId, issueId,
++      { kind: "finding", key: "f-b-2", payload: findingPayload() }, agent(reviewerB)))
++      .rejects.toMatchObject({ status: 403 });
++  });
 +});
 diff --git a/server/src/app.ts b/server/src/app.ts
 index 9f4af3a..730c52c 100644
@@ -1142,15 +1332,16 @@ index 9f4af3a..730c52c 100644
    api.use(sidebarBadgeRoutes(db));
 diff --git a/server/src/routes/campo-records.ts b/server/src/routes/campo-records.ts
 new file mode 100644
-index 0000000..ef18b3c
+index 0000000..5789032
 --- /dev/null
 +++ b/server/src/routes/campo-records.ts
-@@ -0,0 +1,81 @@
+@@ -0,0 +1,86 @@
 +import { Router, type Request, type Response } from "express";
 +import { z } from "zod";
 +import type { Db } from "@paperclipai/db";
 +import { validate } from "../middleware/validate.js";
 +import { campoRecordService, type CampoRecordActorInput } from "../services/campo-records.js";
++import { serializeCampoRecord } from "../services/campo-record-serialize.js";
 +import { assertCompanyAccess, getActorInfo } from "./authz.js";
 +import { authorizationService } from "../services/authorization.js";
 +import { normalizeIssueIdentifier as normalizeIssueReferenceIdentifier } from "@paperclipai/shared";
@@ -1205,24 +1396,28 @@ index 0000000..ef18b3c
 +
 +  router.post("/companies/:companyId/issues/:issueId/records", validate(createSchema), async (req, res) => {
 +    const companyId = req.params.companyId as string;
++    // Check company access before resolving the issue so cross-tenant
++    // callers always get 403 and cannot probe whether an issue exists.
++    assertCompanyAccess(req, companyId);
 +    const resolvedIssueId = await resolveIssueId(companyId, req.params.issueId as string);
 +    if (!resolvedIssueId) { res.status(404).json({ error: "Issue not found" }); return; }
 +    const issueId = resolvedIssueId;
-+    assertCompanyAccess(req, companyId);
 +    if (!(await assertIssueRead(req, res, companyId, issueId))) return;
 +    const result = await svc.create(companyId, issueId, req.body, actorFromRequest(req));
-+    res.status(result.created ? 201 : 200).json(result.record);
++    res.status(result.created ? 201 : 200).json(serializeCampoRecord(result.record));
 +  });
 +
 +  router.get("/companies/:companyId/issues/:issueId/records", async (req, res) => {
 +    const companyId = req.params.companyId as string;
++    // Check company access before resolving the issue so cross-tenant
++    // callers always get 403 and cannot probe whether an issue exists.
++    assertCompanyAccess(req, companyId);
 +    const resolvedIssueId = await resolveIssueId(companyId, req.params.issueId as string);
 +    if (!resolvedIssueId) { res.status(404).json({ error: "Issue not found" }); return; }
 +    const issueId = resolvedIssueId;
-+    assertCompanyAccess(req, companyId);
 +    if (!(await assertIssueRead(req, res, companyId, issueId))) return;
 +    const kind = typeof req.query.kind === "string" ? req.query.kind : undefined;
-+    res.json(await svc.list(companyId, issueId, kind));
++    res.json((await svc.list(companyId, issueId, kind)).map(serializeCampoRecord));
 +  });
 +
 +  return router;
@@ -1302,6 +1497,69 @@ index 0000000..520395c
 +export function hashCampoRecordJson(value: unknown): string {
 +  assertHashable(value);
 +  return createHash("sha256").update(canonicalJson(value), "ascii").digest("hex");
++}
+diff --git a/server/src/services/campo-record-serialize.ts b/server/src/services/campo-record-serialize.ts
+new file mode 100644
+index 0000000..d39cdcf
+--- /dev/null
++++ b/server/src/services/campo-record-serialize.ts
+@@ -0,0 +1,57 @@
++import type { CampoRecordRow } from "./campo-records.js";
++
++// HTTP wire format matching config/schemas/campo-record.schema.json
++// (campo-record/1). Drizzle returns camelCase column names; routes
++// serialize through this helper so every response uses snake_case keys
++// and includes `stale` only on GET list responses.
++export type SerializedCampoRecord = {
++  schema: string;
++  kind: string;
++  id: string;
++  company_id: string;
++  issue_id: string;
++  created_at: string;
++  actor: {
++    type: "agent" | "board";
++    agent_id: string | null;
++    user_id: string | null;
++    run_id: string | null;
++    source: string | null;
++  };
++  key: string;
++  supersedes: string | null;
++  blind: "api_enforced" | "not_enforced" | null;
++  payload: Record<string, unknown>;
++  payload_sha256: string;
++  stale?: boolean;
++};
++
++export function serializeCampoRecord(
++  row: CampoRecordRow & { stale?: boolean },
++): SerializedCampoRecord {
++  const out: SerializedCampoRecord = {
++    schema: row.schema,
++    kind: row.kind,
++    id: row.id,
++    company_id: row.companyId,
++    issue_id: row.issueId,
++    created_at:
++      row.createdAt instanceof Date
++        ? row.createdAt.toISOString()
++        : String(row.createdAt),
++    actor: {
++      type: row.actor.type,
++      agent_id: row.actor.agentId,
++      user_id: row.actor.userId,
++      run_id: row.actor.runId,
++      source: row.actor.source,
++    },
++    key: row.key,
++    supersedes: row.supersedes,
++    blind: row.blind,
++    payload: row.payload,
++    payload_sha256: row.payloadSha256,
++  };
++  if (typeof row.stale === "boolean") out.stale = row.stale;
++  return out;
 +}
 diff --git a/server/src/services/campo-record-validation.ts b/server/src/services/campo-record-validation.ts
 new file mode 100644
@@ -1532,10 +1790,10 @@ index 0000000..94d74e0
 +}
 diff --git a/server/src/services/campo-records.ts b/server/src/services/campo-records.ts
 new file mode 100644
-index 0000000..7d088a0
+index 0000000..8d7eb5a
 --- /dev/null
 +++ b/server/src/services/campo-records.ts
-@@ -0,0 +1,357 @@
+@@ -0,0 +1,378 @@
 +import { and, asc, desc, eq } from "drizzle-orm";
 +import { campoRecords, issues, type Db, type CampoRecordKind } from "@paperclipai/db";
 +import { isUniqueViolation } from "../db-errors.js";
@@ -1590,6 +1848,16 @@ index 0000000..7d088a0
 +
 +const UUID_PATTERN = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 +
++type IdentitySets = { agentIds: Set<string>; userIds: Set<string> };
++
++function isInIdentities(
++  actor: { agentId: string | null; userId: string | null },
++  ids: IdentitySets,
++): boolean {
++  return (actor.agentId !== null && ids.agentIds.has(actor.agentId))
++    || (actor.userId !== null && ids.userIds.has(actor.userId));
++}
++
 +function sameIdentity(a: { agentId: string | null; userId: string | null }, b: { agentId: string | null; userId: string | null }): boolean {
 +  return a.agentId === b.agentId && a.userId === b.userId;
 +}
@@ -1611,19 +1879,21 @@ index 0000000..7d088a0
 +  // reviewer here. Callers without a deliverable (findings) pass no scope
 +  // and get task-wide authorship, the fail-closed reading for a kind that
 +  // carries no deliverable_id.
-+  async function authorAgentIds(issueId: string, deliverableId?: string): Promise<Set<string>> {
++  async function authorIdentities(issueId: string, deliverableId?: string): Promise<IdentitySets> {
 +    const rows = await db.select({ actor: campoRecords.actor, kind: campoRecords.kind, payload: campoRecords.payload })
 +      .from(campoRecords).where(eq(campoRecords.issueId, issueId));
-+    const authors = new Set<string>();
++    const agentIds = new Set<string>();
++    const userIds = new Set<string>();
 +    for (const row of rows) {
 +      const isEvidence = row.kind === "evidence";
 +      const isImplemented = row.kind === "receipt" && payloadField(row.payload, "stage") === "implemented";
 +      if (!isEvidence && !isImplemented) continue;
 +      if (deliverableId && payloadField(row.payload, "deliverable_id") !== deliverableId) continue;
-+      const agentId = (row.actor as { agentId?: string | null } | null)?.agentId;
-+      if (agentId) authors.add(agentId);
++      const stored = row.actor as { agentId?: string | null; userId?: string | null } | null;
++      if (stored?.agentId) agentIds.add(stored.agentId);
++      if (stored?.userId) userIds.add(stored.userId);
 +    }
-+    return authors;
++    return { agentIds, userIds };
 +  }
 +
 +  async function isAssignedReviewer(issueId: string, actor: CampoRecordActorInput): Promise<boolean> {
@@ -1632,9 +1902,18 @@ index 0000000..7d088a0
 +    if (actor.agentId && reviewers.agentIds.has(actor.agentId)) return true;
 +    if (actor.userId && reviewers.userIds.has(actor.userId)) return true;
 +    // A deliverable may name a review task; its assignee is also a reviewer.
-+    const deliverables = await db.select({ payload: campoRecords.payload }).from(campoRecords)
++    // Superseded deliverables no longer grant reviewer write access.
++    const deliverables = await db.select({
++      id: campoRecords.id,
++      payload: campoRecords.payload,
++      supersedes: campoRecords.supersedes,
++    }).from(campoRecords)
 +      .where(and(eq(campoRecords.issueId, issueId), eq(campoRecords.kind, "deliverable")));
++    const supersededIds = new Set(
++      deliverables.map((row) => row.supersedes).filter((id): id is string => typeof id === "string"),
++    );
 +    for (const row of deliverables) {
++      if (supersededIds.has(row.id)) continue;
 +      const reviewIssueId = payloadField(row.payload, "review_issue_id");
 +      // A malformed stored id must not become a raw Postgres error on
 +      // every later write: skip non-UUIDs and other companies here.
@@ -1669,7 +1948,7 @@ index 0000000..7d088a0
 +    // Scope authorship to the deliverable this write is about. Receipts
 +    // name it directly. An observation names evidence, so scope to that
 +    // evidence's deliverable. A finding names no deliverable, so the
-+    // fail-closed task-wide set applies (see authorAgentIds).
++    // fail-closed task-wide set applies (see authorIdentities).
 +    let scopeDeliverableId: string | undefined;
 +    if (kind === "receipt" && typeof payload.deliverable_id === "string") {
 +      scopeDeliverableId = payload.deliverable_id;
@@ -1679,8 +1958,8 @@ index 0000000..7d088a0
 +      const evidenceDeliverableId = payloadField(evidenceRow?.payload, "deliverable_id");
 +      if (typeof evidenceDeliverableId === "string") scopeDeliverableId = evidenceDeliverableId;
 +    }
-+    const authors = await authorAgentIds(issue.id, scopeDeliverableId);
-+    const isAuthor = actor.agentId !== null && authors.has(actor.agentId);
++    const authors = await authorIdentities(issue.id, scopeDeliverableId);
++    const isAuthor = isInIdentities(actor, authors);
 +    const reviewer = await isAssignedReviewer(issue.id, actor);
 +    const nonAuthorReviewer = reviewer && !isAuthor;
 +    const sameActorAsTarget = supersedesTarget !== null
@@ -1729,11 +2008,11 @@ index 0000000..7d088a0
 +        if (targetPayload.stage === "accepted") {
 +          if (!sameActorAsTarget) deny();
 +        } else if (targetPayload.stage === "verified") {
-+          const targetAuthors = await authorAgentIds(
++          const targetAuthors = await authorIdentities(
 +            issue.id,
 +            typeof targetPayload.deliverable_id === "string" ? targetPayload.deliverable_id : undefined,
 +          );
-+          if (!reviewer || (actor.agentId !== null && targetAuthors.has(actor.agentId))) deny();
++          if (!reviewer || isInIdentities(actor, targetAuthors)) deny();
 +        }
 +      }
 +    }

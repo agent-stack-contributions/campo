@@ -170,3 +170,47 @@ def test_patch_filters_payloads_before_hashing() -> None:
     hash_at = service.index("hashCampoRecordJson(payload)")
     assert filter_at < hash_at
     assert "validateCampoRecordPayload" in service
+
+
+def test_serialized_route_responses_validate_against_schema() -> None:
+    validator = Draft202012Validator(_schema())
+    serializer_ts = extract_added_file(
+        PATCH, "server/src/services/campo-record-serialize.ts"
+    )
+    script = (
+        'const mod = await import(urls["serialize.ts"]);'
+        "const postRow = {"
+        '  schema: "campo-record/1", kind: "deliverable", id: "rec-1",'
+        '  companyId: "co-1", issueId: "iss-1",'
+        '  createdAt: new Date("2026-12-28T14:00:00.000Z"),'
+        '  actor: { type: "agent", agentId: "ag-1", userId: null, runId: "run-1", source: "agent_key" },'
+        '  key: "d-1", supersedes: null, blind: null,'
+        '  payload: { outcome: "Ship", audience: "field", owner: "lead", destination: "git:pr", required: true },'
+        f'  payloadSha256: "{HEX64}",'
+        "};"
+        "const getFresh = {"
+        "  ...postRow,"
+        '  actor: { type: "board", agentId: null, userId: "u-1", runId: null, source: "session" },'
+        "  stale: false,"
+        "};"
+        "const getStale = { ...getFresh, stale: true };"
+        "return {"
+        "  raw: { ...postRow, createdAt: postRow.createdAt.toISOString() },"
+        "  post: mod.serializeCampoRecord(postRow),"
+        "  getFresh: mod.serializeCampoRecord(getFresh),"
+        "  getStale: mod.serializeCampoRecord(getStale),"
+        "};"
+    )
+    out = run_node(script, {"serialize.ts": serializer_ts})
+    assert not validator.is_valid(out["raw"])
+    for key in ("post", "getFresh", "getStale"):
+        assert validator.is_valid(out[key]), validator.iter_errors(out[key])
+    assert "stale" not in out["post"]
+    assert out["getFresh"]["stale"] is False
+    assert out["getStale"]["stale"] is True
+    routes_ts = extract_added_file(PATCH, "server/src/routes/campo-records.ts")
+    assert "serializeCampoRecord(result.record)" in routes_ts
+    assert ".map(serializeCampoRecord)" in routes_ts
+    assert routes_ts.index("assertCompanyAccess(req, companyId)") < routes_ts.index(
+        "await resolveIssueId(companyId"
+    )
