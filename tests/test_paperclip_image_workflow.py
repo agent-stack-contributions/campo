@@ -1,5 +1,6 @@
 """Publishing contract and execution of the workflow's guest script with stub Docker."""
 
+import json
 import os
 import re
 import subprocess
@@ -25,6 +26,7 @@ def test_only_paperclip_inputs_trigger_prs_and_main_pushes() -> None:
         "branches": ["main"],
         "paths": [
             "components/build/pins.env",
+            "qualification/evidence/pin-keys",
             "components/build/build.sh",
             "components/orchestration/paperclip/image/**",
             "components/agent-runtime/hermes/image/**",
@@ -54,9 +56,11 @@ def test_publish_credentials_are_only_available_on_upstream_main_pushes() -> Non
     for job in (verify, publish):
         assert job["runs-on"] == "ubuntu-24.04"
         steps = job["steps"]
-        assert steps[0]["with"] == {"persist-credentials": False}
-        assert steps[1]["with"] == {"version": "v2.3.0"}
-        assert "qualification/ci/ubuntu-24.04.yaml" in steps[2]["run"]
+        assert steps[0]["with"] == {"persist-credentials": False, "fetch-depth": 0}
+        assert "git archive" in steps[1]["run"]
+        assert "Validated" in steps[1]["run"]
+        assert steps[2]["with"] == {"version": "v2.3.0"}
+        assert "qualification/ci/ubuntu-24.04.yaml" in steps[3]["run"]
         assert all(
             re.fullmatch(r"[^@]+@[a-f0-9]{40}", step["uses"])
             for step in steps
@@ -72,6 +76,163 @@ def test_publish_credentials_are_only_available_on_upstream_main_pushes() -> Non
         )
         assert "docker login ghcr.io" in login["run"]
         assert "--password-stdin" in login["run"]
+
+
+PINS = Path("components/build/pins.env")
+KEYS = Path("qualification/evidence/pin-keys")
+
+
+def git(repo: Path, *args: str) -> str:
+    return subprocess.check_output(  # noqa: S603 -- disposable local repository
+        ["/usr/bin/git", *args], cwd=repo, text=True
+    ).strip()
+
+
+def commit(repo: Path) -> str:
+    git(repo, "add", "components", "qualification")
+    git(repo, "commit", "-qm", "fixture")
+    return git(repo, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def candidate(tmp_path: Path) -> Path:
+    git(tmp_path, "init", "-q")
+    git(tmp_path, "config", "user.name", "Test")
+    git(tmp_path, "config", "user.email", "test@example.org")
+    for path in (PINS, KEYS):
+        (tmp_path / path).parent.mkdir(parents=True)
+        (tmp_path / path).write_bytes(path.read_bytes())
+    return tmp_path
+
+
+def validate(
+    repo: Path, base: str = "", *, head: str = "HEAD"
+) -> subprocess.CompletedProcess[str]:
+    job = "verify" if base else "publish"
+    step = yaml.safe_load(WORKFLOW.read_text())["jobs"][job]["steps"][1]
+    event = repo / "event.json"
+    pr = {"base": {"sha": base}, "head": {"sha": git(repo, "rev-parse", head)}}
+    event.write_text(json.dumps({"pull_request": pr}))
+    return subprocess.run(  # noqa: S603 -- run only the workflow validation step
+        ["/bin/bash", "-c", step["run"]],
+        cwd=repo,
+        env={
+            "PATH": os.environ["PATH"],
+            "RUNNER_TEMP": str(repo),
+            "GITHUB_EVENT_NAME": "pull_request" if base else "push",
+            "GITHUB_EVENT_PATH": str(event),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize(
+    "replacement",
+    [
+        "UV_VERSION=1\nf() { :; }",
+        "UV_VERSION=$(id)",
+        "UV_VERSION=1\nPATH=/bin",
+        "UV_VERSION=1\nUV_VERSION=2",
+        "UV_VERSION=1\rPATH=/bin",
+        "",
+    ],
+    ids=["function", "substitution", "PATH", "duplicate", "carriage-return", "missing"],
+)
+def test_reject_bad_pins_before_login(candidate: Path, replacement: str) -> None:
+    base = commit(candidate)
+    pins = candidate / PINS
+    pins.write_text(re.sub(r"(?m)^UV_VERSION=.*$", replacement, pins.read_text()))
+    commit(candidate)
+    for ref in (base, ""):
+        result = validate(candidate, ref)
+        assert result.returncode != 0
+        assert "pins.env" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "change", ["deleted", "shortened", "duplicate", "malformed", "symlink", "excluded"]
+)
+def test_verify_rejects_bad_archived_keys(candidate: Path, change: str) -> None:
+    base = commit(candidate)
+    keys = candidate / KEYS
+    if change == "deleted":
+        keys.unlink()
+    elif change == "shortened":
+        keys.write_text(keys.read_text().replace("UV_VERSION\n", ""))
+    elif change == "duplicate":
+        keys.write_text(keys.read_text() + "UV_VERSION\n")
+    elif change == "malformed":
+        keys.write_text(keys.read_text().replace("UV_VERSION", "UV-VERSION"))
+    elif change == "symlink":
+        keys.rename(keys.with_name("other"))
+        keys.symlink_to("other")
+    else:
+        (keys.parent / ".gitattributes").write_text("pin-keys export-ignore\n")
+    commit(candidate)
+    result = validate(candidate, base)
+    assert result.returncode != 0
+    assert "pin-keys" in result.stderr
+
+
+def test_first_list_must_match_base_pins(candidate: Path) -> None:
+    (candidate / KEYS).unlink()
+    base = commit(candidate)
+    (candidate / KEYS).write_bytes(KEYS.read_bytes())
+    commit(candidate)
+    for ref in (base, ""):
+        result = validate(candidate, ref)
+        assert result.returncode == 0, result.stderr
+    (candidate / KEYS).write_text(KEYS.read_text() + "PATH\n")
+    (candidate / PINS).write_text(PINS.read_text() + "PATH=/bin\n")
+    commit(candidate)
+    assert "Initial pin-keys" in validate(candidate, base).stderr
+
+
+def add_pin(repo: Path) -> None:
+    (repo / PINS).write_text(PINS.read_text() + "NEWTOOL_SHA256=abc\n")
+    (repo / KEYS).write_text(KEYS.read_text() + "NEWTOOL_SHA256\n")
+
+
+@pytest.mark.parametrize("change", ["add", "remove"])
+def test_verify_rejects_key_changes_but_publish_uses_main(
+    candidate: Path, change: str
+) -> None:
+    base = commit(candidate)
+    if change == "add":
+        add_pin(candidate)
+    else:
+        (candidate / PINS).write_text(
+            re.sub(r"(?m)^UV_VERSION=.*\n", "", PINS.read_text())
+        )
+        (candidate / KEYS).write_text(KEYS.read_text().replace("UV_VERSION\n", ""))
+    commit(candidate)
+    result = validate(candidate, base)
+    assert result.returncode != 0
+    assert (
+        f"pin keys differ from the trusted list at merge base {base}" in result.stderr
+    )
+    assert "CAM-1169" in result.stderr
+    result = validate(candidate)
+    assert result.returncode == 0, result.stderr
+
+
+def test_verify_test_merge_after_target_adds_key(candidate: Path) -> None:
+    common = commit(candidate)
+    (candidate / PINS).write_text("# comment\n" + PINS.read_text())
+    head = commit(candidate)
+    git(candidate, "checkout", "-q", common)
+    add_pin(candidate)
+    target = commit(candidate)
+    git(candidate, "merge", "-q", "--no-edit", head)
+    result = validate(candidate, target, head=head)
+    assert result.returncode != 0
+    assert f"trusted list at merge base {common}" in result.stderr
+    assert "update your branch" in result.stderr
+    # Once the PR incorporates the target, the new list is trusted.
+    result = validate(candidate, target)
+    assert result.returncode == 0, result.stderr
 
 
 def executable(file: Path, script: str) -> None:

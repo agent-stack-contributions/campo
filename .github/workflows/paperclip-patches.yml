@@ -16,9 +16,11 @@ name: Paperclip patch tests
 
 permissions: {}
 
-concurrency:
-  group: paperclip-patches-${{ github.ref }}
-  cancel-in-progress: true
+# No concurrency group: GitHub keeps cancelled required checks in
+# statusCheckRollup and blocks auto-merge when overlapping events hit the
+# same commit (seen on PR #358 and PR #359), and per-SHA groups still cancel
+# a pending run on a third event. Older-commit runs finish independently;
+# restore concurrency only once duplicate same-commit checks stop blocking.
 
 jobs:
   paperclip-patches:
