@@ -35,7 +35,6 @@ INSIDE_ONLY_FILES = frozenset(
         "control_plane/sandbox/doctor_tools.py",
         "control_plane/sandbox/worker_files.py",
         "README.md",
-        "CHANGELOG.md",
         "CONTRIBUTING.md",
         "AGENTS.md",
     }
