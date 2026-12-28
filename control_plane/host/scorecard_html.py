@@ -41,6 +41,10 @@ def _render_rows(rows: list[dict[str, Any]]) -> str:
 
 
 def _safe_href(url: str) -> str:
+    # Reject userinfo, queries, fragments, backslashes, and protocol-relative //
+    # links so static scorecard HTML cannot leak URL tokens or off-origin links.
+    # Trade-off: configured URLs with queries or fragments are omitted. Re-check
+    # tests/test_host_scorecard.py before relaxing any of these checks.
     cleaned = url.strip()
     try:
         parsed = urlsplit(cleaned)
