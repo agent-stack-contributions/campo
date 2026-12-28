@@ -1,0 +1,374 @@
+diff --git a/packages/adapters/hermes/src/gateway/server/lost.test.mjs b/packages/adapters/hermes/src/gateway/server/lost.test.mjs
+new file mode 100644
+index 0000000..df9c80b
+--- /dev/null
++++ b/packages/adapters/hermes/src/gateway/server/lost.test.mjs
+@@ -0,0 +1,139 @@
++import { test } from 'vitest';
++import assert from 'node:assert/strict';
++import { createServer } from 'node:http';
++import { channel } from "node:diagnostics_channel";
++import { once } from 'node:events';
++import { execute } from './execute.js';
++
++const variant = process.env.CAMPO_REPLAY_VARIANT ?? "reporting-line";
++assert.ok(["reporting-line", "baseline", "managed"].includes(variant));
++
++async function replay(t, statuses, { cancel = false, timeoutSec = 8, drop = false, failLogs = false, stream } = {}) {
++  const logs = [], events = [], polls = [];
++  const controller = new AbortController();
++  let stopped = false;
++  const gateway = createServer((req, res) => {
++    const send = (body, code = 200) => res.writeHead(code, { 'content-type': 'application/json' }).end(JSON.stringify(body));
++    if (req.url.endsWith('/stop')) stopped = true;
++    if (stopped) return send({ status: 'stopped' });
++    if (req.url.endsWith('/runs')) return send({ run_id: 'remote-1' });
++    if (req.url.endsWith('/events')) {
++      if (stream === "reset") return req.socket.destroy();
++      if (stream === "close") return res.writeHead(200).end();
++      if (stream === "recover" && events.length === 4) {
++        return res.end("data: {\"status\":\"running\"}\n\n");
++      }
++      if (drop && events.length === 1) return res.writeHead(200).end(': connected\n\n');
++      return send({ error: { code: 'run_not_found' } }, 404);
++    }
++    polls.push(Date.now());
++    const status = statuses.shift() ?? 'running';
++    if (status === "down") {
++      gateway.close();
++      gateway.closeAllConnections();
++      return;
++    }
++    if (status === "restart") {
++      gateway.close(() => setTimeout(() => gateway.listen(port, '127.0.0.1'), 600));
++      gateway.closeAllConnections();
++      return;
++    }
++    if (typeof status === 'number') return send({ error: { code: 'run_not_found' } }, status);
++    send({ status, output: 'finished', usage: { input_tokens: 7, output_tokens: 2 } });
++  });
++  gateway.listen(0, '127.0.0.1');
++  await once(gateway, 'listening');
++  const { port } = gateway.address();
++  t.onTestFinished(() => { gateway.close(); gateway.closeAllConnections(); });
++  if (cancel) setTimeout(() => controller.abort(), 900);
++  const config = { apiBaseUrl: `http://127.0.0.1:${port}`, apiKey: 'fixture-key',
++    pollIntervalMs: 250, eventReconnectMs: 250, timeoutSec };
++  // Count attempts even when there is no listener to receive them.
++  const requests = channel("undici:request:create");
++  const count = ({ request }) => {
++    if (request.origin === config.apiBaseUrl && request.path.endsWith("/events")) events.push(Date.now());
++  };
++  requests.subscribe(count);
++  t.onTestFinished(() => requests.unsubscribe(count));
++  const result = await execute({ config, signal: controller.signal, runId: 'local-1',
++    agent: { id: 'agent', name: 'Test', companyId: 'company', adapterType: 'hermes_gateway', adapterConfig: config },
++    runtime: {}, context: { issueId: 'issue' }, onLog: async (level, line) => {
++      logs.push(line);
++      if (failLogs && level === "stderr" && /run status:|status poll failed:|event stream/.test(line)) throw new Error("log sink unavailable");
++    }, onMeta: async () => {} });
++  return { result, events, polls, logs, stopped };
++}
++
++test.concurrent("failed log writes do not stop polling or stream retries", async t => {
++  const { result, events, stopped, logs } = await replay(t, [...Array(7).fill("running"), "completed"],
++    { failLogs: true, timeoutSec: 5 });
++  assert.equal(result.summary, "finished");
++  assert.equal(stopped, false);
++  assert.ok(events.length >= 3);
++  assert.ok(logs.some(line => line.includes("run status: completed")));
++  assert.ok(logs.some(line => line.includes("event stream HTTP 404")));
++});
++
++test.concurrent('stream drop, restart, then three unknown polls', async t => {
++  const { result, stopped, polls, logs } = await replay(t, ['restart', 'unknown', 'unknown', 'unknown'], { drop: true });
++  assert.equal(result.errorCode, 'hermes_gateway_run_lost');
++  assert.equal(result.errorFamily, null);
++  assert.equal(result.resultJson.status, 'unknown');
++  assert.match(result.errorMessage, /remote-1/);
++  assert.equal(polls.length, 4);
++  assert.ok(logs.some(line => line.includes('ECONNREFUSED')), logs.join(''));
++  assert.equal(stopped, false);
++});
++
++test.concurrent('transient errors and live statuses break the streak', async t => {
++  const { result } = await replay(t, [404, 'queued', 404, 404, 404, 404, 'running', 429, 404, 503,
++    'unknown', 'unknown', 'waiting_for_approval', 'unknown', 'stopping', 'completed']);
++  assert.equal(result.exitCode, 0);
++});
++
++test.concurrent('missing events do not stop a healthy run', async t => {
++  const { result, events, logs } = await replay(t, [...Array(12).fill('running'), 'completed']);
++  assert.equal(result.summary, 'finished');
++  assert.equal(result.usage.inputTokens, 7);
++  assert.ok(events.length <= 5 && events.length >= 3);
++  assert.equal(logs.filter(line => line.includes('event stream HTTP 404')).length, 1);
++});
++
++for (const stream of ["reset", "close", "down"]) test.concurrent(`backoff: ${stream}`, async t => {
++  const down = stream === "down";
++  const statuses = down ? ["down"] : [...Array(12).fill("running"), "completed"];
++  const { result, events, logs } = await replay(t, statuses, { stream, timeoutSec: 5 });
++  if (down) assert.equal(result.errorCode, "hermes_gateway_timeout");
++  else assert.equal(result.summary, "finished");
++  assert.ok(events.length >= 3 && events.length <= 6, String(events));
++  assert.equal(logs.filter(line => line.includes("event stream")).length, 1);
++});
++
++test.concurrent("a data frame resets delay and warnings", async t => {
++  const { events, logs } = await replay(t, [...Array(12).fill("running"), "completed"], { stream: "recover" });
++  assert.ok(events[4] - events[3] < 1000);
++  assert.equal(logs.filter(line => line.includes("event stream")).length, 2);
++});
++
++for (const cancel of [true, false]) test.concurrent(cancel ? 'cancel' : 'timeout', async t => {
++  const { result, stopped } = await replay(t, [], { cancel, timeoutSec: 1.5 });
++  // Only reporting-line includes the cancellation-settlement overlay.
++  const handlesAbort = variant === "reporting-line";
++  assert.equal(result.errorCode, cancel && handlesAbort ? 'hermes_gateway_cancelled' : 'hermes_gateway_timeout');
++  assert.ok(stopped);
++});
++
++test.concurrent('stream stays unavailable for several minutes', { timeout: 180_000 }, async t => {
++  const { result, events } = await replay(t, [...Array(490).fill('running'), 'completed'], { timeoutSec: 160 });
++  assert.equal(result.summary, 'finished');
++  assert.equal(result.usage.inputTokens, 7);
++  assert.ok(events.length < 14);
++  assert.ok(events.at(-1) - events.at(-2) >= 29900);
++});
++
++test.concurrent('confirmed status 404 requires a full minute', { timeout: 75_000 }, async t => {
++  const { result, polls, stopped } = await replay(t, Array(300).fill(404), { timeoutSec: 66 });
++  assert.equal(result.errorCode, 'hermes_gateway_run_lost');
++  assert.ok(polls.length >= 5 && polls.at(-1) - polls[0] >= 60000);
++  assert.equal(stopped, false);
++});
+diff --git a/packages/adapters/hermes/src/gateway/server/execute.ts b/packages/adapters/hermes/src/gateway/server/execute.ts
+index a98ccf9..c6c62e5 100644
+--- a/packages/adapters/hermes/src/gateway/server/execute.ts
++++ b/packages/adapters/hermes/src/gateway/server/execute.ts
+@@ -46,6 +46,7 @@ type HermesHttpError = Error & {
+ };
+ 
+ type TerminalState = {
++  lost?: boolean;
+   runId: string;
+   status: string;
+   eventName?: string | null;
+@@ -626,6 +627,18 @@ async function pollStatus(input: {
+   intervalMs: number;
+   redactText?: TextRedactor;
+ }): Promise<void> {
++  let unknown = 0;
++  let missing = 0;
++  let missingSince = 0;
++  let lastObservation = "";
++  const observe = async (message: string) => {
++    if (message === lastObservation) return;
++    lastObservation = message;
++    await input.ctx.onLog("stderr", `[hermes-gateway] ${message}\n`).catch(() => undefined);
++  };
++  const lost = (status: string) => markTerminal(input.state, {
++    runId: input.state.runId, status, lost: true,
++  });
+   while (!input.signal.aborted && !input.state.terminal) {
+     await delay(input.intervalMs, input.signal);
+     if (input.signal.aborted || input.state.terminal) break;
+@@ -636,6 +649,12 @@ async function pollStatus(input: {
+         signal: input.signal,
+       });
+       const normalized = extractStatus(status);
++      missing = 0;
++      unknown = normalized === "unknown" ? unknown + 1 : 0;
++      // Three samples tolerate two stale replies, not a fixed grace period.
++      // Replay restart at the minimum pollIntervalMs (250 ms) to check premature loss.
++      if (unknown >= 3) return lost("unknown");
++      await observe(`run status: ${input.redactText?.(normalized ?? "unset") ?? normalized ?? "unset"}`);
+       if (normalized && TERMINAL_STATUSES.has(normalized)) {
+         markTerminal(input.state, {
+           runId: input.state.runId,
+@@ -646,7 +665,18 @@ async function pollStatus(input: {
+       }
+     } catch (err) {
+       if (input.signal.aborted) return;
+-      await input.ctx.onLog("stderr", `[hermes-gateway] status poll failed: ${redactErrorMessage(err, input.redactText)}\n`);
++      unknown = 0;
++      const failure = err as HermesHttpError;
++      const code = asRecord(asRecord(failure?.body)?.error)?.code;
++      if (failure?.status === 404 && code === "run_not_found") {
++        // Five confirmations guard against sparse failures; a full minute covers
++        // restart lag even at fast polling. Replay short and sustained 404s if tuned.
++        if (++missing === 1) missingSince = performance.now();
++        if (missing >= 5 && performance.now() - missingSince >= 60_000) return lost("run_not_found");
++      } else {
++        missing = 0;
++      }
++      await observe(`status poll failed: ${redactErrorMessage(err, input.redactText)}`);
+     }
+   }
+ }
+@@ -660,6 +690,27 @@ async function consumeEvents(input: {
+   reconnectMs: number;
+   redactText?: TextRedactor;
+ }): Promise<void> {
++  // The event buffer can expire while the run is healthy. Only back off the stream.
++  let reconnect = input.reconnectMs;
++  let warned = false;
++  const retry = async (reason: string) => {
++    if (input.signal.aborted || input.state.terminal) return;
++    if (!warned) {
++      warned = true;
++      await input.ctx.onLog("stderr", `[hermes-gateway] event stream ${reason}; falling back to polling\n`).catch(() => undefined);
++    }
++    await delay(reconnect, input.signal);
++    // Match the configured reconnect ceiling: limit outage traffic without
++    // delaying recovered output beyond 30s. Recheck the multi-minute replay.
++    reconnect = Math.min(30_000, reconnect * 2);
++  };
++  const consume = async (frame: SseFrame) => {
++    await handleEvent(input.ctx, input.state, frame, input.redactText);
++    if (frame.data.trim()) {
++      warned = false;
++      reconnect = input.reconnectMs;
++    }
++  };
+   while (!input.signal.aborted && !input.state.terminal) {
+     try {
+       const response = await fetch(apiUrl(input.baseUrl, `/v1/runs/${encodeURIComponent(input.state.runId)}/events`), {
+@@ -668,13 +719,12 @@ async function consumeEvents(input: {
+         signal: input.signal,
+       });
+       if (!response.ok) {
+-        await input.ctx.onLog("stderr", `[hermes-gateway] event stream HTTP ${response.status}; falling back to polling\n`);
+-        await delay(input.reconnectMs, input.signal);
++        await response.body?.cancel();
++        await retry(`HTTP ${response.status}`);
+         continue;
+       }
+       if (!response.body) {
+-        await input.ctx.onLog("stderr", "[hermes-gateway] event stream response had no body; falling back to polling\n");
+-        await delay(input.reconnectMs, input.signal);
++        await retry("response had no body");
+         continue;
+       }
+       const reader = response.body.getReader();
+@@ -687,7 +737,7 @@ async function consumeEvents(input: {
+             const parsed = parseSseFramesForTest(`${buffer}\n\n`);
+             buffer = parsed.rest;
+             for (const frame of parsed.frames) {
+-              await handleEvent(input.ctx, input.state, frame, input.redactText);
++              await consume(frame);
+               if (input.state.terminal) break;
+             }
+           }
+@@ -697,14 +747,14 @@ async function consumeEvents(input: {
+         const parsed = parseSseFramesForTest(buffer);
+         buffer = parsed.rest;
+         for (const frame of parsed.frames) {
+-          await handleEvent(input.ctx, input.state, frame, input.redactText);
++          await consume(frame);
+           if (input.state.terminal) break;
+         }
+       }
+     } catch (err) {
+-      if (input.signal.aborted || input.state.terminal) return;
+-      await input.ctx.onLog("stderr", `[hermes-gateway] event stream disconnected: ${redactErrorMessage(err, input.redactText)}\n`);
++      await retry(`disconnected: ${redactErrorMessage(err, input.redactText)}`);
++      continue;
+     }
+-    if (!input.state.terminal) await delay(input.reconnectMs, input.signal);
++    await retry("closed");
+   }
+ }
+@@ -780,6 +830,17 @@ export function mapFinalResultForTest(input: {
+   redactText?: TextRedactor;
+ }): AdapterExecutionResult {
+   const redactText = input.redactText ?? sanitizeSensitiveText;
++  if (input.terminal.lost) {
++    const { runId, status } = input.terminal;
++    return {
++      exitCode: 1, signal: null, timedOut: false,
++      errorCode: "hermes_gateway_run_lost",
++      // Earlier tool calls may have taken effect. Never request a transient retry.
++      errorFamily: null,
++      errorMessage: redactText(`Hermes gateway lost run ${runId} (last status: ${status}). Check prior work before retrying.`),
++      resultJson: { run_id: runId, status },
++    };
++  }
+   const payload = input.terminal.payload ?? {};
+   const output = redactText(
+     input.terminal.output ?? extractOutput(payload) ?? input.outputChunks.join("").trim(),
+diff --git a/server/src/__tests__/heartbeat-retry-scheduling.test.ts b/server/src/__tests__/heartbeat-retry-scheduling.test.ts
+index 2da71fe..60284a8 100644
+--- a/server/src/__tests__/heartbeat-retry-scheduling.test.ts
++++ b/server/src/__tests__/heartbeat-retry-scheduling.test.ts
+@@ -63,6 +63,7 @@ import {
+   INTERACTION_CONTINUATION_INFRA_WAKE_REASON,
+   MAX_TURN_CONTINUATION_RETRY_REASON,
+   MAX_TURN_CONTINUATION_WAKE_REASON,
++  getTaskDrainStatus,
+   heartbeatService,
+ } from "../services/heartbeat.ts";
+ 
+@@ -318,7 +319,7 @@ describeEmbeddedPostgres("heartbeat bounded retry scheduling", () => {
+       resultJson: { executionRecovery: { kind: "bootstrap", providerWorkStarted: false } } }).where(eq(heartbeatRuns.id, scheduled.run!.id));
+     expect(await heartbeat.scheduleBoundedRetry(scheduled.run!.id, { now, random: () => 0 })).toMatchObject({ outcome: "retry_exhausted" });
+   });
+-  it("records pre-provider quota rejection, schedules the reset-time retry, and leaves the agent idle", async () => {
++  async function seedOnDemandAgent(adapterType: string) {
+     const companyId = randomUUID();
+     const agentId = randomUUID();
+ 
+@@ -333,10 +334,10 @@ describeEmbeddedPostgres("heartbeat bounded retry scheduling", () => {
+     await db.insert(agents).values({
+       id: agentId,
+       companyId,
+-      name: "Quota Test",
++      name: "Retry Test",
+       role: "engineer",
+       status: "idle",
+-      adapterType: PROVIDER_QUOTA_TEST_ADAPTER,
++      adapterType,
+       adapterConfig: {},
+       runtimeConfig: {
+         heartbeat: {
+@@ -347,6 +348,39 @@ describeEmbeddedPostgres("heartbeat bounded retry scheduling", () => {
+       permissions: {},
+     });
+ 
++    return agentId;
++  }
++
++  it("releases a lost Hermes run from drain without replaying it", async () => {
++    const type = "lost_gateway_test";
++    const execute = vi.fn(async () => {
++      expect(getTaskDrainStatus().activeRuns).toBeGreaterThan(0);
++      return {
++        exitCode: 1, signal: null, timedOut: false,
++        errorCode: "hermes_gateway_run_lost", errorFamily: null,
++        errorMessage: "Hermes gateway lost run remote-1 (last status: unknown).",
++        resultJson: { run_id: "remote-1", status: "unknown" },
++      };
++    });
++    registerServerAdapter({
++      type, execute,
++      testEnvironment: async () => ({ adapterType: type, status: "pass", checks: [], testedAt: new Date().toISOString() }),
++    });
++    try {
++      const agentId = await seedOnDemandAgent(type);
++      const run = await heartbeat.invoke(agentId, "on_demand", {}, "manual");
++      await drainHeartbeatRunsToQuiescence(db, heartbeat);
++      expect(await heartbeat.getRun(run!.id)).toMatchObject({ status: "failed", errorCode: "hermes_gateway_run_lost" });
++      expect(getTaskDrainStatus().activeRuns).toBe(0);
++      expect(execute).toHaveBeenCalledTimes(1);
++      expect(await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.agentId, agentId))).toHaveLength(1);
++    } finally {
++      unregisterServerAdapter(type);
++    }
++  });
++
++  it("records pre-provider quota rejection, schedules the reset-time retry, and leaves the agent idle", async () => {
++    const agentId = await seedOnDemandAgent(PROVIDER_QUOTA_TEST_ADAPTER);
+     const run = await heartbeat.invoke(agentId, "on_demand", {}, "manual");
+     expect(run).not.toBeNull();
+ 
