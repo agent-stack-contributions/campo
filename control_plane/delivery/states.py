@@ -35,14 +35,29 @@ STALE_APPROVAL = "stale-approval"
 APPROVED = "approved"
 # Approved at this head, but `campo/check` failed, so it must not land.
 CHECK_FAILED = "check-failed"
+# Checks are still running on an unreviewed head; wait before waking a reviewer.
+CHECKS_PENDING = "checks-pending"
+# Distinct change-request rounds reached the cap; hand the loop to the lead.
+REVIEW_ESCALATED = "review-escalated"
 # A draft pull request is not offered for review.
 DRAFT = "draft"
 # States that only wait on other people, so silence past the window escalates.
-QUIET = (NEEDS_REVIEW, STALE_APPROVAL, CHANGES_REQUESTED)
+QUIET = (
+    NEEDS_REVIEW,
+    STALE_APPROVAL,
+    CHANGES_REQUESTED,
+    CHECKS_PENDING,
+    REVIEW_ESCALATED,
+)
 # Check states that keep an approval from landing.
 CHECK_BAD = ("failure", "error")
 # Quiet windows of silence that pass before the lead is told instead of the author.
 ESCALATE = 2.0
+# Distinct commits receiving independent REQUEST_CHANGES before escalating to the lead.
+# One to three rounds cover real defects and follow-up verification; four or more
+# signals scope creep, oscillation, or missing external evidence that needs a lead
+# decision rather than more author/reviewer turns. Set --max-review-rounds=0 to turn off.
+DEFAULT_MAX_REVIEW_ROUNDS = 4
 
 
 @dataclass(frozen=True)
@@ -53,6 +68,7 @@ class Policy:
     fallback: str = ""
     lead: str = ""
     stall_after: float = 24.0
+    max_review_rounds: int = DEFAULT_MAX_REVIEW_ROUNDS
 
 
 @dataclass(frozen=True)
@@ -251,6 +267,61 @@ def reviews_before_green(
     ]
 
 
+def change_request_rounds(reviews: list[dict[str, Any]], pr_author: str = "") -> int:
+    """Count distinct commits with a live-style independent REQUEST_CHANGES verdict.
+
+    Duplicate reviews on the same commit count as one round, and author or
+    dismissed reviews never count.
+    """
+    return len(
+        {
+            str(row.get("commit_id") or "")
+            for row in reviews
+            if row.get("state") == "REQUEST_CHANGES"
+            and not row.get("dismissed")
+            and row.get("commit_id")
+            and (row.get("user") or {}).get("login") != pr_author
+        }
+    )
+
+
+def _failed_check(statuses: list[dict[str, Any]], head: str) -> str:
+    if (
+        _latest_status(statuses, CHECK, head) == "success"
+        and _latest_status(statuses, DOCS, head) in CHECK_BAD
+    ):
+        return DOCS
+    return CHECK
+
+
+def checks_pending(statuses: list[dict[str, Any]], head: str = "") -> bool:
+    """Whether CI is still running on `head`, before any verdict wakes a reviewer.
+
+    Empty statuses return False so repositories without CI proceed immediately.
+    When `campo/check` has not posted yet, pending/running workflow-job contexts
+    on the same commit still hold review until checks finish.
+    """
+    combined = check(statuses, head)
+    if combined == "pending":
+        return True
+    if combined == "success" or combined in CHECK_BAD:
+        return False
+    latest: dict[str, dict[str, Any]] = {}
+    for row in statuses:
+        if head and row.get("commit_id") and row.get("commit_id") != head:
+            continue
+        ctx = str(row.get("context") or "")
+        if not ctx:
+            continue
+        prev = latest.get(ctx)
+        if prev is None or int(row.get("id") or 0) >= int(prev.get("id") or 0):
+            latest[ctx] = row
+    return any(
+        str(row.get("status") or "") in ("pending", "running")
+        for row in latest.values()
+    )
+
+
 def check(statuses: list[dict[str, Any]], head: str = "") -> str:
     """The combined `campo/check` (and optional `campo/docs`) state on this commit.
 
@@ -303,6 +374,17 @@ def classify(
     if where == CHANGES_REQUESTED and changes:
         verdict = max(changes, key=verdict_key)
         who = (verdict.get("user") or {}).get("login", "")
+        rounds = change_request_rounds(reviews, login)
+        if policy.max_review_rounds > 0 and rounds >= policy.max_review_rounds:
+            return Verdict(
+                REVIEW_ESCALATED,
+                policy.lead,
+                f"Review loop reached {rounds} change-request rounds "
+                f"(limit {policy.max_review_rounds}); review {verdict.get('id')} "
+                f"by {who} asked for changes at {head}.",
+                int(verdict.get("id") or 0),
+                login=who,
+            )
         return Verdict(
             CHANGES_REQUESTED,
             author_agent(pull) or policy.lead,
@@ -317,18 +399,28 @@ def classify(
         # Landing itself stays campo-merge's job; the wake only tells the lead it
         # may, so it names the lead as the merger the task went to.
         if check(statuses, head) in CHECK_BAD:
-            failed = (
-                DOCS
-                if _latest_status(statuses, CHECK, head) == "success"
-                and _latest_status(statuses, DOCS, head) in CHECK_BAD
-                else CHECK
-            )
+            failed = _failed_check(statuses, head)
             return Verdict(
                 CHECK_FAILED,
                 author_agent(pull),
                 f"`{failed}` failed on {head}, so the approval cannot land.",
             )
         return Verdict(APPROVED, reason=f"An independent approval stands on {head}.")
+    # On unreviewed heads, wait for running checks and route failures straight to
+    # the author so reviewers do not spend a turn requesting changes on pending or
+    # red CI before inspecting the diff.
+    if check(statuses, head) in CHECK_BAD:
+        failed = _failed_check(statuses, head)
+        return Verdict(
+            CHECK_FAILED,
+            author_agent(pull),
+            f"`{failed}` failed on {head}, so review waits for a green check.",
+        )
+    if checks_pending(statuses, head):
+        return Verdict(
+            CHECKS_PENDING,
+            reason=f"Checks are still running on {head}; review waits until they settle.",
+        )
     if where == STALE_APPROVAL:
         return Verdict(
             STALE_APPROVAL,

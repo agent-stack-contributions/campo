@@ -79,6 +79,7 @@ class Target:  # pylint: disable=too-many-instance-attributes
     reviewer_pool: str
     lead: str = ""
     sla_hours: float = SLA_HOURS
+    max_review_rounds: int = states.DEFAULT_MAX_REVIEW_ROUNDS
     # Built once per pass from Paperclip (`pool.build`); never configured.
     roster: pool.Roster | None = field(default=None, compare=False)
     # Issue IDs with a running turn, or None when `/live-runs` failed (defer).
@@ -138,86 +139,6 @@ def _review(paperclip: Call, target: Target, task: heads.Head) -> str:
     return WAITING
 
 
-def _author_cooling(  # noqa: PLR0913 -- one wait comment's parts
-    paperclip: Call,
-    roster: pool.Roster | None,
-    task: heads.Head,
-    author: str,
-    note: str,
-    mark: str,
-) -> bool:
-    """Hold the head while its author is cooling: the fix is that identity's."""
-    why = roster.cooling(author) if roster else ""
-    if not why:
-        return False
-    board.comment_once(
-        paperclip,
-        task.where["id"],
-        f"{note}\n\nThe author is not available ({why}). Nobody is woken: the "
-        "fix stays with that identity and resumes when it is available.",
-        task.stamp(mark),
-    )
-    return True
-
-
-def _changes_requested(
-    paperclip: Call,
-    task: heads.Head,
-    verdict: states.Verdict,
-    roster: pool.Roster | None = None,
-    busy: frozenset[str] | None = frozenset(),
-) -> str:
-    """Wake the author, pinned to the review that asked for the changes."""
-    head = task.head
-    author = heads.author_agent(task.pull)
-    note = (
-        f"Changes requested on `{head}` by review "
-        f"`{verdict.review_id}` from `{verdict.login}`. Push any fixes to the branch: the "
-        "reviewer then reviews the new head."
-    )
-    if not author:
-        # A human author cannot be woken through Paperclip, so tell the lead once.
-        board.comment_once(
-            paperclip, task.where["id"], note, task.stamp("changes-human")
-        )
-        return states.CHANGES_REQUESTED
-    if _author_cooling(paperclip, roster, task, author, note, "changes-wait"):
-        return WAITING
-    updated = board.assign(paperclip, task.where, author, busy=busy)
-    if updated.get("assigneeAgentId") != author:
-        return DEFERRED
-    board.comment_once(paperclip, task.where["id"], note, task.stamp("changes"))
-    return states.CHANGES_REQUESTED
-
-
-def _check_failed(
-    paperclip: Call,
-    task: heads.Head,
-    verdict: states.Verdict,
-    roster: pool.Roster | None = None,
-    busy: frozenset[str] | None = frozenset(),
-) -> str:
-    """An approved head cannot land until `campo/check` is green: wake the author."""
-    author = heads.author_agent(task.pull)
-    note = (
-        f"{verdict.reason} Push the fix: a green check on the new head lets "
-        "delivery continue."
-    )
-    if not author:
-        # A human author cannot be woken through Paperclip, so tell the lead once.
-        board.comment_once(
-            paperclip, task.where["id"], note, task.stamp("check-failed-human")
-        )
-        return states.CHECK_FAILED
-    if _author_cooling(paperclip, roster, task, author, note, "check-failed-wait"):
-        return WAITING
-    updated = board.assign(paperclip, task.where, author, busy=busy)
-    if updated.get("assigneeAgentId") != author:
-        return DEFERRED
-    board.comment_once(paperclip, task.where["id"], note, task.stamp("check-failed"))
-    return states.CHECK_FAILED
-
-
 def _chase(paperclip: Call, target: Target, task: heads.Head, quiet: float) -> str:
     """Chase a head that has been waiting, once per level."""
     number, head = task.number, task.head
@@ -252,6 +173,7 @@ def _policy(target: Target) -> states.Policy:
         fallback="",
         lead=target.lead,
         stall_after=target.sla_hours,
+        max_review_rounds=target.max_review_rounds,
     )
 
 
@@ -285,26 +207,18 @@ def route_pull(
     else:
         landing.clear(paperclip, target.company_id, task)
     pending: tuple[str, ...] = ()
-    if state in (states.NEEDS_REVIEW, states.STALE_APPROVAL):
-        action = _review(paperclip, target, task)
-    elif state == states.APPROVED:
-        pending = states.pending_requested_agents(
-            pull,
-            facts.reviews,
-            head=task.head,
-            inactive_reviewers=facts.inactive_reviewers,
-        )
-        if pending:
-            action = routing.wake_pending(paperclip, target, task, pending)
-    elif state == states.CHANGES_REQUESTED:
-        action = _changes_requested(
-            paperclip, task, verdict, target.roster, target.busy_issues
-        )
-        review_tasks.remind_reviewers(paperclip, target, task, facts)
-    elif state == states.CHECK_FAILED:
-        action = _check_failed(
-            paperclip, task, verdict, target.roster, target.busy_issues
-        )
+    action, pending = review_tasks.dispatch(
+        paperclip,
+        target,
+        task,
+        verdict,
+        facts,
+        review_fn=_review,
+        wake_pending_fn=routing.wake_pending,
+        lead=_lead(target),
+        waiting=WAITING,
+        deferred=DEFERRED,
+    )
     _supersede(paperclip, target, task)
     quiet = states.waited(pull, now, target.sla_hours)
     if (state in states.QUIET or pending) and quiet >= 1:
@@ -449,9 +363,17 @@ def main() -> None:
         help="hours a head may wait before it is chased (0 turns chasing off)",
     )
     parser.add_argument(
+        "--max-review-rounds",
+        type=int,
+        default=states.DEFAULT_MAX_REVIEW_ROUNDS,
+        help="distinct change-request rounds before escalating to the lead (0 disables)",
+    )
+    parser.add_argument(
         "--routing", default="", help="JSON file with the routing settings"
     )
     args = parser.parse_args()
+    if args.max_review_rounds < 0:
+        parser.error("--max-review-rounds must be 0 or greater")
     target = Target(
         args.repository,
         args.company_id,
@@ -459,6 +381,7 @@ def main() -> None:
         args.reviewer_pool,
         lead=args.lead,
         sla_hours=args.sla_hours,
+        max_review_rounds=args.max_review_rounds,
         landing=landing.Mode(
             args.landing,
             args.sandbox,
