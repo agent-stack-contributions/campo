@@ -289,6 +289,18 @@ def stalled(  # noqa: PLR0913 -- the pass's shared inputs plus the verdict
     return wait(api, place, routing, facts, issue, result, by_identity, seq, now)
 
 
+def _pool_if_eligible(issue: dict[str, Any], facts: Facts) -> str:
+    pools = [n[len(POOL) :] for n in names(issue) if n.startswith(POOL)]
+    if len(pools) != 1:
+        return ":ambiguous-pool"
+    pool = pools[0]
+    if pool not in facts.members:
+        return ":unknown-pool"
+    if issue.get("status") != "todo" or issue.get("assigneeUserId"):
+        return ":left-alone"
+    return pool
+
+
 def route_issue(  # noqa: PLR0913 -- the pass's shared inputs
     api: Call,
     place: Place,
@@ -298,14 +310,9 @@ def route_issue(  # noqa: PLR0913 -- the pass's shared inputs
     now: datetime,
 ) -> str:
     """The action taken for one pooled ticket."""
-    pools = [n[len(POOL) :] for n in names(issue) if n.startswith(POOL)]
-    if len(pools) != 1:
-        return "ambiguous-pool"
-    pool = pools[0]
-    if pool not in facts.members:
-        return "unknown-pool"
-    if issue.get("status") != "todo" or issue.get("assigneeUserId"):
-        return "left-alone"
+    pool = _pool_if_eligible(issue, facts)
+    if pool.startswith(":"):
+        return pool[1:]
     assignee = str(issue.get("assigneeAgentId") or "")
     comments = api(f"/api/issues/{issue['id']}/comments") or []
     marks = routing_marks(comments)
@@ -315,6 +322,9 @@ def route_issue(  # noqa: PLR0913 -- the pass's shared inputs
             return "left-alone"
         if assignee not in facts.unavailable or started(issue, facts):
             return "left-alone"
+    waiting_on = ready.blockers(issue)
+    if waiting_on:
+        return f"blocked by {', '.join(waiting_on)}"
     result, by_identity = pick(issue, pool, routing, facts, marks, now)
     seq = len(marks) + 1
     ident = issue.get("identifier") or issue["id"]
@@ -453,6 +463,12 @@ def run(  # noqa: PLR0913 -- routing, score, and credential inputs
     facts = gather(api, place, routing, moment)
     if score_path is not None:
         facts.context.scores = identity_score.read(score_path, moment)
+    # Paperclip's list endpoint omits `blockedBy` unless `includeBlockedBy=true`
+    # is passed (verified live: 0/50 without vs 50/50 with), whereas the single-issue
+    # GET `/api/issues/{id}` re-read inside `route_issue` includes `blockedBy` by
+    # default. Dropping `includeBlockedBy=true` here silently disables blocker checks
+    # and routes blocked pooled tickets to agents. Before changing either call,
+    # re-verify both endpoints against a real Paperclip server.
     pooled = [
         issue
         for issue in listing(api, place.company, LISTED, includeBlockedBy="true")
@@ -462,12 +478,7 @@ def run(  # noqa: PLR0913 -- routing, score, and credential inputs
     for issue in sorted(pooled, key=ready.urgency):
         key = f"routing:{issue.get('identifier') or issue['id']}"
         try:
-            waiting_on = ready.blockers(issue)
-            done[key] = (
-                f"blocked by {', '.join(waiting_on)}"
-                if waiting_on
-                else route_issue(api, place, routing, facts, issue, moment)
-            )
+            done[key] = route_issue(api, place, routing, facts, issue, moment)
         except Exception as error:
             done[key] = f"failed: {error}"
     return {k: v for k, v in done.items() if v != "left-alone"}

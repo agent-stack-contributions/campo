@@ -117,3 +117,30 @@ def test_a_blocker_added_mid_pass_stops_an_assignment():
     desk = Late(TEAM, [ticket()])
     assert go(desk) == {}
     assert desk.writes == []
+
+
+def test_blocked_ineligible_tickets_are_not_reported_blocked():
+    blocked_by = [{"identifier": "CAM-99", "status": "in_progress"}]
+    user_owned = {
+        **ticket("CAM-U1"),
+        "assigneeUserId": "user-1",
+        "blockedBy": blocked_by,
+    }
+    multi_pool = {
+        **ticket("CAM-M1", labels=["pool:engineer", "pool:qa"]),
+        "blockedBy": blocked_by,
+    }
+    agent_owned = {
+        **ticket("CAM-A1", assigneeAgentId="tarik"),
+        "blockedBy": blocked_by,
+    }
+    eligible_blocked = {
+        **ticket("CAM-B1"),
+        "blockedBy": blocked_by,
+    }
+    desk = Desk(TEAM, [user_owned, multi_pool, agent_owned, eligible_blocked])
+    out = go(desk, NOW, ROUTING)
+    assert "routing:CAM-U1" not in out
+    assert out["routing:CAM-M1"] == "ambiguous-pool"
+    assert "routing:CAM-A1" not in out
+    assert out["routing:CAM-B1"] == "blocked by CAM-99"
