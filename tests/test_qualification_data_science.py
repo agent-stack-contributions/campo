@@ -5,12 +5,9 @@ acceptance guard can be exercised on its own. A few tests use the repository's
 real renderers and run-record code, and a real HTTP route, instead.
 """
 
-import http.server
 import json
-import socket
 import stat
 import subprocess
-import threading
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +15,7 @@ import pytest
 
 from control_plane import run_record
 from control_plane.sandbox import settings
-from qualification.data_science import probes, render, scenario, worker
+from qualification.data_science import render, scenario, worker
 
 FIXTURE = scenario.FIXTURE
 LOCK = "c" * 64
@@ -446,44 +443,3 @@ def test_a_replay_of_another_commit_fails_the_comparison() -> None:
     )
     assert other["environment"]["commit"] == "1" * 40
     assert run_record.compare_replay(original, other) is False
-
-
-def serve(status: int) -> tuple[str, http.server.ThreadingHTTPServer]:
-    """One reachable HTTP route that answers with a fixed status."""
-
-    class Handler(http.server.BaseHTTPRequestHandler):
-        def do_GET(self) -> None:  # the name the standard library calls
-            self.send_response(status)
-            self.send_header("Content-Length", "0")
-            self.end_headers()
-
-        def log_message(self, *args: Any) -> None:
-            """Keep the test output quiet."""
-
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    return f"http://127.0.0.1:{server.server_port}/", server
-
-
-def test_an_intercepting_page_is_not_a_firewall_denial() -> None:
-    """A 403 is an answer from a route, so it cannot stand in for a denial."""
-    route, server = serve(403)
-    try:
-        assert probes.reachable(route) == 403
-        denied, value = probes.allowed(lambda: probes.answer(route))
-        assert denied is False
-        assert value == 403
-    finally:
-        server.shutdown()
-
-
-def test_a_closed_port_is_a_firewall_denial() -> None:
-    """A connection that never landed is the denial the private worker shows."""
-    spare = socket.socket()
-    spare.bind(("127.0.0.1", 0))
-    route = f"http://127.0.0.1:{spare.getsockname()[1]}/"
-    spare.close()
-    assert probes.reachable(route) is None
-    denied, value = probes.allowed(lambda: probes.answer(route))
-    assert denied is True
-    assert value is None

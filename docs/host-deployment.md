@@ -382,11 +382,15 @@ Operators still do three manual steps once per deployment:
 
 1. Create a persistent agent API key in Paperclip for each profile and save
    `PAPERCLIP_API_KEY=...` in that profile's `0600` `env_file`.
-2. Install `@paperclipai/mcp-server` with per-call `runId` support (matching the pinned
-   Paperclip image) for `paperclip-mcp-server` on `hermes.runtime: host`, or bundle it
-   in `hermes.image` for `runtime: container`. You can also point
-   `paperclip.mcp_command` and `mcp_args` at the Paperclip container's
-   `packages/mcp-server/src/stdio.ts`.
+2. On a host, install Node and `@paperclipai/mcp-server@2026.1221.0` with npm. Keep
+   `node` and `paperclip-mcp-server` on the gateway's `PATH`. The managed Hermes image
+   already includes both. Apply the host configuration again and restart the gateway.
+   Campo places `paperclip.mjs` in each enabled profile. The npm command reads one run
+   ID at startup, so the script uses the package's server factory to give each write its
+   own client with the current `runId`. It keeps the profile key private and rejects
+   conflicts with a fixed process run. Custom commands or arguments must provide their
+   own per-call support. For REST calls, use `/api` once, even if `PAPERCLIP_API_URL`
+   ends in `/api`.
 3. Under `zulip.ingress: paperclip`, link each human operator's Zulip user in Paperclip
    and send one test thread in Zulip so each bot endpoint moves from `verifying` to
    `active`. If you ran `./campo host apply` without owner credentials, add each Zulip

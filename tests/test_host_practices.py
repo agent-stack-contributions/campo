@@ -1,5 +1,6 @@
 """Tests for connected-host Campo operating rules, Hermes skills, and delivery timers."""
 
+import re
 import shlex
 import shutil
 import subprocess
@@ -12,8 +13,29 @@ import yaml
 
 from control_plane.delivery import reconcile
 from control_plane.host import cli, config, practices, render
+from control_plane.sandbox import staffing
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.mark.parametrize("base", ["http://api", "http://api/api", "https://host/proxy"])
+@pytest.mark.parametrize("suffix", ["", "/", "//", "////"])
+def test_paperclip_shell_instructions(base: str, suffix: str) -> None:
+    lead = (REPO_ROOT / "control_plane/sandbox/team-lead.md").read_text(
+        encoding="utf-8"
+    )
+    expected = "https://host/proxy/api" if base.endswith("/proxy") else "http://api/api"
+    for instructions in (practices.PAPERCLIP_SKILL_MD, staffing.MANAGER_BRIEF, lead):
+        snippet = re.search(r"api=.*?esac", instructions)
+        assert snippet is not None
+        result = subprocess.run(  # noqa: S603 - repository snippets, no inherited credentials
+            ["/bin/sh", "-ec", snippet.group() + '; printf %s "$api/issues/CAM-1"'],
+            env={"PAPERCLIP_API_URL": base + suffix},
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert result.stdout == expected + "/issues/CAM-1"
 
 
 def _write_yaml(path: Path, data: dict[str, Any]) -> Path:

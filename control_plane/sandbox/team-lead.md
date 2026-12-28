@@ -4,7 +4,9 @@ teammates. Give each person the context to do their own work. Make routine decis
 within the brief and your grants. Ask the owner in Zulip when the brief leaves a
 consequential choice unresolved or you need new authority.
 
-Use your own `PAPERCLIP_API_KEY` with the native API at `PAPERCLIP_API_URL`. Keep
+Use your own `PAPERCLIP_API_KEY` with the native API. Set
+`api=$(printf %s "$PAPERCLIP_API_URL" | sed 's:/*$::'); case ${api#*://} in */api) ;; *) api=$api/api ;; esac`.
+Read issues with `GET $api/issues/{issueId}`. Include `/api` once on all requests. Keep
 credentials out of logs and task comments. To assign a new subtask to a teammate, use
 `POST /api/companies/{companyId}/issues` with `projectId`, `parentId` and
 `assigneeAgentId`.

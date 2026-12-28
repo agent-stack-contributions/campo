@@ -56,10 +56,9 @@ def report_task(
                 "End this run, or report done or in_review if the work allows."
             ),
         }
-    environment = {
-        key: os.environ[key]
-        for key in ("PATH", "PAPERCLIP_API_URL", "PAPERCLIP_BRIDGE_API_KEY")
-    }
+    environment = {key: os.environ[key] for key in ("PATH", "PAPERCLIP_BRIDGE_API_KEY")}
+    # The helper checks the whole URL suffix, so a host named api needs an explicit path.
+    environment["PAPERCLIP_API_URL"] = f"{_paperclip_origin()}/api"
     environment["PAPERCLIP_RUN_ID"] = str(run_id)
     command = [
         "/usr/local/bin/node",
@@ -91,6 +90,12 @@ def report_task(
     return report
 
 
+def _paperclip_origin() -> str:
+    parts = urllib.parse.urlsplit(os.environ["PAPERCLIP_API_URL"])
+    path = parts.path.rstrip("/").removesuffix("/api")
+    return parts._replace(path=path).geturl()
+
+
 def blockers_all_resolved(issue: str) -> bool:
     """True when the issue has linked blockers, none is open, and no decision blocks it.
 
@@ -106,7 +111,7 @@ def blockers_all_resolved(issue: str) -> bool:
     """
     try:
         request = urllib.request.Request(  # noqa: S310 -- configured API URL
-            f"{os.environ['PAPERCLIP_API_URL'].rstrip('/')}/api/issues/{urllib.parse.quote(issue, safe='')}",
+            f"{_paperclip_origin()}/api/issues/{urllib.parse.quote(issue, safe='')}",
             headers={
                 "Authorization": f"Bearer {os.environ['PAPERCLIP_BRIDGE_API_KEY']}"
             },
@@ -191,7 +196,7 @@ def _document_http_error(status: int, target: str) -> str:
 
 
 def _read_paperclip_json(api_path: str, target: str) -> object:
-    base_url = os.environ["PAPERCLIP_API_URL"].rstrip("/")
+    base_url = _paperclip_origin()
     request = urllib.request.Request(  # noqa: S310 -- configured API URL
         f"{base_url}{api_path}",
         headers={
