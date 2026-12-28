@@ -287,11 +287,11 @@ def drain(
         while True:
             if check_agents:
                 require_active_agents(api, password_file)
-            # Hold-capable guests wait under the hold. Older guests lack
-            # /api/instance/task-drain, so only the pre-stop drain requires it.
+            # Hold-capable guests wait under the hold. Fail closed when drain
+            # counters are missing so probe, _check_unheld, and stop agree.
             active = not (
                 skip_runs or (check_agents and supports_hold(api, for_probe=True))
-            ) and has_live_runs(api, require_status=not check_agents)
+            ) and has_live_runs(api, require_status=True)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError

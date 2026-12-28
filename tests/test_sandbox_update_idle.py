@@ -34,6 +34,8 @@ class PaperclipStub:
         self.calls.append(path)
         if path == "/api/auth/sign-in/email":
             return {}
+        if path == "/api/instance/task-drain":
+            return {"draining": False, "activeRuns": 0, "pendingWakes": 0}
         if path == "/api/companies":
             return [{"id": "company"}]
         if path == "/api/companies/company/live-runs":
@@ -325,20 +327,21 @@ def test_paused_lead_refused_before_wait(bundled, force):
 
 
 @pytest.mark.parametrize(
-    "flags",
+    ("flags", "pattern"),
     [
-        {"draining": True},
-        {"draining": True, "saved": "false"},
-        {"draining": 1, "saved": True},
+        ({"draining": True}, "end the drain or cancel"),
+        ({"draining": True, "saved": "false"}, "end the drain or cancel"),
+        ({"draining": 1, "saved": True}, "Could not confirm Paperclip drain status"),
     ],
 )
-def test_unsaved_queue_refused_without_wait(bundled, capsys, flags):
+def test_unsaved_queue_refused_without_wait(bundled, capsys, flags, pattern):
     lab, polls, clock, status = bundled
     status.update(flags)
     polls.return_value = [{"id": "held-job", "status": "queued"}]
-    with pytest.raises(RuntimeError, match="end the drain or cancel"):
+    with pytest.raises(RuntimeError, match=pattern):
         update_idle.probe(lab, "upgrade")
-    assert "held-job" in capsys.readouterr().out
+    if "end the drain" in pattern:
+        assert "held-job" in capsys.readouterr().out
     assert not clock.now
 
 
