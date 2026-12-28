@@ -268,17 +268,19 @@ def reviews_before_green(
 
 
 def change_request_rounds(reviews: list[dict[str, Any]], pr_author: str = "") -> int:
-    """Count distinct commits with a live-style independent REQUEST_CHANGES verdict.
+    """Count distinct commits that drew an independent REQUEST_CHANGES verdict.
 
-    Duplicate reviews on the same commit count as one round, and author or
-    dismissed reviews never count.
+    Duplicate reviews on the same commit count as one round, and author
+    self-reviews never count. Dismissed historical reviews still count because
+    Forgejo automatically dismisses prior change requests when a new commit is
+    pushed; active-blocker checks in `live()` and `state()` still exclude them,
+    and `classify()` only escalates when the current head is `changes-requested`.
     """
     return len(
         {
             str(row.get("commit_id") or "")
             for row in reviews
             if row.get("state") == "REQUEST_CHANGES"
-            and not row.get("dismissed")
             and row.get("commit_id")
             and (row.get("user") or {}).get("login") != pr_author
         }

@@ -22,17 +22,17 @@ second as the review. Forgejo doesn't say whether the reviewer had other concern
 request still blocks landing until the reviewer resolves it. Campo notifies the author
 and leaves completed reminders closed.
 
-| State               | When                                                         | What the check does                                                                   |
-| ------------------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------------- |
-| `draft`             | the pull request has the draft flag set                      | nothing                                                                               |
-| `needs-review`      | no live verdict                                              | opens the review task for the head, assigned to the routed reviewer                   |
-| `changes-requested` | a live request for changes                                   | assigns the tracker to the author's agent and names the review that asked             |
-| `stale-approval`    | an approval exists, but on an older commit                   | same as `needs-review` (routed via requested reviewer, pool, then default)            |
-| `checks-pending`    | no live verdict and CI is still running on the head          | waits without opening a review task until checks settle                               |
-| `check-failed`      | `campo/check` or `campo/docs` failed on the head             | assigns the tracker to the author without opening a review task                       |
-| `review-escalated`  | distinct change-request rounds hit `--max-review-rounds`     | pauses ping-pong and assigns the tracker to the lead once (default `4`; `0` disables) |
-| `approved`          | a live approval and no live request for changes              | opens the land task for the lead, pinned to the head; `campo/check` gates it          |
-| `stalled`           | any of the above with no Git host activity for `--sla-hours` | nudges once; at twice the SLA it escalates to the lead once                           |
+| State               | When                                                                                    | What the check does                                                                   |
+| ------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `draft`             | the pull request has the draft flag set                                                 | nothing                                                                               |
+| `needs-review`      | no live verdict                                                                         | opens the review task for the head, assigned to the routed reviewer                   |
+| `changes-requested` | a live request for changes                                                              | assigns the tracker to the author's agent and names the review that asked             |
+| `stale-approval`    | an approval exists, but on an older commit                                              | same as `needs-review` (routed via requested reviewer, pool, then default)            |
+| `checks-pending`    | no live verdict and CI is still running on the head                                     | waits without opening a review task until checks settle                               |
+| `check-failed`      | `campo/check` or `campo/docs` failed on the head                                        | assigns the tracker to the author without opening a review task                       |
+| `review-escalated`  | distinct change-request rounds hit `--max-review-rounds` (incl. dismissed prior rounds) | pauses ping-pong and assigns the tracker to the lead once (default `4`; `0` disables) |
+| `approved`          | a live approval and no live request for changes                                         | opens the land task for the lead, pinned to the head; `campo/check` gates it          |
+| `stalled`           | any of the above with no Git host activity for `--sla-hours`                            | nudges once; at twice the SLA it escalates to the lead once                           |
 
 Reviewers come from one routing pool, `delivery.reviewer_pool` (a role such as `qa`),
 read through the same membership and availability module as the router: a cooling quota
