@@ -93,4 +93,5 @@ apply safe fixes locally, and CI enforces the full suite. See
 [the quality guide](docs/quality.md) for rule sets and limits.
 
 Keep independent review and delivery checks intact. Changes to permissions, CI, or
-review policy require owner approval. Record breaking changes in `CHANGELOG.md`.
+review policy require owner approval. Note breaking changes in the pull request
+description so release notes capture them.
