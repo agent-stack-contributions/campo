@@ -5,7 +5,7 @@
 
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from control_plane.delivery import states
@@ -13,6 +13,7 @@ from control_plane.delivery import states
 # Paperclip returns the newest runs first and serves at most 1000 a page. The version
 # Campo's sandbox pins has no `offset` for runs, so 1000 is also all it can return.
 RUN_PAGE = 1000
+THROUGHPUT_STATES = ("in_review", "blocked", "todo", "cancelled", "backlog")
 
 
 @dataclass(frozen=True)
@@ -26,6 +27,10 @@ class Readers:
     get_pull: Callable[[int], Any]
     list_reviews: Callable[[int, int, int], Any]
     get_status: Callable[[str], Any]
+
+    @property
+    def run_coverage(self) -> dict[str, Any]:
+        return self.list_runs.coverage if isinstance(self.list_runs, _RunReader) else {}
 
 
 @dataclass(frozen=True)
@@ -65,25 +70,32 @@ def _issue_reader(call: Callable[..., Any], part: str) -> Callable[[str], Any]:
     return lambda issue_id: call(f"/api/issues/{issue_id}/{part}")
 
 
-def _run_reader(call: Callable[..., Any], base: str) -> Callable[[int, int], Any]:
-    seen: set[str] = set()
+@dataclass
+class _RunReader:
+    """Keep the history limit with the pages that revealed it."""
 
-    def list_runs(page: int, limit: int) -> Any:
-        del limit  # one large page, because some versions can't return a second one
-        if page > 1 and len(seen) < RUN_PAGE:
+    call: Callable[..., Any]
+    base: str
+    seen: set[str] = field(default_factory=set, init=False)
+    oldest: str | None = field(default=None, init=False)
+    coverage: dict[str, Any] = field(default_factory=dict, init=False)
+
+    def __call__(self, page: int, limit: int) -> Any:
+        if page > 1 and len(self.seen) < RUN_PAGE:
             return []
         offset = (page - 1) * RUN_PAGE
-        rows = call(f"{base}/heartbeat-runs?limit={RUN_PAGE}&offset={offset}")
-        fresh = _fresh(rows, seen)
-        if rows and not fresh:
+        rows = self.call(f"{self.base}/heartbeat-runs?limit={RUN_PAGE}&offset={offset}")
+        fresh = _fresh(rows, self.seen)
+        if fresh and len(fresh) == len(rows) and isinstance(fresh[-1], dict):
+            self.oldest = fresh[-1].get("createdAt") or fresh[-1].get("startedAt")
+        if rows and len(fresh) < limit and len(rows) == RUN_PAGE:
+            self.coverage["runHistorySince"] = self.oldest
             print(
                 "campo advisory collect: this Paperclip version only returns the newest "
-                f"{len(seen)} runs; cost and failure figures leave out older ones",
+                f"{len(self.seen)} runs; older activity, cost and failures are missing",
                 file=sys.stderr,
             )
         return fresh
-
-    return list_runs
 
 
 def live_readers(settings: "LiveSettings") -> Readers:
@@ -109,10 +121,10 @@ def live_readers(settings: "LiveSettings") -> Readers:
     )
     base = f"/api/companies/{settings.company_id}"
     owner, name = settings.repo.split("/", 1)
-    # Filter to the bounded terminal-plus-active set so a 500+ issue sandbox never
+    # Page each status separately so a 500+ issue sandbox never
     # triggers the unfiltered `/issues` read that times out. Track seen ids per
     # collection so deployments that ignore `page=` stop cleanly after page 1.
-    statuses = ("done", "in_progress")
+    statuses = ("done", "in_progress", *THROUGHPUT_STATES)
     seen_issues: set[str] = set()
 
     def list_issues(page: int, limit: int) -> Any:
@@ -157,7 +169,7 @@ def live_readers(settings: "LiveSettings") -> Readers:
     readers = Readers(
         list_issues,
         list_agents,
-        _run_reader(paperclip.call, base),
+        _RunReader(paperclip.call, base),
         list_comments,
         get_pull,
         list_reviews,

@@ -398,7 +398,8 @@ def test_cli_main_distinguishes_collection_oserror_from_missing_credentials(
     monkeypatch.setenv("PAPERCLIP_API_KEY", "secret-p")
     monkeypatch.setenv("CAMPO_GIT_TOKEN", "secret-f")
 
-    def boom(_readers):
+    def boom(_readers, *, runs_only):
+        assert not runs_only
         raise OSError("connection refused")
 
     monkeypatch.setattr(collect, "collect_bundles", boom)
@@ -460,7 +461,8 @@ def test_cli_main_publish_scores_skips_publish_on_page_cap(tmp_path, monkeypatch
     monkeypatch.setenv("PAPERCLIP_API_KEY", "secret-p")
     monkeypatch.setenv("CAMPO_GIT_TOKEN", "secret-f")
 
-    def partial(_readers):
+    def partial(_readers, *, runs_only):
+        assert not runs_only
         raise ValueError("page cap exceeded before the collection ended")
 
     monkeypatch.setattr(collect, "collect_bundles", partial)

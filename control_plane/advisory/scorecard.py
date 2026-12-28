@@ -192,6 +192,8 @@ def aggregate(bundles: Any, *, as_of: datetime) -> Row:
     seen: set[str] = set()
     for bundle in bundles:
         identifier, raw_runs, agents = _bundle_parts(bundle)
+        if bundle.get("throughputOnly") is True:
+            continue
         if identifier in seen:
             raise ValueError("duplicate issue identifier")
         seen.add(identifier)

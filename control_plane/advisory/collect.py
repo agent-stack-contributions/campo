@@ -18,6 +18,7 @@ from typing import Any
 
 from control_plane.advisory import paperclip_evidence, pull_links, scores
 from control_plane.advisory.readers import (
+    THROUGHPUT_STATES,
     LiveSettings,
     Readers,
     SharedAccountReaders,
@@ -99,7 +100,19 @@ def _run(raw: Row) -> Row:
         "timedOut": raw.get("timedOut"),
         "usageJson": usage if isinstance(usage, dict) else {},
     }
-    for key in ("costUsd", "costStatus", "createdAt"):
+    context = raw.get("contextSnapshot")
+    if isinstance(context, dict) and context.get("wakeReason"):
+        projected["wakeReason"] = context["wakeReason"]
+    for key in (
+        "costUsd",
+        "costStatus",
+        "createdAt",
+        "startedAt",
+        "finishedAt",
+        "retryOfRunId",
+        "wakeReason",
+        "setupProbe",
+    ):
         if key in raw:
             projected[key] = raw[key]
     mode = paperclip_evidence.billing_mode(raw)
@@ -208,8 +221,10 @@ def _bundle(
     link: tuple[int, str | None] | None,
 ) -> Row:
     runs, comments = children["runs"], children["comments"]
+    team = issue.get("teamId") or issue.get("projectId")
     bundle: Row = {
         "issue": {
+            **({"teamId": team} if team else {}),
             "identifier": issue.get("identifier"),
             "title": issue.get("title"),
             "status": issue.get("status"),
@@ -262,7 +277,11 @@ def _bundle(
 
 
 def collect_bundles(
-    readers: Readers, *, limit: int = PAGE_LIMIT, max_pages: int = MAX_PAGES
+    readers: Readers,
+    *,
+    limit: int = PAGE_LIMIT,
+    max_pages: int = MAX_PAGES,
+    runs_only: bool = False,
 ) -> list[Row]:
     """Assemble scorecard bundles from injected Paperclip and Git host readers.
 
@@ -279,6 +298,11 @@ def collect_bundles(
     agents = _agents_by_id(_paginate(readers.list_agents, limit, max_pages))
     issue_ids = [issue["id"] for issue in issues]
     runs = _runs_by_issue(readers.list_runs, issue_ids, limit, max_pages)
+    # Keep pull ownership and scores on the original task set. Other tasks
+    # need only their runs, not a separate read for every comment and pull.
+    extra = [i for i in issues if runs_only or i.get("status") in THROUGHPUT_STATES]
+    extra_ids = {i["id"] for i in extra}
+    issue_ids = [key for key in issue_ids if key not in extra_ids]
     comments = _comments_by_issue(readers.list_comments, issue_ids, limit, max_pages)
     children = {
         identifier: {
@@ -301,10 +325,21 @@ def collect_bundles(
         )
     ]
     owners = pull_links.owners(links)
-    return [
+    bundles = [
         _bundle(issue, children[issue["id"]], agents, readers, owners.get(issue["id"]))
         for issue in issues
+        if issue["id"] not in extra_ids
+    ] + [
+        _bundle(
+            issue, {"runs": runs[issue["id"]], "comments": []}, agents, readers, None
+        )
+        | {"throughputOnly": True}
+        for issue in extra
+        if runs[issue["id"]] or readers.run_coverage
     ]
+    for bundle in bundles:
+        bundle.update(readers.run_coverage)
+    return bundles
 
 
 def read_token(env_var: str, token_file: Path | None) -> str:
@@ -347,6 +382,14 @@ def _live_parser() -> argparse.ArgumentParser:
         help="0600 file containing the Git host token",
     )
     parser.add_argument("--format", choices=("text", "json"), default="text")
+    # One missing pull request (404) stops a full export. Keep run collection
+    # available, but scores would be misleading without pull requests and reviews.
+    # Before changing this, retest a missing pull request and score publication.
+    parser.add_argument(
+        "--runs-only",
+        action="store_true",
+        help="Save only activity for team telemetry. Skip comments, Git reads and scores.",
+    )
     parser.add_argument("--out", type=Path, help="Save the collected JSON bundles")
     parser.add_argument(
         "--publish-scores",
@@ -369,6 +412,19 @@ def _publish_scores(directory: Path, bundles: list[Row], as_of: datetime) -> Non
     scores.publish(directory, evaluated, as_of)
 
 
+def _git_url(parser: argparse.ArgumentParser, args: argparse.Namespace) -> str:
+    from control_plane.git_provider import GITHUB_DEFAULT_ORIGIN
+
+    if args.runs_only and (not args.out or args.publish_scores):
+        parser.error("--runs-only requires --out and cannot publish scores")
+    git_url = args.git_url or (
+        GITHUB_DEFAULT_ORIGIN if args.git_provider == "github" else ""
+    )
+    if not git_url:
+        parser.exit(2, "campo advisory collect: --git-url is required\n")
+    return git_url
+
+
 def main(argv: list[str] | None = None) -> None:
     """CLI: read a live sandbox or host and print or save the scorecard.
 
@@ -376,15 +432,11 @@ def main(argv: list[str] | None = None) -> None:
     `CAMPO_FORGEJO_TOKEN` or `GITHUB_TOKEN`) or the token-file flags and are never
     printed.
     """
-    from control_plane.git_provider import GITHUB_DEFAULT_ORIGIN, resolve_token
+    from control_plane.git_provider import resolve_token
 
     parser = _live_parser()
     args = parser.parse_args(argv)
-    git_url = args.git_url or (
-        GITHUB_DEFAULT_ORIGIN if args.git_provider == "github" else ""
-    )
-    if not git_url:
-        parser.exit(2, "campo advisory collect: --git-url is required\n")
+    git_url = _git_url(parser, args)
     try:
         paperclip_token = read_token("PAPERCLIP_API_KEY", args.paperclip_token_file)
         git_token = resolve_token(args.git_provider, token_file=args.git_token_file)
@@ -403,7 +455,8 @@ def main(argv: list[str] | None = None) -> None:
             git_provider=args.git_provider,
         )
         bundles = collect_bundles(
-            with_check_name(live_readers(settings), args.check_name)
+            with_check_name(live_readers(settings), args.check_name),
+            runs_only=args.runs_only,
         )
     except ValueError as error:
         parser.exit(2, f"campo advisory collect: {error}\n")
@@ -414,6 +467,8 @@ def main(argv: list[str] | None = None) -> None:
             json.dumps(bundles, indent=2, sort_keys=True, allow_nan=False) + "\n",
             encoding="utf-8",
         )
+    if args.runs_only:
+        return
     as_of = _moment(args.as_of) if args.as_of else datetime.now(UTC)
     if as_of is None:
         parser.exit(2, "campo advisory collect: invalid --as-of\n")

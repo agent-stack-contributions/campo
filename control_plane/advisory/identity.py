@@ -166,7 +166,11 @@ def summarize(records: list[Row]) -> Row:
 def aggregate(bundles: Any) -> Row:
     if not isinstance(bundles, list):
         raise ValueError("bundles must be a list")
-    records = [task_record(b) for b in bundles]
+    records = [
+        task_record(b)
+        for b in bundles
+        if not isinstance(b, dict) or b.get("throughputOnly") is not True
+    ]
     groups: dict[str, list[Row]] = {}
     for r in records:
         if r["identity"] is not None:
