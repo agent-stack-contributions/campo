@@ -259,3 +259,89 @@ def test_doctor_checks_0600_mode_and_owner_on_container_github_token(
     monkeypatch.setattr(render, "_profile_host_ids", lambda _p: (12345, 12345))
     res_uid = {r.component: r for r in cli.run_doctor(cfg_ok)}
     assert res_uid["git_provider:github:owner:engineer"].ok is False
+
+
+def test_gh_wrapper_sets_gh_host_for_ghes_and_preserves_explicit(
+    tmp_path: Path,
+) -> None:
+    token_file = tmp_path / "github.token"
+    token_file.write_text("ghp_unit_test_tok\n", encoding="utf-8")
+    fake_bin = tmp_path / "real-bin"
+    fake_bin.mkdir()
+    fake_gh = fake_bin / "gh"
+    # Print GH_TOKEN, GH_ENTERPRISE_TOKEN and GH_HOST so the test can tell
+    # which token variable gh would actually read for the effective host.
+    fake_gh.write_text(
+        '#!/bin/sh\nprintf "%s|%s|%s\\n" "${GH_TOKEN:-}" "${GH_ENTERPRISE_TOKEN:-}" "${GH_HOST:-}"\n',
+        encoding="utf-8",
+    )
+    os.chmod(fake_gh, 0o755)  # noqa: S103 -- temp test fixture binary
+
+    def run_wrapper(bin_dir: Path, **extra_env: str) -> str:
+        proc = subprocess.run(  # noqa: S603 -- generated gh wrapper
+            [str(bin_dir / "gh"), "repo", "view"],
+            env={"PATH": f"{bin_dir}:{fake_bin}:/usr/bin:/bin", **extra_env},
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return proc.stdout.strip()
+
+    def write(state: str, host: str) -> Path:
+        return git_auth.write_container_git_auth_scripts(
+            tmp_path / state,
+            git_host=host,
+            token_path=str(token_file),
+            wrapper_dir=str(git_auth.git_auth_bin_dir(tmp_path / state)),
+        )
+
+    # GitHub Enterprise Server host: gh reads GH_ENTERPRISE_TOKEN, not
+    # GH_TOKEN (see `gh help environment`), so the wrapper must export
+    # GH_HOST and the file token in the enterprise variable.
+    assert (
+        run_wrapper(write("ghes-state", "ghe.example.test"))
+        == "|ghp_unit_test_tok|ghe.example.test"
+    )
+
+    # An explicitly set GH_HOST naming a different host must not receive
+    # this host's file token: inject nothing and let gh use its own
+    # config or environment.
+    assert (
+        run_wrapper(
+            write("ghes-state", "ghe.example.test"), GH_HOST="operator.example.test"
+        )
+        == "||operator.example.test"
+    )
+    assert (
+        run_wrapper(write("ghes-state", "ghe.example.test"), GH_HOST="github.com")
+        == "||github.com"
+    )
+    # The same host in a different case still matches the configured
+    # host, so the file token is injected for it.
+    assert (
+        run_wrapper(write("ghes-state", "ghe.example.test"), GH_HOST="GHE.EXAMPLE.TEST")
+        == "|ghp_unit_test_tok|GHE.EXAMPLE.TEST"
+    )
+    # *.github.com normalizes to github.com in gh, so it uses GH_TOKEN.
+    assert (
+        run_wrapper(write("www-state", "www.github.com"))
+        == "ghp_unit_test_tok||www.github.com"
+    )
+
+    # An already-set enterprise token is preserved.
+    assert (
+        run_wrapper(
+            write("ghes-state", "ghe.example.test"),
+            GH_ENTERPRISE_TOKEN="explicit-ent",  # noqa: S106 -- fake test token
+        )
+        == "|explicit-ent|ghe.example.test"
+    )
+
+    # *.ghe.com is a github.com-family host: GH_TOKEN, not the enterprise var.
+    assert (
+        run_wrapper(write("ghe-state", "acme.ghe.com"))
+        == "ghp_unit_test_tok||acme.ghe.com"
+    )
+
+    # github.com stays implicit so gh's own default applies.
+    assert run_wrapper(write("com-state", "github.com")) == "ghp_unit_test_tok||"

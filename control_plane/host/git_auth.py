@@ -75,13 +75,44 @@ esac
 """
 
 
-def _gh_wrapper_script(token_path: str, wrapper_dir: str) -> str:
+def _gh_wrapper_script(
+    token_path: str, wrapper_dir: str, git_host: str = "github.com"
+) -> str:
     quoted_wrapper = shlex.quote(wrapper_dir)
     quoted_token = shlex.quote(token_path)
+    quoted_host = shlex.quote(git_host.lower())
     return f"""#!/bin/sh
 set -eu
 wrapper_dir={quoted_wrapper}
 token_file={quoted_token}
+gh_host={quoted_host}
+# gh defaults to github.com; point it at the configured host for GitHub
+# Enterprise so `gh repo view` uses the same host the askpass helper allows.
+# Leave an explicitly set GH_HOST alone, and leave github.com implicit.
+if [ "$gh_host" != "github.com" ] && [ -z "${{GH_HOST:-}}" ]; then
+    GH_HOST=$gh_host
+    export GH_HOST
+fi
+# gh reads GH_TOKEN only for github.com, *.ghe.com and github.localhost;
+# any other host is a GitHub Enterprise Server host and needs
+# GH_ENTERPRISE_TOKEN instead (see `gh help environment`). Setting only
+# GH_TOKEN for a GHES host leaves gh without a login. Choose the token
+# variable from the configured host ($gh_host), never from an explicit
+# GH_HOST: an explicit GH_HOST naming a different host must not receive
+# this host's file token, so in that case inject nothing and let gh use
+# its own config or environment. (GH_ENTERPRISE_TOKEN applies to every
+# enterprise host, so a `gh api --hostname other.example` call without
+# GH_HOST still sees it; that is gh's own semantics, not this wrapper
+# leaking a token to a host it was not configured for.)
+if [ -n "${{GH_HOST:-}}" ] && [ "$(printf '%s' "$GH_HOST" | tr '[:upper:]' '[:lower:]')" != "$gh_host" ]; then
+    inject_token=0
+else
+    inject_token=1
+    case "$gh_host" in
+        github.com|github.localhost|*.ghe.com|*.github.com) is_ghes=0 ;;
+        *) is_ghes=1 ;;
+    esac
+fi
 clean_path=""
 old_ifs=$IFS
 IFS=:
@@ -101,7 +132,16 @@ if [ -z "$real_gh" ]; then
     printf 'gh binary not found on PATH\\n' >&2
     exit 127
 fi
-if [ -z "${{GH_TOKEN:-}}" ]; then
+if [ "$inject_token" = "1" ] && [ "$is_ghes" = "1" ]; then
+    if [ -z "${{GH_ENTERPRISE_TOKEN:-}}" ] && [ -z "${{GITHUB_ENTERPRISE_TOKEN:-}}" ]; then
+        if [ ! -r "$token_file" ]; then
+            printf 'gh wrapper: token file not readable: %s\\n' "$token_file" >&2
+            exit 1
+        fi
+        GH_ENTERPRISE_TOKEN=$(tr -d '\\r\\n' < "$token_file")
+        export GH_ENTERPRISE_TOKEN
+    fi
+elif [ "$inject_token" = "1" ] && [ -z "${{GH_TOKEN:-}}" ] && [ -z "${{GITHUB_TOKEN:-}}" ]; then
     if [ ! -r "$token_file" ]; then
         printf 'gh wrapper: token file not readable: %s\\n' "$token_file" >&2
         exit 1
@@ -140,7 +180,7 @@ def write_container_git_auth_scripts(
     os.chmod(bin_dir, 0o755)  # noqa: S103 -- traversed read-only by container UID
     for name, body in (
         ("campo-git-askpass", _askpass_script(git_host, token_path)),
-        ("gh", _gh_wrapper_script(token_path, wrapper_dir)),
+        ("gh", _gh_wrapper_script(token_path, wrapper_dir, git_host)),
     ):
         target = bin_dir / name
         target.write_text(body, encoding="utf-8")
