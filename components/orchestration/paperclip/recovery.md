@@ -5,8 +5,9 @@ upstream recovery list looks for active or escalated records and keeps only work
 repairs in its history. Campo also checks the issue's execution blocker when no stored
 action is active. `GET /api/issues/:id/recovery-actions` then shows an action-backed
 hold in `active` with `executionBlockerOnly: true` and `evidence.runId`. This is a
-read-only view, not permission to retry. The limit router uses the issue's stored action
-and blocker, not this projection. Workspace repair history keeps its original evidence.
+read-only view, not permission to retry. The limit router uses this projected hold to
+block resume while ignoring it as a stored resolution target. Workspace repair history
+keeps its original evidence.
 
 If `POST /api/agents/:id/resume` returns `status: error`, follow `nextAction`: the board
 should inspect the failure and use `POST /api/agents/:id/clear-error`. Resuming does not
