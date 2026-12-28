@@ -4,6 +4,7 @@ name: Runtime images
     branches: [main]
     paths: &runtime_inputs
       - components/build/pins.env
+      - qualification/evidence/pin-keys
       - components/build/build.sh
       - components/orchestration/paperclip/image/**
       - components/agent-runtime/hermes/image/**
@@ -29,6 +30,83 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0 # Compute the merge base of the PR head and target, not the test merge.
+      - name: Validate pins before starting Lima
+        run: |
+          set -euo pipefail
+          git archive --format=tar HEAD > "$RUNNER_TEMP/candidate.tar"
+          python3 -I - "$RUNNER_TEMP/candidate.tar" <<'PYTHON'
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+          import tarfile
+          from pathlib import Path
+
+          pins = 'components/build/pins.env'
+          keys = 'qualification/evidence/pin-keys'
+
+          def git(*args):
+              return subprocess.check_output(['git', *args])
+
+          def names(data):
+              seen = set()
+              # Split only on LF, as Bash does. Do not normalize other separators.
+              for number, line in enumerate(data.split(b'\n'), 1):
+                  if re.fullmatch(rb'[ \t]*(?:#[^\0]*)?', line):
+                      continue
+                  match = re.fullmatch(rb'([A-Z_][A-Z_0-9]*)=[a-zA-Z0-9._:/@+-]+', line)
+                  if not match or match[1] in seen:
+                      sys.exit(f'{pins}:{number}: invalid or repeated pin')
+                  seen.add(match[1])
+              return seen
+
+          def read_regular(archive, path):
+              try:
+                  entry = archive.getmember(path)
+              except KeyError:
+                  sys.exit(f"Missing {path} in candidate archive")
+              if not entry.isfile():
+                  sys.exit(f"Expected a regular file: {path}")
+              return archive.extractfile(entry).read()
+
+          # Check the actual archive sent to Lima, including any export substitutions.
+          with tarfile.open(sys.argv[1]) as archive:
+              actual = names(read_regular(archive, pins))
+              candidate = read_regular(archive, keys).removesuffix(b"\n").split(b"\n")
+          if len(set(candidate)) != len(candidate) or not all(
+              re.fullmatch(rb"[A-Z_][A-Z_0-9]*", key) for key in candidate
+          ):
+              sys.exit("Invalid or repeated name in pin-keys")
+          if set(candidate) != actual:
+              sys.exit("pins.env keys do not match archived pin-keys")
+
+          revision = 'HEAD'
+          bootstrap = False
+          if os.environ['GITHUB_EVENT_NAME'] == 'pull_request':
+              pr = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_bytes())['pull_request']
+              revision = git('merge-base', pr['base']['sha'], pr['head']['sha']).decode().strip()
+              # First PR only: the proposed list must exactly reproduce the trusted base pins.
+              bootstrap = not git('ls-tree', revision, '--', keys)
+
+          source = 'HEAD' if bootstrap else revision
+          expected = git('show', f'{source}:{keys}').removesuffix(b'\n').split(b'\n')
+          if bootstrap and set(expected) != names(git('show', f'{revision}:{pins}')):
+              sys.exit('Initial pin-keys must match the merge base pins')
+          if len(expected) != len(actual) or set(expected) != actual:
+              # A PR cannot authorize its own keys. The merge base blocks additions and
+              # removals until harness mode can test owner-approved changes and reject
+              # the same changes from an ordinary PR.
+              if source != 'HEAD':
+                  sys.exit(
+                      f'pin keys differ from the trusted list at merge base {revision}; '
+                      'if the target changed, update your branch. Adding or removing a pin '
+                      "requires the owner's harness route (CAM-1169)."
+                  )
+              sys.exit('Archived pin keys differ from pin-keys at HEAD')
+          print(f'Validated {len(actual)} pins')
+          PYTHON
       - uses: lima-vm/lima-actions/setup@55627e31b78637bf254a8b2a14da8ea7d12564e5 # v1.1.0
         with:
           version: v2.3.0
@@ -44,8 +122,8 @@ jobs:
       - name: Export the checked-out source without credentials
         run: |
           set -euo pipefail
-          git archive HEAD | limactl shell --workdir=/tmp paperclip-image -- sh -ec \
-            'mkdir -p /tmp/candidate; tar -xf - -C /tmp/candidate'
+          limactl shell --workdir=/tmp paperclip-image -- sh -ec \
+            'mkdir -p /tmp/candidate; tar -xf - -C /tmp/candidate' < "$RUNNER_TEMP/candidate.tar"
       - name: Log in to GHCR inside Lima
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         env:
