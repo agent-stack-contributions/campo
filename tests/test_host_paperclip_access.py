@@ -362,6 +362,38 @@ def test_mcp_enabled_defaults_true_and_supports_explicit_opt_out(
     assert paperclip_tools.ProfilePaperclipConfig().mcp_enabled is True
 
 
+def test_doctor_does_not_require_host_mcp_install_for_container_runtime(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The default hermes-managed image bundles paperclip-mcp-server, so a
+    # container deployment must pass doctor even when the host PATH has no
+    # such command; the host runtime still needs the manual install.
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    monkeypatch.setenv("PAPERCLIP_API_KEY", "test-key")
+
+    container = config.load(
+        _write_yaml(
+            tmp_path / "container.yml",
+            _host_with_paperclip_chat(
+                tmp_path, runtime="container", with_env_file=False
+            ),
+        )
+    )
+    container_checks = cli._doctor_paperclip_profiles(container)
+    assert container_checks
+    assert all(c.ok for c in container_checks)
+    assert not any("mcp command" in c.check for c in container_checks)
+
+    host = config.load(
+        _write_yaml(
+            tmp_path / "host.yml",
+            _host_with_paperclip_chat(tmp_path, runtime="host", with_env_file=False),
+        )
+    )
+    host_checks = cli._doctor_paperclip_profiles(host)
+    assert [c.ok for c in host_checks[:3]] == [False, True, False]
+
+
 @pytest.mark.parametrize(
     ("role", "expected"),
     [

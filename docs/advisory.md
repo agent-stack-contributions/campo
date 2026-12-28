@@ -104,6 +104,66 @@ A synthetic fixture and its committed output are in `tests/fixtures/advisory/tra
 `identity-fixture.json`, `identity-sample.md` and `identity-sample.json`. A test
 regenerates the output and fails if the committed sample drifts.
 
+## Team throughput
+
+Use the complete task bundles for the teams and period you want to check:
+
+```sh
+./campo advisory telemetry BUNDLES.json --since 2026-01-21T09:00:00Z --as-of 2026-01-21T10:00:00Z
+```
+
+Add `--format json` for the same team report as data. The report includes the start but
+excludes the end. The collector uses the Paperclip project (`projectId`) as the team
+unless the task provides `teamId`. The export stores either value in `issue.teamId`.
+Tasks without either value appear together as unknown. The collector reads all seven
+task states. For tasks outside `done` and `in_progress`, the collector marks runs for
+this report (`throughputOnly`). These tasks don't change scorecards or pull request
+ownership. The report omits runs without a link to a supplied task. A partial export can
+overstate idle time. If Paperclip repeats the newest page, the collector saves the
+oldest visible run timestamp as `runHistorySince` on each task. An older run missing
+from the export may still be active after that time. All windows then show unknown run
+counts, worker activity and idle time (`null` in JSON). Delivery links still appear.
+
+If Git records are unavailable, add `--runs-only` to `collect --out BUNDLES.json` with
+your usual connection settings. This mode can't publish scores because it skips comments
+and Git records that scores need. Linked deliveries stay unknown unless you add
+receipts.
+
+Successes count finishes. Wakes from task checks (`wakeReason: issue_monitor_due`) and
+retries (`retryOfRunId`) count observed starts and may overlap. The collector keeps
+these markers and `startedAt` and `finishedAt`. Runs marked `setupProbe: true` or
+`wakeReason: setup_probe` don't count. The mean is distinct active worker seconds
+divided by all seconds in the window. Two workers running together for 15 minutes in one
+hour give a peak of two, a mean of 0.5 and 45 idle minutes. Running attempts extend to
+the snapshot. Cancelled runs and scheduled retries without a start didn't use a worker.
+For runs that used a worker, missing worker or timing evidence makes activity unknown.
+Idle means no observed running worker, not wasted time.
+
+If a scheduler records ready tasks that couldn't get a worker, add a
+`readyWithoutWorker` list to each bundle. Each entry has `start` and `end` timestamps
+with offsets. Overlaps count once. Use an empty list for confirmed zero and omit the
+field for unknown. Task lead time isn't a substitute.
+
+The report links merged changes from `pull.merged_at` and `pull.html_url`. For other
+evidence add `deliveries` to a bundle, for example:
+
+```json
+{
+  "deliveries": [
+    {
+      "kind": "published_decision",
+      "at": "2026-01-21T09:30:00Z",
+      "url": "https://example.org/decisions/42"
+    }
+  ]
+}
+```
+
+Confirm each outcome before you label it `merged_change`, `verified_release` or
+`published_decision`. Use a distinct permanent link per outcome without query strings or
+fragments. Repeated links count once per team. No links means unknown delivery. This
+view doesn't rate people or change routing.
+
 ## Delivery telemetry
 
 Read a local JSON list of advisory trace bundles and print a table or export JSON:

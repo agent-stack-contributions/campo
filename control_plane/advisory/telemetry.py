@@ -3,12 +3,14 @@
 import argparse
 import json
 from collections import defaultdict
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
+from control_plane.advisory import throughput
 from control_plane.advisory.telemetry_runs import Run, parse_run, summarize_runs
 from control_plane.advisory.telemetry_tasks import WINDOWS, Task, parse_task
 from control_plane.advisory.trace import Row, _moment, _rows, _text, _usage
@@ -78,6 +80,19 @@ def _bundle_parts(bundle: Any) -> tuple[Row, list[Row], Row]:
     return issue, runs, agents
 
 
+def _validated(bundles: Any) -> Iterator[tuple[Row, Row, list[Row], Row]]:
+    if not isinstance(bundles, list):
+        raise ValueError("expected a list of bundles")
+    issues: set[str] = set()
+    run_ids: set[str] = set()
+    for bundle in bundles:
+        issue, raw_runs, agents = _bundle_parts(bundle)
+        _unique(issues, issue["identifier"])
+        for raw in raw_runs:
+            _unique(run_ids, _text(raw.get("id")))
+        yield bundle, issue, raw_runs, agents
+
+
 def aggregate(bundles: Any, *, as_of: datetime) -> Row:
     """Group run metrics individually and task metrics by unambiguous attribution."""
     if not isinstance(bundles, list) or as_of.utcoffset() is None:
@@ -87,16 +102,13 @@ def aggregate(bundles: Any, *, as_of: datetime) -> Row:
         "by_identity": defaultdict(Cohort),
         "by_model": defaultdict(Cohort),
     }
-    issues: set[str] = set()
-    run_ids: set[str] = set()
-    for bundle in bundles:
-        issue, raw_runs, agents = _bundle_parts(bundle)
-        _unique(issues, issue["identifier"])
+    for bundle, issue, raw_runs, agents in _validated(bundles):
+        if bundle.get("throughputOnly") is True:
+            continue
         task = parse_task(issue, bundle, as_of)
         total.tasks.append(task)
         labels: dict[str, set[str | None]] = {axis: set() for axis in dimensions}
         for raw in raw_runs:
-            _unique(run_ids, _text(raw.get("id")))
             run = parse_run(raw)
             total.runs.append(run)
             for axis, label in zip(dimensions, _labels(raw, agents), strict=True):
@@ -199,16 +211,23 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--as-of", required=True, help="snapshot timestamp with UTC offset"
     )
+    parser.add_argument(
+        "--since", help="Show team throughput from this timestamp to --as-of"
+    )
     parser.add_argument("--format", choices=("text", "json"), default="text")
     args = parser.parse_args(argv)
     try:
         as_of = _moment(args.as_of)
         if as_of is None:
             raise ValueError("invalid timestamp")
-        report = aggregate(
-            json.loads(args.bundles.read_text(encoding="utf-8"), parse_float=Decimal),
-            as_of=as_of,
+        bundles = json.loads(
+            args.bundles.read_text(encoding="utf-8"), parse_float=Decimal
         )
+        if args.since is None:
+            report = aggregate(bundles, as_of=as_of)
+        else:
+            checked = [item[0] for item in _validated(bundles)]
+            report = throughput.report(checked, _moment(args.since), as_of)
     except (ValueError, RecursionError, OverflowError, InvalidOperation):
         parser.exit(2, "Campo delivery telemetry: invalid_input\n")
     except OSError:
@@ -216,6 +235,8 @@ def main(argv: list[str] | None = None) -> None:
     print(
         json.dumps(report, indent=2, allow_nan=False)
         if args.format == "json"
+        else throughput.render(report)
+        if args.since is not None
         else render_table(report)
     )
 
