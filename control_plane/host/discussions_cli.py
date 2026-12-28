@@ -127,6 +127,7 @@ def _build_runner(manifest: dict[str, Any]) -> tuple[RoundtableRunner, list[str]
         api_key=mod_key,
         model=str(mod_cfg["model"]),
         backend_name=str(mod_cfg["backend_name"]),
+        full_route_base_url=mod_cfg.get("full_route_base_url"),
     )
     pc_cfg = manifest.get("paperclip") or {}
     pc_email = _read_secret(pc_cfg.get("env_file"), "PAPERCLIP_OWNER_EMAIL")
@@ -276,6 +277,9 @@ def _cmd_replay(args: argparse.Namespace) -> int:
         api_key=api_key,
         model=model,
         backend_name="replay",
+        full_route_base_url=(
+            None if args.moderator_url else mod_cfg.get("full_route_base_url")
+        ),
     )
     report = replay_discussion(logs, moderator)
     print(json.dumps(report, indent=2, sort_keys=True))

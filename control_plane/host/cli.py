@@ -52,7 +52,11 @@ from control_plane.host.paperclip_tools import (
 )
 from control_plane.host.render import host_network_name, pinned_images, render_all
 from control_plane.host.scorecard import doctor_scorecard
-from control_plane.host.zulip_health import doctor_zulip_profiles, zulip_server_health
+from control_plane.host.zulip_health import (
+    doctor_zulip_profiles,
+    resolve_doctor_origin,
+    zulip_server_health,
+)
 from control_plane.host.zulip_paperclip import sync_host_zulip_if_configured
 
 # Short loopback probe timeouts keep `campo host doctor` responsive even when a
@@ -86,6 +90,18 @@ _print_doctor = print_doctor
 
 def _doctor_paperclip_profiles(config: HostConfig) -> list[CheckResult]:
     return doctor_paperclip_profiles(config.hermes.profiles, config.hermes.runtime)
+
+
+def _probe_zulip_server(config: HostConfig) -> tuple[str, tuple[bool, str]]:
+    origin, direct = resolve_doctor_origin(config.zulip)
+    url = f"{origin}/api/v1/server_settings"
+    if direct:
+        return url, zulip_server_health(
+            url, timeout=PROBE_TIMEOUT_SECONDS, public_url=config.zulip.url
+        )
+    if config.zulip.ingress == "paperclip":
+        return url, zulip_server_health(url, timeout=PROBE_TIMEOUT_SECONDS)
+    return url, _http_health(url)
 
 
 def run_doctor(config: HostConfig) -> list[CheckResult]:
@@ -148,13 +164,7 @@ def run_doctor(config: HostConfig) -> list[CheckResult]:
     results.extend(_doctor_profile_env_files(config))
     results.extend(_doctor_paperclip_profiles(config))
     if config.zulip.enabled:
-        z = config.zulip
-        z_url = f"{z.internal_url or z.url}/api/v1/server_settings"
-        z_ok, z_detail = (
-            zulip_server_health(z_url, timeout=PROBE_TIMEOUT_SECONDS)
-            if z.ingress == "paperclip" and not z.internal_url
-            else _http_health(z_url)
-        )
+        z_url, (z_ok, z_detail) = _probe_zulip_server(config)
         results.append(
             CheckResult(
                 "zulip",

@@ -8,7 +8,9 @@ compared behind the exact same contract.
 
 from __future__ import annotations
 
+import http.client
 import json
+import logging
 import re
 import time
 import urllib.error
@@ -33,6 +35,12 @@ MAX_ENTRY_CHARS = 900
 # plus concise steering text while capping latency and cost per turn.
 DEFAULT_MODERATOR_MAX_TOKENS = 500
 DEFAULT_MODERATOR_TEMPERATURE = 0.2
+logger = logging.getLogger(__name__)
+
+# URL prefix of the tool-free route added by the `campo-moderator` Hermes plugin
+# (`control_plane/host/hermes_plugins/campo_moderator`).
+HERMES_LEAN_PREFIX = "/campo"
+
 _JSON_BLOCK_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
 
 MODERATOR_SYSTEM_PROMPT = """You are the floor controller moderating a multi-agent roundtable discussion.
@@ -198,10 +206,16 @@ def _extract_completion_text(payload: dict[str, Any]) -> str:
     return str(message["content"])
 
 
+def _completions_endpoint(base_url: str) -> str:
+    base = base_url.rstrip("/")
+    suffix = "/chat/completions" if base.endswith("/v1") else "/v1/chat/completions"
+    return base + suffix
+
+
 class OpenAICompatModerator:
     """Moderator backend calling any OpenAI-compatible `/v1/chat/completions` URL."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 -- keyword-only settings of one HTTP client
         self,
         *,
         base_url: str,
@@ -209,12 +223,14 @@ class OpenAICompatModerator:
         model: str,
         timeout_seconds: float = 60.0,
         backend_name: str = "openai_compat",
+        full_route_base_url: str | None = None,
     ) -> None:
-        base = base_url.rstrip("/")
-        self._endpoint = (
-            f"{base}/chat/completions"
-            if base.endswith("/v1")
-            else f"{base}/v1/chat/completions"
+        self._endpoint = _completions_endpoint(base_url)
+        # Set only for a Hermes gateway that Campo manages. A URL's shape does not
+        # prove that, and a retry would resend the snapshot and key outside the
+        # configured path.
+        self._full_route = (
+            _completions_endpoint(full_route_base_url) if full_route_base_url else None
         )
         self._api_key = api_key
         self._model = model
@@ -222,6 +238,20 @@ class OpenAICompatModerator:
         self._backend_name = backend_name
 
     def _call_api(self, prompt: str) -> dict[str, Any]:
+        try:
+            return self._post(self._endpoint, prompt)
+        except urllib.error.HTTPError as exc:
+            if exc.code != 404 or self._full_route is None:
+                raise
+        # A gateway not restarted since the plugin was rendered, or a Hermes image
+        # without plugin routes, has no lean route. Keep moderating at full cost.
+        logger.warning(
+            "moderator gateway has no tool-free route; using the full agent route. "
+            "Restart the moderator's Hermes gateway to load the campo-moderator plugin."
+        )
+        return self._post(self._full_route, prompt)
+
+    def _post(self, endpoint: str, prompt: str) -> dict[str, Any]:
         body = json.dumps(
             {
                 "model": self._model,
@@ -237,7 +267,7 @@ class OpenAICompatModerator:
         if self._api_key:
             headers["Authorization"] = f"Bearer {self._api_key}"
         req = urllib.request.Request(  # noqa: S310 -- configured moderator URL
-            self._endpoint, data=body, headers=headers, method="POST"
+            endpoint, data=body, headers=headers, method="POST"
         )
         with urllib.request.urlopen(req, timeout=self._timeout_seconds) as resp:  # noqa: S310 -- configured moderator URL
             raw = resp.read().decode("utf-8", errors="replace")
@@ -264,7 +294,15 @@ class OpenAICompatModerator:
                 usage=usage,
                 raw_response=raw_text,
             )
-        except (urllib.error.URLError, OSError, TimeoutError, ValueError) as exc:
+        # `HTTPException` covers a reply that is cut off (`IncompleteRead`), which is
+        # not an `OSError`.
+        except (
+            urllib.error.URLError,
+            http.client.HTTPException,
+            OSError,
+            TimeoutError,
+            ValueError,
+        ) as exc:
             return ModeratorOutcome(
                 decision=fallback_decision(request, str(exc)),
                 backend_name=self._backend_name,

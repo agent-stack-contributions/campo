@@ -13,7 +13,10 @@ from control_plane.common.constants import xdg_config_dir
 from control_plane.common.yaml_io import write_private_once
 from control_plane.host.config import HermesProfile, HostConfig
 from control_plane.host.delivery import render_delivery_assets
-from control_plane.host.discussions import render_discussions_assets
+from control_plane.host.discussions import (
+    install_moderator_plugin,
+    render_discussions_assets,
+)
 from control_plane.host.git_auth import (
     apply_container_git_auth,
     ensure_auth_scripts_if_needed,
@@ -412,17 +415,15 @@ def render_all(
         if profile.paperclip and profile.paperclip.mcp_enabled:
             launcher = repo_root / "components/agent-runtime/hermes/paperclip.mjs"
             (pdir / launcher.name).write_bytes(launcher.read_bytes())
+        hermes_config = hermes_profile_config(
+            profile,
+            profile_dir=pdir,
+            skills_dir=skills_dir,
+            config=config,
+        )
+        install_moderator_plugin(config, profile, pdir, hermes_config)
         (pdir / "config.yaml").write_text(
-            yaml.safe_dump(
-                hermes_profile_config(
-                    profile,
-                    profile_dir=pdir,
-                    skills_dir=skills_dir,
-                    config=config,
-                ),
-                sort_keys=False,
-            ),
-            encoding="utf-8",
+            yaml.safe_dump(hermes_config, sort_keys=False), encoding="utf-8"
         )
         soul = compose_soul(
             profile, include_campo_rules=config.hermes.include_campo_rules

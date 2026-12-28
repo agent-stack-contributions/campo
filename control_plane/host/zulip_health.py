@@ -8,13 +8,15 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Never
 
 from control_plane.common.constants import CheckResult
+from control_plane.discussions.clients import extract_host_header
 from control_plane.host.zulip_paperclip import doctor_paperclip_zulip
 
 if TYPE_CHECKING:
     from control_plane.host.config import HostConfig
+    from control_plane.host.zulip import ZulipConfig
 
 _SSO_ALLOWED_HOSTS = ("cloudflareaccess.com", "accounts.google.com")
 _CF_ACCESS_LOGIN_PATH = "/cdn-cgi/access/login"
@@ -79,8 +81,7 @@ def is_sso_gate(status: int, headers: Any, *, probed_url: str = "") -> bool:
     `301`/`302`/`303`/`307`/`308`/`401`/`403`. Deliberately excludes generic WAF
     headers such as `cf-mitigated` so firewall blocks and outages still fail
     `campo host doctor`. A misconfigured SSO policy returning 403/302 on a broken
-    backend would mask that backend until `zulip.internal_url` is configured to
-    probe Zulip directly.
+    backend would mask that backend until a direct probe URL is configured.
     """
     if headers is None:
         return False
@@ -98,32 +99,62 @@ def is_sso_gate(status: int, headers: Any, *, probed_url: str = "") -> bool:
     )
 
 
-def zulip_server_health(url: str, *, timeout: float = 3.0) -> tuple[bool, str]:
+def resolve_doctor_origin(zulip: ZulipConfig) -> tuple[str, bool]:
+    """Keep direct checks strict even when the public and direct URLs match."""
+    direct = zulip.internal_url or zulip.discussions.zulip_api_url
+    return direct or zulip.url, bool(direct)
+
+
+def zulip_server_health(
+    url: str, *, timeout: float = 3.0, public_url: str | None = None
+) -> tuple[bool, str]:
     """Probe Zulip `/api/v1/server_settings` without following SSO redirects."""
+    # Keep errors from request setup, transport or redirect parsing local to Zulip.
+    try:
+        return _probe_server(url, timeout, public_url)
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+        return False, str(exc)
+
+
+def _reject_nonfinite(token: str) -> Never:
+    raise ValueError(f"Invalid JSON number: {token}")
+
+
+def _probe_server(url: str, timeout: float, public_url: str | None) -> tuple[bool, str]:
+    direct = public_url is not None
+    host_header = (
+        extract_host_header(public_url, url) if public_url is not None else None
+    )
+    headers = {"Host": host_header} if host_header else {}
+    request = urllib.request.Request(url, headers=headers)  # noqa: S310 -- configured Zulip server
     opener = urllib.request.build_opener(_NoRedirectHandler())
     try:
-        with opener.open(url, timeout=timeout) as resp:
-            body = resp.read().decode("utf-8", errors="replace")
+        with opener.open(request, timeout=timeout) as resp:
+            body = resp.read().decode("utf-8", errors="strict" if direct else "replace")
             if resp.status != 200:
                 return False, f"HTTP {resp.status}"
             try:
-                parsed = json.loads(body)
+                parsed = json.loads(
+                    body, parse_constant=_reject_nonfinite if direct else None
+                )
             except ValueError:
                 return False, "HTTP 200 non-JSON response (possible SSO login page)"
             if not isinstance(parsed, dict):
                 return False, "HTTP 200 unexpected JSON payload"
+            if direct and parsed.get("result") != "success":
+                return False, "HTTP 200 without Zulip success result"
             return True, f"HTTP 200 ({body[:60].strip() or 'ok'})"
     except urllib.error.HTTPError as exc:
-        if url.startswith("https://") and is_sso_gate(
-            exc.code, exc.headers, probed_url=url
+        if (
+            not direct
+            and url.startswith("https://")
+            and is_sso_gate(exc.code, exc.headers, probed_url=url)
         ):
             return (
                 True,
-                f"HTTP {exc.code} behind external SSO (set zulip.internal_url to probe directly)",
+                f"HTTP {exc.code} behind external SSO (set zulip.internal_url or zulip.discussions.zulip_api_url to probe directly)",
             )
         return False, f"HTTP {exc.code}"
-    except (urllib.error.URLError, OSError) as exc:
-        return False, str(exc)
 
 
 # Two Zulip ~90s long-poll heartbeat windows, matching Paperclip's

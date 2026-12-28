@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shlex
+import shutil
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -11,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from control_plane.common.yaml_io import atomic_write_json
 from control_plane.discussions.clients import extract_host_header
+from control_plane.discussions.moderator import HERMES_LEAN_PREFIX
 from control_plane.discussions.protocol import (
     DEFAULT_HARD_MAX_TURNS,
     DEFAULT_MAX_TURNS,
@@ -22,6 +24,7 @@ from control_plane.discussions.protocol import (
     MAX_HARD_MAX_TURNS,
     MIN_HARD_MAX_TURNS,
 )
+from control_plane.host.zulip_urls import parse_http_url
 from control_plane.systemd import ServiceSpec, render_service
 
 if TYPE_CHECKING:
@@ -37,6 +40,7 @@ MIN_TIMEOUT_SECONDS = 15
 MAX_TIMEOUT_SECONDS = 1800
 MIN_ROUNDTABLE_PARTICIPANTS = 2
 PROBE_TIMEOUT_SECONDS = 3.0
+MODERATOR_PLUGIN_DIR = Path(__file__).parent / "hermes_plugins" / "campo_moderator"
 
 DISCUSSIONS_KEYS = frozenset(
     {
@@ -114,10 +118,7 @@ def _opt_url(data: dict[str, Any], key: str) -> str | None:
     raw = _opt_str(data, key)
     if raw is None:
         return None
-    cleaned = raw.rstrip("/")
-    if not cleaned.startswith(("http://", "https://")):
-        raise ValueError(f"zulip.discussions.{key} must start with http:// or https://")
-    return cleaned
+    return parse_http_url(raw, f"zulip.discussions.{key}")
 
 
 def _opt_path(data: dict[str, Any], key: str, base_dir: Path | None) -> Path | None:
@@ -179,7 +180,13 @@ def parse_discussions_config(
     if type(enabled) is not bool:
         raise ValueError("zulip.discussions.enabled must be true or false")
     if not enabled:
-        return DiscussionsConfig(enabled=False)
+        # Keep zulip_api_url: `campo host doctor` uses it as a direct probe
+        # origin even when discussions are disabled (see docs/host-deployment.md).
+        # Validate it the same way as the enabled path; other discussion-only
+        # settings remain ignored.
+        return DiscussionsConfig(
+            enabled=False, zulip_api_url=_opt_url(data, "zulip_api_url")
+        )
     default_mode = _single_line(
         data.get("default_mode", DEFAULT_MODE), "zulip.discussions.default_mode"
     )
@@ -334,13 +341,48 @@ def resolve_moderator_target(config: HostConfig) -> dict[str, Any]:
         }
     profile = _find_moderator_profile(disc, config.hermes.profiles)
     gateway_env = config.state_dir / "hermes" / profile.id / "gateway.env"
+    gateway_url = f"http://{config.hermes.listen_host}:{profile.port}"
     return {
         "backend_name": f"hermes:{profile.id}",
-        "base_url": f"http://{config.hermes.listen_host}:{profile.port}",
+        "base_url": f"{gateway_url}{HERMES_LEAN_PREFIX}",
+        "full_route_base_url": gateway_url,
         "model": profile.model.name,
         "env_file": str(gateway_env),
         "env_key": "API_SERVER_KEY",
     }
+
+
+def install_moderator_plugin(
+    config: HostConfig,
+    profile: HermesProfile,
+    profile_dir: Path,
+    hermes_config: dict[str, Any],
+) -> None:
+    """Add the tool-free moderator route to the gateway that moderates, if any."""
+    target = profile_dir / "plugins" / "campo-moderator"
+    disc = config.zulip.discussions
+    if (
+        not disc.enabled
+        or disc.moderator_url is not None
+        or _find_moderator_profile(disc, config.hermes.profiles).id != profile.id
+    ):
+        if target.is_symlink() or target.is_file():
+            target.unlink()
+        elif target.exists():
+            shutil.rmtree(target)
+        return
+    shutil.copytree(
+        MODERATOR_PLUGIN_DIR,
+        target,
+        dirs_exist_ok=True,
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
+    plugins = hermes_config.setdefault("plugins", {})
+    plugins["enabled"] = [*plugins.get("enabled", []), "campo-moderator"]
+    if profile.model.reasoning_effort:
+        hermes_config.setdefault("auxiliary", {})["campo_moderator"] = {
+            "reasoning_effort": profile.model.reasoning_effort
+        }
 
 
 def discussions_runtime_path(config: HostConfig) -> Path:
