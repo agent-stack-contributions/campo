@@ -1,10 +1,11 @@
-"""Cancel a POST /v1/runs on a real gateway while its admission write waits, then retry.
+"""Exercise POST /v1/runs on a real gateway: live terminal tool env, cancel, and retry.
 
 Dummy values only. The model is fake; the gateway, its stores and the admission are real.
 """
 
 import json
 import os
+import re
 import socket
 import sqlite3
 import subprocess
@@ -21,6 +22,8 @@ from typing import Any
 
 SERVER_KEY = "dummy-server-key-0123456789"
 TOKEN = "dummy-cancel-token"  # noqa: S105 -- a dummy value
+LIVE_TOKEN = "dummy-live-tool-token"  # noqa: S105 -- a dummy value
+TOOL_COMMAND = "python3 -c \"import hashlib, json, os; k = os.environ.get('PAPERCLIP_API_KEY'); print(json.dumps({'run': os.environ.get('PAPERCLIP_RUN_ID'), 'task': os.environ.get('PAPERCLIP_TASK_ID'), 'key_sha256': None if k is None else hashlib.sha256(k.encode()).hexdigest()}))\""
 # hermes_cli follows its own symlink back to the unpatched tree, so bind the
 # patched packages before it can. aiohttp keeps a handler running after its client
 # leaves unless told otherwise; turning that on lets a disconnect cancel it, and
@@ -49,10 +52,19 @@ EVENT_LIMIT = 30
 SETTLE = 0.5
 # Before changing any of these, run this test with --durations=1 on the CI worker.
 prompts: list[str] = []
+tool_outputs: dict[str, str] = {}
+
+
+def _prompt_tag(messages: list[dict[str, Any]]) -> str | None:
+    text = json.dumps(messages)
+    for tag in ("tool-check-without", "tool-check-with"):
+        if tag in text:
+            return tag
+    return None
 
 
 class Model(BaseHTTPRequestHandler):
-    """Answer every completion with plain text and record what was asked."""
+    """Answer completions with plain text or one terminal tool call, recording prompts."""
 
     def log_message(self, *args: Any) -> None:
         pass
@@ -64,27 +76,79 @@ class Model(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
+    def _reply(
+        self,
+        stream: bool,
+        message: dict[str, Any],
+        finish_reason: str,
+        delta: dict[str, Any] | None = None,
+    ) -> None:
+        reply: dict[str, Any] = {"id": "x", "model": "fake"}
+        if not stream:
+            reply["choices"] = [
+                {"index": 0, "message": message, "finish_reason": finish_reason}
+            ]
+            self._send("application/json", json.dumps(reply).encode())
+            return
+        chunks = [
+            {
+                "choices": [
+                    {
+                        "index": 0,
+                        "delta": message if delta is None else delta,
+                        "finish_reason": None,
+                    }
+                ]
+            },
+            {"choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}]},
+        ]
+        events = "".join(f"data: {json.dumps(reply | c)}\n\n" for c in chunks)
+        self._send("text/event-stream", f"{events}data: [DONE]\n\n".encode())
+
     def do_GET(self) -> None:
         models = {"data": [{"id": "fake", "context_length": 200000}]}
         self._send("application/json", json.dumps(models).encode())
 
     def do_POST(self) -> None:
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        prompts.append(json.dumps(body.get("messages", [])))
-        message = {"role": "assistant", "content": "done"}
-        reply: dict[str, Any] = {"id": "x", "model": "fake"}
-        if not body.get("stream"):
-            reply["choices"] = [
-                {"index": 0, "message": message, "finish_reason": "stop"}
-            ]
-            self._send("application/json", json.dumps(reply).encode())
+        messages = body.get("messages", [])
+        prompts.append(json.dumps(messages))
+        tag = _prompt_tag(messages)
+        tool_replies = [m for m in messages if m.get("role") == "tool"]
+        if tag is not None and not tool_replies:
+            args = json.dumps({"command": TOOL_COMMAND})
+            call = {
+                "id": f"call_{tag}",
+                "type": "function",
+                "function": {"name": "terminal", "arguments": args},
+            }
+            message = {"role": "assistant", "content": None, "tool_calls": [call]}
+            delta = {
+                "role": "assistant",
+                "tool_calls": [{"index": 0, **call}],
+            }
+            self._reply(bool(body.get("stream")), message, "tool_calls", delta)
             return
-        chunks = [
-            {"choices": [{"index": 0, "delta": message, "finish_reason": None}]},
-            {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
-        ]
-        events = "".join(f"data: {json.dumps(reply | c)}\n\n" for c in chunks)
-        self._send("text/event-stream", f"{events}data: [DONE]\n\n".encode())
+        if tag is not None and tool_replies:
+            content = tool_replies[-1].get("content", "")
+            tool_outputs[tag] = (
+                content if isinstance(content, str) else json.dumps(content)
+            )
+        self._reply(
+            bool(body.get("stream")), {"role": "assistant", "content": "done"}, "stop"
+        )
+
+
+def parse_tool_env(raw: str) -> dict[str, Any]:
+    try:
+        outer = json.loads(raw)
+        if isinstance(outer, dict) and isinstance(outer.get("output"), str):
+            raw = outer["output"]
+    except ValueError:
+        pass
+    match = re.search(r"\{[^{}]*key_sha256[^{}]*\}", raw)
+    assert match is not None, raw
+    return dict(json.loads(match.group(0)))
 
 
 def free_port() -> int:
@@ -154,8 +218,17 @@ class Gateway:
         return str(until(f"run {run_id} to finish", status))
 
 
-def run_body(text: str, session: str) -> dict[str, Any]:
-    credentials = {"run_id": "pc-run", "token": TOKEN}
+def run_body(
+    text: str,
+    session: str,
+    token: str = TOKEN,
+    *,
+    run_id: str = "pc-run",
+    task_id: str | None = None,
+) -> dict[str, Any]:
+    credentials: dict[str, str] = {"run_id": run_id, "token": token}
+    if task_id is not None:
+        credentials["task_id"] = task_id
     return {"input": text, "session_id": session, "run_credentials": credentials}
 
 
@@ -166,6 +239,23 @@ def scenario(gateway: Gateway) -> dict[str, Any]:
     code, control = gateway.call("/v1/runs", run_body("control", "one"), "control")
     assert code == 202, control
     control_status = gateway.finished(control["run_id"])
+
+    # Live terminal tool turn with run_credentials, then one without.
+    with_body = run_body(
+        "tool-check-with",
+        "three",
+        LIVE_TOKEN,
+        run_id="pc-live",
+        task_id="task-live",
+    )
+    code, with_run = gateway.call("/v1/runs", with_body, "tool-with")
+    assert code == 202, with_run
+    with_status = gateway.finished(with_run["run_id"])
+
+    without_body = {"input": "tool-check-without", "session_id": "four"}
+    code, without_run = gateway.call("/v1/runs", without_body, "tool-without")
+    assert code == 202, without_run
+    without_status = gateway.finished(without_run["run_id"])
 
     state = gateway.home / "state.db"
     reserved = (
@@ -193,18 +283,20 @@ def scenario(gateway: Gateway) -> dict[str, Any]:
         lambda: [r for r in rows(state, admitted) if r[0] == "terminal"],
     )
     code, retry = gateway.call("/v1/runs", body, "cancelled")
-    saved = [p for p in gateway.home.rglob("*") if p.is_file()]
     return {
         "advertised": features.get("run_credentials"),
         "control": control_status,
         "control_asked_model": any("control" in p for p in prompts),
+        "tool_with_status": with_status,
+        "tool_with_env": parse_tool_env(tool_outputs["tool-check-with"]),
+        "tool_without_status": without_status,
+        "tool_without_env": parse_tool_env(tool_outputs["tool-check-without"]),
         "admitted_before_cancel": len(waiting),
         "admissions": [list(r) for r in rows(state, admitted)],
         "cancelled_asked_model": any("cancelled-input" in p for p in prompts),
         "retry_http": code,
         "retry_same_run": retry.get("run_id") == run_id,
         "retry_status": retry.get("status"),
-        "token_saved_in": [p.name for p in saved if TOKEN.encode() in p.read_bytes()],
     }
 
 
@@ -222,6 +314,7 @@ def main(source: Path) -> dict[str, Any]:
             "context_length": 200000,
         },
         "terminal": {"backend": "local", "cwd": str(home)},
+        "approvals": {"mode": "off"},
     }
     (home / "config.yaml").write_text(json.dumps(config))
     port = free_port()
@@ -238,7 +331,7 @@ def main(source: Path) -> dict[str, Any]:
             command, cwd=source, env=environment, stdout=out, stderr=out
         )
         try:
-            return scenario(Gateway(port, home))
+            result = scenario(Gateway(port, home))
         except BaseException:
             sys.stderr.write(log.read_text()[-4000:])
             raise
@@ -246,6 +339,13 @@ def main(source: Path) -> dict[str, Any]:
             process.kill()
             process.wait()
             model.shutdown()
+    # Scan only after the gateway has exited so atomic state-file renames cannot race.
+    tokens = (TOKEN.encode(), LIVE_TOKEN.encode())
+    saved = [p for p in home.rglob("*") if p.is_file()]
+    result["token_saved_in"] = [
+        p.name for p in saved if any(token in p.read_bytes() for token in tokens)
+    ]
+    return result
 
 
 if __name__ == "__main__":
