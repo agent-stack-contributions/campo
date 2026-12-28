@@ -9,6 +9,7 @@ COPY LICENSE /usr/share/licenses/hermes-zulip-adapter/LICENSE
 COPY --chown=1000:1000 hermes-otel.git/ /opt/vendor/hermes-otel.git/
 COPY gateway/ /opt/hermes/gateway/
 COPY agent/ /opt/hermes/agent/
+COPY tools/ /opt/hermes/tools/
 ARG CLAUDE_CODE_URL
 ARG CLAUDE_CODE_SHA256
 ARG CLAUDE_PLUGIN_ARCHIVE
