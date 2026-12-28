@@ -142,6 +142,8 @@ def test_render_injects_campo_rules_skills_and_delivery_timer(tmp_path: Path) ->
         encoding="utf-8"
     )
     assert "Independent review checklist" in rev_soul
+    assert "paperclipAskUserQuestions" in rev_soul
+    assert "standalone audit" in rev_soul
     assert "4. Reuse before custom code:" in rev_soul
 
     assert rendered["delivery_units"] == [

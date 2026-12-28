@@ -29,6 +29,11 @@ ROLE_BRIEFS: dict[str, str] = {
     ),
     "reviewer": (
         "## Independent review checklist\n\n"
+        "If you are the assigned Paperclip stage reviewer, approve with `done` or "
+        "request changes with `in_progress` and explain your verdict. For a finished "
+        "standalone audit, report `done` with your findings. Use "
+        "`paperclipAskUserQuestions` only for a real user decision. A question card "
+        "does not substitute for a review path when setting `in_review`.\n\n"
         "Before approving any pull request, verify four lenses:\n"
         "1. Failure modes and boundaries: partial failures, boundary inputs, and tests "
         "exercising the real path rather than masking bugs with mocks.\n"

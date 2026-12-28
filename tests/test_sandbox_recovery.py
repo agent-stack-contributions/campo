@@ -10,6 +10,7 @@ from threading import Thread
 import pytest
 
 from control_plane.sandbox import recovery
+from control_plane.sandbox.services import Api, sign_in_paperclip
 
 
 @pytest.fixture
@@ -54,6 +55,7 @@ def test_reports_only_current_holds_across_companies(paperclip, tmp_path, capsys
     password = tmp_path / "password"
     password.write_text("fake-password")
     action = {
+        "id": "hold-a",
         "cause": recovery.CAUSE,
         "status": "active",
         "evidence": {"runId": "run-lost", "runError": "private error text"},
@@ -125,6 +127,39 @@ def test_reports_only_current_holds_across_companies(paperclip, tmp_path, capsys
             ("GET", "/api/issues/f"),
         ]
     )
+
+
+@pytest.mark.parametrize("list_status", [True, False])
+@pytest.mark.parametrize("status", ["done", "cancelled", "in_progress"])
+def test_projected_hold_uses_blocker_report(paperclip, list_status, status):
+    port, seen, replies = paperclip
+    api = Api(f"http://127.0.0.1:{port}")
+    sign_in_paperclip(api, "owner@example.test", "fake-password")
+    blocker = {"cause": recovery.CAUSE, "runId": "run-a"}
+    detail = {
+        "status": status,
+        "executionBlocker": blocker,
+        "assigneeAgentId": "agent-a",
+    }
+    issue = {"id": "a", **(detail if list_status else {})}
+    replies["/api/issues/a"] = detail
+    replies["/api/issues/a/recovery-actions"] = {
+        "active": {
+            "executionBlockerOnly": True,
+            "status": "active",
+            "cause": recovery.CAUSE,
+            "evidence": {"runId": "run-a"},
+        }
+    }
+    line = recovery.decision(api, "https://board.example.test", {}, issue)
+    assert (("GET", "/api/issues/a") in seen) is not list_status
+    if status == "in_progress":
+        assert line == (
+            f"a | assignee agent-a | {recovery.CAUSE} | run run-a | "
+            "https://board.example.test/issues/a"
+        )
+    else:
+        assert line is None
 
 
 def test_reports_hold_on_a_later_issue_page(paperclip, tmp_path, capsys, monkeypatch):

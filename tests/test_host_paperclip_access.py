@@ -105,7 +105,12 @@ def test_presets_exclude_escape_hatches_and_scope_mutations() -> None:
         assert "paperclipApiRequest" not in tools, preset_name
         assert "paperclipApprovalDecision" not in tools, preset_name
 
+    assert (
+        "paperclipAskUserQuestions"
+        in paperclip_tools.PAPERCLIP_TOOL_PRESETS["reviewer"]
+    )
     readonly = paperclip_tools.PAPERCLIP_TOOL_PRESETS["readonly"]
+    assert "paperclipAskUserQuestions" not in readonly
     assert not any(tool.startswith(mutating_prefixes) for tool in readonly)
 
     assert "paperclipCreateIssue" in paperclip_tools.PAPERCLIP_TOOL_PRESETS["lead"]
