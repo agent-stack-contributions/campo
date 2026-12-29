@@ -9,6 +9,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from control_plane.git_access import agent_access
 from control_plane.sandbox import access_check as health
 from control_plane.sandbox import (
     forge_access_config,
@@ -74,7 +75,7 @@ def sandbox(tmp_path, monkeypatch):
         if path == "/api/v1/teams/1":
             return 200, {
                 "permission": "write",
-                "units_map": health.tokens.UNITS["developer"],
+                "units_map": agent_access.tokens.UNITS["developer"],
                 "includes_all_repositories": False,
                 "can_create_org_repo": False,
             }

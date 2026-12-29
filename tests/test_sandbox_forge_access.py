@@ -6,6 +6,7 @@ from typing import Any, cast
 
 import pytest
 
+from control_plane.git_access import agent_access
 from control_plane.sandbox import (
     access_check,
     board,
@@ -37,7 +38,7 @@ def test_explicit_repository_rules_and_default():
         }
     )["access"]
     rules = conf["repositories"]
-    grants = forge_access_config.policy.agent_grants
+    grants = agent_access.policy.agent_grants
     repository_access.validate_aliases(conf, {"app", "data"})
     assert grants(rules, rules, {"campoRole": "builder"}) == {
         "app": "developer",

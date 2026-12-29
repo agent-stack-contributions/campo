@@ -5,6 +5,7 @@ import secrets
 from pathlib import Path
 from typing import Any
 
+from control_plane.git_access.agent_access import policy
 from control_plane.sandbox import forge_access_config as config
 from control_plane.sandbox import install_time, organization, staffing, team
 from control_plane.sandbox.services import (
@@ -37,7 +38,7 @@ def aliases(directory: Path) -> set[str]:
 
 
 def validate_aliases(access: dict[str, Any] | None, admitted: set[str]) -> None:
-    if len(admitted) > config.policy.MAX_REPOSITORIES:
+    if len(admitted) > policy.MAX_REPOSITORIES:
         raise ValueError("At most 20 repositories can be admitted to the team.")
     rules = (access or {}).get("repositories")
     if rules is None:
@@ -243,7 +244,7 @@ def configure(
             "rules": {company: rules},
             "agents": {
                 company: {
-                    agent["id"]: config.policy.agent_grants(
+                    agent["id"]: policy.agent_grants(
                         rules, targets, agent.get("metadata") or {}
                     )
                     for agent in agents

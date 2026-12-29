@@ -1,13 +1,12 @@
 """Parse the optional Git host access rules in sandbox settings."""
 
 import re
-from importlib import import_module
 from typing import Any
 
 from control_plane.common.constants import SLUG
+from control_plane.git_access.agent_access import policy
 from control_plane.sandbox import settings
 
-policy = import_module("components.git-host.forgejo.agent-access.policy")
 ROLES = set(policy.ROLES)
 PROBE = "campo-access-probe"
 

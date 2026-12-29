@@ -386,7 +386,7 @@ def verify_revoked_lead_repair(tmp_path, monkeypatch, new, load, store):
     monkeypatch.setattr(lead_access, "profile_env", store)
     revoked = load()
     assert access_check.probe(new, revoked) == "ok"
-    access_check.tokens.revoke(new, new.managed_tokens())
+    agent_tokens.revoke(new, new.managed_tokens())
     assert access_check.probe(new, revoked) == "stale"
     access_check.tick(tmp_path, urlsplit(new.forge.origin).port, 10000)
     assert load() != revoked

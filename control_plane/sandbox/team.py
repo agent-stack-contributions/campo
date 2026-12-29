@@ -2,20 +2,18 @@
 
 import json
 import secrets
-from importlib import import_module
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+# tokens is shared with the agent-access reconciler: one UNITS definition.
+from control_plane.git_access.agent_access import tokens
 from control_plane.sandbox import compute, experiments, paperclip_cli, relay, vault
 from control_plane.sandbox.deployment_lock import deployment_lock as deployment_lock
 from control_plane.sandbox.install_time import current as install_waits
 from control_plane.sandbox.services import Api, ApiError, find_or_create
 from control_plane.sandbox.settings import atomic_json
 from control_plane.sandbox.worker_limits import compose as worker_limits
-
-# Shared with the agent-access reconciler: one UNITS definition.
-tokens = import_module("components.git-host.forgejo.agent-access.tokens")
 
 ORGANIZATION = "campo-team"
 FORGE_ORIGIN = "http://127.0.0.1:3300"

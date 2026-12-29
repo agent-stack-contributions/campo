@@ -5,6 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from control_plane.git_access import agent_access
 from control_plane.sandbox import (
     approvals,
     compute,
@@ -318,7 +319,7 @@ def _vault_enrollment(directory, monkeypatch):
     access.read_secret.return_value = b"fixture"
     access.uuid.side_effect = str
     access.Enrollment.approved.return_value.repository = f"{team.ORGANIZATION}/demo"
-    monkeypatch.setattr(lead_access, "import_module", Mock(return_value=access))
+    monkeypatch.setattr(agent_access, "reconcile", Mock(return_value=access))
     monkeypatch.setattr(lead_access, "container", Mock())
     monkeypatch.setattr(lead_access, "docker", Mock())
     return [

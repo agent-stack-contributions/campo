@@ -5,18 +5,17 @@ import getpass
 import json
 import re
 import time
-from importlib import import_module
 from pathlib import Path
 from typing import Any
 
 from control_plane.delivery.board import list_issues
+from control_plane.git_access.agent_access import tokens
 from control_plane.sandbox import install, lead_access, repository_access, team
 from control_plane.sandbox.delivery_config import _argument
 from control_plane.sandbox.doctor_result import Result
 from control_plane.sandbox.settings import atomic_json
 from control_plane.systemd import ServiceSpec, TimerSpec, render_service, render_timer
 
-tokens = import_module("components.git-host.forgejo.agent-access.tokens")
 STATUS = "access/status.json"
 SERVICE = "campo-access-check.service"
 TIMER = "campo-access-check.timer"
