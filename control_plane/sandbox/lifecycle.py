@@ -289,7 +289,7 @@ def check_route_model(model: dict[str, Any], seen: set[tuple[Any, ...]]) -> None
     key = endpoint_key(model)
     endpoint = model.get("endpoint")
     port = models.address(model, guest=False)[2]
-    signature = (model["name"], endpoint, port, key)
+    signature = (model["name"], endpoint, port, key, model.get("context_window"))
     if signature in seen:
         return
     listing: dict[str, Any] | None = None

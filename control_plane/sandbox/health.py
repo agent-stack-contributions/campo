@@ -1,6 +1,7 @@
 """Check the host endpoints before announcing that a sandbox is ready."""
 
 import http.client
+import ipaddress
 import json
 import os
 import re
@@ -177,6 +178,17 @@ def read_props(
         return {}
 
 
+def _is_local_host(host: str) -> bool:
+    """True only for localhost or loopback IP addresses."""
+    normalized = host.strip().rstrip(".").casefold()
+    if normalized == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(normalized).is_loopback
+    except ValueError:
+        return False
+
+
 def route_context_warning(
     model: dict[str, Any], listing: dict[str, Any], api_key: str | None
 ) -> str | None:
@@ -185,8 +197,16 @@ def route_context_warning(
     if type(context_window) is not int or context_window <= 0:
         return None
     protocol, host, port = model_routes.address(model, guest=False)
-    props = read_props(host, port, protocol, api_key)
-    warning = context_warning(listing, props, context_window)
+    local = _is_local_host(host)
+    # Never send bearer credentials to `/props` on remote third-party hosts.
+    props = read_props(host, port, protocol, api_key) if local else {}
+    warning = context_warning(
+        listing,
+        props,
+        context_window,
+        model_name=str(model["name"]),
+        local_server=local,
+    )
     if warning is None:
         return None
     return f"{model['name']} at {host}:{port}: {warning}"
