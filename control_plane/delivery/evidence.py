@@ -281,14 +281,17 @@ class Checker:
             item = _get(self.paperclip, path)
             if item is None:
                 return MISSING, owner, f"no such {match['kind'][:-1]} on the issue"
-            if item is FORBIDDEN:
-                return (
-                    UNKNOWN,
-                    owner,
-                    f"the lead's Paperclip key can't see this {match['kind'][:-1]} (HTTP 403)",
+            if item is FORBIDDEN or item is ERROR:
+                readable, reason = self.scope.access(issue, match["kind"])
+                if readable == NO:
+                    return NO, owner, reason
+                note = (
+                    f"the lead's Paperclip key can't see this {match['kind'][:-1]} "
+                    "(HTTP 403)"
+                    if item is FORBIDDEN
+                    else "Paperclip didn't answer"
                 )
-            if item is ERROR:
-                return UNKNOWN, owner, "Paperclip didn't answer"
+                return UNKNOWN, owner, note
             owner = str(
                 item.get("authorAgentId")
                 or item.get("authorUserId")

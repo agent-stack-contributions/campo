@@ -90,7 +90,10 @@ def in_boundary(boundary: dict[str, Any] | None, issue: dict[str, Any]) -> bool 
     """
     if boundary is None:
         return None
-    if boundary.get("companyId") and boundary["companyId"] != issue.get("companyId"):
+    boundary_company = boundary.get("companyId")
+    issue_company = issue.get("companyId")
+    company_unclear = bool(boundary_company and not issue_company)
+    if boundary_company and issue_company and boundary_company != issue_company:
         return False
     raw_issues = boundary.get("issueIds")
     raw_projects = boundary.get("projectIds")
@@ -104,10 +107,10 @@ def in_boundary(boundary: dict[str, Any] | None, issue: dict[str, Any]) -> bool 
     if (issue_id is not None and issue_id in issue_ids) or (
         project_id is not None and project_id in project_ids
     ):
-        return True
+        return None if company_unclear else True
     if root:
         if root in (issue_id, _parent(issue)) or root in _ids(issue, "ancestors"):
-            return True
+            return None if company_unclear else True
         if not isinstance(issue.get("ancestors"), list):
             return None
     return False
@@ -192,9 +195,22 @@ class ReviewerScope:
         """
         name = str(issue.get("identifier") or issue["id"])
         packet = f"attach a minimal packet to {self.task}"
-        blocked = self._outer_limits(issue, name, packet)
-        if blocked:
-            return blocked
+        # Evaluate every limit so an unclear check never masks a definite `no`.
+        checks = [
+            *self._outer_limits(issue, name, packet),
+            self._key_access(issue, kind, name, packet),
+        ]
+        for state, reason in checks:
+            if state == NO:
+                return NO, reason
+        for state, reason in checks:
+            if state == UNKNOWN:
+                return UNKNOWN, reason
+        return YES, ""
+
+    def _key_access(
+        self, issue: dict[str, Any], kind: str, name: str, packet: str
+    ) -> tuple[str, str]:
         # Sending the review assigns the review task to the reviewer.
         own = (
             bool(issue.get("id")) and issue.get("id") == self.issue.get("id")
@@ -229,21 +245,30 @@ class ReviewerScope:
 
     def _outer_limits(
         self, issue: dict[str, Any], name: str, packet: str
-    ) -> tuple[str, str] | None:
-        """Company, membership and trust boundary; None when none of them decides."""
+    ) -> list[tuple[str, str]]:
+        """Company, membership and trust boundary verdicts (any `no` wins)."""
+        results: list[tuple[str, str]] = []
         issue_company = str(issue.get("companyId") or "")
         if not self.company or not issue_company:
-            return UNKNOWN, "the lead can't confirm the issue's company"
-        if issue_company != self.company:
-            return NO, f"{name} is in another company; {packet}"
+            results.append((UNKNOWN, "the lead can't confirm the issue's company"))
+        elif issue_company != self.company:
+            results.append((NO, f"{name} is in another company; {packet}"))
         if not self.membership:
-            return UNKNOWN, "the lead can't see the reviewer's company membership"
-        if self.membership != "active":
-            return NO, f"the reviewer's company membership is `{self.membership}`"
+            results.append(
+                (UNKNOWN, "the lead can't see the reviewer's company membership")
+            )
+        elif self.membership != "active":
+            results.append(
+                (NO, f"the reviewer's company membership is `{self.membership}`")
+            )
         if self.trust == LOW_TRUST:
             inside = in_boundary(self.boundary, issue)
             if inside is False:
-                return NO, f"{name} is outside the reviewer's trust boundary; {packet}"
-            if inside is None:
-                return UNKNOWN, "the lead can't tell if the trust boundary covers it"
-        return None
+                results.append(
+                    (NO, f"{name} is outside the reviewer's trust boundary; {packet}")
+                )
+            elif inside is None:
+                results.append(
+                    (UNKNOWN, "the lead can't tell if the trust boundary covers it")
+                )
+        return results

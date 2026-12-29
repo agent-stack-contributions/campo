@@ -206,9 +206,38 @@ def test_an_inactive_membership_is_unreadable():
 
 def test_a_hidden_membership_is_unknown_never_unreadable():
     paperclip = FakePaperclip({f"/api/agents/{REVIEWER}": agent(None)})
-    row = checker(paperclip).row(evidence.Evidence("paperclip:CAM-20/comments/c1"))
-    assert row.readable == UNKNOWN
-    assert row.owner == OWNER
+    unrelated = checker(paperclip).row(
+        evidence.Evidence("paperclip:CAM-20/comments/c1")
+    )
+    assert unrelated.readable == NO
+    assert unrelated.owner == OWNER
+    own = checker(paperclip).row(evidence.Evidence("paperclip:CAM-10"))
+    assert own.readable == UNKNOWN
+    assert "membership" in own.reason
+
+
+def test_unclear_outer_limits_never_mask_a_definite_no():
+    no_company = {**agent(), "companyId": ""}
+    assert check_as(no_company, "paperclip:CAM-20").readable == NO
+    assert check_as(no_company, "paperclip:CAM-10").readable == UNKNOWN
+    suspended_no_company = {**agent("suspended"), "companyId": ""}
+    row = check_as(suspended_no_company, "paperclip:CAM-10")
+    assert row.readable == NO
+    assert "suspended" in row.reason
+    low_no_company = {**low_trust(issueIds=["task-id"]), "companyId": ""}
+    assert check_as(low_no_company, "paperclip:CAM-30").readable == NO
+    assert check_as(low_no_company, "paperclip:CAM-10").readable == UNKNOWN
+    unclear_boundary = agent(permissions={"trustPreset": "low_trust_review"})
+    assert check_as(unclear_boundary, "paperclip:CAM-20").readable == NO
+    assert check_as(unclear_boundary, "paperclip:CAM-10").readable == UNKNOWN
+
+
+def test_in_boundary_treats_missing_issue_company_as_unclear():
+    boundary = {"companyId": COMPANY, "issueIds": ["task-id"]}
+    inside_missing = {"id": "task-id", "companyId": ""}
+    outside_missing = {"id": "other-id", "companyId": ""}
+    assert evidence_paperclip.in_boundary(boundary, inside_missing) is None
+    assert evidence_paperclip.in_boundary(boundary, outside_missing) is False
 
 
 def test_top_level_permissions_trust_boundary_and_missing_company_id():
@@ -278,14 +307,28 @@ def test_paperclip_403_reports_unknown_not_missing():
             "/api/issues/CAM-99": 403,
             "/api/issues/other-id/comments/c9": 403,
             "/api/issues/other-id/documents/d9": 403,
+            "/api/issues/task-id/documents/d9": 403,
+            "/api/issues/other-id/comments/c10": 500,
+            "/api/issues/task-id/documents/d10": 500,
         }
     )
     c = evidence.Checker(paperclip=pc, forgejo=None, reviewer=REVIEWER, task="CAM-10")
-    refs = (
-        "paperclip:CAM-99",
+    issue_row = c.row(evidence.Evidence("paperclip:CAM-99"))
+    assert issue_row.readable == UNKNOWN
+    assert "403" in issue_row.reason
+    assert "doesn't exist" not in issue_row.reason
+    for ref in (
         "paperclip:CAM-20/comments/c9",
         "paperclip:CAM-20/documents/d9",
-    )
-    rows = [c.row(evidence.Evidence(ref)) for ref in refs]
-    assert [r.readable for r in rows] == [UNKNOWN, UNKNOWN, UNKNOWN]
-    assert all("403" in r.reason and "doesn't exist" not in r.reason for r in rows)
+        "paperclip:CAM-20/comments/c10",
+    ):
+        row = c.row(evidence.Evidence(ref))
+        assert row.readable == NO
+        assert "task_bridge" in row.reason
+    own_403 = c.row(evidence.Evidence("paperclip:CAM-10/documents/d9"))
+    assert own_403.readable == UNKNOWN
+    assert "403" in own_403.reason
+    assert "doesn't exist" not in own_403.reason
+    own_500 = c.row(evidence.Evidence("paperclip:CAM-10/documents/d10"))
+    assert own_500.readable == UNKNOWN
+    assert "didn't answer" in own_500.reason
