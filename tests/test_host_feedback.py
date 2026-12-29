@@ -386,6 +386,40 @@ def test_mcp_endpoint_advertises_only_narrow_tool(tmp_path: Path) -> None:
         result = json.loads(response.read())["result"]["structuredContent"]
         assert response.status == 200
         assert result["status"] == "queued"
+        connection.request("GET", "/mcp")
+        response = connection.getresponse()
+        assert response.status == 405
+        assert response.getheader("Allow") == "POST"
+        response.read()
+        connection.request("GET", "/mcp/lead")
+        response = connection.getresponse()
+        assert response.status == 405
+        assert response.getheader("Allow") == "POST"
+        response.read()
+        for offered, expected in (
+            ("2025-11-25", "2025-11-25"),
+            ("2025-03-26", "2025-03-26"),
+            ("2024-11-05", "2024-11-05"),
+            ("1999-01-01", "2025-11-25"),
+        ):
+            init = {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "initialize",
+                "params": {"protocolVersion": offered},
+            }
+            connection.request(
+                "POST",
+                "/mcp/lead",
+                body=json.dumps(init),
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": "Bearer synthetic-capability",
+                },
+            )
+            response = connection.getresponse()
+            assert response.status == 200
+            assert json.loads(response.read())["result"]["protocolVersion"] == expected
         connection.request(
             "POST",
             "/mcp/reviewer",

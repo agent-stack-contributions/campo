@@ -247,14 +247,15 @@ class FeedbackService:
             number = result.get("number")
             if type(number) is not int:
                 raise field_scanner.DeliveryOutcomeUnknown("unreadable issue number")
-        except field_scanner.DeliveryOutcomeUnknown:
-            # The reservation is already durable; leave it unknown for manual
-            # repository verification and daily-limit accounting.
+        except (field_scanner.DeliveryOutcomeUnknown, OSError):
+            # Timeouts and connection resets are OSError subclasses and may
+            # happen after GitHub creates the issue. Leave the durable
+            # reservation unknown for manual verification and quota accounting.
             return {
                 "status": "outcome_unknown",
                 "error": "check_repository_before_retry",
             }
-        except (field_scanner.FieldFeedbackError, OSError, TypeError, ValueError):
+        except (field_scanner.FieldFeedbackError, TypeError, ValueError):
             # A definite rejection created no issue, so release the reservation.
             self.store.release_outcome(state, reservation)
             return {"status": "delivery_failed", "error": "github_rejected"}

@@ -143,20 +143,33 @@ def _terms(value: Any) -> tuple[str, ...]:
 def _listen_host(value: Any, runtime: str, hermes_listen_host: str) -> str:
     default = hermes_listen_host if runtime == "container" else "127.0.0.1"
     host = _text(value if value is not None else default, "feedback.listen_host")
-    if host in LOOPBACK_HOSTS:
-        return host
     # A container cannot reach a host listener bound only to 127.0.0.1 through
-    # host.docker.internal. In container mode, explicitly use the same private
-    # Docker gateway address as Hermes; never expose the bridge on all interfaces.
-    if runtime == "container" and host == hermes_listen_host:
+    # host.docker.internal. In container mode, explicitly reject loopback and
+    # require the same private non-loopback Docker gateway address as Hermes.
+    if runtime == "container":
+        if host != hermes_listen_host:
+            raise ValueError(
+                "container mode feedback.listen_host must match private "
+                "non-loopback hermes.listen_host"
+            )
         try:
             address = ipaddress.ip_address(host)
         except ValueError as error:
             raise ValueError(
-                "feedback.listen_host must be a loopback or private IP"
+                "feedback.listen_host must be a private non-loopback Docker gateway IP"
             ) from error
-        if not (address.is_private or address.is_loopback) or address.is_unspecified:
-            raise ValueError("feedback.listen_host must be a private Docker gateway IP")
+        if (
+            host in LOOPBACK_HOSTS
+            or not address.is_private
+            or address.is_loopback
+            or address.is_unspecified
+        ):
+            raise ValueError(
+                "container mode feedback.listen_host must be a private "
+                "non-loopback Docker gateway IP"
+            )
+        return host
+    if host in LOOPBACK_HOSTS:
         return host
     raise ValueError(
         "feedback.listen_host must be loopback; container mode must use the "

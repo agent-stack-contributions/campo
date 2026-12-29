@@ -409,3 +409,44 @@ def test_service_uses_manifest_scanner_path(
     result = service.report("lead", "Platform friction", "The bridge times out.")
     assert result["status"] == "queued"
     assert calls == ["/opt/scanner/gitleaks"]
+
+
+def test_create_issue_oserror_keeps_unknown_reservation_and_quota(
+    tmp_path: Path,
+) -> None:
+    class ResetTransport(FakeTransport):
+        def create_issue(self, repo: str, title: str, body: str) -> dict[str, int]:
+            self.calls.append(("create", repo, title, body))
+            raise TimeoutError("connection reset after write")
+
+    transport = ResetTransport()
+    service = _service(tmp_path, transport, mode="publish", daily_limit=1)
+    first = service.report("lead", "Friction 0", "Generic report 0.")
+    second = service.report("lead", "Friction 1", "Generic report 1.")
+    assert first["status"] == "outcome_unknown"
+    assert second["status"] == "rate_limited"
+    assert len([call for call in transport.calls if call[0] == "create"]) == 1
+
+
+def test_container_mode_rejects_loopback_listen_host(tmp_path: Path) -> None:
+    raw = _host_dict(tmp_path)
+    raw["hermes"]["runtime"] = "container"
+    raw["hermes"]["listen_host"] = "127.0.0.1"
+    raw["feedback"] = _feedback(tmp_path, listen_host="127.0.0.1")
+    path = tmp_path / "host-container-loopback.yml"
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    with pytest.raises(ValueError, match="private non-loopback"):
+        config.load(path)
+
+
+def test_container_mode_rejects_loopback_override_with_private_hermes_host(
+    tmp_path: Path,
+) -> None:
+    raw = _host_dict(tmp_path)
+    raw["hermes"]["runtime"] = "container"
+    raw["hermes"]["listen_host"] = "172.17.0.1"
+    raw["feedback"] = _feedback(tmp_path, listen_host="127.0.0.1")
+    path = tmp_path / "host-container-override.yml"
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    with pytest.raises(ValueError, match="private non-loopback"):
+        config.load(path)

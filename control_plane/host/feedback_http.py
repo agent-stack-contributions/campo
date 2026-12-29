@@ -19,6 +19,13 @@ from control_plane.host.feedback_service import FeedbackService
 # room for the title and MCP envelope. Larger requests are refused before reading;
 # test escaped BMP and non-BMP bodies before changing this cap.
 MAX_REQUEST_BYTES = 262_144
+DEFAULT_PROTOCOL_VERSION = "2025-11-25"
+SUPPORTED_PROTOCOL_VERSIONS = (
+    "2025-11-25",
+    "2025-06-18",
+    "2025-03-26",
+    "2024-11-05",
+)
 TOOL_NAME = "report_platform_issue"
 TOOL_DESCRIPTION = (
     "File a generalized Campo platform-friction report after host-side redaction, "
@@ -67,13 +74,21 @@ class FeedbackRequestHandler(BaseHTTPRequestHandler):
         """Do not log request paths or payloads that could contain private text."""
         return
 
-    def _send(self, status: int, payload: dict[str, Any]) -> None:
+    def _send(
+        self,
+        status: int,
+        payload: dict[str, Any],
+        *,
+        headers: dict[str, str] | None = None,
+    ) -> None:
         raw = json.dumps(payload, sort_keys=True).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        for key, value in (headers or {}).items():
+            self.send_header(key, value)
         self.end_headers()
         self.wfile.write(raw)
 
@@ -216,8 +231,24 @@ class FeedbackRequestHandler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         if method == "initialize":
+            # Negotiate from the versions accepted by Hermes's Streamable HTTP
+            # handshake (2025-03-26 added Streamable HTTP, 2025-06-18 added
+            # structuredContent, and 2025-11-25 is the newest handshake version
+            # supported by mcp 2.x; 2024-11-05 remains for older clients).
+            # Returning a version outside the client's handshake set causes
+            # ClientSession.initialize() to fail. Re-test against a real
+            # Hermes MCP client and tests/test_host_feedback.py before changing.
+            params = payload.get("params")
+            offered = (
+                params.get("protocolVersion") if isinstance(params, dict) else None
+            )
+            negotiated = (
+                offered
+                if offered in SUPPORTED_PROTOCOL_VERSIONS
+                else DEFAULT_PROTOCOL_VERSION
+            )
             result = {
-                "protocolVersion": "2024-11-05",
+                "protocolVersion": negotiated,
                 "capabilities": {"tools": {"listChanged": False}},
                 "serverInfo": {"name": "campo-platform-feedback", "version": "1.0.0"},
             }
@@ -266,6 +297,14 @@ class FeedbackRequestHandler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         if path == "/health":
             self._send(200, {"status": "ok"})
+        elif path == "/mcp" or path.startswith("/mcp/"):
+            # This narrow endpoint does not offer an SSE stream; Streamable HTTP
+            # requires 405 with Allow: POST so clients skip GET streaming cleanly.
+            self._send(
+                405,
+                {"status": "method_not_allowed"},
+                headers={"Allow": "POST"},
+            )
         else:
             self._send(404, {"status": "not_found"})
 
