@@ -213,8 +213,9 @@ operating discipline onto the VM alongside Paperclip and Hermes:
   both versions for what the script misses and posts a short note on the task. The
   script misses changed names and meaning, two amounts that swap places, and some number
   formats, such as `half` or `a dozen`. A clean result doesn't prove the facts match.
-  The check gives advice and never blocks a sign-off. Sandbox workers don't get this
-  skill yet.
+  `./campo host apply` installs `campo-fact-check` automatically on connected hosts
+  (there is no opt-in switch). Agent use stays voluntary and advisory, and it never
+  blocks a sign-off. Sandbox workers don't get this skill yet.
 - **Pull-request review sync timer (`delivery:`):** Campo turns on
   `campo-delivery-<name>.timer` (every two minutes) automatically when
   `git_provider.repository`, `paperclip.company_id`, and `paperclip.project_id` are

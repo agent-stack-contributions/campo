@@ -158,6 +158,12 @@ Before opening a pull request:
 """
 
 
+# Hermes preprocess_skill_content (agent/skill_preprocessing.py, called by both
+# skill_view and slash commands) replaces ${HERMES_SKILL_DIR} in SKILL.md text
+# with the installed skill directory. It is not a shell environment variable; if
+# left unexpanded or unset, python3 exits non-zero rather than reporting clean.
+# Paperclip's /issues/<id>/documents/<key>/revisions endpoint returns a JSON
+# list of objects containing integer revisionNumber and string body (newest first).
 FACT_CHECK_SKILL_MD = """---
 name: campo-fact-check
 description: Check that a revised proposal, spec, report or summary kept its numbers, dates, limits and conditions. Use after rewriting a non-code document and before asking for sign-off.

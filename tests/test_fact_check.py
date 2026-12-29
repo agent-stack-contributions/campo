@@ -36,6 +36,18 @@ CHANGED = [
     ("Aim for sub-200 ms replies.", "Aim for sub-200 second replies."),
     ("Certify to ISO-27001.", "Certify to ISO-27002."),
     ("Buy min 5 seats.", "Buy 5 seats."),
+    ("Launch is Jan. 15, 2027.", "Launch is Feb. 15, 2027."),
+    ("Deadline is Sept. 3rd.", "Deadline is Oct. 3rd."),
+    ("Target is Mar. 2027.", "Target is Apr. 2027."),
+    ("Keep errors <1%.", "Keep errors <=1%."),
+    ("Keep errors <1%.", "Keep errors >1%."),
+    ("Use <=5 GB.", "Use >=5 GB."),
+    ("Wait ~5 days.", "Wait 5 days."),
+    ("Score must be ≤10.", "Score must be <10."),
+    ("Budget is 1.255 hundred.", "Budget is 1.25 hundred."),
+    ("Limit is 1.2345 thousand.", "Limit is 1.234 thousand."),
+    ("Net is -$5.", "Net is $5."),
+    ("Net is \u2212€10.", "Net is €10."),
 ]
 HARMLESS = [
     ("The error rate must stay below 1%.", "Error rates must stay under 1 percent."),
@@ -55,6 +67,11 @@ HARMLESS = [
     ("Wait 5 min 30 sec.", "Wait 5 minutes 30 seconds."),
     ("This is a really good way to help the team.", "This helps the team."),
     ("1. Buy 3 desks.\n2. Paint.", "1. Paint.\n2. Buy 3 desks."),
+    ("Keep errors <1%.", "Keep errors below 1%."),
+    ("Use <=5 GB.", "Use at most 5 GB."),
+    ("Wait ~5 days.", "Wait about 5 days."),
+    ("Allow 0.5k requests.", "Allow 500 requests."),
+    ("Net is -$5.", "Net is $-5."),
 ]
 
 
@@ -125,6 +142,19 @@ def test_the_shipped_skill_script_compares_paperclip_revisions(tmp_path: Path) -
         _revisions("Pay 5 euros.", "Pay 5 euros."),
         _revisions("Pay 5 euros.", "Pay 6 euros \ud800."),
         "[" * 200_000,
+        json.dumps(
+            [
+                {"revisionNumber": True, "body": "Pay 5."},
+                {"revisionNumber": 2, "body": "Pay 6."},
+            ]
+        ),
+        json.dumps(["not-a-dict"]),
+        json.dumps(
+            [
+                {"revisionNumber": 1, "body": "Pay 5."},
+                {"revisionNumber": 1, "body": "Pay 6."},
+            ]
+        ),
     ],
 )
 def test_unusable_input_never_looks_like_a_clean_result(
@@ -151,3 +181,17 @@ def test_old_revision_must_come_before_the_new_one(
     captured = capsys.readouterr()
     assert captured.out == ""
     assert "must come before" in captured.err
+
+
+def test_old_and_new_flags_are_rejected_for_plain_files(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    first = tmp_path / "old.md"
+    second = tmp_path / "new.md"
+    first.write_text("Pay 5 euros.", encoding="utf-8")
+    second.write_text("Pay 6 euros.", encoding="utf-8")
+    unusable = 2
+    assert fact_check.main([str(first), str(second), "--old", "1"]) == unusable
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "only apply with --revisions" in captured.err

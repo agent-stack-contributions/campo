@@ -19,6 +19,7 @@ import json
 import re
 import sys
 from collections import Counter
+from decimal import Decimal
 from difflib import SequenceMatcher
 from pathlib import Path
 
@@ -151,13 +152,39 @@ PHRASES: list[tuple[str, str]] = [
     ("some", r"some|several|most|usually|typically|often|sometimes"),
     (
         "about",
-        rf"approximately|roughly|(?:about|around|nearly|almost|~){BEFORE_NUMBER}",
+        rf"approximately|roughly|(?:about|around|nearly|almost){BEFORE_NUMBER}|~{BEFORE_NUMBER}",
     ),
 ]
 
 
+def _split_top_level_alts(pattern: str) -> list[str]:
+    parts: list[str] = []
+    depth = 0
+    start = 0
+    for idx, ch in enumerate(pattern):
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        elif ch == "|" and depth == 0:
+            parts.append(pattern[start:idx])
+            start = idx + 1
+    parts.append(pattern[start:])
+    return parts
+
+
 def _phrase_group(index: int, pattern: str) -> str:
-    return rf"(?P<p{index}>(?<!\w)(?:{pattern})(?!\w))"
+    # Apply word boundaries only to word-like edges so symbol operators
+    # such as "<1%", "<=5", ">=10" and "~5" still match before digits.
+    wrapped: list[str] = []
+    for alt in _split_top_level_alts(pattern):
+        if alt in {"<=", "≤", ">=", "≥", "<", ">"}:
+            wrapped.append(alt)
+        elif alt.startswith("~"):
+            wrapped.append(rf"(?<![\w.]){alt}")
+        else:
+            wrapped.append(rf"(?<!\w)(?:{alt})(?!\w)")
+    return rf"(?P<p{index}>{'|'.join(wrapped)})"
 
 
 PHRASE = re.compile(
@@ -171,7 +198,8 @@ DATE = re.compile(
     r"|\b(?P<named>(?:mon|tues|wednes|thurs|fri|satur|sun)day|q[1-4])\b"
 )
 NUMBER = re.compile(
-    r"(?P<currency>[€$£] ?)?(?<![\w.])(?P<sign>[-\u2212])?"
+    r"(?:(?<![\w.])(?P<sign_pre>[-\u2212])(?P<currency_post>[€$£] ?)"
+    r"|(?P<currency>[€$£] ?)(?P<sign_post>[-\u2212])?|(?<![\w.])(?P<sign>[-\u2212])?)"
     rf"(?P<number>\d+(?:,\d{{3}})+(?:\.\d+)?|\d+(?:\.\d+)*|\.\d+|"
     rf"\b(?:{WORD_NUMBER})\b)"
     rf"(?: ?(?P<scale>{'|'.join(SCALES)})\b)?"
@@ -199,14 +227,14 @@ def _number(match: re.Match[str]) -> str:
     if text.startswith("."):
         text = f"0{text}"
     if match["scale"] and text.count(".") <= 1:
-        whole, _, fraction = text.partition(".")
-        zeros = SCALES[match["scale"]]
-        text = whole + fraction.ljust(zeros, "0")[:zeros]
-    unit = (match["currency"] or match["unit"] or "").strip()
+        value = Decimal(text) * (Decimal(10) ** SCALES[match["scale"]])
+        text = "0" if value == 0 else format(value.normalize(), "f")
+    currency = match["currency_post"] or match["currency"]
+    unit = (currency or match["unit"] or "").strip()
     unit = UNITS.get(unit, unit)
     if len(unit) > 2 and unit.endswith("s"):  # "days" and "day" are the same unit
         unit = unit[:-1]
-    sign = "-" if match["sign"] else ""
+    sign = "-" if (match["sign_pre"] or match["sign_post"] or match["sign"]) else ""
     return f"{sign}{text} {unit}".strip()
 
 
@@ -227,6 +255,25 @@ def facts(sentence: str) -> Counter[str]:
     return found
 
 
+def _split_sentences(block: str) -> list[str]:
+    """Split a block into sentences without breaking dotted month dates."""
+    parts: list[str] = []
+    start = 0
+    for match in re.finditer(r"([.!?;])(\s+)(?=\S)", block):
+        if match.group(1) == ".":
+            word_match = re.search(r"([A-Za-z]+)\.$", block[: match.start() + 1])
+            if word_match and word_match.group(1).lower() in MONTHS:
+                continue
+        piece = block[start : match.start() + 1].strip()
+        if piece:
+            parts.append(piece)
+        start = match.end()
+    tail = block[start:].strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
 def sentences(document: str) -> list[str]:
     """Split Markdown into sentences, list items, headings and table rows."""
     blocks: list[str] = []
@@ -242,7 +289,7 @@ def sentences(document: str) -> list[str]:
         # A list number changes when items move, so it isn't a fact.
         block = re.sub(r"^(?:[-*+]|\d+[.)]|#+|>) +", "", block)
         block = re.sub(r"[*`]|__", "", block)
-        result += [s for s in re.split(r"(?<=[.!?;])\s+(?=\S)", block) if s]
+        result += _split_sentences(block)
     return result
 
 
@@ -340,7 +387,16 @@ def _revision_bodies(path: str, old: int | None, new: int | None) -> tuple[str, 
     rows = json.loads(raw)
     if not isinstance(rows, list):
         raise ValueError("Paperclip didn't return a list of revisions.")
-    bodies = {row["revisionNumber"]: row["body"] for row in rows}
+    bodies: dict[int, object] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("Paperclip returned a non-object revision entry.")
+        number = row.get("revisionNumber")
+        if type(number) is not int:
+            raise ValueError("Paperclip revisionNumber must be an integer.")
+        if number in bodies:
+            raise ValueError(f"Duplicate revision {number} in Paperclip response.")
+        bodies[number] = row.get("body")
     latest = new if new is not None else max(bodies, default=0)
     previous = old if old is not None else latest - 1
     if previous >= latest:
@@ -350,7 +406,11 @@ def _revision_bodies(path: str, old: int | None, new: int | None) -> tuple[str, 
     for number in (previous, latest):
         if not isinstance(bodies.get(number), str):
             raise ValueError(f"Revision {number} isn't in the Paperclip response.")
-    return bodies[previous], bodies[latest]
+    old_body = bodies[previous]
+    new_body = bodies[latest]
+    if not isinstance(old_body, str) or not isinstance(new_body, str):
+        raise ValueError("Paperclip revision body must be a string.")
+    return old_body, new_body
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -367,6 +427,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.revisions and not args.files:
             old, new = _revision_bodies(args.revisions, args.old, args.new)
         elif len(args.files) == 2 and not args.revisions:
+            if args.old is not None or args.new is not None:
+                raise ValueError("--old and --new only apply with --revisions.")
             old, new = (Path(name).read_text(encoding="utf-8") for name in args.files)
         else:
             raise ValueError("Give two files, or --revisions.")
