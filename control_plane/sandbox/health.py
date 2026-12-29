@@ -16,6 +16,7 @@ from typing import Any
 
 from control_plane.common.model_routes import HOST as MODEL_HOST
 from control_plane.sandbox import models as model_routes
+from control_plane.sandbox.model_context import context_warning
 from control_plane.sandbox.services import (
     CHAT,
     FORGEJO_HEALTH_PATH,
@@ -164,22 +165,50 @@ def check_forwarded(
             )
 
 
+def read_props(
+    host: str, port: int, protocol: str, api_key: str | None
+) -> dict[str, Any]:
+    """Read optional server properties without making them a route requirement."""
+    try:
+        if protocol == "https":
+            return check_tls_models(host, port, api_key, "/props")
+        return read_endpoint(host, port, "/props", None, api_key)
+    except (ApiError, RuntimeError, OSError, ValueError, http.client.HTTPException):
+        return {}
+
+
+def route_context_warning(
+    model: dict[str, Any], listing: dict[str, Any], api_key: str | None
+) -> str | None:
+    """Build a warning from an already successful route probe."""
+    context_window = model.get("context_window")
+    if type(context_window) is not int or context_window <= 0:
+        return None
+    protocol, host, port = model_routes.address(model, guest=False)
+    props = read_props(host, port, protocol, api_key)
+    warning = context_warning(listing, props, context_window)
+    if warning is None:
+        return None
+    return f"{model['name']} at {host}:{port}: {warning}"
+
+
 def check_host_model(
     name: str, port: int, api_key: str | None = None, endpoint: str | None = None
-) -> None:
+) -> dict[str, Any]:
     protocol, host, port = (
         model_routes.origin(endpoint) if endpoint else ("http", "127.0.0.1", port)
     )
     address = f"{host}:{port}"
     try:
         # Only pass the key when present so unauthenticated checks stay simple.
-        models = (
+        listing = (
             check_tls_models(host, port, api_key)
             if protocol == "https"
             else read_endpoint(host, port, "/v1/models", None, api_key)
             if api_key
             else read_endpoint(host, port, "/v1/models", None)
-        ).get("data")
+        )
+        models = listing.get("data")
     except ApiError as error:
         if error.status in (401, 403):
             raise auth_failure(address, error.status, api_key) from error
@@ -191,16 +220,19 @@ def check_host_model(
             f"Start your OpenAI-compatible model server on {address}."
         ) from error
     require_model(models, name, address)
+    return listing
 
 
-def check_tls_models(host: str, port: int, api_key: str | None) -> dict[str, Any]:
+def check_tls_models(
+    host: str, port: int, api_key: str | None, path: str = "/v1/models"
+) -> dict[str, Any]:
     with_socket = http.client.HTTPSConnection(host, port, timeout=5)
     try:
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
-        with_socket.request("GET", "/v1/models", headers=headers)
+        with_socket.request("GET", path, headers=headers)
         with with_socket.getresponse() as response:
             if response.status != 200:
-                raise ApiError("/v1/models", response.status)
+                raise ApiError(path, response.status)
             value = json.loads(response.read(128 * 1024))
             if not isinstance(value, dict):
                 raise ValueError("Invalid model listing.")

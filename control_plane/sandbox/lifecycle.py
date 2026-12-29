@@ -3,6 +3,7 @@
 import json
 import re
 import subprocess
+import sys
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn
@@ -29,6 +30,7 @@ from control_plane.sandbox.health import (
     check_host_proxy,
     endpoint_key,
     fallback_primary,
+    route_context_warning,
 )
 from control_plane.sandbox.restore import SNAPSHOT_MODES as SNAPSHOT_MODES
 from control_plane.sandbox.restore import clear_completed as clear_completed
@@ -290,6 +292,7 @@ def check_route_model(model: dict[str, Any], seen: set[tuple[Any, ...]]) -> None
     signature = (model["name"], endpoint, port, key)
     if signature in seen:
         return
+    listing: dict[str, Any] | None = None
     if model.get("transport") == models.CLAUDE:
         if not key:
             raise RuntimeError(
@@ -298,9 +301,13 @@ def check_route_model(model: dict[str, Any], seen: set[tuple[Any, ...]]) -> None
             )
         check_host_proxy(port, endpoint)
     elif endpoint:
-        check_host_model(model["name"], port, key, endpoint)
+        listing = check_host_model(model["name"], port, key, endpoint)
     else:
-        check_host_model(model["name"], port, key)
+        listing = check_host_model(model["name"], port, key)
+    if isinstance(listing, dict):
+        warning = route_context_warning(model, listing, key)
+        if warning:
+            print(f"Warning: {warning}", file=sys.stderr, flush=True)
     seen.add(signature)
 
 
