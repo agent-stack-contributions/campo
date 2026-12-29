@@ -37,11 +37,23 @@ if __name__ == "__main__":
         from control_plane.deploy_access.cli import main as deploy_access_main
 
         deploy_access_main(sys.argv[2:])
+    elif sys.argv[1:3] == ["delivery", "evidence-check"]:
+        sys.dont_write_bytecode = True
+        from control_plane.delivery.evidence import main as evidence_main
+
+        sys.exit(evidence_main(sys.argv[3:]))
     elif sys.argv[1:] in (["-h"], ["--help"]):
         parser = argparse.ArgumentParser(prog="campo", description=__doc__)
         parser.add_argument(
             "command",
-            choices=("sandbox", "host", "advisory", "discuss", "deploy-access"),
+            choices=(
+                "sandbox",
+                "host",
+                "advisory",
+                "discuss",
+                "deploy-access",
+                "delivery",
+            ),
         )
         parser.parse_args()
     else:
