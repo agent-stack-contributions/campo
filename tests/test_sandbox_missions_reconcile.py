@@ -1,4 +1,4 @@
-"""Regression tests for the review of PR #245 on head 7ae2e048."""
+"""Regression tests for standing mission reconciliation and lifecycle edge cases."""
 
 from datetime import UTC, datetime
 from pathlib import Path

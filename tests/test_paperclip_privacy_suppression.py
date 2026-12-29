@@ -1,10 +1,10 @@
-"""Executable Wave 1 tests for Paperclip privacy suppression and streaming redaction."""
+"""Executable tests for Paperclip privacy suppression and streaming redaction."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
-from tests.test_wave1_paperclip_reliability import extract_added_file, run_node
+from tests.test_paperclip_zulip_reliability import extract_added_file, run_node
 
 IMAGE = Path(__file__).resolve().parents[1] / "components/orchestration/paperclip/image"
 
