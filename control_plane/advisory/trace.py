@@ -11,6 +11,10 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Never
 
+from .accounting import TOKEN_KEYS as TOKEN_KEYS
+from .accounting import accounting, unique_runs
+from .accounting import run_tokens as run_tokens
+
 UNKNOWN = "unknown"
 VERDICT_STATES = {"APPROVED", "REQUEST_CHANGES"}
 Row = dict[str, Any]
@@ -81,37 +85,6 @@ def _line(value: str) -> str:
     return " ".join(value.split())
 
 
-TOKEN_KEYS = {
-    "input": "inputTokens",
-    "output": "outputTokens",
-    "cached": "cachedInputTokens",
-}
-
-
-def _count(value: Any) -> int | None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        return None
-    return value
-
-
-def run_tokens(run: Row) -> dict[str, int] | None:
-    """Measured token counts of one run, or None when it reported none.
-
-    Reads usageJson first, then the run's own columns. A missing count is left
-    out, never filled with 0.
-    """
-    usage = run.get("usageJson")
-    usage = usage if isinstance(usage, dict) else {}
-    found = {}
-    for name, key in TOKEN_KEYS.items():
-        count = _count(usage.get(key))
-        if count is None:
-            count = _count(run.get(key))
-        if count is not None:
-            found[name] = count
-    return found or None
-
-
 def measured_tokens(runs: list[Row] | None) -> Row:
     """Sum measured tokens. These are counts, not money: see reported_cost."""
     if runs is None:
@@ -120,12 +93,13 @@ def measured_tokens(runs: list[Row] | None) -> Row:
         )
     per_run = [t for t in (run_tokens(r) for r in runs) if t is not None]
     totals: Row = {
-        name: sum(t[name] for t in per_run)
+        name: sum(t[name] for t in per_run if name in t)
         if any(name in t for t in per_run)
         else UNKNOWN
         for name in TOKEN_KEYS
     }
-    return totals | {"runs_reporting": len(per_run), "runs_total": len(runs)}
+    complete = sum("input" in t and "output" in t for t in per_run)
+    return totals | {"runs_reporting": complete, "runs_total": len(runs)}
 
 
 def _usage(run: Row, key: str) -> str | None:
@@ -225,6 +199,8 @@ def build_trace(bundle: Any) -> Row:
     if not isinstance(issue, dict):
         raise ValueError("bundle needs an issue object")
     runs = _rows(bundle, "runs")
+    if runs is not None:
+        runs = unique_runs(runs)
     comments = _rows(bundle, "comments")
     reviews = _rows(bundle, "reviews")
     return {
@@ -237,6 +213,7 @@ def build_trace(bundle: Any) -> Row:
         "elapsed_seconds": elapsed_seconds(issue),
         "owner_relay_count": owner_relays(comments),
         "measured_tokens": measured_tokens(runs),
+        "accounting": accounting(runs) if runs is not None else UNKNOWN,
         "billed_usd": reported_cost(runs),
     }
 
@@ -262,6 +239,27 @@ def render_markdown(trace: Row) -> str:
         f"cached {tokens['cached']} "
         f"({tokens['runs_reporting']} of {tokens['runs_total']} runs reported)"
     )
+    report = trace["accounting"]
+    if isinstance(report, dict):
+        for row in report["runs"]:
+            if boundary := row.get("boundary"):
+                lines.append(
+                    "- Thread {status} between {previousRunId} and {run}: {change}".format(
+                        run=row["runId"], **boundary
+                    )
+                )
+        for name, counts in report["coverage"].items():
+            lines.append(
+                f"- {name}: " + ", ".join(f"{n} {state}" for state, n in counts.items())
+            )
+        for phase, totals in report["phases"].items():
+            lines.append(f"- {phase} wakes: {totals['runs']} (native/gateway/ledger)")
+            for field, values in totals.items():
+                if field != "runs":
+                    display = "/".join(
+                        str(n) if n is not None else UNKNOWN for n in values.values()
+                    )
+                    lines.append(f"  - {field}: {display}")
     billed = "unknown" if cost["usd"] is None else cost["usd"]
     lines.append(
         f"- Billed USD: {billed} "
