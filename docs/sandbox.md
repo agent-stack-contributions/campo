@@ -29,6 +29,11 @@ Campo builds its pinned Paperclip image from the
 Gateway workspace handoff and managed profile updates. The first install builds it
 locally. A prepared disk or upgrade bundle includes it.
 
+When a sandbox builds its tools, it saves Ansible collection archives locally. The host
+keeps a copy beside the upgrade bundles so a new builder can install them offline while
+`requirements.yml` stays unchanged. Missing archives or changed pins require access to
+GitHub. Campo retries failed collection downloads twice before stopping.
+
 Start an OpenAI-compatible model server on the sandbox host. Bind it to loopback and
 serve a model that supports tool calls. For Ollama, port 11434 is the default. Download
 your chosen model before you start. Set its exact name and port in the YAML.
