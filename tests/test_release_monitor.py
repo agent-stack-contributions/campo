@@ -131,3 +131,137 @@ def test_failed_recovery_escalates_without_looping(timer):
     )
     assert tick().phase == "stopped"
     assert site.request.call_count == 2
+
+
+def test_boundary_strips_padded_user_names():
+    padded = replace(C, users=[" buyers "])
+    grant = replace(ALLOW, scope=padded, protected_users=("buyers",))
+    assert r.boundary(padded, grant) == "Needs a human decision"
+    assert (
+        r.boundary(C, replace(ALLOW, protected_users=(" buyers ",)))
+        == "Needs a human decision"
+    )
+
+
+@pytest.mark.parametrize(
+    ("plan", "pattern"),
+    [
+        (replace(PLAN, candidate=replace(C, changes=[])), "padding whitespace"),
+        (replace(PLAN, candidate=replace(C, users=[])), "padding whitespace"),
+        (replace(PLAN, candidate=replace(C, artifact=" new")), "padding whitespace"),
+        (replace(PLAN, candidate=replace(C, artifact="new ")), "padding whitespace"),
+        (replace(PLAN, previous=" good"), "padding whitespace"),
+        (replace(PLAN, owner="Lee "), "padding whitespace"),
+        (replace(PLAN, candidate=replace(C, author=" Sam")), "padding whitespace"),
+        (replace(PLAN, candidate=replace(C, changes=[" a"])), "padding whitespace"),
+        (replace(PLAN, candidate=replace(C, users=["buyers "])), "padding whitespace"),
+        (replace(PLAN, previous="new"), "distinct recovery artifact"),
+        (replace(PLAN, service={}), "distinct recovery artifact"),
+        (replace(PLAN, business={}), "distinct recovery artifact"),
+        (replace(PLAN, service={" errors": [0, 1]}), "Invalid baseline"),
+        (replace(PLAN, business={"sales ": [90, 5]}), "Invalid baseline"),
+        (
+            replace(PLAN, service={"shared": [0, 1]}, business={"shared": [90, 5]}),
+            "distinct signal names",
+        ),
+        (replace(PLAN, minimum_samples=0), "positive sample"),
+        (replace(PLAN, minimum_samples=True), "positive sample"),
+        (replace(PLAN, window_seconds=False), "positive sample"),
+        (replace(PLAN, service={"errors": [float("nan"), 1]}), "Invalid baseline"),
+        (replace(PLAN, business={"sales": [90, float("inf")]}), "Invalid baseline"),
+        (replace(PLAN, service={"errors": [0, -1]}), "Invalid baseline"),
+    ],
+)
+def test_plan_validate_rejects_invalid_and_padded_inputs(plan, pattern):
+    with pytest.raises(ValueError, match=pattern):
+        plan.validate()
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+def test_assess_waits_on_non_finite_signal_values(bad):
+    reading = r.Reading("deploy:new", 1000, 150, {"errors": bad, "sales": 90})
+    verdict, reason = r.assess(PLAN, reading)
+    assert verdict == "wait"
+    assert "errors" in reason
+
+
+def test_rollback_proceeds_when_notify_fails_and_retries_later(timer):
+    tick, site, clock = timer
+    tick()
+    tick()
+    clock[0] = 1060
+    site.observe.return_value = r.Reading(
+        "deploy:new", 1000, 120, {"errors": 0, "sales": 30}
+    )
+    failed = tick()
+    assert failed.phase == "rollback"
+    site.recovery_allowed.return_value = True
+    site.notify.side_effect = RuntimeError("alerting outage")
+    status = tick()
+    assert status.phase == "reconcile"
+    assert status.notified is False
+    site.request.assert_called_with("rollback:new", PLAN)
+    site.notify.side_effect = None
+    assert tick().notified is True
+    assert site.notify.call_count == 2
+    site.notify.assert_called_with("rollback:new", "Lee", failed.failure)
+
+
+def test_failed_deploy_and_rollback_receipts_escalate_and_retry_notify(tmp_path):
+    site = create_autospec(r.Site, instance=True)
+    site.authority.return_value = ALLOW
+    site.receipt.return_value = "failed"
+    monitor = r.Monitor(tmp_path / "deploy.db", site)
+
+    def step(plan=None):
+        status = monitor.tick(plan)
+        assert status is not None
+        return status
+
+    step(PLAN)
+    step()
+    assert step().phase == "escalate"
+    site.notify.side_effect = RuntimeError("pager down")
+    with pytest.raises(RuntimeError, match="pager down"):
+        step()
+    site.notify.side_effect = None
+    assert step().phase == "stopped"
+    site.notify.assert_called_with(
+        "deploy:new:failed",
+        "Lee",
+        "deploy failed; inspect the target before continuing",
+    )
+    with pytest.raises(ValueError, match="padding"):
+        monitor.resolve(" new ")
+    with pytest.raises(ValueError, match="Unknown"):
+        monitor.resolve("missing")
+    resolved = monitor.resolve("new", "Inspected and cleared")
+    assert resolved.phase == "resolved"
+    assert resolved.reason == "Inspected and cleared"
+    assert monitor.resolve("new").phase == "resolved"
+    assert step(PLAN).phase == "resolved"
+    next_plan = replace(PLAN, candidate=replace(C, artifact="v2"))
+    assert step(next_plan).phase == "deploy"
+    with pytest.raises(ValueError, match="Only a stopped"):
+        monitor.resolve("v2")
+
+
+def test_failed_rollback_receipt_escalates_with_rollback_key(timer):
+    tick, site, clock = timer
+    tick()
+    tick()
+    clock[0] = 1060
+    site.observe.return_value = r.Reading(
+        "deploy:new", 1000, 120, {"errors": 0, "sales": 30}
+    )
+    tick()
+    site.recovery_allowed.return_value = True
+    tick()
+    site.receipt.return_value = "failed"
+    assert tick().phase == "escalate"
+    assert tick().phase == "stopped"
+    site.notify.assert_called_with(
+        "rollback:new:failed",
+        "Lee",
+        "rollback failed; inspect the target before continuing",
+    )

@@ -224,12 +224,22 @@ The adapter must enforce these rules:
 - In `request`, enforce live holds and check the current artifact before acting. Use the
   approved release tool. Before rolling back to `plan.previous`, check that
   `recovery_allowed` confirms the recovery path and any required human approval. Scope
-  operation keys to this target. Deduplicate requests and owner notices by key, even
-  after timeouts. Raise on notification failure so the timer retries.
+  operation keys to this target: `request`, `receipt`, and `observe` receive
+  `deploy:<artifact>` for rollout and `rollback:<artifact>` for rollback (and
+  `Reading.operation` must echo the same string). `notify` receives
+  `rollback:<artifact>` when verification triggers rollback, `deploy:<artifact>:failed`
+  when a deploy receipt reports `failed`, and `rollback:<artifact>:failed` when rollback
+  fails its receipt or verification. Deduplicate requests and owner notices by key, even
+  after timeouts. Raise on notification failure so the timer retries: rollback still
+  proceeds if its notice fails (retrying the notice on later ticks), while `:failed`
+  escalation notices keep the release in `escalate` until delivered before entering
+  `stopped`.
 - Look up the exact operation and artifact in `receipt`. Return `applied` after
   confirming exposure, `absent` after ruling out execution, or `failed` for definitive
   failure requiring operator intervention. Other results keep polling without another
-  request. A stopped target requires manual inspection.
+  request. A stopped target requires manual inspection; once resolved, call
+  `monitor.resolve(artifact, reason)` to clear the active slot while keeping the row so
+  the failed artifact still can't be replayed.
 - In `observe`, return a `Reading` for that operation and start time in Unix seconds.
   Exclude users outside the exposed group. The timer waits a full window from
   confirmation. Sparse traffic or incomplete data can't pass. A failure stops expansion

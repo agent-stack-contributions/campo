@@ -36,18 +36,25 @@ class Plan:
     def validate(self) -> None:
         c = self.candidate
         fields = [c.artifact, self.previous, self.owner, c.author, *c.changes, *c.users]
-        if not c.changes or not c.users or not all(item.strip() for item in fields):
-            raise ValueError("Name the combined changes, users, artifacts and owners")
+        if (
+            not c.changes
+            or not c.users
+            or not all(item.strip() and item == item.strip() for item in fields)
+        ):
+            raise ValueError(
+                "Name the combined changes, users, artifacts and owners without padding whitespace"
+            )
         if c.artifact == self.previous or not self.service or not self.business:
             raise ValueError("Need a distinct recovery artifact and both signal groups")
         if self.service.keys() & self.business.keys():
             raise ValueError("Use distinct signal names")
         for count in (self.minimum_samples, self.window_seconds):
-            if not isinstance(count, int) or count <= 0:
+            if isinstance(count, bool) or not isinstance(count, int) or count <= 0:
                 raise ValueError("Use positive sample and window sizes")
         for name, (base, limit) in (self.service | self.business).items():
             if (
                 not name.strip()
+                or name != name.strip()
                 or not all(map(math.isfinite, (base, limit)))
                 or limit < 0
             ):
@@ -73,7 +80,8 @@ def boundary(candidate: Candidate, authority: Authority) -> str:
         or authority.permitted is not True
     ):
         return "Site hold or missing permission for this candidate"
-    sensitive = set(candidate.users).intersection(authority.protected_users)
+    protected = {u.strip() for u in authority.protected_users if u.strip()}
+    sensitive = {u.strip() for u in candidate.users}.intersection(protected)
     if (
         candidate.irreversible is not False
         or candidate.uncertain is not False
@@ -111,7 +119,21 @@ def assess(plan: Plan, reading: Reading) -> tuple[str, str]:
 
 
 class Site(Protocol):
-    """Adapter to the existing release tool. Never load it from candidate code."""
+    """Adapter to the existing release tool. Never load it from candidate code.
+
+    Operation keys passed to ``request``, ``receipt``, and ``observe`` (and
+    echoed in ``Reading.operation``) are:
+
+    - ``deploy:<artifact>`` for initial rollout of ``plan.candidate.artifact``.
+    - ``rollback:<artifact>`` for rolling back ``plan.candidate.artifact`` to
+      ``plan.previous``.
+
+    Notification keys passed to ``notify`` are:
+
+    - ``rollback:<artifact>`` when a verification failure triggers rollback.
+    - ``deploy:<artifact>:failed`` when a deploy receipt reports ``failed``.
+    - ``rollback:<artifact>:failed`` when rollback fails receipt or verification.
+    """
 
     def authority(self, plan: Plan) -> Authority: ...
     def recovery_allowed(self, plan: Plan) -> bool: ...
@@ -185,27 +207,72 @@ class Monitor:
         db.commit()
         return Status("deploy")
 
+    def resolve(self, artifact: str, reason: str = "") -> Status:
+        """Clear ``active`` on a stopped release while keeping its row for replay protection."""
+        if not artifact.strip() or artifact != artifact.strip():
+            raise ValueError("Name the stopped artifact without padding whitespace")
+        with (
+            self.path.with_name(self.path.name + ".lock").open("a") as lock,
+            closing(sqlite3.connect(self.path)) as db,
+        ):
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS releases (artifact TEXT PRIMARY KEY, plan TEXT, status TEXT, active INTEGER)"
+            )
+            row = db.execute(
+                "SELECT status, active FROM releases WHERE artifact=?", (artifact,)
+            ).fetchone()
+            if not row:
+                raise ValueError(f"Unknown release artifact: {artifact}")
+            status = Status(**json.loads(row[0]))
+            if status.phase == "resolved" and row[1] == 0:
+                return status
+            if status.phase != "stopped" or row[1] != 1:
+                raise ValueError(
+                    f"Only a stopped active release can be resolved (got {status.phase})"
+                )
+            status.phase = "resolved"
+            if reason.strip():
+                status.reason = reason.strip()
+            db.execute(
+                "UPDATE releases SET status=?, active=0 WHERE artifact=?",
+                (json.dumps(asdict(status)), artifact),
+            )
+            db.commit()
+            return status
+
     @staticmethod
     def _save(db: sqlite3.Connection, plan: Plan, status: Status) -> None:
-        active = status.phase not in ("accepted", "recovered")
+        active = status.phase not in ("accepted", "recovered", "resolved")
         db.execute(
             "UPDATE releases SET status=?, active=? WHERE artifact=?",
             (json.dumps(asdict(status)), active, plan.candidate.artifact),
         )
         db.commit()
 
+    def _try_notify_rollback(self, plan: Plan, status: Status) -> None:
+        if not status.failure or status.notified:
+            return
+        try:
+            self.site.notify(
+                "rollback:" + plan.candidate.artifact, plan.owner, status.failure
+            )
+        except Exception:  # pylint: disable=broad-exception-caught
+            # An alerting outage must not delay an approved rollback; retry on later ticks.
+            return
+        status.notified = True
+
     def _advance(self, db: sqlite3.Connection, plan: Plan, status: Status) -> None:
         rollback = bool(status.failure)
         action = "rollback" if rollback else "deploy"
         key = action + ":" + plan.candidate.artifact
+        if status.phase != "stopped":
+            self._try_notify_rollback(plan, status)
         if status.phase == "escalate":
             self.site.notify(key + ":failed", plan.owner, status.reason)
             status.phase = "stopped"
         elif status.phase == action:
             if rollback:
-                if not status.notified:
-                    self.site.notify(key, plan.owner, status.failure)
-                    status.notified = True
                 status.reason = (
                     "Recovery held"
                     if self.site.recovery_allowed(plan) is not True
@@ -244,6 +311,10 @@ class Monitor:
             return
         result, status.reason = assess(plan, reading)
         if result == "wait":
+            # Back off a full window so sparse traffic or transient missing signals can
+            # gather fresh samples without hammering the metrics backend every tick.
+            # Trade-off: delays failure detection or acceptance by up to one extra window;
+            # before shortening, test metrics rate limits and confirm partial windows cannot pass.
             status.due = int(time.time()) + plan.window_seconds
         elif result == "pass":
             status.phase = "recovered" if status.failure else "accepted"
