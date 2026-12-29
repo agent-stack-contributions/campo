@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from control_plane.chat.zulip import apply_zulip_config
+from control_plane.host.feedback_config import feedback_mcp_entry
 from control_plane.host.mcp import render_mcp_servers
 from control_plane.host.paperclip_tools import (
     PaperclipConfig,
@@ -72,6 +73,9 @@ def hermes_profile_config(
             profile.role,
             (profile_dir if runtime == "host" else Path("/opt/data")) / "paperclip.mjs",
         )
+    feedback_entry = feedback_mcp_entry(config.feedback, profile, config.hermes.runtime)
+    if feedback_entry is not None:
+        mcp_servers["feedback"] = feedback_entry
     if mcp_servers:
         # Depends on Hermes `mcp_servers` and `tools` filtering support
         # (verified via mcp_tool_config and mcp_security on the pinned image).

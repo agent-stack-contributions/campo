@@ -36,6 +36,10 @@ from control_plane.host.env_checks import (
 from control_plane.host.env_checks import (
     git_token_present as _git_token_present,
 )
+from control_plane.host.feedback import (
+    disable_feedback_assets as _disable_feedback_assets,
+)
+from control_plane.host.feedback import doctor_feedback as _doctor_feedback
 from control_plane.host.git_auth import doctor_container_git_auth
 from control_plane.host.hiring import doctor_hiring
 from control_plane.host.internal_tls import (
@@ -177,6 +181,8 @@ def run_doctor(config: HostConfig) -> list[CheckResult]:
             )
         )
         results.extend(doctor_zulip_profiles(config))
+    if config.feedback.enabled:
+        results.append(_doctor_feedback(config))
     if config.git_provider.kind != "none":
         tok_ok, tok_detail = _git_token_present(config)
         label = format_repo_label(
@@ -320,6 +326,12 @@ def _plan_payload(config: HostConfig) -> dict[str, Any]:
                 for p in config.hermes.profiles
             ],
         },
+        "feedback": {
+            "enabled": config.feedback.enabled,
+            "mode": config.feedback.mode,
+            "repository": config.feedback.repository,
+            "port": config.feedback.port,
+        },
         "zulip": {
             "enabled": config.zulip.enabled,
             "ingress": config.zulip.ingress,
@@ -404,14 +416,23 @@ def _apply_live(config: HostConfig, rendered: dict[str, Any]) -> None:
     units_to_enable.extend(delivery_timers)
     units_to_enable.extend(scorecard_timers)
     units_to_enable.extend(rendered.get("discussions_units", []))
-    if units_to_enable:
-        systemctl = _require_bin("systemctl")
+    feedback_units = rendered.get("feedback_units", [])
+    units_to_enable.extend(feedback_units)
+    feedback_systemctl = _disable_feedback_assets(rendered)
+    if units_to_enable or feedback_systemctl is not None:
+        systemctl = feedback_systemctl or _require_bin("systemctl")
         subprocess.run(  # noqa: S603 -- fixed systemctl command
             [systemctl, "--user", "daemon-reload"], check=True
         )
         for unit in units_to_enable:
             subprocess.run(  # noqa: S603 -- fixed systemctl command
                 [systemctl, "--user", "enable", "--now", unit], check=True
+            )
+        for unit in feedback_units:
+            # enable --now does not restart an active unit. The feedback service
+            # loads runtime.json at startup, so apply must reload changed config.
+            subprocess.run(  # noqa: S603 -- fixed systemctl command
+                [systemctl, "--user", "restart", unit], check=True
             )
         linger_ok, linger_detail = _systemd_user_linger()
         warn_if_linger_disabled(linger_ok, linger_detail)
@@ -465,6 +486,8 @@ def main(argv: list[str] | None = None) -> None:
         print_plan(_plan_payload(config), as_json=as_json)
         return
     if args.action == "apply":
+        # Rendering never stops services or removes a disabled feedback unit. A
+        # later live apply can therefore still find and disable the running unit.
         rendered = render_all(config)
         if not args.render_only:
             _apply_live(config, rendered)

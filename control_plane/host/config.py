@@ -30,6 +30,11 @@ from control_plane.host.delivery import (
 from control_plane.host.delivery import DeliveryConfig as DeliveryConfig
 from control_plane.host.delivery import parse_delivery_config
 from control_plane.host.discussions import validate_host_discussions
+from control_plane.host.feedback_config import FeedbackConfig, parse_host_feedback
+from control_plane.host.hermes_types import (
+    DEFAULT_HERMES_LISTEN_HOST as DEFAULT_HERMES_LISTEN_HOST,
+)
+from control_plane.host.hermes_types import HermesConfig as HermesConfig
 from control_plane.host.hiring import HiringConfig as HiringConfig
 from control_plane.host.hiring import parse_hiring_config
 from control_plane.host.mcp import McpServerConfig, parse_mcp_servers
@@ -61,7 +66,6 @@ GIT_PROVIDER_KINDS = ("none", "github", "forgejo")
 # system ports (<1024) or invalid port numbers.
 MIN_PORT = 1024
 MAX_PORT = 65535
-DEFAULT_HERMES_LISTEN_HOST = "127.0.0.1"
 
 
 @dataclass(frozen=True)
@@ -98,22 +102,6 @@ class HermesProfile:  # pylint: disable=too-many-instance-attributes
 
 
 @dataclass(frozen=True)
-class HermesConfig:
-    runtime: str
-    executable: str
-    profiles: tuple[HermesProfile, ...]
-    listen_host: str = DEFAULT_HERMES_LISTEN_HOST
-    image: str | None = None
-    # On by default so connected hosts automatically inherit Campo's reuse-first,
-    # plain-English, and four-lens review discipline plus native Hermes skills;
-    # set false only when an operator supplies external rule files instead.
-    include_campo_rules: bool = True
-    # On by default for `runtime: container` so Paperclip verifies managed
-    # `hermes_gateway` agents over strict TLS without manual proxy setup.
-    internal_tls: bool = True
-
-
-@dataclass(frozen=True)
 class GitProviderConfig:
     kind: str = "none"
     url: str = ""
@@ -135,6 +123,7 @@ class HostConfig:  # pylint: disable=too-many-instance-attributes
     delivery: DeliveryConfig = field(default_factory=DeliveryConfig)
     scorecard: ScorecardConfig = field(default_factory=ScorecardConfig)
     hiring: HiringConfig = field(default_factory=HiringConfig)
+    feedback: FeedbackConfig = field(default_factory=FeedbackConfig)
 
 
 def _mapping(value: Any, allowed: set[str], label: str) -> dict[str, Any]:
@@ -415,6 +404,7 @@ def load(path: Path) -> HostConfig:
             "delivery",
             "scorecard",
             "hiring",
+            "feedback",
         },
         "host config",
     )
@@ -475,12 +465,17 @@ def load(path: Path) -> HostConfig:
         git_provider=git_provider,
         delivery=delivery,
     )
+    feedback = parse_host_feedback(
+        data.get("feedback"), base_dir, hermes=hermes, paperclip_port=paperclip.port
+    )
     hiring = parse_hiring_config(
         data.get("hiring"),
         base_dir,
         runtime=hermes.runtime,
         internal_tls=hermes.internal_tls,
-        reserved_ports={p.port for p in hermes.profiles} | {paperclip.port},
+        reserved_ports={p.port for p in hermes.profiles}
+        | {paperclip.port}
+        | ({feedback.port} if feedback.enabled else set()),
     )
     return HostConfig(
         name=name,
@@ -494,4 +489,5 @@ def load(path: Path) -> HostConfig:
         delivery=delivery,
         scorecard=scorecard,
         hiring=hiring,
+        feedback=feedback,
     )
