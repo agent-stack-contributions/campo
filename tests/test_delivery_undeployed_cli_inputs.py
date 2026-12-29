@@ -173,3 +173,92 @@ def test_cli_rejects_invalid_commits_json(tmp_path: Path, payload: str) -> None:
     )
     assert code == 2
     assert "commits overlay" in err
+
+
+def test_cli_explicit_empty_provenance_is_preserved_and_fails_closed(
+    tmp_path: Path,
+) -> None:
+    repo, base, _tip = _init_repo(tmp_path)
+    targets_json = tmp_path / "targets.json"
+    targets_json.write_text(
+        json.dumps([{"name": "tenant-a", "running_sha": base, "provenance": ""}]),
+        encoding="utf-8",
+    )
+    code, out, _ = _run_cli(
+        "--repo",
+        str(repo),
+        "--targets-json",
+        str(targets_json),
+        "--format",
+        "json",
+    )
+    assert code == 0
+    (entry,) = json.loads(out)["targets"]
+    assert entry["provenance"] == ""
+    assert entry["status"] == "unknown-provenance"
+    assert entry["pending"] == []
+
+
+def test_cli_overrides_clear_alias_and_extra_unknown_keys_and_empty_override(
+    tmp_path: Path,
+) -> None:
+    repo, base, tip = _init_repo(tmp_path)
+    targets_json = tmp_path / "targets.json"
+    targets_json.write_text(
+        json.dumps(
+            [
+                {
+                    "name": "tenant-a",
+                    "running_ref": base,
+                    "ancestors": [tip, base],
+                    "unreviewed_running_shas": ["stale-run"],
+                    "unreviewed_shas": ["stale-alias"],
+                    "running_extra_unknown": True,
+                    "release_ref": base,
+                    "release_ancestors": [tip, base],
+                    "unreviewed_release_shas": ["stale-rel"],
+                    "release_extra_unknown": True,
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    code, out, _ = _run_cli(
+        "--repo",
+        str(repo),
+        "--targets-json",
+        str(targets_json),
+        "--target",
+        f"tenant-a={tip}",
+        "--release",
+        f"tenant-a={tip}",
+        "--format",
+        "json",
+    )
+    assert code == 0
+    (entry,) = json.loads(out)["targets"]
+    assert entry["status"] == "up-to-date"
+    assert entry["unreviewed_running_shas"] == []
+    assert entry["unreviewed_release_shas"] == []
+
+    # Explicit empty override must clear overlay refs rather than falling back.
+    code, out, _ = _run_cli(
+        "--repo",
+        str(repo),
+        "--targets-json",
+        str(targets_json),
+        "--target",
+        "tenant-a=",
+        "--release",
+        "tenant-a=",
+        "--format",
+        "json",
+    )
+    assert code == 0
+    (entry,) = json.loads(out)["targets"]
+    assert entry["status"] == "unknown-provenance"
+    assert entry["running_ref"] == ""
+    assert entry["release_sha"] == ""
+    assert entry["pending"] == []
+    assert entry["unreviewed_running_shas"] == []
+    assert entry["unreviewed_release_shas"] == []

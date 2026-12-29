@@ -196,82 +196,102 @@ def _parse_name_value(items: list[str]) -> dict[str, str]:
     return parsed
 
 
+_RUNNING_KEYS = (
+    "running_ref",
+    "running_sha",
+    "deployed_shas",
+    "ancestors",
+    "running_extra_shas",
+    "unreviewed_running_shas",
+    "unreviewed_shas",
+    "running_extra_unknown",
+)
+_RELEASE_KEYS = (
+    "release_ref",
+    "release_sha",
+    "release_deployed_shas",
+    "release_ancestors",
+    "release_extra_shas",
+    "unreviewed_release_shas",
+    "release_extra_unknown",
+)
+
+
+def _clear_keys(entry: dict[str, Any], keys: tuple[str, ...]) -> None:
+    for key in keys:
+        entry.pop(key, None)
+
+
 def _build_cli_target(  # noqa: C901, PLR0912, PLR0913, PLR0915 -- one field per CLI source
     repo: Path,
     name: str,
     overlay: dict[str, Any],
-    target_ref: str,
-    release_ref: str,
+    target_ref: str | None,
+    release_ref: str | None,
     branch: str,
     warnings: list[str],
 ) -> dict[str, Any]:
     entry = {"name": name, **overlay}
     entry["name"] = name
-    running_input = target_ref or str(
-        overlay.get("running_sha") or overlay.get("running_ref") or ""
+    has_target_override = target_ref is not None
+    running_input = (
+        target_ref
+        if has_target_override
+        else str(overlay.get("running_sha") or overlay.get("running_ref") or "")
     )
-    if target_ref:
-        # CLI --target overrides any stale running ref or cached ancestry from targets-json.
-        for key in (
-            "running_ref",
-            "running_sha",
-            "deployed_shas",
-            "ancestors",
-            "running_extra_shas",
-        ):
-            entry.pop(key, None)
+    if has_target_override:
+        # Explicit --target (even empty) supersedes overlay refs, aliases, and unknown flags.
+        _clear_keys(entry, _RUNNING_KEYS)
     if running_input:
         sha, ancestors = _resolve_and_ancestors(repo, running_input)
         if sha:
-            for key in ("running_ref", "ancestors", "deployed_shas"):
-                entry.pop(key, None)
+            _clear_keys(entry, _RUNNING_KEYS)
             entry["running_sha"] = sha
             entry["provenance"] = (
-                overlay.get("provenance") if not target_ref else "known"
-            ) or "known"
+                "known"
+                if has_target_override
+                else (overlay["provenance"] if "provenance" in overlay else "known")
+            )
             if ancestors is not None:
                 entry["deployed_shas"] = ancestors
             extra = _extra_vs_branch(repo, sha, branch)
             if extra is None:
-                entry["extra_unknown"] = True
+                entry["running_extra_unknown"] = True
                 warnings.append(
                     f"could not determine commits of {name} running ref "
                     f"{running_input!r} that are absent from {branch!r}"
                 )
             else:
                 entry["running_extra_shas"] = extra
+        elif has_target_override:
+            entry["running_sha"] = ""
+            entry["provenance"] = "unknown"
+            warnings.append(
+                f"running ref {target_ref!r} for {name} could not be resolved"
+            )
         else:
-            if target_ref:
-                entry["running_sha"] = ""
-                entry["provenance"] = "unknown"
-                entry.pop("deployed_shas", None)
-                entry.pop("ancestors", None)
-                warnings.append(
-                    f"running ref {target_ref!r} for {name} could not be resolved"
-                )
-            else:
-                entry["extra_unknown"] = True
+            entry["running_extra_unknown"] = True
+    elif has_target_override:
+        entry["running_sha"] = ""
+        entry["provenance"] = "unknown"
+        warnings.append(f"running ref for {name} is empty")
     else:
         entry.setdefault("running_sha", "")
         entry.setdefault("provenance", "unknown")
-    release_input = release_ref or str(
-        overlay.get("release_sha") or overlay.get("release_ref") or ""
+
+    has_release_override = release_ref is not None
+    release_input = (
+        release_ref
+        if has_release_override
+        else str(overlay.get("release_sha") or overlay.get("release_ref") or "")
     )
-    if release_ref:
-        # CLI --release overrides any stale release ref or cached ancestry from targets-json.
-        for key in (
-            "release_ref",
-            "release_sha",
-            "release_deployed_shas",
-            "release_ancestors",
-            "release_extra_shas",
-        ):
-            entry.pop(key, None)
+    if has_release_override:
+        # Explicit --release (even empty) supersedes overlay refs, aliases, and unknown flags.
+        _clear_keys(entry, _RELEASE_KEYS)
     if release_input:
         sha, ancestors = _resolve_and_ancestors(repo, release_input)
         if sha:
-            for key in ("release_ref", "release_ancestors", "release_deployed_shas"):
-                entry.pop(key, None)
+            _clear_keys(entry, _RELEASE_KEYS)
             entry["release_sha"] = sha
             if ancestors is not None:
                 entry["release_deployed_shas"] = ancestors
@@ -281,22 +301,22 @@ def _build_cli_target(  # noqa: C901, PLR0912, PLR0913, PLR0915 -- one field per
                 )
             extra = _extra_vs_branch(repo, sha, branch)
             if extra is None:
-                entry["extra_unknown"] = True
+                entry["release_extra_unknown"] = True
                 warnings.append(
                     f"could not determine commits of release {release_input!r} "
                     f"for {name} that are absent from {branch!r}"
                 )
             else:
                 entry["release_extra_shas"] = extra
+        elif has_release_override:
+            entry["release_sha"] = ""
+            warnings.append(
+                f"release {release_ref!r} for {name} could not be resolved; "
+                "release state unknown"
+            )
         else:
-            if release_ref:
-                entry["release_sha"] = ""
-                entry.pop("release_deployed_shas", None)
-                entry.pop("release_ancestors", None)
-                warnings.append(
-                    f"release {release_ref!r} for {name} could not be resolved; "
-                    "release state unknown"
-                )
-            else:
-                entry["extra_unknown"] = True
+            entry["release_extra_unknown"] = True
+    elif has_release_override:
+        entry["release_sha"] = ""
+        warnings.append(f"release ref for {name} is empty; release state unknown")
     return entry

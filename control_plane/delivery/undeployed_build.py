@@ -97,7 +97,8 @@ def build_report(  # noqa: C901, PLR0913 -- one entry per target, helpers above
     """
     now = now or datetime.now(UTC)
     previous = _previous_map(previous_assessment)
-    out_targets, malformed_all = [], []
+    out_targets: list[dict[str, Any]] = []
+    malformed_all = [c for c in commits if not c.get("sha")]
     parent: dict[str, str] = {}
 
     def find(x: str) -> str:
@@ -118,7 +119,6 @@ def build_report(  # noqa: C901, PLR0913 -- one entry per target, helpers above
         running_ref = str(target.get("running_sha") or target.get("running_ref") or "")
         release_sha = str(target.get("release_sha") or target.get("release_ref") or "")
         pending, malformed, ancestry_unknown = _pending_for(target, commits)
-        malformed_all.extend(malformed)
         running_extra = _extra_shas(
             target, "running_extra_shas", "unreviewed_running_shas", "unreviewed_shas"
         )
@@ -130,7 +130,11 @@ def build_report(  # noqa: C901, PLR0913 -- one entry per target, helpers above
             or target.get("running_extra_unknown")
             or target.get("release_extra_unknown")
         )
-        provenance = target.get("provenance", "known" if running_ref else "unknown")
+        provenance = (
+            target["provenance"]
+            if "provenance" in target
+            else ("known" if running_ref else "unknown")
+        )
         held = bool(target.get("intentional_hold"))
         (
             status,
@@ -147,7 +151,7 @@ def build_report(  # noqa: C901, PLR0913 -- one entry per target, helpers above
             deployed_unknown=(
                 commits_unknown
                 or not running_ref
-                or provenance == "unknown"
+                or provenance != "known"
                 or ancestry_unknown
             ),
             provenance_gap=bool(malformed) or extra_unknown,

@@ -111,8 +111,8 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0912 -- CLI wi
             args.repo,
             name,
             overlay_targets.get(name, {}),
-            target_refs.get(name, ""),
-            releases.get(name, ""),
+            target_refs.get(name),
+            releases.get(name),
             args.branch,
             warnings,
         )

@@ -326,3 +326,33 @@ def test_previous_assessment_invalid_on_malformed_missing_ref_and_unknown_proven
         (entry,) = build_report(tgt, coms, now=NOW, previous_assessment=prev)["targets"]
         assert entry["previous_assessment_valid"] is False
         assert entry["previous_assessment_stale"] is True
+
+
+def test_non_known_provenance_values_fail_closed():
+    first = build_report([target()], [commit("a", "one")], now=NOW)
+    prev = {
+        "target": "tenant-a",
+        "fingerprint": first["targets"][0]["assessment_fingerprint"],
+    }
+    for bad_prov in ("unverified", "stale", "", None):
+        (entry,) = build_report(
+            [target(provenance=bad_prov)],
+            [commit("a", "one")],
+            now=NOW,
+            previous_assessment=prev,
+        )["targets"]
+        assert entry["status"] == "unknown-provenance"
+        assert entry["pending"] == []
+        assert entry["release_unknown"] is True
+        assert entry["previous_assessment_valid"] is False
+        assert entry["previous_assessment_stale"] is True
+
+
+def test_malformed_commits_reported_once_with_zero_or_multiple_targets():
+    commits = [{"owner": "one"}, commit("a", "one")]
+    zero = build_report([], commits, now=NOW)
+    assert len(zero["unknown_commits"]) == 1
+    multi = build_report([target("t1"), target("t2")], commits, now=NOW)
+    assert len(multi["unknown_commits"]) == 1
+    for entry in multi["targets"]:
+        assert entry["malformed_commits"] == 1
