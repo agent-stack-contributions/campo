@@ -1,30 +1,9 @@
-"""Land an approved pull request as `campo-merge`, only when every gate holds.
+"""Land at most one independently approved, green pull request per pass.
 
-`eligible` is a pure function of the facts the Git host hands over, so
-every rule has a table test. `run` is the only part that talks HTTP, and it reads
-and merges through one `ForgejoClient` that holds `campo-merge`'s own token.
-
-A pull request merges only when, on its exact current head:
-
-* the base is `main`, it is not a draft, it is mergeable, it comes from the same
-  repository, its author is not `campo-merge`, and it is not an owner's
-  `campo-sync/` pull request (`campo sandbox repo sync` lands those itself, as a
-  fast-forward);
-* an APPROVED review of that head exists from an account that is not the author,
-  not `campo-merge` and not the author's own Paperclip agent (`pc-<uuid>` logins
-  map to agents, so two logins of one agent are one voice);
-* `campo/check` is `success` on that head, no verdict on it asks for changes, and
-  no official review request is still open;
-* no changed file, old or new path of a rename, matches an owner-gated glob.
-
-The merge call carries `head_commit_id`, so Forgejo refuses it when the head moved
-between this check and the merge.
-
-Pause state is a Paperclip issue, never a local flag. Every run first reads the
-head of `main`: a `failure` or `error` on its `campo/check` (or none at all after
-`main_check_timeout`) opens the issue keyed `main-red@<sha>`, assigned to the lead.
-While any such issue is open no pull request merges. When `main` is green the same
-run closes it. Setting `delivery.autonomous_merge: false` removes the timer.
+`eligible` checks the current head against the rules in docs/forgejo-delivery.md.
+`run` records a failed or overdue main check in Paperclip until main turns green.
+Only a reviewer can identify a fix for a failed check. Forgejo enforces the
+reviewed head through `head_commit_id` on the merge request.
 """
 
 import argparse
@@ -250,7 +229,7 @@ def _is_pause(row: dict[str, Any], head: str = "") -> bool:
 
 
 def open_pauses(paperclip: Call, company: str, project: str) -> list[dict[str, Any]]:
-    """Every open `main-red@` issue of the project: merging is paused while one exists."""
+    """Every open `main-red@` issue of the project."""
     path = f"/api/companies/{company}/issues?" + urlencode(
         {"projectId": project, "limit": LIMIT}
     )
@@ -288,7 +267,9 @@ def pause(paperclip: Call, conf: Conf, head: str, why: str) -> None:
             "description": (
                 f"`{states.CHECK}` is {why} on `{BRANCH}` at `{head}`. Merging by "
                 f"`{MERGER}` is paused until `{BRANCH}` is green again: land a fix "
-                "or revert. The delivery reconciler closes this issue itself when "
+                "or revert. For a failed check, an independent reviewer can approve "
+                f"a fix with exactly `campo:fix-main@{head}` as the review body. "
+                "The timer closes this issue when "
                 f"`{states.CHECK}` is green on the head of `{BRANCH}`.\n\n"
                 f"<!-- campo:{PAUSE_PREFIX}{head} -->"
             ),
@@ -309,8 +290,10 @@ def _moment(text: str) -> datetime | None:
         return None
 
 
-def guard_main(forge: ForgejoClient, paperclip: Call, conf: Conf, now: datetime) -> str:
-    """Pause or resume from the head of `main`; return why merging is paused, or ''."""
+def guard_main(
+    forge: ForgejoClient, paperclip: Call, conf: Conf, now: datetime
+) -> tuple[str, str]:
+    """Return the pause reason and the only failing commit a reviewer may target."""
     commit = forge.call(f"/repos/{conf.slug}/branches/{BRANCH}").get("commit") or {}
     head = str(commit.get("id") or "")
     if not head:
@@ -321,13 +304,33 @@ def guard_main(forge: ForgejoClient, paperclip: Call, conf: Conf, now: datetime)
     )
     if where in ("red", "missing"):
         pause(paperclip, conf, head, where)
-        return f"paused: {states.CHECK} is {where} on {BRANCH} at {head}"
+        reason = f"paused: {states.CHECK} is {where} on {BRANCH} at {head}"
+        return reason, head if where == "red" else ""
     rows = open_pauses(paperclip, conf.company_id, conf.project_id)
     if where == "green":
         for row in rows:
             paperclip(f"/api/issues/{row['id']}", {"status": "done"}, "PATCH")
-        return ""
-    return f"paused: {BRANCH} at {head} is not green yet" if rows else ""
+    elif rows:
+        return f"paused: {BRANCH} at {head} is not green yet", ""
+    return "", ""
+
+
+def _approved_fix(facts: Facts, red_main: str) -> bool:
+    """The same independent approval must name the failure, not just the PR."""
+    author = states.author(facts.pull)
+    if (
+        not author
+        or facts.inactive_reviewers is None
+        or facts.pull.get("merge_base") != red_main
+    ):
+        return False
+    return any(
+        row.get("state") == "APPROVED"
+        and str(row.get("body") or "").strip() == f"campo:fix-main@{red_main}"
+        and _login(row) not in facts.inactive_reviewers
+        and states.independent(_login(row), author, MERGER)
+        for row in _verdicts(facts.reviews, states.head_of(facts.pull))
+    )
 
 
 def land(
@@ -335,6 +338,7 @@ def land(
     conf: Conf,
     pull: dict[str, Any],
     *,
+    red_main: str = "",
     inactive_reviewers: frozenset[str] | None = frozenset(),
 ) -> tuple[str, str]:
     """Evaluate one pull request and merge it on its evaluated head, or say why not."""
@@ -353,6 +357,8 @@ def land(
     verdict = eligible(facts, repository=conf.slug, enabled=conf.enabled)
     if not verdict.ok:
         return head, f"held: {verdict.reason}"
+    if red_main and not _approved_fix(facts, red_main):
+        return head, f"held: not an approved fix for {red_main}"
     stale_requested = (
         [
             str(row.get("login") or "")
@@ -377,6 +383,11 @@ def land(
             )
         except (ClientError, RuntimeError, OSError, ValueError):
             pass
+    if red_main:
+        # Forgejo pins the PR head but not the destination of a merge.
+        current = forge.call(f"/repos/{conf.slug}/branches/{BRANCH}")
+        if (current.get("commit") or {}).get("id") != red_main:
+            return head, "held: main moved after the check"
     response = forge.request(
         "POST", f"{base}/merge", {"Do": "merge", "head_commit_id": head}
     )
@@ -396,15 +407,17 @@ def run(
     """One pass: guard `main`, then merge at most one eligible pull request."""
     if not conf.enabled:
         return {"autonomous_merge": "off"}
-    paused = guard_main(forge, paperclip, conf, now or datetime.now(UTC))
-    if paused:
+    paused, red_main = guard_main(forge, paperclip, conf, now or datetime.now(UTC))
+    if paused and not red_main:
         return {"autonomous_merge": paused}
     inactive = board.inactive_logins(paperclip, conf.company_id)
-    done: dict[str, str] = {}
+    done = {"autonomous_merge": paused} if paused else {}
     for pull in paginate(forge, f"/repos/{conf.slug}/pulls?state=open"):
         key = f"PR-{pull['number']}@{states.head_of(pull)}"
         try:
-            head, result = land(forge, conf, pull, inactive_reviewers=inactive)
+            head, result = land(
+                forge, conf, pull, red_main=red_main, inactive_reviewers=inactive
+            )
         except (ClientError, RuntimeError, OSError, ValueError) as error:
             done[key] = f"failed: {error}"
             continue

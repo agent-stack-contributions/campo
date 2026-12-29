@@ -195,8 +195,19 @@ The check workflow also runs on every push to `main`, so every merge triggers a
 `campo/check` on the new head. If that check fails, errors, or is still missing after
 `main_check_timeout`, the next pass opens a Paperclip issue with idempotency key
 `main-red@<sha>`, titled `` `main is red at <sha>: fix or revert` `` and assigned to the
-lead. While any such issue is open, nothing merges. When `main` turns green again, the
-same pass closes it.
+lead. The timer closes the issue when `main` turns green again.
+
+While the issue is open, the timer blocks all merges except a fix or revert for the
+failed check. Update the branch to include the failing `main` commit. An active,
+independent reviewer must confirm the fix and approve the exact pull request head. Use
+`campo:fix-main@<sha>` as the entire approval message. Replace `<sha>` with the full
+failing `main` commit ID from the issue, not the pull request commit ID. A title, label,
+author comment or ordinary approval can't lift the pause.
+
+All normal checks still apply. The timer checks that Forgejo lists the failing commit as
+the common ancestor. It reads `main` again before it asks Forgejo to merge. Forgejo pins
+the pull request head but not `main`, so `main` can still change after that last read. A
+missing check or a pending rerun during the pause blocks even a marked fix.
 
 If `campo/check` is missing, check the Actions run for that commit. If the offline job
 failed before the publish job ran, ask an operator with Actions access to inspect the
