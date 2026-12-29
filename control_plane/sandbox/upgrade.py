@@ -4,7 +4,7 @@ import hashlib
 import subprocess
 from pathlib import Path
 from shutil import rmtree
-from tempfile import mkdtemp
+from tempfile import NamedTemporaryFile, mkdtemp
 from typing import TYPE_CHECKING, Any
 
 from control_plane.sandbox import bundle, cache, settings
@@ -79,7 +79,7 @@ def prepare_update(
 
 
 def prepare_dependencies(
-    builder: SandboxVM, revision: str, archive: Path, root: Path, argv: list[str]
+    builder: SandboxVM, revision: str, archive: Path, argv: list[str]
 ) -> None:
     # The builder is deleted after every upgrade. Keep the small collection
     # archives on the host even when unrelated image pins change.
@@ -100,11 +100,24 @@ def prepare_dependencies(
         b"collection-archives"
         in builder.guest("ls", "-A", GUEST, capture=True).splitlines()
     ):
-        saved = root / "collections.tar"
-        saved.write_bytes(
-            builder.guest("tar", "-cf", "-", "-C", remote, ".", capture=True)
-        )
-        saved.replace(local)
+        data = builder.guest("tar", "-cf", "-", "-C", remote, ".", capture=True)
+        # Stage beside local in archive.parent so Path.replace stays on one
+        # filesystem and never fails with EXDEV across mounts.
+        saved: Path | None = None
+        try:
+            with NamedTemporaryFile(
+                prefix=".collections-",
+                suffix=".tmp",
+                dir=archive.parent,
+                delete=False,
+            ) as temp:
+                saved = Path(temp.name)
+                temp.write(data)
+            saved.replace(local)
+        except BaseException:
+            if saved is not None:
+                saved.unlink(missing_ok=True)
+            raise
 
 
 def build_bundle(lab: "Sandbox", revision: str, archive: Path) -> None:
@@ -140,7 +153,7 @@ def build_bundle(lab: "Sandbox", revision: str, archive: Path) -> None:
         argv = entrypoint(source, "cache")
         # Older target releases ignore this setting and build as before.
         argv.insert(1, f"CAMPO_IMAGE_SOURCE={lab.image_source}")
-        prepare_dependencies(builder, revision, archive, root, argv)
+        prepare_dependencies(builder, revision, archive, argv)
         builder.guest(*entrypoint(source, "bundle", remote_archive), data=b"")
         with temporary.open("wb") as output:
             command(
