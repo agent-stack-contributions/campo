@@ -163,6 +163,51 @@ and each skipped member with its reason.
 - It never sets `assigneeAdapterOverrides` or changes a model or profile. Campo reports
   any router failure under `routing`, and pull-request delivery sync still runs.
 
+## Merged work not yet deployed
+
+Merging doesn't deploy code. `control_plane/delivery/undeployed.py` gives an inventory
+that never changes state. Run it with:
+
+```sh
+python -m control_plane.delivery.undeployed --repo . \
+    --target tenant-a=<running-ref> [--release tenant-a=<release-sha>] \
+    [--targets-json ...] [--commits-json ...]
+```
+
+The tool reads merged commits and ancestry from git. It compares each target's running
+artifact with release artifacts and reviewed source. It groups pending work by owner and
+target. It shows age and unresolved gates.
+
+The tool flags bundled risk. Risk shows up when work has more than one owner. Risk also
+shows up when a shared, config, or migration change rides with other work. The tool
+labels intentional pins and staged rollouts. Forgotten work needs pending work at least
+one day old with no unresolved gates.
+
+Unknown provenance, missing ancestry, commits without a SHA, and unknown effects show up
+as unknown. The tool never assumes a clean state. The tool splits pending work into
+released-but-not-running and merged-but-unreleased when release ancestry holds. With no
+release, or an unresolvable release, release state shows as unknown. The tool makes no
+split guess.
+
+An unreadable git log makes every target unknown-provenance. The tool lists running or
+release artifacts with commits outside the reviewed branch as unreviewed.
+
+Merge commits don't count as work. The tool credits each pending commit to its author.
+Age comes from the merge that put the commit on the branch.
+
+A previous impact assessment goes stale when the candidate changes. The candidate
+includes target, running ref, release SHA, pending commits, owners, effects, gates, and
+unreviewed commits. Feed a prior `--format json` report back with
+`--previous-assessment-json`. The tool rejects unknown input.
+
+Targets with overlapping pending sets converge on one canonical owner. The tool never
+picks the unknown owner. Inventory never triggers a deployment.
+
+The operator does work by hand. The operator states each target's running and release
+refs. No Campo source records those refs per target. The operator supplies holds, gates,
+and owner and effect overlays. Git alone can't show intent or approval state. The tool
+reports those gaps as unknown.
+
 ## Check a release after users see it
 
 A merge doesn't grant permission to deploy. The optional Python interface in

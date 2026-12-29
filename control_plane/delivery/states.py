@@ -308,6 +308,19 @@ def checks_pending(statuses: list[dict[str, Any]], head: str = "") -> bool:
         return True
     if combined == "success" or combined in CHECK_BAD:
         return False
+    return any(
+        str(row.get("status") or "") in ("pending", "running")
+        for row in _latest_by_context(statuses, head).values()
+    )
+
+
+# Prefix emitted by Forgejo's check workflow jobs before posting `campo/check`.
+CHECK_JOB_PREFIX = "Campo check / "
+
+
+def _latest_by_context(
+    statuses: list[dict[str, Any]], head: str
+) -> dict[str, dict[str, Any]]:
     latest: dict[str, dict[str, Any]] = {}
     for row in statuses:
         if head and row.get("commit_id") and row.get("commit_id") != head:
@@ -318,10 +331,25 @@ def checks_pending(statuses: list[dict[str, Any]], head: str = "") -> bool:
         prev = latest.get(ctx)
         if prev is None or int(row.get("id") or 0) >= int(prev.get("id") or 0):
             latest[ctx] = row
-    return any(
-        str(row.get("status") or "") in ("pending", "running")
-        for row in latest.values()
-    )
+    return latest
+
+
+def pending_draft_review_id(
+    reviews: list[dict[str, Any]], head: str, assignee: str
+) -> int:
+    """Return the newest unsent PENDING draft review ID left by `assignee` on `head`."""
+    if not head or not assignee:
+        return 0
+    drafts = [
+        int(row.get("id") or 0)
+        for row in reviews
+        if row.get("state") == "PENDING"
+        and not row.get("dismissed")
+        and row.get("commit_id") == head
+        and agent_of(str((row.get("user") or {}).get("login") or "")) == assignee
+        and int(row.get("id") or 0) > 0
+    ]
+    return max(drafts, default=0)
 
 
 def check(statuses: list[dict[str, Any]], head: str = "") -> str:
@@ -330,9 +358,21 @@ def check(statuses: list[dict[str, Any]], head: str = "") -> str:
     When `actions.docs_check` is enabled and `campo/docs` reports a non-success
     state (`pending`, `failure`, or `error`), an otherwise green `campo/check`
     yields to it so Markdown/Vale checks finish and pass before landing. When
-    `campo/docs` is absent, `campo/check` governs on its own.
+    `campo/docs` is absent, `campo/check` governs on its own; if an earlier
+    `Campo check / ` workflow job failed before `campo/check` was posted, report
+    that failure so the pull request does not stay stuck in `checks-pending`.
     """
     primary = _latest_status(statuses, CHECK, head)
+    if primary == "":
+        # Forgejo skips the status-posting job (`pending | Blocked by required
+        # conditions`) when an earlier `Campo check / ` job fails, leaving
+        # `campo/check` absent indefinitely. Restricting fallback to this prefix
+        # avoids letting unrelated third-party statuses block review.
+        for ctx, row in _latest_by_context(statuses, head).items():
+            status = str(row.get("status") or "")
+            if ctx.startswith(CHECK_JOB_PREFIX) and status in CHECK_BAD:
+                return status
+        return ""
     if primary != "success":
         return primary
     docs = _latest_status(statuses, DOCS, head)

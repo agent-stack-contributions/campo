@@ -1,4 +1,4 @@
-"""Verify the pylint and import-linter gates that run over control_plane/ and components/."""
+"""Verify the pylint and import-linter gates over control_plane/, components/, and skills/."""
 
 import configparser
 import importlib.util
@@ -19,13 +19,13 @@ PYLINT_FINDING = re.compile(
 
 
 def pylint_targets() -> list[str]:
-    """Return ``control_plane`` plus every component Python file."""
+    """Return ``control_plane``, ``skills``, and every component Python file."""
     components = sorted(
         str(path.relative_to(REPO_ROOT))
         for path in (REPO_ROOT / "components").rglob("*.py")
         if not any(part.startswith(".") or part == "__pycache__" for part in path.parts)
     )
-    return ["control_plane", *components]
+    return ["control_plane", "skills", *components]
 
 
 def allowlist() -> set[str]:
@@ -99,7 +99,7 @@ def test_the_pylint_allowlist_only_shrinks():
 
 
 def test_pylint_over_control_plane_matches_the_allowlist():
-    """Keep every control_plane/ and components/ module free of new pylint debt."""
+    """Keep every control_plane/, components/, and skills/ module free of new pylint debt."""
     assert importlib.util.find_spec("pylint") is not None, (
         "pylint is missing, so the gate is off: install requirements-dev.txt"
     )
@@ -214,12 +214,34 @@ MAX_TEST_MODULE_LINES = 500
 
 
 def test_test_modules_stay_within_line_limit():
-    """Keep every top-level test module within the 500-line pylint cap."""
+    """Keep every test module within the 500-line pylint cap."""
     oversized = []
-    for path in sorted((REPO_ROOT / "tests").glob("*.py")):
+    for path in sorted((REPO_ROOT / "tests").rglob("*.py")):
+        if "__pycache__" in path.parts or "fixtures" in path.parts:
+            continue
         count = len(path.read_text(encoding="utf-8").splitlines())
         if count > MAX_TEST_MODULE_LINES:
-            oversized.append(f"{path.name} ({count}/{MAX_TEST_MODULE_LINES})")
+            rel = path.relative_to(REPO_ROOT / "tests")
+            oversized.append(f"{rel} ({count}/{MAX_TEST_MODULE_LINES})")
     assert not oversized, (
         f"Test modules exceed {MAX_TEST_MODULE_LINES} lines: {oversized}"
+    )
+
+
+# Match review-numbered, review-fixes, and wave-numbered sidecar test filenames
+# while allowing legitimate feature tests such as test_sandbox_sync_review.py.
+SIDECAR_TEST_NAME = re.compile(r"(?:_review_?\d+|_review_fixes\.py$|^test_wave\d+_)")
+
+
+def test_test_modules_avoid_review_and_wave_sidecar_names():
+    """Reject review-numbered and wave-numbered sidecar test filenames."""
+    sidecars = []
+    for path in sorted((REPO_ROOT / "tests").rglob("test_*.py")):
+        if "__pycache__" in path.parts or "fixtures" in path.parts:
+            continue
+        if SIDECAR_TEST_NAME.search(path.name):
+            sidecars.append(str(path.relative_to(REPO_ROOT / "tests")))
+    assert not sidecars, (
+        "Add tests to feature-named modules instead of review/wave sidecar files: "
+        f"{sidecars}"
     )

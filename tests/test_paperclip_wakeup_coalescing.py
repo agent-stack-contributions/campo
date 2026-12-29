@@ -1,8 +1,8 @@
-"""Executable Wave 1 tests for reassignment scoping and coalesced retry merge order."""
+"""Executable tests for reassignment scoping and coalesced retry merge order."""
 
 from __future__ import annotations
 
-from tests.test_wave1_paperclip_reliability import extract_added_file, run_node
+from tests.test_paperclip_zulip_reliability import extract_added_file, run_node
 
 
 def test_coalesced_retry_merge_order_newest_wins_in_node() -> None:

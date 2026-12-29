@@ -28,6 +28,8 @@ def wake_pending(
     target: Any,
     task: heads.Head,
     pending: tuple[str, ...],
+    *,
+    reviews: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
 ) -> str:
     """Wake an active requested reviewer whose open request still blocks landing."""
     rows = board.for_head(paperclip, target, task.where, task.head)
@@ -44,8 +46,17 @@ def wake_pending(
             and primary.get("assigneeAgentId") == agent
         ):
             return "deferred" if board.is_busy(primary, target.busy_issues) else "open"
+        from control_plane.delivery import review_tasks
+
+        reopen_note, reopen_key = review_tasks.pending_reopen(reviews, task.head, agent)
         action, _ = board.provide_requested(
-            paperclip, target, task, agent, busy=target.busy_issues
+            paperclip,
+            target,
+            task,
+            agent,
+            reopen_note=reopen_note,
+            reopen_key=reopen_key,
+            busy=target.busy_issues,
         )
         return action
     board.comment_once(
