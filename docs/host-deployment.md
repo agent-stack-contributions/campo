@@ -148,6 +148,52 @@ Live scorecards and pull-request review sync use the same Git host adapter:
 [Use it with Paperclip Cloud and GitHub](advisory.md#use-it-with-paperclip-cloud-and-github)
 explains how the scorecard finds authors and reviews on GitHub.
 
+## Optional platform feedback bridge
+
+Set top-level `feedback:` to let selected Hermes profiles file generalized platform
+friction reports through a service on the host. The safe default is review mode:
+
+```yaml
+feedback:
+  repository: your-org/your-repo
+  token_file: /secure/campo-feedback.github-token
+  mode: review
+  profiles: [lead] # or roles: [lead, architect], or ["*"]
+  daily_limit: 4
+```
+
+The PAT file must be a regular `0600` file on the host and is never mounted into Hermes.
+Install `gitleaks` on the host feedback service's `PATH`; `campo host apply` records the
+resolved executable in the private runtime manifest so the service doesn't depend on a
+different systemd user `PATH`, and `campo host doctor` checks that exact path. If the
+scanner is missing or fails, the report isn't sent and the response asks the operator to
+fix the scanner rather than asking the agent to rewrite text and retry. Disabling
+feedback or removing its block makes the next apply run `systemctl --user disable --now`
+for the old unit and removes the unit and runtime manifest, while preserving
+`state.json` and queued reviews for a later re-enable. Using `--render-only` never
+removes those old assets, so a later live apply can still disable the running bridge.
+The service derives a tenant denylist from host configuration, scans the exact draft,
+deduplicates local and open-issue fingerprints, and enforces the daily limit before any
+GitHub write. Both confirmed and uncertain writes consume the daily limit because an
+uncertain write may already have created an issue. The review queue holds at most 100
+pending drafts; distinct drafts beyond that limit return `review_queue_full`. An
+operator can discard a queued draft, and publishing one that matches an open GitHub
+issue also closes it. Both actions remove the review file and free a queue slot without
+recording a GitHub write. `mode: publish` skips the review queue; keep `mode: review`
+unless an operator explicitly chooses automatic publication. Container profiles use the
+private Docker gateway configured by `hermes.listen_host`. The per-profile
+`CAMPO_FEEDBACK_CAPABILITY` in `gateway.env` authorizes this loopback tool; it isn't a
+GitHub credential. The private runtime manifest contains its hash.
+
+Inspect and publish queued drafts with the host Python module:
+
+```bash
+python -m control_plane.host.feedback review --runtime <state_dir>/feedback/runtime.json
+python -m control_plane.host.feedback review --runtime <state_dir>/feedback/runtime.json --show <review-id>
+python -m control_plane.host.feedback publish --runtime <state_dir>/feedback/runtime.json --review-id <review-id> --confirm CONFIRM
+python -m control_plane.host.feedback discard --runtime <state_dir>/feedback/runtime.json --review-id <review-id>
+```
+
 ## Built-in Campo rules, skills, and review sync
 
 By default (`hermes.include_campo_rules: true`), `./campo host apply` brings the Campo

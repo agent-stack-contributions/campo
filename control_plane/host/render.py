@@ -17,6 +17,7 @@ from control_plane.host.discussions import (
     install_moderator_plugin,
     render_discussions_assets,
 )
+from control_plane.host.feedback import render_feedback_state
 from control_plane.host.git_auth import (
     apply_container_git_auth,
     ensure_auth_scripts_if_needed,
@@ -463,6 +464,7 @@ def render_all(
         config, unit_dir, repo_root
     )
     scorecard_units, web_dir = _render_scorecard_assets(config, unit_dir, repo_root)
+    feedback_assets = render_feedback_state(config, unit_dir, repo_root)
 
     return {
         "state_dir": str(config.state_dir),
@@ -480,6 +482,7 @@ def render_all(
             str(discussions_runtime) if discussions_runtime else None
         ),
         "scorecard_units": scorecard_units,
+        **feedback_assets,
         "web_dir": str(web_dir) if web_dir else None,
         "tls_compose": str(tls_compose_path) if tls_compose_path else None,
         "tls_ca_cert": str(tls_ca_cert) if tls_ca_cert else None,
