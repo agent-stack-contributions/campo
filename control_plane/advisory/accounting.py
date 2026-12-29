@@ -10,6 +10,19 @@ TOKEN_KEYS = {
 }
 FIELDS = ("uncached", "cached", "generated", "reasoning")
 SOURCES = ("native", "gateway", "ledger")
+_ADVANCE_GROUPS: dict[str, tuple[tuple[str, ...], ...]] = {
+    "codex": (
+        ("input_tokens", "cached_input_tokens"),
+        ("output_tokens",),
+        ("reasoning_output_tokens",),
+    ),
+    "claude": (
+        ("input_tokens", "cache_creation_input_tokens"),
+        ("cache_read_input_tokens",),
+        ("output_tokens",),
+        ("reasoning_tokens",),
+    ),
+}
 _LEDGER_KEYS = (
     "inputTokens",
     "cachedInputTokens",
@@ -183,6 +196,39 @@ def _change(before: Row, after: Row) -> tuple[Row, bool]:
 Threads = dict[tuple[str, str], Row]
 
 
+def _merge_endpoint(
+    provider: str, last: Row | None, before: Row, after: Row
+) -> Row | None:
+    """Advance only counter groups present and verified in both snapshots."""
+    before_c = _object(before.get("counters"))
+    after_c = _object(after.get("counters"))
+    merged = dict(_object(last.get("counters"))) if last else {}
+    advanced = False
+    for group in _ADVANCE_GROUPS[provider]:
+        if all(
+            _count(before_c.get(k)) is not None and _count(after_c.get(k)) is not None
+            for k in group
+        ):
+            for k in group:
+                merged[k] = after_c[k]
+            advanced = True
+    return {**after, "counters": merged} if advanced else last
+
+
+def _native_boundary(last: Row, before: Row, after: Row) -> tuple[Row, bool]:
+    change, overlap = _change(last, before)
+    after_change, after_overlap = _change(last, after)
+    is_overlap = overlap or after_overlap
+    boundary: Row = {}
+    if is_overlap or any(change.values()):
+        boundary = {
+            "previousRunId": last["runId"],
+            "status": "overlap" if is_overlap else "gap",
+            "change": after_change if after_overlap and not overlap else change,
+        }
+    return boundary, is_overlap
+
+
 def _native(run: Row, previous: Threads) -> tuple[Row, bool, Row]:
     before_raw, after_raw = run.get("nativeBefore"), run.get("nativeAfter")
     if _snapshot_corrupt(before_raw) or _snapshot_corrupt(after_raw):
@@ -199,6 +245,8 @@ def _native(run: Row, previous: Threads) -> tuple[Row, bool, Row]:
         or not before["threadId"].strip()
         or any(before.get(k) != after.get(k) for k in ("threadId", "provider", "runId"))
         or before.get("runId") != run["id"]
+        or not _object(before.get("counters"))
+        or not _object(after.get("counters"))
     ):
         return {}, True, {}
     delta, invalid = _change(before, after)
@@ -208,17 +256,13 @@ def _native(run: Row, previous: Threads) -> tuple[Row, bool, Row]:
     last = previous.get(key)
     boundary: Row = {}
     if last:
-        change, overlap = _change(last, before)
-        if overlap or any(change.values()):
-            boundary = {
-                "previousRunId": last["runId"],
-                "status": "overlap" if overlap else "gap",
-                "change": change,
-            }
-        if overlap:
+        boundary, is_overlap = _native_boundary(last, before, after)
+        if is_overlap:
             # Keep the last accepted endpoint. Never sum this window twice.
             return {}, True, boundary
-    previous[key] = after
+    merged_endpoint = _merge_endpoint(provider, last, before, after)
+    if merged_endpoint is not None:
+        previous[key] = merged_endpoint
     return delta, False, boundary
 
 

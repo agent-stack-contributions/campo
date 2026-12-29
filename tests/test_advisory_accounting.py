@@ -299,3 +299,65 @@ def test_impossible_gateway_receipt_clears_all_gateway_fields() -> None:
     assert report["reporting"]["reasoning"]["gateway"] == 0
     assert report["phases"]["execution"]["generated"]["gateway"] == 12
     assert report["phases"]["execution"]["reasoning"]["gateway"] is None
+
+
+@pytest.mark.parametrize("target", ["nativeBefore", "nativeAfter"])
+@pytest.mark.parametrize("empty_value", [{}, "omit"])
+def test_missing_or_empty_counters_are_incomparable_and_keep_endpoint(
+    target: str, empty_value: Any
+) -> None:
+    first = wake("codex", 1, "execution")
+    missing = wake("codex", 2, "execution")
+    if empty_value == "omit":
+        missing[target].pop("counters")
+    else:
+        missing[target]["counters"] = empty_value
+    overlap = wake("codex", 1, "execution")
+    overlap["id"] = "3"
+    overlap["nativeBefore"]["runId"] = overlap["nativeAfter"]["runId"] = "3"
+    report = build_trace({"issue": {}, "runs": [first, missing, overlap]})["accounting"]
+    assert report["runs"][1]["generated"]["status"] == "incomparable"
+    assert report["runs"][2]["generated"]["status"] == "incomparable"
+    assert report["runs"][2]["boundary"]["previousRunId"] == "1"
+    assert report["runs"][2]["boundary"]["status"] == "overlap"
+
+    gapped = wake("codex", 5, "execution")
+    gap_report = build_trace({"issue": {}, "runs": [first, missing, gapped]})[
+        "accounting"
+    ]
+    assert gap_report["runs"][2]["boundary"]["previousRunId"] == "1"
+    assert gap_report["runs"][2]["boundary"]["status"] == "gap"
+    assert gap_report["runs"][2]["uncached"]["status"] == "incomplete"
+
+
+@pytest.mark.parametrize("provider", ["codex", "claude"])
+def test_partial_counters_preserve_unverified_endpoint_groups(provider: str) -> None:
+    first = wake(provider, 1, "execution")
+    partial = wake(provider, 2, "execution")
+    partial["nativeBefore"]["counters"] = {"output_tokens": 12}
+    partial["nativeAfter"]["counters"] = {"output_tokens": 24}
+    overlap = wake(provider, 1, "execution")
+    overlap["id"] = "3"
+    overlap["nativeBefore"]["runId"] = overlap["nativeAfter"]["runId"] = "3"
+    report = build_trace({"issue": {}, "runs": [first, partial, overlap]})["accounting"]
+    assert report["runs"][2]["boundary"]["status"] == "overlap"
+    assert report["runs"][2]["uncached"]["status"] == "incomparable"
+
+    gapped = wake(provider, 5, "execution")
+    gap_report = build_trace({"issue": {}, "runs": [first, partial, gapped]})[
+        "accounting"
+    ]
+    assert gap_report["runs"][2]["boundary"]["status"] == "gap"
+    assert gap_report["runs"][2]["uncached"]["status"] == "incomplete"
+
+
+def test_backward_after_counter_when_before_omits_it_is_overlap() -> None:
+    first = wake("codex", 1, "execution")
+    bad = wake("codex", 2, "execution")
+    bad["nativeBefore"]["counters"].pop("output_tokens")
+    bad["nativeAfter"]["counters"]["output_tokens"] = 5
+    report = build_trace({"issue": {}, "runs": [first, bad]})["accounting"]
+    row = report["runs"][1]
+    assert row["generated"]["status"] == "incomparable"
+    assert row["boundary"]["previousRunId"] == "1"
+    assert row["boundary"]["status"] == "overlap"
