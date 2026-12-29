@@ -29,8 +29,8 @@ from control_plane.host.delivery import (
 )
 from control_plane.host.delivery import DeliveryConfig as DeliveryConfig
 from control_plane.host.delivery import parse_delivery_config
-from control_plane.host.discussions import validate_host_discussions
-from control_plane.host.feedback_config import FeedbackConfig, parse_host_feedback
+from control_plane.host.discussions.config import validate_host_discussions
+from control_plane.host.feedback.config import FeedbackConfig, parse_host_feedback
 from control_plane.host.hermes_types import (
     DEFAULT_HERMES_LISTEN_HOST as DEFAULT_HERMES_LISTEN_HOST,
 )

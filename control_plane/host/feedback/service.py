@@ -6,8 +6,8 @@ from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
-from control_plane.host.feedback_config import FeedbackRuntimeConfig
-from control_plane.host.feedback_security import (
+from control_plane.host.feedback.config import FeedbackRuntimeConfig
+from control_plane.host.feedback.security import (
     FeedbackError,
     GitHubFeedbackTransport,
     OpenIssue,
@@ -19,7 +19,7 @@ from control_plane.host.feedback_security import (
     scan_draft,
     validate_draft,
 )
-from control_plane.host.feedback_store import (
+from control_plane.host.feedback.store import (
     MAX_PENDING_REVIEWS,
     FeedbackOutcome,
     FeedbackStore,

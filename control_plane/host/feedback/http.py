@@ -10,9 +10,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from control_plane.host.feedback_config import FeedbackRuntimeConfig
-from control_plane.host.feedback_security import FeedbackError
-from control_plane.host.feedback_service import FeedbackService
+from control_plane.host.feedback.config import FeedbackRuntimeConfig
+from control_plane.host.feedback.security import FeedbackError
+from control_plane.host.feedback.service import FeedbackService
 
 # The schema limits decoded characters, not JSON bytes. A 20,000-character body
 # can expand to 240,000 bytes with non-BMP surrogate-pair escapes; 256 KiB leaves

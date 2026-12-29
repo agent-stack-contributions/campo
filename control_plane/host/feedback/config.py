@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 from control_plane.common.constants import validate_slug
-from control_plane.host.feedback_tenants import TenantDenylist
+from control_plane.host.feedback.tenants import TenantDenylist
 
 if TYPE_CHECKING:
     from control_plane.host.config import HermesConfig, HermesProfile

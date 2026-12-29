@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from control_plane.common.yaml_io import atomic_write_json
-from control_plane.host.feedback_security import FeedbackError, fingerprints
+from control_plane.host.feedback.security import FeedbackError, fingerprints
 
 _REVIEW_ID = re.compile(r"^[0-9a-f]{64}$")
 # One hundred drafts bounds operator review work and private draft storage.

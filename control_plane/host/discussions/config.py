@@ -40,7 +40,7 @@ MIN_TIMEOUT_SECONDS = 15
 MAX_TIMEOUT_SECONDS = 1800
 MIN_ROUNDTABLE_PARTICIPANTS = 2
 PROBE_TIMEOUT_SECONDS = 3.0
-MODERATOR_PLUGIN_DIR = Path(__file__).parent / "hermes_plugins" / "campo_moderator"
+MODERATOR_PLUGIN_DIR = Path(__file__).parents[1] / "hermes_plugins" / "campo_moderator"
 
 DISCUSSIONS_KEYS = frozenset(
     {

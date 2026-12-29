@@ -20,7 +20,7 @@ from control_plane.host.delivery import (
     warn_if_linger_disabled,
 )
 from control_plane.host.delivery_targets import build_plan_sections, format_repo_label
-from control_plane.host.discussions_health import (
+from control_plane.host.discussions.health import (
     build_discussions_plan,
     doctor_discussions,
 )
@@ -36,10 +36,10 @@ from control_plane.host.env_checks import (
 from control_plane.host.env_checks import (
     git_token_present as _git_token_present,
 )
-from control_plane.host.feedback import (
+from control_plane.host.feedback.bridge import (
     disable_feedback_assets as _disable_feedback_assets,
 )
-from control_plane.host.feedback import doctor_feedback as _doctor_feedback
+from control_plane.host.feedback.bridge import doctor_feedback as _doctor_feedback
 from control_plane.host.git_auth import doctor_container_git_auth
 from control_plane.host.hiring import doctor_hiring
 from control_plane.host.internal_tls import (

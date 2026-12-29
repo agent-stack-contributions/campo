@@ -17,13 +17,13 @@ from typing import TYPE_CHECKING, Any
 
 from control_plane.common.constants import CheckResult
 from control_plane.common.yaml_io import atomic_write_json, atomic_write_text
-from control_plane.host.feedback_config import (
+from control_plane.host.feedback.config import (
     FeedbackRuntimeConfig,
     feedback_allowed,
 )
-from control_plane.host.feedback_security import FeedbackError
-from control_plane.host.feedback_service import FeedbackService
-from control_plane.host.feedback_tenants import tenant_denylist
+from control_plane.host.feedback.security import FeedbackError
+from control_plane.host.feedback.service import FeedbackService
+from control_plane.host.feedback.tenants import tenant_denylist
 from control_plane.systemd import ServiceSpec, render_service
 
 if TYPE_CHECKING:
@@ -289,7 +289,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
         if args.action == "serve":
-            from control_plane.host.feedback_http import serve
+            from control_plane.host.feedback.http import serve
 
             serve(FeedbackRuntimeConfig.from_manifest(args.runtime))
             return 0
@@ -317,7 +317,3 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (OSError, ValueError, FeedbackError) as error:
         print(f"feedback: {error}", file=sys.stderr)
         return 2
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

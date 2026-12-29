@@ -127,3 +127,11 @@ allowed_importers =
     control_plane.sandbox.doctor_models
     control_plane.sandbox.doctor_tools
     control_plane.sandbox.worker_files
+
+[importlinter:contract:6]
+name = sandbox does not import host
+type = forbidden
+source_modules =
+    control_plane.sandbox
+forbidden_modules =
+    control_plane.host

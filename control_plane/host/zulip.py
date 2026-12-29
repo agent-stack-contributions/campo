@@ -13,7 +13,7 @@ from control_plane.chat.zulip import (
     ZulipProfileEnv,
     render_zulip_env,
 )
-from control_plane.host.discussions import DiscussionsConfig, parse_discussions_config
+from control_plane.host.discussions import config as disc
 from control_plane.host.zulip_urls import parse_http_url
 
 ZULIP_INGRESS_MODES = ("paperclip", "hermes")
@@ -84,7 +84,7 @@ class ZulipConfig:  # pylint: disable=too-many-instance-attributes
     allow_agent_mentions: bool | None = None
     max_agent_handoffs: int | None = None
     agent_handoff_window_minutes: int | None = None
-    discussions: DiscussionsConfig = field(default_factory=DiscussionsConfig)
+    discussions: disc.DiscussionsConfig = field(default_factory=disc.DiscussionsConfig)
 
 
 @dataclass(frozen=True)
@@ -102,7 +102,7 @@ class ProfileZulipConfig:  # pylint: disable=too-many-instance-attributes
     allow_agent_mentions: bool | None = None
     max_agent_handoffs: int | None = None
     agent_handoff_window_minutes: int | None = None
-    discussions: DiscussionsConfig = field(default_factory=DiscussionsConfig)
+    discussions: disc.DiscussionsConfig = field(default_factory=disc.DiscussionsConfig)
 
 
 def _mapping(value: Any, allowed: frozenset[str], label: str) -> dict[str, Any]:
@@ -257,7 +257,7 @@ def parse_zulip_config(raw: Any, base_dir: Path | None = None) -> ZulipConfig:
             MAX_AGENT_HANDOFF_WINDOW_MINUTES,
             "zulip",
         ),
-        discussions=parse_discussions_config(data.get("discussions"), base_dir),
+        discussions=disc.parse_discussions_config(data.get("discussions"), base_dir),
     )
 
 

@@ -10,6 +10,7 @@ import pytest
 
 from control_plane.host.cli import _plan_payload, run_doctor
 from control_plane.host.config import load
+from control_plane.host.discussions.config import MODERATOR_PLUGIN_DIR
 from control_plane.host.render import render_all
 
 
@@ -97,6 +98,7 @@ def test_discussions_config_renders_unit_and_secret_free_manifest(
 """,
     )
     config = load(cfg)
+    assert MODERATOR_PLUGIN_DIR.is_dir()
     assert config.zulip.discussions.enabled is True
     assert config.zulip.discussions.moderator_model == "fast-mod"
 
@@ -160,7 +162,7 @@ def test_discussions_cli_load_manifest_and_read_secret_fail_closed(
 ) -> None:
     import argparse
 
-    from control_plane.host.discussions_cli import _load_manifest, _read_secret
+    from control_plane.host.discussions.cli import _load_manifest, _read_secret
 
     monkeypatch.setenv("API_SERVER_KEY", "ambient-secret")
     assert _read_secret(None, "API_SERVER_KEY") == "ambient-secret"
@@ -198,7 +200,7 @@ def test_discussions_cli_fails_closed_on_missing_moderator_env_key(
 ) -> None:
     import argparse
 
-    from control_plane.host.discussions_cli import (
+    from control_plane.host.discussions.cli import (
         _build_runner,
         _cmd_replay,
         _resolve_moderator_key,
@@ -256,7 +258,7 @@ def test_cmd_replay_key_env_and_alternate_url_isolation(
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
     from control_plane.discussions.store import DiscussionStore
-    from control_plane.host.discussions_cli import _cmd_replay
+    from control_plane.host.discussions.cli import _cmd_replay
 
     seen_auth: list[str] = []
 
@@ -389,7 +391,7 @@ def test_doctor_discussions_rejects_http_200_html_login_page(tmp_path: Path) -> 
     import threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-    from control_plane.host.discussions_health import doctor_discussions
+    from control_plane.host.discussions.health import doctor_discussions
 
     payloads = [
         ("text/html", "<html><body>SSO Login</body></html>"),

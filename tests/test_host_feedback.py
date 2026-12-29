@@ -16,11 +16,11 @@ import pytest
 import yaml
 
 from control_plane.host import config, render
-from control_plane.host.feedback_config import FeedbackRuntimeConfig
-from control_plane.host.feedback_http import FeedbackHTTPServer
-from control_plane.host.feedback_security import FeedbackError, OpenIssue, read_token
-from control_plane.host.feedback_service import FeedbackService
-from control_plane.host.feedback_tenants import TenantDenylist
+from control_plane.host.feedback.config import FeedbackRuntimeConfig
+from control_plane.host.feedback.http import FeedbackHTTPServer
+from control_plane.host.feedback.security import FeedbackError, OpenIssue, read_token
+from control_plane.host.feedback.service import FeedbackService
+from control_plane.host.feedback.tenants import TenantDenylist
 from control_plane.host.hermes_units import hermes_profile_config
 from skills.field_feedback import field_feedback as field_scanner
 
@@ -175,6 +175,8 @@ def test_render_is_profile_scoped_and_never_contains_token(tmp_path: Path) -> No
     assert runtime.token_file == loaded.feedback.token_file
     assert FIXTURE_TEXT not in json.dumps(lead)
     assert rendered["feedback_units"] == ["campo-feedback-dev-vm.service"]
+    unit = tmp_path / "systemd" / "campo-feedback-dev-vm.service"
+    assert "control_plane.host.feedback serve --runtime" in unit.read_text()
     assert (tmp_path / "systemd" / rendered["feedback_units"][0]).is_file()
 
 
