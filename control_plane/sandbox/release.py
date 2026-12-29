@@ -92,6 +92,7 @@ def check_optional_features(
         "worker_limits": "worker limits",
         "worker_parking": "worker parking",
         "experiments": "experiments",
+        "missions": "standing team missions",
     }
     requested = [name for name in features if name in (desired | previous)]
     if "worker_parking" in requested and not _needs_parking(

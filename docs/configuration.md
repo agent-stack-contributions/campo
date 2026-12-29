@@ -594,3 +594,53 @@ Each entry resolves `assignee` by `campoIdentity` (falling back to `campoRole: l
 duplicates, updates changed schedules in place, and pauses any Campo-managed routine
 removed from YAML or set to `enabled: false`. User-created routines without a Campo
 marker stay untouched.
+
+## Standing team missions
+
+A team can finish a curated epic while valuable work remains outside it. A standing
+mission keeps a durable business outcome open after delivery. It sets an active window
+and the discovery sources the lead may use:
+
+```yaml
+missions:
+  reporting-accuracy:
+    title: Reporting accuracy
+    outcome: Exports match the source data
+    assignee: lead
+    sources: [operational_evidence, user_feedback, other_teams]
+    starts_at: "2030-01-01T00:00:00Z"
+    ends_at: "2030-03-01T00:00:00Z"
+    first_check_at: "2030-01-02T00:00:00Z"
+    materiality: "A discrepancy that changes a number a customer relies on"
+```
+
+Sources come from `issue_tracker`, `product_observation`, `operational_evidence`,
+`user_feedback` and `other_teams`. Applying creates one standing-queue issue for the
+lead. The issue carries the outcome, window and sources, plus a one-time check wake at
+`first_check_at`. The queue starts in `in_progress` when the enabled flag is on and
+inside its active window. Outside the window, or when disabled, the queue sits in
+`backlog`. A later apply activates it when the window opens. Opening and closing never
+happen by themselves. A queue moves when Campo applies the sandbox configuration again.
+A window boundary takes effect on the next apply. A queue created or parked in `backlog`
+carries no check. When a later apply activates it, Campo re-arms the `first_check_at`
+wake if no check remains on the queue and the check time hasn't passed. If the check
+time has passed, the queue activates without a wake. A queue assigned to a person
+activates without a wake as well. It then waits for a human assignment or for other work
+to finish. The lead waits for that wake, a human assignment, or other work finishing. It
+doesn't poll sources. Free capacity alone doesn't justify starting work.
+
+When the lead finds something, it reuses an existing open issue if one covers it.
+Otherwise it opens a child issue under the queue, adds the evidence, chooses a solution,
+and verifies delivery. If a finding is immaterial, it declines it on the queue with the
+reason and waits for the next meaningful trigger. It schedules a new one-time check for
+a known event, not on a fixed cadence. Re-applying updates the queue in place. Title,
+description, assignee and priority follow the config. A `done`, `cancelled`, `blocked`
+or `in_review` status from the lead or a person stays. Enable/disable and window
+transitions move the queue between `in_progress` and `backlog`. The assignee stays with
+a queue in review, assigned to a user, or under active work. A changed config assignee
+takes effect when the queue is `backlog` or `todo`. Disabling a mission, or passing
+`ends_at`, parks `in_progress`, `in_review`, `blocked` and `todo` queues in `backlog`.
+It never parks `done` or `cancelled` queues. Removed missions park in `backlog` the same
+way. `first_check_at` applies at creation. Changing it doesn't re-arm a check the lead
+may have already handled. The queue stays open until the window ends. The queue records
+finished children for the next prioritization.
