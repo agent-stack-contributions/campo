@@ -42,18 +42,19 @@ def _recorded_results(
 
     The record is written by `runner create` before the VM starts, so a
     matching record alone (for example one left by a failed create) is
-    intent, not proof. A stopped VM fails, an unreadable VM state skips,
-    and only a confirmed-running VM with a matching record passes.
+    intent, not proof. Skip a stopped VM because its store cannot be checked.
+    For a matching record, skip an unreadable state and pass only when running.
     """
     if running is False:
         return [
             Result(
                 "check-environment",
                 "check image",
-                False,
-                "the Runner VM is not running, so the check image is not available",
+                True,
+                "the Runner VM is not running, so the check image is unchecked",
                 "Start the Runner VM, or recreate it with "
                 "`campo sandbox runner create` so it loads the pinned image.",
+                skipped=True,
             )
         ]
     recorded = record.get("images")

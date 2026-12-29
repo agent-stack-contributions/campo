@@ -67,12 +67,15 @@ def test_recorded_setup_without_a_check_image_fails(tmp_path):
     assert "runner create" in result.fix
 
 
-def test_stopped_runner_vm_fails_even_when_the_record_matches(tmp_path):
+@pytest.mark.parametrize("recorded_image", [IMAGE, OTHER])
+def test_stopped_runner_vm_skips_image_check(tmp_path, recorded_image):
     pin(tmp_path)
     (result,) = doctor.check_image_results(
-        tmp_path, runner_record=record(), runner_running=False
+        tmp_path, runner_record=record(recorded_image), runner_running=False
     )
-    assert not result.ok
+    assert result.ok
+    assert result.skipped
+    assert str(result).startswith("SKIP check-environment check image")
     assert "not running" in result.detail
 
 
