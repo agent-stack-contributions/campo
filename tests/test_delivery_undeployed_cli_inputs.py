@@ -262,3 +262,44 @@ def test_cli_overrides_clear_alias_and_extra_unknown_keys_and_empty_override(
     assert entry["pending"] == []
     assert entry["unreviewed_running_shas"] == []
     assert entry["unreviewed_release_shas"] == []
+
+
+def test_cli_bad_or_empty_release_override_at_tip_fails_closed(tmp_path):
+    repo, _base, tip = _init_repo(tmp_path)
+    code, baseline_out, _ = _run_cli(
+        "--repo",
+        str(repo),
+        "--target",
+        f"tenant-a={tip}",
+        "--format",
+        "json",
+    )
+    assert code == 0
+    (baseline,) = json.loads(baseline_out)["targets"]
+    assert baseline["status"] == "up-to-date"
+    prev_path = tmp_path / "previous.json"
+    prev_path.write_text(
+        json.dumps({"tenant-a": baseline["assessment_fingerprint"]}),
+        encoding="utf-8",
+    )
+
+    for bad_release in ("tenant-a=does-not-exist", "tenant-a="):
+        code, out, _ = _run_cli(
+            "--repo",
+            str(repo),
+            "--target",
+            f"tenant-a={tip}",
+            "--release",
+            bad_release,
+            "--previous-assessment-json",
+            str(prev_path),
+            "--format",
+            "json",
+        )
+        assert code == 0
+        (entry,) = json.loads(out)["targets"]
+        assert entry["status"] == "unknown-provenance"
+        assert entry["extra_unknown"] is True
+        assert entry["release_sha"] == ""
+        assert entry["previous_assessment_valid"] is False
+        assert entry["previous_assessment_stale"] is True

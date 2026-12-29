@@ -49,6 +49,15 @@ def _git(repo: Path, *args: str) -> str | None:
 
 
 def _infer_effects(paths: list[str]) -> list[str]:
+    # Repo-agnostic filename heuristics used when --commits-json supplies no
+    # explicit effects. Match "migration" anywhere so migrations in varied
+    # layouts are not missed, accepting occasional false positives on docs.
+    # Keep "config" and "shared" to directory or config.{json,yaml,yml}
+    # patterns to avoid noisy substring matches on ordinary source files.
+    # Use --commits-json overlays when a repo needs exact effects. Before
+    # changing these rules, run tests/test_delivery_undeployed.py,
+    # tests/test_delivery_undeployed_cli.py, and
+    # tests/test_delivery_undeployed_cli_inputs.py.
     effects = []
     for path in paths:
         lowered = path.lower()
@@ -310,6 +319,7 @@ def _build_cli_target(  # noqa: C901, PLR0912, PLR0913, PLR0915 -- one field per
                 entry["release_extra_shas"] = extra
         elif has_release_override:
             entry["release_sha"] = ""
+            entry["release_extra_unknown"] = True
             warnings.append(
                 f"release {release_ref!r} for {name} could not be resolved; "
                 "release state unknown"
@@ -318,5 +328,6 @@ def _build_cli_target(  # noqa: C901, PLR0912, PLR0913, PLR0915 -- one field per
             entry["release_extra_unknown"] = True
     elif has_release_override:
         entry["release_sha"] = ""
+        entry["release_extra_unknown"] = True
         warnings.append(f"release ref for {name} is empty; release state unknown")
     return entry
