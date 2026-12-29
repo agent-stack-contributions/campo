@@ -157,11 +157,11 @@ delivery:
 ```
 
 Applying it creates (or reuses) one non-admin Forgejo account, `campo-merge`, with write
-access to the admitted repository. Its token has `write:repository` and `read:user` and
-nothing else: pause and revert tasks go through Paperclip, so it needs no `write:issue`.
-Apply adds the account to the merge allowlist of `main` and never to an approvals
-allowlist, so its own reviews can't count. Branch protection also sets
-`block_on_official_review_requests`.
+access to the admitted repository. Its token has `write:repository`, `read:issue` (for
+review timelines), and `read:user` and nothing else: pause and revert tasks go through
+Paperclip, so it needs no `write:issue`. Apply adds the account to the merge allowlist
+of `main` and never to an approvals allowlist, so its own reviews can't count. Branch
+protection also sets `block_on_official_review_requests`.
 
 A timer runs `control_plane.delivery.merge` every two minutes. It merges at most one
 pull request per pass, when every condition holds on the exact current head:

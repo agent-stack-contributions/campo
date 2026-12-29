@@ -1,8 +1,9 @@
 """The `campo-merge` Forgejo account behind `delivery.autonomous_merge`.
 
 One non-admin account on the sandbox Forgejo, write on the admitted repository
-only, with a token scoped `write:repository` and `read:user`. It needs no
-`write:issue`: the pause and revert tasks go through Paperclip.
+only, with a token scoped `write:repository`, `read:issue`, and `read:user`.
+`read:issue` covers Forgejo's review timeline check for hidden draft reviews;
+it still needs no `write:issue` because pause and revert tasks go through Paperclip.
 
 Everything here is reversible except creating the account:
 
@@ -24,7 +25,10 @@ from control_plane.sandbox.services import Api, ApiError
 
 ACCOUNT = organization.MERGER
 TOKEN_NAME = "campo-merge"  # noqa: S105 -- a file or token name, not a secret
-SCOPES = ["write:repository", "read:user"]
+# `read:issue` is required when `control_plane.clients.forgejo` inspects
+# `/issues/<n>/timeline` to account for hidden draft (PENDING) reviews.
+# `write:issue` stays omitted because pause and revert tasks use Paperclip.
+SCOPES = ["write:repository", "read:issue", "read:user"]
 PASSWORD = "merge-password"  # noqa: S105 -- a file or token name, not a secret
 TOKEN = "merge.token"  # noqa: S105 -- in `<private>/delivery`, as `organization.merger_login` reads
 
@@ -74,6 +78,17 @@ def _password(directory: Path) -> str:
     return path.read_text().strip()
 
 
+def _token_has_scopes(own: Api) -> bool:
+    """Whether the existing `campo-merge` Forgejo token carries all required scopes."""
+    required = set(SCOPES)
+    for row in own.call(f"/api/v1/users/{ACCOUNT}/tokens") or []:
+        if str(row.get("name")) == TOKEN_NAME:
+            scopes = set(row.get("scopes") or [])
+            if required.issubset(scopes):
+                return True
+    return False
+
+
 def _revoke(forge: Api, password: str) -> None:
     own = _login(forge, password)
     for row in own.call(f"/api/v1/users/{ACCOUNT}/tokens") or []:
@@ -99,7 +114,8 @@ def enable(directory: Path, forge: Api, repository: str) -> None:
         )
     else:
         _disable(forge, False, password=password)
-    account = _login(forge, password).object("/api/v1/user")
+    own = _login(forge, password)
+    account = own.object("/api/v1/user")
     if account.get("login") != ACCOUNT or account.get("is_admin") is not False:
         raise RuntimeError(f"{ACCOUNT} is not the expected non-admin account.")
     forge.call(
@@ -108,11 +124,12 @@ def enable(directory: Path, forge: Api, repository: str) -> None:
         method="PUT",
     )
     path = directory / TOKEN
-    if path.is_file() and path.read_text().strip():
+    if path.is_file() and path.read_text().strip() and _token_has_scopes(own):
         return
-    # Forgejo shows a token's plaintext once: reissue rather than reuse a lost one.
+    # Forgejo shows a token's plaintext once: reissue rather than reuse a lost
+    # or under-scoped one.
     _revoke(forge, password)
-    issued = _login(forge, password).call(
+    issued = own.call(
         f"/api/v1/users/{ACCOUNT}/tokens", {"name": TOKEN_NAME, "scopes": SCOPES}
     )
     path.touch(mode=0o600)
