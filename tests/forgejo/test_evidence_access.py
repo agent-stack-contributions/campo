@@ -11,7 +11,7 @@ from control_plane.delivery import evidence
 from control_plane.delivery.evidence_forgejo import NO, UNKNOWN, YES, ForgejoAccess
 
 
-def _paperclip_server(reviewer_id: str, company_id: str):
+def _paperclip_server(reviewer_id: str, company_id: str) -> tuple[HTTPServer, str]:
     agent = {
         "id": reviewer_id,
         "companyId": company_id,
@@ -65,7 +65,7 @@ def _mint_token(origin: str, username: str, password: str) -> str:
     )
     with urllib.request.urlopen(req, timeout=15) as resp:  # noqa: S310 -- loopback only
         assert resp.status == 201
-        return json.loads(resp.read())["sha1"]
+        return str(json.loads(resp.read())["sha1"])
 
 
 def _setup_fixture(forge):
