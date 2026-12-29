@@ -313,3 +313,95 @@ def test_child_quoting_queue_body_is_not_the_queue(child_id: str) -> None:
     assert pc.issues[child_id] == snapshot
     assert queue["status"] == "in_progress"
     assert [c for c in pc.calls if c[0] in {"POST", "PATCH"}] == writes_before
+
+
+def test_offset_pagination_duplicate_is_deduplicated_without_parking() -> None:
+    pc = FakePaperclip()
+    queue = _create(pc)
+    for idx in range(99):
+        pc.issues[f"filler-{idx:03d}"] = {
+            "id": f"filler-{idx:03d}",
+            "title": f"Filler {idx}",
+            "description": "unrelated",
+            "status": "todo",
+            "priority": "low",
+        }
+    real_call = pc.__call__
+
+    def overlapping_pages(
+        path: str, body: Any = None, method: str | None = None
+    ) -> Any:
+        if "limit=100&offset=0" in path:
+            return [pc.issues[f"filler-{idx:03d}"] for idx in range(99)] + [dict(queue)]
+        if "limit=100&offset=100" in path:
+            return [dict(queue)]
+        return real_call(path, body, method=method)
+
+    writes_before = [c for c in pc.calls if c[0] in {"POST", "PATCH"}]
+    assert missions.reconcile(
+        overlapping_pages, "co-1", _declared(), AGENTS, now=NOW
+    ) == {"reporting": "unchanged"}
+    assert queue["status"] == "in_progress"
+    assert [c for c in pc.calls if c[0] in {"POST", "PATCH"}] == writes_before
+
+
+@pytest.mark.parametrize("dup_status", ["done", "cancelled", "backlog"])
+def test_canonical_queue_prefers_active_open_over_terminal_or_backlog(
+    dup_status: str,
+) -> None:
+    pc = FakePaperclip()
+    queue = _create(pc)
+    declared = _declared()
+    dup_id = "000-dup-first"
+    pc.issues[dup_id] = {
+        "id": dup_id,
+        "title": declared["reporting"]["title"],
+        "description": missions.describe("reporting", declared["reporting"]),
+        "status": dup_status,
+        "priority": "medium",
+        "createdAt": "2029-01-01T00:00:00Z",
+    }
+    assert missions.reconcile(pc, "co-1", declared, AGENTS, now=NOW) == {
+        "reporting": "unchanged"
+    }
+    assert queue["status"] == "in_progress"
+    assert pc.issues[dup_id]["status"] == dup_status
+
+
+def test_canonical_queue_prefers_older_active_queue_over_newer_duplicate() -> None:
+    pc = FakePaperclip()
+    queue = _create(pc)
+    queue["createdAt"] = "2030-01-01T00:00:00Z"
+    declared = _declared()
+    dup_id = "000-newer-dup"
+    pc.issues[dup_id] = {
+        "id": dup_id,
+        "title": declared["reporting"]["title"],
+        "description": missions.describe("reporting", declared["reporting"]),
+        "status": "in_progress",
+        "priority": "medium",
+        "createdAt": "2030-02-01T00:00:00Z",
+    }
+    assert missions.reconcile(pc, "co-1", declared, AGENTS, now=NOW) == {
+        "reporting": "unchanged"
+    }
+    assert queue["status"] == "in_progress"
+    assert pc.issues[dup_id]["status"] == "backlog"
+
+
+def test_detail_fetch_failure_aborts_reconcile_without_patching() -> None:
+    pc = FakePaperclip()
+    queue = _create(pc)
+    queue["status"] = "backlog"
+    real_call = pc.__call__
+
+    def fail_detail(path: str, body: Any = None, method: str | None = None) -> Any:
+        if path == f"/api/issues/{queue['id']}" and method is None:
+            raise RuntimeError("transient 502")
+        return real_call(path, body, method=method)
+
+    writes_before = [c for c in pc.calls if c[0] in {"POST", "PATCH"}]
+    with pytest.raises(RuntimeError, match="transient 502"):
+        missions.reconcile(fail_detail, "co-1", _declared(), AGENTS, now=NOW)
+    assert queue["status"] == "backlog"
+    assert [c for c in pc.calls if c[0] in {"POST", "PATCH"}] == writes_before

@@ -118,6 +118,21 @@ def describe(slug: str, spec: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def default_execution_policy() -> dict[str, Any]:
+    """Return Paperclip's baseline execution policy for a standing mission queue.
+
+    Paperclip requires ``mode``, ``commentRequired``, and ``stages`` whenever
+    ``executionPolicy`` carries a ``monitor`` wake (see ``control_plane/delivery/policy.py``
+    and the Paperclip ``executionPolicy`` schema). ``mode="normal"`` keeps standard
+    workflow transitions, ``commentRequired=True`` ensures decisions are recorded on
+    the queue itself, and ``stages=[]`` skips pull-request review gates because a
+    standing queue is a lead triage issue rather than a code change. Before changing
+    these defaults, verify ``POST``/``PATCH`` acceptance and ``monitor`` arming on a
+    live Paperclip instance.
+    """
+    return {"mode": "normal", "commentRequired": True, "stages": []}
+
+
 def queue_payload(
     slug: str,
     spec: Mapping[str, Any],
@@ -135,11 +150,7 @@ def queue_payload(
     reset a check the lead has already handled.
     """
     status = "in_progress" if now is None or _active(spec, now) else "backlog"
-    policy: dict[str, Any] = {
-        "mode": "normal",
-        "commentRequired": True,
-        "stages": [],
-    }
+    policy: dict[str, Any] = default_execution_policy()
     # Paperclip rejects a monitor on a backlog issue, and clears one when an
     # issue moves to backlog. Arm it only on creation in in_progress, and
     # only when the check is still in the future: a past check is never

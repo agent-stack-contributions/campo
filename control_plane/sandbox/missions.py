@@ -31,6 +31,7 @@ from control_plane.sandbox.mission_queue import (
     _active,
     _parse_dt,
     _zulu,
+    default_execution_policy,
 )
 from control_plane.sandbox.mission_queue import describe as describe
 from control_plane.sandbox.mission_queue import queue_payload as queue_payload
@@ -147,13 +148,22 @@ def _list_issues(api: Call, company_id: str) -> list[dict[str, Any]]:
     # parking; failing loudly forces the cap to be raised deliberately.
     # Before changing it, test a company at and just past the cap.
     found: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
     for offset in range(0, 10000, 100):
         rows = (
             api(f"/api/companies/{company_id}/issues?limit=100&offset={offset}") or []
         )
         if not rows:
             break
-        found.extend(row for row in rows if isinstance(row, dict))
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            issue_id = row.get("id")
+            if isinstance(issue_id, str):
+                if issue_id in seen_ids:
+                    continue
+                seen_ids.add(issue_id)
+            found.append(row)
         if len(rows) < 100:
             break
         if offset + 100 >= 10000:
@@ -166,20 +176,16 @@ def _list_issues(api: Call, company_id: str) -> list[dict[str, Any]]:
 
 
 def _full_issue(api: Call, row: Mapping[str, Any]) -> Mapping[str, Any]:
-    """Fetch the full issue; list rows may truncate long descriptions.
-
-    The marker sits at the top of the body so truncated list rows still
-    identify managed queues, but diffing must use the full description.
-    Best-effort: fall back to the list row if the detail fetch fails.
-    """
+    """Fetch the full issue; abort instead of patching from incomplete list rows."""
     issue_id = row.get("id")
     if not isinstance(issue_id, str):
         return row
-    try:
-        detail = api(f"/api/issues/{issue_id}")
-    except Exception:
-        return row
-    return detail if isinstance(detail, Mapping) else row
+    detail = api(f"/api/issues/{issue_id}")
+    if not isinstance(detail, Mapping):
+        raise RuntimeError(
+            f"Issue detail fetch for {issue_id!r} returned an unexpected payload."
+        )
+    return detail
 
 
 # Statuses an inactive mission parks from. done/cancelled are terminal and
@@ -236,10 +242,7 @@ def _activation_monitor(
         monitor = policy.get("monitor")
         if isinstance(monitor, Mapping) and monitor.get("nextCheckAt"):
             return None
-    if isinstance(policy, Mapping):
-        armed = dict(policy)
-    else:
-        armed = {"mode": "normal", "commentRequired": True, "stages": []}
+    armed = dict(policy) if isinstance(policy, Mapping) else default_execution_policy()
     armed["monitor"] = {
         "nextCheckAt": _zulu(spec["first_check_at"]),
         "notes": f"First meaningful discovery check for mission {slug}.",
@@ -342,19 +345,18 @@ def reconcile(  # noqa: PLR0913 -- project and clock are apply inputs
     """
     now = now or datetime.now(UTC)
     agent_rows = list(agents)
-    managed: dict[str, Mapping[str, Any]] = {}
-    duplicates: dict[str, list[Mapping[str, Any]]] = {}
+    grouped: dict[str, list[Mapping[str, Any]]] = {}
     for row in _list_issues(api, company_id):
         slug = slug_from(row)
-        if slug is None:
-            continue
-        if slug in managed:
-            # A second queue with the same marker can never be updated
-            # through managed[slug]; park the extras below so they do
-            # not linger as a second live queue for one mission.
-            duplicates.setdefault(slug, []).append(_full_issue(api, row))
-        else:
-            managed[slug] = _full_issue(api, row)
+        if slug is not None:
+            grouped.setdefault(slug, []).append(_full_issue(api, row))
+    managed: dict[str, Mapping[str, Any]] = {}
+    duplicates: dict[str, list[Mapping[str, Any]]] = {}
+    for slug, candidates in grouped.items():
+        ordered = sorted(candidates, key=_canonical_key)
+        managed[slug] = ordered[0]
+        if len(ordered) > 1:
+            duplicates[slug] = ordered[1:]
     actions: dict[str, str] = {}
     for slug, spec in sorted(declared.items()):
         actions[slug] = _reconcile_one(
@@ -370,6 +372,24 @@ def reconcile(  # noqa: PLR0913 -- project and clock are apply inputs
     actions.update(_park_removed(api, managed, declared))
     _park_duplicates(api, duplicates)
     return actions
+
+
+_CANONICAL_RANK = {
+    "in_progress": 0,
+    "in_review": 1,
+    "blocked": 2,
+    "todo": 3,
+    "backlog": 4,
+}
+
+
+def _canonical_key(issue: Mapping[str, Any]) -> tuple[int, str, str]:
+    status = str(issue.get("status") or "")
+    return (
+        _CANONICAL_RANK.get(status, 5),
+        str(issue.get("createdAt") or ""),
+        str(issue.get("id") or ""),
+    )
 
 
 def _park_duplicates(api: Call, duplicates: dict[str, list[Mapping[str, Any]]]) -> None:
