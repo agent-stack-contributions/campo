@@ -78,15 +78,15 @@ def _password(directory: Path) -> str:
     return path.read_text().strip()
 
 
-def _token_has_scopes(own: Api) -> bool:
-    """Whether the existing `campo-merge` Forgejo token carries all required scopes."""
+def _can_reuse_token(own: Api, token: str) -> bool:
+    # A previous rotation may have succeeded on Forgejo but failed to save locally.
     required = set(SCOPES)
-    for row in own.call(f"/api/v1/users/{ACCOUNT}/tokens") or []:
-        if str(row.get("name")) == TOKEN_NAME:
-            scopes = set(row.get("scopes") or [])
-            if required.issubset(scopes):
-                return True
-    return False
+    return any(
+        row.get("name") == TOKEN_NAME
+        and row.get("token_last_eight") == token[-8:]
+        and required.issubset(row.get("scopes") or [])
+        for row in own.call(f"/api/v1/users/{ACCOUNT}/tokens") or []
+    )
 
 
 def _revoke(forge: Api, password: str) -> None:
@@ -124,7 +124,8 @@ def enable(directory: Path, forge: Api, repository: str) -> None:
         method="PUT",
     )
     path = directory / TOKEN
-    if path.is_file() and path.read_text().strip() and _token_has_scopes(own):
+    token = path.read_text().strip() if path.is_file() else ""
+    if token and _can_reuse_token(own, token):
         return
     # Forgejo shows a token's plaintext once: reissue rather than reuse a lost
     # or under-scoped one.

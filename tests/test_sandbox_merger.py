@@ -1,5 +1,6 @@
 """Tests for the campo-merge Forgejo account, allowlist and timer lifecycle (CAM-79)."""
 
+from pathlib import Path
 from typing import Any, cast
 
 import pytest
@@ -52,13 +53,11 @@ class Server:
             self.collaborators[path] = body
             return None
         if path == "/api/v1/users/campo-merge/tokens" and body is None:
-            return [
-                {"id": i, "name": row["name"], "scopes": row["scopes"]}
-                for i, row in self.tokens.items()
-            ]
+            return [{"id": i, **row} for i, row in self.tokens.items()]
         if path == "/api/v1/users/campo-merge/tokens":
             token_id = max(self.tokens, default=0) + 1
             self.tokens[token_id] = {
+                "token_last_eight": "secret-token"[-8:],
                 "name": body["name"],
                 "scopes": list(body["scopes"]),
             }
@@ -254,6 +253,7 @@ def test_enabling_rotates_existing_token_missing_required_scopes(server, tmp_pat
     }
     legacy = {
         "name": merger.TOKEN_NAME,
+        "token_last_eight": token.read_text()[-8:],
         "scopes": ["write:repository", "read:user"],
     }
     server.tokens[1] = legacy
@@ -264,3 +264,45 @@ def test_enabling_rotates_existing_token_missing_required_scopes(server, tmp_pat
     assert server.scopes == ["write:repository", "read:issue", "read:user"]
     assert token.read_text() == "secret-token"
     assert token.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("failure", ["lost response", "failed save"])
+def test_retry_after_interrupted_rotation(server, tmp_path, monkeypatch, failure):
+    token = tmp_path / merger.TOKEN
+    token.write_text("legacy-token")
+    server.tokens[1] = {
+        "name": merger.TOKEN_NAME,
+        "token_last_eight": token.read_text()[-8:],
+        "scopes": ["write:repository", "read:user"],
+    }
+    call = server.call
+    write = Path.write_text
+
+    def lose_response(*args, **kwargs):
+        result = call(*args, **kwargs)
+        if isinstance(result, dict) and "sha1" in result:
+            raise TimeoutError(failure)
+        return result
+
+    def fail_save(path, value):
+        if path == token:
+            raise OSError(failure)
+        return write(path, value)
+
+    with monkeypatch.context() as patch:
+        if failure == "lost response":
+            patch.setattr(server, "call", lose_response)
+        else:
+            patch.setattr(Path, "write_text", fail_save)
+        with pytest.raises(OSError, match=failure):
+            merger.enable(tmp_path, server, "campo")
+
+    orphan = server.tokens[1]
+    assert orphan["scopes"] == merger.SCOPES
+    assert token.read_text() == "legacy-token"
+    merger.enable(tmp_path, server, "campo")
+    assert server.tokens[1] is not orphan
+    assert token.read_text() == "secret-token"
+    live = server.tokens[1]
+    merger.enable(tmp_path, server, "campo")
+    assert server.tokens[1] is live
