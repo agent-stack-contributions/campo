@@ -299,6 +299,7 @@ class Sandbox(SandboxVM):
                     "sandbox_name": self.name.removeprefix("campo-"),
                     "forge_access": config.get("git_host", {}).get("access"),
                     "routing": config.get("routing"),
+                    "missions": config.get("missions"),
                     "external_vault": bool(config.get("vault")),
                     "files": config.get("files") or {},
                     "packages": packages.request(config.get("packages"))

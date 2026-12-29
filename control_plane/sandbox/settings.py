@@ -192,6 +192,7 @@ def load(
         compute,
         delivery,
         experiments,
+        missions,
         network_zones,
         project_tools,
         routines,
@@ -228,6 +229,7 @@ def load(
             "delivery",
             "routing",
             "routines",
+            "missions",
             "git_host",
         },
         "sandbox",
@@ -298,6 +300,7 @@ def load(
         ),
         **({"routing": routing} if routing else {}),
         **routines.parse(conf),
+        **missions.parse(conf),
         **vault_settings(conf.get("vault"), path.parent),
         **files_settings(conf.get("files"), path.parent),
         **({"organization": seed} if seed is not None else {}),
@@ -418,7 +421,14 @@ def applied(state: dict[str, Any]) -> dict[str, Any]:
     )
     config.update(worker_limits.parse(state, managed=bool(model)))
     config.update(experiments.parse(state, managed=bool(config.get("model"))))
-    for field in ("agent_approvals", "actions", "delivery", "routing", "routines"):
+    for field in (
+        "agent_approvals",
+        "actions",
+        "delivery",
+        "routing",
+        "routines",
+        "missions",
+    ):
         if field in state:
             config[field] = state[field]
     if "git_host" in state:

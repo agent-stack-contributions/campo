@@ -27,6 +27,7 @@ from control_plane.sandbox import (
     install,
     lead_access,
     managed_models,
+    missions,
     models,
     organization,
     paperclip_cli,
@@ -492,6 +493,7 @@ def apply_sandbox(
         board.apply(request.get("board", False), current, tools_for(install.ROOT), port)
     tool_delivery.reconcile(install.PRIVATE, request)
     delivery.apply_guest(request, install.PRIVATE, current)
+    missions.apply_guest(request)
 
 
 if __name__ == "__main__":
