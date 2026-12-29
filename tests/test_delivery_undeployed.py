@@ -281,3 +281,48 @@ def test_previous_assessment_never_valid_under_unknown_state():
     )["targets"]
     assert t["previous_assessment_valid"] is False
     assert t["previous_assessment_stale"] is True
+
+
+def test_unknown_target_stays_empty_and_does_not_skew_convergence():
+    commits = [commit("a", "one"), commit("b", "two")]
+    report = build_report(
+        [
+            target("healthy-a", running_sha="base1", deployed_shas=["base1"]),
+            target("healthy-b", running_sha="base2", deployed_shas=["base2"]),
+            target(
+                "missing-ref", running_sha="", deployed_shas=None, provenance="unknown"
+            ),
+            target("unknown-ancestry", running_sha="run1", deployed_shas=None),
+        ],
+        commits,
+        now=NOW,
+    )
+    by_name = {t["target"]: t for t in report["targets"]}
+    for unknown_name in ("missing-ref", "unknown-ancestry"):
+        unk = by_name[unknown_name]
+        assert unk["status"] == "unknown-provenance"
+        assert unk["pending"] == []
+        assert unk["groups"] == []
+        assert unk["release_unknown"] is True
+        assert unk["released_not_running"] == []
+        assert unk["unreleased_pending"] == []
+    assert len(report["convergence"]) == 1
+    assert report["convergence"][0]["targets"] == ["healthy-a", "healthy-b"]
+    assert report["convergence"][0]["pending_shas"] == ["a", "b"]
+
+
+def test_previous_assessment_invalid_on_malformed_missing_ref_and_unknown_provenance():
+    first = build_report([target()], [commit("a", "one")], now=NOW)
+    prev = {
+        "target": "tenant-a",
+        "fingerprint": first["targets"][0]["assessment_fingerprint"],
+    }
+    cases = [
+        ([target()], [{"owner": "one"}]),
+        ([target(running_sha="", deployed_shas=None)], [commit("a", "one")]),
+        ([target(provenance="unknown")], [commit("a", "one")]),
+    ]
+    for tgt, coms in cases:
+        (entry,) = build_report(tgt, coms, now=NOW, previous_assessment=prev)["targets"]
+        assert entry["previous_assessment_valid"] is False
+        assert entry["previous_assessment_stale"] is True

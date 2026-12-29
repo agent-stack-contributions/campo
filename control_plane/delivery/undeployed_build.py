@@ -29,7 +29,47 @@ from control_plane.delivery.undeployed_report import (
 )
 
 
-def build_report(  # noqa: C901, PLR0913, PLR0915 -- one entry per target, helpers above
+def _classify_target(  # noqa: PLR0913 -- groups target status and provenance flags
+    target: dict[str, Any],
+    pending: list[dict[str, Any]],
+    *,
+    release_sha: str,
+    held: bool,
+    deployed_unknown: bool,
+    provenance_gap: bool,
+    has_unreviewed: bool,
+) -> tuple[str, list[dict[str, Any]], list[str], list[str], bool, bool]:
+    if deployed_unknown:
+        # Never fabricate pending commits or skew convergence when the
+        # target running state itself cannot be proven.
+        pending = []
+        released_not_running: list[str] = []
+        unreleased: list[str] = []
+        release_unknown = True
+    else:
+        released_not_running, unreleased, release_unknown = _release_split(
+            target, pending, release_sha
+        )
+    provenance_unknown = deployed_unknown or provenance_gap
+    if provenance_unknown or has_unreviewed:
+        status = UNKNOWN_PROVENANCE
+    elif held:
+        status = INTENTIONAL_HOLD
+    elif pending:
+        status = PENDING
+    else:
+        status = UP_TO_DATE
+    return (
+        status,
+        pending,
+        released_not_running,
+        unreleased,
+        release_unknown,
+        provenance_unknown,
+    )
+
+
+def build_report(  # noqa: C901, PLR0913 -- one entry per target, helpers above
     targets: list[dict[str, Any]],
     commits: list[dict[str, Any]],
     now: datetime | None = None,
@@ -92,25 +132,26 @@ def build_report(  # noqa: C901, PLR0913, PLR0915 -- one entry per target, helpe
         )
         provenance = target.get("provenance", "known" if running_ref else "unknown")
         held = bool(target.get("intentional_hold"))
-        if (
-            commits_unknown
-            or not running_ref
-            or provenance == "unknown"
-            or ancestry_unknown
-            or malformed
-            or running_extra
-            or release_extra
-            or extra_unknown
-        ):
-            status = UNKNOWN_PROVENANCE
-        elif held:
-            status = INTENTIONAL_HOLD
-        elif pending:
-            status = PENDING
-        else:
-            status = UP_TO_DATE
-        released_not_running, unreleased, release_unknown = _release_split(
-            target, pending, release_sha
+        (
+            status,
+            pending,
+            released_not_running,
+            unreleased,
+            release_unknown,
+            provenance_unknown,
+        ) = _classify_target(
+            target,
+            pending,
+            release_sha=release_sha,
+            held=held,
+            deployed_unknown=(
+                commits_unknown
+                or not running_ref
+                or provenance == "unknown"
+                or ancestry_unknown
+            ),
+            provenance_gap=bool(malformed) or extra_unknown,
+            has_unreviewed=bool(running_extra or release_extra),
         )
         gates = {g for c in pending for g in (c.get("gates") or [])}
         ages = [
@@ -173,14 +214,9 @@ def build_report(  # noqa: C901, PLR0913, PLR0915 -- one entry per target, helpe
             "assessment_fingerprint": fingerprint,
             "previous_assessment_valid": prev_fp is not None
             and prev_fp == fingerprint
-            and not (commits_unknown or ancestry_unknown or extra_unknown),
+            and not provenance_unknown,
             "previous_assessment_stale": prev_fp is not None
-            and (
-                commits_unknown
-                or ancestry_unknown
-                or extra_unknown
-                or prev_fp != fingerprint
-            ),
+            and (provenance_unknown or prev_fp != fingerprint),
             "deploy_triggered": False,
         }
         out_targets.append(entry)

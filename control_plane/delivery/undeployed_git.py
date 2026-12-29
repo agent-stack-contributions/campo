@@ -77,6 +77,9 @@ def collect_commits(repo: Path, branch: str) -> list[dict[str, Any]] | None:  # 
     the branch (its author date may be far older); direct commits fall
     back to their own committer date.
     """
+    branch_sha = _resolve_commit(repo, branch)
+    if not branch_sha:
+        return None
     merges_out = _git(
         repo,
         "log",
@@ -84,7 +87,9 @@ def collect_commits(repo: Path, branch: str) -> list[dict[str, Any]] | None:  # 
         "--merges",
         "--format=MERGE%x09%H%x09%P%x09%cd",
         "--date=iso-strict",
-        branch,
+        "--end-of-options",
+        branch_sha,
+        "--",
     )
     if merges_out is None:
         return None
@@ -106,7 +111,9 @@ def collect_commits(repo: Path, branch: str) -> list[dict[str, Any]] | None:  # 
         "--format=COMMIT%x09%H%x09%an%x09%cd",
         "--date=iso-strict",
         "--name-only",
-        branch,
+        "--end-of-options",
+        branch_sha,
+        "--",
     )
     if out is None:
         return None
@@ -126,7 +133,14 @@ def collect_commits(repo: Path, branch: str) -> list[dict[str, Any]] | None:  # 
             current["paths"].append(line.strip())
     merge_date: dict[str, str] = {}
     for first_parent, second_parent, cdate in merges:
-        introduced = _git(repo, "rev-list", second_parent, f"^{first_parent}")
+        introduced = _git(
+            repo,
+            "rev-list",
+            "--end-of-options",
+            second_parent,
+            f"^{first_parent}",
+            "--",
+        )
         if introduced is None:
             return None
         for sha in introduced.split():
@@ -139,23 +153,36 @@ def collect_commits(repo: Path, branch: str) -> list[dict[str, Any]] | None:  # 
     return commits
 
 
+def _resolve_commit(repo: Path, ref: str) -> str:
+    """Resolve ``ref`` to a commit SHA without allowing leading-dash git flags."""
+    if not ref or ref.startswith("-"):
+        return ""
+    sha = _git(repo, "rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}")
+    return sha.strip() if sha is not None else ""
+
+
 def _extra_vs_branch(repo: Path, sha: str, branch: str) -> list[str] | None:
     """Commits in ``sha`` that are not on ``branch`` (unreviewed), or None
     when ancestry cannot be determined."""
     if not sha or not branch:
         return []
-    out = _git(repo, "rev-list", sha, f"^{branch}")
+    if sha.startswith("-"):
+        return None
+    branch_sha = _resolve_commit(repo, branch)
+    if not branch_sha:
+        return None
+    out = _git(repo, "rev-list", "--end-of-options", sha, f"^{branch_sha}", "--")
     if out is None:
         return None
     return out.split()
 
 
 def _resolve_and_ancestors(repo: Path, ref: str) -> tuple[str, list[str] | None]:
-    sha = _git(repo, "rev-parse", "--verify", ref + "^{commit}")
-    if sha is None:
+    sha = _resolve_commit(repo, ref)
+    if not sha:
         return "", None
-    ancestors = _git(repo, "rev-list", sha.strip())
-    return sha.strip(), ancestors.split() if ancestors is not None else None
+    ancestors = _git(repo, "rev-list", "--end-of-options", sha, "--")
+    return sha, ancestors.split() if ancestors is not None else None
 
 
 def _parse_name_value(items: list[str]) -> dict[str, str]:
@@ -183,9 +210,21 @@ def _build_cli_target(  # noqa: C901, PLR0912, PLR0913, PLR0915 -- one field per
     running_input = target_ref or str(
         overlay.get("running_sha") or overlay.get("running_ref") or ""
     )
+    if target_ref:
+        # CLI --target overrides any stale running ref or cached ancestry from targets-json.
+        for key in (
+            "running_ref",
+            "running_sha",
+            "deployed_shas",
+            "ancestors",
+            "running_extra_shas",
+        ):
+            entry.pop(key, None)
     if running_input:
         sha, ancestors = _resolve_and_ancestors(repo, running_input)
         if sha:
+            for key in ("running_ref", "ancestors", "deployed_shas"):
+                entry.pop(key, None)
             entry["running_sha"] = sha
             entry["provenance"] = (
                 overlay.get("provenance") if not target_ref else "known"
@@ -218,9 +257,21 @@ def _build_cli_target(  # noqa: C901, PLR0912, PLR0913, PLR0915 -- one field per
     release_input = release_ref or str(
         overlay.get("release_sha") or overlay.get("release_ref") or ""
     )
+    if release_ref:
+        # CLI --release overrides any stale release ref or cached ancestry from targets-json.
+        for key in (
+            "release_ref",
+            "release_sha",
+            "release_deployed_shas",
+            "release_ancestors",
+            "release_extra_shas",
+        ):
+            entry.pop(key, None)
     if release_input:
         sha, ancestors = _resolve_and_ancestors(repo, release_input)
         if sha:
+            for key in ("release_ref", "release_ancestors", "release_deployed_shas"):
+                entry.pop(key, None)
             entry["release_sha"] = sha
             if ancestors is not None:
                 entry["release_deployed_shas"] = ancestors

@@ -9,6 +9,7 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 from control_plane.delivery.undeployed_build import build_report, render_report
 from control_plane.delivery.undeployed_git import (
@@ -19,7 +20,23 @@ from control_plane.delivery.undeployed_git import (
 from control_plane.delivery.undeployed_report import _previous_map
 
 
-def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0912 -- CLI wiring only, collection helpers above
+def _load_overlay_list(path: Path, required_key: str) -> dict[str, dict[str, Any]]:
+    """Load a JSON list of overlay dicts, rejecting malformed or keyless entries."""
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, list):
+        raise ValueError(f"{path} must contain a JSON list")
+    out: dict[str, dict[str, Any]] = {}
+    for index, entry in enumerate(raw):
+        if not isinstance(entry, dict):
+            raise ValueError(f"{path}[{index}] must be a JSON object")
+        value = entry.get(required_key)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"{path}[{index}] is missing required {required_key!r}")
+        out[value.strip()] = entry
+    return out
+
+
+def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", type=Path, default=Path("."))
     parser.add_argument("--branch", default="main")
@@ -49,15 +66,25 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0912 -- CLI wi
     )
     parser.add_argument("--previous-assessment-json", type=Path)
     parser.add_argument("--format", choices=("text", "json"), default="text")
-    args = parser.parse_args(argv)
-    warnings, overlay_targets, overlay_commits = [], {}, {}
-    if args.targets_json:
-        for entry in json.loads(args.targets_json.read_text()):
-            overlay_targets[str(entry.get("name") or "")] = entry
-    if args.commits_json:
-        for entry in json.loads(args.commits_json.read_text()):
-            if entry.get("sha"):
-                overlay_commits[str(entry["sha"])] = entry
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0912 -- CLI wiring only, collection helpers above
+    args = _build_parser().parse_args(argv)
+    warnings: list[str] = []
+    overlay_targets: dict[str, dict[str, Any]] = {}
+    overlay_commits: dict[str, dict[str, Any]] = {}
+    for label, path, key_name, dest in (
+        ("targets", args.targets_json, "name", overlay_targets),
+        ("commits", args.commits_json, "sha", overlay_commits),
+    ):
+        if not path:
+            continue
+        try:
+            dest.update(_load_overlay_list(path, key_name))
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
+            print(f"error: cannot use {label} overlay: {exc}", file=sys.stderr)
+            return 2
     commits = collect_commits(args.repo, args.branch)
     commits_unknown = commits is None
     if commits is None:
