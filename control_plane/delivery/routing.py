@@ -48,13 +48,14 @@ def wake_pending(
             return "deferred" if board.is_busy(primary, target.busy_issues) else "open"
         from control_plane.delivery import review_tasks
 
-        reopen_note = review_tasks.pending_reopen_note(reviews, task.head, agent)
+        reopen_note, reopen_key = review_tasks.pending_reopen(reviews, task.head, agent)
         action, _ = board.provide_requested(
             paperclip,
             target,
             task,
             agent,
             reopen_note=reopen_note,
+            reopen_key=reopen_key,
             busy=target.busy_issues,
         )
         return action

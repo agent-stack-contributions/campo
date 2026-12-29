@@ -111,3 +111,94 @@ def test_checklist_and_pending_reopen_note_mention_approved_event() -> None:
     assert '"event": "APPROVED"' in review_tasks.REVIEW_CHECKLIST
     assert callable(routing.wake_pending)
     assert review_tasks.pending_reopen_note([], HEAD, AGENT) == ""
+
+
+def test_generic_then_draft_and_updated_draft_reopens_post_each_guidance() -> None:
+    paperclip = Paperclip()
+    pr_row = pull(244, HEAD)
+    statuses = [_status(states.CHECK, "success", 1)]
+
+    # Open and close with no draft -> generic reopen comment uses static stamp.
+    assert reconcile.reconcile(
+        FakeGitProvider([pr_row], [], statuses), paperclip, TARGET, now=NOW
+    ) == {f"PR-244@{HEAD}": "open"}
+    review_issue = next(
+        row
+        for row in paperclip.issues.values()
+        if row["title"].startswith("Review PR #244")
+    )
+    review_issue["status"] = "done"
+    assert reconcile.reconcile(
+        FakeGitProvider([pr_row], [], statuses), paperclip, TARGET, now=NOW
+    ) == {f"PR-244@{HEAD}": "reopened"}
+    comments = paperclip.comments[review_issue["id"]]
+    assert len(comments) == 1
+    assert "still needs work" in comments[0]
+
+    # New PENDING draft 1296 must not be dropped by the generic reopen stamp.
+    review_issue["status"] = "done"
+    draft_1296 = [_review(1296, "PENDING", f"pc-{AGENT.replace('-', '')}", HEAD)]
+    assert reconcile.reconcile(
+        FakeGitProvider([pr_row], draft_1296, statuses), paperclip, TARGET, now=NOW
+    ) == {f"PR-244@{HEAD}": "reopened"}
+    comments = paperclip.comments[review_issue["id"]]
+    assert len(comments) == 2
+    assert "1296" in comments[1]
+    assert "APPROVED" in comments[1]
+
+    # Same draft 1296 stays deduplicated on subsequent reopen.
+    review_issue["status"] = "done"
+    assert reconcile.reconcile(
+        FakeGitProvider([pr_row], draft_1296, statuses), paperclip, TARGET, now=NOW
+    ) == {f"PR-244@{HEAD}": "reopened"}
+    assert len(paperclip.comments[review_issue["id"]]) == 2
+
+    # Newer PENDING draft 1305 posts fresh guidance under its own stamp.
+    review_issue["status"] = "done"
+    draft_1305 = [
+        *draft_1296,
+        _review(1305, "PENDING", f"pc-{AGENT.replace('-', '')}", HEAD),
+    ]
+    assert reconcile.reconcile(
+        FakeGitProvider([pr_row], draft_1305, statuses), paperclip, TARGET, now=NOW
+    ) == {f"PR-244@{HEAD}": "reopened"}
+    comments = paperclip.comments[review_issue["id"]]
+    assert len(comments) == 3
+    assert "1305" in comments[2]
+    assert "APPROVED" in comments[2]
+
+
+def test_reconcile_wakes_pending_requested_reviewer_with_draft_guidance() -> None:
+    paperclip = Paperclip()
+    agent_login = f"pc-{AGENT.replace('-', '')}"
+    other_login = f"pc-{OTHER.replace('-', '')}"
+    pr_row = pull(
+        245,
+        HEAD,
+        user={"login": "human"},
+        requested_reviewers=[{"login": agent_login}],
+    )
+    reviews = [
+        _review(100, "APPROVED", other_login, HEAD),
+        _review(1296, "PENDING", agent_login, HEAD),
+    ]
+    statuses = [_status(states.CHECK, "success", 1)]
+    git = FakeGitProvider([pr_row], reviews, statuses)
+
+    first = reconcile.reconcile(git, paperclip, TARGET, now=NOW)
+    assert first == {f"PR-245@{HEAD}": "open"}
+    req_issue = next(
+        row
+        for row in paperclip.issues.values()
+        if row["title"].startswith("Review PR #245")
+    )
+    assert req_issue["assigneeAgentId"] == AGENT
+    assert "review request is still open" in req_issue["description"]
+
+    req_issue["status"] = "done"
+    second = reconcile.reconcile(git, paperclip, TARGET, now=NOW)
+    assert second == {f"PR-245@{HEAD}": "reopened"}
+    comments = paperclip.comments[req_issue["id"]]
+    assert any(
+        "1296" in body and "PENDING" in body and "APPROVED" in body for body in comments
+    )

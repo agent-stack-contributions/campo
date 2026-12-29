@@ -126,13 +126,16 @@ def _review(
     """Open the head's review task for an available pool member, or wait for one."""
     choice = routing.choose(task.pull, target.roster)
     if choice.agent:
-        reopen_note = review_tasks.pending_reopen_note(reviews, task.head, choice.agent)
+        reopen_note, reopen_key = review_tasks.pending_reopen(
+            reviews, task.head, choice.agent
+        )
         action, _ = board.provide(
             paperclip,
             target,
             task,
             choice.agent,
             reopen_note=reopen_note,
+            reopen_key=reopen_key,
             busy=target.busy_issues,
         )
         return action

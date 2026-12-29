@@ -41,22 +41,32 @@ REVIEW_CHECKLIST = (
 )
 
 
-def pending_reopen_note(
+def pending_reopen(
     reviews: list[dict[str, Any]] | tuple[dict[str, Any], ...],
     head: str,
     assignee: str,
-) -> str:
-    """Build explicit reopen guidance when the reviewer left a PENDING draft."""
+) -> tuple[str, str]:
+    """Return reopen note and per-draft stamp key when a PENDING draft exists."""
     review_id = states.pending_draft_review_id(list(reviews), head, assignee)
     if not review_id:
-        return ""
-    return (
+        return "", ""
+    note = (
         f"Reopened: your Forgejo review `{review_id}` on `{head}` is still an "
         "unsubmitted `PENDING` draft. Submit it with "
         f"`POST .../reviews/{review_id}` and "
         '`{"event": "APPROVED", "body": "..."}` (or `"REQUEST_CHANGES"`, '
         'not `"APPROVE"`), or delete the draft before posting a submitted review.'
     )
+    return note, f"reopened-draft-{review_id}"
+
+
+def pending_reopen_note(
+    reviews: list[dict[str, Any]] | tuple[dict[str, Any], ...],
+    head: str,
+    assignee: str,
+) -> str:
+    """Build explicit reopen guidance when the reviewer left a PENDING draft."""
+    return pending_reopen(reviews, head, assignee)[0]
 
 
 def create_issue(api: Call, target: Any, payload: dict[str, Any]) -> dict[str, Any]:
