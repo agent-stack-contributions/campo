@@ -1,5 +1,6 @@
 """Prepare an upgrade without giving the work VM Internet access."""
 
+import hashlib
 import subprocess
 from pathlib import Path
 from shutil import rmtree
@@ -77,6 +78,35 @@ def prepare_update(
         lab.boot(old)
 
 
+def prepare_dependencies(
+    builder: SandboxVM, revision: str, archive: Path, root: Path, argv: list[str]
+) -> None:
+    # The builder is deleted after every upgrade. Keep the small collection
+    # archives on the host even when unrelated image pins change.
+    pins = command(["git", "show", f"{revision}:requirements.yml"], capture=True)
+    key = hashlib.sha256(pins).hexdigest()
+    local = archive.parent / f"collections-{key}.tar"
+    cache = f"{GUEST}/collection-archives"
+    remote = f"{cache}/{key}"
+    if local.is_file():
+        builder.guest("mkdir", "-p", remote, data=b"")
+        try:
+            builder.guest("tar", "-xf", "-", "-C", remote, data=local.read_bytes())
+        except subprocess.CalledProcessError:
+            builder.guest("rm", "-rf", cache, data=b"")
+    builder.guest(*argv, data=b"")
+    # Older target releases do not create this directory.
+    if (
+        b"collection-archives"
+        in builder.guest("ls", "-A", GUEST, capture=True).splitlines()
+    ):
+        saved = root / "collections.tar"
+        saved.write_bytes(
+            builder.guest("tar", "-cf", "-", "-C", remote, ".", capture=True)
+        )
+        saved.replace(local)
+
+
 def build_bundle(lab: "Sandbox", revision: str, archive: Path) -> None:
     root = Path(mkdtemp(prefix="build-", dir=lab.state.parent))
     builder = SandboxVM(lab.lima, root, "builder", lima_home=root / "vm")
@@ -110,7 +140,7 @@ def build_bundle(lab: "Sandbox", revision: str, archive: Path) -> None:
         argv = entrypoint(source, "cache")
         # Older target releases ignore this setting and build as before.
         argv.insert(1, f"CAMPO_IMAGE_SOURCE={lab.image_source}")
-        builder.guest(*argv, data=b"")
+        prepare_dependencies(builder, revision, archive, root, argv)
         builder.guest(*entrypoint(source, "bundle", remote_archive), data=b"")
         with temporary.open("wb") as output:
             command(

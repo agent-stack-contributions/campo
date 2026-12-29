@@ -288,6 +288,7 @@ def test_upgrade_builder_receives_resolved_image_source(tmp_path, monkeypatch, s
     )
     builder = Mock(name="builder", lima="limactl", lima_home=tmp_path / "lima")
     builder.name = "campo-builder"
+    builder.guest.return_value = b""
     monkeypatch.setattr(upgrade, "SandboxVM", lambda *_a, **_k: builder)
     monkeypatch.setattr(upgrade, "lima_config", Mock(return_value="vmType: qemu\n"))
     monkeypatch.setattr(upgrade, "command", Mock(return_value=b"tar-bytes"))
@@ -379,6 +380,7 @@ def _setup_builder_mock(tmp_path, monkeypatch):
     )
     builder = Mock(name="builder", lima="limactl", lima_home=build_root / "vm")
     builder.name = "campo-builder"
+    builder.guest.return_value = b""
     builder.instance_status.return_value = "Running"
 
     def run_side_effect(*args, **_kwargs):
@@ -416,3 +418,19 @@ def test_upgrade_builder_cleanup_powers_off_after_failure(tmp_path, monkeypatch)
     assert builder.poweroff.call_count == 2
     assert ("delete", builder.name) in [c.args for c in builder.run.call_args_list]
     assert not build_root.exists()
+
+
+def test_upgrade_reuses_collections_across_disposable_builders(tmp_path, monkeypatch):
+    lab, builder, _ = _setup_builder_mock(tmp_path, monkeypatch)
+    builder.guest.side_effect = lambda *args, **kwargs: (
+        b"collection-archives\n" if args[0] == "ls" else b"collection tar"
+    )
+    upgrade.build_bundle(lab, "a" * 40, tmp_path / "first.tar")
+    lab, builder, _ = _setup_builder_mock(tmp_path, monkeypatch)
+    upgrade.build_bundle(lab, "b" * 40, tmp_path / "second.tar")
+    calls = builder.guest.call_args_list
+    restore = next(
+        i for i, c in enumerate(calls) if c.kwargs.get("data") == b"collection tar"
+    )
+    assert calls[restore].args[:2] == ("tar", "-xf")
+    assert restore < next(i for i, c in enumerate(calls) if "cache" in c.args)

@@ -18,6 +18,7 @@ from control_plane.sandbox import (
     compute,
     experiments,
     guest_network,
+    install_collections,
     install_hermes,
     install_inventory,
     install_progress,
@@ -89,11 +90,13 @@ ORPHAN_DISK = (
 POLICY_NAMES = {actions.FILE, approvals.FILE, INTERNET_MARKER, OFFLINE_MARKER}
 
 
-def run(*argv: str, capture: bool = False, data: str | None = None) -> str:
+def run(
+    *argv: str, capture: bool = False, data: str | None = None, cwd: Path | None = None
+) -> str:
     return (
         subprocess.run(  # noqa: S603 -- fixed tool arguments in the Lima guest
             argv,
-            cwd=ROOT,
+            cwd=cwd or ROOT,
             input=data,
             text=True,
             capture_output=capture,
@@ -130,13 +133,7 @@ def prepare_guest(*, cached: bool = False) -> None:
         return
     run("python3", "-m", "venv", str(venv))
     run(str(venv / "bin/pip"), "install", "--require-hashes", "-r", "requirements.lock")
-    run(
-        str(venv / "bin/ansible-galaxy"),
-        "collection",
-        "install",
-        "-r",
-        "requirements.yml",
-    )
+    install_collections.install_collections(str(venv / "bin/ansible-galaxy"))
 
 
 def require_guest() -> None:
