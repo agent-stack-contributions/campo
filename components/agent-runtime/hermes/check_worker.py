@@ -9,10 +9,21 @@ import subprocess
 import sys
 from pathlib import Path
 
-# Run inside the worker. Isolate Hermes output from the operator report: even
-# startup warnings can contain expanded server arguments or child stderr.
+# Calls Hermes's private _load_mcp_config and register_mcp_servers rather
+# than `hermes mcp test` (checks only one server) or `hermes doctor --live`
+# (calls tool backends and spends model quota). Retest this private interface
+# whenever upgrading Hermes.
+# Run inside the worker and isolate Hermes output from the JSON report:
+# duplicate fd 1 for JSON output and redirect stdout and fd 1 to stderr before
+# importing Hermes so startup messages or child logs cannot corrupt json.loads.
 DISCOVER = """
 import json
+import os
+import sys
+
+_out_fd = os.dup(1)
+os.dup2(2, 1)
+sys.stdout = sys.stderr
 from tools.mcp_tool_config import _load_mcp_config
 from tools.mcp_tool_discovery import register_mcp_servers
 
@@ -20,7 +31,10 @@ servers = _load_mcp_config()
 # A cached schema does not prove that the launcher works in this profile.
 for config in servers.values():
     config['lazy'] = False
-print(json.dumps(register_mcp_servers(servers)))
+_payload = json.dumps(register_mcp_servers(servers)) + "\\n"
+with os.fdopen(_out_fd, "w", encoding="utf-8") as _out:
+    _out.write(_payload)
+    _out.flush()
 """
 
 
@@ -42,9 +56,17 @@ def policy(path: Path, role: str) -> tuple[set[str], set[str]]:
     return set(required), set(optional)
 
 
+def _api_server_port() -> int:
+    raw = os.environ.get("API_SERVER_PORT", "")
+    port = int(raw)
+    if not 1 <= port <= 65535:
+        raise ValueError("API_SERVER_PORT out of range")
+    return port
+
+
 def listening() -> bool:
     try:
-        port = int(os.environ["API_SERVER_PORT"])
+        port = _api_server_port()
         host = os.environ.get("API_SERVER_HOST", "127.0.0.1")
         host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host)  # noqa: S104 -- map wildcard to loopback, never bind it
         # A local connect should take milliseconds. After three seconds report
@@ -83,6 +105,11 @@ def check(path: Path, role: str) -> int:
         required, optional = policy(path, role)
     except (OSError, KeyError, TypeError, ValueError):
         print("Invalid or missing role policy. Migration not ready.")
+        return 2
+    try:
+        _api_server_port()
+    except ValueError:
+        print("Invalid or missing API_SERVER_PORT. Migration not ready.")
         return 2
     up = listening()
     print("Gateway listener:", "up" if up else "down")

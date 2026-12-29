@@ -31,6 +31,7 @@ def policy(tmp_path, monkeypatch):
         )
     )
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("API_SERVER_PORT", "8642")
     monkeypatch.setattr(worker, "listening", lambda: True)
     return path
 
@@ -165,3 +166,43 @@ def test_discovery_child(tmp_path, monkeypatch):
         f"import sys; sys.path.insert(0, {str(tmp_path)!r})\n" + worker.DISCOVER,
     )
     assert worker.discover() == ({"mcp__docs__read"}, False)
+
+
+def test_discovery_child_redirects_noisy_stdout_to_stderr(tmp_path, monkeypatch):
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    (tools / "__init__.py").touch()
+    (tools / "mcp_tool_config.py").write_text(
+        "import os\n"
+        'print("noisy python stdout")\n'
+        'os.write(1, b"noisy fd1 stdout\\n")\n'
+        'def _load_mcp_config(): return {"docs": {"lazy": True}}\n'
+    )
+    (tools / "mcp_tool_discovery.py").write_text(
+        "def register_mcp_servers(servers):\n"
+        '    print("noisy discovery log")\n'
+        '    return ["mcp__docs__read"]\n'
+    )
+    monkeypatch.setattr(
+        worker,
+        "DISCOVER",
+        f"import sys; sys.path.insert(0, {str(tmp_path)!r})\n" + worker.DISCOVER,
+    )
+    assert worker.discover() == ({"mcp__docs__read"}, False)
+
+
+@pytest.mark.parametrize("bad_port", [None, "", "abc", "0", "65536"])
+def test_invalid_or_missing_api_server_port_exits_2(
+    policy, monkeypatch, capsys, bad_port
+):
+    if bad_port is None:
+        monkeypatch.delenv("API_SERVER_PORT", raising=False)
+    else:
+        monkeypatch.setenv("API_SERVER_PORT", bad_port)
+    monkeypatch.setattr(
+        worker,
+        "discover",
+        lambda: pytest.fail("discover must not run with invalid API_SERVER_PORT"),
+    )
+    assert worker.check(policy, "reader") == 2
+    assert "API_SERVER_PORT" in capsys.readouterr().out
