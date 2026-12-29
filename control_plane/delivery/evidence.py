@@ -61,6 +61,7 @@ VERIFY = "verify"
 # Whether the reviewer can open a reference: YES, NO, UNKNOWN (from the Forgejo
 # module) or MISSING.
 MISSING = "missing"
+FORBIDDEN: Any = object()
 
 # What a reference may need that the offline sandbox doesn't have. The sandbox has
 # no Docker daemon, no VM tools such as `limactl`, no real host and no internet.
@@ -142,6 +143,12 @@ class Report:
         }
 
 
+def _require_ref(raw: Any) -> str:
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError("Each evidence reference must be a non-empty string.")
+    return raw.strip()
+
+
 def evidence_from(data: Any) -> list[Evidence]:
     """Read evidence from a JSON list, or an object with an `evidence` list.
 
@@ -154,10 +161,11 @@ def evidence_from(data: Any) -> list[Evidence]:
     found = []
     for item in items:
         if isinstance(item, str):
-            found.append(Evidence(item.strip()))
+            found.append(Evidence(_require_ref(item)))
             continue
-        if not isinstance(item, dict) or not str(item.get("ref", "")).strip():
-            raise ValueError("Each evidence item needs a `ref`.")
+        if not isinstance(item, dict):
+            raise ValueError("Each evidence item must be a string or object.")
+        ref = _require_ref(item.get("ref"))
         raw_needs = item.get("needs", [])
         if not isinstance(raw_needs, list) or not all(
             isinstance(need, str) for need in raw_needs
@@ -169,8 +177,14 @@ def evidence_from(data: Any) -> list[Evidence]:
             raise ValueError(
                 f"Unknown `needs` {unknown_needs}; use {sorted(HOST_NEEDS)}."
             )
-        owner = str(item.get("owner", ""))
-        found.append(Evidence(str(item["ref"]).strip(), owner, needs))
+        raw_owner = item.get("owner")
+        if raw_owner is None:
+            owner = ""
+        elif not isinstance(raw_owner, str):
+            raise ValueError("`owner` must be a string.")
+        else:
+            owner = raw_owner.strip()
+        found.append(Evidence(ref, owner, needs))
     return found
 
 
@@ -180,11 +194,15 @@ def forgejo_login(agent_id: str) -> str:
 
 
 def _get(call: Paperclip, path: str) -> Any:
-    """GET a Paperclip path: the body, None when not found, `ERROR` otherwise."""
+    """GET a Paperclip path: body, None on 404, `FORBIDDEN` on 403, else `ERROR`."""
     try:
         return call(path)
     except ClientError as error:
-        return None if error.status in (403, 404) else ERROR
+        if error.status == 404:
+            return None
+        if error.status == 403:
+            return FORBIDDEN
+        return ERROR
 
 
 def _forgejo_owner(data: dict[str, Any]) -> str:
@@ -245,7 +263,13 @@ class Checker:
             return UNKNOWN, "", "not a Paperclip reference this check knows"
         issue = _get(self.paperclip, f"/api/issues/{quote(match['issue'], safe='')}")
         if issue is None:
-            return MISSING, "", "the issue doesn't exist or the lead can't see it"
+            return MISSING, "", "the issue doesn't exist"
+        if issue is FORBIDDEN:
+            return (
+                UNKNOWN,
+                "",
+                "the lead's Paperclip key can't see this issue (HTTP 403)",
+            )
         if issue is ERROR:
             return UNKNOWN, "", "Paperclip didn't answer"
         owner = str(issue.get("assigneeAgentId") or issue.get("assigneeUserId") or "")
@@ -257,6 +281,12 @@ class Checker:
             item = _get(self.paperclip, path)
             if item is None:
                 return MISSING, owner, f"no such {match['kind'][:-1]} on the issue"
+            if item is FORBIDDEN:
+                return (
+                    UNKNOWN,
+                    owner,
+                    f"the lead's Paperclip key can't see this {match['kind'][:-1]} (HTTP 403)",
+                )
             if item is ERROR:
                 return UNKNOWN, owner, "Paperclip didn't answer"
             owner = str(
@@ -276,13 +306,16 @@ class Checker:
         at = _FORGEJO_AT.match(rest)
         if pull:
             repo = pull["repo"]
+            unit = "repo.pulls"
             path = f"/repos/{repo}/pulls/{pull['number']}"
         elif at and at["path"]:
             repo = at["repo"]
+            unit = "repo.code"
             ref = quote(at["ref"], safe="")
             path = f"/repos/{repo}/contents/{quote(at['path'])}?ref={ref}"
         elif at:
             repo = at["repo"]
+            unit = "repo.code"
             path = f"/repos/{repo}/git/commits/{quote(at['ref'], safe='')}"
         else:
             return UNKNOWN, "", "not a Forgejo reference this check knows"
@@ -291,7 +324,7 @@ class Checker:
             return MISSING, "", "it doesn't exist or the lead can't see it"
         if found is ERROR:
             return UNKNOWN, "", "Forgejo didn't answer"
-        readable, reason = self.forgejo.access(repo)
+        readable, reason = self.forgejo.access(repo, unit=unit)
         owner = _forgejo_owner(found) if isinstance(found, dict) else ""
         return readable, owner, reason
 
@@ -377,8 +410,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--format", choices=("markdown", "json"), default="markdown")
     args = parser.parse_args(argv)
-    items = [Evidence(ref.strip()) for ref in args.ref]
     try:
+        items = [Evidence(_require_ref(ref)) for ref in args.ref]
         if args.evidence:
             items += evidence_from(json.loads(Path(args.evidence).read_text()))
         if not items:

@@ -187,7 +187,12 @@ FORBIDDEN = (403, {"message": "Only admins can query all permissions"})
 
 
 def test_forgejo_read_permission_makes_every_object_kind_readable():
-    forgejo = forge({PERMISSION: (200, {"permission": "read"})})
+    forgejo = forge(
+        {
+            PERMISSION: (200, {"permission": "read"}),
+            f"collaborators/{LOGIN}": (204, None),
+        }
+    )
     for ref in (f"forgejo:{REPO}#7", f"forgejo:{REPO}@abc123"):
         row = one(ref, forgejo=forgejo)
         assert (row.readable, row.owner) == (YES, "pc-owner")
@@ -210,8 +215,16 @@ def test_a_public_repository_is_readable_without_a_permission_lookup():
 
 def test_team_membership_is_used_when_the_permission_lookup_is_forbidden():
     teams = [
-        {"id": 2, "permission": "write", "units_map": {"repo.code": "write"}},
-        {"id": 4, "permission": "read", "units_map": {"repo.code": "read"}},
+        {
+            "id": 2,
+            "permission": "write",
+            "units_map": {"repo.code": "write", "repo.pulls": "write"},
+        },
+        {
+            "id": 4,
+            "permission": "read",
+            "units_map": {"repo.code": "read", "repo.pulls": "read"},
+        },
     ]
     forgejo = forge(
         {
@@ -226,7 +239,13 @@ def test_team_membership_is_used_when_the_permission_lookup_is_forbidden():
 
 def test_a_lead_without_admin_view_gets_unknown_not_yes():
     """What a normal lead token sees on the reference Forgejo: 403 everywhere."""
-    teams = [{"id": 4, "permission": "read", "units_map": {"repo.code": "read"}}]
+    teams = [
+        {
+            "id": 4,
+            "permission": "read",
+            "units_map": {"repo.code": "read", "repo.pulls": "read"},
+        }
+    ]
     forgejo = forge(
         {
             PERMISSION: FORBIDDEN,
@@ -239,8 +258,15 @@ def test_a_lead_without_admin_view_gets_unknown_not_yes():
     assert "can't see" in row.reason
 
 
-def test_no_team_and_no_collaborator_means_no_access():
-    teams = [{"id": 4, "permission": "read", "units_map": {"repo.code": "read"}}]
+def test_forbidden_permission_with_404_team_check_is_unknown():
+    """Real Forgejo returns 404 (not 403) on team membership to plain collaborators."""
+    teams = [
+        {
+            "id": 4,
+            "permission": "read",
+            "units_map": {"repo.code": "read", "repo.pulls": "read"},
+        }
+    ]
     forgejo = forge(
         {
             PERMISSION: FORBIDDEN,
@@ -249,7 +275,7 @@ def test_no_team_and_no_collaborator_means_no_access():
             f"collaborators/{LOGIN}": (404, None),
         }
     )
-    assert one(f"forgejo:{REPO}#7", forgejo=forgejo).readable == NO
+    assert one(f"forgejo:{REPO}#7", forgejo=forgejo).readable == UNKNOWN
 
 
 def test_an_internal_repository_is_not_treated_as_public():
@@ -263,13 +289,15 @@ def test_without_a_forgejo_token_forgejo_rows_are_unknown():
     assert one(f"forgejo:{REPO}#7").readable == UNKNOWN
 
 
-def test_access_is_looked_up_once_per_repository():
+def test_access_is_looked_up_once_per_repository_and_unit():
     forgejo = forge({PERMISSION: (200, {"permission": "read"})})
     check = checker(forgejo=forgejo)
     check.row(evidence.Evidence(f"forgejo:{REPO}#7"))
+    check.row(evidence.Evidence(f"forgejo:{REPO}#8"))
     check.row(evidence.Evidence(f"forgejo:{REPO}@abc123"))
+    check.row(evidence.Evidence(f"forgejo:{REPO}@abc123:README.md"))
     lookups = [call for call in forgejo.calls if call[1].endswith("/permission")]
-    assert len(lookups) == 1
+    assert len(lookups) == 2
 
 
 BASELINE = "paperclip:CAM-10/documents/packet"
@@ -411,3 +439,47 @@ def test_main_verify_with_forgejo_refs_names_the_missing_url_or_token(
     # Design mode keeps the row `unknown` and sends the request.
     assert evidence.main([*argv, "--mode", "design"]) == 0
     assert "| unknown |" in capsys.readouterr().out
+
+
+def test_team_units_map_never_falls_back_and_checks_pulls_separately():
+    teams = [
+        {"id": 1, "permission": "read", "units_map": {"repo.code": "read"}},
+        {"id": 2, "permission": "read", "units_map": {"repo.pulls": "read"}},
+    ]
+    base = {
+        PERMISSION: (200, {"permission": "read"}),
+        f"collaborators/{LOGIN}": (404, None),
+        "teams": (200, teams),
+    }
+    only_code = forge(
+        {
+            **base,
+            f"/teams/1/members/{LOGIN}": (204, {}),
+            f"/teams/2/members/{LOGIN}": (404, None),
+        }
+    )
+    res_code = evidence.check(
+        checker(forgejo=only_code),
+        "verify",
+        [
+            evidence.Evidence(f"forgejo:{REPO}@abc123"),
+            evidence.Evidence(f"forgejo:{REPO}#7"),
+        ],
+    )
+    assert [r.readable for r in res_code.rows] == [YES, NO]
+    only_pulls = forge(
+        {
+            **base,
+            f"/teams/1/members/{LOGIN}": (404, None),
+            f"/teams/2/members/{LOGIN}": (204, {}),
+        }
+    )
+    res_pulls = evidence.check(
+        checker(forgejo=only_pulls),
+        "verify",
+        [
+            evidence.Evidence(f"forgejo:{REPO}@abc123"),
+            evidence.Evidence(f"forgejo:{REPO}#7"),
+        ],
+    )
+    assert [r.readable for r in res_pulls.rows] == [NO, YES]

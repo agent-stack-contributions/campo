@@ -1,10 +1,16 @@
 """Paperclip rows of the evidence check follow the reviewer's own read scope."""
 
+import subprocess
+import sys
+from pathlib import Path
 from typing import Any
+
+import pytest
 
 from control_plane.delivery import evidence, evidence_paperclip
 from control_plane.delivery.evidence_forgejo import NO, UNKNOWN, YES
 from tests.test_delivery_evidence import (
+    BASELINE,
     COMPANY,
     OWNER,
     REVIEWER,
@@ -203,3 +209,83 @@ def test_a_hidden_membership_is_unknown_never_unreadable():
     row = checker(paperclip).row(evidence.Evidence("paperclip:CAM-20/comments/c1"))
     assert row.readable == UNKNOWN
     assert row.owner == OWNER
+
+
+def test_top_level_permissions_trust_boundary_and_missing_company_id():
+    top_boundary = agent(permissions={"trustBoundary": {"issueIds": ["task-id"]}})
+    assert evidence_paperclip.trust_of(top_boundary)[0] == "low_trust_review"
+    assert check_as(top_boundary, "paperclip:CAM-31", ASSIGNED).readable == NO
+    no_company = {**agent(), "companyId": ""}
+    row = check_as(no_company, "paperclip:CAM-10")
+    assert row.readable == UNKNOWN
+    assert "company" in row.reason
+
+
+def test_campo_delivery_cli_help_and_unknown_subcommand():
+    cli = str(Path(__file__).resolve().parent.parent / "campo")
+    ok = subprocess.run(  # noqa: S603 -- fixed interpreter and repo CLI
+        [sys.executable, cli, "delivery", "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert ok.returncode == 0
+    assert "evidence-check" in ok.stdout
+    bad = subprocess.run(  # noqa: S603 -- fixed interpreter and repo CLI
+        [sys.executable, cli, "delivery", "unknown"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert bad.returncode == 2
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["", "   ", {"ref": None}, {"ref": 123}, {"ref": "  "}, {"ref": "r", "owner": 123}],
+)
+def test_evidence_from_rejects_empty_and_non_string_fields(bad):
+    with pytest.raises(ValueError, match="must be a"):
+        evidence.evidence_from([bad])
+
+
+def test_null_owner_becomes_empty_and_empty_ref_flag_exits_two(monkeypatch, capsys):
+    assert evidence.evidence_from([{"ref": BASELINE, "owner": None}]) == [
+        evidence.Evidence(BASELINE, "", ())
+    ]
+    monkeypatch.setattr(evidence, "paperclip_from_env", FakePaperclip)
+    assert (
+        evidence.main(
+            [
+                "--reviewer",
+                REVIEWER,
+                "--task",
+                "CAM-10",
+                "--mode",
+                "verify",
+                "--ref",
+                "",
+            ]
+        )
+        == 2
+    )
+    assert "non-empty string" in capsys.readouterr().err
+
+
+def test_paperclip_403_reports_unknown_not_missing():
+    pc = FakePaperclip(
+        {
+            "/api/issues/CAM-99": 403,
+            "/api/issues/other-id/comments/c9": 403,
+            "/api/issues/other-id/documents/d9": 403,
+        }
+    )
+    c = evidence.Checker(paperclip=pc, forgejo=None, reviewer=REVIEWER, task="CAM-10")
+    refs = (
+        "paperclip:CAM-99",
+        "paperclip:CAM-20/comments/c9",
+        "paperclip:CAM-20/documents/d9",
+    )
+    rows = [c.row(evidence.Evidence(ref)) for ref in refs]
+    assert [r.readable for r in rows] == [UNKNOWN, UNKNOWN, UNKNOWN]
+    assert all("403" in r.reason and "doesn't exist" not in r.reason for r in rows)

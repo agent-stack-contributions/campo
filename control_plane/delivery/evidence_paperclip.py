@@ -48,8 +48,10 @@ def trust_of(agent: dict[str, Any]) -> tuple[str | None, dict[str, Any] | None]:
         return None, None
     policy = permissions.get("authorizationPolicy")
     policy = policy if isinstance(policy, dict) else {}
-    boundary = policy.get("trustBoundary")
-    boundary = boundary if isinstance(boundary, dict) else None
+    raw_boundary = policy.get("trustBoundary")
+    if not isinstance(raw_boundary, dict):
+        raw_boundary = permissions.get("trustBoundary")
+    boundary = raw_boundary if isinstance(raw_boundary, dict) else None
     presets = (
         permissions.get("trustPreset"),
         _review_preset(permissions),
@@ -90,15 +92,21 @@ def in_boundary(boundary: dict[str, Any] | None, issue: dict[str, Any]) -> bool 
         return None
     if boundary.get("companyId") and boundary["companyId"] != issue.get("companyId"):
         return False
-    issue_ids = boundary.get("issueIds") or []
-    project_ids = boundary.get("projectIds") or []
+    raw_issues = boundary.get("issueIds")
+    raw_projects = boundary.get("projectIds")
+    issue_ids = raw_issues if isinstance(raw_issues, list) else []
+    project_ids = raw_projects if isinstance(raw_projects, list) else []
     root = boundary.get("rootIssueId")
     if not (issue_ids or project_ids or root):
         return None
-    if issue.get("id") in issue_ids or issue.get("projectId") in project_ids:
+    issue_id = issue.get("id")
+    project_id = issue.get("projectId")
+    if (issue_id is not None and issue_id in issue_ids) or (
+        project_id is not None and project_id in project_ids
+    ):
         return True
     if root:
-        if root == issue.get("id") or root in _ids(issue, "ancestors"):
+        if root in (issue_id, _parent(issue)) or root in _ids(issue, "ancestors"):
             return True
         if not isinstance(issue.get("ancestors"), list):
             return None
@@ -107,13 +115,22 @@ def in_boundary(boundary: dict[str, Any] | None, issue: dict[str, Any]) -> bool 
 
 def linked(task: dict[str, Any], issue: dict[str, Any]) -> bool:
     """Whether the issue is the task's parent, a sibling or a blocker."""
-    issue_id = str(issue.get("id"))
+    raw_id = issue.get("id")
+    if not raw_id:
+        return False
+    issue_id = str(raw_id)
     parent = _parent(task)
     if parent and issue_id == parent:
         return True
     if parent and _parent(issue) == parent:
         return True
-    return issue_id in _ids(task, "blockedBy")
+    raw_blocked = task.get("blockedByIssueIds")
+    blocked_ids = (
+        {str(item) for item in raw_blocked if isinstance(item, str)}
+        if isinstance(raw_blocked, list)
+        else set()
+    )
+    return issue_id in (_ids(task, "blockedBy") | blocked_ids)
 
 
 @dataclass(frozen=True)
@@ -180,9 +197,8 @@ class ReviewerScope:
             return blocked
         # Sending the review assigns the review task to the reviewer.
         own = (
-            issue.get("id") == self.issue.get("id")
-            or issue.get("assigneeAgentId") == self.reviewer
-        )
+            bool(issue.get("id")) and issue.get("id") == self.issue.get("id")
+        ) or issue.get("assigneeAgentId") == self.reviewer
         if own:
             if self.trust is None:
                 return UNKNOWN, "the lead can't see the reviewer's trust preset"
@@ -215,7 +231,10 @@ class ReviewerScope:
         self, issue: dict[str, Any], name: str, packet: str
     ) -> tuple[str, str] | None:
         """Company, membership and trust boundary; None when none of them decides."""
-        if str(issue.get("companyId", "")) != self.company:
+        issue_company = str(issue.get("companyId") or "")
+        if not self.company or not issue_company:
+            return UNKNOWN, "the lead can't confirm the issue's company"
+        if issue_company != self.company:
             return NO, f"{name} is in another company; {packet}"
         if not self.membership:
             return UNKNOWN, "the lead can't see the reviewer's company membership"
