@@ -239,7 +239,7 @@ The adapter must enforce these rules:
   failure requiring operator intervention. Other results keep polling without another
   request. A stopped target requires manual inspection; once resolved, call
   `monitor.resolve(artifact, reason)` to clear the active slot while keeping the row so
-  the failed artifact still can't be replayed.
+  a late callback still can't replay the failed artifact.
 - In `observe`, return a `Reading` for that operation and start time in Unix seconds.
   Exclude users outside the exposed group. The timer waits a full window from
   confirmation. Sparse traffic or incomplete data can't pass. A failure stops expansion
