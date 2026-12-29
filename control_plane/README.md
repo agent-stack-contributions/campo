@@ -14,6 +14,9 @@ reporting.
   candidate selection, and ticket routing.
 - `intake/`: the host timer script that creates Paperclip tasks for approved GitHub
   issues only.
+- `deploy_access/`: asks a deployment system what the current workload identity may do
+  and deploys within that (`./campo deploy-access`; see
+  [deployment access](../docs/deploy-access.md)).
 - `delivery/`: pull-request delivery sync, reviewer pools, PR checklist validation, and
   opt-in autonomous merge.
 - `discussions/`: moderated multi-agent Zulip roundtable runner, swappable moderator
@@ -24,9 +27,9 @@ reporting.
 - `local_meter/`: local GPU metering gateway for inference cost attribution.
 - `clients/`: leaf HTTP, Paperclip, and Forgejo API clients.
 
-Shared capabilities (`advisory`, `catalog`, `common`, `delivery`, `git_access`,
-`git_provider`, `host`, `local_meter`, `routing`, and `clients`) stay independent of
-`sandbox/`, enforced by `.importlinter`.
+Shared capabilities (`advisory`, `catalog`, `common`, `delivery`, `deploy_access`,
+`git_access`, `git_provider`, `host`, `local_meter`, `routing`, and `clients`) stay
+independent of `sandbox/`, enforced by `.importlinter`.
 
 Some modules can reach the sandbox without the owner reading the change first (the
 inside-only list in `sandbox/update_protected.py`). No other module may import them.

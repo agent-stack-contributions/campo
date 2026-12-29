@@ -36,3 +36,6 @@ ShellCheck
 Prettier
 Syncthing
 PGlite
+Kubernetes
+[Kk]ubeconfig
+[Nn]amespaces?
