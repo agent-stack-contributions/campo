@@ -176,3 +176,52 @@ def test_boundaries_follow_provider_and_thread_across_phases() -> None:
     assert all("boundary" not in row for row in rows[:3])
     assert rows[3]["boundary"]["previousRunId"] == "1"
     assert rows[3]["boundary"]["status"] == "gap"
+
+
+@pytest.mark.parametrize("provider", ["codex", "claude"])
+@pytest.mark.parametrize("bad_value", [-1, True, "12", 1.5])
+@pytest.mark.parametrize("snapshot_key", ["nativeBefore", "nativeAfter"])
+def test_corrupt_native_counters_are_incomparable_and_keep_endpoint(
+    provider: str, bad_value: Any, snapshot_key: str
+) -> None:
+    first = wake(provider, 1, "execution")
+    corrupt = wake(provider, 2, "execution")
+    corrupt[snapshot_key]["counters"]["output_tokens"] = bad_value
+    after_corrupt = wake(provider, 3, "execution")
+    report = build_trace({"issue": {}, "runs": [first, corrupt, after_corrupt]})[
+        "accounting"
+    ]
+    row = report["runs"][1]
+    assert all(
+        row[field]["status"] == "incomparable"
+        for field in row
+        if field
+        in (
+            "uncached",
+            "cached",
+            "generated",
+            "reasoning",
+        )
+    )
+    assert row["generated"]["native"] is None
+    # Third wake must compare against run 1 (the last valid endpoint), not run 2.
+    third = report["runs"][2]
+    assert third["boundary"]["previousRunId"] == "1"
+    assert third["boundary"]["status"] == "gap"
+    assert report["phases"]["execution"]["generated"]["native"] == 24
+
+
+@pytest.mark.parametrize("bad_value", [-5, False, "bad", 2.5])
+def test_corrupt_gateway_counters_are_incomparable_and_excluded_from_totals(
+    bad_value: Any,
+) -> None:
+    first = wake("codex", 1, "execution")
+    bad = wake("codex", 2, "execution")
+    bad["gateway"]["output_tokens"] = bad_value
+    report = build_trace({"issue": {}, "runs": [first, bad]})["accounting"]
+    row = report["runs"][1]
+    for field in ("uncached", "cached", "generated", "reasoning"):
+        assert row[field]["status"] == "incomparable"
+        assert row[field]["gateway"] is None
+    assert report["phases"]["execution"]["generated"]["gateway"] == 12
+    assert report["phases"]["execution"]["uncached"]["gateway"] == 60

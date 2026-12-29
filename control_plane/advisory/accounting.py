@@ -10,6 +10,27 @@ TOKEN_KEYS = {
 }
 FIELDS = ("uncached", "cached", "generated", "reasoning")
 SOURCES = ("native", "gateway", "ledger")
+_SOURCE_KEYS: dict[str, tuple[str, ...]] = {
+    "claude": (
+        "input_tokens",
+        "cache_read_input_tokens",
+        "cache_creation_input_tokens",
+        "output_tokens",
+        "reasoning_tokens",
+    ),
+    "codex": (
+        "input_tokens",
+        "cached_input_tokens",
+        "output_tokens",
+        "reasoning_output_tokens",
+    ),
+    "gateway": (
+        "input_tokens",
+        "cache_read_tokens",
+        "output_tokens",
+        "reasoning_tokens",
+    ),
+}
 
 
 def _count(value: Any) -> int | None:
@@ -55,11 +76,35 @@ def _object(value: Any) -> Row:
     return value if isinstance(value, dict) else {}
 
 
+def _has_corrupt_counters(raw: Any, source: str) -> bool:
+    """True when a present counters object is malformed or holds bad counts."""
+    if raw is None:
+        return False
+    if not isinstance(raw, dict):
+        return True
+    return any(
+        key in raw and raw[key] is not None and _count(raw[key]) is None
+        for key in _SOURCE_KEYS[source]
+    )
+
+
 def _difference(end: int | None, start: int | None) -> int | None:
     return None if start is None or end is None else end - start
 
 
 def _normalize(raw: Row, source: str) -> Row:
+    # Upstream contracts (see docs/advisory.md):
+    # - Claude reports uncached input_tokens separately from
+    #   cache_creation_input_tokens and cache_read_input_tokens; add writes to
+    #   uncached input and never default omitted writes to 0 (missing writes
+    #   must stay None so guesses cannot look like matched counts).
+    # - Codex and the Hermes /v1/runs gateway include cache reads inside
+    #   input_tokens, so subtract cached reads to get uncached input.
+    # - Reasoning keys differ: Codex uses reasoning_output_tokens while Claude
+    #   and Hermes use reasoning_tokens.
+    # If an upstream changes inclusive vs. exclusive input counting or renames
+    # a key, matching totals silently flip to mismatch/incomplete. Check
+    # tests/test_advisory_accounting.py and current provider payloads first.
     prompt = _count(raw.get("input_tokens"))
     if source == "claude":
         cached = _count(raw.get("cache_read_input_tokens"))
@@ -84,7 +129,11 @@ def _normalize(raw: Row, source: str) -> Row:
 
 def _change(before: Row, after: Row) -> tuple[Row, bool]:
     provider = before["provider"]
-    left, right = (_object(x.get("counters")) for x in (before, after))
+    before_raw, after_raw = before.get("counters"), after.get("counters")
+    corrupt = _has_corrupt_counters(before_raw, provider) or _has_corrupt_counters(
+        after_raw, provider
+    )
+    left, right = _object(before_raw), _object(after_raw)
     # Claude combines two independent counters. A rise can hide a reset.
     raw = [
         _difference(_count(right.get(k)), _count(left.get(k)))
@@ -92,7 +141,7 @@ def _change(before: Row, after: Row) -> tuple[Row, bool]:
     ]
     start, end = _normalize(left, provider), _normalize(right, provider)
     delta = {k: _difference(end[k], start[k]) for k in FIELDS}
-    invalid = any(
+    invalid = corrupt or any(
         n is not None and n < 0
         for n in (*raw, *start.values(), *end.values(), *delta.values())
     )
@@ -148,8 +197,21 @@ def _compare(values: Row, invalid: bool) -> str:
 
 
 def _wake(run: Row, previous: Threads) -> Row:
+    # Paperclip ledger rows already separate inputTokens and cachedInputTokens
+    # (see docs/advisory.md), unlike Codex and Hermes /v1/runs gateway receipts
+    # normalized above; reasoning uses reasoningTokens on the ledger. Verify
+    # live Paperclip, Hermes, Codex, and Claude payloads before changing these
+    # mappings or tests/test_advisory_accounting.py.
     native, invalid, boundary = _native(run, previous)
-    gateway = _normalize(_object(run.get("gateway")), "gateway")
+    gateway_raw = run.get("gateway")
+    gateway_corrupt = _has_corrupt_counters(gateway_raw, "gateway")
+    gateway = (
+        dict.fromkeys(FIELDS)
+        if gateway_corrupt
+        else _normalize(_object(gateway_raw), "gateway")
+    )
+    if gateway_corrupt:
+        invalid = True
     ledger = run_tokens(run) or {}
     reasoning = _count(_object(run.get("usageJson")).get("reasoningTokens"))
     if reasoning is None:
