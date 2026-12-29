@@ -162,3 +162,76 @@ and each skipped member with its reason.
   reassigned after the marker.
 - It never sets `assigneeAdapterOverrides` or changes a model or profile. Campo reports
   any router failure under `routing`, and pull-request delivery sync still runs.
+
+## Check a release after users see it
+
+A merge doesn't grant permission to deploy. The optional Python interface in
+`control_plane.delivery.releases` connects a site's existing release tool to a separate
+timer. The pull request timer doesn't run this check. Campo doesn't install a production
+release tool or grant it credentials.
+
+Define a class that follows `Site` in trusted operator code, outside the build checkout.
+Give the worker a private, persistent local directory per target. Use one host and keep
+the SQLite database there across upgrades. Don't remove old rows: they prevent a late
+callback from deploying a failed artifact again.
+
+```python
+from pathlib import Path
+from control_plane.delivery.releases import Candidate, Monitor, Plan
+
+# site is the operator's adapter for this target.
+monitor = Monitor(Path("/var/lib/releases/shop.db"), site)
+candidate = Candidate(
+    "image-v2",
+    ["commit-a", "commit-b"],
+    ["buyers"],
+    "Sam",
+    shared=True,
+    irreversible=False,
+    uncertain=False,
+)
+plan = Plan(
+    candidate,
+    "image-v1",
+    "Lee",
+    {"errors": [0, 1]},
+    {"sales": [90, 5]},
+    minimum_samples=100,
+    window_seconds=600,
+)
+monitor.tick(plan)  # Register once, or read the recorded result on replay.
+```
+
+Use immutable artifact identifiers and the actual combined changes and affected users.
+Capture the previous known-good artifact and name a recovery owner. For each signal
+supply the baseline and allowed absolute change in the same units.
+
+Set the site's existing scheduler to call `monitor.tick()` without a plan every minute,
+including after a restart. Start it before submitting releases. Each call advances at
+most one step. Alert on worker errors. Closing the build task doesn't cancel a check.
+Wait for `accepted` before expanding. Recheck live holds and site policy before
+expanding. `recovered` clears the target for a new artifact, not another attempt with
+the failed one.
+
+The adapter must enforce these rules:
+
+- Return `Authority` from current site policy and authenticated decisions for the exact
+  candidate. Never use build results or comments as grants. Set `held=False` and
+  `permitted=True` after verifying permission. Set `protected_users` for groups needing
+  a human decision. Uncertainty and irreversible changes also need one. Shared changes
+  require a separate impact checker by default, not another code review. You need a site
+  policy waiver to set `check_shared=False`.
+- In `request`, enforce live holds and check the current artifact before acting. Use the
+  approved release tool. Before rolling back to `plan.previous`, check that
+  `recovery_allowed` confirms the recovery path and any required human approval. Scope
+  operation keys to this target. Deduplicate requests and owner notices by key, even
+  after timeouts. Raise on notification failure so the timer retries.
+- Look up the exact operation and artifact in `receipt`. Return `applied` after
+  confirming exposure, `absent` after ruling out execution, or `failed` for definitive
+  failure requiring operator intervention. Other results keep polling without another
+  request. A stopped target requires manual inspection.
+- In `observe`, return a `Reading` for that operation and start time in Unix seconds.
+  Exclude users outside the exposed group. The timer waits a full window from
+  confirmation. Sparse traffic or incomplete data can't pass. A failure stops expansion
+  and routes the reason to the owner. Rollback starts a fresh check; another failure
+  alerts the owner instead of looping.
