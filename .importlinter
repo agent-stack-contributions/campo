@@ -89,9 +89,14 @@ forbidden_modules =
 # import them, so every other module, new ones included, is covered. Both lists
 # are the control_plane modules that sandbox/update_protected.py calls
 # inside-only; tests/test_sandbox_update_contract.py keeps them equal.
+# as_packages = False makes each listed name cover that one module only. By
+# default import-linter treats a listed name as a whole package, so a
+# protected file inside a listed package could import inside-only code and the
+# contract would still pass. List leaf modules only, never a package.
 [importlinter:contract:5]
 name = protected modules do not import inside-only ones
 type = protected
+as_packages = False
 protected_modules =
     control_plane.delivery.pool
     control_plane.delivery.pr_checklist
