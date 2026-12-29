@@ -13,11 +13,11 @@ from control_plane.common.constants import xdg_config_dir
 from control_plane.common.yaml_io import write_private_once
 from control_plane.host.config import HermesProfile, HostConfig
 from control_plane.host.delivery import render_delivery_assets
-from control_plane.host.discussions import (
+from control_plane.host.discussions.config import (
     install_moderator_plugin,
     render_discussions_assets,
 )
-from control_plane.host.feedback import render_feedback_state
+from control_plane.host.feedback.bridge import render_feedback_state
 from control_plane.host.git_auth import (
     apply_container_git_auth,
     ensure_auth_scripts_if_needed,

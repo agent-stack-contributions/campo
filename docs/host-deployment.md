@@ -379,6 +379,11 @@ email addresses permitted to start discussions and send `pause`, `stop`, or `wra
 when omitted (and `zulip.allowed_users` is empty), human controls fail closed. Paperclip
 issue cross-posting uses `paperclip_env_file` (falling back to `delivery.env_file` when
 omitted) and prints a warning in Zulip if a topic requests `issue=` without credentials.
+After upgrading, restart the watcher with
+`systemctl --user restart campo-discussions-<host>.service`. Replace `<host>` with your
+host name. `./campo host apply` enables the watcher but doesn't restart a running one.
+The service still runs `python -m control_plane.host.discussions_cli`.
+
 Start a group discussion by posting
 `[roundtable mode=explore min_rounds=2 max_turns=12 participants=Name1,Name2 issue=KEY]`
 in a Zulip topic or by running `./campo discuss start`. Routine topics stay in fast

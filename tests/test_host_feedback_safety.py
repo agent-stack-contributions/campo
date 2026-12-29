@@ -15,15 +15,15 @@ import pytest
 import yaml
 
 from control_plane.host import cli, config, render
-from control_plane.host import feedback as feedback_cli
-from control_plane.host.feedback_config import FeedbackRuntimeConfig
-from control_plane.host.feedback_security import (
+from control_plane.host.feedback import bridge as feedback_cli
+from control_plane.host.feedback.config import FeedbackRuntimeConfig
+from control_plane.host.feedback.security import (
     GitHubFeedbackTransport,
     OpenIssue,
     scan_draft,
 )
-from control_plane.host.feedback_store import MAX_PENDING_REVIEWS
-from control_plane.host.feedback_tenants import tenant_denylist
+from control_plane.host.feedback.store import MAX_PENDING_REVIEWS
+from control_plane.host.feedback.tenants import tenant_denylist
 from skills.field_feedback import field_feedback as field_scanner
 from tests.test_host_feedback import (
     ROOT,

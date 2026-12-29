@@ -32,7 +32,7 @@ from control_plane.discussions.moderator import (
 )
 from control_plane.discussions.protocol import ParticipantInfo, RoundtableSpec
 from control_plane.host.config import load
-from control_plane.host.discussions import resolve_moderator_target
+from control_plane.host.discussions.config import resolve_moderator_target
 from control_plane.host.hermes_plugins import campo_moderator
 from control_plane.host.render import render_all
 from tests.test_host_discussions import _write_host_yaml

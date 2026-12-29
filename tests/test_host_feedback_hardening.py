@@ -12,11 +12,11 @@ from typing import Any
 import pytest
 
 from control_plane.host import config, render
-from control_plane.host import feedback as feedback_cli
-from control_plane.host.feedback_config import FeedbackRuntimeConfig
-from control_plane.host.feedback_http import FeedbackHTTPServer
-from control_plane.host.feedback_security import OpenIssue
-from control_plane.host.feedback_service import FeedbackService
+from control_plane.host.feedback import bridge as feedback_cli
+from control_plane.host.feedback.config import FeedbackRuntimeConfig
+from control_plane.host.feedback.http import FeedbackHTTPServer
+from control_plane.host.feedback.security import OpenIssue
+from control_plane.host.feedback.service import FeedbackService
 from skills.field_feedback import field_feedback as field_scanner
 from tests.test_host_feedback import (
     ROOT,
@@ -90,7 +90,7 @@ def test_definite_rejection_restores_queued_review(tmp_path: Path) -> None:
 def test_discard_frees_a_full_queue_slot(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("control_plane.host.feedback_store.MAX_PENDING_REVIEWS", 1)
+    monkeypatch.setattr("control_plane.host.feedback.store.MAX_PENDING_REVIEWS", 1)
     service = _service(tmp_path, FakeTransport())
     queued = service.report("lead", "First friction", "First generic report.")
     assert (
@@ -109,7 +109,7 @@ def test_discard_frees_a_full_queue_slot(
 def test_open_duplicate_closes_review_and_frees_slot(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("control_plane.host.feedback_store.MAX_PENDING_REVIEWS", 1)
+    monkeypatch.setattr("control_plane.host.feedback.store.MAX_PENDING_REVIEWS", 1)
     existing = OpenIssue(7, "Platform friction", "The bridge times out.")
     service = _service(tmp_path, FakeTransport([existing]))
     queued = service.report("lead", "Platform friction", "The bridge times out.")

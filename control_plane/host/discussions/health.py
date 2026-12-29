@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 from control_plane.common.constants import CheckResult
 from control_plane.discussions.clients import extract_host_header
-from control_plane.host.discussions import (
+from control_plane.host.discussions.config import (
     discussions_runtime_path,
     resolve_moderator_target,
     resolve_zulip_api_url,

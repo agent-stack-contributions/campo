@@ -15,7 +15,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request
 
-from control_plane.host.feedback_tenants import TenantDenylist
+from control_plane.host.feedback.tenants import TenantDenylist
 from skills.field_feedback import field_feedback as field_scanner
 
 # Character limits keep each draft reviewable and bound GitHub request size.

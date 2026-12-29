@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from control_plane.chat.zulip import apply_zulip_config
-from control_plane.host.feedback_config import feedback_mcp_entry
+from control_plane.host.feedback.config import feedback_mcp_entry
 from control_plane.host.mcp import render_mcp_servers
 from control_plane.host.paperclip_tools import (
     PaperclipConfig,
