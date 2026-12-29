@@ -147,6 +147,7 @@ def _ensure_review_task(  # noqa: PLR0913 -- shared helper for review task creat
     *,
     idempotency_key: str,
     description: str,
+    reopen_note: str = "",
     busy: frozenset[str] | None = frozenset(),
 ) -> tuple[str, dict[str, Any]]:
     head = task.head
@@ -169,7 +170,7 @@ def _ensure_review_task(  # noqa: PLR0913 -- shared helper for review task creat
         comment_once(
             api,
             issue["id"],
-            f"Reopened: `{head}` still needs work from this agent.",
+            reopen_note or f"Reopened: `{head}` still needs work from this agent.",
             task.stamp("reopened"),
         )
         return "reopened", issue
@@ -182,12 +183,13 @@ def _ensure_review_task(  # noqa: PLR0913 -- shared helper for review task creat
     return "open", issue
 
 
-def provide(
+def provide(  # noqa: PLR0913 -- optional reopen note keeps callers simple
     api: Call,
     target: Any,
     task: Head,
     assignee: str,
     *,
+    reopen_note: str = "",
     busy: frozenset[str] | None = frozenset(),
 ) -> tuple[str, dict[str, Any]]:
     """Ensure a head's task exists, open and assigned; report what changed.
@@ -209,16 +211,18 @@ def provide(
             "changes with the exact reason -- the author is woken with your review ID."
             f"{REVIEW_CHECKLIST}"
         ),
+        reopen_note=reopen_note,
         busy=busy,
     )
 
 
-def provide_requested(
+def provide_requested(  # noqa: PLR0913 -- optional reopen note keeps callers simple
     api: Call,
     target: Any,
     task: Head,
     assignee: str,
     *,
+    reopen_note: str = "",
     busy: frozenset[str] | None = frozenset(),
 ) -> tuple[str, dict[str, Any]]:
     """Ensure a dedicated review task for a still-requested reviewer on an approved head.
@@ -240,6 +244,7 @@ def provide_requested(
             "exact commit, or request changes with the exact reason."
             f"{REVIEW_CHECKLIST}"
         ),
+        reopen_note=reopen_note,
         busy=busy,
     )
 

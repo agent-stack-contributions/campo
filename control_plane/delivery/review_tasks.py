@@ -34,8 +34,29 @@ REVIEW_CHECKLIST = (
     "pre-existing hardening ideas as follow-up issues instead of blocking merge. "
     "If the only remaining blocker is external evidence the author cannot run "
     "here, state it once and ask the lead to arrange it instead of requesting "
-    "changes on unrelated formatting or rebase commits."
+    "changes on unrelated formatting or rebase commits.\n"
+    'Submit Forgejo reviews with `"event": "APPROVED"` (with a trailing `D`, '
+    'not `"APPROVE"`) or `"REQUEST_CHANGES"` so they do not stay as unsent '
+    "`PENDING` drafts."
 )
+
+
+def pending_reopen_note(
+    reviews: list[dict[str, Any]] | tuple[dict[str, Any], ...],
+    head: str,
+    assignee: str,
+) -> str:
+    """Build explicit reopen guidance when the reviewer left a PENDING draft."""
+    review_id = states.pending_draft_review_id(list(reviews), head, assignee)
+    if not review_id:
+        return ""
+    return (
+        f"Reopened: your Forgejo review `{review_id}` on `{head}` is still an "
+        "unsubmitted `PENDING` draft. Submit it with "
+        f"`POST .../reviews/{review_id}` and "
+        '`{"event": "APPROVED", "body": "..."}` (or `"REQUEST_CHANGES"`, '
+        'not `"APPROVE"`), or delete the draft before posting a submitted review.'
+    )
 
 
 def create_issue(api: Call, target: Any, payload: dict[str, Any]) -> dict[str, Any]:
