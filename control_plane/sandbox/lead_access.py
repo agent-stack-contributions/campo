@@ -2,11 +2,11 @@
 
 import json
 import time
-from importlib import import_module
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from control_plane.git_access import agent_access
 from control_plane.sandbox import team
 from control_plane.sandbox.install import PROFILE
 from control_plane.sandbox.services import Api, container, docker
@@ -48,9 +48,6 @@ path.chmod(0o600)
 """
 
 
-ACCESS_MODULE = "components.git-host.forgejo.agent-access.reconcile"
-
-
 def grant(
     directory: Path,
     repository: str,
@@ -59,7 +56,7 @@ def grant(
     owner: Api | None = None,
 ) -> Any:
     """Resolve the shared grant for the verified standing lead."""
-    access = import_module(ACCESS_MODULE)
+    access = agent_access.reconcile()
     policy = json.loads((directory / team.POLICY).read_text())
     access_policy = json.loads((directory / "forgejo-agent-access.json").read_text())
     lead = Api(policy["paperclipApiUrl"])
@@ -107,7 +104,7 @@ def grant(
 
 
 def reconciler_for(directory: Path, origin: str, enrollment: Any) -> Any:
-    access = import_module(ACCESS_MODULE)
+    access = agent_access.reconcile()
     operator = access.read_secret(str(directory / "secrets/operator")).decode()
     return access.Reconciler(
         access.Api(origin, "Authorization", "token " + operator),

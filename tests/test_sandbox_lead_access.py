@@ -5,6 +5,7 @@ from unittest.mock import Mock, call
 
 import pytest
 
+from control_plane.git_access import agent_access
 from control_plane.sandbox import (
     board,
     board_chat,
@@ -61,7 +62,7 @@ def test_standing_key_requires_the_ready_gateway_project_lead(
     access.read_secret.return_value = b"fixture"
     access.uuid.side_effect = str
     access.Enrollment.approved.return_value.repository = f"{team.ORGANIZATION}/demo"
-    monkeypatch.setattr(lead_access, "import_module", Mock(return_value=access))
+    monkeypatch.setattr(agent_access, "reconcile", Mock(return_value=access))
     access.Reconciler.return_value.git_config = "[credential]"
     container = Mock(return_value="fixture")
     monkeypatch.setattr(lead_access, "container", container)
@@ -205,9 +206,7 @@ def test_vault_only_re_enrolls_standing_lead_when_repo_admitted(tmp_path, monkey
 
 
 def test_access_module_imports_reconciler():
-    import importlib
-
-    module = importlib.import_module(lead_access.ACCESS_MODULE)
+    module = agent_access.reconcile()
     assert callable(module.read_secret)
     assert callable(module.uuid)
 

@@ -5,11 +5,12 @@ from typing import Any
 
 import pytest
 
+from control_plane.git_access import agent_access
 from control_plane.sandbox import team
 from control_plane.sandbox.services import Api
 from tests.test_forgejo_agent_access import REVIEWER, reconciler, service  # noqa: F401 -- pytest fixture
 
-UNITS = team.tokens.UNITS
+UNITS = agent_access.tokens.UNITS
 
 
 class FakeApi(Api):
