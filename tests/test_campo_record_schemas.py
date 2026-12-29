@@ -15,7 +15,7 @@ import pytest
 from jsonschema import Draft202012Validator
 
 from control_plane.run_record import hash_json
-from tests.test_wave1_paperclip_reliability import extract_added_file, run_node
+from tests.test_paperclip_zulip_reliability import extract_added_file, run_node
 
 ROOT = Path(__file__).resolve().parents[1]
 IMAGE = ROOT / "components/orchestration/paperclip/image"

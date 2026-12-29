@@ -1,4 +1,4 @@
-"""Executable Wave 1 checks for Hermes tool-output secret redaction and docs."""
+"""Executable checks for Hermes tool-output secret redaction and docs."""
 
 from __future__ import annotations
 

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from tests.test_wave1_paperclip_reliability import extract_added_file, run_node
+from tests.test_paperclip_zulip_reliability import extract_added_file, run_node
 
 PRELUDE = r"""
 const h = await import(urls["helpers.ts"]);

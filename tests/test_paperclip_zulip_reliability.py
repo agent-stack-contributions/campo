@@ -1,4 +1,4 @@
-"""Executable Wave 1 reliability tests for Zulip liveness and wake-up policy."""
+"""Executable reliability tests for Zulip liveness and wake-up policy."""
 
 from __future__ import annotations
 

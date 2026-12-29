@@ -226,3 +226,22 @@ def test_test_modules_stay_within_line_limit():
     assert not oversized, (
         f"Test modules exceed {MAX_TEST_MODULE_LINES} lines: {oversized}"
     )
+
+
+# Match review-numbered, review-fixes, and wave-numbered sidecar test filenames
+# while allowing legitimate feature tests such as test_sandbox_sync_review.py.
+SIDECAR_TEST_NAME = re.compile(r"(?:_review_?\d+|_review_fixes\.py$|^test_wave\d+_)")
+
+
+def test_test_modules_avoid_review_and_wave_sidecar_names():
+    """Reject review-numbered and wave-numbered sidecar test filenames."""
+    sidecars = []
+    for path in sorted((REPO_ROOT / "tests").rglob("test_*.py")):
+        if "__pycache__" in path.parts or "fixtures" in path.parts:
+            continue
+        if SIDECAR_TEST_NAME.search(path.name):
+            sidecars.append(str(path.relative_to(REPO_ROOT / "tests")))
+    assert not sidecars, (
+        "Add tests to feature-named modules instead of review/wave sidecar files: "
+        f"{sidecars}"
+    )
