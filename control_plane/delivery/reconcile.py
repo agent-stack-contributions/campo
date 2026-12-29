@@ -117,12 +117,26 @@ def wake(paperclip: Call, target: Target, pull: dict[str, Any], head: str) -> st
     return _review(paperclip, target, heads.Head(pull, head, where))
 
 
-def _review(paperclip: Call, target: Target, task: heads.Head) -> str:
+def _review(
+    paperclip: Call,
+    target: Target,
+    task: heads.Head,
+    reviews: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
+) -> str:
     """Open the head's review task for an available pool member, or wait for one."""
     choice = routing.choose(task.pull, target.roster)
     if choice.agent:
+        reopen_note, reopen_key = review_tasks.pending_reopen(
+            reviews, task.head, choice.agent
+        )
         action, _ = board.provide(
-            paperclip, target, task, choice.agent, busy=target.busy_issues
+            paperclip,
+            target,
+            task,
+            choice.agent,
+            reopen_note=reopen_note,
+            reopen_key=reopen_key,
+            busy=target.busy_issues,
         )
         return action
     if not choice.waiting:
@@ -214,8 +228,10 @@ def route_pull(
         task,
         verdict,
         facts,
-        review_fn=_review,
-        wake_pending_fn=routing.wake_pending,
+        review_fn=lambda p, t, h: _review(p, t, h, facts.reviews),
+        wake_pending_fn=lambda p, t, h, pending: routing.wake_pending(
+            p, t, h, pending, reviews=facts.reviews
+        ),
         lead=_lead(target),
         waiting=WAITING,
         deferred=DEFERRED,
