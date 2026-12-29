@@ -52,9 +52,16 @@ class Server:
             self.collaborators[path] = body
             return None
         if path == "/api/v1/users/campo-merge/tokens" and body is None:
-            return [{"id": i, "name": n} for i, n in self.tokens.items()]
+            return [
+                {"id": i, "name": row["name"], "scopes": row["scopes"]}
+                for i, row in self.tokens.items()
+            ]
         if path == "/api/v1/users/campo-merge/tokens":
-            self.tokens[len(self.tokens) + 1] = body["name"]
+            token_id = max(self.tokens, default=0) + 1
+            self.tokens[token_id] = {
+                "name": body["name"],
+                "scopes": list(body["scopes"]),
+            }
             self.scopes = body["scopes"]
             return {"sha1": "secret-token"}
         if "/tokens/" in path:
@@ -83,7 +90,7 @@ def test_enabling_makes_a_non_admin_account_with_two_scopes_and_write(server, tm
     root = private(tmp_path)
     merger.enable(root / "delivery", server, "campo")
     assert server.users["campo-merge"]["is_admin"] is False
-    assert server.scopes == ["write:repository", "read:user"]
+    assert server.scopes == ["write:repository", "read:issue", "read:user"]
     assert next(iter(server.collaborators.values())) == {"permission": "write"}
     token = root / "delivery" / "merge.token"
     assert token.read_text() == "secret-token"
@@ -232,3 +239,28 @@ def test_reenabling_existing_account_syncs_missing_local_password(
     assert srv.users["campo-merge"]["password"] == local_password
     assert srv.users["campo-merge"]["prohibit_login"] is False
     assert (root / "delivery" / merger.TOKEN).read_text() == "secret-token"
+
+
+def test_enabling_rotates_existing_token_missing_required_scopes(server, tmp_path):
+    """Legacy tokens lacking `read:issue` must be revoked and reissued on enable."""
+    root = private(tmp_path)
+    token = root / "delivery" / "merge.token"
+    token.write_text("legacy-token")
+    token.chmod(0o600)
+    server.users["campo-merge"] = {
+        "login": "campo-merge",
+        "is_admin": False,
+        "prohibit_login": False,
+    }
+    legacy = {
+        "name": merger.TOKEN_NAME,
+        "scopes": ["write:repository", "read:user"],
+    }
+    server.tokens[1] = legacy
+    merger.enable(root / "delivery", server, "campo")
+    assert ("DELETE", "/api/v1/users/campo-merge/tokens/1", None) in server.calls
+    assert server.tokens[1] is not legacy
+    assert len(server.tokens) == 1
+    assert server.scopes == ["write:repository", "read:issue", "read:user"]
+    assert token.read_text() == "secret-token"
+    assert token.stat().st_mode & 0o777 == 0o600
