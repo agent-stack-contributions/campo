@@ -225,3 +225,77 @@ def test_corrupt_gateway_counters_are_incomparable_and_excluded_from_totals(
         assert row[field]["gateway"] is None
     assert report["phases"]["execution"]["generated"]["gateway"] == 12
     assert report["phases"]["execution"]["uncached"]["gateway"] == 60
+
+
+@pytest.mark.parametrize(
+    ("before_val", "after_val"),
+    [
+        ("bad", None),
+        (None, [1]),
+        ("bad", {"provider": "codex", "counters": {}}),
+        ({"provider": "codex", "counters": {"output_tokens": -1}}, None),
+    ],
+)
+def test_malformed_or_single_half_corrupt_native_snapshot_is_incomparable(
+    before_val: Any, after_val: Any
+) -> None:
+    first = wake("codex", 1, "execution")
+    bad = wake("codex", 2, "execution")
+    bad["nativeBefore"] = before_val
+    bad["nativeAfter"] = after_val
+    after = wake("codex", 3, "execution")
+    report = build_trace({"issue": {}, "runs": [first, bad, after]})["accounting"]
+    row = report["runs"][1]
+    for field in ("uncached", "cached", "generated", "reasoning"):
+        assert row[field]["status"] == "incomparable"
+        assert row[field]["native"] is None
+    assert report["runs"][2]["boundary"]["previousRunId"] == "1"
+
+
+@pytest.mark.parametrize(
+    "bad_run_patch",
+    [
+        {"usageJson": "bad"},
+        {"usageJson": {"inputTokens": -1, "outputTokens": 12}},
+        {"usageJson": {"cachedInputTokens": True, "outputTokens": 12}},
+        {"usageJson": {"outputTokens": "12"}},
+        {"usageJson": {"reasoningTokens": -3}},
+        {"outputTokens": -2, "usageJson": {}},
+        {"reasoningTokens": True, "usageJson": {}},
+        {"outputTokens": "bad", "usageJson": {}},
+    ],
+)
+def test_corrupt_ledger_data_is_incomparable_and_excluded_from_totals(
+    bad_run_patch: dict[str, Any],
+) -> None:
+    first = wake("codex", 1, "execution")
+    bad = wake("codex", 2, "execution")
+    bad.update(bad_run_patch)
+    report = build_trace({"issue": {}, "runs": [first, bad]})["accounting"]
+    row = report["runs"][1]
+    for field in ("uncached", "cached", "generated", "reasoning"):
+        assert row[field]["status"] == "incomparable"
+        assert row[field]["ledger"] is None
+    assert report["reporting"]["generated"]["ledger"] == 1
+    assert report["phases"]["execution"]["generated"]["ledger"] == 12
+    assert report["phases"]["execution"]["uncached"]["ledger"] == 60
+
+
+def test_impossible_gateway_receipt_clears_all_gateway_fields() -> None:
+    first = wake("codex", 1, "execution")
+    impossible = wake("codex", 2, "execution")
+    impossible["gateway"] = {
+        "input_tokens": 10,
+        "cache_read_tokens": 25,
+        "output_tokens": 12,
+        "reasoning_tokens": 3,
+    }
+    report = build_trace({"issue": {}, "runs": [first, impossible]})["accounting"]
+    row = report["runs"][1]
+    for field in ("uncached", "cached", "generated", "reasoning"):
+        assert row[field]["status"] == "incomparable"
+        assert row[field]["gateway"] is None
+    assert report["reporting"]["generated"]["gateway"] == 1
+    assert report["reporting"]["reasoning"]["gateway"] == 0
+    assert report["phases"]["execution"]["generated"]["gateway"] == 12
+    assert report["phases"]["execution"]["reasoning"]["gateway"] is None

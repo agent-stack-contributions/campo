@@ -10,6 +10,12 @@ TOKEN_KEYS = {
 }
 FIELDS = ("uncached", "cached", "generated", "reasoning")
 SOURCES = ("native", "gateway", "ledger")
+_LEDGER_KEYS = (
+    "inputTokens",
+    "cachedInputTokens",
+    "outputTokens",
+    "reasoningTokens",
+)
 _SOURCE_KEYS: dict[str, tuple[str, ...]] = {
     "claude": (
         "input_tokens",
@@ -88,6 +94,32 @@ def _has_corrupt_counters(raw: Any, source: str) -> bool:
     )
 
 
+def _snapshot_corrupt(raw: Any) -> bool:
+    """True when a present native snapshot or its counters are malformed."""
+    if raw is None:
+        return False
+    if not isinstance(raw, dict):
+        return True
+    counters = raw.get("counters")
+    if counters is not None and not isinstance(counters, dict):
+        return True
+    provider = raw.get("provider")
+    return provider in ("claude", "codex") and _has_corrupt_counters(counters, provider)
+
+
+def _has_corrupt_ledger(run: Row) -> bool:
+    """True when usageJson is malformed or any present ledger count is invalid."""
+    usage = run.get("usageJson")
+    if usage is not None and not isinstance(usage, dict):
+        return True
+    sources = (run, usage) if isinstance(usage, dict) else (run,)
+    return any(
+        key in mapping and mapping[key] is not None and _count(mapping[key]) is None
+        for mapping in sources
+        for key in _LEDGER_KEYS
+    )
+
+
 def _difference(end: int | None, start: int | None) -> int | None:
     return None if start is None or end is None else end - start
 
@@ -152,7 +184,10 @@ Threads = dict[tuple[str, str], Row]
 
 
 def _native(run: Row, previous: Threads) -> tuple[Row, bool, Row]:
-    before, after = (_object(run.get(k)) for k in ("nativeBefore", "nativeAfter"))
+    before_raw, after_raw = run.get("nativeBefore"), run.get("nativeAfter")
+    if _snapshot_corrupt(before_raw) or _snapshot_corrupt(after_raw):
+        return {}, True, {}
+    before, after = _object(before_raw), _object(after_raw)
     if not before or not after:
         return {}, False, {}
     provider = before.get("provider")
@@ -212,12 +247,17 @@ def _wake(run: Row, previous: Threads) -> Row:
     )
     if gateway_corrupt:
         invalid = True
-    ledger = run_tokens(run) or {}
-    reasoning = _count(_object(run.get("usageJson")).get("reasoningTokens"))
-    if reasoning is None:
-        reasoning = _count(run.get("reasoningTokens"))
+    if _has_corrupt_ledger(run):
+        invalid = True
+        ledger: dict[str, int] = {}
+        reasoning: int | None = None
+    else:
+        ledger = run_tokens(run) or {}
+        reasoning = _count(_object(run.get("usageJson")).get("reasoningTokens"))
+        if reasoning is None:
+            reasoning = _count(run.get("reasoningTokens"))
     if gateway["uncached"] is not None and gateway["uncached"] < 0:
-        gateway["uncached"] = gateway["cached"] = None
+        gateway = dict.fromkeys(FIELDS)
         invalid = True
     phase = run.get("phase")
     result: Row = {
