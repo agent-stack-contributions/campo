@@ -1,0 +1,216 @@
+"""Compare exported thread counters with Hermes and Paperclip for each wake."""
+
+from typing import Any
+
+Row = dict[str, Any]
+TOKEN_KEYS = {
+    "input": "inputTokens",
+    "cached": "cachedInputTokens",
+    "output": "outputTokens",
+}
+FIELDS = ("uncached", "cached", "generated", "reasoning")
+SOURCES = ("native", "gateway", "ledger")
+
+
+def _count(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
+
+
+def run_tokens(run: Row) -> dict[str, int] | None:
+    """Measured token counts of one run, or None when it reported none.
+
+    Reads usageJson first, then the run's own columns. A missing count is left
+    out, never filled with 0.
+    """
+    usage = run.get("usageJson")
+    usage = usage if isinstance(usage, dict) else {}
+    found = {}
+    for name, key in TOKEN_KEYS.items():
+        count = _count(usage.get(key))
+        if count is None:
+            count = _count(run.get(key))
+        if count is not None:
+            found[name] = count
+    return found or None
+
+
+def unique_runs(runs: list[Row]) -> list[Row]:
+    seen: dict[str, Row] = {}
+    result = []
+    for run in runs:
+        key = run.get("id")
+        if isinstance(key, str) and key.strip():
+            if key in seen:
+                if seen[key] != run:
+                    raise ValueError("conflicting copies of a run")
+                continue
+            seen[key] = run
+        result.append(run)
+    return result
+
+
+def _object(value: Any) -> Row:
+    return value if isinstance(value, dict) else {}
+
+
+def _difference(end: int | None, start: int | None) -> int | None:
+    return None if start is None or end is None else end - start
+
+
+def _normalize(raw: Row, source: str) -> Row:
+    prompt = _count(raw.get("input_tokens"))
+    if source == "claude":
+        cached = _count(raw.get("cache_read_input_tokens"))
+        writes = _count(raw.get("cache_creation_input_tokens"))
+        uncached = None if prompt is None or writes is None else prompt + writes
+    else:
+        cached = _count(
+            raw.get("cached_input_tokens" if source == "codex" else "cache_read_tokens")
+        )
+        uncached = _difference(prompt, cached)
+    return {
+        "uncached": uncached,
+        "cached": cached,
+        "generated": _count(raw.get("output_tokens")),
+        "reasoning": _count(
+            raw.get(
+                "reasoning_output_tokens" if source == "codex" else "reasoning_tokens"
+            )
+        ),
+    }
+
+
+def _change(before: Row, after: Row) -> tuple[Row, bool]:
+    provider = before["provider"]
+    left, right = (_object(x.get("counters")) for x in (before, after))
+    # Claude combines two independent counters. A rise can hide a reset.
+    raw = [
+        _difference(_count(right.get(k)), _count(left.get(k)))
+        for k in ("input_tokens", "cache_creation_input_tokens")
+    ]
+    start, end = _normalize(left, provider), _normalize(right, provider)
+    delta = {k: _difference(end[k], start[k]) for k in FIELDS}
+    invalid = any(
+        n is not None and n < 0
+        for n in (*raw, *start.values(), *end.values(), *delta.values())
+    )
+    return delta, invalid
+
+
+Threads = dict[tuple[str, str], Row]
+
+
+def _native(run: Row, previous: Threads) -> tuple[Row, bool, Row]:
+    before, after = (_object(run.get(k)) for k in ("nativeBefore", "nativeAfter"))
+    if not before or not after:
+        return {}, False, {}
+    provider = before.get("provider")
+    if (
+        provider not in ("claude", "codex")
+        or not isinstance(run.get("id"), str)
+        or not run["id"].strip()
+        or not isinstance(before.get("threadId"), str)
+        or not before["threadId"].strip()
+        or any(before.get(k) != after.get(k) for k in ("threadId", "provider", "runId"))
+        or before.get("runId") != run["id"]
+    ):
+        return {}, True, {}
+    delta, invalid = _change(before, after)
+    if invalid:
+        return {}, True, {}
+    key = (provider, before["threadId"])
+    last = previous.get(key)
+    boundary: Row = {}
+    if last:
+        change, overlap = _change(last, before)
+        if overlap or any(change.values()):
+            boundary = {
+                "previousRunId": last["runId"],
+                "status": "overlap" if overlap else "gap",
+                "change": change,
+            }
+        if overlap:
+            # Keep the last accepted endpoint. Never sum this window twice.
+            return {}, True, boundary
+    previous[key] = after
+    return delta, False, boundary
+
+
+def _compare(values: Row, invalid: bool) -> str:
+    known = {n for n in values.values() if n is not None}
+    if invalid or any(n < 0 for n in known):
+        return "incomparable"
+    if len(known) > 1:
+        return "mismatch"
+    return "incomplete" if None in values.values() else "matched"
+
+
+def _wake(run: Row, previous: Threads) -> Row:
+    native, invalid, boundary = _native(run, previous)
+    gateway = _normalize(_object(run.get("gateway")), "gateway")
+    ledger = run_tokens(run) or {}
+    reasoning = _count(_object(run.get("usageJson")).get("reasoningTokens"))
+    if reasoning is None:
+        reasoning = _count(run.get("reasoningTokens"))
+    if gateway["uncached"] is not None and gateway["uncached"] < 0:
+        gateway["uncached"] = gateway["cached"] = None
+        invalid = True
+    phase = run.get("phase")
+    result: Row = {
+        "runId": run.get("id") if isinstance(run.get("id"), str) else None,
+        "phase": phase
+        if phase in ("coordination", "execution", "review")
+        else "unknown",
+    }
+    if boundary:
+        result["boundary"] = boundary
+    for field, key in zip(
+        FIELDS, ("input", "cached", "output", "reasoning"), strict=True
+    ):
+        values = {
+            "native": native.get(field),
+            "gateway": gateway[field],
+            "ledger": reasoning if field == "reasoning" else ledger.get(key),
+        }
+        status = _compare(values, invalid)
+        if status == "matched" and boundary:
+            status = "incomplete"
+        result[field] = {**values, "status": status}
+    return result
+
+
+def accounting(runs: list[Row]) -> Row:
+    previous: Threads = {}
+    rows = [_wake(run, previous) for run in runs]
+    coverage = {
+        field: {
+            state: sum(row[field]["status"] == state for row in rows)
+            for state in ("matched", "incomplete", "incomparable", "mismatch")
+        }
+        for field in FIELDS
+    }
+    reporting = {
+        field: {
+            source: sum(row[field][source] is not None for row in rows)
+            for source in SOURCES
+        }
+        for field in FIELDS
+    }
+    phases: Row = {}
+    for row in rows:
+        group = phases.setdefault(row["phase"], {"runs": 0})
+        group["runs"] += 1
+        for field in FIELDS:
+            totals = group.setdefault(field, dict.fromkeys(SOURCES))
+            for source in SOURCES:
+                n = _count(row[field][source])
+                if n is not None:
+                    totals[source] = (totals[source] or 0) + n
+    return {
+        "runs": rows,
+        "coverage": coverage,
+        "reporting": reporting,
+        "phases": phases,
+    }

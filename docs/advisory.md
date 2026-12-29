@@ -80,6 +80,77 @@ non-object items, a non-object `agents` entry, a non-string review `state` or
 `agent_names` value, or a non-finite `costUsd` such as `1e400`) as `invalid_bundle` with
 exit code 2.
 
+### Check token coverage across wakes
+
+Run `./campo advisory trace BUNDLE.json --format json` for one issue. A wake is one
+Paperclip run, including failed attempts. Assign each run a `phase` of `coordination`,
+`execution` or `review` from the work record. Other runs stay `unknown`. Identical
+repeats of the same run `id` count once. Resolve conflicting copies before running the
+report.
+
+To check a fresh thread and its resumes, record cumulative counters before and after
+each run. Include every tool call. Keep other work off the thread during that interval.
+Attach the following fields to each Paperclip run. Leave out message text, credentials
+and provider requests.
+
+```json
+{
+  "id": "r1",
+  "phase": "execution",
+  "nativeBefore": {
+    "provider": "codex",
+    "threadId": "t1",
+    "runId": "r1",
+    "counters": {
+      "input_tokens": 0,
+      "cached_input_tokens": 0,
+      "output_tokens": 0,
+      "reasoning_output_tokens": 0
+    }
+  },
+  "nativeAfter": {
+    "provider": "codex",
+    "threadId": "t1",
+    "runId": "r1",
+    "counters": {
+      "input_tokens": 100,
+      "cached_input_tokens": 40,
+      "output_tokens": 12,
+      "reasoning_output_tokens": 3
+    }
+  },
+  "gateway": { "input_tokens": 100, "cache_read_tokens": 40, "output_tokens": 12 },
+  "usageJson": { "inputTokens": 60, "cachedInputTokens": 40, "outputTokens": 12 }
+}
+```
+
+Use Codex total thread usage, not the last response. Both Codex and the Hermes
+`/v1/runs` usage above include cache reads in input. Paperclip separates them. For
+`claude`, use cumulative `input_tokens` plus `cache_creation_input_tokens` for uncached
+input and `cache_read_input_tokens` for reads. Supply a measured zero for no writes, not
+a guess. Generated tokens are total output. Never add reasoning to that total. If the
+sources count reasoning the same way, use `reasoning_tokens` for Hermes or Claude and
+`reasoningTokens` for Paperclip. Otherwise, omit these fields.
+
+`accounting.runs` compares each native change with the gateway receipt and Paperclip
+ledger. `coverage` counts matches across all three, missing evidence (`incomplete`),
+conflicting counts (`mismatch`) and invalid windows or resets (`incomparable`).
+`reporting` counts observations by source. `phases` sums the counts you supply, so check
+coverage before comparing totals. In this example reasoning is incomplete. Omit
+snapshots if you can't tie the interval to that run. The trace checks the supplied
+labels, not the timing of the capture. It can't measure subscription use or establish a
+charge from tokens.
+
+List runs in time order. For each provider and thread, `boundary` shows the change from
+the last accepted end to the next start. A `gap` means some use falls outside the
+recorded runs. The next match becomes incomplete. An `overlap` means counters went
+backwards, which can also signal a reset or out-of-order runs. The trace excludes that
+native window from phase totals. It keeps receipts visible. Check the original snapshots
+before assigning use.
+
+`runs_reporting` for measured tokens requires both input and output. Paperclip can omit
+a zero cache count. Without an explicit count, cache coverage stays incomplete.
+
 ## Per-identity rollup
 
 `./campo advisory identity BUNDLES.json [--format json]` reads one local JSON list of
