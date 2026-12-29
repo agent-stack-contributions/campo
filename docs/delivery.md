@@ -290,3 +290,83 @@ The adapter must enforce these rules:
   confirmation. Sparse traffic or incomplete data can't pass. A failure stops expansion
   and routes the reason to the owner. Rollback starts a fresh check; another failure
   alerts the owner instead of looping.
+
+## Check evidence before you ask for a review
+
+A reviewer may be able to plan a test from the task alone but can't verify a result when
+the evidence sits on another task or in another agent's workspace. Before you ask for a
+review, check what the reviewer can open:
+
+```sh
+./campo delivery evidence-check --reviewer <agent-id> --task CAM-12 --mode verify \
+  --git-url https://forgejo.example --evidence evidence.json
+```
+
+`evidence.json` lists references. Each one is a string, or an object with `ref`, an
+optional `owner`, and optional `needs` (`docker`, `vm`, `host` or `internet`):
+
+```json
+[
+  "paperclip:CAM-12/documents/baseline",
+  { "ref": "paperclip:CAM-20/comments/<comment-id>", "owner": "Ana" },
+  { "ref": "forgejo:campo-team/campo@<commit>:docs/result.md", "needs": ["vm"] }
+]
+```
+
+You can also pass `--ref` once per reference. The forms are `forgejo:OWNER/REPO#NUMBER`,
+`forgejo:OWNER/REPO@COMMIT`, `forgejo:OWNER/REPO@REF:PATH`, `paperclip:ISSUE`,
+`paperclip:ISSUE/comments/ID`, `paperclip:ISSUE/documents/KEY` and `workspace:PATH`.
+
+The check prints a table to paste on the review task. For each reference it shows
+whether the reviewer can open it (`yes`, `no`, `missing` or `unknown`), whether the
+offline sandbox can produce it, and who owns it. The check reads and never writes: it
+never copies content and never changes grants. It uses your Paperclip key and the
+Forgejo token in `CAMPO_FORGEJO_TOKEN` (or the variable named by `--token-env`).
+
+- `--mode design` asks for a test design before a candidate exists. For valid input the
+  review can always go out, so the reviewer can plan with what they can read. The exit
+  code is 0.
+- `--mode verify` is a request to verify an exact candidate. A `no` or `missing` row, or
+  a row that needs a live host, holds the request, and the exit code is 1. Ask the owner
+  to attach a small packet that holds that evidence and nothing else as a document on
+  the review task, or move the row to host qualification. Then run the check again and
+  resume on the same review task.
+- An `unknown` row warns but doesn't hold the request. The verdict stays preliminary
+  until someone settles the row.
+- Exit code 2 means the check itself failed, in either mode: bad input, or Paperclip
+  didn't answer. In verify mode it also means there are Forgejo references but
+  `--git-url` or the token is missing. The message names the missing one.
+
+The check answers from the reviewer's scope, not yours. Your successful read doesn't
+show that the reviewer can read it. Company membership alone doesn't make a task
+readable:
+
+- A managed Hermes profile (a `hermes_gateway` agent with `managedProfile: true`) reads
+  through a `task_bridge` key. Paperclip lets that key open an issue in two cases. The
+  profile is the issue's assignee, or that same key made the issue: its `originKind` is
+  `task_bridge` and its `originId` is the key's ID. The issue's creator doesn't count.
+  This means a Paperclip row is `yes` when the issue is the review task or the reviewer
+  is its assignee. Sending the review assigns the review task to the reviewer.
+- When the reviewer created an issue but someone else is its assignee, the row is
+  `unknown` if the issue's `originKind` is `task_bridge`. You can't tell if `originId`
+  is the key the reviewer uses now: a retry issues a new key. Otherwise the row is `no`.
+- A comment or document on any other task is `no`.
+- A `task_bridge` key can also read documents, but not comments, on a directly linked
+  parent, sibling or blocker. This needs the reporting-line image, and someone else must
+  have made the link. Such a document row is `unknown`. The check looks at links to the
+  review task and nowhere else. With the reporting-line image, a document linked to
+  another of the reviewer's own open tasks may be readable too, but the check says `no`.
+  This errs on the safe side: attach a packet, or ask the reviewer to confirm.
+- A reviewer is low trust when its `trustPreset` or `reviewPreset` (top level or inside
+  `authorizationPolicy`) is `low_trust_review`, or when it has any `trustBoundary`. It
+  can't read outside that boundary. Evidence outside the boundary is `no`. A boundary
+  that names no issue, project or root issue is `unknown`: Paperclip refuses it unless
+  another policy, such as the project's, adds the scope, and you can't see those
+  policies.
+- When the agent record doesn't show the reviewer's key scope, trust preset or company
+  membership, the row is `unknown` and says why. A row is also `no` when the evidence is
+  in another company, or the reviewer's membership isn't active.
+
+Another agent's workspace is always unreadable. Forgejo shows another account's
+repository access to an admin or a repository admin and to nobody else. With a plain
+collaborator token, Forgejo rows for other reviewers show `unknown`.
