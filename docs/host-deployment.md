@@ -205,7 +205,16 @@ operating discipline onto the VM alongside Paperclip and Hermes:
 - **Native Hermes skills (`skills.external_dirs`):** Writes `campo-paperclip` (native
   Paperclip REST API reporting with `X-Paperclip-Run-Id`) and `campo-quality` (reuse and
   pull-request checklist) into `<state_dir>/skills` and mounts them as `:ro` in
-  `runtime: container`.
+  `runtime: container`. It also writes `campo-fact-check`, described next.
+- **Fact check for rewritten documents:** When an agent rewrites a proposal, report or
+  summary, the `campo-fact-check` skill compares two saved Paperclip revisions of the
+  document. It lists missing, added and changed numbers, dates, limits and conditions.
+  For example, it reports when `below 1%` becomes `1% or less`. The agent then reads
+  both versions for what the script misses and posts a short note on the task. The
+  script misses changed names and meaning, two amounts that swap places, and some number
+  formats, such as `half` or `a dozen`. A clean result doesn't prove the facts match.
+  The check gives advice and never blocks a sign-off. Sandbox workers don't get this
+  skill yet.
 - **Pull-request review sync timer (`delivery:`):** Campo turns on
   `campo-delivery-<name>.timer` (every two minutes) automatically when
   `git_provider.repository`, `paperclip.company_id`, and `paperclip.project_id` are

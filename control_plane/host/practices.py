@@ -67,6 +67,9 @@ ROLE_BRIEFS: dict[str, str] = {
     ),
 }
 
+# Shipped inside the skill because agent workers don't have the Campo checkout.
+FACT_CHECK_SCRIPT = Path(__file__).with_name("fact_check.py")
+
 DEFAULT_ROLE_BRIEF = ROLE_BRIEFS["engineer"]
 
 CHAT_COLLABORATION_RULES = (
@@ -155,6 +158,34 @@ Before opening a pull request:
 """
 
 
+FACT_CHECK_SKILL_MD = """---
+name: campo-fact-check
+description: Check that a revised proposal, spec, report or summary kept its numbers, dates, limits and conditions. Use after rewriting a non-code document and before asking for sign-off.
+---
+
+# Check that a rewrite kept the facts
+
+Use this when you revise a document for clarity or tone. It gives advice and never blocks a sign-off. Skip it for code and for a first draft.
+
+A cold reader must record their verdict before opening this check, because it shows the earlier version. The author or another reviewer can run it at any time.
+
+1. Compare the version people last read with the new one. Paperclip keeps every revision of an issue document, so don't save your own copies. Set `api` as the `campo-paperclip` skill shows, then run:
+
+   ```bash
+   curl -fsS -H "Authorization: Bearer $PAPERCLIP_API_KEY" \\
+     "$api/issues/<issue-id>/documents/<key>/revisions" |
+     python3 "${HERMES_SKILL_DIR}/fact_check.py" --revisions - --old <number> --new <number>
+   ```
+
+   Without `--old` and `--new` it compares the last two revisions. If you saved several times while rewriting, set `--old` to the revision from before the rewrite. For files, run `python3 "${HERMES_SKILL_DIR}/fact_check.py" old.md new.md`.
+2. Read both versions yourself for what the script can't see: changed names, places, owners, definitions and meaning; amounts that swapped places, as in "5 GB for logs and 10 GB for data"; and some number formats, such as "half" or "a dozen". "No changes found" isn't proof that the facts match.
+3. For each finding, restore the fact or confirm the change was intended. Rewording can cause a false alarm; ignore those.
+4. Post a short note on the task with only the real changes, for example: `Fact check, revisions 3 to 5: "below 1%" became "1% or less" (restored). Launch date moved to 31 March (intended, Stefan's comment).` If nothing changed, say so in one line.
+
+Any exit code other than 0 means the check didn't run. Say that in your note instead of reporting no changes.
+"""
+
+
 def compose_soul(profile: HermesProfile, *, include_campo_rules: bool) -> str:
     """Build a profile's `SOUL.md` from its custom instructions and Campo discipline."""
     sections: list[str] = []
@@ -186,6 +217,10 @@ def write_host_skills(skills_root: Path) -> Path:
     files = {
         skills_root / "campo-paperclip" / "SKILL.md": PAPERCLIP_SKILL_MD,
         skills_root / "campo-quality" / "SKILL.md": QUALITY_SKILL_MD,
+        skills_root / "campo-fact-check" / "SKILL.md": FACT_CHECK_SKILL_MD,
+        skills_root / "campo-fact-check" / "fact_check.py": FACT_CHECK_SCRIPT.read_text(
+            encoding="utf-8"
+        ),
     }
     for path, content in files.items():
         path.parent.mkdir(parents=True, exist_ok=True)
