@@ -3,6 +3,7 @@
 import json
 import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -273,3 +274,33 @@ def test_failed_runner_stop_leaves_sandbox_running_without_journal(world, monkey
     assert status["sandbox"] == "Running"
     assert not lab.pending.exists()
     assert events == []
+
+
+def test_output_may_fail_shields_child_processes_from_closed_os_pipe():
+    r_out, w_out = os.pipe()
+    r_err, w_err = os.pipe()
+    os.close(r_out)
+    os.close(r_err)
+    saved_1 = os.dup(1)
+    saved_2 = os.dup(2)
+    try:
+        os.dup2(w_out, 1)
+        os.dup2(w_err, 2)
+        with runner_memory.output_may_fail():
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    "import sys; print('out', flush=True); "
+                    "print('err', file=sys.stderr, flush=True)",
+                ],
+                check=False,
+            )
+            assert proc.returncode == 0
+    finally:
+        os.dup2(saved_1, 1)
+        os.dup2(saved_2, 2)
+        os.close(saved_1)
+        os.close(saved_2)
+        os.close(w_out)
+        os.close(w_err)

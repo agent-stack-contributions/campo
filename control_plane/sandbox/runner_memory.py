@@ -9,6 +9,8 @@ read. Its name doesn't end in `.json`, so it is never listed as a sandbox.
 import argparse
 import io
 import json
+import os
+import select
 import shlex
 import subprocess
 import sys
@@ -224,6 +226,26 @@ def retire(lab: "Sandbox", retiring: bool) -> None:
         print("Runner VM retired for this release.")
 
 
+def _stream_fd(stream: Any) -> int | None:
+    """Return a stream's OS file descriptor, or None if it has none."""
+    try:
+        fd = stream.fileno()
+    except (AttributeError, OSError, ValueError, io.UnsupportedOperation):
+        return None
+    return fd if isinstance(fd, int) and fd >= 0 else None
+
+
+def _fd_broken_num(fd: int) -> bool:
+    """Return True when an OS file descriptor reports a broken pipe (POLLERR)."""
+    try:
+        poller = select.poll()
+        poller.register(fd, 0)
+        events = dict(poller.poll(0))
+    except (OSError, ValueError):
+        return False
+    return bool(events.get(fd, 0) & select.POLLERR)
+
+
 class StatusOutput(io.TextIOBase):
     """Pass status lines to a stream, and drop them once that stream fails.
 
@@ -231,10 +253,11 @@ class StatusOutput(io.TextIOBase):
     a pipe exits. Creating the Runner VM again must not depend on that output.
     """
 
-    def __init__(self, stream: Any) -> None:
+    def __init__(self, stream: Any, on_broken: Any = None) -> None:
         super().__init__()
         self.stream = stream
         self.broken = False
+        self.on_broken = on_broken
 
     def writable(self) -> bool:
         return True
@@ -254,16 +277,77 @@ class StatusOutput(io.TextIOBase):
         # ValueError is a stream that is already closed.
         except (OSError, ValueError):
             self.broken = True
+            if self.on_broken is not None:
+                self.on_broken(self.stream)
+
+
+class _PipeSilencer:
+    """Redirect broken output descriptors to /dev/null and restore them on exit."""
+
+    def __init__(self) -> None:
+        self._saved: dict[int, int] = {}
+        self._devnull: int | None = None
+
+    def silence_fd(self, fd: int) -> None:
+        if fd < 0 or fd in self._saved:
+            return
+        try:
+            if self._devnull is None:
+                self._devnull = os.open(os.devnull, os.O_WRONLY)
+            copy = os.dup(fd)
+            try:
+                os.dup2(self._devnull, fd)
+            except OSError:
+                os.close(copy)
+                raise
+            self._saved[fd] = copy
+        except OSError:
+            pass
+
+    def silence_stream(self, stream: Any) -> None:
+        fd = _stream_fd(stream)
+        if fd is not None:
+            self.silence_fd(fd)
+
+    def restore(self) -> None:
+        for fd, copy in self._saved.items():
+            try:
+                os.dup2(copy, fd)
+            finally:
+                os.close(copy)
+        if self._devnull is not None:
+            os.close(self._devnull)
 
 
 @contextmanager
 def output_may_fail() -> Iterator[None]:
-    """Keep going when printing fails. Child processes still use the real streams."""
-    with (
-        redirect_stdout(StatusOutput(sys.stdout)),
-        redirect_stderr(StatusOutput(sys.stderr)),
-    ):
-        yield
+    """Keep going when printing fails and shield child processes from closed pipes.
+
+    Child processes inherit OS file descriptors 1 and 2 rather than Python's
+    `sys.stdout`/`sys.stderr`. A pipe with no reader reports `POLLERR` on Linux
+    (or fails on the next Python write). Redirecting broken descriptors to
+    `/dev/null` for the block prevents child processes from failing with
+    `SIGPIPE`/`EPIPE`; the original descriptors are restored on exit.
+    """
+    silencer = _PipeSilencer()
+    # Check OS fds 1 and 2 directly as well as Python stream descriptors so
+    # capture wrappers (such as pytest's) cannot hide a broken OS pipe.
+    fds = {1, 2} | {
+        fd
+        for stream in (sys.stdout, sys.stderr)
+        if (fd := _stream_fd(stream)) is not None
+    }
+    for fd in sorted(fds):
+        if _fd_broken_num(fd):
+            silencer.silence_fd(fd)
+    try:
+        with (
+            redirect_stdout(StatusOutput(sys.stdout, silencer.silence_stream)),
+            redirect_stderr(StatusOutput(sys.stderr, silencer.silence_stream)),
+        ):
+            yield
+    finally:
+        silencer.restore()
 
 
 def online(lab: "Sandbox") -> bool:
