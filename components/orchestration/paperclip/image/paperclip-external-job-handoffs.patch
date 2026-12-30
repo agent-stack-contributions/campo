@@ -173,10 +173,10 @@ index 9066815..8a4866e 100644
  export { issuePlanDecompositions } from "./issue_plan_decompositions.js";
 diff --git a/server/src/__tests__/external-job-handoffs.test.ts b/server/src/__tests__/external-job-handoffs.test.ts
 new file mode 100644
-index 0000000..f355de2
+index 0000000..6c7d33a
 --- /dev/null
 +++ b/server/src/__tests__/external-job-handoffs.test.ts
-@@ -0,0 +1,483 @@
+@@ -0,0 +1,533 @@
 +import { randomUUID } from "node:crypto";
 +import express, { type NextFunction, type Request, type Response } from "express";
 +import { and, eq } from "drizzle-orm";
@@ -597,6 +597,25 @@ index 0000000..f355de2
 +    await fm.svc.completeByCallback({ handoffId: rm.handoff.id, bearerToken: rm.callbackToken!, body: { outcome: "succeeded" } });
 +    const [endM] = await db.select().from(issues).where(eq(issues.id, fm.issueId));
 +    expect(endM.monitorNextCheckAt?.toISOString()).toBe(earlier.toISOString());
++    // Later non-handoff monitor and active claim are also preserved untouched.
++    const fm2 = await seed();
++    const later = new Date(Date.now() + 900_000);
++    const claimAt = new Date();
++    await db.update(issues).set({
++      monitorNextCheckAt: later,
++      monitorScheduledBy: "agent",
++      monitorWakeRequestedAt: claimAt,
++    }).where(eq(issues.id, fm2.issueId));
++    const rm2 = await fm2.svc.registerHandoff({
++      companyId: fm2.companyId, issueId: fm2.issueId, actor: fm2.actor,
++      body: { jobKey: "later-mon", attempt: "1", externalRef: { id: "m2" }, fallbackDelaySec: 60, fallbackDeadlineSec: 3600 },
++    });
++    const [midM2] = await db.select().from(issues).where(eq(issues.id, fm2.issueId));
++    expect(midM2.monitorNextCheckAt?.toISOString()).toBe(later.toISOString());
++    expect(midM2.monitorWakeRequestedAt?.toISOString()).toBe(claimAt.toISOString());
++    await fm2.svc.completeByCallback({ handoffId: rm2.handoff.id, bearerToken: rm2.callbackToken!, body: { outcome: "succeeded" } });
++    const [endM2] = await db.select().from(issues).where(eq(issues.id, fm2.issueId));
++    expect(endM2.monitorNextCheckAt?.toISOString()).toBe(later.toISOString());
 +    // Bug B: wakeOnChange=true wakes on non-terminal generation change; wakeOnChange=false suppresses wake on terminal poll.
 +    const fw = await seed();
 +    const rw = await fw.svc.registerHandoff({
@@ -622,6 +641,21 @@ index 0000000..f355de2
 +    });
 +    expect(suppressedTerm.woken).toBe(false);
 +    expect(suppressedTerm.reason).toBe("wake_suppressed");
++    expect(suppressedTerm.handoff.wokeAt).not.toBeNull();
++    // Replay after wake-suppressed terminal poll deduplicates without waking.
++    const replaySup = await fw.svc.completeByCallback({
++      handoffId: rw.handoff.id, bearerToken: rw.callbackToken!,
++      body: { outcome: "succeeded", receipt: { ok: true } },
++    });
++    expect(replaySup.deduplicated).toBe(true);
++    expect(replaySup.woken).toBe(false);
++    // Second completing handoff does not sweep the suppressed receipt.
++    const rw2 = await fw.svc.registerHandoff({
++      companyId: fw.companyId, issueId: fw.issueId, actor: fw.actor,
++      body: { jobKey: "after-suppressed", attempt: "1", externalRef: { id: "w2" }, fallbackDelaySec: 120, fallbackDeadlineSec: 3600 },
++    });
++    const rw2Done = await fw.svc.completeByCallback({ handoffId: rw2.handoff.id, bearerToken: rw2.callbackToken!, body: { outcome: "succeeded" } });
++    expect(rw2Done.coalescedCount).toBe(1);
 +    // Bug C: manual cancel is not swept into later coalesced receipts.
 +    const fc = await seed();
 +    const c1 = await fc.svc.registerHandoff({
@@ -658,6 +692,22 @@ index 0000000..f355de2
 +    expect((r1.coalescedCount ?? 0) + (r2.coalescedCount ?? 0)).toBe(2);
 +    expect(r1.handoff.wokeAt).not.toBeNull();
 +    expect(r2.handoff.wokeAt).not.toBeNull();
++    // Concurrent retries of two held handoffs after hold clears succeed without deadlock.
++    const fr = await seed();
++    await db.insert(issueRecoveryActions).values({ companyId: fr.companyId, sourceIssueId: fr.issueId, kind: "execution_recovery", status: "active", ownerType: "board", cause: "legacy_execution_requires_reconciliation", fingerprint: `fp-${randomUUID()}`, evidence: {}, nextAction: "Inspect" });
++    const h1 = await fr.svc.registerHandoff({ companyId: fr.companyId, issueId: fr.issueId, actor: fr.actor, body: { jobKey: "retry-a", attempt: "1", externalRef: { id: "ra" }, fallbackDelaySec: 120, fallbackDeadlineSec: 3600 } });
++    const h2 = await fr.svc.registerHandoff({ companyId: fr.companyId, issueId: fr.issueId, actor: fr.actor, body: { jobKey: "retry-b", attempt: "1", externalRef: { id: "rb" }, fallbackDelaySec: 120, fallbackDeadlineSec: 3600 } });
++    await fr.svc.completeByCallback({ handoffId: h1.handoff.id, bearerToken: h1.callbackToken!, body: { outcome: "succeeded" } });
++    await fr.svc.completeByCallback({ handoffId: h2.handoff.id, bearerToken: h2.callbackToken!, body: { outcome: "succeeded" } });
++    await db.update(issueRecoveryActions).set({ status: "resolved" }).where(eq(issueRecoveryActions.sourceIssueId, fr.issueId));
++    const [rr1, rr2] = await Promise.all([
++      fr.svc.completeByCallback({ handoffId: h1.handoff.id, bearerToken: h1.callbackToken!, body: { outcome: "succeeded" } }),
++      fr.svc.completeByCallback({ handoffId: h2.handoff.id, bearerToken: h2.callbackToken!, body: { outcome: "succeeded" } }),
++    ]);
++    expect(rr1.handoff.wokeAt).not.toBeNull();
++    expect(rr2.handoff.wokeAt).not.toBeNull();
++    expect([rr1.deduplicated, rr2.deduplicated].filter(Boolean)).toHaveLength(1);
++    expect((rr1.coalescedCount ?? 0) + (rr2.coalescedCount ?? 0)).toBe(2);
 +  });
 +});
 diff --git a/server/src/app.ts b/server/src/app.ts
@@ -1030,10 +1080,10 @@ index 0000000..1ffb732
 +}
 diff --git a/server/src/services/external-job-handoffs.ts b/server/src/services/external-job-handoffs.ts
 new file mode 100644
-index 0000000..9caba49
+index 0000000..8bf30c7
 --- /dev/null
 +++ b/server/src/services/external-job-handoffs.ts
-@@ -0,0 +1,739 @@
+@@ -0,0 +1,766 @@
 +import { and, asc, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 +import {
 +  agents,
@@ -1151,25 +1201,22 @@ index 0000000..9caba49
 +    }
 +
 +    const existingAt = issue.monitorNextCheckAt;
-+    // Preserve an earlier non-handoff monitor and any in-flight monitor claim.
-+    if (!ownsMonitor && existingAt && existingAt.getTime() <= earliest.getTime()) {
-+      return { pendingJobCount: pending.length, nextCheckAt: existingAt };
++    // Preserve any existing non-handoff monitor schedule or active claim so
++    // external-job fallbacks never fire unrelated monitors early or break claims.
++    if (!ownsMonitor && (existingAt !== null || issue.monitorWakeRequestedAt !== null)) {
++      return { pendingJobCount: pending.length, nextCheckAt: existingAt ?? null };
 +    }
-+    const nextCheckAt =
-+      !ownsMonitor && existingAt && existingAt.getTime() < earliest.getTime()
-+        ? existingAt
-+        : earliest;
 +    await tx
 +      .update(issues)
 +      .set({
-+        monitorNextCheckAt: nextCheckAt,
++        monitorNextCheckAt: earliest,
 +        ...(ownsMonitor ? { monitorWakeRequestedAt: null } : {}),
 +        monitorNotes: issue.monitorNotes ?? notes ?? "Waiting for external job completion callback (do not re-launch the job).",
-+        monitorScheduledBy: issue.monitorScheduledBy ?? "external_job_handoff",
++        monitorScheduledBy: "external_job_handoff",
 +        updatedAt: now,
 +      })
 +      .where(and(eq(issues.companyId, companyId), eq(issues.id, issueId)));
-+    return { pendingJobCount: pending.length, nextCheckAt };
++    return { pendingJobCount: pending.length, nextCheckAt: earliest };
 +  }
 +
 +  async function finalizeAndWake(input: {
@@ -1193,6 +1240,23 @@ index 0000000..9caba49
 +    });
 +
 +    const txResult = await db.transaction(async (tx) => {
++      // Lock the parent issue row before any handoff row to prevent lock-order
++      // deadlocks when concurrent callbacks or retries coalesce receipts.
++      const [issue] = await tx
++        .select({
++          id: issues.id,
++          companyId: issues.companyId,
++          status: issues.status,
++          assigneeAgentId: issues.assigneeAgentId,
++        })
++        .from(issues)
++        .where(and(eq(issues.companyId, input.companyId), eq(issues.id, input.issueId)))
++        .for("update");
++      if (!issue) {
++        if (input.enforceToken !== undefined) throw unauthorized("Invalid external job callback credentials");
++        throw notFound("Issue not found");
++      }
++
 +      const [row] = await tx
 +        .select()
 +        .from(externalJobHandoffs)
@@ -1223,18 +1287,6 @@ index 0000000..9caba49
 +      } else if (row.status !== "pending") {
 +        throw conflict(`External job handoff is already ${row.status}`);
 +      }
-+
-+      const [issue] = await tx
-+        .select({
-+          id: issues.id,
-+          companyId: issues.companyId,
-+          status: issues.status,
-+          assigneeAgentId: issues.assigneeAgentId,
-+        })
-+        .from(issues)
-+        .where(and(eq(issues.companyId, input.companyId), eq(issues.id, input.issueId)))
-+        .for("update");
-+      if (!issue) throw notFound("Issue not found");
 +
 +      let updated = row;
 +      let pendingJobCount: number;
@@ -1267,6 +1319,22 @@ index 0000000..9caba49
 +            ),
 +          );
 +        pendingJobCount = pendingRows.length;
++      }
++
++      if (!shouldWake) {
++        // Stamp wokeAt on this suppressed row only so callback replays deduplicate
++        // without waking and subsequent completing handoffs do not sweep it.
++        await tx
++          .update(externalJobHandoffs)
++          .set({ wokeAt: input.now, updatedAt: input.now })
++          .where(eq(externalJobHandoffs.id, updated.id));
++        return {
++          kind: "skip" as const,
++          reason: "wake_suppressed",
++          row: { ...updated, wokeAt: input.now, updatedAt: input.now },
++          pendingJobCount,
++          receipts: [] as ExternalJobHandoffRow[],
++        };
 +      }
 +
 +      if (TERMINAL_ISSUE_STATUSES.has(issue.status)) {
@@ -1305,9 +1373,6 @@ index 0000000..9caba49
 +        )
 +        .orderBy(asc(externalJobHandoffs.callbackReceivedAt), asc(externalJobHandoffs.createdAt));
 +
-+      if (!shouldWake) {
-+        return { kind: "skip" as const, reason: "wake_suppressed", row: updated, pendingJobCount, receipts: unwoken };
-+      }
 +      // Claim wokeAt inside the FOR UPDATE issue transaction so concurrent
 +      // callbacks cannot collect the same receipts into duplicate wakes.
 +      const claimedIds = unwoken.map((r) => r.id);
@@ -1553,6 +1618,12 @@ index 0000000..9caba49
 +      if (!isUuidLike(input.handoffId)) throw notFound("External job handoff not found");
 +      const now = input.now ?? new Date();
 +      const result = await db.transaction(async (tx) => {
++        const [issue] = await tx
++          .select({ id: issues.id })
++          .from(issues)
++          .where(and(eq(issues.companyId, input.companyId), eq(issues.id, input.issueId)))
++          .for("update");
++        if (!issue) throw notFound("Issue not found");
 +        const [row] = await tx
 +          .select()
 +          .from(externalJobHandoffs)
@@ -1654,6 +1725,12 @@ index 0000000..9caba49
 +      }
 +
 +      const pollOutcome = await db.transaction(async (tx) => {
++        const [issue] = await tx
++          .select({ id: issues.id })
++          .from(issues)
++          .where(and(eq(issues.companyId, input.companyId), eq(issues.id, input.issueId)))
++          .for("update");
++        if (!issue) throw notFound("Issue not found");
 +        const [row] = await tx
 +          .select()
 +          .from(externalJobHandoffs)
