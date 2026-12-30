@@ -1,24 +1,12 @@
 """Private ownership gates for delivery tracking and policy backfill."""
 
-import re
 import sys
 from collections.abc import Callable, Mapping
 from typing import Any
-from urllib.parse import quote
 
 from control_plane import ownership as ownership_policy
 
 Call = Callable[..., Any]
-_SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
-
-
-def _issue_path(raw_id: object) -> str | None:
-    if not isinstance(raw_id, str):
-        return None
-    ident = raw_id.strip()
-    if not ident or ".." in ident or not _SAFE_ID.fullmatch(ident):
-        return None
-    return f"/api/issues/{quote(ident, safe='')}"
 
 
 def read_for_backfill(
@@ -29,10 +17,17 @@ def read_for_backfill(
     Returns the fetched issue when backfill may proceed, or None to skip privately.
     """
     ownership = getattr(target, "ownership", None)
-    if not ownership:
+    if ownership is None:
         fetched = api(path)
         return fetched if isinstance(fetched, dict) else None
-    safe_path = _issue_path(row.get("id")) or path
+    safe_path = ownership_policy.issue_path(row.get("id"))
+    if safe_path is None:
+        print(
+            "ownership:backfill:invalid_reference "
+            "status=uncertain ownership_evidence_unavailable",
+            file=sys.stderr,
+        )
+        return None
     try:
         current = api(safe_path)
         if not isinstance(current, dict):
@@ -67,7 +62,7 @@ def pull_action(
     find_tracker: Callable[..., Any],
 ) -> str | None:
     """Check a pull request and its existing tracker before any delivery write."""
-    if not target.ownership:
+    if target.ownership is None:
         return None
     tracker_unavailable = False
     full_where: dict[str, Any] | None = None
@@ -84,7 +79,7 @@ def pull_action(
     if where is not None:
         # Issue-list rows omit relatedWork in Paperclip. Re-read the tracker so
         # follow-up and cross-team linked-work evidence reaches the check.
-        safe_path = _issue_path(where.get("id"))
+        safe_path = ownership_policy.issue_path(where.get("id"))
         if safe_path is None:
             tracker_unavailable = True
         else:

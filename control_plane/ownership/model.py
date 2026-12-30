@@ -8,11 +8,31 @@ therefore skip before claiming, editing, delegating, or publishing.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import quote
 
 Call = Callable[..., Any]
+
+# Paperclip issue IDs are UUIDs or short alphanumeric identifiers/slugs (for
+# example `CAM-123` or `issue-1`). Restricting interpolated IDs to at most 128
+# characters from this set rejects traversal (`..`, `/`), query strings (`?`),
+# percent-encoding (`%`), whitespace, and control characters before building
+# `/api/issues/{id}`. Before relaxing this pattern, verify the relaxed form
+# still cannot alter the URL path, query string, or headers.
+_SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
+def issue_path(raw_id: object) -> str | None:
+    """Return a validated `/api/issues/{id}` path, or None if invalid or padded."""
+    if not isinstance(raw_id, str) or raw_id != raw_id.strip():
+        return None
+    if not raw_id or ".." in raw_id or not _SAFE_ID.fullmatch(raw_id):
+        return None
+    return f"/api/issues/{quote(raw_id, safe='')}"
+
 
 ALLOW = "allow"
 EXCLUDED = "excluded"

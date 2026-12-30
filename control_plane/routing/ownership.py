@@ -1,15 +1,12 @@
 """Private ownership gate for pooled routing."""
 
-import re
 import sys
 from collections.abc import Callable, Mapping
 from typing import Any
-from urllib.parse import quote
 
 from control_plane import ownership as ownership_policy
 
 Call = Callable[..., Any]
-_SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 
 def action(
@@ -21,16 +18,16 @@ def action(
     refresh: bool = True,
 ) -> str | None:
     """Return a non-blocking skip action, or None when ownership allows routing."""
-    if not routing.get("ownership"):
+    if routing.get("ownership") is None:
         return None
     policy = routing["ownership"]
     # The pool chooses who can review; it is not proof of team ownership.
-    team = str(policy.get("team") or "")
+    team = str(policy.get("team") or "") if isinstance(policy, Mapping) else ""
     decision = None
     raw_id = issue.get("id")
-    if refresh and raw_id:
-        ident = str(raw_id).strip()
-        if not ident or ".." in ident or not _SAFE_ID.fullmatch(ident):
+    if refresh and raw_id is not None and raw_id != "":
+        safe_path = ownership_policy.issue_path(raw_id)
+        if safe_path is None:
             decision = ownership_policy.Decision(
                 ownership_policy.UNCERTAIN,
                 team,
@@ -39,7 +36,7 @@ def action(
             )
         else:
             try:
-                fresh = api(f"/api/issues/{quote(ident, safe='')}")
+                fresh = api(safe_path)
                 if not isinstance(fresh, Mapping):
                     raise ValueError("Paperclip issue read did not return an object")
                 issue = fresh

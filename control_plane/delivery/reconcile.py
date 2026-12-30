@@ -38,6 +38,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from control_plane import ownership as ownership_policy
 from control_plane.clients.paperclip import Call as Call
 from control_plane.clients.paperclip import paperclip_from_env as paperclip_from_env
 from control_plane.delivery import (
@@ -435,12 +436,17 @@ def main() -> None:
     # Load ownership before route_phase so delivery routes respect team remits.
     try:
         routing_settings = load_routing(args.routing) if args.routing else {}
+        validated_ownership = (
+            ownership_policy.parse(routing_settings["ownership"])
+            if "ownership" in routing_settings
+            else None
+        )
     except Exception as error:
         result = {"delivery": f"{FAILED}: {error}"}
         json.dump(result, sys.stdout, indent=2)
         sys.stdout.write("\n")
         sys.exit(1)
-    target = replace(target, ownership=routing_settings.get("ownership"))
+    target = replace(target, ownership=validated_ownership)
     routed = route_phase(paperclip, target, args.routing)
     try:
         target = replace(target, roster=roster_for(paperclip, target, args.routing))

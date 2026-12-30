@@ -9,6 +9,7 @@ from control_plane.ownership.model import (
     Decision,
     Policy,
     Team,
+    issue_path,
     parse,
     policy_from,
 )
@@ -23,6 +24,7 @@ __all__ = [
     "Team",
     "check",
     "evaluate",
+    "issue_path",
     "parse",
     "policy_from",
 ]

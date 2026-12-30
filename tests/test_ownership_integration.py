@@ -1,11 +1,17 @@
 """Integration tests for ownership wiring across routing, delivery, and settings."""
 
+import json
+import sys
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
-from control_plane.delivery import board, recognition
+import pytest
+
+from control_plane.delivery import board, recognition, reconcile
 from control_plane.delivery import ownership as delivery_ownership
 from control_plane.delivery.reconcile import Target, wake
+from control_plane.routing import config as routing_config
 from control_plane.routing import ownership as routing_ownership
 from control_plane.routing import router
 from control_plane.sandbox import settings
@@ -256,19 +262,140 @@ def test_routing_reads_full_issue_before_a_waiting_write() -> None:
 def test_routing_rechecks_claim_during_discovery() -> None:
     desk = Desk(TEAM, [ticket(projectId="owned-project")])
     real = desk.__call__
-    claimed = False
+    reads = 0
 
     def racing(path: str, body: Any = None, method: Any = None) -> Any:
-        nonlocal claimed
-        if not claimed and method is None and path.endswith("/issue-CAM-1"):
-            claimed = True
-            desk.issues["issue-CAM-1"].update(
-                team="research", assigneeAgentId="researcher"
-            )
+        nonlocal reads
+        if method is None and path == "/api/issues/issue-CAM-1":
+            reads += 1
+            # Mutate only on the second GET (post-selection re-check) and leave
+            # assigneeAgentId unchanged so ownership itself blocks the write.
+            if reads == 2:
+                desk.issues["issue-CAM-1"]["team"] = "research"
         return real(path, body, method)
 
     result = go(racing, routing={**ROUTING, "ownership": POLICY})
-    assert claimed
+    assert reads == 2
     assert result["routing:CAM-1"].startswith("ownership:")
     assert desk.writes == []
     assert desk.comments == {}
+
+
+@pytest.mark.parametrize("bad_id", ["../companies", " i9 ", "i9?x=1", "i9\\x"])
+def test_backfill_rejects_invalid_and_padded_ids_without_api_call(
+    bad_id: str,
+) -> None:
+    calls: list[tuple[str, object, object]] = []
+
+    def api(path: str, body: object = None, method: object = None) -> dict[str, Any]:
+        calls.append((path, body, method))
+        return {"id": bad_id}
+
+    result = delivery_ownership.read_for_backfill(
+        api,
+        mk(ownership=POLICY),
+        {"id": bad_id},
+        f"/api/issues/{bad_id}",
+    )
+    assert result is None
+    assert calls == []
+
+    desk = Paperclip()
+    desk.issues["bad"] = {
+        "id": bad_id,
+        "projectId": "owned-project",
+        "title": "bad id",
+        "status": "todo",
+        "assigneeAgentId": OTHER,
+    }
+    assert board.backfill(desk, mk(ownership=POLICY), AGENT, LEAD) == []
+    assert not any(method == "PATCH" for method, _, _ in desk.sent)
+
+
+@pytest.mark.parametrize("bad_ownership", [{}, {"teams": {}}])
+def test_reconcile_main_rejects_empty_or_invalid_ownership(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    bad_ownership: dict[str, Any],
+) -> None:
+    routing_file = tmp_path / "routing.json"
+    routing_file.write_text(json.dumps({**ROUTING, "ownership": bad_ownership}))
+    monkeypatch.setattr(reconcile, "paperclip_from_env", lambda: lambda *a, **k: [])
+    monkeypatch.setattr(
+        reconcile,
+        "provider_from_cli",
+        lambda *a, **k: object(),
+    )
+    from control_plane.delivery import hold
+
+    monkeypatch.setattr(hold, "exit_if_held", lambda _api: None)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "reconcile",
+            "--git-provider",
+            "forgejo",
+            "--git-url",
+            "https://git.example",
+            "--git-token-file",
+            str(tmp_path / "token"),
+            "--repo",
+            "campo-team/campo",
+            "--company",
+            "co",
+            "--project",
+            "proj",
+            "--reviewer-pool",
+            "engineer",
+            "--routing",
+            str(routing_file),
+        ],
+    )
+    with pytest.raises(SystemExit) as exc:
+        reconcile.main()
+    assert exc.value.code == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["delivery"].startswith("failed:")
+
+
+def test_route_pull_rejects_empty_ownership_policy() -> None:
+    from datetime import UTC, datetime
+
+    from control_plane.delivery import merge, states
+
+    target = replace(mk(ownership={}), project_id="owned-project")
+    item = merge.Facts(pull(1), [], [], [])
+    verdict = states.Verdict(states.DRAFT, "draft")
+    with pytest.raises(ValueError, match="ownership"):
+        reconcile.route_pull(
+            lambda *a, **k: [],
+            target,
+            verdict,
+            datetime(2026, 12, 30, 12, 0, tzinfo=UTC),
+            item,
+        )
+
+
+def test_routing_config_parse_valid_invalid_and_disabled(tmp_path: Path) -> None:
+    parsed = routing_config.parse(
+        {"enabled": False, "pools": {}, "ownership": POLICY},
+        {},
+        set(),
+        tmp_path,
+    )
+    assert parsed is not None
+    assert parsed["enabled"] is False
+    from control_plane import ownership as ownership_policy
+
+    assert parsed["ownership"] == ownership_policy.parse(POLICY)
+
+    for bad in [{}, {"teams": {}}, {"teams": {"engineer": {}}, "unknown": True}]:
+        with pytest.raises(ValueError, match="ownership"):
+            routing_config.parse(
+                {"enabled": False, "pools": {}, "ownership": bad},
+                {},
+                set(),
+                tmp_path,
+            )
