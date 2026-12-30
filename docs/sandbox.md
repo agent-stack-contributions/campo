@@ -1476,11 +1476,12 @@ If a release `apply` fails after it removes the Runner VM, it creates the VM aga
 the sandbox is whole. That happens when the update stops before the snapshot, after it
 rolls back, or after it saves the new release. This works even when the output of
 `apply` breaks, for example when a pipe reader exits. Apply drops its status lines,
-redirects any broken stdout/stderr descriptor to `/dev/null` so child processes
-don't fail on `SIGPIPE`, and still creates the VM. The error then ends with "The Runner VM is running again." If
-the update didn't finish, for example with `--keep-failed` or a failed rollback, the VM
-stays removed. Run `recover` first, then the `runner create` command that the error
-gives. If creating the VM fails, the error says why and gives the same command.
+redirects any broken stdout/stderr descriptor to `/dev/null` so child processes don't
+fail on `SIGPIPE`, and still creates the VM. The error then ends with "The Runner VM is
+running again." If the update didn't finish, for example with `--keep-failed` or a
+failed rollback, the VM stays removed. Run `recover` first, then the `runner create`
+command that the error gives. If creating the VM fails, the error says why and gives the
+same command.
 
 Destroy the Runner VM before the sandbox. `destroy` also forgets the inputs, so `apply`
 won't create it again. If `destroy` fails and the VM remains, Campo keeps the inputs, so
