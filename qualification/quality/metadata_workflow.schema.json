@@ -101,6 +101,7 @@
             "permissions": {
               "const": {
                 "contents": "write",
+                "issues": "write",
                 "pull-requests": "read"
               }
             },

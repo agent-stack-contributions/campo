@@ -1,6 +1,7 @@
 ## What this changes
 
 <!-- Describe the change in plain English. -->
+<!-- Link issues with native keywords: "Closes #123" for a full fix, or "Part of #123" for a partial slice. -->
 
 ## Checklist
 

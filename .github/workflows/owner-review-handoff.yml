@@ -55,6 +55,8 @@ jobs:
     timeout-minutes: 2
     permissions:
       contents: write
+      # Lets GitHub auto-merge close linked `Closes #N` issues when the PR merges.
+      issues: write
       pull-requests: read
     steps:
       # Use only GitHub metadata. This job never checks out or runs a pull request.

@@ -83,3 +83,24 @@ def test_auto_merge_requests_only_the_current_ready_pr(
     assert (tmp_path / "calls.txt").read_text().splitlines() == [
         f"pr merge 41 --repo {BASE} --merge --auto --match-head-commit {HEAD}"
     ]
+
+
+def test_owner_review_handoff_grants_issues_write_for_auto_close():
+    document = workflow()
+    jsonschema.validate(document, json.loads(SCHEMA.read_text()))
+    assert document["jobs"]["arm-auto-merge"]["permissions"]["issues"] == "write"
+
+
+def test_close_linked_issues_workflow_stays_metadata_only():
+    wf_path = ROOT / ".github/workflows/close-linked-issues.yml"
+    raw = wf_path.read_text(encoding="utf-8")
+    document = yaml.safe_load(raw)
+    assert document["permissions"] == {}
+    job = document["jobs"]["close-merged-links"]
+    assert job["permissions"] == {"issues": "write", "pull-requests": "read"}
+    assert "contents: write" not in raw
+    step = job["steps"][0]
+    assert step["uses"] == (
+        "actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3"
+    )
+    assert "closedByPullRequestsReferences" in step["with"]["script"]
