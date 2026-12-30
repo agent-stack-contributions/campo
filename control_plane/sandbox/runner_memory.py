@@ -7,13 +7,16 @@ read. Its name doesn't end in `.json`, so it is never listed as a sandbox.
 """
 
 import argparse
+import io
 import json
+import os
+import select
 import shlex
 import subprocess
 import sys
 import tarfile
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -223,6 +226,130 @@ def retire(lab: "Sandbox", retiring: bool) -> None:
         print("Runner VM retired for this release.")
 
 
+def _stream_fd(stream: Any) -> int | None:
+    """Return a stream's OS file descriptor, or None if it has none."""
+    try:
+        fd = stream.fileno()
+    except (AttributeError, OSError, ValueError, io.UnsupportedOperation):
+        return None
+    return fd if isinstance(fd, int) and fd >= 0 else None
+
+
+def _fd_broken_num(fd: int) -> bool:
+    """Return True when an OS file descriptor reports a broken pipe (POLLERR)."""
+    try:
+        poller = select.poll()
+        poller.register(fd, 0)
+        events = dict(poller.poll(0))
+    except (OSError, ValueError):
+        return False
+    return bool(events.get(fd, 0) & select.POLLERR)
+
+
+class StatusOutput(io.TextIOBase):
+    """Pass status lines to a stream, and drop them once that stream fails.
+
+    Apply can fail because its own output broke, for example when the reader of
+    a pipe exits. Creating the Runner VM again must not depend on that output.
+    """
+
+    def __init__(self, stream: Any, on_broken: Any = None) -> None:
+        super().__init__()
+        self.stream = stream
+        self.broken = False
+        self.on_broken = on_broken
+
+    def writable(self) -> bool:
+        return True
+
+    def write(self, text: str) -> int:
+        self.attempt(lambda: self.stream.write(text))
+        return len(text)
+
+    def flush(self) -> None:
+        self.attempt(self.stream.flush)
+
+    def attempt(self, action: Any) -> None:
+        if self.broken:
+            return
+        try:
+            action()
+        # ValueError is a stream that is already closed.
+        except (OSError, ValueError):
+            self.broken = True
+            if self.on_broken is not None:
+                self.on_broken(self.stream)
+
+
+class _PipeSilencer:
+    """Redirect broken output descriptors to /dev/null and restore them on exit."""
+
+    def __init__(self) -> None:
+        self._saved: dict[int, int] = {}
+        self._devnull: int | None = None
+
+    def silence_fd(self, fd: int) -> None:
+        if fd < 0 or fd in self._saved:
+            return
+        try:
+            if self._devnull is None:
+                self._devnull = os.open(os.devnull, os.O_WRONLY)
+            copy = os.dup(fd)
+            try:
+                os.dup2(self._devnull, fd)
+            except OSError:
+                os.close(copy)
+                raise
+            self._saved[fd] = copy
+        except OSError:
+            pass
+
+    def silence_stream(self, stream: Any) -> None:
+        fd = _stream_fd(stream)
+        if fd is not None:
+            self.silence_fd(fd)
+
+    def restore(self) -> None:
+        for fd, copy in self._saved.items():
+            try:
+                os.dup2(copy, fd)
+            finally:
+                os.close(copy)
+        if self._devnull is not None:
+            os.close(self._devnull)
+
+
+@contextmanager
+def output_may_fail() -> Iterator[None]:
+    """Keep going when printing fails and shield child processes from closed pipes.
+
+    Child processes inherit OS file descriptors 1 and 2 rather than Python's
+    `sys.stdout`/`sys.stderr`. A pipe with no reader reports `POLLERR` on Linux
+    (or fails on the next Python write). Redirecting broken descriptors to
+    `/dev/null` for the block prevents child processes from failing with
+    `SIGPIPE`/`EPIPE`; the original descriptors are restored on exit.
+    """
+    silencer = _PipeSilencer()
+    # Check OS fds 1 and 2 directly as well as Python stream descriptors so
+    # capture wrappers (such as pytest's) cannot hide a broken OS pipe.
+    fds = {1, 2} | {
+        fd
+        for stream in (sys.stdout, sys.stderr)
+        if (fd := _stream_fd(stream)) is not None
+    }
+    for fd in sorted(fds):
+        if _fd_broken_num(fd):
+            silencer.silence_fd(fd)
+    try:
+        with (
+            redirect_stdout(StatusOutput(sys.stdout, silencer.silence_stream)),
+            redirect_stderr(StatusOutput(sys.stderr, silencer.silence_stream)),
+        ):
+            yield
+    finally:
+        silencer.restore()
+
+
 def online(lab: "Sandbox") -> bool:
     target = runner_vm.directory(lab)
     return (target / "environment.json").is_file() and testenv.service_state(
@@ -230,60 +357,81 @@ def online(lab: "Sandbox") -> bool:
     ) == "active"
 
 
-def restore(lab: "Sandbox", config: dict[str, Any]) -> None:
-    """After apply, create the Runner VM again unless it is already running."""
+def bring_back(lab: "Sandbox", config: dict[str, Any]) -> None:
+    """Create the Runner VM again unless it is running. Errors come out as raised."""
     name = lab.name.removeprefix("campo-")
-    failure = (
-        "The sandbox is updated, but the Runner VM did not come back: {}\n"
-        f"Fix that, then run {create_command(lab).replace('{', '{{').replace('}', '}}')}."
-    )
     try:
         saved = load(lab)
-    except ERRORS as error:
+    except ERRORS:
         if not opted_in(config):
             return
-        raise RuntimeError(failure.format(error)) from error
+        raise
     if saved is None:
         if opted_in(config) and not runner_vm.exists(lab):
             print(f"No Runner VM. Run ./campo sandbox runner create {name} once.")
         return
     if saved["repository"] not in opted_in(config):
         return
-    try:
-        # If systemd can't say, stop here: creating would replace a VM that may be fine.
-        if online(lab):
-            return
-    except ERRORS as error:
-        raise RuntimeError(failure.format(error)) from error
+    # If systemd can't say, stop here: creating would replace a VM that may be fine.
+    if online(lab):
+        return
     print(f"Creating the Runner VM for {saved['repository']} again.", flush=True)
-    try:
-        args = argparse.Namespace(
-            **{field: saved[field] for field in FIELDS}
-            | {field: Path(saved[field]) for field in FILES}
-            | {"check_image_id": check_image(saved)}
-        )
-        runner_vm.create(lab, args)
-    except ERRORS as error:
-        raise RuntimeError(failure.format(error)) from error
+    args = argparse.Namespace(
+        **{field: saved[field] for field in FIELDS}
+        | {field: Path(saved[field]) for field in FILES}
+        | {"check_image_id": check_image(saved)}
+    )
+    runner_vm.create(lab, args)
     remember_or_warn(lab, args)
 
 
+def restore(lab: "Sandbox", config: dict[str, Any]) -> None:
+    """After apply, create the Runner VM again unless it is already running."""
+    try:
+        with output_may_fail():
+            bring_back(lab, config)
+    except ERRORS as error:
+        raise RuntimeError(
+            f"The sandbox is updated, but the Runner VM did not come back: {error}\n"
+            f"Fix that, then run {create_command(lab)}."
+        ) from error
+
+
 @contextmanager
-def report_removed(lab: "Sandbox", retiring: bool) -> Iterator[None]:
-    """When apply fails with the Runner VM gone, say so and how to create it."""
+def recreate_on_failure(lab: "Sandbox", retiring: bool) -> Iterator[None]:
+    """When apply fails after it removed the Runner VM, create the VM again.
+
+    Nothing can merge without the Runner, so apply brings it back as soon as the
+    sandbox is whole again: before the update was journalled, after a rollback,
+    or after the new release was published. An unfinished update stays manual:
+    the sandbox may be half updated or kept for inspection, and `recover` may
+    roll it back under a new Runner.
+    """
     try:
         yield
     except ERRORS as error:
         # A failed destroy can leave the VM in place.
         if not retiring or runner_vm.exists(lab):
             raise
-        run = f"Run {create_command(lab)}"
+        gone = "The Runner VM was removed and has not been created again."
+        name = lab.name.removeprefix("campo-")
         if lab.pending.exists():
-            name = lab.name.removeprefix("campo-")
-            run = f"Run ./campo sandbox recover {name}, then {create_command(lab)}"
-        raise RuntimeError(
-            f"{error}\nThe Runner VM was removed and has not been created again.\n{run}"
-        ) from error
+            raise RuntimeError(
+                f"{error}\n{gone}\n"
+                f"Run ./campo sandbox recover {name}, then {create_command(lab)}"
+            ) from error
+        try:
+            with output_may_fail():
+                print("Apply failed after it removed the Runner VM.", flush=True)
+                bring_back(lab, lab.read())
+        except ERRORS as runner_error:
+            raise RuntimeError(
+                f"{error}\n{gone} Creating it failed: {runner_error}\n"
+                f"Fix that, then run {create_command(lab)}"
+            ) from error
+        if not runner_vm.exists(lab):
+            raise RuntimeError(f"{error}\n{gone}\nRun {create_command(lab)}") from error
+        raise RuntimeError(f"{error}\nThe Runner VM is running again.") from error
 
 
 def dispatch(lab: "Sandbox", args: argparse.Namespace) -> None:
