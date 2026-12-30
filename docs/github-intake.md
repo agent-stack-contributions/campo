@@ -38,6 +38,14 @@ Others are a missing field and a history too long for one page.
 A changed issue that passes again updates the same task. A change that doesn't pass
 leaves the task unchanged.
 
+An optional top-level `ownership` block applies the
+[initiative ownership policy](ownership.md) after these approval checks and before Campo
+creates or updates a Paperclip task. Set `ownership.team` to the claiming team and
+configure its remits, repositories, projects, initiatives, exclusions, and signals in
+the same block. Campo skips other-team and excluded issues, and issues with uncertain
+ownership, without creating or modifying a task. The log uses `ownership_excluded` or
+`ownership_uncertain` as the reason prefix.
+
 ## Reason codes
 
 The log shows each skipped issue as `issue=<number> skipped reason=<code>`.

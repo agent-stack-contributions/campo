@@ -383,3 +383,41 @@ def test_issue_text_cannot_leave_its_quote(stand):
     description = stand.tasks["task-1"]["description"]
     assert "`````text\n" in description
     assert description.endswith("## Triage guidance\n`````\n")
+
+
+def test_ownership_skips_discovery_before_creating_or_updating_tasks(stand, capsys):
+    from tests.test_ownership import POLICY
+
+    stand.settings["ownership"] = POLICY
+    stand.issues = [
+        approved(
+            1,
+            body="Research program: research-program-1",
+            assigneeAgentId="operator",
+        ),
+        approved(9, projectId="owned-project"),
+    ]
+    assert stand.poll() == 0
+    assert [task["title"] for task in stand.tasks.values()] == [
+        "GitHub #9: Synthetic title 9"
+    ]
+    captured = capsys.readouterr()
+    assert "ownership_" in captured.err
+    assert "ownership_" not in captured.out
+
+
+@pytest.mark.parametrize("label", ["team:research", "initiative:research-program-1"])
+def test_ownership_reads_labels_from_the_github_connection(stand, capsys, label):
+    from tests.test_ownership import POLICY
+
+    stand.settings["ownership"] = POLICY
+    labelled = approved(1)
+    labelled["labels"]["nodes"].append({"name": label})
+    stand.issues = [labelled, approved(9, projectId="owned-project")]
+    assert stand.poll() == 0
+    assert [task["title"] for task in stand.tasks.values()] == [
+        "GitHub #9: Synthetic title 9"
+    ]
+    captured = capsys.readouterr()
+    assert "ownership_" in captured.err
+    assert "ownership_" not in captured.out

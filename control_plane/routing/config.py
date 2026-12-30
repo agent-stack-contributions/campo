@@ -11,6 +11,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Protocol
 
+from control_plane import ownership as ownership_policy
 from control_plane.common import constants, model_routes, yaml_io
 
 STAGED = "routing.json"
@@ -74,7 +75,14 @@ def parse(
         return None
     raw = yaml_io.mapping(
         value,
-        {"enabled", "pools", "cooldown", "escalate_after_hours", "recovery"},
+        {
+            "enabled",
+            "pools",
+            "cooldown",
+            "escalate_after_hours",
+            "recovery",
+            "ownership",
+        },
         "routing",
     )
     enabled = raw.get("enabled", True)
@@ -85,6 +93,7 @@ def parse(
     if type(recovery) is not bool:
         raise ValueError("routing.recovery must be true or false.")
     pools = pool_settings(raw.get("pools", {}), catalog, identities, enabled)
+    ownership = ownership_policy.parse(raw.get("ownership"))
     cooldown = cooldown_settings(raw.get("cooldown", {}))
     hours = raw.get("escalate_after_hours", DEFAULT_ESCALATE_AFTER_HOURS)
     if type(hours) is not int or not 1 <= hours <= cooldown["max_hours"]:
@@ -103,6 +112,7 @@ def parse(
         "groups": groups(pools, catalog, directory, connections=connections),
         "local": local(pools, catalog, directory, connections=connections),
         "labels": labels(pools) if enabled else [],
+        **({"ownership": ownership} if ownership is not None else {}),
     }
 
 

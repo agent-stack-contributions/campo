@@ -1,18 +1,14 @@
 # Initiative ownership for autonomous discovery
 
-> **Status (Slice 1 of 2):** This change adds the standalone `control_plane.ownership`
-> package. Routing, delivery, and GitHub intake don't use it yet, so Campo isn't
-> enforcing this policy until Slice 2 lands.
-
 Autonomous discovery needs a boundary that doesn't trust an assignee or unassigned
-ticket. The `control_plane.ownership` package lets callers check team remits, repos,
-projects, goals, and skips together. It doesn't need a ticket list.
+ticket. Campo lets operators describe team remits, repos, projects, goals, and skips
+together without a ticket list.
 
-## Planned config (active in Slice 2)
+## Configure the policy
 
-Once Slice 2 connects routing, delivery, and GitHub intake, operators put this block
-under `routing.ownership` in sandbox YAML. They put the same block at the top of GitHub
-intake YAML.
+Put this block under `routing.ownership` in sandbox YAML. Routing and delivery use
+`ownership.team` as the claiming team. A ticket's `pool:` label or delivery
+`reviewer_pool` picks who can do the work. Those roles don't prove ownership.
 
 ```yaml
 routing:
@@ -46,15 +42,20 @@ routing:
       - assignee
 ```
 
+Put the same block at the top of GitHub intake YAML. Set `ownership.team` to the team
+that may claim the repo's issues. The intake `repository` field supplies repo ownership.
+Without a claiming team, routing and delivery return `uncertain` instead of treating a
+pool name as a team.
+
 `remits` name jobs or areas. `repositories` use `owner/name`. `projects` and
 `initiatives` use stable IDs or slugs. `agent_ids` maps a team's agents for handoffs.
 `operator_ids` marks people or agents whose assignment doesn't prove ownership. All
-lists are optional except `teams`. `control_plane.ownership.parse` rejects an empty or
-bad policy instead of turning off the boundary.
+lists are optional except `teams`. Campo rejects an empty or bad policy instead of
+turning off the boundary.
 
 ## Checks and verdicts
 
-`control_plane.ownership.evaluate` and `control_plane.ownership.check` look at:
+At routing, backfill, delivery, and GitHub intake, Campo looks at:
 
 - the parent goal and active linked work, including another team's claim;
 - repo, project, initiative, remit, and explicit team fields;
@@ -69,15 +70,20 @@ limit, turns `allow` into `uncertain` with `ownership_evidence_unavailable`. No 
 signal returns `uncertain`. An operator assignee alone never returns `allow`. Closed
 linked work and its parents don't count. Active linked work does.
 
+Skipped and uncertain items get no assignment, edit, comment, wait, or escalation.
 `Decision.private()` prints a short log line with IDs and reasons. It doesn't copy
 ticket text.
 
-## Planned wiring (Slice 2)
+Routing, backfill, and delivery re-read the full issue before checking ownership because
+list rows can omit linked work. Delivery checks the pull request and its existing
+tracker separately so empty tracker labels can't hide a pull label. Routing checks again
+after picking an agent in case another team claimed the item meanwhile.
 
-Slice 2 connects `control_plane.ownership` to `control_plane/routing/`,
-`control_plane/delivery/`, `control_plane/intake/github_sync.py`, and
-`control_plane/sandbox/settings.py`. It updates operator docs once those paths enforce
-the policy.
+## GitHub intake
+
+The intake filter runs the policy after its approval checks and before it creates or
+updates a Paperclip task. Skips print `ownership_excluded` or `ownership_uncertain` to
+the private log and don't create a task.
 
 See
 [the routing configuration](../docs/configuration.md#routing-pools-and-standby-members)

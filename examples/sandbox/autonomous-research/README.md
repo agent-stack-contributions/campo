@@ -13,6 +13,9 @@ the first working result is a baseline rather than the finish line.
   and experiment discipline without baking in domain answers.
 - `decision-record.md` — Sample walkthrough from the first working baseline to a second
   experiment, showing a pre-run coverage check and negative-result capture.
+- `charter.md` also includes the ownership check required before autonomous discovery
+  claims, modifies, delegates, or publishes work. Operators define the actual remits and
+  exclusions in the [ownership policy](../../../docs/ownership.md).
 
 ## Network and credential boundaries
 

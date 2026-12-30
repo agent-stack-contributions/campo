@@ -18,6 +18,7 @@ from typing import Any
 
 import yaml
 
+from control_plane import ownership as ownership_policy
 from control_plane.clients.http import ClientError, JsonClient
 from control_plane.clients.paperclip import PaperclipClient
 from control_plane.intake.github_filter import QUERY, Policy, refusal
@@ -42,7 +43,7 @@ class Refused(RuntimeError):
 
 
 @dataclass(frozen=True)
-class Config:
+class Config:  # pylint: disable=too-many-instance-attributes
     repository: str  # owner/name
     github_url: str
     policy: Policy
@@ -50,6 +51,7 @@ class Config:
     company_id: str
     project_id: str | None
     assignee_agent_id: str
+    ownership: dict[str, Any] | None = None
 
 
 def _ids(value: Any) -> frozenset[int]:
@@ -67,6 +69,7 @@ def parse_config(data: Any) -> Config:
         "approval_label",
         "quiet_hours",
         "paperclip",
+        "ownership",
     }
     if not isinstance(data, dict) or set(data) - known:
         raise Refused("bad_config: unknown or missing settings")
@@ -107,6 +110,7 @@ def parse_config(data: Any) -> Config:
         company_id=paperclip["company_id"],
         project_id=paperclip.get("project_id"),
         assignee_agent_id=paperclip["assignee_agent_id"],
+        ownership=ownership_policy.parse(data.get("ownership")),
     )
 
 
@@ -229,6 +233,21 @@ def run(config: Config, github: Call, paperclip: Call, state_file: Path) -> int:
         if reason:
             print(f"issue={number} skipped reason={reason}")
             continue
+        if config.ownership is not None:
+            decision = ownership_policy.check(
+                paperclip,
+                config.ownership,
+                issue,
+                str(config.ownership.get("team") or ""),
+                repository=config.repository,
+            )
+            if decision.status != ownership_policy.ALLOW:
+                print(
+                    f"issue={number} skipped reason=ownership_{decision.status} "
+                    + decision.private(),
+                    file=sys.stderr,
+                )
+                continue
         try:
             outcome = deliver(paperclip, config, issue, state)
         except (ClientError, KeyError, TypeError) as error:

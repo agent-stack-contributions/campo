@@ -42,6 +42,7 @@ from control_plane.routing import (
     selector,
     standby,
 )
+from control_plane.routing import ownership as ownership_guard
 
 Call = Callable[..., Any]
 
@@ -301,7 +302,7 @@ def _pool_if_eligible(issue: dict[str, Any], facts: Facts) -> str:
     return pool
 
 
-def route_issue(  # noqa: PLR0913 -- the pass's shared inputs
+def route_issue(  # noqa: C901, PLR0913 -- ownership plus the pass's shared inputs
     api: Call,
     place: Place,
     routing: Mapping[str, Any],
@@ -313,6 +314,9 @@ def route_issue(  # noqa: PLR0913 -- the pass's shared inputs
     pool = _pool_if_eligible(issue, facts)
     if pool.startswith(":"):
         return pool[1:]
+    ownership_result = ownership_guard.action(api, routing, issue, pool)
+    if ownership_result:
+        return ownership_result
     assignee = str(issue.get("assigneeAgentId") or "")
     comments = api(f"/api/issues/{issue['id']}/comments") or []
     marks = routing_marks(comments)
@@ -344,6 +348,11 @@ def route_issue(  # noqa: PLR0913 -- the pass's shared inputs
         )
     chosen = by_identity[result["selected"]]
     fresh = api(f"/api/issues/{issue['id']}") or {}
+    # Re-check after selection: another team may have claimed the initiative
+    # while this pass was ranking candidates.
+    fresh_ownership = ownership_guard.action(api, routing, fresh, pool, refresh=False)
+    if fresh_ownership:
+        return fresh_ownership
     if (
         fresh.get("status") != "todo"
         or str(fresh.get("assigneeAgentId") or "") != assignee

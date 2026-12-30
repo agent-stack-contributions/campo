@@ -457,3 +457,43 @@ def test_reconciler_uses_the_optional_snapshot_next_to_routing(
         "routing:CAM-1": f"routed to {chosen}"
     }
     assert detail in desk.comments["issue-CAM-1"][0]["body"]
+
+
+# CAM-1428: ownership is checked before any routing write.
+def test_ownership_skips_operator_and_unassigned_duplicates_without_writes(capsys):
+    from tests.test_ownership import POLICY
+
+    routing = {**ROUTING, "ownership": POLICY}
+    for extra in (
+        {"assigneeAgentId": "operator"},
+        {},
+    ):
+        desk = Desk(
+            TEAM,
+            [ticket(body="Research program: research-program-1", **extra)],
+        )
+        result = go(desk, routing=routing)
+        assert result["routing:CAM-1"].startswith("ownership:")
+        assert desk.writes == []
+        assert desk.comments == {}
+    captured = capsys.readouterr()
+    assert "ownership:" in captured.err
+    assert "ownership:" not in captured.out
+
+
+def test_ownership_allows_an_unrelated_owned_defect():
+    from tests.test_ownership import POLICY
+
+    desk = Desk(TEAM, [ticket(projectId="owned-project")])
+    result = go(desk, routing={**ROUTING, "ownership": POLICY})
+    assert result["routing:CAM-1"] == "routed to tarik"
+
+
+def test_uncertain_ownership_does_not_wait_or_escalate():
+    from tests.test_ownership import POLICY
+
+    desk = Desk(TEAM, [ticket()])
+    result = go(desk, routing={**ROUTING, "ownership": POLICY})
+    assert result["routing:CAM-1"].startswith("ownership:uncertain")
+    assert desk.writes == []
+    assert desk.comments == {}

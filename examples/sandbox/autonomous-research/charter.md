@@ -39,3 +39,11 @@ answers out of the starting brief so the team explores freely.
    without new evidence. After a deferred attempt without new measurements, either
    select a lighter experiment or escalate to the lead or operator with a concrete
    revised plan.
+9. **Check ownership before claiming work.** Before claiming, modifying, delegating, or
+   publishing, check the parent initiative, linked active work, repository ownership,
+   contextual evidence, and assignee against the operator's team remits and exclusions.
+   Skip another team's program or an excluded project without a public explanation. If
+   ownership is uncertain, leave the candidate for the lead and move on without
+   contacting anyone or blocking the queue. Carry the same exclusion into follow-up
+   tasks and cross-team referrals; if another team claims the work during discovery,
+   stop and preserve the evidence.
