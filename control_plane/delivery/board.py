@@ -157,7 +157,6 @@ def _ensure_review_task(  # noqa: PLR0913 -- shared helper for review task creat
     reopen_key: str = "reopened",
     busy: frozenset[str] | None = frozenset(),
 ) -> tuple[str, dict[str, Any]]:
-    head = task.head
     issue = review_tasks.create_review(
         api,
         target,
@@ -167,20 +166,17 @@ def _ensure_review_task(  # noqa: PLR0913 -- shared helper for review task creat
         description=description,
     )
     if issue.get("status") in states.DONE:
-        if issue.get("assigneeAgentId") != assignee and is_busy(issue, busy):
-            return "deferred", issue
-        api(
-            f"/api/issues/{issue['id']}",
-            {"status": "todo", "assigneeAgentId": assignee},
-            "PATCH",
-        )
-        comment_once(
+        action = review_tasks.reopen(
             api,
+            target,
+            task,
             issue["id"],
-            reopen_note or f"Reopened: `{head}` still needs work from this agent.",
-            task.stamp(reopen_key or "reopened"),
+            assignee,
+            reopen_note=reopen_note,
+            reopen_key=reopen_key,
+            busy=busy,
         )
-        return "reopened", issue
+        return action, issue
     if issue.get("assigneeAgentId") != assignee:
         # Defer reassignment while a turn is running so Paperclip does not cancel
         # work in flight and waste tokens on a restart (CAM-587).
@@ -202,7 +198,7 @@ def provide(  # noqa: PLR0913 -- optional reopen fields keep callers simple
 ) -> tuple[str, dict[str, Any]]:
     """Ensure a head's task exists, open and assigned; report what changed.
 
-    Returns the action a wake took -- `open`, `reopened`, or `deferred` -- and
+    Returns the action a wake took -- `open`, `reopened`, `waiting`, or `deferred` -- and
     the task, so the caller can report the same thing whether the task is new
     or already there.
     """

@@ -102,6 +102,62 @@ def create_review(  # noqa: PLR0913 -- shared helper for review task creation
     return create_issue(api, target, payload)
 
 
+def reopen(  # noqa: PLR0913 -- same context as create_review plus the closed issue
+    api: Call,
+    target: Any,
+    task: Head,
+    issue_id: str,
+    assignee: str,
+    *,
+    reopen_note: str = "",
+    reopen_key: str = "reopened",
+    busy: frozenset[str] | None,
+) -> str:
+    """Give each reviewer one retry, then tell the lead instead of waking them again."""
+    from control_plane.delivery import board
+
+    path = f"/api/issues/{issue_id}"
+    # List rows can truncate the description. Save the marker with the status:
+    # a failed PATCH spends no retry, and a lost comment cannot buy another.
+    current = api(path)
+    if current.get("status") not in states.DONE:
+        return "open"
+    if current.get("assigneeAgentId") != assignee and board.is_busy(current, busy):
+        return "deferred"
+    description = str(current.get("description") or "")
+    mark = task.stamp(f"{reopen_key or 'reopened'}:{issue_id}:{assignee}")
+    marker = f"<!-- {mark} -->"
+    if marker in description:
+        updated = board.assign(api, task.where, target.lead, busy=busy)
+        if target.lead and updated.get("assigneeAgentId") != target.lead:
+            return "deferred"
+        board.comment_once(
+            api,
+            task.where["id"],
+            f"`{task.head}` is waiting for a verdict from `{assignee}`. Review task "
+            f"`{issue_id}` closed again without one. Check the review request or "
+            "choose another independent reviewer.",
+            task.stamp(f"no-verdict:{issue_id}:{assignee}"),
+        )
+        return "waiting"
+    api(
+        path,
+        {
+            "status": "todo",
+            "assigneeAgentId": assignee,
+            "description": f"{description}\n\n{marker}" if description else marker,
+        },
+        "PATCH",
+    )
+    board.comment_once(
+        api,
+        issue_id,
+        reopen_note or f"Reopened: `{task.head}` still needs work from this agent.",
+        mark,
+    )
+    return "reopened"
+
+
 def _ask_again(
     api: Call, target: Any, task: Head, assignee: str, review_id: int
 ) -> None:
