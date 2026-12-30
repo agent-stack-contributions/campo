@@ -25,7 +25,7 @@ def action(
     team = str(policy.get("team") or "") if isinstance(policy, Mapping) else ""
     decision = None
     raw_id = issue.get("id")
-    if refresh and raw_id is not None and raw_id != "":
+    if refresh:
         safe_path = ownership_policy.issue_path(raw_id)
         if safe_path is None:
             decision = ownership_policy.Decision(

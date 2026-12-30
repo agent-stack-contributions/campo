@@ -10,7 +10,7 @@ import json
 import os
 import re
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
@@ -188,10 +188,65 @@ def _update(paperclip: Call, task: str, fields: dict[str, str]) -> None:
     _reply(paperclip(f"/api/issues/{task}", change, "PATCH"), "id")
 
 
+def _digest(title: str, body: str) -> str:
+    return hashlib.sha256(json.dumps([title, body]).encode()).hexdigest()
+
+
+def _check_ownership(
+    paperclip: Call,
+    config: Config,
+    issue: Mapping[str, Any],
+    state: dict[str, Any],
+) -> ownership_policy.Decision | None:
+    if config.ownership is None:
+        return None
+    team = str(config.ownership.get("team") or "")
+    decision = ownership_policy.check(
+        paperclip,
+        config.ownership,
+        issue,
+        team,
+        repository=config.repository,
+    )
+    if decision.status != ownership_policy.ALLOW:
+        return decision
+    record = state.get(f"{config.repository}#{issue.get('number')}")
+    if not record or record.get("hash") == _digest(issue["title"], issue["body"]):
+        return decision
+    # Re-read the existing Paperclip task before an update so another team's
+    # claim or active linked work on that task blocks the PATCH.
+    task_path = ownership_policy.issue_path(record.get("task"))
+    if task_path is None:
+        return ownership_policy.Decision(
+            ownership_policy.UNCERTAIN,
+            team,
+            ("ownership_evidence_unavailable",),
+            ("invalid_reference",),
+        )
+    try:
+        existing = paperclip(task_path)
+        if not isinstance(existing, dict):
+            raise ValueError("Paperclip task read did not return an object")
+    except Exception:
+        return ownership_policy.Decision(
+            ownership_policy.UNCERTAIN,
+            team,
+            ("ownership_evidence_unavailable",),
+            ("task",),
+        )
+    return ownership_policy.check(
+        paperclip,
+        config.ownership,
+        existing,
+        team,
+        repository=config.repository,
+    )
+
+
 def deliver(paperclip: Call, config: Config, issue: Any, state: dict[str, Any]) -> str:
     number, title, body = issue["number"], issue["title"], issue["body"]
     key = f"{config.repository}#{number}"
-    digest = hashlib.sha256(json.dumps([title, body]).encode()).hexdigest()
+    digest = _digest(title, body)
     record = state.get(key)
     if record and record["hash"] == digest:
         return "unchanged"
@@ -233,21 +288,14 @@ def run(config: Config, github: Call, paperclip: Call, state_file: Path) -> int:
         if reason:
             print(f"issue={number} skipped reason={reason}")
             continue
-        if config.ownership is not None:
-            decision = ownership_policy.check(
-                paperclip,
-                config.ownership,
-                issue,
-                str(config.ownership.get("team") or ""),
-                repository=config.repository,
+        decision = _check_ownership(paperclip, config, issue, state)
+        if decision is not None and decision.status != ownership_policy.ALLOW:
+            print(
+                f"issue={number} skipped reason=ownership_{decision.status} "
+                + decision.private(),
+                file=sys.stderr,
             )
-            if decision.status != ownership_policy.ALLOW:
-                print(
-                    f"issue={number} skipped reason=ownership_{decision.status} "
-                    + decision.private(),
-                    file=sys.stderr,
-                )
-                continue
+            continue
         try:
             outcome = deliver(paperclip, config, issue, state)
         except (ClientError, KeyError, TypeError) as error:

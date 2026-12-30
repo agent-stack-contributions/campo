@@ -212,7 +212,11 @@ def test_routing_pool_role_and_invalid_id() -> None:
     routing = {**ROUTING, "ownership": POLICY}
     assert (
         routing_ownership.action(
-            lambda path: [], routing, {"projectId": "owned-project"}, "reviewer"
+            lambda path: [],
+            routing,
+            {"projectId": "owned-project"},
+            "reviewer",
+            refresh=False,
         )
         is None
     )
@@ -399,3 +403,26 @@ def test_routing_config_parse_valid_invalid_and_disabled(tmp_path: Path) -> None
                 set(),
                 tmp_path,
             )
+
+
+@pytest.mark.parametrize(
+    "issue",
+    [
+        {"projectId": "owned-project"},
+        {"id": None, "projectId": "owned-project"},
+        {"id": "", "projectId": "owned-project"},
+        {"id": "   ", "projectId": "owned-project"},
+    ],
+)
+def test_routing_refresh_rejects_missing_or_blank_ids(issue: dict[str, Any]) -> None:
+    calls: list[str] = []
+
+    def record(path: str) -> dict[str, Any]:
+        calls.append(path)
+        return {}
+
+    result = routing_ownership.action(
+        record, {**ROUTING, "ownership": POLICY}, issue, "reviewer"
+    )
+    assert calls == []
+    assert result == "ownership:uncertain:ownership_evidence_unavailable"
