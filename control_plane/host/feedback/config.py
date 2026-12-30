@@ -21,8 +21,8 @@ if TYPE_CHECKING:
 # collisions before changing it.
 DEFAULT_FEEDBACK_PORT = 8765
 # Four writes per UTC day bound GitHub and operator load while allowing a small
-# review batch. Above the maximum of 20, writes become unbounded; test UTC
-# rollover and uncertain outcomes before changing either value.
+# review batch. The maximum of 20 limits the impact of a misconfiguration.
+# Test UTC rollover and uncertain outcomes before changing either value.
 DEFAULT_DAILY_LIMIT = 4
 MAX_DAILY_LIMIT = 20
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})

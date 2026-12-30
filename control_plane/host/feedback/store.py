@@ -134,7 +134,7 @@ class FeedbackStore:
             return existing, False
         # Bound operator work as well as GitHub writes. The lock held by the
         # caller makes this check and the append one atomic queue operation.
-        if len(self.queued_reviews(state)) >= MAX_PENDING_REVIEWS:
+        if len(self.review_ids(state, "queued")) >= MAX_PENDING_REVIEWS:
             raise ReviewQueueFull("review queue is full")
         review_id = exact
         review = {
@@ -162,6 +162,9 @@ class FeedbackStore:
 
     def read_review(self, review_id: str) -> dict[str, Any]:
         """Read and authenticate one queued draft by its hash identifier."""
+        return self._read_draft(review_id, ("queued",))
+
+    def _read_draft(self, review_id: str, statuses: tuple[str, ...]) -> dict[str, Any]:
         if not isinstance(review_id, str) or not _REVIEW_ID.fullmatch(review_id):
             raise FeedbackError("invalid review identifier")
         path = self.review_dir / f"{review_id}.json"
@@ -177,7 +180,7 @@ class FeedbackStore:
             raise FeedbackError("review draft has an invalid schema")
         exact, title_hash = fingerprints(title, body)
         if (
-            value.get("status") != "queued"
+            value.get("status") not in statuses
             or value.get("exact_fingerprint") != exact
             or value.get("title_fingerprint") != title_hash
         ):
@@ -309,18 +312,7 @@ class FeedbackStore:
         self, state: dict[str, Any], review_id: str, *, reason: str
     ) -> None:
         """Close a queued draft and remove its private review file."""
-        if not isinstance(review_id, str) or not _REVIEW_ID.fullmatch(review_id):
-            raise FeedbackError("invalid review identifier")
-        report = next(
-            (
-                item
-                for item in state["reports"]
-                if item.get("review_id") == review_id and item["status"] == "queued"
-            ),
-            None,
-        )
-        if report is None:
-            raise FeedbackError("review is not queued")
+        report = self._matching_review(state, review_id, "queued")
         report["status"] = "discarded"
         report["discard_reason"] = reason
         self._save(state)
@@ -329,10 +321,89 @@ class FeedbackStore:
         except FileNotFoundError:
             pass
 
-    def queued_reviews(self, state: dict[str, Any]) -> list[str]:
-        """List queued review identifiers without exposing draft contents."""
+    def review_ids(self, state: dict[str, Any], status: str) -> list[str]:
+        """List matching review identifiers without exposing draft contents."""
         return [
             report["review_id"]
             for report in state["reports"]
-            if report["status"] == "queued" and isinstance(report.get("review_id"), str)
+            if report["status"] == status and isinstance(report.get("review_id"), str)
         ]
+
+    def _matching_review(
+        self, state: dict[str, Any], review_id: str, status: str
+    ) -> dict[str, Any]:
+        if not isinstance(review_id, str) or not _REVIEW_ID.fullmatch(review_id):
+            raise FeedbackError("invalid review identifier")
+        report: dict[str, Any] | None = next(
+            (
+                item
+                for item in state["reports"]
+                if item.get("review_id") == review_id and item["status"] == status
+            ),
+            None,
+        )
+        if report is None:
+            raise FeedbackError(f"review is not {status}")
+        return report
+
+    def clear_discarded(self, review_id: str) -> None:
+        with self.locked():
+            state = self._load()
+            report = self._matching_review(state, review_id, "discarded")
+            state["reports"].remove(report)
+            self._save(state)
+
+    def _resolve_created(
+        self,
+        state: dict[str, Any],
+        report: dict[str, Any],
+        path: Path,
+        issue_number: int,
+        now: datetime,
+    ) -> str:
+        if issue_number < 1:
+            raise FeedbackError("issue number must be positive")
+        previous = dict(report)
+        # Preserve the quota charge on the original attempt day.
+        report.update(
+            status="published",
+            issue_number=issue_number,
+            resolved_at=_timestamp(now),
+        )
+        self._save(state)
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as error:
+            # Roll back so the report stays `unknown`, `review --status unknown`
+            # still surfaces the stranded private draft, and retrying
+            # `resolve --issue-number` succeeds once removal works.
+            report.clear()
+            report.update(previous)
+            self._save(state)
+            raise FeedbackError("review draft could not be removed") from error
+        return str(report["status"])
+
+    def resolve_unknown(
+        self, review_id: str, issue_number: int | None, now: datetime
+    ) -> str:
+        with self.locked():
+            state = self._load()
+            report = self._matching_review(state, review_id, "unknown")
+            path = self.review_dir / f"{review_id}.json"
+            if issue_number is not None:
+                return self._resolve_created(state, report, path, issue_number, now)
+            if len(self.review_ids(state, "queued")) >= MAX_PENDING_REVIEWS:
+                raise ReviewQueueFull("review queue is full")
+            # The reservation may have succeeded but not the draft update.
+            draft = self._read_draft(review_id, ("unknown", "queued"))
+            if (
+                draft["exact_fingerprint"] != review_id
+                or draft["title_fingerprint"] != report["title"]
+            ):
+                raise FeedbackError("review does not match reservation")
+            # Restore first so a failed state save still blocks publishing.
+            draft["status"] = "queued"
+            atomic_write_json(path, draft, mode=0o600)
+            report["status"] = "queued"
+            self._save(state)
+            return str(report["status"])

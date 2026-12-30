@@ -356,8 +356,11 @@ class FeedbackService:
 
     def queued_reviews(self) -> list[str]:
         """Return review IDs for the operator CLI, never draft contents."""
+        return self.review_ids("queued")
+
+    def review_ids(self, status: str) -> list[str]:
         with self.store.locked():
-            return self.store.queued_reviews(self.store._load())
+            return self.store.review_ids(self.store._load(), status)
 
     def read_review(self, review_id: str) -> dict[str, Any]:
         """Return one draft to the local operator after its integrity check."""

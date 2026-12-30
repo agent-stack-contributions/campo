@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
     [
         (
             [sys.executable, "-m", "control_plane.host.feedback"],
-            "{serve,review,publish,discard}",
+            "{serve,review,publish,discard,resolve,clear-discarded}",
         ),
         (
             [sys.executable, "-m", "control_plane.host.discussions_cli"],
