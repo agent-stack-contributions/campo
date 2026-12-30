@@ -5,37 +5,25 @@ title = "Campo gitleaks configuration"
 useDefault = true
 
 [allowlist]
-# CAM-1061's redaction fixtures (tests/test_paperclip_stream_redaction.py)
-# use made-up secret-shaped values on purpose, to prove the stream
-# redaction filter hides them. `gitleaks git` scans every branch, so the
-# unmerged CAM-1061 branch trips quality:security#1 for every other pull
-# request. Both `paths` and `regexes` must match on the same line
-# (`condition = "AND"` + `regexTarget = "line"`), so only the two
-# deliberate fake fixture constants below in that file are exempted and
-# any real secret added elsewhere in tests/test_paperclip_stream_redaction.py
-# is still flagged.
-# The fixture's private-key header is assembled by concatenation, so it
-# never forms a scanned line.
+# The redaction tests (tests/test_paperclip_stream_redaction.py, CAM-1061)
+# use two made-up secret-shaped values on purpose, to prove the stream
+# filter hides them. Only those exact values are allowed, in any file.
 #
-# This exemption is permanent, not temporary: once CAM-1061 lands, the
-# values stay in git history and history scans keep seeing them. Remove
-# it when the fixture file is retired or its fake values are reworked to
-# non-matching forms.
+# Do not add `paths` here. In gitleaks 8.30.1, `gitleaks dir` skips a whole
+# file when a global allowlist path matches it, even with
+# `condition = "AND"`. An inline `gitleaks:allow` comment does not work either:
+# history scans still see the old lines, which had no comment.
 #
-# Before changing this file, run `gitleaks git --redact --no-banner .`
-# (quality:security#1) in a clone fetched with all branches
-# (henrik/cam-1061-stream-redaction included): it must fail without
-# this file and pass with it, and campo/check must be success on the
-# exact head.
-description = "CAM-1061 redaction fixture uses made-up secrets on purpose"
-condition = "AND"
-regexTarget = "line"
-paths = [
-    '''^tests/test_paperclip_stream_redaction\.py$''',
-]
+# This exemption is permanent because the values stay in git history.
+#
+# tests/test_gitleaks_exemption.py checks that a planted secret is still
+# found. Before changing this file, also run
+# `gitleaks git --redact --no-banner .` in a clone with all branches: it must
+# fail without this file and pass with it.
+description = "CAM-1061 redaction tests use made-up secrets on purpose"
 regexes = [
-    # const SECRET = "Zq9vTr4mWx2pLk8nBd6sHc3f" in the fixture prelude (generic-api-key).
-    '''Zq9vTr4mWx2pLk8nBd6sHc3f''',
+    # const SECRET = "Zq9vTr4mWx2pLk8nBd6sHc3f" in the test's script prelude (generic-api-key).
+    '''^Zq9vTr4mWx2pLk8nBd6sHc3f$''',
     # "AKIAQ7ZKPLM3XNVB2RTD" in test_secrets_split_at_every_position_stay_hidden (aws-access-token).
-    '''AKIAQ7ZKPLM3XNVB2RTD''',
+    '''^AKIAQ7ZKPLM3XNVB2RTD$''',
 ]
