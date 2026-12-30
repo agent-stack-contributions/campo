@@ -173,10 +173,10 @@ index 9066815..8a4866e 100644
  export { issuePlanDecompositions } from "./issue_plan_decompositions.js";
 diff --git a/server/src/__tests__/external-job-handoffs.test.ts b/server/src/__tests__/external-job-handoffs.test.ts
 new file mode 100644
-index 0000000..8f29500
+index 0000000..c42487e
 --- /dev/null
 +++ b/server/src/__tests__/external-job-handoffs.test.ts
-@@ -0,0 +1,472 @@
+@@ -0,0 +1,453 @@
 +import { randomUUID } from "node:crypto";
 +import express, { type NextFunction, type Request, type Response } from "express";
 +import { and, eq } from "drizzle-orm";
@@ -203,58 +203,25 @@ index 0000000..8f29500
 +  externalJobCallbackRoutes,
 +  externalJobHandoffRoutes,
 +} from "../routes/external-job-handoffs.js";
-+
 +describe("external job handoffs (embedded postgres)", () => {
 +  let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>>;
 +  let db: ReturnType<typeof createDb>;
-+
 +  beforeAll(async () => {
 +    tempDb = await startEmbeddedPostgresTestDatabase("external-job-handoffs-");
 +    db = createDb(tempDb.connectionString);
 +  });
-+
 +  afterAll(async () => {
 +    await tempDb.cleanup();
 +  });
-+
 +  async function seed(status = "in_progress") {
 +    const companyId = randomUUID();
 +    const agentId = randomUUID();
 +    const issueId = randomUUID();
 +    const userId = `user-${randomUUID().slice(0, 8)}`;
-+    await db.insert(companies).values({
-+      id: companyId,
-+      name: `Test Co ${companyId.slice(0, 6)}`,
-+      issuePrefix: `EX${companyId.slice(0, 4).toUpperCase()}`,
-+    });
-+    await db.insert(agents).values({
-+      id: agentId,
-+      companyId,
-+      name: "Test Worker",
-+      role: "engineer",
-+      status: "idle",
-+      adapterType: "process",
-+      adapterConfig: {},
-+    });
-+    await db.insert(authUsers).values({
-+      id: userId,
-+      name: "Test Owner",
-+      email: `${userId}@example.test`,
-+      emailVerified: true,
-+      createdAt: new Date(),
-+      updatedAt: new Date(),
-+    });
-+    await db.insert(issues).values({
-+      id: issueId,
-+      companyId,
-+      title: "Wait for detached CI run",
-+      status,
-+      assigneeAgentId: agentId,
-+      createdByUserId: userId,
-+      responsibleUserId: userId,
-+      priority: "high",
-+      identifier: `EX-${Math.floor(Math.random() * 9000 + 1000)}`,
-+    });
++    await db.insert(companies).values({ id: companyId, name: `Test Co ${companyId.slice(0, 6)}`, issuePrefix: `EX${companyId.slice(0, 4).toUpperCase()}` });
++    await db.insert(agents).values({ id: agentId, companyId, name: "Test Worker", role: "engineer", status: "idle", adapterType: "process", adapterConfig: {} });
++    await db.insert(authUsers).values({ id: userId, name: "Test Owner", email: `${userId}@example.test`, emailVerified: true, createdAt: new Date(), updatedAt: new Date() });
++    await db.insert(issues).values({ id: issueId, companyId, title: "Wait for detached CI run", status, assigneeAgentId: agentId, createdByUserId: userId, responsibleUserId: userId, priority: "high", identifier: `EX-${Math.floor(Math.random() * 9000 + 1000)}` });
 +    return {
 +      companyId,
 +      agentId,
@@ -264,7 +231,6 @@ index 0000000..8f29500
 +      svc: externalJobHandoffService(db),
 +    };
 +  }
-+
 +  function startTestApp(companyId: string, agentId: string) {
 +    const app = express();
 +    app.use(express.json());
@@ -291,7 +257,6 @@ index 0000000..8f29500
 +      });
 +    });
 +  }
-+
 +  it("registers, validates ownership, suppresses fallback on callback, and deduplicates replays", async () => {
 +    const f = await seed();
 +    const other = await seed();
@@ -305,7 +270,6 @@ index 0000000..8f29500
 +      adapterType: "process",
 +      adapterConfig: {},
 +    });
-+
 +    // Reject unknown, cross-company, and non-assignee ownerAgentId values.
 +    for (const [badId, status] of [
 +      [randomUUID(), 404],
@@ -328,7 +292,6 @@ index 0000000..8f29500
 +        }),
 +      ).rejects.toMatchObject({ status });
 +    }
-+
 +    const reg = await f.svc.registerHandoff({
 +      companyId: f.companyId,
 +      issueId: f.issueId,
@@ -345,7 +308,6 @@ index 0000000..8f29500
 +    expect(reg.idempotent).toBe(false);
 +    expect(reg.callbackToken).toMatch(/^cjh_/);
 +    expect((reg.handoff as Record<string, unknown>).callbackTokenHash).toBeUndefined();
-+
 +    const replay = await f.svc.registerHandoff({
 +      companyId: f.companyId,
 +      issueId: f.issueId,
@@ -360,7 +322,6 @@ index 0000000..8f29500
 +    });
 +    expect(replay.idempotent).toBe(true);
 +    expect(replay.callbackToken).toBeNull();
-+
 +    const first = await f.svc.completeByCallback({
 +      handoffId: reg.handoff.id,
 +      bearerToken: reg.callbackToken!,
@@ -370,7 +331,6 @@ index 0000000..8f29500
 +    expect(first.fallbackSuppressed).toBe(true);
 +    const [cleared] = await db.select().from(issues).where(eq(issues.id, f.issueId));
 +    expect(cleared.monitorNextCheckAt).toBeNull();
-+
 +    const dup = await f.svc.completeByCallback({
 +      handoffId: reg.handoff.id,
 +      bearerToken: reg.callbackToken!,
@@ -378,7 +338,6 @@ index 0000000..8f29500
 +    });
 +    expect(dup.deduplicated).toBe(true);
 +    expect(dup.woken).toBe(false);
-+
 +    await expect(
 +      f.svc.completeByCallback({
 +        handoffId: reg.handoff.id,
@@ -394,19 +353,10 @@ index 0000000..8f29500
 +      }),
 +    ).rejects.toMatchObject({ status: 401 });
 +  });
-+
 +  it("handles completion before yield, failure partial evidence, and cancelled wakes on blocked issues", async () => {
 +    const f = await seed("in_progress");
 +    const runId = randomUUID();
-+    await db.insert(heartbeatRuns).values({
-+      id: runId,
-+      companyId: f.companyId,
-+      agentId: f.agentId,
-+      invocationSource: "automation",
-+      status: "running",
-+      responsibleUserId: f.userId,
-+      contextSnapshot: { issueId: f.issueId },
-+    });
++    await db.insert(heartbeatRuns).values({ id: runId, companyId: f.companyId, agentId: f.agentId, invocationSource: "automation", status: "running", responsibleUserId: f.userId, contextSnapshot: { issueId: f.issueId } });
 +    const reg = await f.svc.registerHandoff({
 +      companyId: f.companyId,
 +      issueId: f.issueId,
@@ -420,27 +370,14 @@ index 0000000..8f29500
 +    });
 +    expect(completed.handoff.status).toBe("failed");
 +    expect(completed.handoff.receipt).toEqual({ usableSnapshots: 40, failedChecks: 8 });
-+
++    expect(completed.handoff.wokeAt).not.toBeNull();
++    const cbyWakes = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.companyId, f.companyId));
++    expect(cbyWakes.length).toBeGreaterThanOrEqual(1);
 +    // Cancelled callback wakes a dependency-blocked issue through real queue admission; spoofed pending wake is rejected.
 +    const fb = await seed("blocked");
 +    const blockerId = randomUUID();
-+    await db.insert(issues).values({
-+      id: blockerId,
-+      companyId: fb.companyId,
-+      title: "Unresolved blocker",
-+      status: "in_progress",
-+      assigneeAgentId: fb.agentId,
-+      createdByUserId: fb.userId,
-+      responsibleUserId: fb.userId,
-+      priority: "high",
-+      identifier: `BLK-${Math.floor(Math.random() * 9000 + 1000)}`,
-+    });
-+    await db.insert(issueRelations).values({
-+      companyId: fb.companyId,
-+      issueId: blockerId,
-+      relatedIssueId: fb.issueId,
-+      type: "blocks",
-+    });
++    await db.insert(issues).values({ id: blockerId, companyId: fb.companyId, title: "Unresolved blocker", status: "in_progress", assigneeAgentId: fb.agentId, createdByUserId: fb.userId, responsibleUserId: fb.userId, priority: "high", identifier: `BLK-${Math.floor(Math.random() * 9000 + 1000)}` });
++    await db.insert(issueRelations).values({ companyId: fb.companyId, issueId: blockerId, relatedIssueId: fb.issueId, type: "blocks" });
 +    const hb = heartbeatService(db);
 +    const pendingReg = await fb.svc.registerHandoff({
 +      companyId: fb.companyId,
@@ -456,7 +393,6 @@ index 0000000..8f29500
 +      contextSnapshot: { issueId: fb.issueId, source: "issue.external_job", wakeReason: "external_job_completed", handoffId: pendingReg.handoff.id },
 +    });
 +    expect(spoofed).toBeNull();
-+
 +    const cancelled = await fb.svc.completeByCallback({
 +      handoffId: pendingReg.handoff.id,
 +      bearerToken: pendingReg.callbackToken!,
@@ -465,13 +401,9 @@ index 0000000..8f29500
 +    expect(cancelled.handoff.status).toBe("cancelled");
 +    expect(cancelled.fallbackSuppressed).toBe(true);
 +    expect(cancelled.coalescedCount).toBe(1);
-+    const [wake] = await db
-+      .select()
-+      .from(agentWakeupRequests)
-+      .where(and(eq(agentWakeupRequests.companyId, fb.companyId), eq(agentWakeupRequests.reason, "external_job_completed")));
++    const [wake] = await db.select().from(agentWakeupRequests).where(and(eq(agentWakeupRequests.companyId, fb.companyId), eq(agentWakeupRequests.reason, "external_job_completed")));
 +    expect(wake).toBeDefined();
 +  });
-+
 +  it("coalesces receipts, respects guards without setting wokeAt, and covers HTTP routes + scheduler", async () => {
 +    const f = await seed();
 +    const other = await seed();
@@ -480,7 +412,6 @@ index 0000000..8f29500
 +      // Cross-company access returns 404.
 +      const cross = await fetch(`${srv.url}/api/companies/${f.companyId}/issues/${other.issueId}/external-jobs`);
 +      expect(cross.status).toBe(404);
-+
 +      const postA = await fetch(`${srv.url}/api/companies/${f.companyId}/issues/${f.issueId}/external-jobs`, {
 +        method: "POST",
 +        headers: { "content-type": "application/json" },
@@ -488,21 +419,18 @@ index 0000000..8f29500
 +      });
 +      expect(postA.status).toBe(201);
 +      const jobA = await postA.json() as { handoff: { id: string }; callbackPath: string; callbackToken: string };
-+
 +      const postB = await fetch(`${srv.url}/api/companies/${f.companyId}/issues/${f.issueId}/external-jobs`, {
 +        method: "POST",
 +        headers: { "content-type": "application/json" },
 +        body: JSON.stringify({ jobKey: "e2e-browser", attempt: "1", externalRef: { id: "b" }, fallbackDelaySec: 180, fallbackDeadlineSec: 3600 }),
 +      });
 +      const jobB = await postB.json() as { handoff: { id: string }; callbackPath: string; callbackToken: string };
-+
 +      const badCb = await fetch(`${srv.url}${jobA.callbackPath}`, {
 +        method: "POST",
 +        headers: { "content-type": "application/json" },
 +        body: JSON.stringify({ outcome: "succeeded" }),
 +      });
 +      expect(badCb.status).toBe(401);
-+
 +      const okA = await fetch(`${srv.url}${jobA.callbackPath}`, {
 +        method: "POST",
 +        headers: { "content-type": "application/json", authorization: `Bearer ${jobA.callbackToken}` },
@@ -510,7 +438,6 @@ index 0000000..8f29500
 +      });
 +      expect(okA.status).toBe(200);
 +      expect((await okA.json() as { fallbackSuppressed: boolean }).fallbackSuppressed).toBe(false);
-+
 +      await db.update(externalJobHandoffs).set({ wokeAt: null }).where(eq(externalJobHandoffs.id, jobA.handoff.id));
 +      const okB = await fetch(`${srv.url}${jobB.callbackPath}`, {
 +        method: "POST",
@@ -520,7 +447,6 @@ index 0000000..8f29500
 +      const bodyB = await okB.json() as { fallbackSuppressed: boolean; coalescedCount: number };
 +      expect(bodyB.fallbackSuppressed).toBe(true);
 +      expect(bodyB.coalescedCount).toBe(2);
-+
 +      // Scheduler clears stale external_job_handoff timer when zero jobs remain pending.
 +      const fStale = await seed();
 +      const past = new Date(Date.now() - 60_000);
@@ -528,7 +454,6 @@ index 0000000..8f29500
 +      await heartbeatService(db).tickTimers(new Date());
 +      const [afterStale] = await db.select().from(issues).where(eq(issues.id, fStale.issueId));
 +      expect(afterStale.monitorNextCheckAt).toBeNull();
-+
 +      // Scheduler attaches pendingExternalJobs + doNotRerunOriginalCommand on due fallback wake.
 +      const fDue = await seed();
 +      await fDue.svc.registerHandoff({
@@ -539,15 +464,11 @@ index 0000000..8f29500
 +      });
 +      await db.update(issues).set({ monitorNextCheckAt: past }).where(eq(issues.id, fDue.issueId));
 +      await heartbeatService(db).tickTimers(new Date());
-+      const [dueWake] = await db
-+        .select()
-+        .from(agentWakeupRequests)
-+        .where(and(eq(agentWakeupRequests.companyId, fDue.companyId), eq(agentWakeupRequests.reason, "issue_monitor_due")));
++      const [dueWake] = await db.select().from(agentWakeupRequests).where(and(eq(agentWakeupRequests.companyId, fDue.companyId), eq(agentWakeupRequests.reason, "issue_monitor_due")));
 +      expect((dueWake?.payload as Record<string, unknown>)?.doNotRerunOriginalCommand).toBe(true);
 +    } finally {
 +      await srv.close();
 +    }
-+
 +    // Active hold skips wake and leaves wokeAt null.
 +    const fHold = await seed();
 +    const rHold = await fHold.svc.registerHandoff({
@@ -556,17 +477,7 @@ index 0000000..8f29500
 +      actor: fHold.actor,
 +      body: { jobKey: "held", attempt: "1", externalRef: { id: "h" }, fallbackDelaySec: 120, fallbackDeadlineSec: 3600 },
 +    });
-+    await db.insert(issueRecoveryActions).values({
-+      companyId: fHold.companyId,
-+      sourceIssueId: fHold.issueId,
-+      kind: "execution_recovery",
-+      status: "active",
-+      ownerType: "board",
-+      cause: "legacy_execution_requires_reconciliation",
-+      fingerprint: `fp-${randomUUID()}`,
-+      evidence: {},
-+      nextAction: "Inspect run",
-+    });
++    await db.insert(issueRecoveryActions).values({ companyId: fHold.companyId, sourceIssueId: fHold.issueId, kind: "execution_recovery", status: "active", ownerType: "board", cause: "legacy_execution_requires_reconciliation", fingerprint: `fp-${randomUUID()}`, evidence: {}, nextAction: "Inspect run" });
 +    const cHold = await fHold.svc.completeByCallback({
 +      handoffId: rHold.handoff.id,
 +      bearerToken: rHold.callbackToken!,
@@ -576,7 +487,6 @@ index 0000000..8f29500
 +    expect(cHold.reason).toBe("active_hold");
 +    expect(cHold.handoff.wokeAt).toBeNull();
 +  });
-+
 +  it("backs off unchanged polls without clamping valid delays and deletes cleanly with company", async () => {
 +    const f = await seed();
 +    const baseNow = new Date("2026-12-30T21:00:00Z");
@@ -608,7 +518,6 @@ index 0000000..8f29500
 +    const d1 = new Date(p1.nextCheckAt!).getTime() - (baseNow.getTime() + 120_000);
 +    const d2 = new Date(p2.nextCheckAt!).getTime() - (baseNow.getTime() + 360_000);
 +    expect(d2).toBeGreaterThan(d1);
-+
 +    const p3 = await f.svc.recordFallbackPoll({
 +      companyId: f.companyId,
 +      issueId: f.issueId,
@@ -619,13 +528,8 @@ index 0000000..8f29500
 +    });
 +    expect(p3.changed).toBe(true);
 +    expect(p3.handoff.unchangedPollCount).toBe(0);
-+
-+    const polls = await db
-+      .select()
-+      .from(activityLog)
-+      .where(and(eq(activityLog.companyId, f.companyId), eq(activityLog.action, "issue.monitor_poll_recorded")));
++    const polls = await db.select().from(activityLog).where(and(eq(activityLog.companyId, f.companyId), eq(activityLog.action, "issue.monitor_poll_recorded")));
 +    expect(polls.map((r) => (r.details as Record<string, unknown>).changed)).toEqual([false, false, true]);
-+
 +    // Valid caller delays up to 3600s are preserved without silent clamping.
 +    expect(
 +      computeNextFallbackCheckAt({
@@ -643,10 +547,87 @@ index 0000000..8f29500
 +        fallbackDeadlineAt: new Date(baseNow.getTime() + 7_200_000),
 +      })?.toISOString(),
 +    ).toBe(new Date(baseNow.getTime() + 3_600_000).toISOString());
-+
 +    await db.update(agents).set({ status: "terminated", lifecycleState: "terminated" }).where(eq(agents.id, f.agentId));
 +    await deleteCompany(db, f.companyId);
 +    expect(await db.select().from(externalJobHandoffs).where(eq(externalJobHandoffs.companyId, f.companyId))).toHaveLength(0);
++  });
++  it("preserves non-handoff monitors, enforces wakeOnChange, ignores manual cancels, and serializes concurrent callbacks", async () => {
++    // Bug A: pre-existing earlier non-handoff monitor is preserved on register and completion.
++    const fm = await seed();
++    const earlier = new Date(Date.now() + 30_000);
++    await db.update(issues).set({
++      monitorNextCheckAt: earlier,
++      monitorScheduledBy: "agent",
++      monitorWakeRequestedAt: new Date(),
++    }).where(eq(issues.id, fm.issueId));
++    const rm = await fm.svc.registerHandoff({
++      companyId: fm.companyId,
++      issueId: fm.issueId,
++      actor: fm.actor,
++      body: { jobKey: "coexist", attempt: "1", externalRef: { id: "m1" }, fallbackDelaySec: 300, fallbackDeadlineSec: 3600 },
++    });
++    const [midM] = await db.select().from(issues).where(eq(issues.id, fm.issueId));
++    expect(midM.monitorNextCheckAt?.toISOString()).toBe(earlier.toISOString());
++    expect(midM.monitorWakeRequestedAt).not.toBeNull();
++    await fm.svc.completeByCallback({ handoffId: rm.handoff.id, bearerToken: rm.callbackToken!, body: { outcome: "succeeded" } });
++    const [endM] = await db.select().from(issues).where(eq(issues.id, fm.issueId));
++    expect(endM.monitorNextCheckAt?.toISOString()).toBe(earlier.toISOString());
++    // Bug B: wakeOnChange=true wakes on non-terminal generation change; wakeOnChange=false suppresses wake on terminal poll.
++    const fw = await seed();
++    const rw = await fw.svc.registerHandoff({
++      companyId: fw.companyId,
++      issueId: fw.issueId,
++      actor: fw.actor,
++      body: { jobKey: "poll-wake", attempt: "1", externalRef: { id: "w1" }, fallbackDelaySec: 120, fallbackDeadlineSec: 3600 },
++    });
++    const changedWake = await fw.svc.recordFallbackPoll({
++      companyId: fw.companyId,
++      issueId: fw.issueId,
++      handoffId: rw.handoff.id,
++      actor: fw.actor,
++      body: { generation: "gen-2", wakeOnChange: true },
++    });
++    expect(changedWake.woken).toBe(true);
++    const suppressedTerm = await fw.svc.recordFallbackPoll({
++      companyId: fw.companyId,
++      issueId: fw.issueId,
++      handoffId: rw.handoff.id,
++      actor: fw.actor,
++      body: { outcome: "succeeded", receipt: { ok: true }, wakeOnChange: false },
++    });
++    expect(suppressedTerm.woken).toBe(false);
++    expect(suppressedTerm.reason).toBe("wake_suppressed");
++    // Bug C: manual cancel is not swept into later coalesced receipts.
++    const fc = await seed();
++    const c1 = await fc.svc.registerHandoff({
++      companyId: fc.companyId, issueId: fc.issueId, actor: fc.actor,
++      body: { jobKey: "manual-cancel", attempt: "1", externalRef: { id: "c1" }, fallbackDelaySec: 120, fallbackDeadlineSec: 3600 },
++    });
++    const c2 = await fc.svc.registerHandoff({
++      companyId: fc.companyId, issueId: fc.issueId, actor: fc.actor,
++      body: { jobKey: "survivor", attempt: "1", externalRef: { id: "c2" }, fallbackDelaySec: 120, fallbackDeadlineSec: 3600 },
++    });
++    await fc.svc.cancelHandoff({ companyId: fc.companyId, issueId: fc.issueId, handoffId: c1.handoff.id, actor: fc.actor });
++    const c2Done = await fc.svc.completeByCallback({ handoffId: c2.handoff.id, bearerToken: c2.callbackToken!, body: { outcome: "succeeded" } });
++    expect(c2Done.coalescedCount).toBe(1);
++    expect(c2Done.handoff.wokeAt).not.toBeNull();
++    // Bug D: concurrent callbacks on the same issue do not sweep the same receipt twice.
++    const fd = await seed();
++    const d1 = await fd.svc.registerHandoff({
++      companyId: fd.companyId, issueId: fd.issueId, actor: fd.actor,
++      body: { jobKey: "conc-a", attempt: "1", externalRef: { id: "d1" }, fallbackDelaySec: 120, fallbackDeadlineSec: 3600 },
++    });
++    const d2 = await fd.svc.registerHandoff({
++      companyId: fd.companyId, issueId: fd.issueId, actor: fd.actor,
++      body: { jobKey: "conc-b", attempt: "1", externalRef: { id: "d2" }, fallbackDelaySec: 120, fallbackDeadlineSec: 3600 },
++    });
++    const [r1, r2] = await Promise.all([
++      fd.svc.completeByCallback({ handoffId: d1.handoff.id, bearerToken: d1.callbackToken!, body: { outcome: "succeeded" } }),
++      fd.svc.completeByCallback({ handoffId: d2.handoff.id, bearerToken: d2.callbackToken!, body: { outcome: "succeeded" } }),
++    ]);
++    expect((r1.coalescedCount ?? 0) + (r2.coalescedCount ?? 0)).toBe(2);
++    expect(r1.handoff.wokeAt).not.toBeNull();
++    expect(r2.handoff.wokeAt).not.toBeNull();
 +  });
 +});
 diff --git a/server/src/app.ts b/server/src/app.ts
@@ -1019,11 +1000,11 @@ index 0000000..1ffb732
 +}
 diff --git a/server/src/services/external-job-handoffs.ts b/server/src/services/external-job-handoffs.ts
 new file mode 100644
-index 0000000..4ced489
+index 0000000..abf4cd2
 --- /dev/null
 +++ b/server/src/services/external-job-handoffs.ts
-@@ -0,0 +1,626 @@
-+import { and, asc, eq, inArray, isNull } from "drizzle-orm";
+@@ -0,0 +1,704 @@
++import { and, asc, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 +import {
 +  agents,
 +  externalJobHandoffs,
@@ -1117,34 +1098,48 @@ index 0000000..4ced489
 +      .limit(1);
 +    if (!issue) return { pendingJobCount: pending.length, nextCheckAt: earliest };
 +
++    const ownsMonitor = issue.monitorScheduledBy === "external_job_handoff";
 +    if (pending.length === 0 || !earliest) {
-+      const policy = normalizeIssueExecutionPolicy(issue.executionPolicy);
-+      await tx
-+        .update(issues)
-+        .set({
-+          ...buildIssueMonitorClearedPatch({
-+            issue,
-+            policy,
-+            clearReason: "triggered",
-+            clearedAt: now,
-+          }),
-+          updatedAt: now,
-+        })
-+        .where(and(eq(issues.companyId, companyId), eq(issues.id, issueId)));
++      // Only clear monitors scheduled by external-job handoffs so unrelated
++      // issue monitors are never erased when a job completes or cancels.
++      if (ownsMonitor) {
++        const policy = normalizeIssueExecutionPolicy(issue.executionPolicy);
++        await tx
++          .update(issues)
++          .set({
++            ...buildIssueMonitorClearedPatch({
++              issue,
++              policy,
++              clearReason: "triggered",
++              clearedAt: now,
++            }),
++            updatedAt: now,
++          })
++          .where(and(eq(issues.companyId, companyId), eq(issues.id, issueId)));
++      }
 +      return { pendingJobCount: pending.length, nextCheckAt: null };
 +    }
 +
++    const existingAt = issue.monitorNextCheckAt;
++    // Preserve an earlier non-handoff monitor and any in-flight monitor claim.
++    if (!ownsMonitor && existingAt && existingAt.getTime() <= earliest.getTime()) {
++      return { pendingJobCount: pending.length, nextCheckAt: existingAt };
++    }
++    const nextCheckAt =
++      !ownsMonitor && existingAt && existingAt.getTime() < earliest.getTime()
++        ? existingAt
++        : earliest;
 +    await tx
 +      .update(issues)
 +      .set({
-+        monitorNextCheckAt: earliest,
-+        monitorWakeRequestedAt: null,
++        monitorNextCheckAt: nextCheckAt,
++        ...(ownsMonitor ? { monitorWakeRequestedAt: null } : {}),
 +        monitorNotes: issue.monitorNotes ?? notes ?? "Waiting for external job completion callback (do not re-launch the job).",
 +        monitorScheduledBy: issue.monitorScheduledBy ?? "external_job_handoff",
 +        updatedAt: now,
 +      })
 +      .where(and(eq(issues.companyId, companyId), eq(issues.id, issueId)));
-+    return { pendingJobCount: pending.length, nextCheckAt: earliest };
++    return { pendingJobCount: pending.length, nextCheckAt };
 +  }
 +
 +  async function finalizeAndWake(input: {
@@ -1157,8 +1152,10 @@ index 0000000..4ced489
 +    via: "callback" | "poll";
 +    actor: ExternalJobActor;
 +    now: Date;
++    wake?: boolean;
 +    enforceToken?: string;
 +  }) {
++    const shouldWake = input.wake ?? true;
 +    const digest = digestReceipt({
 +      outcome: input.outcome,
 +      receipt: input.receipt,
@@ -1255,12 +1252,27 @@ index 0000000..4ced489
 +            eq(externalJobHandoffs.issueId, input.issueId),
 +            eq(externalJobHandoffs.ownerAgentId, row.ownerAgentId),
 +            inArray(externalJobHandoffs.status, ["completed", "failed", "cancelled"]),
++            isNotNull(externalJobHandoffs.callbackReceivedAt),
 +            isNull(externalJobHandoffs.wokeAt),
 +          ),
 +        )
 +        .orderBy(asc(externalJobHandoffs.callbackReceivedAt), asc(externalJobHandoffs.createdAt));
 +
-+      return { kind: "wake" as const, row: updated, issue, pendingJobCount, receipts: unwoken };
++      if (!shouldWake) {
++        return { kind: "skip" as const, reason: "wake_suppressed", row: updated, pendingJobCount, receipts: unwoken };
++      }
++      // Claim wokeAt inside the FOR UPDATE issue transaction so concurrent
++      // callbacks cannot collect the same receipts into duplicate wakes.
++      const claimedIds = unwoken.map((r) => r.id);
++      if (claimedIds.length > 0) {
++        await tx
++          .update(externalJobHandoffs)
++          .set({ wokeAt: input.now, updatedAt: input.now })
++          .where(inArray(externalJobHandoffs.id, claimedIds));
++      }
++      const claimedRow = claimedIds.includes(updated.id) ? { ...updated, wokeAt: input.now, updatedAt: input.now } : updated;
++      const claimedReceipts = unwoken.map((r) => (claimedIds.includes(r.id) ? { ...r, wokeAt: input.now, updatedAt: input.now } : r));
++      return { kind: "wake" as const, row: claimedRow, issue, pendingJobCount, receipts: claimedReceipts };
 +    });
 +
 +    if (txResult.kind === "duplicate") {
@@ -1284,23 +1296,35 @@ index 0000000..4ced489
 +        pendingJobCount: txResult.pendingJobCount,
 +        doNotRerunOriginalCommand: true,
 +      };
-+      const wakeResult = await heartbeatService(db).wakeup(txResult.row.ownerAgentId, {
-+        source: "automation",
-+        triggerDetail: "system",
-+        reason: "external_job_completed",
-+        idempotencyKey: `external-job:${txResult.issue.id}:${txResult.row.id}:${txResult.row.attempt}`,
-+        requestedByActorType: input.actor.actorType,
-+        requestedByActorId: input.actor.actorId,
-+        payload,
-+        contextSnapshot: payload,
-+      });
++      let wakeResult: unknown = null;
++      try {
++        wakeResult = await heartbeatService(db).wakeup(txResult.row.ownerAgentId, {
++          source: "automation",
++          triggerDetail: "system",
++          reason: "external_job_completed",
++          idempotencyKey: `external-job:${txResult.issue.id}:${txResult.row.id}:${txResult.row.attempt}`,
++          requestedByActorType: input.actor.actorType,
++          requestedByActorId: input.actor.actorId,
++          payload,
++          contextSnapshot: payload,
++        });
++      } catch (err) {
++        if (coalesced.length > 0) {
++          await db
++            .update(externalJobHandoffs)
++            .set({ wokeAt: null, updatedAt: input.now })
++            .where(inArray(externalJobHandoffs.id, coalesced.map((r) => r.id)));
++        }
++        throw err;
++      }
 +      woken = Boolean(wakeResult);
 +      wakeReason = woken ? "woken" : "wake_deferred";
-+      if (woken && coalesced.length > 0) {
++      if (!woken && coalesced.length > 0) {
 +        await db
 +          .update(externalJobHandoffs)
-+          .set({ wokeAt: input.now, updatedAt: input.now })
++          .set({ wokeAt: null, updatedAt: input.now })
 +          .where(inArray(externalJobHandoffs.id, coalesced.map((r) => r.id)));
++        txResult.row.wokeAt = null;
 +      }
 +    }
 +
@@ -1571,6 +1595,7 @@ index 0000000..4ced489
 +          via: "poll",
 +          actor: input.actor,
 +          now,
++          wake: input.body.wakeOnChange,
 +        });
 +      }
 +
@@ -1641,8 +1666,42 @@ index 0000000..4ced489
 +        },
 +      });
 +
++      let woken = false;
++      if (pollOutcome.changed && input.body.wakeOnChange) {
++        const [issueRow] = await db
++          .select({ id: issues.id, status: issues.status, assigneeAgentId: issues.assigneeAgentId })
++          .from(issues)
++          .where(and(eq(issues.companyId, input.companyId), eq(issues.id, input.issueId)))
++          .limit(1);
++        if (issueRow && !TERMINAL_ISSUE_STATUSES.has(issueRow.status) && issueRow.assigneeAgentId === pollOutcome.row.ownerAgentId) {
++          const payload = {
++            issueId: issueRow.id,
++            source: "issue.monitor",
++            wakeReason: "issue_monitor_due",
++            handoffId: pollOutcome.row.id,
++            jobKey: pollOutcome.row.jobKey,
++            attempt: pollOutcome.row.attempt,
++            generation: pollOutcome.row.generation,
++            changed: true,
++            doNotRerunOriginalCommand: true,
++          };
++          const res = await heartbeatService(db).wakeup(pollOutcome.row.ownerAgentId, {
++            source: "automation",
++            triggerDetail: "system",
++            reason: "issue_monitor_due",
++            idempotencyKey: `external-job-poll:${pollOutcome.row.id}:${pollOutcome.row.fallbackPollCount}`,
++            requestedByActorType: input.actor.actorType,
++            requestedByActorId: input.actor.actorId,
++            payload,
++            contextSnapshot: payload,
++          });
++          woken = Boolean(res);
++        }
++      }
++
 +      return {
 +        changed: pollOutcome.changed,
++        woken,
 +        nextCheckAt: pollOutcome.nextCheckAt?.toISOString() ?? null,
 +        handoff: serializeExternalJobHandoff(pollOutcome.row),
 +      };
@@ -1650,7 +1709,7 @@ index 0000000..4ced489
 +  };
 +}
 diff --git a/server/src/services/heartbeat/queue.ts b/server/src/services/heartbeat/queue.ts
-index 0e0a6c3..db08c0c 100644
+index 0e0a6c3..36c5bd2 100644
 --- a/server/src/services/heartbeat/queue.ts
 +++ b/server/src/services/heartbeat/queue.ts
 @@ -89,6 +89,7 @@ import {
@@ -1661,7 +1720,7 @@ index 0e0a6c3..db08c0c 100644
    heartbeatRunEvents,
    heartbeatRuns,
    issueComments,
-@@ -523,6 +524,27 @@ async function allowsDependencyBlockedTriageWake(
+@@ -523,6 +524,28 @@ async function allowsDependencyBlockedTriageWake(
        return true;
      }
      if (
@@ -1680,6 +1739,7 @@ index 0e0a6c3..db08c0c 100644
 +            eq(externalJobHandoffs.companyId, input.companyId),
 +            eq(externalJobHandoffs.issueId, input.issueId),
 +            inArray(externalJobHandoffs.status, ["completed", "failed", "cancelled"]),
++            isNotNull(externalJobHandoffs.callbackReceivedAt),
 +          ),
 +        )
 +        .limit(1);
@@ -1689,7 +1749,7 @@ index 0e0a6c3..db08c0c 100644
        input.reason === "issue_monitor_due" &&
        context?.source === "issue.monitor"
      ) {
-@@ -566,7 +588,8 @@ async function allowsDependencyBlockedTriageWake(
+@@ -566,7 +589,8 @@ async function allowsDependencyBlockedTriageWake(
      wakeReason !== "issue_child_blocked" &&
      wakeReason !== "issue_unblock_requested" &&
      wakeReason !== "issue_monitor_due" &&
@@ -1699,7 +1759,7 @@ index 0e0a6c3..db08c0c 100644
    ) {
      return false;
    }
-@@ -577,7 +600,10 @@ async function allowsDependencyBlockedTriageWake(
+@@ -577,7 +601,10 @@ async function allowsDependencyBlockedTriageWake(
    ) {
      return false;
    }
@@ -1711,7 +1771,7 @@ index 0e0a6c3..db08c0c 100644
      return false;
    }
    const blockedChildIssueId =
-@@ -620,7 +646,22 @@ async function allowsDependencyBlockedTriageWake(
+@@ -620,7 +647,22 @@ async function allowsDependencyBlockedTriageWake(
                sql`${agentWakeupRequests.idempotencyKey} like ${`issue-monitor:${input.issueId}:%`}`,
              ),
            )
@@ -1735,7 +1795,7 @@ index 0e0a6c3..db08c0c 100644
            ? or(
                eq(agentWakeupRequests.reason, "issue_monitor_recovery"),
                and(
-@@ -674,7 +715,8 @@ async function allowsDependencyBlockedTriageWake(
+@@ -674,7 +716,8 @@ async function allowsDependencyBlockedTriageWake(
    if (
      wakeReason === "issue_unblock_requested" ||
      wakeReason === "issue_monitor_due" ||
