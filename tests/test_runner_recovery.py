@@ -1,7 +1,9 @@
-"""Check that apply says when a failed update leaves the sandbox without its Runner VM."""
+"""Check that a failed apply brings back the Runner VM it removed, or says how to."""
 
 import json
+import os
 import shutil
+import sys
 from pathlib import Path
 
 import pytest
@@ -69,38 +71,75 @@ def command(lab):
     return said
 
 
-@pytest.mark.parametrize(
-    "step", ["prepare_update", "snapshot_before_update", "activate"]
-)
-def test_a_failed_update_reports_runner_removal_only_after_retirement(
-    world, monkeypatch, step
-):
+def test_a_failure_before_retirement_leaves_the_runner_alone(world, monkeypatch):
+    lab, events = prepare_failing_update(world, monkeypatch, "prepare_update")
+    with pytest.raises(RuntimeError, match="prepare_update broke") as error:
+        lifecycle.apply(lab, Path("sandbox.yml"))
+    assert "Runner VM" not in str(error.value)
+    assert events == ["prepare_update-failed"]
+    assert runner_vm.exists(lab)
+
+
+@pytest.mark.parametrize("step", ["snapshot_before_update", "activate"])
+def test_a_failed_update_creates_the_retired_runner_again(world, monkeypatch, step):
+    # snapshot_before_update fails before the journal; activate is rolled back.
     lab, events = prepare_failing_update(world, monkeypatch, step)
     with pytest.raises(RuntimeError) as error:
         lifecycle.apply(lab, Path("sandbox.yml"))
     said = str(error.value)
     assert f"{step} broke" in said
-    if step == "prepare_update":
-        # Input preparation happens before Runner retirement.
-        assert "The Runner VM was removed" not in said
-        assert events == ["prepare_update-failed"]
-    else:
-        # Both snapshot creation and activation happen after retirement.
-        assert "The Runner VM was removed and has not been created again." in said
-        assert f"Run {command(lab)}" in said
-        expected = (
-            ["retire", "snapshot_before_update-failed"]
-            if step == "snapshot_before_update"
-            else ["retire", f"{step}-failed"]
-        )
-        assert events == expected
-    # A later apply that succeeds creates the VM from the kept inputs.
-    monkeypatch.setattr(
-        upgrade if step == "prepare_update" else lifecycle, step, lambda *_a, **_k: None
-    )
-    events.clear()
-    lifecycle.apply(lab, Path("sandbox.yml"))
-    assert events[-1] == ("create", OLD_ID)
+    assert "The Runner VM is running again." in said
+    assert events == ["retire", f"{step}-failed", ("create", OLD_ID)]
+    assert runner_vm.exists(lab)
+    assert not lab.pending.exists()
+    # The inputs are kept, so the next apply can retire and create it again.
+    assert runner_memory.load(lab) is not None
+
+
+def test_a_failure_after_publishing_creates_the_runner_again(world, monkeypatch):
+    lab, events = prepare_failing_update(world, monkeypatch, "print_apply_result")
+    with pytest.raises(RuntimeError, match="print_apply_result broke") as error:
+        lifecycle.apply(lab, Path("sandbox.yml"))
+    assert "The Runner VM is running again." in str(error.value)
+    assert events == [
+        "retire",
+        "snapshot",
+        "activate",
+        "print_apply_result-failed",
+        ("create", OLD_ID),
+    ]
+
+
+def test_a_closed_output_pipe_does_not_stop_the_runner_coming_back(world, monkeypatch):
+    lab, events = prepare_failing_update(world, monkeypatch, "print_apply_result")
+    reader, writer = os.pipe()
+    os.close(reader)
+    closed = os.fdopen(writer, "w")
+    # The pipe stays closed for the whole apply, including the recovery.
+    saved = sys.stdout, sys.stderr
+    sys.stdout = sys.stderr = closed
+
+    def print_result(*_args):
+        events.append("print")
+        print("Sandbox test is ready.", flush=True)
+
+    monkeypatch.setattr(lifecycle, "print_apply_result", print_result)
+    try:
+        with pytest.raises(RuntimeError) as error:
+            lifecycle.apply(lab, Path("sandbox.yml"))
+    finally:
+        sys.stdout, sys.stderr = saved
+        try:
+            closed.close()
+        except BrokenPipeError:
+            pass
+    said = str(error.value)
+    assert said.startswith("[Errno 32] Broken pipe\n")
+    assert isinstance(error.value.__cause__, BrokenPipeError)
+    assert "The Runner VM is running again." in said
+    assert events == ["retire", "snapshot", "activate", "print", ("create", OLD_ID)]
+    assert runner_vm.exists(lab)
+    assert runner_memory.load(lab) is not None
 
 
 def test_a_kept_failure_says_to_recover_first(world, monkeypatch):
@@ -108,11 +147,55 @@ def test_a_kept_failure_says_to_recover_first(world, monkeypatch):
     with pytest.raises(RuntimeError) as error:
         lifecycle.apply(lab, Path("sandbox.yml"), keep_failed=True)
     assert f"Run ./campo sandbox recover test, then {command(lab)}" in str(error.value)
+    # The failed release is still in place, so no Runner is created against it.
+    assert events == ["retire", "activate-failed"]
+    assert not runner_vm.exists(lab)
+
+
+def test_a_failed_rollback_says_to_recover_first(world, monkeypatch):
+    lab, events = prepare_failing_update(world, monkeypatch, "activate")
+
+    def broken_restore(*_args):
+        raise RuntimeError("restore broke")
+
+    monkeypatch.setattr(lifecycle, "recover_snapshot", broken_restore)
+    with pytest.raises(RuntimeError) as error:
+        lifecycle.apply(lab, Path("sandbox.yml"))
+    said = str(error.value)
+    assert "Recovery also failed: restore broke" in said
+    assert f"Run ./campo sandbox recover test, then {command(lab)}" in said
     assert events == ["retire", "activate-failed"]
 
 
+def test_a_runner_that_cannot_be_created_again_names_the_command(world, monkeypatch):
+    lab, events = prepare_failing_update(world, monkeypatch, "snapshot_before_update")
+    create = runner_vm.create
+
+    def refuse(*_args):
+        events.append("create-failed")
+        raise RuntimeError("Start the Campo sandbox before starting a Runner VM.")
+
+    monkeypatch.setattr(runner_vm, "create", refuse)
+    with pytest.raises(RuntimeError) as error:
+        lifecycle.apply(lab, Path("sandbox.yml"))
+    said = str(error.value)
+    assert said.startswith("snapshot_before_update broke\n")
+    assert (
+        "The Runner VM was removed and has not been created again. Creating it "
+        "failed: Start the Campo sandbox before starting a Runner VM." in said
+    )
+    assert f"Fix that, then run {command(lab)}" in said
+    assert events == ["retire", "snapshot_before_update-failed", "create-failed"]
+    # A later apply that succeeds creates the VM from the kept inputs.
+    monkeypatch.setattr(runner_vm, "create", create)
+    monkeypatch.setattr(lifecycle, "snapshot_before_update", lambda *_a, **_k: None)
+    events.clear()
+    lifecycle.apply(lab, Path("sandbox.yml"))
+    assert events[-1] == ("create", OLD_ID)
+
+
 @pytest.mark.parametrize("removed", [True, False])
-def test_a_failed_destroy_only_reports_a_removed_runner(world, monkeypatch, removed):
+def test_a_failed_destroy_only_recreates_a_removed_runner(world, monkeypatch, removed):
     lab, args, events = world
     lab.state.write_text(json.dumps({"instance_id": "abc", **CONFIG}))
     runner_memory.dispatch(lab, args)
@@ -125,9 +208,12 @@ def test_a_failed_destroy_only_reports_a_removed_runner(world, monkeypatch, remo
         raise RuntimeError("unregister broke")
 
     monkeypatch.setattr(runner_vm, "destroy", broken)
+    events.clear()
     with pytest.raises(RuntimeError, match="unregister broke") as error:
         lifecycle.apply(lab, Path("sandbox.yml"))
-    assert ("The Runner VM was removed" in str(error.value)) is removed
+    # The sandbox was not stopped, so a removed VM is created again at once.
+    assert ("The Runner VM is running again." in str(error.value)) is removed
+    assert events == (["retire", ("create", OLD_ID)] if removed else [])
 
 
 def test_apply_unregisters_runner_before_stopping_sandbox(world, monkeypatch):

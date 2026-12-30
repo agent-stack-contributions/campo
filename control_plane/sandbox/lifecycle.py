@@ -461,11 +461,11 @@ def apply(
         lab.read().get("recovery_snapshot") if mode in SNAPSHOT_MODES else None
     )
     # A release apply retires the stateless Runner VM and recreates it at the end,
-    # so check that it can before removing it.
+    # or after a failure once the sandbox is whole, so check that it can first.
     retiring = mode in ("install", "upgrade") and runner_vm.exists(lab)
     if retiring:
         runner_memory.require(lab, target)
-    with runner_memory.report_removed(lab, retiring):
+    with runner_memory.recreate_on_failure(lab, retiring):
         # Stage and preflight the release before retiring the Runner VM. A disk
         # refusal must leave both the old sandbox and its Runner in place. The
         # builder and Runner can overlap; watch host memory on the next live upgrade.
