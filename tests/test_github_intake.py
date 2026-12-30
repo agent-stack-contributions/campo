@@ -383,3 +383,92 @@ def test_issue_text_cannot_leave_its_quote(stand):
     description = stand.tasks["task-1"]["description"]
     assert "`````text\n" in description
     assert description.endswith("## Triage guidance\n`````\n")
+
+
+def test_ownership_skips_discovery_before_creating_or_updating_tasks(stand, capsys):
+    from tests.test_ownership import POLICY
+
+    stand.settings["ownership"] = POLICY
+    stand.issues = [
+        approved(
+            1,
+            body="Research program: research-program-1",
+            assigneeAgentId="operator",
+        ),
+        approved(9, projectId="owned-project"),
+    ]
+    assert stand.poll() == 0
+    assert [task["title"] for task in stand.tasks.values()] == [
+        "GitHub #9: Synthetic title 9"
+    ]
+    captured = capsys.readouterr()
+    assert "ownership_" in captured.err
+    assert "ownership_" not in captured.out
+
+
+@pytest.mark.parametrize("label", ["team:research", "initiative:research-program-1"])
+def test_ownership_reads_labels_from_the_github_connection(stand, capsys, label):
+    from tests.test_ownership import POLICY
+
+    stand.settings["ownership"] = POLICY
+    labelled = approved(1)
+    labelled["labels"]["nodes"].append({"name": label})
+    stand.issues = [labelled, approved(9, projectId="owned-project")]
+    assert stand.poll() == 0
+    assert [task["title"] for task in stand.tasks.values()] == [
+        "GitHub #9: Synthetic title 9"
+    ]
+    captured = capsys.readouterr()
+    assert "ownership_" in captured.err
+    assert "ownership_" not in captured.out
+
+
+def test_ownership_skips_updating_task_claimed_by_another_team(stand, capsys):
+    from tests.test_ownership import POLICY
+
+    stand.settings["ownership"] = POLICY
+    stand.issues = [approved(9, projectId="owned-project", body="Initial text")]
+    assert stand.poll() == 0
+    stand.tasks["task-1"]["team"] = "research"
+    stand.issues = [approved(9, projectId="owned-project", body="Updated text")]
+    before = list(stand.tasks["task-1"].items())
+    assert stand.poll() == 0
+    assert "Initial text" in stand.tasks["task-1"]["description"]
+    assert list(stand.tasks["task-1"].items()) == before
+    assert "ownership_" in capsys.readouterr().err
+
+
+def test_ownership_skips_updating_unreadable_or_invalid_task(stand, tmp_path, capsys):
+    import json
+
+    from tests.test_ownership import POLICY
+
+    stand.settings["ownership"] = POLICY
+    stand.issues = [approved(9, projectId="owned-project", body="Initial text")]
+    assert stand.poll() == 0
+    stand.issues = [approved(9, projectId="owned-project", body="Updated text")]
+    stand.faults = {"GET": (500, {"error": "boom"})}
+    assert stand.poll() == 0
+    assert "Initial text" in stand.tasks["task-1"]["description"]
+    assert "ownership_uncertain" in capsys.readouterr().err
+
+    stand.faults = {}
+    state_file = tmp_path / "s" / "github-intake.json"
+    state = json.loads(state_file.read_text())
+    state[next(iter(state))]["task"] = "../bad"
+    state_file.write_text(json.dumps(state))
+    assert stand.poll() == 0
+    assert "Initial text" in stand.tasks["task-1"]["description"]
+    assert "ownership_uncertain" in capsys.readouterr().err
+
+
+def test_ownership_allows_updating_still_owned_task(stand):
+    from tests.test_ownership import POLICY
+
+    stand.settings["ownership"] = POLICY
+    stand.issues = [approved(9, projectId="owned-project", body="Initial text")]
+    assert stand.poll() == 0
+    stand.tasks["task-1"]["projectId"] = "owned-project"
+    stand.issues = [approved(9, projectId="owned-project", body="Updated text")]
+    assert stand.poll() == 0
+    assert "Updated text" in stand.tasks["task-1"]["description"]

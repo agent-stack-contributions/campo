@@ -20,7 +20,14 @@ from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlencode
 
-from control_plane.delivery import closing, policy, recognition, review_tasks, states
+from control_plane.delivery import (
+    closing,
+    policy,
+    recognition,
+    review_tasks,
+    states,
+)
+from control_plane.delivery import ownership as ownership_guard
 from control_plane.delivery.heads import Head, key
 from control_plane.delivery.review_tasks import REVIEW_CHECKLIST as REVIEW_CHECKLIST
 
@@ -92,9 +99,8 @@ def inactive_logins(api: Call, company_id: str) -> frozenset[str] | None:
     for row in rows:
         if not isinstance(row, dict) or not row.get("id"):
             return None
-        if (
-            row.get("status") in INACTIVE_AGENT_STATUSES
-            or row.get("lifecycleState") in INACTIVE_LIFECYCLE_STATES
+        if row.get("status") in INACTIVE_AGENT_STATUSES or (
+            row.get("lifecycleState") in INACTIVE_LIFECYCLE_STATES
         ):
             found.add("pc-" + str(row["id"]).replace("-", "").lower())
     return frozenset(found)
@@ -428,16 +434,14 @@ def for_head(
 def backfill(api: Call, target: Any, reviewer: str, lead: str = "") -> list[str]:
     """Stamp the default review stage on open project issues that lack one.
 
-    Paperclip has no project-level default execution policy, so an issue with a
-    null `executionPolicy` or missing `reviewPolicy` cannot move to `in_review`
-    (422). Campo's creation paths set both fields; this closes the gap for open
-    issues. Left alone: delivery trackers and Campo's review tasks (those carry
-    their own stage, a tracker must stay stage-free so the merger can close
-    it, and `recognition` finds both without `idempotencyKey`), issues naming
-    no agent, and issues already in review. Any other task under a tracker
-    gets its stage like ordinary work.
-    An issue assigned to the reviewer gets the lead instead, because a stage
-    participant may not be the issue's own assignee or creator.
+    Paperclip has no project-level default execution policy, so an issue with a null
+    `executionPolicy` or missing `reviewPolicy` cannot move to `in_review` (422).
+    Campo's paths set both fields; this closes the gap for open issues. Left alone:
+    delivery trackers and Campo's review tasks (those carry their own stage, a
+    tracker must stay stage-free so the merger can close it, and `recognition`
+    finds both without `idempotencyKey`), issues naming no agent, and issues already
+    in review. Any other task under a tracker gets its stage like ordinary work;
+    a reviewer-assigned issue gets the lead instead.
 
     Paperclip's issue list always returns `executionPolicy: null`, whatever the
     issue holds. Trusting it rewrote every project issue on every run and added
@@ -468,7 +472,10 @@ def backfill(api: Call, target: Any, reviewer: str, lead: str = "") -> list[str]
         if not who or who == assignee:
             continue
         path = f"/api/issues/{row['id']}"
-        missing = policy.missing_policy(api(path), who)
+        current = ownership_guard.read_for_backfill(api, target, row, path)
+        if current is None:
+            continue
+        missing = policy.missing_policy(current, who)
         if not missing:
             continue
         api(path, missing, "PATCH")

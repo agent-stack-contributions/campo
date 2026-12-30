@@ -457,6 +457,7 @@ def _export_routing(routing: dict[str, Any]) -> dict[str, Any]:
         "pools": pools,
         "cooldown": dict(routing["cooldown"]),
         "escalate_after_hours": routing["escalate_after_hours"],
+        **({"ownership": routing["ownership"]} if routing.get("ownership") else {}),
     }
 
 

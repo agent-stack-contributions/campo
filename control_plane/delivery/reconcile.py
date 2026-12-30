@@ -38,6 +38,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from control_plane import ownership as ownership_policy
 from control_plane.clients.paperclip import Call as Call
 from control_plane.clients.paperclip import paperclip_from_env as paperclip_from_env
 from control_plane.delivery import (
@@ -52,6 +53,7 @@ from control_plane.delivery import (
     routing,
     states,
 )
+from control_plane.delivery import ownership as ownership_guard
 from control_plane.delivery.landing import Mode as LandingMode
 from control_plane.git_provider import (
     GitProvider,
@@ -86,6 +88,7 @@ class Target:  # pylint: disable=too-many-instance-attributes
     # Issue IDs with a running turn, or None when `/live-runs` failed (defer).
     busy_issues: frozenset[str] | None = field(default_factory=frozenset, compare=False)
     landing: LandingMode = field(default_factory=LandingMode)
+    ownership: dict[str, Any] | None = field(default=None, compare=False)
 
     @property
     def owner(self) -> str:
@@ -113,6 +116,11 @@ def _lead(target: Target) -> str:
 
 def wake(paperclip: Call, target: Target, pull: dict[str, Any], head: str) -> str:
     """Create the review task for this head, or reopen it if it closed unactioned."""
+    ownership_result = ownership_guard.pull_action(
+        paperclip, target, pull, board.find_tracker
+    )
+    if ownership_result:
+        return ownership_result
     where = board.tracker(paperclip, target, pull)
     return _review(paperclip, target, heads.Head(pull, head, where))
 
@@ -201,6 +209,11 @@ def route_pull(
 ) -> str:
     """Run the rule for this head's verdict and report what was done."""
     pull = facts.pull
+    ownership_result = ownership_guard.pull_action(
+        paperclip, target, pull, board.find_tracker
+    )
+    if ownership_result:
+        return ownership_result
     state = verdict.state
     if state == states.DRAFT:
         # A draft gets no new tracker; clear any marker it already has.
@@ -420,6 +433,20 @@ def main() -> None:
     )
     paperclip = paperclip_from_env()
     hold.exit_if_held(paperclip)
+    # Load ownership before route_phase so delivery routes respect team remits.
+    try:
+        routing_settings = load_routing(args.routing) if args.routing else {}
+        validated_ownership = (
+            ownership_policy.parse(routing_settings["ownership"])
+            if "ownership" in routing_settings
+            else None
+        )
+    except Exception as error:
+        result = {"delivery": f"{FAILED}: {error}"}
+        json.dump(result, sys.stdout, indent=2)
+        sys.stdout.write("\n")
+        sys.exit(1)
+    target = replace(target, ownership=validated_ownership)
     routed = route_phase(paperclip, target, args.routing)
     try:
         target = replace(target, roster=roster_for(paperclip, target, args.routing))

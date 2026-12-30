@@ -210,6 +210,16 @@ state, or cools on a quota window, work routes to the standby member instead of 
 Without a `standby` key, a pool with no free member waits and, after
 `escalate_after_hours`, escalates to the lead.
 
+### Initiative ownership
+
+An optional `routing.ownership` block defines team remits, excluded projects, and
+ownership signals for discovery, routing, and delivery delegation. It uses parent
+initiatives, linked active work, repository ownership, contextual evidence, and the
+assignee together. An assignee alone isn't proof of ownership. Campo skips other-team
+and excluded candidates privately. Missing or conflicting evidence produces non-blocking
+`uncertain`, not a wait or escalation. See [Initiative ownership](ownership.md) for the
+complete YAML schema and decision rules.
+
 ## Filesystem identity
 
 Profile creation and containers use the same non-root Unix UID and GID. Defaults match
