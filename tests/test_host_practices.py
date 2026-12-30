@@ -153,6 +153,7 @@ def test_render_injects_campo_rules_skills_and_delivery_timer(tmp_path: Path) ->
     paperclip_skill = (
         cfg.state_dir / "skills" / "campo-paperclip" / "SKILL.md"
     ).read_text(encoding="utf-8")
+    assert "docs/delivery.md#share-validation-environments" in paperclip_skill
     assert "unblockDescriptor" in paperclip_skill
 
     eng_profile = config.HermesProfile(

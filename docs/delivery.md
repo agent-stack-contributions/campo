@@ -215,6 +215,26 @@ refs. No Campo source records those refs per target. The operator supplies holds
 and owner and effect overlays. Git alone can't show intent or approval state. The tool
 reports those gaps as unknown.
 
+## Share validation environments
+
+Before adding a blocker, ask which operation would disrupt a check. Sharing a service
+alone is no reason to block a whole issue. Sequence overlapping edits. If a database
+reset needs exclusive access, wait for tests that use that database to finish. Keep
+independent preparation, publication, review and CI moving. The usual environment
+permissions, reviews and deployment gates still apply.
+
+If a measurement needs an exact build, name the build and explain what must stay in
+place and why. Tell the team to proceed as soon as you record the result. One compatible
+deployed build can supply evidence for two or more issues. Record the build and the
+relevant result on each issue.
+
+For example, one change fixes a search filter and another fixes the result count. A
+third issue needs a startup time for build A. Its owner asks the team to keep A in place
+until the owner records the time. The deployment that would replace A waits, but both
+fixes go through review and CI. Once the owner records the time and lifts the hold, an
+authorized operator can deploy build B with both fixes. One search on B can verify both
+the filtered rows and the count.
+
 ## Check a release after users see it
 
 A merge doesn't grant permission to deploy. The optional Python interface in

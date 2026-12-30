@@ -136,6 +136,7 @@ Prefer your role-scoped `paperclip` MCP tools when enabled; otherwise call the n
   - Read an issue: `GET $api/issues/{issueId}`
   - Post a status comment: `POST $api/issues/{issueId}/comments` with `{"body": "..."}`
   - Update issue status (`in_progress`, `in_review`, `done`, `blocked`): `PATCH $api/issues/{issueId}` with `{"status": "..."}`
+  - When sharing a validation environment, block only the conflicting operation. See `docs/delivery.md#share-validation-environments`.
   - Report a non-dependency blocker for escalation: `PATCH $api/issues/{issueId}` with `{"status": "blocked", "unblockDescriptor": {"owner": {"agentId": "<manager-or-coordinator-id>"}, "action": "<concrete blocker and needed action>"}}`
   - Create a subtask (leads): `POST $api/companies/{companyId}/issues` with `projectId`, `parentId`, and `assigneeAgentId`
 """
