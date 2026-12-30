@@ -1,0 +1,1740 @@
+diff --git a/packages/db/src/migrations/0339_external_job_handoffs.sql b/packages/db/src/migrations/0339_external_job_handoffs.sql
+new file mode 100644
+index 0000000..2b7973f
+--- /dev/null
++++ b/packages/db/src/migrations/0339_external_job_handoffs.sql
+@@ -0,0 +1,32 @@
++CREATE TABLE "external_job_handoffs" (
++  "id" uuid PRIMARY KEY DEFAULT gen_random_uuid(),
++  "company_id" uuid NOT NULL REFERENCES "companies"("id"),
++  "issue_id" uuid NOT NULL REFERENCES "issues"("id"),
++  "owner_agent_id" uuid NOT NULL REFERENCES "agents"("id"),
++  "registered_by_run_id" uuid,
++  "job_key" text NOT NULL,
++  "attempt" text NOT NULL DEFAULT '1',
++  "external_ref" jsonb NOT NULL,
++  "expected_receipt" jsonb,
++  "callback_token_hash" text NOT NULL UNIQUE,
++  "status" text NOT NULL DEFAULT 'pending',
++  "result_status" text,
++  "receipt" jsonb,
++  "result_digest" text,
++  "generation" text,
++  "fallback_delay_sec" integer NOT NULL DEFAULT 120,
++  "fallback_check_at" timestamp with time zone,
++  "fallback_deadline_at" timestamp with time zone,
++  "fallback_poll_count" integer NOT NULL DEFAULT 0,
++  "unchanged_poll_count" integer NOT NULL DEFAULT 0,
++  "callback_received_at" timestamp with time zone,
++  "woke_at" timestamp with time zone,
++  "created_at" timestamp with time zone NOT NULL DEFAULT now(),
++  "updated_at" timestamp with time zone NOT NULL DEFAULT now(),
++  CONSTRAINT "external_job_handoffs_status_check" CHECK ("status" IN ('pending','completed','failed','cancelled','superseded')),
++  CONSTRAINT "external_job_handoffs_result_status_check" CHECK ("result_status" IS NULL OR "result_status" IN ('succeeded','failed','partial','cancelled')),
++  CONSTRAINT "external_job_handoffs_delay_check" CHECK ("fallback_delay_sec" >= 30 AND "fallback_delay_sec" <= 3600)
++);--> statement-breakpoint
++CREATE UNIQUE INDEX "external_job_handoffs_unique_attempt_idx" ON "external_job_handoffs" ("company_id", "issue_id", "job_key", "attempt");--> statement-breakpoint
++CREATE INDEX "external_job_handoffs_issue_status_idx" ON "external_job_handoffs" ("company_id", "issue_id", "status");--> statement-breakpoint
++CREATE INDEX "external_job_handoffs_fallback_due_idx" ON "external_job_handoffs" ("company_id", "fallback_check_at");
+diff --git a/packages/db/src/migrations/meta/_journal.json b/packages/db/src/migrations/meta/_journal.json
+index 5610414..a33fcb2 100644
+Binary files a/packages/db/src/migrations/meta/_journal.json and b/packages/db/src/migrations/meta/_journal.json differ
+diff --git a/packages/db/src/schema/external_job_handoffs.ts b/packages/db/src/schema/external_job_handoffs.ts
+new file mode 100644
+index 0000000..fb6a6ea
+--- /dev/null
++++ b/packages/db/src/schema/external_job_handoffs.ts
+@@ -0,0 +1,98 @@
++import { sql } from "drizzle-orm";
++import {
++  check,
++  index,
++  integer,
++  jsonb,
++  pgTable,
++  text,
++  timestamp,
++  uniqueIndex,
++  uuid,
++} from "drizzle-orm/pg-core";
++import { agents } from "./agents.js";
++import { companies } from "./companies.js";
++import { issues } from "./issues.js";
++
++export const EXTERNAL_JOB_STATUSES = [
++  "pending",
++  "completed",
++  "failed",
++  "cancelled",
++  "superseded",
++] as const;
++export type ExternalJobStatus = (typeof EXTERNAL_JOB_STATUSES)[number];
++
++export const EXTERNAL_JOB_RESULT_STATUSES = [
++  "succeeded",
++  "failed",
++  "partial",
++  "cancelled",
++] as const;
++export type ExternalJobResultStatus = (typeof EXTERNAL_JOB_RESULT_STATUSES)[number];
++
++export type ExternalJobRef = Record<string, unknown>;
++export type ExternalJobReceipt = Record<string, unknown>;
++
++export const externalJobHandoffs = pgTable(
++  "external_job_handoffs",
++  {
++    id: uuid("id").primaryKey().defaultRandom(),
++    companyId: uuid("company_id")
++      .notNull()
++      .references(() => companies.id),
++    // Omit ON DELETE CASCADE to match campo_records; company deletion removes
++    // handoffs explicitly before deleting issues.
++    issueId: uuid("issue_id")
++      .notNull()
++      .references(() => issues.id),
++    ownerAgentId: uuid("owner_agent_id")
++      .notNull()
++      .references(() => agents.id),
++    registeredByRunId: uuid("registered_by_run_id"),
++    jobKey: text("job_key").notNull(),
++    attempt: text("attempt").notNull().default("1"),
++    externalRef: jsonb("external_ref").notNull().$type<ExternalJobRef>(),
++    expectedReceipt: jsonb("expected_receipt").$type<Record<string, unknown> | null>(),
++    callbackTokenHash: text("callback_token_hash").notNull().unique(),
++    status: text("status").notNull().default("pending").$type<ExternalJobStatus>(),
++    resultStatus: text("result_status").$type<ExternalJobResultStatus | null>(),
++    receipt: jsonb("receipt").$type<ExternalJobReceipt | null>(),
++    resultDigest: text("result_digest"),
++    generation: text("generation"),
++    fallbackDelaySec: integer("fallback_delay_sec").notNull().default(120),
++    fallbackCheckAt: timestamp("fallback_check_at", { withTimezone: true }),
++    fallbackDeadlineAt: timestamp("fallback_deadline_at", { withTimezone: true }),
++    fallbackPollCount: integer("fallback_poll_count").notNull().default(0),
++    unchangedPollCount: integer("unchanged_poll_count").notNull().default(0),
++    callbackReceivedAt: timestamp("callback_received_at", { withTimezone: true }),
++    wokeAt: timestamp("woke_at", { withTimezone: true }),
++    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
++    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
++  },
++  (table) => ({
++    companyIssueJobAttemptIdx: uniqueIndex("external_job_handoffs_unique_attempt_idx").on(
++      table.companyId,
++      table.issueId,
++      table.jobKey,
++      table.attempt,
++    ),
++    companyIssueStatusIdx: index("external_job_handoffs_issue_status_idx").on(
++      table.companyId,
++      table.issueId,
++      table.status,
++    ),
++    companyFallbackDueIdx: index("external_job_handoffs_fallback_due_idx").on(
++      table.companyId,
++      table.fallbackCheckAt,
++    ),
++    statusCheck: check(
++      "external_job_handoffs_status_check",
++      sql`${table.status} IN ('pending','completed','failed','cancelled','superseded')`,
++    ),
++    resultStatusCheck: check(
++      "external_job_handoffs_result_status_check",
++      sql`${table.resultStatus} IS NULL OR ${table.resultStatus} IN ('succeeded','failed','partial','cancelled')`,
++    ),
++  }),
++);
+diff --git a/packages/db/src/schema/index.ts b/packages/db/src/schema/index.ts
+index 9066815..8a4866e 100644
+--- a/packages/db/src/schema/index.ts
++++ b/packages/db/src/schema/index.ts
+@@ -45,6 +45,7 @@ export { goals } from "./goals.js";
+ export { folders } from "./folders.js";
+ export { issues } from "./issues.js";
+ export { campoRecords, CAMPO_RECORD_KINDS, CAMPO_RECORD_SCHEMA, type CampoRecordActor, type CampoRecordKind } from "./campo_records.js";
++export { externalJobHandoffs, EXTERNAL_JOB_STATUSES, EXTERNAL_JOB_RESULT_STATUSES, type ExternalJobStatus, type ExternalJobResultStatus, type ExternalJobRef, type ExternalJobReceipt } from "./external_job_handoffs.js";
+ export { issueAccessGrants } from "./issue_access_grants.js";
+ export { issueWatchdogs } from "./issue_watchdogs.js";
+ export { issuePlanDecompositions } from "./issue_plan_decompositions.js";
+diff --git a/server/src/__tests__/external-job-handoffs.test.ts b/server/src/__tests__/external-job-handoffs.test.ts
+new file mode 100644
+index 0000000..fc6e21a
+--- /dev/null
++++ b/server/src/__tests__/external-job-handoffs.test.ts
+@@ -0,0 +1,418 @@
++import { randomUUID } from "node:crypto";
++import { and, eq } from "drizzle-orm";
++import { afterAll, beforeAll, describe, expect, it } from "vitest";
++import {
++  activityLog,
++  agents,
++  agentWakeupRequests,
++  authUsers,
++  companies,
++  createDb,
++  externalJobHandoffs,
++  heartbeatRuns,
++  issueRecoveryActions,
++  issues,
++} from "@paperclipai/db";
++import {
++  startEmbeddedPostgresTestDatabase,
++} from "./helpers/embedded-postgres.js";
++import { deleteCompany } from "../services/company-deletion.js";
++import { externalJobHandoffService } from "../services/external-job-handoffs.js";
++import { computeNextFallbackCheckAt } from "../services/external-job-handoff-validation.js";
++
++describe("external job handoffs (embedded postgres)", () => {
++  let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>>;
++  let db: ReturnType<typeof createDb>;
++
++  beforeAll(async () => {
++    tempDb = await startEmbeddedPostgresTestDatabase("external-job-handoffs-");
++    db = createDb(tempDb.connectionString);
++  });
++
++  afterAll(async () => {
++    await tempDb.cleanup();
++  });
++
++  async function seed(status = "in_progress") {
++    const companyId = randomUUID();
++    const agentId = randomUUID();
++    const issueId = randomUUID();
++    await db.insert(companies).values({
++      id: companyId,
++      name: `Test Co ${companyId.slice(0, 6)}`,
++      issuePrefix: `EX${companyId.slice(0, 4).toUpperCase()}`,
++    });
++    await db.insert(agents).values({
++      id: agentId,
++      companyId,
++      name: "Test Worker",
++      role: "engineer",
++      status: "idle",
++      adapterType: "process",
++      adapterConfig: {},
++    });
++    const userId = `user-${randomUUID().slice(0, 8)}`;
++    await db.insert(authUsers).values({
++      id: userId,
++      name: "Test Owner",
++      email: `${userId}@example.test`,
++      emailVerified: true,
++      createdAt: new Date(),
++      updatedAt: new Date(),
++    });
++    await db.insert(issues).values({
++      id: issueId,
++      companyId,
++      title: "Wait for detached CI run",
++      status,
++      assigneeAgentId: agentId,
++      createdByUserId: userId,
++      responsibleUserId: userId,
++      priority: "high",
++      identifier: `EX-${Math.floor(Math.random() * 9000 + 1000)}`,
++    });
++    return {
++      companyId,
++      agentId,
++      userId,
++      issueId,
++      actor: { actorType: "agent" as const, actorId: agentId, agentId, runId: null },
++      svc: externalJobHandoffService(db),
++    };
++  }
++
++  it("registers durably, returns a one-time token, suppresses fallback on callback, and deduplicates replays", async () => {
++    const f = await seed();
++    const reg = await f.svc.registerHandoff({
++      companyId: f.companyId,
++      issueId: f.issueId,
++      actor: f.actor,
++      body: {
++        jobKey: "ci-playwright-suite",
++        attempt: "1",
++        externalRef: { project: "web", pipeline: "e2e", buildId: "42" },
++        expectedReceipt: { snapshots: 40 },
++        fallbackDelaySec: 120,
++        fallbackDeadlineSec: 3600,
++      },
++    });
++    expect(reg.idempotent).toBe(false);
++    expect(reg.callbackToken).toMatch(/^cjh_/);
++    expect((reg.handoff as Record<string, unknown>).callbackTokenHash).toBeUndefined();
++
++    const [armed] = await db.select().from(issues).where(eq(issues.id, f.issueId));
++    expect(armed.monitorNextCheckAt).not.toBeNull();
++    expect(armed.monitorScheduledBy).toBe("external_job_handoff");
++
++    // Re-registering the same pending attempt is idempotent and never leaks a second token.
++    const replay = await f.svc.registerHandoff({
++      companyId: f.companyId,
++      issueId: f.issueId,
++      actor: f.actor,
++      body: {
++        jobKey: "ci-playwright-suite",
++        attempt: "1",
++        externalRef: { project: "web", pipeline: "e2e", buildId: "42" },
++        fallbackDelaySec: 120,
++        fallbackDeadlineSec: 3600,
++      },
++    });
++    expect(replay.idempotent).toBe(true);
++    expect(replay.callbackToken).toBeNull();
++
++    // First callback completes the handoff, suppresses the fallback timer, and wakes once.
++    const first = await f.svc.completeByCallback({
++      handoffId: reg.handoff.id,
++      bearerToken: reg.callbackToken!,
++      body: {
++        outcome: "succeeded",
++        generation: "gen-2",
++        receipt: { snapshots: 40, failedChecks: 0 },
++      },
++    });
++    expect(first.deduplicated).toBe(false);
++    expect(first.fallbackSuppressed).toBe(true);
++    expect(first.coalescedCount).toBe(1);
++
++    const [cleared] = await db.select().from(issues).where(eq(issues.id, f.issueId));
++    expect(cleared.monitorNextCheckAt).toBeNull();
++
++    const wakes = await db
++      .select()
++      .from(agentWakeupRequests)
++      .where(and(eq(agentWakeupRequests.companyId, f.companyId), eq(agentWakeupRequests.reason, "external_job_completed")));
++    expect(wakes).toHaveLength(1);
++    expect((wakes[0].payload as Record<string, unknown>).doNotRerunOriginalCommand).toBe(true);
++
++    // Duplicate identical callback deduplicates cleanly with no second wake.
++    const dup = await f.svc.completeByCallback({
++      handoffId: reg.handoff.id,
++      bearerToken: reg.callbackToken!,
++      body: {
++        outcome: "succeeded",
++        generation: "gen-2",
++        receipt: { snapshots: 40, failedChecks: 0 },
++      },
++    });
++    expect(dup.deduplicated).toBe(true);
++    expect(dup.woken).toBe(false);
++
++    // Conflicting replay against the consumed single-use token fails with 409.
++    await expect(
++      f.svc.completeByCallback({
++        handoffId: reg.handoff.id,
++        bearerToken: reg.callbackToken!,
++        body: { outcome: "failed", receipt: { reason: "spoofed" } },
++      }),
++    ).rejects.toMatchObject({ status: 409 });
++
++    // Invalid token returns 401 and listing omits token hashes.
++    await expect(
++      f.svc.completeByCallback({
++        handoffId: reg.handoff.id,
++        bearerToken: "cjh_wrong",
++        body: { outcome: "succeeded" },
++      }),
++    ).rejects.toMatchObject({ status: 401 });
++    const listed = await f.svc.listHandoffs(f.companyId, f.issueId);
++    expect(listed).toHaveLength(1);
++    expect((listed[0] as Record<string, unknown>).callbackTokenHash).toBeUndefined();
++  });
++
++  it("handles completion before the registering run yields and preserves failure partial evidence", async () => {
++    const f = await seed("in_progress");
++    const runId = randomUUID();
++    await db.insert(heartbeatRuns).values({
++      id: runId,
++      companyId: f.companyId,
++      agentId: f.agentId,
++      invocationSource: "automation",
++      status: "running",
++      responsibleUserId: f.userId,
++      contextSnapshot: { issueId: f.issueId },
++    });
++    const reg = await f.svc.registerHandoff({
++      companyId: f.companyId,
++      issueId: f.issueId,
++      actor: { ...f.actor, runId },
++      body: {
++        jobKey: "build-and-smoke",
++        attempt: "1",
++        externalRef: { pipeline: "ci", buildId: "99" },
++        fallbackDelaySec: 120,
++        fallbackDeadlineSec: 1800,
++      },
++    });
++
++    const completed = await f.svc.completeByCallback({
++      handoffId: reg.handoff.id,
++      bearerToken: reg.callbackToken!,
++      body: {
++        outcome: "failed",
++        receipt: { usableSnapshots: 40, failedChecks: 8, summary: "8 checks failed" },
++      },
++    });
++    expect(completed.deduplicated).toBe(false);
++    expect(completed.handoff.status).toBe("failed");
++    expect(completed.handoff.receipt).toEqual({
++      usableSnapshots: 40,
++      failedChecks: 8,
++      summary: "8 checks failed",
++    });
++
++    const wakes = await db
++      .select()
++      .from(agentWakeupRequests)
++      .where(eq(agentWakeupRequests.companyId, f.companyId));
++    expect(wakes.length).toBeGreaterThanOrEqual(1);
++    const matching = wakes.find(
++      (w) =>
++        w.reason === "external_job_completed" ||
++        (w.payload as Record<string, unknown>)?._paperclipWakeContext !== undefined,
++    );
++    expect(matching).toBeDefined();
++  });
++
++  it("coalesces multiple receipts for one issue and keeps fallback active while one job remains pending", async () => {
++    const f = await seed();
++    const jobA = await f.svc.registerHandoff({
++      companyId: f.companyId,
++      issueId: f.issueId,
++      actor: f.actor,
++      body: { jobKey: "unit-linux", attempt: "1", externalRef: { id: "a" }, fallbackDelaySec: 120, fallbackDeadlineSec: 3600 },
++    });
++    const jobB = await f.svc.registerHandoff({
++      companyId: f.companyId,
++      issueId: f.issueId,
++      actor: f.actor,
++      body: { jobKey: "e2e-browser", attempt: "1", externalRef: { id: "b" }, fallbackDelaySec: 180, fallbackDeadlineSec: 3600 },
++    });
++
++    // Complete job A while job B is still pending -> fallback stays armed.
++    const resA = await f.svc.completeByCallback({
++      handoffId: jobA.handoff.id,
++      bearerToken: jobA.callbackToken!,
++      body: { outcome: "succeeded", receipt: { ok: true } },
++    });
++    expect(resA.fallbackSuppressed).toBe(false);
++    const [mid] = await db.select().from(issues).where(eq(issues.id, f.issueId));
++    expect(mid.monitorNextCheckAt).not.toBeNull();
++
++    // Mark job A unwoken to verify coalescing of multiple unwoken receipts on job B completion.
++    await db
++      .update(externalJobHandoffs)
++      .set({ wokeAt: null })
++      .where(eq(externalJobHandoffs.id, jobA.handoff.id));
++
++    const resB = await f.svc.completeByCallback({
++      handoffId: jobB.handoff.id,
++      bearerToken: jobB.callbackToken!,
++      body: { outcome: "succeeded", receipt: { snapshots: 12 } },
++    });
++    expect(resB.fallbackSuppressed).toBe(true);
++    expect(resB.coalescedCount).toBe(2);
++    const [doneIssue] = await db.select().from(issues).where(eq(issues.id, f.issueId));
++    expect(doneIssue.monitorNextCheckAt).toBeNull();
++  });
++
++  it("respects terminal issues, owner reassignment, and active recovery holds", async () => {
++    // 1. Terminal issue
++    const fTerm = await seed();
++    const rTerm = await fTerm.svc.registerHandoff({
++      companyId: fTerm.companyId,
++      issueId: fTerm.issueId,
++      actor: fTerm.actor,
++      body: { jobKey: "j1", attempt: "1", externalRef: { id: "1" }, fallbackDelaySec: 120, fallbackDeadlineSec: 3600 },
++    });
++    await db.update(issues).set({ status: "cancelled" }).where(eq(issues.id, fTerm.issueId));
++    const cTerm = await fTerm.svc.completeByCallback({
++      handoffId: rTerm.handoff.id,
++      bearerToken: rTerm.callbackToken!,
++      body: { outcome: "succeeded" },
++    });
++    expect(cTerm.woken).toBe(false);
++    expect(cTerm.reason).toBe("issue_terminal");
++
++    // 2. Owner reassigned
++    const fMove = await seed();
++    const otherAgent = randomUUID();
++    await db.insert(agents).values({
++      id: otherAgent,
++      companyId: fMove.companyId,
++      name: "Replacement",
++      role: "engineer",
++      status: "idle",
++      adapterType: "process",
++      adapterConfig: {},
++    });
++    const rMove = await fMove.svc.registerHandoff({
++      companyId: fMove.companyId,
++      issueId: fMove.issueId,
++      actor: fMove.actor,
++      body: { jobKey: "j2", attempt: "1", externalRef: { id: "2" }, fallbackDelaySec: 120, fallbackDeadlineSec: 3600 },
++    });
++    await db.update(issues).set({ assigneeAgentId: otherAgent }).where(eq(issues.id, fMove.issueId));
++    const cMove = await fMove.svc.completeByCallback({
++      handoffId: rMove.handoff.id,
++      bearerToken: rMove.callbackToken!,
++      body: { outcome: "succeeded" },
++    });
++    expect(cMove.woken).toBe(false);
++    expect(cMove.reason).toBe("owner_reassigned");
++
++    // 3. Active recovery hold
++    const fHold = await seed();
++    const rHold = await fHold.svc.registerHandoff({
++      companyId: fHold.companyId,
++      issueId: fHold.issueId,
++      actor: fHold.actor,
++      body: { jobKey: "j3", attempt: "1", externalRef: { id: "3" }, fallbackDelaySec: 120, fallbackDeadlineSec: 3600 },
++    });
++    await db.insert(issueRecoveryActions).values({
++      companyId: fHold.companyId,
++      sourceIssueId: fHold.issueId,
++      kind: "execution_recovery",
++      status: "active",
++      ownerType: "board",
++      cause: "legacy_execution_requires_reconciliation",
++      fingerprint: `fp-${randomUUID()}`,
++      evidence: {},
++      nextAction: "Inspect run",
++    });
++    const cHold = await fHold.svc.completeByCallback({
++      handoffId: rHold.handoff.id,
++      bearerToken: rHold.callbackToken!,
++      body: { outcome: "succeeded" },
++    });
++    expect(cHold.woken).toBe(false);
++    expect(cHold.reason).toBe("active_hold");
++  });
++
++  it("applies adaptive backoff to unchanged polls, records changed vs unchanged telemetry, and deletes cleanly with company", async () => {
++    const f = await seed();
++    const baseNow = new Date("2026-12-30T21:00:00Z");
++    const reg = await f.svc.registerHandoff({
++      companyId: f.companyId,
++      issueId: f.issueId,
++      actor: f.actor,
++      now: baseNow,
++      body: { jobKey: "long-build", attempt: "1", externalRef: { id: "b1" }, fallbackDelaySec: 120, fallbackDeadlineSec: 1800 },
++    });
++
++    const p1 = await f.svc.recordFallbackPoll({
++      companyId: f.companyId,
++      issueId: f.issueId,
++      handoffId: reg.handoff.id,
++      actor: f.actor,
++      now: new Date(baseNow.getTime() + 120_000),
++      body: { changed: false, stateDigest: "queued", wakeOnChange: true },
++    });
++    const p2 = await f.svc.recordFallbackPoll({
++      companyId: f.companyId,
++      issueId: f.issueId,
++      handoffId: reg.handoff.id,
++      actor: f.actor,
++      now: new Date(baseNow.getTime() + 360_000),
++      body: { changed: false, stateDigest: "queued", wakeOnChange: true },
++    });
++    expect(p1.changed).toBe(false);
++    expect(p2.handoff.unchangedPollCount).toBe(2);
++    const delay1 = new Date(p1.nextCheckAt!).getTime() - (baseNow.getTime() + 120_000);
++    const delay2 = new Date(p2.nextCheckAt!).getTime() - (baseNow.getTime() + 360_000);
++    expect(delay2).toBeGreaterThan(delay1);
++
++    // Generation change resets unchanged backoff counter.
++    const p3 = await f.svc.recordFallbackPoll({
++      companyId: f.companyId,
++      issueId: f.issueId,
++      handoffId: reg.handoff.id,
++      actor: f.actor,
++      now: new Date(baseNow.getTime() + 600_000),
++      body: { generation: "gen-2", wakeOnChange: true },
++    });
++    expect(p3.changed).toBe(true);
++    expect(p3.handoff.unchangedPollCount).toBe(0);
++
++    const polls = await db
++      .select()
++      .from(activityLog)
++      .where(and(eq(activityLog.companyId, f.companyId), eq(activityLog.action, "issue.monitor_poll_recorded")));
++    expect(polls.map((r) => (r.details as Record<string, unknown>).changed)).toEqual([false, false, true]);
++
++    // Deadline clamp works.
++    expect(
++      computeNextFallbackCheckAt({
++        now: baseNow,
++        baseDelaySec: 600,
++        unchangedPollCount: 4,
++        fallbackDeadlineAt: new Date(baseNow.getTime() + 300_000),
++      })?.toISOString(),
++    ).toBe(new Date(baseNow.getTime() + 300_000).toISOString());
++
++    // Company deletion removes external_job_handoffs cleanly without FK error.
++    await db.update(agents).set({ status: "terminated", lifecycleState: "terminated" }).where(eq(agents.id, f.agentId));
++    await deleteCompany(db, f.companyId);
++    const leftover = await db.select().from(externalJobHandoffs).where(eq(externalJobHandoffs.companyId, f.companyId));
++    expect(leftover).toHaveLength(0);
++  });
++});
+diff --git a/server/src/app.ts b/server/src/app.ts
+index 730c52c..d1ea44d 100644
+--- a/server/src/app.ts
++++ b/server/src/app.ts
+@@ -119,6 +119,7 @@ import { attentionRoutes } from "./routes/attention.js";
+ import { decisionTrainingRoutes } from "./routes/decision-training.js";
+ import { decisionRoutes } from "./routes/decisions.js";
+ import { campoRecordRoutes } from "./routes/campo-records.js";
++import { externalJobCallbackRoutes, externalJobHandoffRoutes } from "./routes/external-job-handoffs.js";
+ import { decisionQueueRoutes } from "./routes/decision-queues.js";
+ import type { DecisionServiceOptions } from "./services/decisions.js";
+ import { userProfileRoutes } from "./routes/user-profiles.js";
+@@ -641,6 +642,7 @@ export async function createApp(
+   // board/agent bearer authentication. Mount before actorMiddleware so its
+   // per-session Bearer cannot be mistaken for an agent API key.
+   app.use(voiceWebhookRoutes(db, chatChannels.voice));
++  app.use(externalJobCallbackRoutes(db));
+   app.use(
+     actorMiddleware(db, {
+       deploymentMode: opts.deploymentMode,
+@@ -881,6 +883,7 @@ export async function createApp(
+   api.use(decisionTrainingRoutes(db));
+   api.use(decisionRoutes(db, opts.decisionServiceOptions));
+   api.use(campoRecordRoutes(db));
++  api.use(externalJobHandoffRoutes(db));
+   api.use(decisionQueueRoutes(db));
+   api.use(userProfileRoutes(db));
+   api.use(sidebarBadgeRoutes(db));
+diff --git a/server/src/routes/external-job-handoffs.ts b/server/src/routes/external-job-handoffs.ts
+new file mode 100644
+index 0000000..cd8fbf2
+--- /dev/null
++++ b/server/src/routes/external-job-handoffs.ts
+@@ -0,0 +1,186 @@
++import { Router, type Request, type Response } from "express";
++import type { Db } from "@paperclipai/db";
++import { normalizeIssueIdentifier as normalizeIssueReferenceIdentifier } from "@paperclipai/shared";
++import { unauthorized } from "../errors.js";
++import { validate } from "../middleware/validate.js";
++import { authorizationService } from "../services/authorization.js";
++import {
++  externalJobCallbackSchema,
++  recordExternalJobPollSchema,
++  registerExternalJobHandoffSchema,
++} from "../services/external-job-handoff-validation.js";
++import {
++  externalJobHandoffService,
++  type ExternalJobActor,
++} from "../services/external-job-handoffs.js";
++import { issueService } from "../services/issues.js";
++import { assertCompanyAccess, getActorInfo } from "./authz.js";
++
++function extractBearerToken(headerValue: string | undefined): string {
++  if (!headerValue) return "";
++  const match = headerValue.match(/^Bearer\s+(\S+)$/i);
++  return match ? match[1].trim() : "";
++}
++
++function actorFromRequest(req: Parameters<typeof getActorInfo>[0]): ExternalJobActor {
++  const info = getActorInfo(req);
++  if (info.actorType === "agent") {
++    return {
++      actorType: "agent",
++      actorId: info.actorId,
++      agentId: info.agentId,
++      runId: info.runId,
++    };
++  }
++  return {
++    actorType: "user",
++    actorId: info.actorId,
++    agentId: null,
++    runId: info.runId,
++  };
++}
++
++// Per-job bearer capabilities are verified by this route itself. Mount before
++// actorMiddleware so a callback token is never mistaken for an agent API key.
++export function externalJobCallbackRoutes(db: Db) {
++  const router = Router();
++  const svc = externalJobHandoffService(db);
++
++  router.post(
++    "/api/external-job-callbacks/:handoffId",
++    validate(externalJobCallbackSchema),
++    async (req: Request, res: Response) => {
++      res.setHeader("Cache-Control", "no-store");
++      const token = extractBearerToken(req.headers.authorization);
++      if (!token) {
++        throw unauthorized("Invalid external job callback credentials");
++      }
++      const result = await svc.completeByCallback({
++        handoffId: req.params.handoffId as string,
++        bearerToken: token,
++        body: req.body,
++      });
++      res.status(200).json(result);
++    },
++  );
++
++  return router;
++}
++
++export function externalJobHandoffRoutes(db: Db) {
++  const router = Router();
++  const svc = externalJobHandoffService(db);
++
++  async function resolveIssueId(companyId: string, rawId: string): Promise<string | null> {
++    const identifier = normalizeIssueReferenceIdentifier(rawId);
++    const issue = identifier
++      ? await issueService(db).getByIdentifier(identifier)
++      : await issueService(db).getById(rawId);
++    if (!issue || issue.companyId !== companyId) return null;
++    return issue.id;
++  }
++
++  async function assertIssueAction(
++    req: Request,
++    res: Response,
++    companyId: string,
++    issueId: string,
++    action: "issue:read" | "issue:mutate",
++  ) {
++    const decision = await authorizationService(db).decide({
++      actor: req.actor,
++      action,
++      resource: { type: "issue", companyId, issueId },
++    });
++    if (decision.allowed) return true;
++    res.status(404).json({ error: "Issue not found" });
++    return false;
++  }
++
++  router.post(
++    "/companies/:companyId/issues/:issueId/external-jobs",
++    validate(registerExternalJobHandoffSchema),
++    async (req: Request, res: Response) => {
++      res.setHeader("Cache-Control", "no-store");
++      const companyId = req.params.companyId as string;
++      assertCompanyAccess(req, companyId);
++      const issueId = await resolveIssueId(companyId, req.params.issueId as string);
++      if (!issueId) {
++        res.status(404).json({ error: "Issue not found" });
++        return;
++      }
++      if (!(await assertIssueAction(req, res, companyId, issueId, "issue:mutate"))) return;
++      const created = await svc.registerHandoff({
++        companyId,
++        issueId,
++        body: req.body,
++        actor: actorFromRequest(req),
++      });
++      res.status(created.idempotent ? 200 : 201).json(created);
++    },
++  );
++
++  router.get(
++    "/companies/:companyId/issues/:issueId/external-jobs",
++    async (req: Request, res: Response) => {
++      res.setHeader("Cache-Control", "no-store");
++      const companyId = req.params.companyId as string;
++      assertCompanyAccess(req, companyId);
++      const issueId = await resolveIssueId(companyId, req.params.issueId as string);
++      if (!issueId) {
++        res.status(404).json({ error: "Issue not found" });
++        return;
++      }
++      if (!(await assertIssueAction(req, res, companyId, issueId, "issue:read"))) return;
++      res.json({ handoffs: await svc.listHandoffs(companyId, issueId) });
++    },
++  );
++
++  router.post(
++    "/companies/:companyId/issues/:issueId/external-jobs/:handoffId/poll-result",
++    validate(recordExternalJobPollSchema),
++    async (req: Request, res: Response) => {
++      res.setHeader("Cache-Control", "no-store");
++      const companyId = req.params.companyId as string;
++      assertCompanyAccess(req, companyId);
++      const issueId = await resolveIssueId(companyId, req.params.issueId as string);
++      if (!issueId) {
++        res.status(404).json({ error: "Issue not found" });
++        return;
++      }
++      if (!(await assertIssueAction(req, res, companyId, issueId, "issue:mutate"))) return;
++      const result = await svc.recordFallbackPoll({
++        companyId,
++        issueId,
++        handoffId: req.params.handoffId as string,
++        body: req.body,
++        actor: actorFromRequest(req),
++      });
++      res.json(result);
++    },
++  );
++
++  router.post(
++    "/companies/:companyId/issues/:issueId/external-jobs/:handoffId/cancel",
++    async (req: Request, res: Response) => {
++      res.setHeader("Cache-Control", "no-store");
++      const companyId = req.params.companyId as string;
++      assertCompanyAccess(req, companyId);
++      const issueId = await resolveIssueId(companyId, req.params.issueId as string);
++      if (!issueId) {
++        res.status(404).json({ error: "Issue not found" });
++        return;
++      }
++      if (!(await assertIssueAction(req, res, companyId, issueId, "issue:mutate"))) return;
++      const handoff = await svc.cancelHandoff({
++        companyId,
++        issueId,
++        handoffId: req.params.handoffId as string,
++        actor: actorFromRequest(req),
++      });
++      res.json({ handoff });
++    },
++  );
++
++  return router;
++}
+diff --git a/server/src/services/company-deletion.ts b/server/src/services/company-deletion.ts
+index c190236..1f378b8 100644
+--- a/server/src/services/company-deletion.ts
++++ b/server/src/services/company-deletion.ts
+@@ -34,6 +34,7 @@ import {
+   companyMemberships,
+   companySkills,
+   campoRecords,
++  externalJobHandoffs,
+   documents,
+   routineRuns,
+   routineTriggers,
+@@ -100,6 +101,7 @@ export async function deleteCompany(db: Db, id: string) {
+         // issue delete below would fail on the trigger or the foreign key.
+         await tx.execute(sql`select set_config('campo.record_purge', 'on', true)`);
+         await tx.delete(campoRecords).where(eq(campoRecords.companyId, id));
++        await tx.delete(externalJobHandoffs).where(eq(externalJobHandoffs.companyId, id));
+         await tx.delete(documents).where(eq(documents.companyId, id));
+         await tx.delete(issues).where(eq(issues.companyId, id));
+         await tx.delete(companyLogos).where(eq(companyLogos.companyId, id));
+diff --git a/server/src/services/external-job-handoff-validation.ts b/server/src/services/external-job-handoff-validation.ts
+new file mode 100644
+index 0000000..bb55372
+--- /dev/null
++++ b/server/src/services/external-job-handoff-validation.ts
+@@ -0,0 +1,114 @@
++import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
++import { z } from "zod";
++import { EXTERNAL_JOB_RESULT_STATUSES, type externalJobHandoffs } from "@paperclipai/db";
++
++export const DEFAULT_FALLBACK_DELAY_SEC = 120;
++export const MAX_FALLBACK_BACKOFF_SEC = 900;
++export const DEFAULT_FALLBACK_DEADLINE_SEC = 3600;
++
++export const registerExternalJobHandoffSchema = z.object({
++  jobKey: z.string().trim().min(1).max(200),
++  attempt: z.string().trim().min(1).max(64).default("1"),
++  externalRef: z.record(z.string(), z.unknown()),
++  expectedReceipt: z.record(z.string(), z.unknown()).nullable().optional(),
++  ownerAgentId: z.string().uuid().optional(),
++  fallbackDelaySec: z.number().int().min(30).max(3600).default(DEFAULT_FALLBACK_DELAY_SEC),
++  fallbackDeadlineSec: z.number().int().min(60).max(86400).default(DEFAULT_FALLBACK_DEADLINE_SEC),
++  notes: z.string().trim().max(500).nullable().optional(),
++}).strict();
++
++export const externalJobCallbackSchema = z.object({
++  outcome: z.enum(EXTERNAL_JOB_RESULT_STATUSES),
++  receipt: z.record(z.string(), z.unknown()).nullable().optional(),
++  generation: z.string().trim().min(1).max(128).nullable().optional(),
++}).strict();
++
++export const recordExternalJobPollSchema = z.object({
++  changed: z.boolean().optional(),
++  stateDigest: z.string().trim().min(1).max(128).nullable().optional(),
++  generation: z.string().trim().min(1).max(128).nullable().optional(),
++  outcome: z.enum(EXTERNAL_JOB_RESULT_STATUSES).optional(),
++  receipt: z.record(z.string(), z.unknown()).nullable().optional(),
++  wakeOnChange: z.boolean().default(true),
++}).strict();
++
++export type RegisterExternalJobHandoffInput = z.infer<typeof registerExternalJobHandoffSchema>;
++export type ExternalJobCallbackInput = z.infer<typeof externalJobCallbackSchema>;
++export type RecordExternalJobPollInput = z.infer<typeof recordExternalJobPollSchema>;
++
++export function generateCallbackToken(): string {
++  return `cjh_${randomBytes(32).toString("base64url")}`;
++}
++
++export function hashCallbackToken(token: string): string {
++  return createHash("sha256").update(token, "utf8").digest("hex");
++}
++
++export function verifyCallbackToken(token: string, expectedHash: string): boolean {
++  if (!token || !expectedHash || expectedHash.length !== 64) return false;
++  const candidate = Buffer.from(hashCallbackToken(token), "hex");
++  const expected = Buffer.from(expectedHash, "hex");
++  if (candidate.length !== expected.length) return false;
++  return timingSafeEqual(candidate, expected);
++}
++
++function canonicalize(value: unknown): unknown {
++  if (Array.isArray(value)) return value.map(canonicalize);
++  if (value && typeof value === "object") {
++    const out: Record<string, unknown> = {};
++    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
++      out[key] = canonicalize((value as Record<string, unknown>)[key]);
++    }
++    return out;
++  }
++  return value;
++}
++
++export function digestReceipt(payload: unknown): string {
++  return createHash("sha256").update(JSON.stringify(canonicalize(payload)), "utf8").digest("hex");
++}
++
++export function computeNextFallbackCheckAt(input: {
++  now: Date;
++  baseDelaySec: number;
++  unchangedPollCount: number;
++  fallbackDeadlineAt: Date | null;
++}): Date | null {
++  const exponent = Math.min(Math.max(input.unchangedPollCount, 0), 6);
++  const delaySec = Math.min(input.baseDelaySec * 2 ** exponent, MAX_FALLBACK_BACKOFF_SEC);
++  const nextMs = input.now.getTime() + delaySec * 1000;
++  if (!input.fallbackDeadlineAt) return new Date(nextMs);
++  const deadlineMs = input.fallbackDeadlineAt.getTime();
++  if (deadlineMs <= input.now.getTime()) return null;
++  return new Date(Math.min(nextMs, deadlineMs));
++}
++
++export type ExternalJobHandoffRow = typeof externalJobHandoffs.$inferSelect;
++
++export function serializeExternalJobHandoff(row: ExternalJobHandoffRow) {
++  return {
++    id: row.id,
++    companyId: row.companyId,
++    issueId: row.issueId,
++    ownerAgentId: row.ownerAgentId,
++    registeredByRunId: row.registeredByRunId,
++    jobKey: row.jobKey,
++    attempt: row.attempt,
++    externalRef: row.externalRef,
++    expectedReceipt: row.expectedReceipt,
++    status: row.status,
++    resultStatus: row.resultStatus,
++    receipt: row.receipt,
++    resultDigest: row.resultDigest,
++    generation: row.generation,
++    fallbackDelaySec: row.fallbackDelaySec,
++    fallbackCheckAt: row.fallbackCheckAt ? row.fallbackCheckAt.toISOString() : null,
++    fallbackDeadlineAt: row.fallbackDeadlineAt ? row.fallbackDeadlineAt.toISOString() : null,
++    fallbackPollCount: row.fallbackPollCount,
++    unchangedPollCount: row.unchangedPollCount,
++    callbackReceivedAt: row.callbackReceivedAt ? row.callbackReceivedAt.toISOString() : null,
++    wokeAt: row.wokeAt ? row.wokeAt.toISOString() : null,
++    createdAt: row.createdAt.toISOString(),
++    updatedAt: row.updatedAt.toISOString(),
++  };
++}
+diff --git a/server/src/services/external-job-handoffs.ts b/server/src/services/external-job-handoffs.ts
+new file mode 100644
+index 0000000..26e98d2
+--- /dev/null
++++ b/server/src/services/external-job-handoffs.ts
+@@ -0,0 +1,614 @@
++import { and, asc, eq, inArray, isNull } from "drizzle-orm";
++import {
++  externalJobHandoffs,
++  issueRecoveryActions,
++  issues,
++  type Db,
++  type ExternalJobResultStatus,
++} from "@paperclipai/db";
++import { isUuidLike } from "@paperclipai/shared";
++import { badRequest, conflict, notFound, unauthorized } from "../errors.js";
++import { logActivity } from "./activity-log.js";
++import { heartbeatService } from "./heartbeat.js";
++import {
++  buildIssueMonitorClearedPatch,
++  normalizeIssueExecutionPolicy,
++} from "./issue-execution-policy.js";
++import {
++  computeNextFallbackCheckAt,
++  digestReceipt,
++  generateCallbackToken,
++  hashCallbackToken,
++  serializeExternalJobHandoff,
++  verifyCallbackToken,
++  type ExternalJobCallbackInput,
++  type ExternalJobHandoffRow,
++  type RecordExternalJobPollInput,
++  type RegisterExternalJobHandoffInput,
++} from "./external-job-handoff-validation.js";
++
++export type ExternalJobActor = {
++  actorType: "agent" | "user" | "system";
++  actorId: string;
++  agentId: string | null;
++  runId: string | null;
++};
++
++type DbOrTx = Pick<Db, "select" | "insert" | "update">;
++
++const TERMINAL_ISSUE_STATUSES = new Set(["done", "cancelled"]);
++const YIELD_INSTRUCTION =
++  "External job registered. End this turn now without polling; Paperclip will wake this task once the callback arrives or the fallback timer expires.";
++
++function statusForOutcome(outcome: ExternalJobResultStatus): ExternalJobHandoffRow["status"] {
++  if (outcome === "failed") return "failed";
++  if (outcome === "cancelled") return "cancelled";
++  return "completed";
++}
++
++function receiptSummary(row: ExternalJobHandoffRow) {
++  return {
++    handoffId: row.id,
++    jobKey: row.jobKey,
++    attempt: row.attempt,
++    status: row.status,
++    outcome: row.resultStatus,
++    externalRef: row.externalRef,
++    expectedReceipt: row.expectedReceipt,
++    receipt: row.receipt,
++    generation: row.generation,
++    completedAt: row.callbackReceivedAt?.toISOString() ?? row.updatedAt.toISOString(),
++  };
++}
++
++export function externalJobHandoffService(db: Db) {
++  async function syncFallbackMonitor(
++    tx: DbOrTx,
++    companyId: string,
++    issueId: string,
++    now: Date,
++    notes?: string | null,
++  ): Promise<{ pendingJobCount: number; nextCheckAt: Date | null }> {
++    const pending = await tx
++      .select({ fallbackCheckAt: externalJobHandoffs.fallbackCheckAt })
++      .from(externalJobHandoffs)
++      .where(
++        and(
++          eq(externalJobHandoffs.companyId, companyId),
++          eq(externalJobHandoffs.issueId, issueId),
++          eq(externalJobHandoffs.status, "pending"),
++        ),
++      );
++    const earliest = pending
++      .map((r) => r.fallbackCheckAt)
++      .filter((d): d is Date => d instanceof Date)
++      .sort((a, b) => a.getTime() - b.getTime())[0] ?? null;
++
++    const [issue] = await tx
++      .select()
++      .from(issues)
++      .where(and(eq(issues.companyId, companyId), eq(issues.id, issueId)))
++      .limit(1);
++    if (!issue) return { pendingJobCount: pending.length, nextCheckAt: earliest };
++
++    if (pending.length === 0 || !earliest) {
++      const policy = normalizeIssueExecutionPolicy(issue.executionPolicy);
++      await tx
++        .update(issues)
++        .set({
++          ...buildIssueMonitorClearedPatch({
++            issue,
++            policy,
++            clearReason: "triggered",
++            clearedAt: now,
++          }),
++          updatedAt: now,
++        })
++        .where(and(eq(issues.companyId, companyId), eq(issues.id, issueId)));
++      return { pendingJobCount: pending.length, nextCheckAt: null };
++    }
++
++    await tx
++      .update(issues)
++      .set({
++        monitorNextCheckAt: earliest,
++        monitorWakeRequestedAt: null,
++        monitorNotes: issue.monitorNotes ?? notes ?? "Waiting for external job completion callback (do not re-launch the job).",
++        monitorScheduledBy: issue.monitorScheduledBy ?? "external_job_handoff",
++        updatedAt: now,
++      })
++      .where(and(eq(issues.companyId, companyId), eq(issues.id, issueId)));
++    return { pendingJobCount: pending.length, nextCheckAt: earliest };
++  }
++
++  async function finalizeAndWake(input: {
++    companyId: string;
++    issueId: string;
++    handoffId: string;
++    outcome: ExternalJobResultStatus;
++    receipt: Record<string, unknown> | null;
++    generation: string | null;
++    via: "callback" | "poll";
++    actor: ExternalJobActor;
++    now: Date;
++    enforceToken?: string;
++  }) {
++    const digest = digestReceipt({
++      outcome: input.outcome,
++      receipt: input.receipt,
++      generation: input.generation,
++    });
++
++    const txResult = await db.transaction(async (tx) => {
++      const [row] = await tx
++        .select()
++        .from(externalJobHandoffs)
++        .where(
++          and(
++            eq(externalJobHandoffs.id, input.handoffId),
++            eq(externalJobHandoffs.companyId, input.companyId),
++            eq(externalJobHandoffs.issueId, input.issueId),
++          ),
++        )
++        .for("update");
++      if (!row) {
++        if (input.enforceToken !== undefined) throw unauthorized("Invalid external job callback credentials");
++        throw notFound("External job handoff not found");
++      }
++      if (input.enforceToken !== undefined && !verifyCallbackToken(input.enforceToken, row.callbackTokenHash)) {
++        throw unauthorized("Invalid external job callback credentials");
++      }
++
++      if (row.callbackReceivedAt) {
++        if (row.resultDigest === digest && row.resultStatus === input.outcome) {
++          return { kind: "duplicate" as const, row };
++        }
++        throw conflict("Single-use external job callback was already consumed");
++      }
++      if (row.status !== "pending") {
++        throw conflict(`External job handoff is already ${row.status}`);
++      }
++
++      const [issue] = await tx
++        .select({
++          id: issues.id,
++          companyId: issues.companyId,
++          status: issues.status,
++          assigneeAgentId: issues.assigneeAgentId,
++        })
++        .from(issues)
++        .where(and(eq(issues.companyId, input.companyId), eq(issues.id, input.issueId)))
++        .for("update");
++      if (!issue) throw notFound("Issue not found");
++
++      const nextStatus = statusForOutcome(input.outcome);
++      const [updated] = await tx
++        .update(externalJobHandoffs)
++        .set({
++          status: nextStatus,
++          resultStatus: input.outcome,
++          receipt: input.receipt,
++          resultDigest: digest,
++          generation: input.generation ?? row.generation,
++          fallbackCheckAt: null,
++          callbackReceivedAt: input.now,
++          updatedAt: input.now,
++        })
++        .where(eq(externalJobHandoffs.id, row.id))
++        .returning();
++
++      const { pendingJobCount } = await syncFallbackMonitor(tx, input.companyId, input.issueId, input.now);
++
++      if (TERMINAL_ISSUE_STATUSES.has(issue.status)) {
++        return { kind: "skip" as const, reason: "issue_terminal", row: updated, pendingJobCount, receipts: [] as ExternalJobHandoffRow[] };
++      }
++      if (issue.assigneeAgentId !== row.ownerAgentId) {
++        return { kind: "skip" as const, reason: "owner_reassigned", row: updated, pendingJobCount, receipts: [] as ExternalJobHandoffRow[] };
++      }
++      const [activeHold] = await tx
++        .select({ id: issueRecoveryActions.id })
++        .from(issueRecoveryActions)
++        .where(
++          and(
++            eq(issueRecoveryActions.companyId, input.companyId),
++            eq(issueRecoveryActions.sourceIssueId, input.issueId),
++            eq(issueRecoveryActions.status, "active"),
++          ),
++        )
++        .limit(1);
++      if (activeHold) {
++        return { kind: "skip" as const, reason: "active_hold", row: updated, pendingJobCount, receipts: [] as ExternalJobHandoffRow[] };
++      }
++
++      const unwoken = await tx
++        .select()
++        .from(externalJobHandoffs)
++        .where(
++          and(
++            eq(externalJobHandoffs.companyId, input.companyId),
++            eq(externalJobHandoffs.issueId, input.issueId),
++            eq(externalJobHandoffs.ownerAgentId, row.ownerAgentId),
++            inArray(externalJobHandoffs.status, ["completed", "failed"]),
++            isNull(externalJobHandoffs.wokeAt),
++          ),
++        )
++        .orderBy(asc(externalJobHandoffs.callbackReceivedAt), asc(externalJobHandoffs.createdAt));
++
++      return { kind: "wake" as const, row: updated, issue, pendingJobCount, receipts: unwoken };
++    });
++
++    if (txResult.kind === "duplicate") {
++      return { deduplicated: true, woken: false, reason: "duplicate_callback", handoff: serializeExternalJobHandoff(txResult.row) };
++    }
++
++    let woken = false;
++    let wakeReason = txResult.kind === "skip" ? txResult.reason : "wake_skipped";
++    if (txResult.kind === "wake") {
++      const coalesced = txResult.receipts;
++      const payload = {
++        issueId: txResult.issue.id,
++        source: "issue.external_job",
++        wakeReason: "external_job_completed",
++        handoffId: txResult.row.id,
++        jobKey: txResult.row.jobKey,
++        attempt: txResult.row.attempt,
++        outcome: input.outcome,
++        generation: txResult.row.generation,
++        receipts: coalesced.map(receiptSummary),
++        pendingJobCount: txResult.pendingJobCount,
++        doNotRerunOriginalCommand: true,
++      };
++      const wakeResult = await heartbeatService(db).wakeup(txResult.row.ownerAgentId, {
++        source: "automation",
++        triggerDetail: "system",
++        reason: "external_job_completed",
++        idempotencyKey: `external-job:${txResult.issue.id}:${txResult.row.id}:${txResult.row.attempt}`,
++        requestedByActorType: input.actor.actorType,
++        requestedByActorId: input.actor.actorId,
++        payload,
++        contextSnapshot: payload,
++      });
++      woken = Boolean(wakeResult);
++      wakeReason = woken ? "woken" : "wake_deferred";
++      if (coalesced.length > 0) {
++        await db
++          .update(externalJobHandoffs)
++          .set({ wokeAt: input.now, updatedAt: input.now })
++          .where(inArray(externalJobHandoffs.id, coalesced.map((r) => r.id)));
++      }
++    }
++
++    await logActivity(db, {
++      companyId: input.companyId,
++      actorType: input.actor.actorType,
++      actorId: input.actor.actorId,
++      agentId: input.actor.agentId,
++      runId: input.actor.runId,
++      action: "issue.external_job_completed",
++      entityType: "issue",
++      entityId: input.issueId,
++      details: {
++        handoffId: txResult.row.id,
++        jobKey: txResult.row.jobKey,
++        attempt: txResult.row.attempt,
++        outcome: input.outcome,
++        via: input.via,
++        changed: true,
++        woken,
++        wakeReason,
++        coalescedCount: txResult.receipts.length,
++        fallbackSuppressed: txResult.pendingJobCount === 0,
++      },
++    });
++
++    return {
++      deduplicated: false,
++      woken,
++      reason: wakeReason,
++      coalescedCount: txResult.receipts.length,
++      fallbackSuppressed: txResult.pendingJobCount === 0,
++      handoff: serializeExternalJobHandoff(txResult.row),
++    };
++  }
++
++  return {
++    async registerHandoff(input: {
++      companyId: string;
++      issueId: string;
++      body: RegisterExternalJobHandoffInput;
++      actor: ExternalJobActor;
++      now?: Date;
++    }) {
++      const now = input.now ?? new Date();
++      const result = await db.transaction(async (tx) => {
++        const [issue] = await tx
++          .select({
++            id: issues.id,
++            status: issues.status,
++            assigneeAgentId: issues.assigneeAgentId,
++          })
++          .from(issues)
++          .where(and(eq(issues.companyId, input.companyId), eq(issues.id, input.issueId)))
++          .for("update");
++        if (!issue) throw notFound("Issue not found");
++        if (TERMINAL_ISSUE_STATUSES.has(issue.status)) {
++          throw conflict("Cannot register an external job on a completed or cancelled issue");
++        }
++        const ownerAgentId = input.body.ownerAgentId ?? issue.assigneeAgentId;
++        if (!ownerAgentId) {
++          throw badRequest("An owner agent is required to register an external job handoff");
++        }
++
++        const [existing] = await tx
++          .select()
++          .from(externalJobHandoffs)
++          .where(
++            and(
++              eq(externalJobHandoffs.companyId, input.companyId),
++              eq(externalJobHandoffs.issueId, input.issueId),
++              eq(externalJobHandoffs.jobKey, input.body.jobKey),
++              eq(externalJobHandoffs.attempt, input.body.attempt),
++            ),
++          )
++          .limit(1);
++        if (existing) {
++          if (existing.status !== "pending") {
++            throw conflict(`External job ${input.body.jobKey} attempt ${input.body.attempt} is already ${existing.status}`);
++          }
++          return { row: existing, idempotent: true, callbackToken: null as string | null };
++        }
++
++        const callbackToken = generateCallbackToken();
++        const fallbackDeadlineAt = new Date(now.getTime() + input.body.fallbackDeadlineSec * 1000);
++        const fallbackCheckAt = computeNextFallbackCheckAt({
++          now,
++          baseDelaySec: input.body.fallbackDelaySec,
++          unchangedPollCount: 0,
++          fallbackDeadlineAt,
++        });
++
++        const [inserted] = await tx
++          .insert(externalJobHandoffs)
++          .values({
++            companyId: input.companyId,
++            issueId: input.issueId,
++            ownerAgentId,
++            registeredByRunId: input.actor.runId,
++            jobKey: input.body.jobKey,
++            attempt: input.body.attempt,
++            externalRef: input.body.externalRef,
++            expectedReceipt: input.body.expectedReceipt ?? null,
++            callbackTokenHash: hashCallbackToken(callbackToken),
++            status: "pending",
++            fallbackDelaySec: input.body.fallbackDelaySec,
++            fallbackCheckAt,
++            fallbackDeadlineAt,
++            createdAt: now,
++            updatedAt: now,
++          })
++          .returning();
++
++        await syncFallbackMonitor(tx, input.companyId, input.issueId, now, input.body.notes ?? null);
++        return { row: inserted, idempotent: false, callbackToken };
++      });
++
++      if (!result.idempotent) {
++        await logActivity(db, {
++          companyId: input.companyId,
++          actorType: input.actor.actorType,
++          actorId: input.actor.actorId,
++          agentId: input.actor.agentId,
++          runId: input.actor.runId,
++          action: "issue.external_job_registered",
++          entityType: "issue",
++          entityId: input.issueId,
++          details: {
++            handoffId: result.row.id,
++            jobKey: result.row.jobKey,
++            attempt: result.row.attempt,
++            fallbackCheckAt: result.row.fallbackCheckAt?.toISOString() ?? null,
++            fallbackDeadlineAt: result.row.fallbackDeadlineAt?.toISOString() ?? null,
++          },
++        });
++      }
++
++      return {
++        handoff: serializeExternalJobHandoff(result.row),
++        idempotent: result.idempotent,
++        callbackPath: `/api/external-job-callbacks/${result.row.id}`,
++        callbackToken: result.callbackToken,
++        yieldInstruction: YIELD_INSTRUCTION,
++      };
++    },
++
++    async listHandoffs(companyId: string, issueId: string) {
++      const rows = await db
++        .select()
++        .from(externalJobHandoffs)
++        .where(
++          and(
++            eq(externalJobHandoffs.companyId, companyId),
++            eq(externalJobHandoffs.issueId, issueId),
++          ),
++        )
++        .orderBy(asc(externalJobHandoffs.createdAt));
++      return rows.map(serializeExternalJobHandoff);
++    },
++
++    async cancelHandoff(input: {
++      companyId: string;
++      issueId: string;
++      handoffId: string;
++      actor: ExternalJobActor;
++      now?: Date;
++    }) {
++      const now = input.now ?? new Date();
++      const updated = await db.transaction(async (tx) => {
++        const [row] = await tx
++          .select()
++          .from(externalJobHandoffs)
++          .where(
++            and(
++              eq(externalJobHandoffs.id, input.handoffId),
++              eq(externalJobHandoffs.companyId, input.companyId),
++              eq(externalJobHandoffs.issueId, input.issueId),
++            ),
++          )
++          .for("update");
++        if (!row) throw notFound("External job handoff not found");
++        if (row.status !== "pending") return row;
++        const [cancelled] = await tx
++          .update(externalJobHandoffs)
++          .set({ status: "cancelled", resultStatus: "cancelled", fallbackCheckAt: null, updatedAt: now })
++          .where(eq(externalJobHandoffs.id, row.id))
++          .returning();
++        await syncFallbackMonitor(tx, input.companyId, input.issueId, now);
++        return cancelled;
++      });
++      await logActivity(db, {
++        companyId: input.companyId,
++        actorType: input.actor.actorType,
++        actorId: input.actor.actorId,
++        agentId: input.actor.agentId,
++        runId: input.actor.runId,
++        action: "issue.external_job_cancelled",
++        entityType: "issue",
++        entityId: input.issueId,
++        details: { handoffId: updated.id, jobKey: updated.jobKey, attempt: updated.attempt },
++      });
++      return serializeExternalJobHandoff(updated);
++    },
++
++    async completeByCallback(input: {
++      handoffId: string;
++      bearerToken: string;
++      body: ExternalJobCallbackInput;
++      now?: Date;
++    }) {
++      if (!isUuidLike(input.handoffId) || !input.bearerToken) {
++        throw unauthorized("Invalid external job callback credentials");
++      }
++      const [meta] = await db
++        .select({
++          companyId: externalJobHandoffs.companyId,
++          issueId: externalJobHandoffs.issueId,
++          callbackTokenHash: externalJobHandoffs.callbackTokenHash,
++        })
++        .from(externalJobHandoffs)
++        .where(eq(externalJobHandoffs.id, input.handoffId))
++        .limit(1);
++      if (!meta || !verifyCallbackToken(input.bearerToken, meta.callbackTokenHash)) {
++        throw unauthorized("Invalid external job callback credentials");
++      }
++      return finalizeAndWake({
++        companyId: meta.companyId,
++        issueId: meta.issueId,
++        handoffId: input.handoffId,
++        outcome: input.body.outcome,
++        receipt: input.body.receipt ?? null,
++        generation: input.body.generation ?? null,
++        via: "callback",
++        actor: { actorType: "system", actorId: `external_job:${input.handoffId}`, agentId: null, runId: null },
++        now: input.now ?? new Date(),
++        enforceToken: input.bearerToken,
++      });
++    },
++
++    async recordFallbackPoll(input: {
++      companyId: string;
++      issueId: string;
++      handoffId: string;
++      body: RecordExternalJobPollInput;
++      actor: ExternalJobActor;
++      now?: Date;
++    }) {
++      const now = input.now ?? new Date();
++      if (input.body.outcome) {
++        return finalizeAndWake({
++          companyId: input.companyId,
++          issueId: input.issueId,
++          handoffId: input.handoffId,
++          outcome: input.body.outcome,
++          receipt: input.body.receipt ?? null,
++          generation: input.body.generation ?? null,
++          via: "poll",
++          actor: input.actor,
++          now,
++        });
++      }
++
++      const pollOutcome = await db.transaction(async (tx) => {
++        const [row] = await tx
++          .select()
++          .from(externalJobHandoffs)
++          .where(
++            and(
++              eq(externalJobHandoffs.id, input.handoffId),
++              eq(externalJobHandoffs.companyId, input.companyId),
++              eq(externalJobHandoffs.issueId, input.issueId),
++            ),
++          )
++          .for("update");
++        if (!row) throw notFound("External job handoff not found");
++        if (row.status !== "pending") {
++          throw conflict(`External job handoff is already ${row.status}`);
++        }
++
++        const generationChanged = Boolean(input.body.generation && input.body.generation !== row.generation);
++        const digestChanged = Boolean(input.body.stateDigest && input.body.stateDigest !== row.resultDigest);
++        const changed = input.body.changed ?? (generationChanged || digestChanged);
++        const nextPollCount = row.fallbackPollCount + 1;
++        const nextUnchangedCount = changed ? 0 : row.unchangedPollCount + 1;
++        const nextCheckAt = computeNextFallbackCheckAt({
++          now,
++          baseDelaySec: row.fallbackDelaySec,
++          unchangedPollCount: nextUnchangedCount,
++          fallbackDeadlineAt: row.fallbackDeadlineAt,
++        });
++
++        const [updated] = await tx
++          .update(externalJobHandoffs)
++          .set({
++            fallbackPollCount: nextPollCount,
++            unchangedPollCount: nextUnchangedCount,
++            fallbackCheckAt: nextCheckAt,
++            resultDigest: input.body.stateDigest ?? row.resultDigest,
++            generation: input.body.generation ?? row.generation,
++            updatedAt: now,
++          })
++          .where(eq(externalJobHandoffs.id, row.id))
++          .returning();
++
++        await syncFallbackMonitor(tx, input.companyId, input.issueId, now);
++        return { row: updated, changed, nextCheckAt };
++      });
++
++      await logActivity(db, {
++        companyId: input.companyId,
++        actorType: input.actor.actorType,
++        actorId: input.actor.actorId,
++        agentId: input.actor.agentId,
++        runId: input.actor.runId,
++        action: "issue.monitor_poll_recorded",
++        entityType: "issue",
++        entityId: input.issueId,
++        details: {
++          handoffId: pollOutcome.row.id,
++          jobKey: pollOutcome.row.jobKey,
++          attempt: pollOutcome.row.attempt,
++          changed: pollOutcome.changed,
++          generation: pollOutcome.row.generation,
++          fallbackPollCount: pollOutcome.row.fallbackPollCount,
++          unchangedPollCount: pollOutcome.row.unchangedPollCount,
++          nextCheckAt: pollOutcome.nextCheckAt?.toISOString() ?? null,
++        },
++      });
++
++      return {
++        changed: pollOutcome.changed,
++        nextCheckAt: pollOutcome.nextCheckAt?.toISOString() ?? null,
++        handoff: serializeExternalJobHandoff(pollOutcome.row),
++      };
++    },
++  };
++}
+diff --git a/server/src/services/heartbeat/queue.ts b/server/src/services/heartbeat/queue.ts
+index 0e0a6c3..673d5a3 100644
+--- a/server/src/services/heartbeat/queue.ts
++++ b/server/src/services/heartbeat/queue.ts
+@@ -89,6 +89,7 @@ import {
+   costEvents,
+   environmentLeases,
+   executionWorkspaces,
++  externalJobHandoffs,
+   heartbeatRunEvents,
+   heartbeatRuns,
+   issueComments,
+@@ -523,6 +524,27 @@ async function allowsDependencyBlockedTriageWake(
+       return true;
+     }
+     if (
++      input.reason === "external_job_completed" &&
++      context?.source === "issue.external_job"
++    ) {
++      const handoffId =
++        typeof context?.handoffId === "string" ? context.handoffId.trim() : "";
++      if (!handoffId || !isUuidLike(handoffId)) return false;
++      const [completed] = await dbOrTx
++        .select({ id: externalJobHandoffs.id })
++        .from(externalJobHandoffs)
++        .where(
++          and(
++            eq(externalJobHandoffs.id, handoffId),
++            eq(externalJobHandoffs.companyId, input.companyId),
++            eq(externalJobHandoffs.issueId, input.issueId),
++            inArray(externalJobHandoffs.status, ["completed", "failed"]),
++          ),
++        )
++        .limit(1);
++      return Boolean(completed);
++    }
++        if (
+       input.reason === "issue_monitor_due" &&
+       context?.source === "issue.monitor"
+     ) {
+@@ -566,7 +588,8 @@ async function allowsDependencyBlockedTriageWake(
+     wakeReason !== "issue_child_blocked" &&
+     wakeReason !== "issue_unblock_requested" &&
+     wakeReason !== "issue_monitor_due" &&
+-    wakeReason !== "issue_monitor_recovery"
++    wakeReason !== "issue_monitor_recovery" &&
++    wakeReason !== "external_job_completed"
+   ) {
+     return false;
+   }
+@@ -577,7 +600,10 @@ async function allowsDependencyBlockedTriageWake(
+   ) {
+     return false;
+   }
+-  if (wakeReason === "issue_monitor_due" && context?.source !== "issue.monitor") {
++  if (wakeReason === "external_job_completed" && context?.source !== "issue.external_job") {
++    return false;
++  }
++    if (wakeReason === "issue_monitor_due" && context?.source !== "issue.monitor") {
+     return false;
+   }
+   const blockedChildIssueId =
+@@ -620,7 +646,22 @@ async function allowsDependencyBlockedTriageWake(
+               sql`${agentWakeupRequests.idempotencyKey} like ${`issue-monitor:${input.issueId}:%`}`,
+             ),
+           )
+-        : wakeReason === "issue_monitor_recovery"
++        : wakeReason === "external_job_completed"
++          ? or(
++              eq(agentWakeupRequests.reason, "external_job_completed"),
++              and(
++                inArray(agentWakeupRequests.reason, [
++                  "issue_execution_deferred",
++                  "issue_execution_promoted",
++                ]),
++                sql`${agentWakeupRequests.payload}->'_paperclipWakeContext'->>'wakeReason' = 'external_job_completed'`,
++              ),
++              and(
++                eq(agentWakeupRequests.reason, "issue_execution_same_name"),
++                sql`${agentWakeupRequests.idempotencyKey} like ${`external-job:${input.issueId}:%`}`,
++              ),
++            )
++                : wakeReason === "issue_monitor_recovery"
+           ? or(
+               eq(agentWakeupRequests.reason, "issue_monitor_recovery"),
+               and(
+@@ -674,7 +715,8 @@ async function allowsDependencyBlockedTriageWake(
+   if (
+     wakeReason === "issue_unblock_requested" ||
+     wakeReason === "issue_monitor_due" ||
+-    wakeReason === "issue_monitor_recovery"
++    wakeReason === "issue_monitor_recovery" ||
++    wakeReason === "external_job_completed"
+   ) {
+     return true;
+   }
+diff --git a/server/src/services/heartbeat/scheduling.ts b/server/src/services/heartbeat/scheduling.ts
+index 3f39f84..437ad6a 100644
+--- a/server/src/services/heartbeat/scheduling.ts
++++ b/server/src/services/heartbeat/scheduling.ts
+@@ -1,6 +1,7 @@
+ import {
+   issues,
+   issueComments,
++  externalJobHandoffs,
+   heartbeatRuns,
+   companies,
+   agentTaskSessions,
+@@ -733,6 +734,54 @@ export function createHeartbeatScheduling(
+             throw conflict(scheduled.reason);
+         }
+       } else {
++        const pendingHandoffs = await db
++          .select({
++            handoffId: externalJobHandoffs.id,
++            jobKey: externalJobHandoffs.jobKey,
++            attempt: externalJobHandoffs.attempt,
++            externalRef: externalJobHandoffs.externalRef,
++            fallbackDeadlineAt: externalJobHandoffs.fallbackDeadlineAt,
++            unchangedPollCount: externalJobHandoffs.unchangedPollCount,
++          })
++          .from(externalJobHandoffs)
++          .where(
++            and(
++              eq(externalJobHandoffs.companyId, claimed.companyId),
++              eq(externalJobHandoffs.issueId, claimed.id),
++              eq(externalJobHandoffs.status, "pending"),
++            ),
++          )
++          .orderBy(asc(externalJobHandoffs.createdAt));
++        if (
++          pendingHandoffs.length === 0 &&
++          claimed.monitorScheduledBy === "external_job_handoff"
++        ) {
++          return clearIssueMonitorAndRecover({
++            claimed,
++            policy,
++            scheduledAtIso,
++            nextAttemptCount,
++            clearReason: "triggered",
++            recoveryPolicy,
++            monitor,
++            now: input.now,
++            actorType: input.actorType,
++            actorId: input.actorId,
++            agentId: input.agentId,
++            runId: input.runId,
++            activitySource: input.activitySource,
++          });
++        }
++        const externalJobContext =
++          pendingHandoffs.length > 0
++            ? {
++                pendingExternalJobs: pendingHandoffs.map((h) => ({
++                  ...h,
++                  fallbackDeadlineAt: h.fallbackDeadlineAt?.toISOString() ?? null,
++                })),
++                doNotRerunOriginalCommand: true,
++              }
++            : {};
+         const wake = await enqueueWakeup(targetAgentId, {
+           issueStateGuard: { statuses: [claimed.status], assigneeAgentId: claimed.assigneeAgentId,
+             monitorNextCheckAt: scheduledAtIso, monitorWakeRequestedAt: claimed.monitorWakeRequestedAt!.toISOString() },
+@@ -747,6 +796,7 @@ export function createHeartbeatScheduling(
+             monitorNotes: claimed.monitorNotes ?? null,
+             ...monitorMetadata,
+             ...reviewRecoveryContext,
++            ...externalJobContext,
+             source: input.activitySource,
+           },
+           requestedByActorType: input.actorType,
+@@ -762,6 +812,7 @@ export function createHeartbeatScheduling(
+             monitorNotes: claimed.monitorNotes ?? null,
+             ...monitorMetadata,
+             ...reviewRecoveryContext,
++            ...externalJobContext,
+             manualTrigger: input.activitySource === "manual",
+           },
+         });
