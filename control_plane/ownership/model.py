@@ -198,17 +198,39 @@ def policy_from(value: Policy | Mapping[str, Any] | None) -> Policy | None:
     )
 
 
+IDENTIFIER_KEYS = ("id", "issueId", "slug", "full_name", "name", "identifier")
+
+
 def _values(value: object) -> list[str]:
+    """Collect every present identifier key from nested metadata mappings."""
     if value is None:
         return []
     if isinstance(value, Mapping):
-        for key in ("id", "issueId", "slug", "full_name", "name", "identifier"):
+        found: list[str] = []
+        for key in IDENTIFIER_KEYS:
             if value.get(key) is not None:
-                return _values(value[key])
+                found.extend(_values(value[key]))
+        return list(dict.fromkeys(found))
+    if isinstance(value, (str, int)) and not isinstance(value, bool):
+        text = str(value).strip()
+        return [text] if text else []
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+        return list(dict.fromkeys(item for entry in value for item in _values(entry)))
+    return []
+
+
+def _first_id(value: object) -> list[str]:
+    """Resolve a single primary identifier for parent or linked-issue lookups."""
+    if value is None:
+        return []
+    if isinstance(value, Mapping):
+        for key in IDENTIFIER_KEYS:
+            if value.get(key) is not None:
+                return _first_id(value[key])
         return []
     if isinstance(value, (str, int)) and not isinstance(value, bool):
         text = str(value).strip()
         return [text] if text else []
     if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
-        return [item for entry in value for item in _values(entry)]
+        return [item for entry in value for item in _first_id(entry)]
     return []

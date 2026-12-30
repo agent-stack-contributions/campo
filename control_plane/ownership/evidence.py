@@ -13,6 +13,7 @@ from control_plane.ownership.model import (
     SIGNALS,
     Policy,
     _Evidence,
+    _first_id,
     _values,
 )
 
@@ -135,9 +136,14 @@ def _collect_assignees(
             row.get("claimedByAgentId"),
         ]
     )
-    evidence.assignees.update(values)
     folded = {value.casefold() for value in values}
-    if folded & {entry.casefold() for entry in policy.operator_ids}:
+    operator_folded = {entry.casefold() for entry in policy.operator_ids}
+    # Record only configured operator identifiers so arbitrary untrusted text
+    # in assignedTo/claimedBy cannot leak into Decision.private().
+    evidence.assignees.update(
+        value for value in values if value.casefold() in operator_folded
+    )
+    if folded & operator_folded:
         evidence.operator_assignee = True
     assignee_source = "assignee" if source == "structured" else source
     for name, team in policy.teams.items():
@@ -287,7 +293,7 @@ def _flatten(value: object) -> list[object]:
 
 
 def _parent_ids(row: Mapping[str, Any]) -> list[str]:
-    return _values([row.get(key) for key in PARENT_KEYS])
+    return _first_id([row.get(key) for key in PARENT_KEYS])
 
 
 def _reference_ids(value: object) -> set[str]:
@@ -295,18 +301,18 @@ def _reference_ids(value: object) -> set[str]:
     if isinstance(value, Mapping):
         ids: set[str] = set()
         for field in REFERENCE_FIELDS:
-            ids.update(_values(value.get(field)))
+            ids.update(_first_id(value.get(field)))
         for field in NESTED_REFERENCE_FIELDS:
             if field in value:
                 ids.update(_reference_ids(value[field]))
         # A relation row can have its own `id`; only use that fallback when
         # there is no explicit linked-issue identifier.
         if not ids:
-            ids.update(_values(value.get("id")))
+            ids.update(_first_id(value.get("id")))
         return ids
     if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
         return {item for entry in value for item in _reference_ids(entry)}
-    return set(_values(value))
+    return set(_first_id(value))
 
 
 def _embedded_candidates(item: Mapping[str, Any]) -> list[Mapping[str, Any]]:

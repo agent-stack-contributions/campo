@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from typing import Any
+from urllib.parse import quote
 
 from control_plane.ownership.evidence import (
     MAX_PARENT_DEPTH,
@@ -61,6 +63,13 @@ def _team_decision(current: str, owner: str, evidence: _Evidence) -> Decision:
             current,
             (f"other_team:{owner}",),
             tuple(sorted(evidence.signals)),
+        )
+    if evidence.missing:
+        return Decision(
+            UNCERTAIN,
+            current,
+            ("ownership_evidence_unavailable",),
+            tuple(sorted(evidence.missing)),
         )
     return Decision(ALLOW, current, ("owned",), tuple(sorted(evidence.signals)))
 
@@ -162,7 +171,7 @@ def evaluate(  # noqa: PLR0913 -- issue, policy, team and optional evidence inpu
             policy,
             evidence,
             source="parent_initiative" if is_parent else "linked_active_work",
-            context_source="linked_active_work",
+            context_source="contextual_evidence",
         )
     return _resolve(current, evidence, policy)
 
@@ -200,10 +209,17 @@ def _fetch_related(  # noqa: C901 -- bounded graph roles and failure handling
             or "/" in identifier
         ):
             continue
+        # Reject path traversal, query strings, percent-encoding, backslashes,
+        # whitespace, and control chars before fetching from the local API.
+        if ".." in identifier or not re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", identifier
+        ):
+            missing.add("invalid_reference")
+            continue
         try:
             row = related.get(identifier)
             if row is None:
-                row = api(f"/api/issues/{identifier}")
+                row = api(f"/api/issues/{quote(identifier, safe='')}")
                 if not isinstance(row, Mapping):
                     missing.add(identifier)
                     continue

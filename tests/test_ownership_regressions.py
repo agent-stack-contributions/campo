@@ -169,3 +169,128 @@ def test_prose_ownership_matching_requires_a_whole_word() -> None:
     assert unrelated.reasons == ("ownership_unknown",)
     exact = ownership.evaluate({"body": "research"}, policy, "engineer")
     assert exact.status == ownership.EXCLUDED
+
+
+def test_evaluate_truncated_parent_walk_with_owned_signal_is_uncertain() -> None:
+    from control_plane.ownership.evidence import MAX_PARENT_DEPTH
+
+    related = {
+        f"parent-{number}": {
+            "id": f"parent-{number}",
+            "parentId": f"parent-{number + 1}",
+        }
+        for number in range(MAX_PARENT_DEPTH + 3)
+    }
+    decision = ownership.evaluate(
+        {"parentId": "parent-0", "projectId": "owned-project"},
+        POLICY,
+        "engineer",
+        related=related,
+    )
+    assert decision.status == ownership.UNCERTAIN
+    assert "ownership_evidence_unavailable" in decision.reasons
+    assert "parent_walk_limit" in decision.evidence
+
+
+@pytest.mark.parametrize("role", ["parent", "linked"])
+def test_parent_and_linked_prose_does_not_override_other_team_assignee(
+    role: str,
+) -> None:
+    issue = (
+        {"parentId": "rel-1", "assigneeAgentId": "researcher"}
+        if role == "parent"
+        else {"relatedWork": [{"issueId": "rel-1"}], "assigneeAgentId": "researcher"}
+    )
+    decision = ownership.evaluate(
+        issue,
+        POLICY,
+        "engineer",
+        related={
+            "rel-1": {
+                "id": "rel-1",
+                "status": "in_progress",
+                "body": "Initiative: owned-program",
+            }
+        },
+    )
+    assert decision.status == ownership.UNCERTAIN
+    assert "conflicting_ownership" in decision.reasons
+
+
+def test_nested_project_and_repository_objects_keep_slug_and_full_name() -> None:
+    excluded = ownership.evaluate(
+        {"project": {"id": "p-uuid", "slug": "excluded-project"}},
+        POLICY,
+        "engineer",
+    )
+    assert excluded.status == ownership.EXCLUDED
+    assert excluded.reasons == ("excluded_project",)
+
+    other_repo = ownership.evaluate(
+        {"repository": {"id": "r-uuid", "full_name": "other/research"}},
+        POLICY,
+        "engineer",
+    )
+    assert other_repo.status == ownership.EXCLUDED
+    assert "other_team:research" in other_repo.reasons
+
+    owned_repo = ownership.evaluate(
+        {"repository": {"id": "r-uuid", "full_name": "campo-team/campo"}},
+        POLICY,
+        "engineer",
+    )
+    assert owned_repo.status == ownership.ALLOW
+
+
+@pytest.mark.parametrize(
+    "bad_id",
+    ["..companies", "..", "issue-1?secret=1", "issue%2F..", "issue\\1", "bad id"],
+)
+def test_invalid_related_identifiers_are_not_fetched_or_echoed(bad_id: str) -> None:
+    calls: list[str] = []
+
+    def api(path: str) -> dict[str, Any]:
+        calls.append(path)
+        return {"id": "unexpected"}
+
+    decision = ownership.check(
+        api,
+        POLICY,
+        {"projectId": "owned-project", "relatedWork": [{"issueId": bad_id}]},
+        "engineer",
+    )
+    assert calls == []
+    assert decision.status == ownership.UNCERTAIN
+    assert "ownership_evidence_unavailable" in decision.reasons
+    assert "invalid_reference" in decision.evidence
+    assert bad_id not in decision.private()
+
+
+def test_traversal_parent_id_is_skipped_without_api_call() -> None:
+    calls: list[str] = []
+
+    def api(path: str) -> dict[str, Any]:
+        calls.append(path)
+        return {"id": "unexpected"}
+
+    decision = ownership.check(
+        api,
+        POLICY,
+        {"projectId": "owned-project", "parentId": "../companies"},
+        "engineer",
+    )
+    assert calls == []
+    assert decision.status == ownership.ALLOW
+
+
+def test_unconfigured_assigned_to_text_does_not_leak_into_private_log() -> None:
+    untrusted_note = "untrusted-user-note-xyz"
+    decision = ownership.evaluate(
+        {"assigneeAgentId": "operator", "assignedTo": untrusted_note},
+        POLICY,
+        "engineer",
+    )
+    assert decision.status == ownership.UNCERTAIN
+    assert decision.reasons == ("operator_assignee_is_not_ownership",)
+    assert decision.evidence == ("operator",)
+    assert untrusted_note not in decision.private()

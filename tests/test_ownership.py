@@ -239,11 +239,16 @@ def test_status_only_related_reference_is_resolved() -> None:
 
 
 def test_assignee_alone_is_not_ownership() -> None:
-    decision = ownership.evaluate(
-        {"assigneeAgentId": "engineering-agent-id"}, POLICY, "engineer"
-    )
+    decision = ownership.evaluate({"assigneeAgentId": "elena"}, POLICY, "engineer")
     assert decision.status == ownership.UNCERTAIN
     assert decision.reasons == ("ownership_unknown",)
+
+
+def test_operator_assignee_alone_is_not_ownership() -> None:
+    decision = ownership.evaluate({"assigneeAgentId": "operator"}, POLICY, "engineer")
+    assert decision.status == ownership.UNCERTAIN
+    assert decision.reasons == ("operator_assignee_is_not_ownership",)
+    assert decision.evidence == ("operator",)
 
 
 def test_unknown_explicit_team_fails_closed_despite_owned_repository() -> None:
