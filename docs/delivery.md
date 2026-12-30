@@ -36,10 +36,10 @@ and leaves completed reminders closed.
 
 If a reviewer closes a task without a verdict, Campo reopens it once for that reviewer
 on that commit. This also applies to a requested reviewer whose review still blocks an
-approved pull request. A comment alone isn't a verdict. A new draft review allows
-one guidance retry. If the task closes again in the same state, Campo leaves it
-closed and tells the lead once on the tracker. The usual reminders for inactivity still
-apply. A different reviewer gets their own retry, and a new commit gets a new task.
+approved pull request. A comment alone isn't a verdict. A new draft review allows one
+guidance retry. If the task closes again in the same state, Campo leaves it closed and
+tells the lead once on the tracker. The usual reminders for inactivity still apply. A
+different reviewer gets their own retry, and a new commit gets a new task.
 
 Reviewers come from one routing pool, `delivery.reviewer_pool` (a role such as `qa`),
 read through the same membership and availability module as the router: a cooling quota
