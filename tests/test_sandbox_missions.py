@@ -402,62 +402,63 @@ def test_release_gate_requires_missions_support() -> None:
     )
 
 
-def test_apply_guest_retries_transient_read_timeouts_without_retrying_writes(
+def test_apply_guest_retries_transient_read_errors_not_writes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import time
+    from urllib.error import URLError
 
     from control_plane.sandbox import install, team
 
     private = tmp_path / "private"
-    directory = private / "team"
-    directory.mkdir(parents=True)
-    (directory / team.POLICY).write_text('{"companyId": "co-1", "projectId": "proj-1"}')
+    (private / "team").mkdir(parents=True)
+    (private / "team" / team.POLICY).write_text(
+        '{"companyId": "co-1", "projectId": "proj-1"}'
+    )
     pc = FakePaperclip()
-    seen_gets: dict[str, int] = {}
+    seen: dict[str, int] = {}
     sleeps: list[float] = []
     monkeypatch.setattr(time, "sleep", sleeps.append)
+    monkeypatch.setattr(install, "PRIVATE", private)
 
-    class FlakyReadApi:
+    class FlakyApi:
         def call(
             self, path: str, body: Any = None, *, method: str | None = None
         ) -> Any:
             if body is None and (method is None or method.upper() == "GET"):
-                count = seen_gets.get(path, 0) + 1
-                seen_gets[path] = count
-                if count == 1 and (
-                    path.endswith("/agents") or "/issues?limit=100&offset=0" in path
-                ):
+                seen[path] = seen.get(path, 0) + 1
+                if seen[path] == 1 and path.endswith("/agents"):
                     raise TimeoutError("timed out")
+                if seen[path] == 1 and "/issues?limit=100&offset=0" in path:
+                    raise URLError("reset")
                 if path.endswith("/agents"):
                     return AGENTS
             return pc(path, body, method)
 
-    monkeypatch.setattr(install, "PRIVATE", private)
-    monkeypatch.setattr(team, "paperclip_owner", lambda *_a: FlakyReadApi())
+    monkeypatch.setattr(team, "paperclip_owner", lambda *_a: FlakyApi())
     missions.apply_guest({"missions": _declared()})
     assert len(pc.issues) == 1
     assert sleeps == [2.0, 2.0]
 
-    post_calls = 0
+    posts = 0
+    sleeps.clear()
 
     class FailingPostApi:
         def call(
             self, path: str, body: Any = None, *, method: str | None = None
         ) -> Any:
-            nonlocal post_calls
+            nonlocal posts
             if path.endswith("/agents"):
                 return AGENTS
             if body is not None:
-                post_calls += 1
+                posts += 1
                 raise TimeoutError("write timed out")
             return []
 
-    sleeps.clear()
     monkeypatch.setattr(team, "paperclip_owner", lambda *_a: FailingPostApi())
     with pytest.raises(TimeoutError, match="write timed out"):
         missions.apply_guest({"missions": _declared()})
-    assert post_calls == 1
+    assert posts == 1
     assert sleeps == []
 
 
@@ -466,21 +467,21 @@ def test_sandbox_api_uses_30s_default_timeout_and_honors_override() -> None:
 
     from control_plane.sandbox import services
 
-    seen_timeouts: list[float] = []
+    seen: list[float] = []
 
-    class StubResponse:
+    class Resp:
         def read(self) -> bytes:
             return b'{"ok": true}'
 
-    class StubOpener:
-        def open(self, _request: Any, *, timeout: float) -> Any:
-            seen_timeouts.append(timeout)
-            return nullcontext(StubResponse())
+    class Opener:
+        def open(self, _req: Any, *, timeout: float) -> Any:
+            seen.append(timeout)
+            return nullcontext(Resp())
 
-    api = services.Api("http://127.0.0.1:3100")
-    api.opener = StubOpener()  # type: ignore[assignment]
-    assert api.call("/api/health") == {"ok": True}
-    custom_api = services.Api("http://127.0.0.1:3100", timeout=60)
-    custom_api.opener = StubOpener()  # type: ignore[assignment]
-    assert custom_api.call("/api/health") == {"ok": True}
-    assert seen_timeouts == [30, 60]
+    for api in [
+        services.Api("http://127.0.0.1:3100"),
+        services.Api("http://127.0.0.1:3100", timeout=60),
+    ]:
+        api.opener = Opener()  # type: ignore[assignment]
+        assert api.call("/api/health") == {"ok": True}
+    assert seen == [30, 60]

@@ -431,6 +431,12 @@ def apply_guest(request: dict[str, Any]) -> None:
         return
     api = team.paperclip_owner(directory, policy)
 
+    # Cold-cache post-restart Paperclip reads (especially paginated issue lists)
+    # can transiently time out during upgrade. With Api's 30s default timeout,
+    # 3 attempts with 2s/4s linear backoff cap one read at 96s worst-case so it
+    # fits guest upgrade timeouts without hanging. Writes and HTTP errors are
+    # never retried (avoid duplicate queues or hiding real API errors). Check
+    # guest upgrade caller timeouts and Api's default before changing this.
     read_attempts = 3
     read_backoff = 2.0
 
