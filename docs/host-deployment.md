@@ -457,11 +457,14 @@ guardrails into each profile's `SOUL.md` and `campo-paperclip` skill:
   `Origin: Zulip #<stream> > <topic> (msg <id>, <url>)` on issues created from chat,
   check open issues for that marker before creating another task, and report status back
   to the same Zulip topic.
-- Guard boundaries and run tracking: pass the active `runId` (`$PAPERCLIP_RUN_ID`) on
-  every mutating `paperclip` MCP call and `X-Paperclip-Run-Id` on REST writes, including
-  on Paperclip Zulip turns. Act directly on explicit task requests within your role
-  without extra prompts. Keep bot-to-bot follow-ups short, and ask an operator before
-  changing budgets, access, or security rules.
+- Guard boundaries and run tracking: pass the run ID from the current turn's wake prompt
+  (shown as "Run ID") as `runId` on every mutating `paperclip` MCP call and
+  `X-Paperclip-Run-Id` on REST writes, including on Paperclip Zulip turns. Never reuse a
+  run ID from an earlier turn; the `$PAPERCLIP_RUN_ID` shell variable may be unset in a
+  long-lived gateway, so fill the header from the wake prompt instead. Act directly on
+  explicit task requests within your role without extra prompts. Keep bot-to-bot
+  follow-ups short, and ask an operator before changing budgets, access, or security
+  rules.
 
 Operators still do three manual steps once per deployment:
 

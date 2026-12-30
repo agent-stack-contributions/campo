@@ -16,10 +16,13 @@ ROLE_BRIEFS: dict[str, str] = {
         "- Use Paperclip (`PAPERCLIP_API_URL` and `PAPERCLIP_API_KEY`, or your "
         "configured `paperclip` MCP tools) to break goals into clear tasks, assign "
         "implementation and review to separate teammates, and track outcomes.\n"
-        "- Include `runId` (your active Paperclip run ID, `$PAPERCLIP_RUN_ID`) on every "
-        "mutating `paperclip` MCP tool call and `X-Paperclip-Run-Id` on Paperclip REST "
-        "writes, including during Paperclip-routed Zulip turns; Paperclip rejects "
-        "unattributed issue writes with HTTP 403.\n"
+        '- Include `runId` (the run ID shown as "Run ID" in the current turn\'s '
+        "wake prompt) on every mutating `paperclip` MCP tool call and "
+        "`X-Paperclip-Run-Id` on Paperclip REST writes, including during "
+        "Paperclip-routed Zulip turns; Paperclip rejects unattributed issue "
+        "writes with HTTP 403. Never reuse a run ID from an earlier turn, and "
+        "do not rely on `$PAPERCLIP_RUN_ID`, which may be unset in a "
+        "long-lived gateway.\n"
         "- When awakened by a blocked child task (`issue_child_blocked`), an unblock "
         "request (`issue_unblock_requested`), or a human blocker-triage message on a "
         "dependency-blocked parent task, inspect the blocker evidence and either "
@@ -116,7 +119,7 @@ description: Inspect and update Paperclip tasks using role-scoped MCP tools or t
 Prefer your role-scoped `paperclip` MCP tools when enabled; otherwise call the native Paperclip REST API at `$api` with `Authorization: Bearer $PAPERCLIP_API_KEY`.
 
 - Set `api=$(printf %s "$PAPERCLIP_API_URL" | sed 's:/*$::'); case ${api#*://} in */api) ;; *) api=$api/api ;; esac` before REST reads or writes. Without `/api`, an issue read can return HTML instead of JSON.
-- Pass your current turn's `runId` (`$PAPERCLIP_RUN_ID`) on every mutating `paperclip` MCP tool call and `-H "X-Paperclip-Run-Id: $PAPERCLIP_RUN_ID"` on Paperclip REST writes (`POST` / `PATCH`), including Paperclip-routed Zulip turns. Every agent write must carry a valid heartbeat run ID; unattributed writes return HTTP 403.
+- Pass the run ID from the current turn's wake prompt (shown as "Run ID") as `runId` on every mutating `paperclip` MCP tool call and as `-H "X-Paperclip-Run-Id: <run-id-from-wake-prompt>"` on Paperclip REST writes (`POST` / `PATCH`), including Paperclip-routed Zulip turns. Never reuse a run ID from an earlier turn. The `$PAPERCLIP_RUN_ID` shell variable may be unset in a long-lived gateway, so do not use it: fill the placeholder in from the wake prompt instead. Every agent write must carry a valid heartbeat run ID; unattributed writes return HTTP 403.
 - Never print `$PAPERCLIP_API_KEY` or other secrets into task comments, Zulip messages, pull requests, or logs.
 - When creating or updating an issue from a Zulip conversation:
   1. Confirm the request is actionable rather than open brainstorming, then perform the requested create, comment, reassign, or status update directly without unnecessary confirmation prompts.

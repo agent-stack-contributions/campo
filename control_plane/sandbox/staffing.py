@@ -63,7 +63,7 @@ writing rules and glossary.
 MANAGER_BRIEF = """Use your own PAPERCLIP_API_KEY. For REST:
 api=$(printf %s "$PAPERCLIP_API_URL" | sed 's:/*$::'); case ${api#*://} in */api) ;; *) api=$api/api ;; esac
 GET $api/issues/{issueId}.
-Send X-Paperclip-Run-Id from the current run on writes. Report your task with the reporting tool.
+Send X-Paperclip-Run-Id from the current turn's wake prompt (shown as "Run ID") on writes. Never reuse a run ID from an earlier turn. Report your task with the reporting tool.
 If allowed to hire, use your company's native agent-hires endpoint with adapterType hermes_gateway
 and adapterConfig {"managedProfile": true}. Keep all work inside your grants.
 Use your project workspace URL and branch to start your own checkout.

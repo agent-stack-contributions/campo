@@ -38,6 +38,34 @@ def test_paperclip_shell_instructions(base: str, suffix: str) -> None:
         assert result.stdout == expected + "/issues/CAM-1"
 
 
+def test_generated_text_takes_run_id_from_wake_prompt() -> None:
+    # Long-lived gateways may not set $PAPERCLIP_RUN_ID, so generated text
+    # must point agents at the current turn's wake prompt instead.
+    texts = {
+        "skill": practices.PAPERCLIP_SKILL_MD,
+        "lead brief": practices.ROLE_BRIEFS["lead"],
+        "manager brief": staffing.MANAGER_BRIEF,
+    }
+    for name, text in texts.items():
+        assert "wake prompt" in text, name
+        assert '"Run ID"' in text, name
+        assert "Never reuse a run ID from an earlier turn" in text, name
+        assert "X-Paperclip-Run-Id" in text, name
+    # The REST example uses a placeholder the agent fills in, not the
+    # shell variable.
+    assert '-H "X-Paperclip-Run-Id: <run-id-from-wake-prompt>"' in texts["skill"]
+    assert "X-Paperclip-Run-Id: $PAPERCLIP_RUN_ID" not in texts["skill"]
+    assert "may be unset in a long-lived gateway" in texts["skill"]
+    assert "may be unset" in texts["lead brief"]
+    docs = " ".join(
+        (REPO_ROOT / "docs/host-deployment.md").read_text(encoding="utf-8").split()
+    )
+    assert 'wake prompt (shown as "Run ID")' in docs
+    assert "Never reuse a run ID from an earlier turn" in docs
+    # Process-bound CLI uses that set the variable themselves stay.
+    assert "set PAPERCLIP_RUN_ID to the current run ID" in staffing.MANAGER_BRIEF
+
+
 def _write_yaml(path: Path, data: dict[str, Any]) -> Path:
     path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
     return path
