@@ -31,6 +31,7 @@ def _pr(number, state="MERGED", merged_at="2026-12-29T10:00:00Z", **overrides):
         "number": number,
         "state": state,
         "mergedAt": merged_at if state == "MERGED" else None,
+        "lastEditedAt": None,
         "baseRefName": "main",
         "repository": {"nameWithOwner": BASE},
     }
@@ -38,11 +39,18 @@ def _pr(number, state="MERGED", merged_at="2026-12-29T10:00:00Z", **overrides):
     return data
 
 
-def _issue(number, prs, reopened_at=None, pr_page_info=None):
+def _issue(
+    number,
+    prs,
+    reopened_at=None,
+    pr_page_info=None,
+    created_at="2026-12-29T00:00:00Z",
+):
     reopened = [{"createdAt": reopened_at}] if reopened_at else []
     page_info = pr_page_info or {"hasNextPage": False, "endCursor": None}
     return {
         "number": number,
+        "createdAt": created_at,
         "timelineItems": {"nodes": reopened},
         "closedByPullRequestsReferences": {"pageInfo": page_info, "nodes": prs},
     }
@@ -180,6 +188,8 @@ def test_close_linked_issues_workflow_stays_metadata_only():
     assert step["env"] == {"GH_TOKEN": "${{ github.token }}"}
     assert "closedByPullRequestsReferences" in step["run"]
     assert "REOPENED_EVENT" in step["run"]
+    assert "lastEditedAt" in step["run"]
+    assert "createdAt" in step["run"]
 
 
 def test_close_linked_issues_filters_repo_branch_and_state(tmp_path, monkeypatch):
@@ -366,6 +376,108 @@ def test_close_linked_issues_applies_multi_pr_semantics(tmp_path, monkeypatch):
             "-X",
             "PATCH",
             f"repos/{BASE}/issues/42",
+            "-f",
+            "state=closed",
+            "-f",
+            "state_reason=completed",
+        ],
+    ]
+
+
+def test_close_linked_issues_rejects_post_merge_edits_and_pre_creation_merges(
+    tmp_path, monkeypatch
+):
+    issue_pages = {
+        "": {
+            "pageInfo": {"hasNextPage": False, "endCursor": None},
+            "nodes": [
+                _issue(
+                    50,
+                    [_pr(500, merged_at="2026-12-28T23:59:59Z")],
+                    created_at="2026-12-29T00:00:00Z",
+                ),
+                _issue(
+                    51,
+                    [
+                        _pr(
+                            501,
+                            merged_at="2026-12-29T10:00:00Z",
+                            lastEditedAt="2026-12-29T10:00:01Z",
+                        )
+                    ],
+                ),
+                _issue(
+                    52,
+                    [
+                        _pr(
+                            502,
+                            merged_at="2026-12-29T10:00:00Z",
+                            lastEditedAt="2026-12-29T09:59:59Z",
+                        )
+                    ],
+                ),
+            ],
+        }
+    }
+    calls = _run_close_sweep(tmp_path, monkeypatch, issue_pages)
+    assert calls == [
+        [
+            "api",
+            "-X",
+            "POST",
+            f"repos/{BASE}/issues/52/comments",
+            "-f",
+            "body=Closed by #502.",
+        ],
+        [
+            "api",
+            "-X",
+            "PATCH",
+            f"repos/{BASE}/issues/52",
+            "-f",
+            "state=closed",
+            "-f",
+            "state_reason=completed",
+        ],
+    ]
+
+
+def test_close_linked_issues_scopes_open_pr_check_and_skips_null_nodes(
+    tmp_path, monkeypatch
+):
+    issue_pages = {
+        "": {
+            "pageInfo": {"hasNextPage": False, "endCursor": None},
+            "nodes": [
+                None,
+                _issue(
+                    60,
+                    [
+                        None,
+                        _pr(600),
+                        _pr(601, state="OPEN", repository={"nameWithOwner": FORK}),
+                        _pr(602, state="OPEN", baseRefName="release/v1"),
+                    ],
+                ),
+                _issue(61, [_pr(603), _pr(604, state="OPEN")]),
+            ],
+        }
+    }
+    calls = _run_close_sweep(tmp_path, monkeypatch, issue_pages)
+    assert calls == [
+        [
+            "api",
+            "-X",
+            "POST",
+            f"repos/{BASE}/issues/60/comments",
+            "-f",
+            "body=Closed by #600.",
+        ],
+        [
+            "api",
+            "-X",
+            "PATCH",
+            f"repos/{BASE}/issues/60",
             "-f",
             "state=closed",
             "-f",
