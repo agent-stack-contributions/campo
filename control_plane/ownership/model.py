@@ -150,8 +150,18 @@ def parse(value: object) -> dict[str, Any] | None:
     if not isinstance(teams_value, dict) or not teams_value:
         raise ValueError("ownership.teams needs at least one team")
     teams = {name: _team(name, item) for name, item in teams_value.items()}
-    if len({team.name for team in teams.values()}) != len(teams):
+    if len({team.name.casefold() for team in teams.values()}) != len(teams):
         raise ValueError("ownership team names must be unique")
+    normalized_teams = {
+        team.name: {
+            "remits": sorted(team.remits),
+            "repositories": sorted(team.repositories),
+            "projects": sorted(team.projects),
+            "initiatives": sorted(team.initiatives),
+            "agent_ids": sorted(team.agent_ids),
+        }
+        for team in teams.values()
+    }
     signals = _strings(raw.get("signals", sorted(SIGNALS)), "ownership.signals")
     unknown_signals = set(signals) - SIGNALS
     if unknown_signals or not signals:
@@ -161,18 +171,11 @@ def parse(value: object) -> dict[str, Any] | None:
         raise ValueError(
             "ownership.team must be a non-empty string without spaces at its edges"
         )
+    if default_team and default_team not in normalized_teams:
+        raise ValueError("ownership.team must match a configured team")
     return {
         "team": default_team,
-        "teams": {
-            name: {
-                "remits": sorted(team.remits),
-                "repositories": sorted(team.repositories),
-                "projects": sorted(team.projects),
-                "initiatives": sorted(team.initiatives),
-                "agent_ids": sorted(team.agent_ids),
-            }
-            for name, team in teams.items()
-        },
+        "teams": normalized_teams,
         "excluded_projects": _strings(
             raw.get("excluded_projects"), "ownership.excluded_projects"
         ),

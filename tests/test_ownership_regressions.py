@@ -266,7 +266,7 @@ def test_invalid_related_identifiers_are_not_fetched_or_echoed(bad_id: str) -> N
     assert bad_id not in decision.private()
 
 
-def test_traversal_parent_id_is_skipped_without_api_call() -> None:
+def test_traversal_parent_id_fails_closed_without_api_call() -> None:
     calls: list[str] = []
 
     def api(path: str) -> dict[str, Any]:
@@ -280,7 +280,128 @@ def test_traversal_parent_id_is_skipped_without_api_call() -> None:
         "engineer",
     )
     assert calls == []
+    assert decision.status == ownership.UNCERTAIN
+    assert "ownership_evidence_unavailable" in decision.reasons
+    assert "invalid_reference" in decision.evidence
+    assert "../companies" not in decision.private()
+
+
+def test_external_url_and_repo_issue_refs_are_skipped_locally() -> None:
+    calls: list[str] = []
+
+    def api(path: str) -> dict[str, Any]:
+        calls.append(path)
+        return {"id": "unexpected"}
+
+    decision = ownership.check(
+        api,
+        POLICY,
+        {
+            "projectId": "owned-project",
+            "relatedWork": ["https://example.com/issues/1", "owner/repo#42"],
+        },
+        "engineer",
+    )
+    assert calls == []
     assert decision.status == ownership.ALLOW
+
+
+def test_multi_endpoint_relation_checks_every_fetched_and_embedded_row() -> None:
+    relation = {
+        "sourceIssue": {"issueId": "a-owned", "projectId": "owned-project"},
+        "targetIssue": {"issueId": "z-research", "projectId": "research-project"},
+    }
+    decision_fetched = ownership.evaluate(
+        {"projectId": "owned-project", "relatedWork": [relation]},
+        POLICY,
+        "engineer",
+        related={
+            "a-owned": {
+                "id": "a-owned",
+                "status": "in_progress",
+                "projectId": "owned-project",
+            },
+            "z-research": {
+                "id": "z-research",
+                "status": "in_progress",
+                "team": "research",
+            },
+        },
+    )
+    assert decision_fetched.status == ownership.UNCERTAIN
+    assert "conflicting_ownership" in decision_fetched.reasons
+
+    decision_embedded = ownership.evaluate(
+        {"projectId": "owned-project", "relatedWork": [relation]},
+        POLICY,
+        "engineer",
+    )
+    assert decision_embedded.status == ownership.UNCERTAIN
+    assert "conflicting_ownership" in decision_embedded.reasons
+
+
+def test_unconfigured_team_field_and_label_do_not_leak_into_private_log() -> None:
+    raw_field = "untrusted-team-note\nline2"
+    raw_label = "team:untrusted-label-xyz"
+    decision = ownership.evaluate(
+        {"team": raw_field, "labels": [raw_label]},
+        POLICY,
+        "engineer",
+    )
+    assert decision.status == ownership.UNCERTAIN
+    assert decision.reasons == ("ownership_evidence_unavailable",)
+    assert decision.evidence == ("team:unconfigured",)
+    assert raw_field not in decision.private()
+    assert raw_label not in decision.private()
+
+
+def test_evaluate_respects_disabled_parent_and_linked_signals() -> None:
+    from control_plane.ownership.evidence import MAX_PARENT_DEPTH
+
+    no_linked = deepcopy(POLICY)
+    no_linked["signals"] = [
+        "parent_initiative",
+        "repository_ownership",
+        "contextual_evidence",
+        "assignee",
+    ]
+    linked_decision = ownership.evaluate(
+        {"projectId": "owned-project", "relatedWork": [{"issueId": "rel-1"}]},
+        no_linked,
+        "engineer",
+        related={
+            "rel-1": {
+                "id": "rel-1",
+                "status": "in_progress",
+                "projectId": "excluded-project",
+                "parentId": "par-1",
+            },
+            "par-1": {"id": "par-1", "team": "research"},
+        },
+    )
+    assert linked_decision.status == ownership.ALLOW
+
+    no_parent = deepcopy(POLICY)
+    no_parent["signals"] = [
+        "linked_active_work",
+        "repository_ownership",
+        "contextual_evidence",
+        "assignee",
+    ]
+    deep_chain = {
+        f"parent-{number}": {
+            "id": f"parent-{number}",
+            "parentId": f"parent-{number + 1}",
+        }
+        for number in range(MAX_PARENT_DEPTH + 3)
+    }
+    parent_decision = ownership.evaluate(
+        {"projectId": "owned-project", "parentId": "parent-0"},
+        no_parent,
+        "engineer",
+        related=deep_chain,
+    )
+    assert parent_decision.status == ownership.ALLOW
 
 
 def test_unconfigured_assigned_to_text_does_not_leak_into_private_log() -> None:

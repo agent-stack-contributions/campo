@@ -171,11 +171,19 @@ def test_ownership_is_opt_in() -> None:
         {"teams": {}},
         {"teams": {"engineer": {}}, "signals": ["ticket_allowlist"]},
         {"teams": {"engineer": {}}, "unknown": True},
+        {"teams": {"Engineer": {}, "engineer": {}}},
+        {"teams": {"engineer": {}}, "team": "missing"},
     ],
 )
 def test_unsafe_policy_is_refused(value: dict[str, Any]) -> None:
     with pytest.raises(ValueError, match="ownership"):
         ownership.parse(value)
+
+
+def test_parse_strips_team_keys() -> None:
+    parsed = ownership.parse({"team": "engineer", "teams": {" engineer ": {}}})
+    assert parsed is not None
+    assert list(parsed["teams"]) == ["engineer"]
 
 
 def test_disabled_linked_work_signal_does_not_fetch_or_use_it() -> None:

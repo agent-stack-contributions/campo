@@ -118,9 +118,8 @@ def _record_kind(
         for name in matches:
             _add_signal(evidence, name, source)
         if kind == "team" and not matches:
-            evidence.unknown.add(
-                f"team:{item}" if source == "structured" else "team:unconfigured"
-            )
+            # Never copy unconfigured team names or arbitrary labels into logs.
+            evidence.unknown.add("team:unconfigured")
 
 
 def _collect_assignees(
@@ -325,46 +324,48 @@ def _embedded_candidates(item: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     return candidates
 
 
+def _expand_link_item(
+    item: object, related: Mapping[str, Mapping[str, Any]]
+) -> list[Mapping[str, Any]]:
+    """Expand one linked item into all fetched and unresolved embedded rows."""
+    if not isinstance(item, Mapping):
+        row = related.get(str(item))
+        return [row] if row is not None else []
+    expanded = [
+        related[identifier]
+        for identifier in sorted(_reference_ids(item))
+        if identifier in related
+    ]
+    for candidate in _embedded_candidates(item):
+        if not any(candidate.get(field) for field in EMBEDDED_EVIDENCE_FIELDS):
+            continue
+        candidate_ids = _reference_ids(candidate)
+        if candidate_ids and any(identifier in related for identifier in candidate_ids):
+            continue
+        expanded.append(candidate)
+    return expanded
+
+
 def _linked_rows(
     issue: Mapping[str, Any], related: Mapping[str, Mapping[str, Any]]
 ) -> list[Mapping[str, Any]]:
-    """Resolve linked references, preferring freshly fetched rows."""
+    """Resolve every linked reference, preferring freshly fetched rows."""
     rows: list[Mapping[str, Any]] = []
+    seen: set[int] = set()
     for key in LINKED_KEYS:
         for item in _flatten(issue.get(key)):
-            if isinstance(item, Mapping):
-                identifiers = _reference_ids(item)
-                embedded = next(
-                    (
-                        candidate
-                        for candidate in _embedded_candidates(item)
-                        if any(
-                            candidate.get(field) for field in EMBEDDED_EVIDENCE_FIELDS
-                        )
-                    ),
-                    item,
-                )
-                fetched = next(
-                    (
-                        related[identifier]
-                        for identifier in sorted(identifiers)
-                        if identifier in related
-                    ),
-                    None,
-                )
-                if fetched is not None:
-                    rows.append(fetched)
-                elif any(embedded.get(field) for field in EMBEDDED_EVIDENCE_FIELDS):
-                    rows.append(embedded)
-            else:
-                row = related.get(str(item))
-                if row is not None:
+            for row in _expand_link_item(item, related):
+                row_id = id(row)
+                if row_id not in seen:
+                    seen.add(row_id)
                     rows.append(row)
     return rows
 
 
 def _related_rows(  # noqa: C901 -- linked and parent graph traversal
-    issue: Mapping[str, Any], related: Mapping[str, Mapping[str, Any]]
+    issue: Mapping[str, Any],
+    related: Mapping[str, Mapping[str, Any]],
+    signals: frozenset[str] = SIGNALS,
 ) -> tuple[list[tuple[Mapping[str, Any], bool]], bool]:
     """Return active linked/parent rows and whether the ancestor walk was cut off."""
     rows: list[tuple[Mapping[str, Any], bool]] = []
@@ -397,16 +398,19 @@ def _related_rows(  # noqa: C901 -- linked and parent graph traversal
         for ancestor in _parent_ids(row):
             add_parent(ancestor, depth + 1)
 
-    for parent_id in _parent_ids(issue):
-        add_parent(parent_id)
-    for row in _linked_rows(issue, related):
-        # A closed link is not active evidence. Its ancestors do not become
-        # evidence merely because the closed row names them as parents.
-        if str(row.get("status") or "").casefold() in DONE_STATUSES:
-            continue
-        add_row(row, False)
-        for parent_id in _parent_ids(row):
-            add_parent(parent_id, 1)
+    if "parent_initiative" in signals:
+        for parent_id in _parent_ids(issue):
+            add_parent(parent_id)
+    if "linked_active_work" in signals:
+        for row in _linked_rows(issue, related):
+            # A closed link is not active evidence. Its ancestors do not become
+            # evidence merely because the closed row names them as parents.
+            if str(row.get("status") or "").casefold() in DONE_STATUSES:
+                continue
+            add_row(row, False)
+            if "parent_initiative" in signals:
+                for parent_id in _parent_ids(row):
+                    add_parent(parent_id, 1)
     return rows, truncated
 
 

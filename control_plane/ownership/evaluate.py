@@ -155,7 +155,9 @@ def evaluate(  # noqa: PLR0913 -- issue, policy, team and optional evidence inpu
         source="structured",
         context_source="contextual_evidence",
     )
-    related_rows, parent_walk_truncated = _related_rows(context, related or {})
+    related_rows, parent_walk_truncated = _related_rows(
+        context, related or {}, policy.signals
+    )
     if parent_walk_truncated:
         evidence.missing.add("parent_walk_limit")
     for row, is_parent in related_rows:
@@ -174,6 +176,27 @@ def evaluate(  # noqa: PLR0913 -- issue, policy, team and optional evidence inpu
             context_source="contextual_evidence",
         )
     return _resolve(current, evidence, policy)
+
+
+def _classify_reference(identifier: str) -> str:
+    """Classify a related-issue reference as 'skip', 'invalid', or 'local'."""
+    if not identifier:
+        return "skip"
+    # Genuine external URLs and cross-repository owner/repo#number links
+    # do not exist in the local Paperclip API, so skip them without a fetch.
+    if identifier.startswith(("http://", "https://")) or (
+        ".." not in identifier
+        and re.fullmatch(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+#[0-9]+", identifier)
+    ):
+        return "skip"
+    # Reject path traversal (including ../paths), slashes, hashes, query
+    # strings, percent-encoding, backslashes, whitespace, and control chars
+    # before fetching from the local API.
+    if ".." in identifier or not re.fullmatch(
+        r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", identifier
+    ):
+        return "invalid"
+    return "local"
 
 
 def _fetch_related(  # noqa: C901 -- bounded graph roles and failure handling
@@ -202,18 +225,10 @@ def _fetch_related(  # noqa: C901 -- bounded graph roles and failure handling
     while index < len(pending):
         identifier, depth, is_parent = pending[index]
         index += 1
-        if (
-            not identifier
-            or identifier.startswith(("http://", "https://"))
-            or "#" in identifier
-            or "/" in identifier
-        ):
+        kind = _classify_reference(identifier)
+        if kind == "skip":
             continue
-        # Reject path traversal, query strings, percent-encoding, backslashes,
-        # whitespace, and control chars before fetching from the local API.
-        if ".." in identifier or not re.fullmatch(
-            r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", identifier
-        ):
+        if kind == "invalid":
             missing.add("invalid_reference")
             continue
         try:
