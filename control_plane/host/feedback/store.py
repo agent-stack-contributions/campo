@@ -353,6 +353,36 @@ class FeedbackStore:
             state["reports"].remove(report)
             self._save(state)
 
+    def _resolve_created(
+        self,
+        state: dict[str, Any],
+        report: dict[str, Any],
+        path: Path,
+        issue_number: int,
+        now: datetime,
+    ) -> str:
+        if issue_number < 1:
+            raise FeedbackError("issue number must be positive")
+        previous = dict(report)
+        # Preserve the quota charge on the original attempt day.
+        report.update(
+            status="published",
+            issue_number=issue_number,
+            resolved_at=_timestamp(now),
+        )
+        self._save(state)
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as error:
+            # Roll back so the report stays `unknown`, `review --status unknown`
+            # still surfaces the stranded private draft, and retrying
+            # `resolve --issue-number` succeeds once removal works.
+            report.clear()
+            report.update(previous)
+            self._save(state)
+            raise FeedbackError("review draft could not be removed") from error
+        return str(report["status"])
+
     def resolve_unknown(
         self, review_id: str, issue_number: int | None, now: datetime
     ) -> str:
@@ -361,29 +391,19 @@ class FeedbackStore:
             report = self._matching_review(state, review_id, "unknown")
             path = self.review_dir / f"{review_id}.json"
             if issue_number is not None:
-                if issue_number < 1:
-                    raise FeedbackError("issue number must be positive")
-                # Preserve the quota charge on the original attempt day.
-                report.update(
-                    status="published",
-                    issue_number=issue_number,
-                    resolved_at=_timestamp(now),
-                )
-            else:
-                if len(self.review_ids(state, "queued")) >= MAX_PENDING_REVIEWS:
-                    raise ReviewQueueFull("review queue is full")
-                # The reservation may have succeeded but not the draft update.
-                draft = self._read_draft(review_id, ("unknown", "queued"))
-                if (
-                    draft["exact_fingerprint"] != review_id
-                    or draft["title_fingerprint"] != report["title"]
-                ):
-                    raise FeedbackError("review does not match reservation")
-                # Restore first so a failed state save still blocks publishing.
-                draft["status"] = "queued"
-                atomic_write_json(path, draft, mode=0o600)
-                report["status"] = "queued"
+                return self._resolve_created(state, report, path, issue_number, now)
+            if len(self.review_ids(state, "queued")) >= MAX_PENDING_REVIEWS:
+                raise ReviewQueueFull("review queue is full")
+            # The reservation may have succeeded but not the draft update.
+            draft = self._read_draft(review_id, ("unknown", "queued"))
+            if (
+                draft["exact_fingerprint"] != review_id
+                or draft["title_fingerprint"] != report["title"]
+            ):
+                raise FeedbackError("review does not match reservation")
+            # Restore first so a failed state save still blocks publishing.
+            draft["status"] = "queued"
+            atomic_write_json(path, draft, mode=0o600)
+            report["status"] = "queued"
             self._save(state)
-            if issue_number is not None:
-                path.unlink(missing_ok=True)
             return str(report["status"])

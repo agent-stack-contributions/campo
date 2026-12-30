@@ -105,3 +105,46 @@ def test_clear_discarded(draft: tuple[FeedbackService, list[str], str]) -> None:
         service.report("lead", "Platform friction", "Other details.")["status"]
         == "queued"
     )
+
+
+def test_confirm_issue_rolls_back_when_draft_unlink_fails(
+    draft: tuple[FeedbackService, list[str], str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service, runtime, rid = draft
+    reserve(service, rid)
+    draft_path = service.store.review_dir / f"{rid}.json"
+    args = [
+        "resolve",
+        *runtime,
+        "--review-id",
+        rid,
+        "--issue-number",
+        "42",
+        "--confirm",
+        "CONFIRM",
+    ]
+    real_unlink = Path.unlink
+
+    def fail_draft_unlink(self: Path, missing_ok: bool = False) -> None:
+        if self == draft_path:
+            raise PermissionError("locked")
+        real_unlink(self, missing_ok=missing_ok)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", fail_draft_unlink)
+        assert main(args) != 0
+
+    state = service.store._load()
+    assert service.review_ids("unknown") == [rid]
+    assert state["reports"][0]["status"] == "unknown"
+    assert "issue_number" not in state["reports"][0]
+    assert "resolved_at" not in state["reports"][0]
+    assert draft_path.exists()
+
+    assert main(args) == 0
+    state = service.store._load()
+    assert state["reports"][0]["status"] == "published"
+    assert state["reports"][0]["issue_number"] == 42
+    assert service.store.count_today(state, "2026-01-01") == 1
+    assert not draft_path.exists()
