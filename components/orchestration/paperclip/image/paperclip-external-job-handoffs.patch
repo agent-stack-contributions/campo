@@ -173,10 +173,10 @@ index 9066815..8a4866e 100644
  export { issuePlanDecompositions } from "./issue_plan_decompositions.js";
 diff --git a/server/src/__tests__/external-job-handoffs.test.ts b/server/src/__tests__/external-job-handoffs.test.ts
 new file mode 100644
-index 0000000..c42487e
+index 0000000..f355de2
 --- /dev/null
 +++ b/server/src/__tests__/external-job-handoffs.test.ts
-@@ -0,0 +1,453 @@
+@@ -0,0 +1,483 @@
 +import { randomUUID } from "node:crypto";
 +import express, { type NextFunction, type Request, type Response } from "express";
 +import { and, eq } from "drizzle-orm";
@@ -412,6 +412,11 @@ index 0000000..c42487e
 +      // Cross-company access returns 404.
 +      const cross = await fetch(`${srv.url}/api/companies/${f.companyId}/issues/${other.issueId}/external-jobs`);
 +      expect(cross.status).toBe(404);
++      // Malformed handoffId returns 404 on /cancel and /poll-result.
++      const badCancel = await fetch(`${srv.url}/api/companies/${f.companyId}/issues/${f.issueId}/external-jobs/not-a-uuid/cancel`, { method: "POST" });
++      expect(badCancel.status).toBe(404);
++      const badPoll = await fetch(`${srv.url}/api/companies/${f.companyId}/issues/${f.issueId}/external-jobs/not-a-uuid/poll-result`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ changed: false }) });
++      expect(badPoll.status).toBe(404);
 +      const postA = await fetch(`${srv.url}/api/companies/${f.companyId}/issues/${f.issueId}/external-jobs`, {
 +        method: "POST",
 +        headers: { "content-type": "application/json" },
@@ -486,6 +491,26 @@ index 0000000..c42487e
 +    expect(cHold.woken).toBe(false);
 +    expect(cHold.reason).toBe("active_hold");
 +    expect(cHold.handoff.wokeAt).toBeNull();
++    // Non-terminal poll under active hold does not wake.
++    const rHold2 = await fHold.svc.registerHandoff({
++      companyId: fHold.companyId, issueId: fHold.issueId, actor: fHold.actor,
++      body: { jobKey: "held-poll", attempt: "1", externalRef: { id: "hp" }, fallbackDelaySec: 120, fallbackDeadlineSec: 3600 },
++    });
++    const heldPoll = await fHold.svc.recordFallbackPoll({
++      companyId: fHold.companyId, issueId: fHold.issueId, handoffId: rHold2.handoff.id, actor: fHold.actor,
++      body: { generation: "g2", wakeOnChange: true },
++    });
++    expect(heldPoll.changed).toBe(true);
++    expect(heldPoll.woken).toBe(false);
++    // Clearing active hold lets identical callback retry wake once, then subsequent replay deduplicates.
++    await db.update(issueRecoveryActions).set({ status: "resolved" }).where(eq(issueRecoveryActions.sourceIssueId, fHold.issueId));
++    const cRetry = await fHold.svc.completeByCallback({ handoffId: rHold.handoff.id, bearerToken: rHold.callbackToken!, body: { outcome: "succeeded" } });
++    expect(cRetry.deduplicated).toBe(false);
++    expect(cRetry.woken).toBe(true);
++    expect(cRetry.handoff.wokeAt).not.toBeNull();
++    const cDup = await fHold.svc.completeByCallback({ handoffId: rHold.handoff.id, bearerToken: rHold.callbackToken!, body: { outcome: "succeeded" } });
++    expect(cDup.deduplicated).toBe(true);
++    expect(cDup.woken).toBe(false);
 +  });
 +  it("backs off unchanged polls without clamping valid delays and deletes cleanly with company", async () => {
 +    const f = await seed();
@@ -611,6 +636,11 @@ index 0000000..c42487e
 +    const c2Done = await fc.svc.completeByCallback({ handoffId: c2.handoff.id, bearerToken: c2.callbackToken!, body: { outcome: "succeeded" } });
 +    expect(c2Done.coalescedCount).toBe(1);
 +    expect(c2Done.handoff.wokeAt).not.toBeNull();
++    // Double-cancel does not log a duplicate activity row; cancelling a completed handoff throws 409.
++    await fc.svc.cancelHandoff({ companyId: fc.companyId, issueId: fc.issueId, handoffId: c1.handoff.id, actor: fc.actor });
++    const cancelLogs = await db.select().from(activityLog).where(and(eq(activityLog.companyId, fc.companyId), eq(activityLog.action, "issue.external_job_cancelled")));
++    expect(cancelLogs).toHaveLength(1);
++    await expect(fc.svc.cancelHandoff({ companyId: fc.companyId, issueId: fc.issueId, handoffId: c2.handoff.id, actor: fc.actor })).rejects.toMatchObject({ status: 409 });
 +    // Bug D: concurrent callbacks on the same issue do not sweep the same receipt twice.
 +    const fd = await seed();
 +    const d1 = await fd.svc.registerHandoff({
@@ -1000,10 +1030,10 @@ index 0000000..1ffb732
 +}
 diff --git a/server/src/services/external-job-handoffs.ts b/server/src/services/external-job-handoffs.ts
 new file mode 100644
-index 0000000..abf4cd2
+index 0000000..9caba49
 --- /dev/null
 +++ b/server/src/services/external-job-handoffs.ts
-@@ -0,0 +1,704 @@
+@@ -0,0 +1,739 @@
 +import { and, asc, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 +import {
 +  agents,
@@ -1182,13 +1212,15 @@ index 0000000..abf4cd2
 +        throw unauthorized("Invalid external job callback credentials");
 +      }
 +
-+      if (row.callbackReceivedAt) {
-+        if (row.resultDigest === digest && row.resultStatus === input.outcome) {
++      const isRetry = Boolean(row.callbackReceivedAt);
++      if (isRetry) {
++        if (row.resultDigest !== digest || row.resultStatus !== input.outcome) {
++          throw conflict("Single-use external job callback was already consumed");
++        }
++        if (row.wokeAt !== null) {
 +          return { kind: "duplicate" as const, row };
 +        }
-+        throw conflict("Single-use external job callback was already consumed");
-+      }
-+      if (row.status !== "pending") {
++      } else if (row.status !== "pending") {
 +        throw conflict(`External job handoff is already ${row.status}`);
 +      }
 +
@@ -1204,23 +1236,38 @@ index 0000000..abf4cd2
 +        .for("update");
 +      if (!issue) throw notFound("Issue not found");
 +
-+      const nextStatus = statusForOutcome(input.outcome);
-+      const [updated] = await tx
-+        .update(externalJobHandoffs)
-+        .set({
-+          status: nextStatus,
-+          resultStatus: input.outcome,
-+          receipt: input.receipt,
-+          resultDigest: digest,
-+          generation: input.generation ?? row.generation,
-+          fallbackCheckAt: null,
-+          callbackReceivedAt: input.now,
-+          updatedAt: input.now,
-+        })
-+        .where(eq(externalJobHandoffs.id, row.id))
-+        .returning();
-+
-+      const { pendingJobCount } = await syncFallbackMonitor(tx, input.companyId, input.issueId, input.now);
++      let updated = row;
++      let pendingJobCount: number;
++      if (!isRetry) {
++        const nextStatus = statusForOutcome(input.outcome);
++        [updated] = await tx
++          .update(externalJobHandoffs)
++          .set({
++            status: nextStatus,
++            resultStatus: input.outcome,
++            receipt: input.receipt,
++            resultDigest: digest,
++            generation: input.generation ?? row.generation,
++            fallbackCheckAt: null,
++            callbackReceivedAt: input.now,
++            updatedAt: input.now,
++          })
++          .where(eq(externalJobHandoffs.id, row.id))
++          .returning();
++        ({ pendingJobCount } = await syncFallbackMonitor(tx, input.companyId, input.issueId, input.now));
++      } else {
++        const pendingRows = await tx
++          .select({ id: externalJobHandoffs.id })
++          .from(externalJobHandoffs)
++          .where(
++            and(
++              eq(externalJobHandoffs.companyId, input.companyId),
++              eq(externalJobHandoffs.issueId, input.issueId),
++              eq(externalJobHandoffs.status, "pending"),
++            ),
++          );
++        pendingJobCount = pendingRows.length;
++      }
 +
 +      if (TERMINAL_ISSUE_STATUSES.has(issue.status)) {
 +        return { kind: "skip" as const, reason: "issue_terminal", row: updated, pendingJobCount, receipts: [] as ExternalJobHandoffRow[] };
@@ -1503,8 +1550,9 @@ index 0000000..abf4cd2
 +      actor: ExternalJobActor;
 +      now?: Date;
 +    }) {
++      if (!isUuidLike(input.handoffId)) throw notFound("External job handoff not found");
 +      const now = input.now ?? new Date();
-+      const updated = await db.transaction(async (tx) => {
++      const result = await db.transaction(async (tx) => {
 +        const [row] = await tx
 +          .select()
 +          .from(externalJobHandoffs)
@@ -1517,27 +1565,32 @@ index 0000000..abf4cd2
 +          )
 +          .for("update");
 +        if (!row) throw notFound("External job handoff not found");
-+        if (row.status !== "pending") return row;
++        if (row.status === "cancelled") return { row, alreadyCancelled: true };
++        if (row.status !== "pending") {
++          throw conflict(`Cannot cancel external job handoff with status ${row.status}`);
++        }
 +        const [cancelled] = await tx
 +          .update(externalJobHandoffs)
 +          .set({ status: "cancelled", resultStatus: "cancelled", fallbackCheckAt: null, updatedAt: now })
 +          .where(eq(externalJobHandoffs.id, row.id))
 +          .returning();
 +        await syncFallbackMonitor(tx, input.companyId, input.issueId, now);
-+        return cancelled;
++        return { row: cancelled, alreadyCancelled: false };
 +      });
-+      await logActivity(db, {
-+        companyId: input.companyId,
-+        actorType: input.actor.actorType,
-+        actorId: input.actor.actorId,
-+        agentId: input.actor.agentId,
-+        runId: input.actor.runId,
-+        action: "issue.external_job_cancelled",
-+        entityType: "issue",
-+        entityId: input.issueId,
-+        details: { handoffId: updated.id, jobKey: updated.jobKey, attempt: updated.attempt },
-+      });
-+      return serializeExternalJobHandoff(updated);
++      if (!result.alreadyCancelled) {
++        await logActivity(db, {
++          companyId: input.companyId,
++          actorType: input.actor.actorType,
++          actorId: input.actor.actorId,
++          agentId: input.actor.agentId,
++          runId: input.actor.runId,
++          action: "issue.external_job_cancelled",
++          entityType: "issue",
++          entityId: input.issueId,
++          details: { handoffId: result.row.id, jobKey: result.row.jobKey, attempt: result.row.attempt },
++        });
++      }
++      return serializeExternalJobHandoff(result.row);
 +    },
 +
 +    async completeByCallback(input: {
@@ -1583,6 +1636,7 @@ index 0000000..abf4cd2
 +      actor: ExternalJobActor;
 +      now?: Date;
 +    }) {
++      if (!isUuidLike(input.handoffId)) throw notFound("External job handoff not found");
 +      const now = input.now ?? new Date();
 +      if (input.body.outcome) {
 +        return finalizeAndWake({
@@ -1673,7 +1727,18 @@ index 0000000..abf4cd2
 +          .from(issues)
 +          .where(and(eq(issues.companyId, input.companyId), eq(issues.id, input.issueId)))
 +          .limit(1);
-+        if (issueRow && !TERMINAL_ISSUE_STATUSES.has(issueRow.status) && issueRow.assigneeAgentId === pollOutcome.row.ownerAgentId) {
++        const [activeHold] = await db
++          .select({ id: issueRecoveryActions.id })
++          .from(issueRecoveryActions)
++          .where(
++            and(
++              eq(issueRecoveryActions.companyId, input.companyId),
++              eq(issueRecoveryActions.sourceIssueId, input.issueId),
++              eq(issueRecoveryActions.status, "active"),
++            ),
++          )
++          .limit(1);
++        if (issueRow && !activeHold && !TERMINAL_ISSUE_STATUSES.has(issueRow.status) && issueRow.assigneeAgentId === pollOutcome.row.ownerAgentId) {
 +          const payload = {
 +            issueId: issueRow.id,
 +            source: "issue.monitor",
