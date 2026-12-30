@@ -92,6 +92,11 @@ def _resolve(current: str, evidence: _Evidence, policy: Policy) -> Decision:
         return unknown
     teams = {name for name in evidence.signals if name in policy.teams}
     strong = {name for name in teams if evidence.signals[name] & STRONG_SOURCES}
+    # Discount a direct current-team candidate assignee under another team's
+    # strong signal so a misleading assignment cannot defeat an exclusion.
+    # Other-team direct assignees and parent/linked assignees stay conflicting:
+    # discounting other-team assignees would fail open (allow) on an
+    # owned-project issue assigned to another team.
     strong_owner = next(iter(strong)) if len(strong) == 1 else ""
     conflict = len(strong) > 1 or (
         len(teams) > 1

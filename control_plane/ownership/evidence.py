@@ -117,7 +117,9 @@ def _record_kind(
         matches = _matching_teams(policy, kind, folded)
         for name in matches:
             _add_signal(evidence, name, source)
-        if kind == "team" and not matches:
+        if kind == "team" and not matches and source != "contextual_evidence":
+            # Only structured team fields and team: labels fail closed on an
+            # unconfigured team; free-text "Team: ..." prose stays informational.
             # Never copy unconfigured team names or arbitrary labels into logs.
             evidence.unknown.add("team:unconfigured")
 

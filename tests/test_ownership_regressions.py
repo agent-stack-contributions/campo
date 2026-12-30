@@ -454,3 +454,20 @@ def test_nested_parent_object_with_id_and_identifier_uses_shared_lookup_key() ->
     assert calls == ["/api/issues/parent-1"]
     assert decision.status == ownership.UNCERTAIN
     assert "conflicting_ownership" in decision.reasons
+
+
+def test_unconfigured_team_prose_line_does_not_override_verdicts() -> None:
+    owned = ownership.evaluate(
+        {"projectId": "owned-project", "body": "Team: random notes"},
+        POLICY,
+        "engineer",
+    )
+    assert owned.status == ownership.ALLOW
+
+    other = ownership.evaluate(
+        {"repository": "other/research", "body": "Team: random notes"},
+        POLICY,
+        "engineer",
+    )
+    assert other.status == ownership.EXCLUDED
+    assert "other_team:research" in other.reasons

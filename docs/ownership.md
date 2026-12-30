@@ -62,12 +62,12 @@ bad policy instead of turning off the boundary.
   `contextual_evidence` even on parent and linked rows; and
 - the assignee, including an operator, as a hint and not as proof.
 
-An excluded project always skips the item. Another team's signal skips it unless the
-current team has a match of the same weight. Mixed signals return `uncertain`. Missing
-linked data, including hitting the 32-level parent limit, turns `allow` into `uncertain`
-with `ownership_evidence_unavailable`. No usable signal returns `uncertain`. An operator
-assignee alone never returns `allow`. Closed linked work and its parents don't count.
-Active linked work does.
+An excluded project always skips the item. Another team's strong signal skips the item
+even if a direct assignee belongs to the current team. All other mixed signals across
+teams return `uncertain`. Missing linked data, including hitting the 32-level parent
+limit, turns `allow` into `uncertain` with `ownership_evidence_unavailable`. No usable
+signal returns `uncertain`. An operator assignee alone never returns `allow`. Closed
+linked work and its parents don't count. Active linked work does.
 
 `Decision.private()` prints a short log line with IDs and reasons. It doesn't copy
 ticket text.
