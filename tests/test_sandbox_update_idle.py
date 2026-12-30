@@ -27,7 +27,8 @@ class PaperclipStub:
     calls: ClassVar[list[str]] = []
 
     def __init__(self, port: int, deadline: float) -> None:
-        del port, deadline
+        del port
+        self.deadline = deadline
 
     def call(self, path: str, body: dict[str, str] | None = None) -> object:
         del body
