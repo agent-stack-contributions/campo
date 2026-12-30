@@ -400,3 +400,88 @@ def test_release_gate_requires_missions_support() -> None:
     release.check_optional_features(
         lambda _source, _feature: True, "/src", {"missions": _declared()}, {}, {}
     )
+
+
+def test_apply_guest_retries_transient_read_errors_not_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+    from urllib.error import URLError
+
+    from control_plane.sandbox import install, team
+
+    private = tmp_path / "private"
+    (private / "team").mkdir(parents=True)
+    (private / "team" / team.POLICY).write_text(
+        '{"companyId": "co-1", "projectId": "proj-1"}'
+    )
+    pc = FakePaperclip()
+    seen: dict[str, int] = {}
+    sleeps: list[float] = []
+    monkeypatch.setattr(time, "sleep", sleeps.append)
+    monkeypatch.setattr(install, "PRIVATE", private)
+
+    class FlakyApi:
+        def call(
+            self, path: str, body: Any = None, *, method: str | None = None
+        ) -> Any:
+            if body is None and (method is None or method.upper() == "GET"):
+                seen[path] = seen.get(path, 0) + 1
+                if seen[path] == 1 and path.endswith("/agents"):
+                    raise TimeoutError("timed out")
+                if seen[path] == 1 and "/issues?limit=100&offset=0" in path:
+                    raise URLError("reset")
+                if path.endswith("/agents"):
+                    return AGENTS
+            return pc(path, body, method)
+
+    monkeypatch.setattr(team, "paperclip_owner", lambda *_a: FlakyApi())
+    missions.apply_guest({"missions": _declared()})
+    assert len(pc.issues) == 1
+    assert sleeps == [2.0, 2.0]
+
+    posts = 0
+    sleeps.clear()
+
+    class FailingPostApi:
+        def call(
+            self, path: str, body: Any = None, *, method: str | None = None
+        ) -> Any:
+            nonlocal posts
+            if path.endswith("/agents"):
+                return AGENTS
+            if body is not None:
+                posts += 1
+                raise TimeoutError("write timed out")
+            return []
+
+    monkeypatch.setattr(team, "paperclip_owner", lambda *_a: FailingPostApi())
+    with pytest.raises(TimeoutError, match="write timed out"):
+        missions.apply_guest({"missions": _declared()})
+    assert posts == 1
+    assert sleeps == []
+
+
+def test_sandbox_api_uses_30s_default_timeout_and_honors_override() -> None:
+    from contextlib import nullcontext
+
+    from control_plane.sandbox import services
+
+    seen: list[float] = []
+
+    class Resp:
+        def read(self) -> bytes:
+            return b'{"ok": true}'
+
+    class Opener:
+        def open(self, _req: Any, *, timeout: float) -> Any:
+            seen.append(timeout)
+            return nullcontext(Resp())
+
+    for api in [
+        services.Api("http://127.0.0.1:3100"),
+        services.Api("http://127.0.0.1:3100", timeout=60),
+    ]:
+        api.opener = Opener()  # type: ignore[assignment]
+        assert api.call("/api/health") == {"ok": True}
+    assert seen == [30, 60]

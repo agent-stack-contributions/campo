@@ -405,3 +405,49 @@ def test_detail_fetch_failure_aborts_reconcile_without_patching() -> None:
         missions.reconcile(fail_detail, "co-1", _declared(), AGENTS, now=NOW)
     assert queue["status"] == "backlog"
     assert [c for c in pc.calls if c[0] in {"POST", "PATCH"}] == writes_before
+
+
+@pytest.mark.parametrize(
+    ("error_kind", "expected_calls", "expected_sleeps"),
+    [("http", 1, []), ("timeout", 3, [2.0, 4.0])],
+)
+def test_apply_guest_stops_on_http_error_or_exhausted_read_retries(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    error_kind: str,
+    expected_calls: int,
+    expected_sleeps: list[float],
+) -> None:
+    import time
+    from urllib.error import HTTPError
+
+    from control_plane.sandbox import install, team
+
+    private = tmp_path / "private"
+    (private / "team").mkdir(parents=True)
+    (private / "team" / team.POLICY).write_text(
+        '{"companyId": "co-1", "projectId": "proj-1"}'
+    )
+    calls = 0
+    sleeps: list[float] = []
+    monkeypatch.setattr(time, "sleep", sleeps.append)
+    monkeypatch.setattr(install, "PRIVATE", private)
+    exc: Exception = (
+        HTTPError("http://x", 500, "err", None, None)  # type: ignore[arg-type]
+        if error_kind == "http"
+        else TimeoutError("down")
+    )
+
+    class AlwaysFailApi:
+        def call(
+            self, _path: str, _body: Any = None, *, method: str | None = None
+        ) -> Any:
+            nonlocal calls
+            calls += 1
+            raise exc
+
+    monkeypatch.setattr(team, "paperclip_owner", lambda *_a: AlwaysFailApi())
+    with pytest.raises(type(exc)):
+        missions.apply_guest({"missions": _declared()})
+    assert calls == expected_calls
+    assert sleeps == expected_sleeps
