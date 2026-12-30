@@ -144,7 +144,9 @@ def _collect_assignees(
     )
     if folded & operator_folded:
         evidence.operator_assignee = True
-    assignee_source = "assignee" if source == "structured" else source
+    # Keep parent and linked assignees out of STRONG_SOURCES while still
+    # distinguishing them from a candidate assignee so another team claim conflicts.
+    assignee_source = "assignee" if source == "structured" else "linked_assignee"
     for name, team in policy.teams.items():
         if folded & {entry.casefold() for entry in team.agent_ids}:
             evidence.signals.setdefault(name, set()).add(assignee_source)
@@ -329,8 +331,11 @@ def _expand_link_item(
 ) -> list[Mapping[str, Any]]:
     """Expand one linked item into all fetched and unresolved embedded rows."""
     if not isinstance(item, Mapping):
-        row = related.get(str(item))
-        return [row] if row is not None else []
+        return [
+            related[identifier]
+            for identifier in _first_id(item)
+            if identifier in related
+        ]
     expanded = [
         related[identifier]
         for identifier in sorted(_reference_ids(item))
@@ -362,7 +367,7 @@ def _linked_rows(
     return rows
 
 
-def _related_rows(  # noqa: C901 -- linked and parent graph traversal
+def _related_rows(  # noqa: C901 -- linked and parent BFS graph traversal
     issue: Mapping[str, Any],
     related: Mapping[str, Mapping[str, Any]],
     signals: frozenset[str] = SIGNALS,
@@ -370,6 +375,7 @@ def _related_rows(  # noqa: C901 -- linked and parent graph traversal
     """Return active linked/parent rows and whether the ancestor walk was cut off."""
     rows: list[tuple[Mapping[str, Any], bool]] = []
     positions: dict[int, int] = {}
+    pending: list[tuple[str, int]] = []
     parent_seen: set[str] = set()
     truncated = False
 
@@ -383,24 +389,14 @@ def _related_rows(  # noqa: C901 -- linked and parent graph traversal
         positions[key] = len(rows)
         rows.append((row, is_parent))
 
-    def add_parent(parent_id: str, depth: int = 0) -> None:
-        nonlocal truncated
-        if depth > MAX_PARENT_DEPTH:
-            truncated = True
-            return
-        if parent_id in parent_seen:
-            return
-        parent_seen.add(parent_id)
-        row = related.get(parent_id)
-        if row is None:
-            return
-        add_row(row, True)
-        for ancestor in _parent_ids(row):
-            add_parent(ancestor, depth + 1)
+    def enqueue(parent_id: str, depth: int) -> None:
+        if parent_id not in parent_seen:
+            parent_seen.add(parent_id)
+            pending.append((parent_id, depth))
 
     if "parent_initiative" in signals:
         for parent_id in _parent_ids(issue):
-            add_parent(parent_id)
+            enqueue(parent_id, 0)
     if "linked_active_work" in signals:
         for row in _linked_rows(issue, related):
             # A closed link is not active evidence. Its ancestors do not become
@@ -410,7 +406,22 @@ def _related_rows(  # noqa: C901 -- linked and parent graph traversal
             add_row(row, False)
             if "parent_initiative" in signals:
                 for parent_id in _parent_ids(row):
-                    add_parent(parent_id, 1)
+                    enqueue(parent_id, 1)
+
+    index = 0
+    while index < len(pending):
+        parent_id, depth = pending[index]
+        index += 1
+        parent_row = related.get(parent_id)
+        if parent_row is None:
+            continue
+        add_row(parent_row, True)
+        unseen = [a for a in _parent_ids(parent_row) if a not in parent_seen]
+        if unseen and depth >= MAX_PARENT_DEPTH:
+            truncated = True
+            continue
+        for ancestor in unseen:
+            enqueue(ancestor, depth + 1)
     return rows, truncated
 
 

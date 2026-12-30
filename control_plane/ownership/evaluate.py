@@ -44,7 +44,9 @@ def _unknown_team_decision(current: str, evidence: _Evidence) -> Decision | None
 def _assignee_only_decision(
     current: str, evidence: _Evidence, teams: set[str]
 ) -> Decision | None:
-    if not teams or not all(evidence.signals[name] <= {"assignee"} for name in teams):
+    if not teams or not all(
+        evidence.signals[name] <= {"assignee", "linked_assignee"} for name in teams
+    ):
         return None
     if evidence.operator_assignee:
         return Decision(
@@ -143,10 +145,10 @@ def evaluate(  # noqa: PLR0913 -- issue, policy, team and optional evidence inpu
     if current not in policy.teams:
         return Decision(UNCERTAIN, current, ("ownership_team_unknown",))
     context = dict(issue)
-    if repository:
-        context.setdefault("repository", repository)
-    if assignee:
-        context.setdefault("assigneeAgentId", assignee)
+    if repository and not _values(context.get("repository")):
+        context["repository"] = repository
+    if assignee and not _values(context.get("assigneeAgentId")):
+        context["assigneeAgentId"] = assignee
     evidence = _Evidence()
     _collect(
         context,
@@ -220,7 +222,10 @@ def _fetch_related(  # noqa: C901 -- bounded graph roles and failure handling
     pending = [(identifier, 0, False) for identifier in sorted(linked_ids)]
     pending += [(identifier, 0, True) for identifier in sorted(parent_ids)]
     pending.sort(key=lambda entry: (entry[0], entry[2]))
-    queued = set(pending)
+    # BFS visits the shallowest depth first, so deduplicate by (identifier, is_parent)
+    # without depth to prevent parent cycles and shared ancestors from triggering false
+    # parent_walk_limit failures.
+    queued = {(identifier, is_parent) for identifier, _depth, is_parent in pending}
     index = 0
     while index < len(pending):
         identifier, depth, is_parent = pending[index]
@@ -246,17 +251,15 @@ def _fetch_related(  # noqa: C901 -- bounded graph roles and failure handling
             continue
         if not is_parent and str(row.get("status") or "").casefold() in DONE_STATUSES:
             continue
-        parents = _parent_ids(row)
-        if not parents:
+        unseen = [parent for parent in _parent_ids(row) if (parent, True) not in queued]
+        if not unseen:
             continue
         if depth >= MAX_PARENT_DEPTH:
             missing.add("parent_walk_limit")
             continue
-        for parent in parents:
-            entry = (parent, depth + 1, True)
-            if entry not in queued:
-                pending.append(entry)
-                queued.add(entry)
+        for parent in unseen:
+            pending.append((parent, depth + 1, True))
+            queued.add((parent, True))
     return related, missing
 
 

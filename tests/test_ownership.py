@@ -270,3 +270,151 @@ def test_unknown_explicit_team_fails_closed_despite_owned_repository() -> None:
     )
     assert decision.status == ownership.UNCERTAIN
     assert decision.reasons == ("ownership_evidence_unavailable",)
+
+
+@pytest.mark.parametrize("role", ["parent", "linked"])
+def test_related_assignee_alone_never_allows_or_overrides(role: str) -> None:
+    issue = {"parentId": "rel-1"} if role == "parent" else {"relatedWork": ["rel-1"]}
+    only_related = ownership.evaluate(
+        issue,
+        POLICY,
+        "engineer",
+        related={
+            "rel-1": {
+                "id": "rel-1",
+                "status": "in_progress",
+                "assigneeAgentId": "elena",
+            }
+        },
+    )
+    assert only_related.status == ownership.UNCERTAIN
+    assert only_related.reasons == ("ownership_unknown",)
+
+    vs_candidate = ownership.evaluate(
+        {**issue, "assigneeAgentId": "researcher"},
+        POLICY,
+        "engineer",
+        related={
+            "rel-1": {
+                "id": "rel-1",
+                "status": "in_progress",
+                "assigneeAgentId": "elena",
+            }
+        },
+    )
+    assert vs_candidate.status == ownership.UNCERTAIN
+    assert "conflicting_ownership" in vs_candidate.reasons
+
+    other_active_claim = ownership.evaluate(
+        {**issue, "projectId": "owned-project"},
+        POLICY,
+        "engineer",
+        related={
+            "rel-1": {
+                "id": "rel-1",
+                "status": "in_progress",
+                "assigneeAgentId": "researcher",
+            }
+        },
+    )
+    assert other_active_claim.status == ownership.UNCERTAIN
+    assert "conflicting_ownership" in other_active_claim.reasons
+
+
+@pytest.mark.parametrize("blank", [None, "", "   ", {}, []])
+def test_caller_repository_and_assignee_fill_blank_issue_fields(
+    blank: object,
+) -> None:
+    repo_decision = ownership.evaluate(
+        {"projectId": "owned-project", "repository": blank},
+        POLICY,
+        "engineer",
+        repository="other/research",
+    )
+    assert repo_decision.status == ownership.UNCERTAIN
+    assert "conflicting_ownership" in repo_decision.reasons
+
+    assignee_decision = ownership.evaluate(
+        {"assigneeAgentId": blank},
+        POLICY,
+        "engineer",
+        assignee="operator",
+    )
+    assert assignee_decision.status == ownership.UNCERTAIN
+    assert assignee_decision.reasons == ("operator_assignee_is_not_ownership",)
+
+
+def test_parent_cycle_and_shared_ancestor_do_not_hit_walk_limit() -> None:
+    cycle = {
+        "a": {"id": "a", "parentId": "b", "projectId": "owned-project"},
+        "b": {"id": "b", "parentId": "a"},
+    }
+    cycle_decision = ownership.check(
+        lambda path: cycle[path.rsplit("/", 1)[1]],
+        POLICY,
+        {"parentId": "a"},
+        "engineer",
+    )
+    assert cycle_decision.status == ownership.ALLOW
+
+    from control_plane.ownership.evidence import MAX_PARENT_DEPTH
+
+    shared: dict[str, dict[str, Any]] = {
+        "root": {"id": "root", "projectId": "owned-project"},
+        "short-0": {"id": "short-0", "parentId": "root"},
+        "long-0": {"id": "long-0", "parentId": "long-1"},
+    }
+    for step in range(1, MAX_PARENT_DEPTH):
+        shared[f"long-{step}"] = {"id": f"long-{step}", "parentId": f"long-{step + 1}"}
+    shared[f"long-{MAX_PARENT_DEPTH}"] = {
+        "id": f"long-{MAX_PARENT_DEPTH}",
+        "parentId": "root",
+    }
+    shared_decision = ownership.check(
+        lambda path: shared[path.rsplit("/", 1)[1]],
+        POLICY,
+        {"parentId": "short-0", "relatedWork": ["long-0"]},
+        "engineer",
+    )
+    assert shared_decision.status == ownership.ALLOW
+
+    reversed_check = ownership.check(
+        lambda path: shared[path.rsplit("/", 1)[1]],
+        POLICY,
+        {"parentId": "long-0", "relatedWork": ["short-0"]},
+        "engineer",
+    )
+    assert reversed_check.status == ownership.ALLOW
+
+    reversed_eval = ownership.evaluate(
+        {"parentId": "long-0", "relatedWork": ["short-0"]},
+        POLICY,
+        "engineer",
+        related=shared,
+    )
+    assert reversed_eval.status == ownership.ALLOW
+
+
+def test_whitespace_padded_linked_id_matches_check_and_evaluate() -> None:
+    rows = {
+        "research-1": {
+            "id": "research-1",
+            "status": "in_progress",
+            "team": "research",
+        }
+    }
+    calls: list[str] = []
+
+    def api(path: str) -> dict[str, Any]:
+        calls.append(path)
+        return rows[path.rsplit("/", 1)[1]]
+
+    decision = ownership.check(
+        api,
+        POLICY,
+        {"projectId": "owned-project", "relatedWork": ["  research-1  "]},
+        "engineer",
+    )
+    assert calls == ["/api/issues/research-1"]
+    assert decision.status == ownership.UNCERTAIN
+    assert "conflicting_ownership" in decision.reasons
