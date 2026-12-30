@@ -226,7 +226,8 @@ def test_hold_nonzero_timeout_enforces_deadline(monkeypatch):
             self.held = False
 
         def call(self, path, body=None, *, method=None):
-            if method != "DELETE" and self.deadline - clock["now"] <= 0:
+            # Like Paperclip.call: no request, DELETE included, after the deadline.
+            if self.deadline - clock["now"] <= 0:
                 raise TimeoutError
             if path == hold_guest.DRAIN:
                 if body is not None:
@@ -264,6 +265,7 @@ def test_hold_maps_in_call_deadline_timeout_to_drain_error(monkeypatch):
 
     class MidCallTimeoutServer:
         def __init__(self):
+            self.deadline = 5.0
             self.held = False
             self.calls = 0
 
@@ -304,6 +306,7 @@ def test_hold_reraises_timeout_before_deadline(monkeypatch):
 
     class EarlyTimeoutServer:
         def __init__(self):
+            self.deadline = 5.0
             self.held = False
             self.calls = 0
 
@@ -328,3 +331,58 @@ def test_hold_reraises_timeout_before_deadline(monkeypatch):
     with pytest.raises(TimeoutError):
         hold_guest.hold(server, 5, 5.0, lambda: None)
     assert not server.held
+
+
+class DeadlineBoundServer(Server):
+    """Refuses any call once its deadline passes, as ``Paperclip.call`` does."""
+
+    def __init__(self, deadline, *, delete_fails=None):
+        super().__init__(active=1)
+        self.deadline = deadline
+        self.delete_fails = delete_fails
+        self.deletes = 0
+
+    def call(self, path, body=None, *, method=None):
+        if self.deadline - hold_guest.time.monotonic() <= 0:  # type: ignore[attr-defined]
+            raise TimeoutError
+        if method == "DELETE":
+            self.deletes += 1
+            if self.delete_fails is not None:
+                raise self.delete_fails
+        return super().call(path, body, method=method)
+
+
+def test_a_drain_timeout_still_sends_the_release(capsys):
+    server = DeadlineBoundServer(deadline=6)
+
+    with pytest.raises(drain_guest_common.DrainError, match="did not drain"):
+        hold_guest.hold(server, 6, 6, lambda: None)
+
+    assert server.deletes == 1
+    assert not server.draining
+    out = capsys.readouterr().out
+    assert "New Paperclip runs start again." in out
+    assert "Could not" not in out
+
+
+@pytest.mark.parametrize(
+    ("failure", "reason"),
+    [
+        (TimeoutError(), "no answer within"),
+        (drain_guest_common.DrainError("HTTP 500"), "HTTP 500"),
+    ],
+)
+def test_a_failed_release_after_a_drain_timeout_names_the_reason(
+    capsys, failure, reason
+):
+    server = DeadlineBoundServer(deadline=6, delete_fails=failure)
+
+    with pytest.raises(drain_guest_common.DrainError, match="did not drain"):
+        hold_guest.hold(server, 6, 6, lambda: None)
+
+    assert server.deletes == 1
+    out = capsys.readouterr().out
+    assert "start again" not in out
+    assert '("")' not in out
+    assert reason in out
+    assert "Could not confirm that the hold ended" in out

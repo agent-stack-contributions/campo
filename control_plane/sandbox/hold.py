@@ -67,7 +67,7 @@ def release(lab: "Sandbox") -> None:
     except (OSError, subprocess.SubprocessError) as error:
         name = lab.name.removeprefix("campo-")
         raise RuntimeError(
-            "New Paperclip runs are still held. Run "
+            "New Paperclip runs may still be held. Run "
             f"`./campo sandbox recover {name}` to end the hold."
         ) from error
     record(lab).unlink()

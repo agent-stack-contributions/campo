@@ -11,6 +11,7 @@ from collections.abc import Callable
 
 from control_plane.sandbox.drain_guest_common import (
     POLL_SECONDS,
+    REQUEST_SECONDS,
     DrainError,
     Paperclip,
     has_live_runs,
@@ -35,6 +36,15 @@ REFUSED_BEFORE_HOLD = 4
 # a sealed hold not expiring) on a VM, and update the "within two hours"
 # message in `hold` with it.
 HOLD_LIMIT_MS = 2 * 60 * 60 * 1000
+# Ending the hold after a refusal gets its own budget, because the refusal
+# is often the drain deadline itself running out, and `Paperclip.call`
+# sends nothing once that deadline has passed (GH #424). Two request
+# timeouts cover one DELETE that answers slowly; the host gives the guest
+# HOST_MARGIN_SECONDS (120) beyond the drain timeout, so this fits inside
+# it. Shorter and a slow but working Paperclip leaves the hold in place;
+# longer only delays the refusal message. tests/test_sandbox_hold_guest.py
+# covers a release after an expired deadline.
+RELEASE_SECONDS = 2 * REQUEST_SECONDS
 TIMER_PASSES = ("campo-delivery-reconcile.service", "campo-delivery-merge.service")
 
 
@@ -138,15 +148,29 @@ def hold(
         if held_drain(api) is None:
             raise DrainError("Paperclip lost the saved hold during readiness checks.")
     except BaseException:
-        try:
-            release(api)
-        except Exception as error:
-            print(
-                f"Could not end the hold ({json.dumps(str(error))}); "
-                "it ends by itself within two hours.",
-                flush=True,
-            )
+        _release_after_refusal(api)
         raise
+
+
+def _release_after_refusal(api: Paperclip) -> None:
+    # The guest exits right after a refusal, so nothing else uses this
+    # client's deadline once it is extended here.
+    try:
+        api.deadline = max(api.deadline, time.monotonic() + RELEASE_SECONDS)
+        release(api)
+    except Exception as error:
+        reason = str(error)
+        if not reason and isinstance(error, TimeoutError):
+            reason = f"no answer within {RELEASE_SECONDS} seconds"
+        # A timed-out DELETE may still have reached Paperclip, so do not
+        # claim the hold remains. The host tries `release` once more.
+        print(
+            "Could not confirm that the hold ended "
+            f"({json.dumps(reason or type(error).__name__)}); "
+            "Campo tries once more, and otherwise it ends by itself "
+            "within two hours.",
+            flush=True,
+        )
 
 
 def seal(api: Paperclip) -> None:
