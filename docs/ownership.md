@@ -1,18 +1,18 @@
 # Initiative ownership for autonomous discovery
 
-> **Status (Slice 1 of 2):** Only the standalone `control_plane.ownership` module is
-> present on `main` right now. No discovery path (`routing`, `delivery`, or GitHub
-> intake) is wired yet, so this policy is **not enforced** until Slice 2 lands.
+> **Status (Slice 1 of 2):** This change adds the standalone `control_plane.ownership`
+> package. Routing, delivery, and GitHub intake don't use it yet, so Campo isn't
+> enforcing this policy until Slice 2 lands.
 
 Autonomous discovery needs a boundary that doesn't trust an assignee or unassigned
-ticket. The `control_plane.ownership` package lets callers evaluate team remits,
-repositories, projects, initiatives, and exclusions together without a ticket allowlist.
+ticket. The `control_plane.ownership` package lets callers check team remits, repos,
+projects, goals, and skips together. It doesn't need a ticket list.
 
-## Planned configuration shape (active in Slice 2)
+## Planned config (active in Slice 2)
 
-Once Slice 2 wires the package into routing, delivery, and GitHub intake, operators will
-place the policy under `routing.ownership` in sandbox YAML (and at the top level of
-GitHub intake YAML):
+Once Slice 2 connects routing, delivery, and GitHub intake, operators put this block
+under `routing.ownership` in sandbox YAML. They put the same block at the top of GitHub
+intake YAML.
 
 ```yaml
 routing:
@@ -46,38 +46,37 @@ routing:
       - assignee
 ```
 
-`remits` name workflows or responsibilities. `repositories` use `owner/name`. `projects`
-and `initiatives` use stable identifiers or slugs. `agent_ids` maps a team's agents for
-delegation evidence. `operator_ids` identifies people or agents whose assignment doesn't
-prove ownership. All lists are optional except `teams`. `control_plane.ownership.parse`
-refuses an empty or malformed policy instead of turning off the boundary.
+`remits` name jobs or areas. `repositories` use `owner/name`. `projects` and
+`initiatives` use stable IDs or slugs. `agent_ids` maps a team's agents for handoffs.
+`operator_ids` marks people or agents whose assignment doesn't prove ownership. All
+lists are optional except `teams`. `control_plane.ownership.parse` rejects an empty or
+bad policy instead of turning off the boundary.
 
-## Evidence and decisions
+## Checks and verdicts
 
-`control_plane.ownership.evaluate` and `control_plane.ownership.check` consider:
+`control_plane.ownership.evaluate` and `control_plane.ownership.check` look at:
 
-- the parent initiative and linked active work, including another team's claim;
-- repository, project, initiative, remit, and explicit team signals;
-- contextual markers and configured initiative or remit names in issue text (always
-  weighted as weak `contextual_evidence`, including on parent and linked issues); and
-- the assignee, including operator assignment, as supporting evidence, not as proof.
+- the parent goal and active linked work, including another team's claim;
+- repo, project, initiative, remit, and explicit team fields;
+- text markers and named initiatives or remits in prose, kept weak as
+  `contextual_evidence` even on parent and linked rows; and
+- the assignee, including an operator, as a hint and not as proof.
 
-An excluded project always skips the candidate. Another team's signal skips it unless
-current-team evidence contradicts it with the same weight. Conflicting signals produce
-`uncertain`. Missing related-issue evidence (including hitting the 32-level parent walk
-limit) turns an otherwise `allow` decision into `uncertain` with
-`ownership_evidence_unavailable`. No usable ownership signal produces `uncertain`. An
-operator assignee by itself never produces `allow`. Closed linked work and its ancestors
-don't count. Active linked work does.
+An excluded project always skips the item. Another team's signal skips it unless the
+current team has a match of the same weight. Mixed signals return `uncertain`. Missing
+linked data, including hitting the 32-level parent limit, turns `allow` into `uncertain`
+with `ownership_evidence_unavailable`. No usable signal returns `uncertain`. An operator
+assignee alone never returns `allow`. Closed linked work and its parents don't count.
+Active linked work does.
 
-`Decision.private()` formats a reason string with non-text evidence identifiers and
-without copying issue text.
+`Decision.private()` prints a short log line with IDs and reasons. It doesn't copy
+ticket text.
 
-## Planned integration (Slice 2)
+## Planned wiring (Slice 2)
 
-Slice 2 will wire `control_plane.ownership` into `control_plane/routing/`,
+Slice 2 connects `control_plane.ownership` to `control_plane/routing/`,
 `control_plane/delivery/`, `control_plane/intake/github_sync.py`, and
-`control_plane/sandbox/settings.py`, and update operator docs once those paths enforce
+`control_plane/sandbox/settings.py`. It updates operator docs once those paths enforce
 the policy.
 
 See
