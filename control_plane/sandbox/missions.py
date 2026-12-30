@@ -20,9 +20,11 @@ check is armed again only if it has not been handled yet (no monitor on
 the queue) and its time has not passed.
 """
 
+import time
 from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, datetime
 from typing import Any
+from urllib.error import HTTPError, URLError
 
 from control_plane.sandbox import settings, staffing
 from control_plane.sandbox.mission_queue import (
@@ -429,10 +431,22 @@ def apply_guest(request: dict[str, Any]) -> None:
         return
     api = team.paperclip_owner(directory, policy)
 
-    def call(path: str, body: Any = None, method: str | None = None) -> Any:
-        return api.call(path, body, method=method)
+    read_attempts = 3
+    read_backoff = 2.0
 
-    agents = api.call(f"/api/companies/{policy['companyId']}/agents") or []
+    def call(path: str, body: Any = None, method: str | None = None) -> Any:
+        is_get = body is None and (method is None or method.upper() == "GET")
+        attempts = read_attempts if is_get else 1
+        for attempt in range(1, attempts + 1):
+            try:
+                return api.call(path, body, method=method)
+            except (TimeoutError, URLError) as exc:
+                if isinstance(exc, HTTPError) or attempt >= attempts:
+                    raise
+                time.sleep(read_backoff * attempt)
+        return None
+
+    agents = call(f"/api/companies/{policy['companyId']}/agents") or []
     if declared:
         # Record before reconcile: if a later mission fails after an
         # earlier one created a queue, the marker is already down, so a

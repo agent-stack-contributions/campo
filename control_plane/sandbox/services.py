@@ -49,9 +49,13 @@ class ApiError(RuntimeError):
 
 
 class Api:
-    def __init__(self, origin: str, cert: Path | None = None) -> None:
+    def __init__(
+        self, origin: str, cert: Path | None = None, *, timeout: float = 30
+    ) -> None:
         self.origin = origin
         self.cert = cert
+        # Cold-cache post-restart Paperclip reads can exceed 10s; 30s absorbs startup lag.
+        self.timeout = timeout
         self.headers: dict[str, str] = {"Origin": origin}
         self.opener = build_opener(
             ProxyHandler({}),
@@ -87,7 +91,7 @@ class Api:
             method=method,
         )
         try:
-            with self.opener.open(request, timeout=10) as response:
+            with self.opener.open(request, timeout=self.timeout) as response:
                 payload = response.read()
                 return json.loads(payload) if payload else None
         except HTTPError as error:
