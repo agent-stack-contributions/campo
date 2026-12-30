@@ -76,8 +76,8 @@ ticket text.
 
 Routing, backfill, and delivery re-read the full issue before checking ownership because
 list rows can omit linked work. Delivery checks the pull request and its existing
-tracker separately so empty tracker labels can't hide a pull label. Routing checks again
-after picking an agent in case another team claimed the item meanwhile.
+tracker one at a time so empty tracker labels can't hide a pull label. Routing checks
+again after picking an agent in case another team claimed the item meanwhile.
 
 ## GitHub intake
 
