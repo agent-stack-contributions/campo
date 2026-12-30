@@ -1,0 +1,234 @@
+# Safety net for GITHUB_TOKEN-triggered auto-merges: GitHub suppresses native
+# `Closes #N` closing when the built-in Actions token executes a merge. Uses
+# only GitHub's own closedByPullRequestsReferences and timeline metadata and
+# never checks out or executes a pull request.
+name: Close linked issues
+"on":
+  schedule:
+    # Poll instead of triggering on pull_request: closed because GitHub
+    # suppresses workflow events for merges performed by the built-in token,
+    # so an event trigger would miss auto-merges. Hourly keeps API load low
+    # (up to 1h close delay); minute 17 avoids top-of-the-hour runner spikes.
+    - cron: "17 * * * *"
+  workflow_dispatch: {}
+permissions: {}
+concurrency:
+  group: close-linked-issues
+  cancel-in-progress: false
+jobs:
+  close-merged-links:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      issues: write
+      pull-requests: read
+    steps:
+      - name: Close open issues linked to merged pull requests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Use python3 + gh directly (matching owner-review-handoff.yml) so
+          # tests/test_auto_merge.py can execute this exact step offline.
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          from datetime import datetime, timezone
+
+          ISSUES_QUERY = """
+          query($owner: String!, $name: String!, $cursor: String) {
+            repository(owner: $owner, name: $name) {
+              defaultBranchRef { name }
+              issues(states: OPEN, first: 100, after: $cursor) {
+                pageInfo { hasNextPage endCursor }
+                nodes {
+                  number
+                  createdAt
+                  timelineItems(last: 1, itemTypes: [REOPENED_EVENT]) {
+                    nodes {
+                      ... on ReopenedEvent { createdAt }
+                    }
+                  }
+                  closedByPullRequestsReferences(first: 100, includeClosedPrs: true) {
+                    pageInfo { hasNextPage endCursor }
+                    nodes {
+                      number
+                      state
+                      mergedAt
+                      lastEditedAt
+                      baseRefName
+                      repository { nameWithOwner }
+                    }
+                  }
+                }
+              }
+            }
+          }
+          """
+
+          ISSUE_PRS_QUERY = """
+          query($owner: String!, $name: String!, $number: Int!, $prCursor: String) {
+            repository(owner: $owner, name: $name) {
+              issue(number: $number) {
+                closedByPullRequestsReferences(first: 100, after: $prCursor, includeClosedPrs: true) {
+                  pageInfo { hasNextPage endCursor }
+                  nodes {
+                    number
+                    state
+                    mergedAt
+                    lastEditedAt
+                    baseRefName
+                    repository { nameWithOwner }
+                  }
+                }
+              }
+            }
+          }
+          """
+
+
+          def parse_ts(value):
+              dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+              return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+          def gh_graphql(query, variables):
+              cmd = ["gh", "api", "graphql", "-f", f"query={query}"]
+              for key, value in variables.items():
+                  if value is None:
+                      continue
+                  flag = "-F" if isinstance(value, int) else "-f"
+                  cmd.extend([flag, f"{key}={value}"])
+              proc = subprocess.run(cmd, check=True, capture_output=True, text=True)
+              payload = json.loads(proc.stdout)
+              if payload.get("errors"):
+                  raise RuntimeError(f"GraphQL errors: {payload['errors']}")
+              return payload["data"]["repository"]
+
+
+          def collect_linked_prs(owner, repo, issue):
+              conn = issue.get("closedByPullRequestsReferences") or {}
+              nodes = [pr for pr in (conn.get("nodes") or []) if pr]
+              page_info = conn.get("pageInfo") or {}
+              while page_info.get("hasNextPage"):
+                  pr_cursor = page_info.get("endCursor")
+                  data = gh_graphql(
+                      ISSUE_PRS_QUERY,
+                      {
+                          "owner": owner,
+                          "name": repo,
+                          "number": int(issue["number"]),
+                          "prCursor": pr_cursor,
+                      },
+                  )
+                  conn = ((data.get("issue") or {}).get("closedByPullRequestsReferences") or {})
+                  nodes.extend(pr for pr in (conn.get("nodes") or []) if pr)
+                  page_info = conn.get("pageInfo") or {}
+              return nodes
+
+
+          def qualifying_pr_numbers(issue, prs, default_branch, full_repo):
+              in_scope = [
+                  pr
+                  for pr in prs
+                  if pr
+                  and pr.get("baseRefName") == default_branch
+                  and (pr.get("repository") or {}).get("nameWithOwner") == full_repo
+              ]
+              # Keep the issue open if any in-repo default-branch linked PR is still open.
+              if any(pr.get("state") == "OPEN" for pr in in_scope):
+                  return []
+              created_raw = issue.get("createdAt")
+              if not created_raw:
+                  return []
+              issue_created = parse_ts(created_raw)
+              merged = []
+              for pr in in_scope:
+                  if pr.get("state") != "MERGED" or not pr.get("mergedAt"):
+                      continue
+                  merged_at = parse_ts(pr["mergedAt"])
+                  # Ignore PRs merged before the issue existed or edited after merge
+                  # so a past author cannot close an issue by appending Closes #N later.
+                  if merged_at < issue_created:
+                      continue
+                  last_edited = pr.get("lastEditedAt")
+                  if last_edited and parse_ts(last_edited) > merged_at:
+                      continue
+                  merged.append(pr)
+              if not merged:
+                  return []
+              # Skip historical merges when a maintainer reopened the issue afterward.
+              reopened_nodes = (issue.get("timelineItems") or {}).get("nodes") or []
+              reopened_times = [
+                  parse_ts(item["createdAt"])
+                  for item in reopened_nodes
+                  if item and item.get("createdAt")
+              ]
+              if reopened_times:
+                  latest_reopened = max(reopened_times)
+                  merged = [
+                      pr for pr in merged if parse_ts(pr["mergedAt"]) > latest_reopened
+                  ]
+                  if not merged:
+                      return []
+              return sorted({int(pr["number"]) for pr in merged})
+
+
+          full_repo = os.environ["GITHUB_REPOSITORY"]
+          owner, repo = full_repo.split("/", 1)
+          cursor = None
+          default_branch = "main"
+          closed = 0
+
+          while True:
+              repo_data = gh_graphql(
+                  ISSUES_QUERY, {"owner": owner, "name": repo, "cursor": cursor}
+              )
+              if repo_data.get("defaultBranchRef") and repo_data["defaultBranchRef"].get("name"):
+                  default_branch = repo_data["defaultBranchRef"]["name"]
+              page = repo_data["issues"]
+              for issue in page.get("nodes") or []:
+                  if not issue:
+                      continue
+                  prs = collect_linked_prs(owner, repo, issue)
+                  pr_numbers = qualifying_pr_numbers(issue, prs, default_branch, full_repo)
+                  if not pr_numbers:
+                      continue
+                  issue_number = int(issue["number"])
+                  refs = ", ".join(f"#{n}" for n in pr_numbers)
+                  subprocess.run(
+                      [
+                          "gh",
+                          "api",
+                          "-X",
+                          "POST",
+                          f"repos/{full_repo}/issues/{issue_number}/comments",
+                          "-f",
+                          f"body=Closed by {refs}.",
+                      ],
+                      check=True,
+                  )
+                  subprocess.run(
+                      [
+                          "gh",
+                          "api",
+                          "-X",
+                          "PATCH",
+                          f"repos/{full_repo}/issues/{issue_number}",
+                          "-f",
+                          "state=closed",
+                          "-f",
+                          "state_reason=completed",
+                      ],
+                      check=True,
+                  )
+                  print(f"Closed #{issue_number} (linked merged PRs: {refs})")
+                  closed += 1
+              page_info = page.get("pageInfo") or {}
+              if not page_info.get("hasNextPage"):
+                  break
+              cursor = page_info.get("endCursor")
+
+          print(f"Finished scanning open issues; closed {closed}")
+          PY
