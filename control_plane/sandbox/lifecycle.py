@@ -30,6 +30,7 @@ from control_plane.sandbox.health import (
     check_host_proxy,
     endpoint_key,
     fallback_primary,
+    probe_route_model,
     route_context_warning,
 )
 from control_plane.sandbox.restore import SNAPSHOT_MODES as SNAPSHOT_MODES
@@ -258,57 +259,51 @@ def snapshot_before_update(
 
 def preflight_models(config: dict[str, Any]) -> dict[str, str | None]:
     keys = {}
-    seen: set[tuple[Any, ...]] = set()
+    seen: dict[tuple[Any, ...], dict[str, Any] | None] = {}
+    warned: set[tuple[Any, ...]] = set()
 
     def check(role: str, route: dict[str, Any]) -> None:
         backup = route.get("fallback")
         if isinstance(backup, dict):
             # The role's key belongs to the fallback route; the primary is checked bare.
-            check_route_model(backup, seen)
+            check_route_model(backup, seen, warned)
             keys[role] = endpoint_key(backup)
-            primary = {
-                name: value for name, value in route.items() if name != "fallback"
-            }
-            fallback_primary(partial(check_route_model, primary, seen), route, backup)
+            primary = {k: v for k, v in route.items() if k != "fallback"}
+            fallback_primary(
+                partial(check_route_model, primary, seen, warned), route, backup
+            )
         else:
-            check_route_model(route, seen)
+            check_route_model(route, seen, warned)
             keys[role] = endpoint_key(route)
 
     assignments = models.assignments(config)
     for role, route in assignments.items():
         check(role, route)
-    # Every catalog alias is reachable and keyed on its own, so `staff add
-    # --model` can settle a teammate onto the alias instead of a role's
-    # assignment.
     for alias, route in models.catalog(config).items():
         check(models.catalog_route_key(alias, assignments), route)
     return keys
 
 
-def check_route_model(model: dict[str, Any], seen: set[tuple[Any, ...]]) -> None:
+def check_route_model(
+    model: dict[str, Any],
+    seen: dict[tuple[Any, ...], dict[str, Any] | None],
+    warned: set[tuple[Any, ...]] | None = None,
+) -> None:
     key = endpoint_key(model)
-    endpoint = model.get("endpoint")
     port = models.address(model, guest=False)[2]
-    signature = (model["name"], endpoint, port, key, model.get("context_window"))
-    if signature in seen:
-        return
-    listing: dict[str, Any] | None = None
-    if model.get("transport") == models.CLAUDE:
-        if not key:
-            raise RuntimeError(
-                "A claude_subscription model needs api_key_file with the "
-                "token from `claude setup-token`."
-            )
-        check_host_proxy(port, endpoint)
-    elif endpoint:
-        listing = check_host_model(model["name"], port, key, endpoint)
-    else:
-        listing = check_host_model(model["name"], port, key)
-    if isinstance(listing, dict):
+    signature = (model["name"], model.get("endpoint"), port, key)
+    if signature not in seen:
+        seen[signature] = probe_route_model(
+            model, port, key, host_model_fn=check_host_model, proxy_fn=check_host_proxy
+        )
+    listing = seen[signature]
+    warn_key = (*signature, model.get("context_window"))
+    if isinstance(listing, dict) and (warned is None or warn_key not in warned):
         warning = route_context_warning(model, listing, key)
         if warning:
             print(f"Warning: {warning}", file=sys.stderr, flush=True)
-    seen.add(signature)
+        if warned is not None:
+            warned.add(warn_key)
 
 
 def activate(

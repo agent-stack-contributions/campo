@@ -451,3 +451,26 @@ def require_idle(port: int, email: str, password_file: Path) -> None:
             raise RuntimeError(
                 "Wait for active Paperclip runs to finish before upgrading."
             )
+
+
+def probe_route_model(
+    model: dict[str, Any],
+    port: int,
+    key: str | None,
+    *,
+    host_model_fn: Callable[..., dict[str, Any] | None] = check_host_model,
+    proxy_fn: Callable[..., Any] = check_host_proxy,
+) -> dict[str, Any] | None:
+    """Probe one configured model route, returning its `/v1/models` listing."""
+    endpoint = model.get("endpoint")
+    if model.get("transport") == model_routes.CLAUDE:
+        if not key:
+            raise RuntimeError(
+                "A claude_subscription model needs api_key_file with the "
+                "token from `claude setup-token`."
+            )
+        proxy_fn(port, endpoint)
+        return None
+    if endpoint:
+        return host_model_fn(model["name"], port, key, endpoint)
+    return host_model_fn(model["name"], port, key)

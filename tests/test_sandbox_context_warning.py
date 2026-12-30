@@ -157,14 +157,16 @@ def test_remote_https_route_skips_props_and_uses_neutral_wording(monkeypatch):
 
 def test_preflight_checks_each_distinct_context_window_on_same_model(capsys):
     with model_server(PropsHandler) as port:
-        seen: set[tuple[Any, ...]] = set()
+        seen: dict[tuple[Any, ...], dict[str, Any] | None] = {}
+        warned: set[tuple[Any, ...]] = set()
         lifecycle.check_route_model(
-            {"name": "local", "port": port, "context_window": 65536}, seen
+            {"name": "local", "port": port, "context_window": 65536}, seen, warned
         )
         assert capsys.readouterr().err == ""
         lifecycle.check_route_model(
-            {"name": "local", "port": port, "context_window": 131072}, seen
+            {"name": "local", "port": port, "context_window": 131072}, seen, warned
         )
+        assert len(seen) == 1
     warning = capsys.readouterr().err
     assert "65,536 tokens per slot" in warning
     assert "context_window 131,072" in warning
