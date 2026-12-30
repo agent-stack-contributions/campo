@@ -146,12 +146,19 @@ def test_generic_then_draft_and_updated_draft_reopens_post_each_guidance() -> No
     assert "1296" in comments[1]
     assert "APPROVED" in comments[1]
 
-    # Same draft 1296 stays deduplicated on subsequent reopen.
+    # Same draft 1296 closed a second time stops reopening and alerts the lead once.
     review_issue["status"] = "done"
     assert reconcile.reconcile(
         FakeGitProvider([pr_row], draft_1296, statuses), paperclip, TARGET, now=NOW
-    ) == {f"PR-244@{HEAD}": "reopened"}
+    ) == {f"PR-244@{HEAD}": "waiting"}
+    assert review_issue["status"] == "done"
     assert len(paperclip.comments[review_issue["id"]]) == 2
+    tracker = next(
+        row
+        for row in paperclip.issues.values()
+        if row["title"].startswith("Delivery PR #244")
+    )
+    assert any("no-verdict:" in body for body in paperclip.comments[tracker["id"]])
 
     # Newer PENDING draft 1305 posts fresh guidance under its own stamp.
     review_issue["status"] = "done"
