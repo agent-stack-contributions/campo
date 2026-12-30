@@ -228,8 +228,9 @@ def _first_id(value: object) -> list[str]:
         return []
     if isinstance(value, Mapping):
         for key in IDENTIFIER_KEYS:
-            if value.get(key) is not None:
-                return _first_id(value[key])
+            found = _first_id(value.get(key))
+            if found:
+                return found
         return []
     if isinstance(value, (str, int)) and not isinstance(value, bool):
         text = str(value).strip()

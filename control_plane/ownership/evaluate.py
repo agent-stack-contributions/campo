@@ -92,10 +92,15 @@ def _resolve(current: str, evidence: _Evidence, policy: Policy) -> Decision:
         return unknown
     teams = {name for name in evidence.signals if name in policy.teams}
     strong = {name for name in teams if evidence.signals[name] & STRONG_SOURCES}
+    strong_owner = next(iter(strong)) if len(strong) == 1 else ""
     conflict = len(strong) > 1 or (
         len(teams) > 1
         and len(strong) == 1
-        and any(evidence.signals[name] - {"assignee"} for name in teams - strong)
+        and any(
+            evidence.signals[name]
+            - ({"assignee"} if strong_owner != current and name == current else set())
+            for name in teams - strong
+        )
     )
     if conflict or (len(teams) > 1 and not strong):
         return Decision(
@@ -208,9 +213,7 @@ def _fetch_related(  # noqa: C901 -- bounded graph roles and failure handling
     related: dict[str, Mapping[str, Any]] = {}
     missing: set[str] = set()
     parent_ids = (
-        _related_ids(issue, frozenset({"parent_initiative"}))
-        if "parent_initiative" in policy.signals
-        else set()
+        set(_parent_ids(issue)) if "parent_initiative" in policy.signals else set()
     )
     linked_ids = (
         _related_ids(issue, frozenset({"linked_active_work"}))

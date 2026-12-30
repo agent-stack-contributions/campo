@@ -418,3 +418,69 @@ def test_whitespace_padded_linked_id_matches_check_and_evaluate() -> None:
     assert calls == ["/api/issues/research-1"]
     assert decision.status == ownership.UNCERTAIN
     assert "conflicting_ownership" in decision.reasons
+
+
+def test_disabling_contextual_evidence_keeps_structured_fields_and_labels() -> None:
+    policy = deepcopy(POLICY)
+    policy["signals"] = [
+        "parent_initiative",
+        "linked_active_work",
+        "repository_ownership",
+        "assignee",
+    ]
+    assert (
+        ownership.evaluate(
+            {"projectId": "owned-project", "team": "research"}, policy, "engineer"
+        ).status
+        == ownership.UNCERTAIN
+    )
+    assert (
+        ownership.evaluate(
+            {"projectId": "owned-project", "remit": "research-program"},
+            policy,
+            "engineer",
+        ).status
+        == ownership.UNCERTAIN
+    )
+    assert (
+        ownership.evaluate(
+            {"labels": ["project:excluded-project"]}, policy, "engineer"
+        ).status
+        == ownership.EXCLUDED
+    )
+    assert (
+        ownership.evaluate({"labels": ["team:research"]}, policy, "engineer").status
+        == ownership.EXCLUDED
+    )
+    # Free-text prose mentions stay ignored when contextual_evidence is off.
+    prose_only = ownership.evaluate(
+        {
+            "projectId": "owned-project",
+            "body": "Research program: research-program-1",
+        },
+        policy,
+        "engineer",
+    )
+    assert prose_only.status == ownership.ALLOW
+
+
+@pytest.mark.parametrize("blank_id", ["", "   "])
+def test_first_id_skips_blank_id_to_read_identifier(blank_id: str) -> None:
+    calls: list[str] = []
+
+    def api(path: str) -> dict[str, Any]:
+        calls.append(path)
+        return {"id": "research-1", "status": "in_progress", "team": "research"}
+
+    decision = ownership.check(
+        api,
+        POLICY,
+        {
+            "projectId": "owned-project",
+            "relatedWork": [{"issue": {"id": blank_id, "identifier": "research-1"}}],
+        },
+        "engineer",
+    )
+    assert calls == ["/api/issues/research-1"]
+    assert decision.status == ownership.UNCERTAIN
+    assert "conflicting_ownership" in decision.reasons

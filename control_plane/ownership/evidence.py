@@ -239,33 +239,34 @@ def _collect(
             evidence,
         )
         _record_kind("project", _project_values(row), source, policy, evidence)
-    if "contextual_evidence" in policy.signals or related_source:
-        _record_kind(
-            "remit",
-            [row.get("remit"), row.get("workflow"), row.get("workflowId")],
-            source,
-            policy,
-            evidence,
-        )
-        _record_kind(
-            "team",
-            [row.get("team"), row.get("teamId"), row.get("ownerTeam")],
-            source,
-            policy,
-            evidence,
-        )
-        for label in _labels(row):
-            for prefix, kind in (
-                ("initiative:", "initiative"),
-                ("program:", "initiative"),
-                ("project:", "project"),
-                ("repo:", "repository"),
-                ("repository:", "repository"),
-                ("team:", "team"),
-                ("remit:", "remit"),
-            ):
-                if label.casefold().startswith(prefix):
-                    _record_kind(kind, label[len(prefix) :], source, policy, evidence)
+    # Explicit structured team/remit fields and prefixed labels apply even when
+    # free-text contextual_evidence is disabled; only prose scanning stays gated.
+    _record_kind(
+        "remit",
+        [row.get("remit"), row.get("workflow"), row.get("workflowId")],
+        source,
+        policy,
+        evidence,
+    )
+    _record_kind(
+        "team",
+        [row.get("team"), row.get("teamId"), row.get("ownerTeam")],
+        source,
+        policy,
+        evidence,
+    )
+    for label in _labels(row):
+        for prefix, kind in (
+            ("initiative:", "initiative"),
+            ("program:", "initiative"),
+            ("project:", "project"),
+            ("repo:", "repository"),
+            ("repository:", "repository"),
+            ("team:", "team"),
+            ("remit:", "remit"),
+        ):
+            if label.casefold().startswith(prefix):
+                _record_kind(kind, label[len(prefix) :], source, policy, evidence)
     if "assignee" in policy.signals:
         _collect_assignees(row, source, policy, evidence)
     if "contextual_evidence" in policy.signals:
@@ -294,7 +295,11 @@ def _flatten(value: object) -> list[object]:
 
 
 def _parent_ids(row: Mapping[str, Any]) -> list[str]:
-    return _first_id([row.get(key) for key in PARENT_KEYS])
+    ids: set[str] = set()
+    for key in PARENT_KEYS:
+        for item in _flatten(row.get(key)):
+            ids.update(_reference_ids(item))
+    return sorted(ids)
 
 
 def _reference_ids(value: object) -> set[str]:
@@ -429,12 +434,10 @@ def _related_ids(
     issue: Mapping[str, Any], signals: frozenset[str] = SIGNALS
 ) -> set[str]:
     ids: set[str] = set()
-    keys: list[str] = []
     if "parent_initiative" in signals:
-        keys.extend(PARENT_KEYS)
+        ids.update(_parent_ids(issue))
     if "linked_active_work" in signals:
-        keys.extend(LINKED_KEYS)
-    for key in keys:
-        for item in _flatten(issue.get(key)):
-            ids.update(_reference_ids(item))
+        for key in LINKED_KEYS:
+            for item in _flatten(issue.get(key)):
+                ids.update(_reference_ids(item))
     return ids

@@ -415,3 +415,42 @@ def test_unconfigured_assigned_to_text_does_not_leak_into_private_log() -> None:
     assert decision.reasons == ("operator_assignee_is_not_ownership",)
     assert decision.evidence == ("operator",)
     assert untrusted_note not in decision.private()
+
+
+def test_other_team_direct_assignee_conflicts_while_current_team_does_not() -> None:
+    owned_but_assigned_other = ownership.evaluate(
+        {"projectId": "owned-project", "assigneeAgentId": "researcher"},
+        POLICY,
+        "engineer",
+    )
+    assert owned_but_assigned_other.status == ownership.UNCERTAIN
+    assert "conflicting_ownership" in owned_but_assigned_other.reasons
+
+    other_repo_assigned_current = ownership.evaluate(
+        {"repository": "other/research", "assigneeAgentId": "elena"},
+        POLICY,
+        "engineer",
+    )
+    assert other_repo_assigned_current.status == ownership.EXCLUDED
+    assert "other_team:research" in other_repo_assigned_current.reasons
+
+
+def test_nested_parent_object_with_id_and_identifier_uses_shared_lookup_key() -> None:
+    calls: list[str] = []
+
+    def api(path: str) -> dict[str, Any]:
+        calls.append(path)
+        return {"id": "parent-uuid", "status": "in_progress", "team": "research"}
+
+    decision = ownership.check(
+        api,
+        POLICY,
+        {
+            "projectId": "owned-project",
+            "parentId": {"id": "parent-uuid", "identifier": "parent-1"},
+        },
+        "engineer",
+    )
+    assert calls == ["/api/issues/parent-1"]
+    assert decision.status == ownership.UNCERTAIN
+    assert "conflicting_ownership" in decision.reasons
