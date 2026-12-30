@@ -66,7 +66,9 @@ line reads `PASS` or `FAIL`, and a `FAIL` names its fix:
   takes memory as the guest uses it.
 - Every shared folder exists, doesn't overlap another sandbox, and opens for the users
   agents run as.
-- Every configured model route answers with its model.
+- Every configured model route answers with its model. If the server reports less
+  context per slot than `context_window`, preflight prints a warning but still passes;
+  servers without context fields can leave them out.
 
 `apply` runs the same checks before it changes anything, so a problem stops it in
 seconds rather than late in a cold start. Checks that need running agents, such as
@@ -686,8 +688,10 @@ The host file can share ports, endpoints, protocols and key-file paths. The sand
 each model ID, its `reasoning_effort`, and its `context_window` in tokens. Set those in
 the sandbox YAML. Hermes needs a context window of at least 64,000 tokens. The model
 server must support the requested effort and context size. A larger sandbox setting
-can't raise the server's limit. Use a provider's versioned model ID where one is
-available.
+can't raise the server's limit. When a local server exposes `/props` or `/v1/models`
+context information, preflight warns if a slot has fewer tokens than `context_window`.
+Increase the server's per-slot context or lower the sandbox setting; this warning lets
+apply continue. Use a provider's versioned model ID where one is available.
 
 A model entry can override `port`, `endpoint`, `transport` or `api_key_file`. It can
 also supply the connection details directly. Key paths in the host file are relative to
