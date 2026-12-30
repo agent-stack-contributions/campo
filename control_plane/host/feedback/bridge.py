@@ -272,14 +272,29 @@ def _service(runtime: Path) -> FeedbackService:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="action", required=True)
-    for action in ("serve", "review", "publish", "discard"):
+    for action in (
+        "serve",
+        "review",
+        "publish",
+        "discard",
+        "resolve",
+        "clear-discarded",
+    ):
         command = subparsers.add_parser(action)
         command.add_argument("--runtime", type=Path, required=True)
         if action == "review":
-            command.add_argument("--show", metavar="REVIEW_ID")
-        if action in {"publish", "discard"}:
+            view = command.add_mutually_exclusive_group()
+            view.add_argument("--show", metavar="REVIEW_ID")
+            view.add_argument(
+                "--status", choices=("queued", "unknown", "discarded"), default="queued"
+            )
+        if action == "resolve":
+            outcome = command.add_mutually_exclusive_group(required=True)
+            outcome.add_argument("--issue-number", type=int)
+            outcome.add_argument("--not-created", action="store_true")
+        if action in {"publish", "discard", "resolve", "clear-discarded"}:
             command.add_argument("--review-id", required=True)
-        if action == "publish":
+        if action in {"publish", "resolve", "clear-discarded"}:
             command.add_argument("--confirm", choices=("CONFIRM",), required=True)
     return parser
 
@@ -299,7 +314,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                 review = service.read_review(args.show)
                 print(json.dumps(review, indent=2, sort_keys=True))
             else:
-                print(json.dumps(service.queued_reviews(), indent=2))
+                print(json.dumps(service.review_ids(args.status), indent=2))
+            return 0
+        if args.action == "resolve":
+            status = service.store.resolve_unknown(
+                args.review_id, args.issue_number, service.clock()
+            )
+            print(json.dumps({"status": status, "review_id": args.review_id}))
+            return 0
+        if args.action == "clear-discarded":
+            service.store.clear_discarded(args.review_id)
+            print(json.dumps({"status": "cleared", "review_id": args.review_id}))
             return 0
         if args.action == "discard":
             result = service.discard_review(args.review_id)
