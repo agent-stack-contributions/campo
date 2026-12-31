@@ -1,3 +1,22 @@
+diff --git a/packages/db/src/migrations/meta/_journal.json b/packages/db/src/migrations/meta/_journal.json
+index 5610414..2cee60b 100644
+--- a/packages/db/src/migrations/meta/_journal.json
++++ b/packages/db/src/migrations/meta/_journal.json
+@@ -2360,6 +2360,13 @@
+       "when": 1798147200000,
+       "tag": "0338_campo_records",
+       "breakpoints": true
++    },
++    {
++      "idx": 339,
++      "version": "7",
++      "when": 1798233600000,
++      "tag": "0339_external_job_handoffs",
++      "breakpoints": true
+     }
+   ]
+ }
+\ No newline at end of file
 diff --git a/packages/db/src/migrations/0339_external_job_handoffs.sql b/packages/db/src/migrations/0339_external_job_handoffs.sql
 new file mode 100644
 index 0000000..2b7973f
@@ -36,25 +55,6 @@ index 0000000..2b7973f
 +CREATE UNIQUE INDEX "external_job_handoffs_unique_attempt_idx" ON "external_job_handoffs" ("company_id", "issue_id", "job_key", "attempt");--> statement-breakpoint
 +CREATE INDEX "external_job_handoffs_issue_status_idx" ON "external_job_handoffs" ("company_id", "issue_id", "status");--> statement-breakpoint
 +CREATE INDEX "external_job_handoffs_fallback_due_idx" ON "external_job_handoffs" ("company_id", "fallback_check_at");
-diff --git a/packages/db/src/migrations/meta/_journal.json b/packages/db/src/migrations/meta/_journal.json
-index 5610414..2cee60b 100644
---- a/packages/db/src/migrations/meta/_journal.json
-+++ b/packages/db/src/migrations/meta/_journal.json
-@@ -2360,6 +2360,13 @@
-       "when": 1798147200000,
-       "tag": "0338_campo_records",
-       "breakpoints": true
-+    },
-+    {
-+      "idx": 339,
-+      "version": "7",
-+      "when": 1798233600000,
-+      "tag": "0339_external_job_handoffs",
-+      "breakpoints": true
-     }
-   ]
- }
-\ No newline at end of file
 diff --git a/packages/db/src/schema/external_job_handoffs.ts b/packages/db/src/schema/external_job_handoffs.ts
 new file mode 100644
 index 0000000..fb6a6ea
@@ -173,14 +173,14 @@ index 9066815..8a4866e 100644
  export { issuePlanDecompositions } from "./issue_plan_decompositions.js";
 diff --git a/server/src/__tests__/external-job-handoffs.test.ts b/server/src/__tests__/external-job-handoffs.test.ts
 new file mode 100644
-index 0000000..6c7d33a
+index 0000000..6af8857
 --- /dev/null
 +++ b/server/src/__tests__/external-job-handoffs.test.ts
-@@ -0,0 +1,533 @@
+@@ -0,0 +1,754 @@
 +import { randomUUID } from "node:crypto";
 +import express, { type NextFunction, type Request, type Response } from "express";
 +import { and, eq } from "drizzle-orm";
-+import { afterAll, beforeAll, describe, expect, it } from "vitest";
++import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 +import {
 +  activityLog,
 +  agents,
@@ -198,6 +198,8 @@ index 0000000..6c7d33a
 +import { deleteCompany } from "../services/company-deletion.js";
 +import { heartbeatService } from "../services/heartbeat.js";
 +import { externalJobHandoffService } from "../services/external-job-handoffs.js";
++import { collectDispositionRepairSourceState } from "../services/recovery/disposition-repair.js";
++import { recoveryService } from "../services/recovery/service.js";
 +import { computeNextFallbackCheckAt } from "../services/external-job-handoff-validation.js";
 +import {
 +  externalJobCallbackRoutes,
@@ -709,6 +711,225 @@ index 0000000..6c7d33a
 +    expect([rr1.deduplicated, rr2.deduplicated].filter(Boolean)).toHaveLength(1);
 +    expect((rr1.coalescedCount ?? 0) + (rr2.coalescedCount ?? 0)).toBe(2);
 +  });
++
++  it("keeps pending external jobs visible to disposition repair after fallback fires without restoring obsolete blocked children", async () => {
++    const now = new Date();
++    const past = new Date(now.getTime() - 10 * 60_000);
++    const futureDeadline = new Date(now.getTime() + 60 * 60_000);
++
++    // 1. Pending job whose fallback fired (past fallbackCheckAt, cleared monitor)
++    // while deadline is still in the future stays covered without waking the owner.
++    const testStart = new Date();
++    const f = await seed("in_progress");
++    const reg = await f.svc.registerHandoff({
++      companyId: f.companyId,
++      issueId: f.issueId,
++      actor: f.actor,
++      now,
++      body: { jobKey: "long-ci", attempt: "1", externalRef: { buildId: "475" }, fallbackDelaySec: 3600, fallbackDeadlineSec: 7200 },
++    });
++    await db
++      .update(externalJobHandoffs)
++      .set({ fallbackCheckAt: past, fallbackDeadlineAt: futureDeadline })
++      .where(eq(externalJobHandoffs.id, reg.handoff.id));
++    await db
++      .update(issues)
++      .set({ monitorNextCheckAt: null, monitorWakeRequestedAt: null })
++      .where(eq(issues.id, f.issueId));
++
++    // Add a superseded blocked child whose blocks relation was removed.
++    const obsoleteChildId = randomUUID();
++    await db.insert(issues).values({
++      id: obsoleteChildId,
++      companyId: f.companyId,
++      parentId: f.issueId,
++      title: "Superseded blocked child",
++      status: "blocked",
++      assigneeAgentId: f.agentId,
++      createdByUserId: f.userId,
++      responsibleUserId: f.userId,
++      priority: "low",
++      identifier: `EX-${Math.floor(Math.random() * 9000 + 1000)}`,
++    });
++
++    // Seed a cancelled deliberate-wait run so reconcileStrandedAssignedIssues evaluates disposition repair.
++    const priorRunId = randomUUID();
++    await db.insert(heartbeatRuns).values({
++      id: priorRunId,
++      companyId: f.companyId,
++      agentId: f.agentId,
++      invocationSource: "on_demand",
++      runtimeMode: "native",
++      status: "cancelled",
++      errorCode: "issue_continuation_waiting_on_review",
++      contextSnapshot: { issueId: f.issueId },
++      finishedAt: past,
++    });
++    const enqueueWakeup = vi.fn(async (agentId: string, _opts: Record<string, unknown>) => ({
++      id: randomUUID(),
++      companyId: f.companyId,
++      agentId,
++      status: "queued" as const,
++    }));
++    const recovery = recoveryService(db, { enqueueWakeup });
++
++    const [parentBefore] = await db.select().from(issues).where(eq(issues.id, f.issueId));
++    const coveredState = await collectDispositionRepairSourceState(db, { issue: parentBefore });
++    expect(coveredState.hasDurableWaitingPath).toBe(true);
++    expect(coveredState.durablePathReason).toBe("external_job");
++
++    const coveredSweep = await recovery.reconcileStrandedAssignedIssues({ issueCreatedAtGte: testStart });
++    expect(coveredSweep.issueIds).not.toContain(f.issueId);
++    expect(coveredSweep.dispositionRepairRequeued).toBe(0);
++    expect(coveredSweep.waitingOnReviewResolved).toBe(0);
++    expect(enqueueWakeup).not.toHaveBeenCalled();
++    const [parentAfterCoveredSweep] = await db.select().from(issues).where(eq(issues.id, f.issueId));
++    expect(parentAfterCoveredSweep.status).toBe("in_progress");
++
++    const relsWithJob = await db
++      .select()
++      .from(issueRelations)
++      .where(and(eq(issueRelations.companyId, f.companyId), eq(issueRelations.relatedIssueId, f.issueId)));
++    expect(relsWithJob).toHaveLength(0);
++
++    // 2. Owner confirms the job is still running: preserves wait and re-arms a future bounded fallback.
++    const poll = await f.svc.recordFallbackPoll({
++      companyId: f.companyId,
++      issueId: f.issueId,
++      handoffId: reg.handoff.id,
++      actor: f.actor,
++      now,
++      body: { changed: false, wakeOnChange: false },
++    });
++    expect(poll.nextCheckAt).not.toBeNull();
++    expect(new Date(poll.nextCheckAt!).getTime()).toBeGreaterThan(now.getTime());
++    expect(new Date(poll.nextCheckAt!).getTime()).toBeLessThanOrEqual(futureDeadline.getTime());
++    const [parentPolled] = await db.select().from(issues).where(eq(issues.id, f.issueId));
++    expect(parentPolled.monitorNextCheckAt).not.toBeNull();
++    expect(parentPolled.monitorNextCheckAt!.getTime()).toBeGreaterThan(now.getTime());
++
++    // 3. Past fallback timestamp on one job does not mask a future check on a sibling job.
++    const reg2 = await f.svc.registerHandoff({
++      companyId: f.companyId,
++      issueId: f.issueId,
++      actor: f.actor,
++      now,
++      body: { jobKey: "long-ci-b", attempt: "1", externalRef: { buildId: "476" }, fallbackDelaySec: 1800, fallbackDeadlineSec: 7200 },
++    });
++    await db
++      .update(externalJobHandoffs)
++      .set({ fallbackCheckAt: past, fallbackDeadlineAt: futureDeadline })
++      .where(eq(externalJobHandoffs.id, reg.handoff.id));
++    await f.svc.recordFallbackPoll({
++      companyId: f.companyId,
++      issueId: f.issueId,
++      handoffId: reg2.handoff.id,
++      actor: f.actor,
++      now,
++      body: { changed: false, wakeOnChange: false },
++    });
++    const [parentSibling] = await db.select().from(issues).where(eq(issues.id, f.issueId));
++    expect(parentSibling.monitorNextCheckAt).not.toBeNull();
++    expect(parentSibling.monitorNextCheckAt!.getTime()).toBeGreaterThan(now.getTime());
++
++    // 4. Genuine human hold stays intact and takes precedence over external_job.
++    await db.update(issues).set({ assigneeUserId: f.userId }).where(eq(issues.id, f.issueId));
++    const [parentHuman] = await db.select().from(issues).where(eq(issues.id, f.issueId));
++    const humanState = await collectDispositionRepairSourceState(db, { issue: parentHuman });
++    expect(humanState.durablePathReason).toBe("user_owner");
++    await db.update(issues).set({ assigneeUserId: null }).where(eq(issues.id, f.issueId));
++
++    // 5. Unrelated real blocker stays intact and takes precedence over external_job.
++    const blockerId = randomUUID();
++    await db.insert(issues).values({
++      id: blockerId,
++      companyId: f.companyId,
++      title: "Real blocker",
++      status: "in_progress",
++      assigneeAgentId: f.agentId,
++      createdByUserId: f.userId,
++      responsibleUserId: f.userId,
++      priority: "high",
++      identifier: `EX-${Math.floor(Math.random() * 9000 + 1000)}`,
++    });
++    await db.insert(issueRelations).values({
++      companyId: f.companyId,
++      issueId: blockerId,
++      relatedIssueId: f.issueId,
++      type: "blocks",
++    });
++    const [parentBlocked] = await db.select().from(issues).where(eq(issues.id, f.issueId));
++    const blockedState = await collectDispositionRepairSourceState(db, { issue: parentBlocked });
++    expect(blockedState.durablePathReason).toBe("blocker");
++    await db.delete(issueRelations).where(eq(issueRelations.issueId, blockerId));
++    await db.update(issues).set({ status: "done" }).where(eq(issues.id, blockerId));
++
++    // 6. Expiry without a callback stops covering the issue so recovery can act.
++    await db
++      .update(externalJobHandoffs)
++      .set({ fallbackCheckAt: past, fallbackDeadlineAt: past })
++      .where(eq(externalJobHandoffs.issueId, f.issueId));
++    await db
++      .update(issues)
++      .set({ monitorNextCheckAt: null, monitorWakeRequestedAt: null })
++      .where(eq(issues.id, f.issueId));
++    const [parentExpired] = await db.select().from(issues).where(eq(issues.id, f.issueId));
++    const expiredState = await collectDispositionRepairSourceState(db, { issue: parentExpired });
++    expect(expiredState.hasDurableWaitingPath).toBe(false);
++    expect(expiredState.durablePathReason).toBeNull();
++    // Running recovery after expiry without a callback requeues/escalates instead of restoring the obsolete blocked child.
++    const expiredSweep = await recovery.reconcileStrandedAssignedIssues({ issueCreatedAtGte: testStart });
++    expect(expiredSweep.issueIds).toContain(f.issueId);
++    expect(expiredSweep.dispositionRepairRequeued).toBeGreaterThanOrEqual(1);
++    expect(expiredSweep.waitingOnReviewResolved).toBe(0);
++    expect(enqueueWakeup).toHaveBeenCalled();
++    expect(
++      enqueueWakeup.mock.calls.some(
++        (call) =>
++          call[0] === f.agentId &&
++          (call[1]?.payload as { issueId?: string } | undefined)?.issueId === f.issueId,
++      ),
++    ).toBe(true);
++    const expiredActions = await db
++      .select()
++      .from(issueRecoveryActions)
++      .where(and(eq(issueRecoveryActions.companyId, f.companyId), eq(issueRecoveryActions.sourceIssueId, f.issueId)));
++    expect(expiredActions.some((a) => a.kind === "deliberate_wait_without_target")).toBe(true);
++    const relsAfterExpiry = await db
++      .select()
++      .from(issueRelations)
++      .where(and(eq(issueRelations.companyId, f.companyId), eq(issueRelations.relatedIssueId, f.issueId)));
++    expect(relsAfterExpiry).toHaveLength(0);
++
++    // 7. Completion wakes once and duplicate callbacks deduplicate cleanly.
++    const fc = await seed("in_progress");
++    const creg = await fc.svc.registerHandoff({
++      companyId: fc.companyId,
++      issueId: fc.issueId,
++      actor: fc.actor,
++      now,
++      body: { jobKey: "single-wake", attempt: "1", externalRef: { buildId: "477" }, fallbackDelaySec: 3600, fallbackDeadlineSec: 7200 },
++    });
++    const first = await fc.svc.completeByCallback({
++      handoffId: creg.handoff.id,
++      bearerToken: creg.callbackToken!,
++      body: { outcome: "succeeded", receipt: { status: "passed" } },
++    });
++    const dup = await fc.svc.completeByCallback({
++      handoffId: creg.handoff.id,
++      bearerToken: creg.callbackToken!,
++      body: { outcome: "succeeded", receipt: { status: "passed" } },
++    });
++    expect(first.deduplicated).toBe(false);
++    expect(first.woken).toBe(true);
++    expect(dup.deduplicated).toBe(true);
++    expect(dup.woken).toBe(false);
++    const wakes = await db
++      .select()
++      .from(agentWakeupRequests)
++      .where(and(eq(agentWakeupRequests.companyId, fc.companyId), eq(agentWakeupRequests.reason, "external_job_completed")));
++    expect(wakes).toHaveLength(1);
++  });
 +});
 diff --git a/server/src/app.ts b/server/src/app.ts
 index 730c52c..d1ea44d 100644
@@ -1080,10 +1301,10 @@ index 0000000..1ffb732
 +}
 diff --git a/server/src/services/external-job-handoffs.ts b/server/src/services/external-job-handoffs.ts
 new file mode 100644
-index 0000000..8bf30c7
+index 0000000..1f1487a
 --- /dev/null
 +++ b/server/src/services/external-job-handoffs.ts
-@@ -0,0 +1,766 @@
+@@ -0,0 +1,768 @@
 +import { and, asc, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 +import {
 +  agents,
@@ -1166,9 +1387,11 @@ index 0000000..8bf30c7
 +          eq(externalJobHandoffs.status, "pending"),
 +        ),
 +      );
++    // Ignore past fallback timestamps so an already-fired check on one pending
++    // job cannot mask a future bounded fallback on another or re-arm a past monitor.
 +    const earliest = pending
 +      .map((r) => r.fallbackCheckAt)
-+      .filter((d): d is Date => d instanceof Date)
++      .filter((d): d is Date => d instanceof Date && d.getTime() > now.getTime())
 +      .sort((a, b) => a.getTime() - b.getTime())[0] ?? null;
 +
 +    const [issue] = await tx
@@ -2030,3 +2253,203 @@ index 3f39f84..437ad6a 100644
              manualTrigger: input.activitySource === "manual",
            },
          });
+diff --git a/server/src/services/recovery/disposition-repair.ts b/server/src/services/recovery/disposition-repair.ts
+index ed315f1..5352a17 100644
+--- a/server/src/services/recovery/disposition-repair.ts
++++ b/server/src/services/recovery/disposition-repair.ts
+@@ -4,6 +4,7 @@ import type { Db } from "@paperclipai/db";
+ import {
+   agentWakeupRequests,
+   approvals,
++  externalJobHandoffs,
+   heartbeatRuns,
+   issueApprovals,
+   issueRelations,
+@@ -35,7 +36,15 @@ export type DispositionRepairSourceState = {
+   dependencyIssueIds: string[];
+   hasActiveExecutionPath: boolean;
+   hasDurableWaitingPath: boolean;
+-  durablePathReason: string | null;
++  durablePathReason:
++    | "user_owner"
++    | "blocker"
++    | "monitor"
++    | "external_job"
++    | "execution_stage"
++    | "interaction"
++    | "approval"
++    | null;
+ };
+ 
+ function stableJson(value: unknown): string {
+@@ -84,7 +93,7 @@ export async function collectDispositionRepairSourceState(
+   },
+ ): Promise<DispositionRepairSourceState> {
+   const issue = input.issue;
+-  const [blockers, children, interactions, linkedApprovals, workProducts, activeRuns, queuedWakes] =
++  const [blockers, children, interactions, linkedApprovals, workProducts, pendingExternalJobs, activeRuns, queuedWakes] =
+     await Promise.all([
+       db
+         .select({ id: issues.id, status: issues.status, assigneeAgentId: issues.assigneeAgentId })
+@@ -162,6 +171,23 @@ export async function collectDispositionRepairSourceState(
+             eq(issueWorkProducts.issueId, issue.id),
+           ),
+         ),
++      db
++        .select({
++          id: externalJobHandoffs.id,
++          jobKey: externalJobHandoffs.jobKey,
++          attempt: externalJobHandoffs.attempt,
++          fallbackCheckAt: externalJobHandoffs.fallbackCheckAt,
++          fallbackDeadlineAt: externalJobHandoffs.fallbackDeadlineAt,
++          updatedAt: externalJobHandoffs.updatedAt,
++        })
++        .from(externalJobHandoffs)
++        .where(
++          and(
++            eq(externalJobHandoffs.companyId, issue.companyId),
++            eq(externalJobHandoffs.issueId, issue.id),
++            eq(externalJobHandoffs.status, "pending"),
++          ),
++        ),
+       db
+         .select({ id: heartbeatRuns.id, agentId: heartbeatRuns.agentId, status: heartbeatRuns.status })
+         .from(heartbeatRuns)
+@@ -193,19 +219,30 @@ export async function collectDispositionRepairSourceState(
+   const pendingApproval = linkedApprovals.some((row) =>
+     row.status === "pending" || row.status === "revision_requested",
+   );
+-  const durablePathReason = issue.assigneeUserId
++  const nowMs = Date.now();
++  // Pending jobs stay covered past fallbackCheckAt until fallbackDeadlineAt (or
++  // indefinitely when fallbackDeadlineAt is null) so a long-running job whose
++  // fallback monitor already fired does not draw spurious disposition-repair
++  // wakes before its deadline. Dropping the deadline gate either wedges expired
++  // jobs forever or wakes owners in a loop after the first fallback check.
++  const activePendingExternalJobs = pendingExternalJobs.filter(
++    (row) => row.fallbackDeadlineAt === null || row.fallbackDeadlineAt.getTime() > nowMs,
++  );
++  const durablePathReason: DispositionRepairSourceState["durablePathReason"] = issue.assigneeUserId
+     ? "user_owner"
+     : blockers.length > 0
+       ? "blocker"
+-      : issue.monitorNextCheckAt && issue.monitorNextCheckAt.getTime() > Date.now()
++      : issue.monitorNextCheckAt && issue.monitorNextCheckAt.getTime() > nowMs
+         ? "monitor"
+-        : pendingExecutionState?.status === "pending"
+-          ? "execution_stage"
+-          : pendingInteraction
+-            ? "interaction"
+-            : pendingApproval
+-              ? "approval"
+-              : null;
++        : activePendingExternalJobs.length > 0
++          ? "external_job"
++          : pendingExecutionState?.status === "pending"
++            ? "execution_stage"
++            : pendingInteraction
++              ? "interaction"
++              : pendingApproval
++                ? "approval"
++                : null;
+ 
+   const durableState = {
+     source: {
+@@ -227,6 +264,19 @@ export async function collectDispositionRepairSourceState(
+     workProducts: workProducts
+       .map((row) => ({ ...row, updatedAt: row.updatedAt.toISOString() }))
+       .sort((a, b) => a.id.localeCompare(b.id)),
++    externalJobs: pendingExternalJobs
++      .map((row) => ({
++        id: row.id,
++        jobKey: row.jobKey,
++        attempt: row.attempt,
++        fallbackCheckAt: row.fallbackCheckAt?.toISOString() ?? null,
++        fallbackDeadlineAt: row.fallbackDeadlineAt?.toISOString() ?? null,
++        updatedAt: row.updatedAt.toISOString(),
++        // Hash derived expiry so crossing fallbackDeadlineAt changes the
++        // fingerprint and resets stale disposition-repair state automatically.
++        expired: row.fallbackDeadlineAt !== null && row.fallbackDeadlineAt.getTime() <= nowMs,
++      }))
++      .sort((a, b) => a.id.localeCompare(b.id)),
+   };
+   const digest = createHash("sha256").update(stableJson(durableState)).digest("hex");
+ 
+diff --git a/server/src/services/recovery/service.ts b/server/src/services/recovery/service.ts
+index 9293c3c..00c4b6b 100644
+--- a/server/src/services/recovery/service.ts
++++ b/server/src/services/recovery/service.ts
+@@ -2965,7 +2965,11 @@ export function recoveryService(
+       );
+   }
+ 
+-  async function healthyOpenChildIssues(issue: typeof issues.$inferSelect, sameWorkspaceOnly = false) {
++  async function healthyOpenChildIssues(
++    issue: typeof issues.$inferSelect,
++    sameWorkspaceOnly = false,
++    excludeBlocked = false,
++  ) {
+     if (sameWorkspaceOnly && !issue.projectWorkspaceId) return [];
+     const childCandidates = await db
+       .select()
+@@ -2976,7 +2980,7 @@ export function recoveryService(
+           eq(issues.parentId, issue.id),
+           ...(sameWorkspaceOnly ? [eq(issues.projectWorkspaceId, issue.projectWorkspaceId!)] : []),
+           visibleIssueCondition(),
+-          notInArray(issues.status, ["done", "cancelled"]),
++          notInArray(issues.status, excludeBlocked ? ["done", "cancelled", "blocked"] : ["done", "cancelled"]),
+         ),
+       );
+     const openChildren = [] as Array<{ id: string; identifier: string | null }>;
+@@ -2997,9 +3001,18 @@ export function recoveryService(
+   async function resolveContinuationWaitingOnReview(
+     issue: typeof issues.$inferSelect,
+   ) {
++    // Do not convert an active external-job wait, human hold, or monitor wait
++    // into a child-dependency block.
++    const sourceState = await collectDispositionRepairSourceState(db, { issue });
++    if (sourceState.hasDurableWaitingPath) return null;
+     const [existingBlockers, openChildren] = await Promise.all([
+       existingUnresolvedBlockerIssues(issue.companyId, issue.id),
+-      openChildIssues(issue),
++      // Exclude blocked children here unless already linked via explicit
++      // issue_relations (existingBlockers): reverting this causes recovery to
++      // re-attach superseded blocked children that the owner removed from
++      // blockedByIssueIds. Trade-off: legitimately blocked children without an
++      // explicit blocks relation are not auto-attached.
++      healthyOpenChildIssues(issue, false, true),
+     ]);
+     const blockedByIssueIds = [
+       ...new Set([
+@@ -3874,15 +3887,6 @@ export function recoveryService(
+         ? legacyDispositionEpisode(latestRun) : undefined
+     );
+     const maxAttempts = episode?.maxAttempts ?? DISPOSITION_REPAIR_MAX_ATTEMPTS;
+-    const dependencyWait = episode ? null : await resolveContinuationWaitingOnReview(current);
+-    if (dependencyWait) {
+-      await resolveDispositionRepairActionAsCovered(
+-        current,
+-        "dependency_wait_created",
+-      );
+-      return "covered";
+-    }
+-
+     const state = await collectDispositionRepairSourceState(db, {
+       issue: current,
+     });
+@@ -3901,6 +3905,15 @@ export function recoveryService(
+       return "covered";
+     }
+ 
++    const dependencyWait = episode ? null : await resolveContinuationWaitingOnReview(current);
++    if (dependencyWait) {
++      await resolveDispositionRepairActionAsCovered(
++        current,
++        "dependency_wait_created",
++      );
++      return "covered";
++    }
++
+     const ownerAgentId = current.assigneeAgentId;
+     const ownerAgent = ownerAgentId ? await getAgent(ownerAgentId) : null;
+     const ownerInvokable =
