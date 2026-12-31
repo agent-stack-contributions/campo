@@ -33,6 +33,7 @@ class CheckResult:  # pylint: disable=too-many-instance-attributes
     detail: str
     fix: str = ""
     skipped: bool = False
+    warning: bool = False
 
 
 REUSE_RULES = (

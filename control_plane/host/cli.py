@@ -56,6 +56,7 @@ from control_plane.host.paperclip_tools import (
 )
 from control_plane.host.render import host_network_name, pinned_images, render_all
 from control_plane.host.scorecard import doctor_scorecard
+from control_plane.host.storage import doctor_storage
 from control_plane.host.zulip_health import (
     doctor_zulip_profiles,
     resolve_doctor_origin,
@@ -214,11 +215,7 @@ def run_doctor(config: HostConfig) -> list[CheckResult]:
                     else "Create the 0600 delivery env file with Paperclip and Git host tokens.",
                 )
             )
-        routing_path = (
-            config.delivery.routing_file
-            if config.delivery.routing_file is not None
-            else default_routing_path(config)
-        )
+        routing_path = config.delivery.routing_file or default_routing_path(config)
         rt_ok = routing_path.is_file()
         results.append(
             CheckResult(
@@ -248,6 +245,7 @@ def run_doctor(config: HostConfig) -> list[CheckResult]:
     results.extend(doctor_scorecard(config))
     results.extend(doctor_internal_tls(config))
     results.extend(doctor_hiring(config))
+    results.extend(doctor_storage(config))
     return results
 
 
