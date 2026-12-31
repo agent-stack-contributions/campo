@@ -103,6 +103,9 @@ def _reporting_rule(reporting: str) -> str:
             "- A finished child with no question needs no acknowledgement. "
             f"Write on this queue only when you make or change a decision: {choice} "
             f"{comparison} "
+            # Paperclip wake delivery is unchanged here (docs/configuration.md);
+            # this mode adjusts instructions only. Check Paperclip's turn-comment
+            # requirement before removing this fallback line.
             "If Paperclip requires a comment on an assignment or review turn "
             "with no decision, leave one short line."
         )
@@ -121,7 +124,10 @@ def _reporting_rule(reporting: str) -> str:
 def describe(slug: str, spec: Mapping[str, Any]) -> str:
     """The standing-queue body: outcome, window, sources and decision rules."""
     sources = ", ".join(SOURCE_LABELS[source] for source in spec["sources"])
-    reporting = spec.get("reporting", "per_child")
+    # Fall back to "per_child" for unrecognized values (e.g. from a newer CLI)
+    # so describe() and _reporting_rule() never render contradictory rules.
+    raw_reporting = spec.get("reporting", "per_child")
+    reporting = raw_reporting if raw_reporting in REPORTING_MODES else "per_child"
     lines = [
         marker_for(slug),
         "",
@@ -150,6 +156,9 @@ def describe(slug: str, spec: Mapping[str, Any]) -> str:
         "Schedule a new one-time monitor check only for a known event, "
         "never on a fixed cadence.",
     ]
+    # Reporting changes queue instructions rather than Paperclip wake rules
+    # (see docs/configuration.md). Re-check the issue_child_blocked wake
+    # exception in Paperclip before altering the blocker instruction below.
     if reporting != "per_child":
         lines.extend(
             [

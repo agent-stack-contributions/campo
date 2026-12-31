@@ -75,6 +75,7 @@ def test_reporting_change_only_updates_description(mode: str, status: str) -> No
     if status == "blocked":
         queue.update(status=status, blockedByIssueIds=["hold"])
         queue.setdefault("executionPolicy", {}).pop("monitor", None)
+    assert queue["status"] == status
     pc.issues["child"] = {"id": "child", "parentId": queue["id"], "status": "done"}
     expected = deepcopy(pc.issues)
     updated = missions.parse({"missions": spec(reporting=mode)})["missions"]
@@ -88,3 +89,10 @@ def test_reporting_change_only_updates_description(mode: str, status: str) -> No
         assert [c for c in pc.calls if c[0] != "GET"] == [
             ("PATCH", "/api/issues/" + queue["id"])
         ]
+
+
+def test_unknown_reporting_mode_falls_back_consistently_to_per_child() -> None:
+    entry = _entry()
+    entry["reporting"] = "future_mode"
+    expected = (Path(__file__).parent / "fixtures/mission_per_child.txt").read_bytes()
+    assert missions.describe("reporting", entry).encode() == expected

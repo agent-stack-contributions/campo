@@ -113,6 +113,9 @@ def _parse_one(slug: str, value: Any) -> dict[str, Any]:
     # mission neither jumps nor trails other standing work.
     priority = item.get("priority", "medium")
     _choice(priority, PRIORITIES, f"{label}.priority")
+    # Default reporting="per_child" preserves existing queue text byte-identically
+    # on upgrade and matches older guests that ignore this key. Changing the default
+    # requires updating tests/fixtures/mission_per_child.txt and docs/configuration.md.
     reporting = item.get("reporting", "per_child")
     _choice(reporting, REPORTING_MODES, f"{label}.reporting")
     materiality = item.get("materiality", "")
