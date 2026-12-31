@@ -329,9 +329,10 @@ def test_unpublished_branch_other_than_head_is_kept(tmp_path):
     checkout = make(tmp_path, "pr-23")
     git(checkout, "init", "-q")
     head = commit(checkout, "a.txt", "one\n", "one")
+    initial_branch = git_out(checkout, "branch", "--show-current")
     git(checkout, "checkout", "-qb", "side")
     commit(checkout, "b.txt", "side\n", "side")
-    git(checkout, "checkout", "-q", "master")
+    git(checkout, "checkout", "-q", initial_branch)
     outcomes = scratch.sweep(
         tmp_path, fetch=merged_fetch(23, head), slug=SLUG, apply=True
     )
