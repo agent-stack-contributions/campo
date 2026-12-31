@@ -68,6 +68,10 @@ def test_strict_markers_is_enabled():
     assert "--strict-markers" in pytest_options()["addopts"]
 
 
+def test_passing_tmp_paths_are_not_retained():
+    assert pytest_options().get("tmp_path_retention_policy") == "failed"
+
+
 def test_the_tier_contract_markers_are_registered():
     assert CONTRACT_MARKERS <= registered_markers()
 

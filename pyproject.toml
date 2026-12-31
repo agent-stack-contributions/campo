@@ -54,6 +54,10 @@ max-module-lines = 500
 # Capability markers gate a test on the host it runs on instead of failing
 # everywhere. See tests/conftest.py for the probes and for CAMPO_REQUIRE.
 addopts = "--strict-markers"
+# Drop passing tests' tmp_path directories immediately: the offline check
+# container mounts /tmp as a 1 GiB tmpfs, and keeping every passing test's
+# directory across 5,000+ tests hits ENOSPC while writing artifacts/pytest.xml.
+tmp_path_retention_policy = "failed"
 markers = [
     "requires_docker: needs a reachable Docker daemon",
     "requires_kvm: needs /dev/kvm for hardware-accelerated virtual machines",
