@@ -69,13 +69,8 @@ def test_one_release_per_held_run() -> None:
     run = failed_run()
     desk = RecoveryDesk(held_issue(run["id"]), [run])
     assert reconcile(desk, [run]) == {"recovery:issue-1": "released:mixed"}
-    desk.issue.update(held_issue(run["id"]))
-    assert reconcile(desk, [run]) == {"recovery:issue-1": "already-restored"}
-    assert (
-        len([row for row in desk.comments if "campo:limit-recovery" in row["body"]])
-        == 1
-    )
-    assert len([row for row in desk.writes if row[0] == "resolve"]) == 1
+    assert reconcile(desk, [run]) == {"recovery:issue-1": "no-hold"}
+    assert [name for name, _, _ in desk.writes] == ["comment", "resolve"]
 
 
 def test_a_reheld_task_waits_for_a_later_reset() -> None:
@@ -180,22 +175,3 @@ def test_a_comment_failure_prevents_resolution() -> None:
     assert reconcile(desk, [run]) == {"recovery:issue-1": "held:comment-failed"}
     assert not [row for row in desk.writes if row[0] == "resolve"]
     assert desk.issue["activeRecoveryAction"] is not None
-
-
-def test_a_resume_failure_still_leaves_the_release_comment() -> None:
-    class ResumeFailureDesk(RecoveryDesk):
-        def __call__(
-            self, path: str, body: Any = None, method: str | None = None
-        ) -> Any:
-            if path.endswith("/comments") and body is not None and body.get("resume"):
-                raise ClientError("POST", path, 500)
-            return super().__call__(path, body, method)
-
-    run = failed_run()
-    desk = ResumeFailureDesk(held_issue(run["id"]), [run])
-    assert reconcile(desk, [run]) == {"recovery:issue-1": "released:resume-failed"}
-    assert (
-        len([row for row in desk.comments if "campo:limit-recovery" in row["body"]])
-        == 1
-    )
-    assert desk.issue["activeRecoveryAction"] is None

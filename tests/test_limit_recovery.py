@@ -90,17 +90,13 @@ class RecoveryDesk:
 
     def __call__(self, path: str, body: Any = None, method: str | None = None) -> Any:
         if path.endswith("/execution"):
+            # The pinned route returns the held or newest run, not issue fields.
+            newest = max(self.runs, key=lambda run: run["createdAt"])
             return {
-                key: self.issue.get(key)
-                for key in (
-                    "activeRecoveryAction",
-                    "executionBlocker",
-                    "activeRun",
-                    "executionRunId",
-                    "assigneeAgentId",
-                    "assigneeUserId",
-                    "status",
-                )
+                "runId": self.issue["executionRunId"] or newest["id"],
+                "agentId": newest["agentId"],
+                "recoveryAction": self.issue["activeRecoveryAction"],
+                "execution": {},
             }
         if path.endswith("/recovery-actions") and method is None:
             return {"active": self.issue.get("activeRecoveryAction")}
@@ -112,17 +108,11 @@ class RecoveryDesk:
             self.issue["executionBlocker"] = None
             self.issue["executionRunId"] = None
             self.issue["status"] = body["sourceIssueStatus"]
-            return {}
-        if (
-            path.startswith(f"/api/issues/{self.issue['id']}/comments/")
-            and method == "DELETE"
-        ):
-            comment_id = path.rsplit("/", 1)[-1]
-            self.comments = [
-                row for row in self.comments if str(row.get("id")) != comment_id
-            ]
-            self.writes.append(("delete_comment", self.issue["id"], comment_id))
-            return {}
+            evidence = {
+                "executionReconciliation": body["executionReconciliation"],
+                "continuationDelivery": "pending",
+            }
+            return {"recoveryAction": {"id": body["actionId"], "evidence": evidence}}
         if path.endswith("/comments"):
             if body is None:
                 return self.comments
@@ -159,12 +149,11 @@ def test_recovery_releases_only_the_latest_limit_run_as_mixed() -> None:
     assert reconciliation["actionOutcome"] != "completed"
     assert issue["status"] == "todo"
     assert issue["activeRecoveryAction"] is None
-    assert len(desk.comments) == 2
+    # Paperclip wakes the agent from the stored outcome; Campo must not wake it too.
+    assert len(desk.comments) == 1
     assert desk.comments[0]["resume"] is False
-    assert desk.comments[1]["resume"] is True
     assert run["id"] in desk.comments[0]["body"]
     assert "already pushed" in desk.comments[0]["body"]
-    assert "campo:limit-recovery" not in desk.comments[1]["body"]
 
 
 def test_a_newer_run_leaves_the_old_limit_hold_untouched() -> None:
@@ -205,7 +194,7 @@ def test_board_denial_leaves_the_hold_intact() -> None:
     )
     assert result == {"recovery:issue-1": "held:board-only"}
     assert issue["activeRecoveryAction"] is not None
-    assert not desk.comments
+    assert len(desk.comments) == 1
 
 
 def test_execution_blocker_only_hold_is_resolved_with_its_action_id() -> None:
@@ -285,82 +274,37 @@ def test_escalated_owner_decision_is_not_automatically_released() -> None:
     assert issue["activeRecoveryAction"] is not None
 
 
-def test_projected_hold_preserves_router_decision_and_writes() -> None:
-    class PinnedDesk(RecoveryDesk):
-        projected = False
-        fallback_reads = 0
+@pytest.mark.parametrize(
+    ("run_id", "outcome"),
+    [("run-limit", "held:settled-by-paperclip"), ("other-run", "held:other-blocker")],
+)
+def test_a_settled_no_replay_decision_stays_with_the_owner(
+    run_id: str, outcome: str
+) -> None:
+    issue = held_issue()
+    issue["activeRecoveryAction"] = None
+    issue["executionBlocker"] = {
+        "cause": recovery.CAUSE,
+        "recoveryActionId": "action-1",
+        "runId": run_id,
+    }
+    desk = RecoveryDesk(issue, [failed_run()])
+    result = recovery.reconcile_limits(
+        desk, desk.runs, [ready_agent()], NOW, reconciler=desk
+    )
+    assert result == {"recovery:issue-1": outcome}
+    assert desk.writes == []
 
-        def __call__(
-            self, path: str, body: Any = None, method: str | None = None
-        ) -> Any:
-            if path.endswith("/execution"):
-                return {
-                    "runId": "run-limit",
-                    "agentId": "agent-a",
-                    "recoveryAction": None,
-                    "execution": {},
-                }
-            if path.endswith("/recovery-actions"):
-                self.fallback_reads += 1
-                hold = {
-                    "id": "action-1",
-                    "cause": recovery.CAUSE,
-                    "status": "active",
-                    "evidence": {"runId": run_id},
-                    "executionBlockerOnly": True,
-                }
-                return (
-                    {"active": hold, "actions": [hold]}
-                    if self.projected
-                    else {"active": None, "actions": []}
-                )
-            if path.endswith("/recovery-actions/resolve"):
-                # The row behind the blocker is already resolved.
-                self.writes.append(("resolve", self.issue["id"], body))
-                raise ClientError("POST", path, 404)
-            return super().__call__(path, body, method)
 
-    for run_id in ("run-limit", "other-run"):
-        outcomes = []
-        for projected in (False, True):
-            issue = held_issue()
-            issue["activeRecoveryAction"] = None
-            issue["executionBlocker"] = {
-                "cause": recovery.CAUSE,
-                "recoveryActionId": "action-1",
-                "runId": run_id,
-            }
-            desk = PinnedDesk(issue, [failed_run()])
-            desk.projected = projected
-            result = recovery.reconcile_limits(
-                desk, desk.runs, [ready_agent()], NOW, reconciler=desk
-            )
-            outcomes.append((result, desk.writes))
-        assert outcomes[0] == outcomes[1]
-        if run_id == "run-limit":
-            assert outcomes[0][0] == {"recovery:issue-1": "held:resolve-failed"}
-            assert [op for op, _, _ in outcomes[0][1]] == [
-                "comment",
-                "resolve",
-                "delete_comment",
-            ]
-        else:
-            assert outcomes[0] == ({"recovery:issue-1": "held:other-blocker"}, [])
-
-    run_id = "run-limit"
-    for projected in (False, True):
-        issue = held_issue()
-        issue.pop("activeRecoveryAction")
-        issue.pop("executionBlocker", None)
-        desk = PinnedDesk(issue, [failed_run()])
-        desk.projected = projected
-        result = recovery.reconcile_limits(
-            desk, desk.runs, [ready_agent()], NOW, reconciler=desk
-        )
-        assert desk.fallback_reads == 1
-        assert desk.writes == []
-        assert result == {"recovery:issue-1": "held:other-blocker"}
-        assert recovery._hold_clear({"id": "issue-1"}, desk, run_id) is not projected
+def test_a_projected_hold_is_never_a_resolution_target() -> None:
+    issue = held_issue()
+    issue["activeRecoveryAction"]["executionBlockerOnly"] = True
+    desk = RecoveryDesk(issue, [failed_run()])
+    result = recovery.reconcile_limits(
+        desk, desk.runs, [ready_agent()], NOW, reconciler=desk
+    )
+    assert result == {"recovery:issue-1": "held:other-blocker"}
+    assert desk.writes == []
 
 
 def test_recovery_config_defaults_and_off_switch(tmp_path):

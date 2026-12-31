@@ -5,9 +5,31 @@ upstream recovery list looks for active or escalated records and keeps only work
 repairs in its history. Campo also checks the issue's execution blocker when no stored
 action is active. `GET /api/issues/:id/recovery-actions` then shows an action-backed
 hold in `active` with `executionBlockerOnly: true` and `evidence.runId`. This is a
-read-only view, not permission to retry. The limit router uses this projected hold to
-block resume while ignoring it as a stored resolution target. Workspace repair history
-keeps its original evidence.
+read-only view, not permission to retry. Workspace repair history keeps its original
+evidence.
+
+## Provider-limit holds
+
+After a provider limit resets, the router can release the hold that the stopped run left
+behind. It reads the issue and its execution separately, and releases only when both
+name the same run and show the same recovery action, with the same cause and status. If
+a reply is missing, malformed or contradictory, the hold stays and the next pass checks
+again.
+
+Before a release, the router writes one comment that names the stopped run. The comment
+stays even when the release fails, so a retry does not add another. When the reply to a
+release is lost, the router reports `unknown:resolve-reply-lost`. The next pass reads
+the hold again and repeats the release only if the hold is still there. When a reply
+does not confirm the action, run and outcome that the router sent, it reports
+`unknown:release-unconfirmed`.
+
+Paperclip wakes the agent from the stored release. The router sends no resume request.
+
+`held:settled-by-paperclip` means that Paperclip has already closed the recovery action
+and forbids a retry. The router leaves that hold for the owner, who can record what the
+stopped run did.
+
+## Errors and reviews
 
 If `POST /api/agents/:id/resume` returns `status: error`, follow `nextAction`: the board
 should inspect the failure and use `POST /api/agents/:id/clear-error`. Resuming does not
