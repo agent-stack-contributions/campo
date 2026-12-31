@@ -1,5 +1,14 @@
 {
   "owner_login": "henss",
+  "merge_paths": [
+    "README.md",
+    "docs/*.md",
+    "docs/*.png",
+    "docs/*.jpg",
+    "docs/*.jpeg",
+    "docs/*.gif",
+    "docs/*.webp"
+  ],
   "owner_review_paths": [
     ".github/*",
     "SECURITY.md",
@@ -20,6 +29,8 @@
     ".yamllint",
     "REUSE.toml",
     "docs/quality.md",
+    "docs/vision.md",
+    "docs/architecture.md",
     ".*",
     "*/.*",
     "ruff.toml",

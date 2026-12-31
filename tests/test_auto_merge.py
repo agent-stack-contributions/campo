@@ -122,13 +122,18 @@ def test_schema_rejects_unreviewed_commands_in_merge_job():
 
 
 @pytest.mark.parametrize(
-    ("event", "source"),
-    [("pull_request", FORK), ("pull_request_review", BASE)],
+    ("event", "source", "head_repo"),
+    [
+        ("pull_request", BASE, BASE),
+        ("pull_request_review", BASE, BASE),
+        ("pull_request", FORK, FORK),
+        ("pull_request_review", BASE, FORK),
+    ],
 )
 def test_auto_merge_requests_only_the_current_ready_pr(
-    tmp_path, monkeypatch, event, source
+    tmp_path, monkeypatch, event, source, head_repo
 ):
-    head = {"sha": HEAD, "ref": BRANCH, "repo": {"full_name": FORK}}
+    head = {"sha": HEAD, "ref": BRANCH, "repo": {"full_name": head_repo}}
     eligible = {"draft": False, "auto_merge": None, "head": head}
     pulls = [
         eligible | {"number": 41},
@@ -170,9 +175,10 @@ def test_auto_merge_requests_only_the_current_ready_pr(
         ["/bin/bash", "-c", step["run"]], cwd=tmp_path, check=True, timeout=10
     )
 
-    assert (tmp_path / "calls.txt").read_text().splitlines() == [
-        f"pr merge 41 --repo {BASE} --merge --auto --match-head-commit {HEAD}"
-    ]
+    calls = tmp_path / "calls.txt"
+    requested = calls.read_text().splitlines() if calls.exists() else []
+    expected = f"pr merge 41 --repo {BASE} --merge --auto --match-head-commit {HEAD}"
+    assert requested == ([expected] if head_repo == BASE else [])
 
 
 def test_close_linked_issues_workflow_stays_metadata_only():

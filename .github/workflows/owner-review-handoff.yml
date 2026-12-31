@@ -68,7 +68,6 @@ jobs:
           head=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["workflow_run"]["head_sha"])' "$GITHUB_EVENT_PATH")
           branch=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["workflow_run"]["head_branch"])' "$GITHUB_EVENT_PATH")
           source=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["workflow_run"]["head_repository"]["full_name"])' "$GITHUB_EVENT_PATH")
-          event=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["workflow_run"]["event"])' "$GITHUB_EVENT_PATH")
 
           # gh api --paginate emits concatenated JSON arrays (one per page), not a
           # single JSON document; raw_decode parses every page, whereas json.load
@@ -78,7 +77,7 @@ jobs:
           import json
           import sys
 
-          head, branch, source, event, repo = sys.argv[1:]
+          head, branch, source, repo = sys.argv[1:]
           text = sys.stdin.read()
           decoder = json.JSONDecoder()
           index = 0
@@ -95,13 +94,14 @@ jobs:
                       and pr["head"]["repo"] is not None
                       and pr["head"]["sha"] == head
                       and pr["head"]["ref"] == branch
-                      and (
-                          pr["head"]["repo"]["full_name"] == source
-                          or (event == "pull_request_review" and source == repo)
-                      )
+                      # Exclude forks from auto-merge: external branches and workflows need
+                      # manual merge review so untrusted changes cannot auto-merge when
+                      # checks pass (see docs/quality.md#approve-once).
+                      and pr["head"]["repo"]["full_name"] == repo
+                      and source == repo
                   ):
                       print(pr["number"])
-          ' "$head" "$branch" "$source" "$event" "$GITHUB_REPOSITORY")
+          ' "$head" "$branch" "$source" "$GITHUB_REPOSITORY")
 
           while IFS= read -r pr; do
             if [[ -n "$pr" ]]; then

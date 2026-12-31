@@ -14,6 +14,9 @@ package*.json @henss
 /.vale/ @henss
 REUSE.toml @henss
 /docs/quality.md @henss
+# AGENTS.md tells agents to follow these two.
+/docs/vision.md @henss
+/docs/architecture.md @henss
 ruff.toml @henss
 mypy.ini @henss
 pylintrc @henss
