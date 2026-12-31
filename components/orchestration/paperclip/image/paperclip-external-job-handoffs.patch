@@ -173,10 +173,10 @@ index 9066815..8a4866e 100644
  export { issuePlanDecompositions } from "./issue_plan_decompositions.js";
 diff --git a/server/src/__tests__/external-job-handoffs.test.ts b/server/src/__tests__/external-job-handoffs.test.ts
 new file mode 100644
-index 0000000..51d5d15
+index 0000000..6af8857
 --- /dev/null
 +++ b/server/src/__tests__/external-job-handoffs.test.ts
-@@ -0,0 +1,727 @@
+@@ -0,0 +1,754 @@
 +import { randomUUID } from "node:crypto";
 +import express, { type NextFunction, type Request, type Response } from "express";
 +import { and, eq } from "drizzle-orm";
@@ -719,6 +719,7 @@ index 0000000..51d5d15
 +
 +    // 1. Pending job whose fallback fired (past fallbackCheckAt, cleared monitor)
 +    // while deadline is still in the future stays covered without waking the owner.
++    const testStart = new Date();
 +    const f = await seed("in_progress");
 +    const reg = await f.svc.registerHandoff({
 +      companyId: f.companyId,
@@ -758,12 +759,18 @@ index 0000000..51d5d15
 +      companyId: f.companyId,
 +      agentId: f.agentId,
 +      invocationSource: "on_demand",
++      runtimeMode: "native",
 +      status: "cancelled",
 +      errorCode: "issue_continuation_waiting_on_review",
 +      contextSnapshot: { issueId: f.issueId },
 +      finishedAt: past,
 +    });
-+    const enqueueWakeup = vi.fn(async () => null);
++    const enqueueWakeup = vi.fn(async (agentId: string, _opts: Record<string, unknown>) => ({
++      id: randomUUID(),
++      companyId: f.companyId,
++      agentId,
++      status: "queued" as const,
++    }));
 +    const recovery = recoveryService(db, { enqueueWakeup });
 +
 +    const [parentBefore] = await db.select().from(issues).where(eq(issues.id, f.issueId));
@@ -771,9 +778,13 @@ index 0000000..51d5d15
 +    expect(coveredState.hasDurableWaitingPath).toBe(true);
 +    expect(coveredState.durablePathReason).toBe("external_job");
 +
-+    const coveredSweep = await recovery.reconcileStrandedAssignedIssues({ companyId: f.companyId });
++    const coveredSweep = await recovery.reconcileStrandedAssignedIssues({ issueCreatedAtGte: testStart });
++    expect(coveredSweep.issueIds).not.toContain(f.issueId);
 +    expect(coveredSweep.dispositionRepairRequeued).toBe(0);
++    expect(coveredSweep.waitingOnReviewResolved).toBe(0);
 +    expect(enqueueWakeup).not.toHaveBeenCalled();
++    const [parentAfterCoveredSweep] = await db.select().from(issues).where(eq(issues.id, f.issueId));
++    expect(parentAfterCoveredSweep.status).toBe("in_progress");
 +
 +    const relsWithJob = await db
 +      .select()
@@ -866,8 +877,24 @@ index 0000000..51d5d15
 +    const expiredState = await collectDispositionRepairSourceState(db, { issue: parentExpired });
 +    expect(expiredState.hasDurableWaitingPath).toBe(false);
 +    expect(expiredState.durablePathReason).toBeNull();
-+    // Running recovery after expiry without a callback recovers instead of restoring the obsolete blocked child.
-+    await recovery.reconcileStrandedAssignedIssues({ companyId: f.companyId });
++    // Running recovery after expiry without a callback requeues/escalates instead of restoring the obsolete blocked child.
++    const expiredSweep = await recovery.reconcileStrandedAssignedIssues({ issueCreatedAtGte: testStart });
++    expect(expiredSweep.issueIds).toContain(f.issueId);
++    expect(expiredSweep.dispositionRepairRequeued).toBeGreaterThanOrEqual(1);
++    expect(expiredSweep.waitingOnReviewResolved).toBe(0);
++    expect(enqueueWakeup).toHaveBeenCalled();
++    expect(
++      enqueueWakeup.mock.calls.some(
++        (call) =>
++          call[0] === f.agentId &&
++          (call[1]?.payload as { issueId?: string } | undefined)?.issueId === f.issueId,
++      ),
++    ).toBe(true);
++    const expiredActions = await db
++      .select()
++      .from(issueRecoveryActions)
++      .where(and(eq(issueRecoveryActions.companyId, f.companyId), eq(issueRecoveryActions.sourceIssueId, f.issueId)));
++    expect(expiredActions.some((a) => a.kind === "deliberate_wait_without_target")).toBe(true);
 +    const relsAfterExpiry = await db
 +      .select()
 +      .from(issueRelations)
@@ -2227,7 +2254,7 @@ index 3f39f84..437ad6a 100644
            },
          });
 diff --git a/server/src/services/recovery/disposition-repair.ts b/server/src/services/recovery/disposition-repair.ts
-index ed315f1..608b01d 100644
+index ed315f1..5352a17 100644
 --- a/server/src/services/recovery/disposition-repair.ts
 +++ b/server/src/services/recovery/disposition-repair.ts
 @@ -4,6 +4,7 @@ import type { Db } from "@paperclipai/db";
@@ -2288,12 +2315,17 @@ index ed315f1..608b01d 100644
        db
          .select({ id: heartbeatRuns.id, agentId: heartbeatRuns.agentId, status: heartbeatRuns.status })
          .from(heartbeatRuns)
-@@ -193,19 +219,25 @@ export async function collectDispositionRepairSourceState(
+@@ -193,19 +219,30 @@ export async function collectDispositionRepairSourceState(
    const pendingApproval = linkedApprovals.some((row) =>
      row.status === "pending" || row.status === "revision_requested",
    );
 -  const durablePathReason = issue.assigneeUserId
 +  const nowMs = Date.now();
++  // Pending jobs stay covered past fallbackCheckAt until fallbackDeadlineAt (or
++  // indefinitely when fallbackDeadlineAt is null) so a long-running job whose
++  // fallback monitor already fired does not draw spurious disposition-repair
++  // wakes before its deadline. Dropping the deadline gate either wedges expired
++  // jobs forever or wakes owners in a loop after the first fallback check.
 +  const activePendingExternalJobs = pendingExternalJobs.filter(
 +    (row) => row.fallbackDeadlineAt === null || row.fallbackDeadlineAt.getTime() > nowMs,
 +  );
@@ -2323,7 +2355,7 @@ index ed315f1..608b01d 100644
  
    const durableState = {
      source: {
-@@ -227,6 +259,17 @@ export async function collectDispositionRepairSourceState(
+@@ -227,6 +264,19 @@ export async function collectDispositionRepairSourceState(
      workProducts: workProducts
        .map((row) => ({ ...row, updatedAt: row.updatedAt.toISOString() }))
        .sort((a, b) => a.id.localeCompare(b.id)),
@@ -2335,6 +2367,8 @@ index ed315f1..608b01d 100644
 +        fallbackCheckAt: row.fallbackCheckAt?.toISOString() ?? null,
 +        fallbackDeadlineAt: row.fallbackDeadlineAt?.toISOString() ?? null,
 +        updatedAt: row.updatedAt.toISOString(),
++        // Hash derived expiry so crossing fallbackDeadlineAt changes the
++        // fingerprint and resets stale disposition-repair state automatically.
 +        expired: row.fallbackDeadlineAt !== null && row.fallbackDeadlineAt.getTime() <= nowMs,
 +      }))
 +      .sort((a, b) => a.id.localeCompare(b.id)),
@@ -2342,7 +2376,7 @@ index ed315f1..608b01d 100644
    const digest = createHash("sha256").update(stableJson(durableState)).digest("hex");
  
 diff --git a/server/src/services/recovery/service.ts b/server/src/services/recovery/service.ts
-index 9293c3c..38e3957 100644
+index 9293c3c..00c4b6b 100644
 --- a/server/src/services/recovery/service.ts
 +++ b/server/src/services/recovery/service.ts
 @@ -2965,7 +2965,11 @@ export function recoveryService(
@@ -2367,7 +2401,7 @@ index 9293c3c..38e3957 100644
          ),
        );
      const openChildren = [] as Array<{ id: string; identifier: string | null }>;
-@@ -2997,9 +3001,13 @@ export function recoveryService(
+@@ -2997,9 +3001,18 @@ export function recoveryService(
    async function resolveContinuationWaitingOnReview(
      issue: typeof issues.$inferSelect,
    ) {
@@ -2378,11 +2412,16 @@ index 9293c3c..38e3957 100644
      const [existingBlockers, openChildren] = await Promise.all([
        existingUnresolvedBlockerIssues(issue.companyId, issue.id),
 -      openChildIssues(issue),
++      // Exclude blocked children here unless already linked via explicit
++      // issue_relations (existingBlockers): reverting this causes recovery to
++      // re-attach superseded blocked children that the owner removed from
++      // blockedByIssueIds. Trade-off: legitimately blocked children without an
++      // explicit blocks relation are not auto-attached.
 +      healthyOpenChildIssues(issue, false, true),
      ]);
      const blockedByIssueIds = [
        ...new Set([
-@@ -3874,15 +3882,6 @@ export function recoveryService(
+@@ -3874,15 +3887,6 @@ export function recoveryService(
          ? legacyDispositionEpisode(latestRun) : undefined
      );
      const maxAttempts = episode?.maxAttempts ?? DISPOSITION_REPAIR_MAX_ATTEMPTS;
@@ -2398,7 +2437,7 @@ index 9293c3c..38e3957 100644
      const state = await collectDispositionRepairSourceState(db, {
        issue: current,
      });
-@@ -3901,6 +3900,15 @@ export function recoveryService(
+@@ -3901,6 +3905,15 @@ export function recoveryService(
        return "covered";
      }
  
