@@ -1,0 +1,104 @@
+# Generic Azure Pipelines step that notifies Paperclip when a job completes.
+# Store PAPERCLIP_CALLBACK_URL (<paperclip-base-url><callbackPath>) and
+# PAPERCLIP_CALLBACK_TOKEN as secret variables so neither appears in argv or logs.
+steps:
+  - bash: |
+      set -euo pipefail
+      python3 - <<'PY'
+      import json
+      import os
+      import sys
+      import time
+      import urllib.error
+      import urllib.parse
+      import urllib.request
+
+      url = os.environ.get("PAPERCLIP_CALLBACK_URL", "").strip()
+      token = os.environ.get("PAPERCLIP_CALLBACK_TOKEN", "").strip()
+
+      # Azure Pipelines leaves undefined variables as literal "$(NAME)" macros.
+      if not url or not token or url.startswith("$(") or token.startswith("$("):
+          print("Skipping Paperclip callback: callback URL or token is unset.")
+          sys.exit(0)
+
+      parsed = urllib.parse.urlparse(url)
+      if parsed.scheme not in ("http", "https") or not parsed.netloc:
+          print("Skipping Paperclip callback: callback URL must use http or https.", file=sys.stderr)
+          sys.exit(1)
+
+      if any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in token):
+          print("Skipping Paperclip callback: callback token contains invalid characters.", file=sys.stderr)
+          sys.exit(1)
+
+      status = os.environ.get("AGENT_JOBSTATUS", "").strip()
+      # SucceededWithIssues indicates a finished run with non-fatal warnings or
+      # partial findings; receipt.jobStatus preserves the exact status. Change this
+      # branch to "failed" if your site treats warnings as job failures.
+      if status in ("Succeeded", "SucceededWithIssues"):
+          outcome = "succeeded"
+      elif status == "Canceled":
+          outcome = "cancelled"
+      else:
+          outcome = "failed"
+
+      payload = json.dumps(
+          {
+              "outcome": outcome,
+              "receipt": {
+                  "buildId": os.environ.get("BUILD_BUILDID", ""),
+                  "buildNumber": os.environ.get("BUILD_BUILDNUMBER", ""),
+                  "definitionName": os.environ.get("BUILD_DEFINITIONNAME", ""),
+                  "sourceVersion": os.environ.get("BUILD_SOURCEVERSION", ""),
+                  "jobStatus": status,
+              },
+          }
+      ).encode("utf-8")
+
+      # 1 initial attempt + 3 retries with 2s delay and 30s timeout absorbs brief
+      # proxy or server restarts (~2 min worst case) without holding a shared agent.
+      # Setting MAX_ATTEMPTS to 1 drops callbacks on any transient network blip.
+      max_attempts = 4
+      retry_delay_sec = 2
+      timeout_sec = 30
+
+      for attempt in range(1, max_attempts + 1):
+          req = urllib.request.Request(
+              url,
+              data=payload,
+              headers={
+                  "Content-Type": "application/json",
+                  "Authorization": f"Bearer {token}",
+              },
+              method="POST",
+          )
+          try:
+              with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+                  if 200 <= resp.status < 300:
+                      print(f"Paperclip callback delivered (HTTP {resp.status}).")
+                      sys.exit(0)
+                  print(f"Paperclip callback returned HTTP {resp.status} (attempt {attempt}/{max_attempts}).", file=sys.stderr)
+          except urllib.error.HTTPError as err:
+              print(f"Paperclip callback HTTP error {err.code} (attempt {attempt}/{max_attempts}).", file=sys.stderr)
+              if err.code not in (429,) and err.code < 500:
+                  sys.exit(1)
+          except urllib.error.URLError as err:
+              print(f"Paperclip callback transport error {type(err.reason).__name__} (attempt {attempt}/{max_attempts}).", file=sys.stderr)
+          if attempt < max_attempts:
+              time.sleep(retry_delay_sec)
+
+      sys.exit(1)
+      PY
+    displayName: Notify Paperclip on job completion
+    condition: always()
+    # Keep continueOnError true so a callback outage never fails a passing build;
+    # Paperclip's fallback timer (fallbackDelaySec) still collects the result.
+    # Remove continueOnError only if you want callback failures to fail the build.
+    continueOnError: true
+    env:
+      AGENT_JOBSTATUS: $(Agent.JobStatus)
+      BUILD_BUILDID: $(Build.BuildId)
+      BUILD_BUILDNUMBER: $(Build.BuildNumber)
+      BUILD_DEFINITIONNAME: $(Build.DefinitionName)
+      BUILD_SOURCEVERSION: $(Build.SourceVersion)
+      PAPERCLIP_CALLBACK_URL: $(PAPERCLIP_CALLBACK_URL)
+      PAPERCLIP_CALLBACK_TOKEN: $(PAPERCLIP_CALLBACK_TOKEN)

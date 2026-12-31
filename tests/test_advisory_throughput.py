@@ -243,6 +243,9 @@ def test_collected_history_before_newest_page(monkeypatch, paged):
             "idle_minutes",
             "idle_intervals",
             "monitor_wakes",
+            "external_job_wakes",
+            "changed_monitor_results",
+            "unchanged_monitor_polls",
             "retries",
         ):
             assert row[key] is None
@@ -304,3 +307,191 @@ def test_run_keeps_context_snapshot_wake_reason_when_top_level_is_empty():
         }
     )
     assert explicit_top["wakeReason"] == "manual"
+
+
+def test_monitor_polls_extraction_and_window_counts():
+    from control_plane.advisory import paperclip_evidence
+
+    activity = [
+        {
+            "id": "a-dup",
+            "action": "issue.monitor_poll_recorded",
+            "createdAt": "2026-01-21T09:10:00Z",
+            "details": {"changed": False},
+        },
+        {
+            "id": "a-dup",
+            "action": "issue.monitor_poll_recorded",
+            "createdAt": "2026-01-21T09:10:00Z",
+            "details": {"changed": False},
+        },
+        {
+            "id": "a-2",
+            "action": "issue.external_job_completed",
+            "createdAt": "2026-01-21T09:20:00Z",
+            "details": {"changed": True},
+        },
+        {
+            "id": "a-late",
+            "action": "issue.monitor_poll_recorded",
+            "createdAt": END,
+            "details": {"changed": False},
+        },
+        {
+            "id": "a-bad",
+            "action": "issue.monitor_poll_recorded",
+            "createdAt": "2026-01-21T09:25:00Z",
+            "details": {"changed": "yes"},
+        },
+    ]
+    polls = paperclip_evidence.monitor_polls(activity)
+    assert polls == [
+        {
+            "at": "2026-01-21T09:10:00Z",
+            "changed": False,
+            "action": "issue.monitor_poll_recorded",
+        },
+        {
+            "at": "2026-01-21T09:20:00Z",
+            "changed": True,
+            "action": "issue.external_job_completed",
+        },
+        {
+            "at": END,
+            "changed": False,
+            "action": "issue.monitor_poll_recorded",
+        },
+    ]
+    item = bundle("w1")
+    item["monitorPolls"] = polls
+    item["runs"].append(
+        collect._run(
+            {
+                "agentId": "w1",
+                "status": "succeeded",
+                "startedAt": "2026-01-21T09:20:00Z",
+                "finishedAt": "2026-01-21T09:22:00Z",
+                "contextSnapshot": {"wakeReason": "external_job_completed"},
+            }
+        )
+    )
+    row = teams(item)[0]
+    assert row["external_job_wakes"] == 1
+    assert row["changed_monitor_results"] == 1
+    assert row["unchanged_monitor_polls"] == 1
+    rendered = throughput.render(
+        throughput.report(
+            [item], datetime.fromisoformat(START), datetime.fromisoformat(END)
+        )
+    )
+    assert "1 external job wakes (1 changed, 1 unchanged)" in rendered
+
+
+def test_monitor_poll_fallback_from_runs_only_and_shared_account_wiring():
+    # Fallback without monitorPolls defaults external_job_completed to changed unless
+    # explicitly false, and leaves issue_monitor_due uncounted without a boolean flag.
+    item = {
+        "issue": {"identifier": "i-fb", "teamId": "A"},
+        "runs": [
+            collect._run(
+                {
+                    "agentId": "w1",
+                    "status": "succeeded",
+                    "startedAt": START,
+                    "finishedAt": QUARTER,
+                    "contextSnapshot": {"wakeReason": "external_job_completed"},
+                }
+            ),
+            collect._run(
+                {
+                    "agentId": "w1",
+                    "status": "succeeded",
+                    "startedAt": START,
+                    "finishedAt": QUARTER,
+                    "contextSnapshot": {
+                        "wakeReason": "external_job_completed",
+                        "changed": False,
+                    },
+                }
+            ),
+            collect._run(
+                {
+                    "agentId": "w1",
+                    "status": "succeeded",
+                    "startedAt": START,
+                    "finishedAt": QUARTER,
+                    "contextSnapshot": {
+                        "wakeReason": "issue_monitor_due",
+                        "changed": True,
+                    },
+                }
+            ),
+            collect._run(
+                {
+                    "agentId": "w1",
+                    "status": "succeeded",
+                    "startedAt": START,
+                    "finishedAt": QUARTER,
+                    "contextSnapshot": {
+                        "wakeReason": "issue_monitor_due",
+                        "changed": False,
+                    },
+                }
+            ),
+            collect._run(
+                {
+                    "agentId": "w1",
+                    "status": "succeeded",
+                    "startedAt": START,
+                    "finishedAt": QUARTER,
+                    "contextSnapshot": {"wakeReason": "issue_monitor_due"},
+                }
+            ),
+        ],
+    }
+    row = teams(item)[0]
+    assert row["monitor_wakes"] == 3
+    assert row["external_job_wakes"] == 2
+    assert row["changed_monitor_results"] == 2
+    assert row["unchanged_monitor_polls"] == 2
+
+    # SharedAccountReaders attaches monitorPolls when activity contains poll events.
+    activity = [
+        {
+            "id": "ev-1",
+            "action": "issue.monitor_poll_recorded",
+            "createdAt": QUARTER,
+            "details": {"changed": False},
+        }
+    ]
+    from control_plane.advisory.readers import SharedAccountReaders
+
+    readers = SharedAccountReaders(
+        list_issues=lambda page, _limit: (
+            [{"id": "i-1", "identifier": "i-1", "status": "done"}] if page == 1 else []
+        ),
+        list_agents=lambda _page, _limit: [],
+        list_runs=lambda _page, _limit: [],
+        list_comments=lambda _iid, page, _limit: (
+            [{"body": "Opened PR #7", "created_at": START}] if page == 1 else []
+        ),
+        get_pull=lambda _n: {
+            "number": 7,
+            "user": {"login": "bot"},
+            "head": {"sha": "h"},
+            "base": {"sha": "b"},
+        },
+        list_reviews=lambda _n, _p, _l: [],
+        get_status=lambda _sha: {},
+        list_products=lambda _iid: [],
+        list_activity=lambda _iid: activity,
+        repo="o/r",
+    )
+    bundles = collect.collect_bundles(readers)
+    assert bundles[0]["monitorPolls"] == [
+        {
+            "at": QUARTER,
+            "changed": False,
+            "action": "issue.monitor_poll_recorded",
+        }
+    ]

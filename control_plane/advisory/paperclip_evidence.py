@@ -125,3 +125,36 @@ def decisions(activity: list[Row]) -> list[Row]:
                 }
             )
     return reviews
+
+
+_MONITOR_POLL_ACTIONS = ("issue.monitor_poll_recorded", "issue.external_job_completed")
+
+
+def monitor_polls(activity: list[Row]) -> list[Row]:
+    """Extract external-job and fallback poll outcomes from Paperclip activity rows.
+
+    Deduplicates repeated entries when Paperclip returns a string ``id`` and preserves
+    only rows carrying a string ``createdAt`` timestamp and a boolean
+    ``details.changed`` flag.
+    """
+    seen: set[str] = set()
+    polls: list[Row] = []
+    for entry in sorted(activity, key=lambda row: str(row.get("createdAt") or "")):
+        action = entry.get("action")
+        if action not in _MONITOR_POLL_ACTIONS:
+            continue
+        entry_id = entry.get("id")
+        if isinstance(entry_id, str) and entry_id:
+            if entry_id in seen:
+                continue
+            seen.add(entry_id)
+        created_at = entry.get("createdAt")
+        changed = _object(entry.get("details")).get("changed")
+        if (
+            not isinstance(created_at, str)
+            or not created_at
+            or not isinstance(changed, bool)
+        ):
+            continue
+        polls.append({"at": created_at, "changed": changed, "action": action})
+    return polls

@@ -154,6 +154,8 @@ def test_render_injects_campo_rules_skills_and_delivery_timer(tmp_path: Path) ->
         cfg.state_dir / "skills" / "campo-paperclip" / "SKILL.md"
     ).read_text(encoding="utf-8")
     assert "docs/delivery.md#share-validation-environments" in paperclip_skill
+    assert "docs/external-job-handoffs.md" in paperclip_skill
+    assert "external-jobs" in paperclip_skill
     assert "unblockDescriptor" in paperclip_skill
 
     eng_profile = config.HermesProfile(
@@ -333,3 +335,26 @@ def test_compose_soul_distinguishes_handoffs_from_debates(tmp_path: Path) -> Non
     plain_soul = practices.compose_soul(lead, include_campo_rules=False)
     assert "Operational handoffs vs. strategy and design debates" not in plain_soul
     assert "challenge assumptions before agreeing" not in plain_soul
+
+
+def test_azure_pipelines_callback_example_keeps_tokens_in_env() -> None:
+    recipe = (
+        REPO_ROOT / "examples" / "host" / "external-job-callback-azure-pipelines.yml"
+    )
+    raw = recipe.read_text(encoding="utf-8")
+    data = yaml.safe_load(raw)
+    step = data["steps"][0]
+    assert step["condition"] == "always()"
+    assert step["continueOnError"] is True
+    env = step["env"]
+    url_var = "PAPERCLIP_CALLBACK_URL"
+    tok_var = "PAPERCLIP_CALLBACK_" + "TOKEN"
+    assert env[url_var] == f"$({url_var})"
+    assert env[tok_var] == f"$({tok_var})"
+    script = step["bash"]
+    assert "urllib.request" in script
+    assert "curl " not in script
+    assert 'startswith("$(")' in script
+    assert '("http", "https")' in script
+    assert "Authorization" in script
+    assert f"$({tok_var})" not in script

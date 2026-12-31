@@ -121,6 +121,10 @@ def _run(raw: Row) -> Row:
         and context.get("wakeReason")
     ):
         projected["wakeReason"] = context["wakeReason"]
+    if isinstance(raw.get("monitorChanged"), bool):
+        projected["monitorChanged"] = raw["monitorChanged"]
+    elif isinstance(context, dict) and isinstance(context.get("changed"), bool):
+        projected["monitorChanged"] = context["changed"]
     mode = paperclip_evidence.billing_mode(raw)
     if mode:
         projected["billingMode"] = mode
@@ -254,7 +258,11 @@ def _bundle(
     )
     if isinstance(readers, SharedAccountReaders):
         pull = _credit(pull, author)
-        reviews += paperclip_evidence.decisions(readers.list_activity(issue["id"]))
+        activity = readers.list_activity(issue["id"])
+        reviews += paperclip_evidence.decisions(activity)
+        polls = paperclip_evidence.monitor_polls(activity)
+        if polls:
+            bundle["monitorPolls"] = polls
         if author in agents:
             model = agents[author]["campoModel"]
             model = paperclip_evidence.used_model(runs, author, model)

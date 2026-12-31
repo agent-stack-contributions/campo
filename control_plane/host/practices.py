@@ -137,6 +137,7 @@ Prefer your role-scoped `paperclip` MCP tools when enabled; otherwise call the n
   - Post a status comment: `POST $api/issues/{issueId}/comments` with `{"body": "..."}`
   - Update issue status (`in_progress`, `in_review`, `done`, `blocked`): `PATCH $api/issues/{issueId}` with `{"status": "..."}`
   - When sharing a validation environment, block only the conflicting operation. See `docs/delivery.md#share-validation-environments`.
+  - Hand off long-running external jobs via `POST $api/companies/{companyId}/issues/{issueId}/external-jobs`, pass `callbackPath` and `callbackToken` to the worker as secrets, end the turn without polling, and record fallback checks via `POST $api/companies/{companyId}/issues/{issueId}/external-jobs/{handoffId}/poll-result`. See `docs/external-job-handoffs.md`.
   - Report a non-dependency blocker for escalation: `PATCH $api/issues/{issueId}` with `{"status": "blocked", "unblockDescriptor": {"owner": {"agentId": "<manager-or-coordinator-id>"}, "action": "<concrete blocker and needed action>"}}`
   - Create a subtask (leads): `POST $api/companies/{companyId}/issues` with `projectId`, `parentId`, and `assigneeAgentId`
 """

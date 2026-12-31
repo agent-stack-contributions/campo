@@ -99,50 +99,125 @@ def _receipts(bundles: list[Row], window: Span) -> list[Row]:
     return [receipts[key] for key in sorted(receipts)]
 
 
+def _poll_counts(poll_rows: list[Row], window: Span) -> tuple[int, int]:
+    start, end = window
+    changed = unchanged = 0
+    for poll in poll_rows:
+        when = _moment(poll.get("at"))
+        if not when or not start <= when < end:
+            continue
+        if poll.get("changed") is True:
+            changed += 1
+        elif poll.get("changed") is False:
+            unchanged += 1
+    return changed, unchanged
+
+
+def _run_poll_delta(run: Row) -> tuple[int, int]:
+    # Paperclip's finalizeAndWake only emits wakeReason="external_job_completed" on
+    # terminal outcomes (succeeded, failed, cancelled), so treat it as changed when
+    # monitorChanged is missing on --runs-only exports. A producer must explicitly
+    # pass monitorChanged=false (or contextSnapshot.changed=false) to mark it
+    # unchanged. If Paperclip ever emits this wakeReason for non-terminal heartbeats
+    # or no-op retries without changed=false, this fallback will overcount changes.
+    reason, flag = run.get("wakeReason"), run.get("monitorChanged")
+    if reason == "external_job_completed":
+        return (0, 1) if flag is False else (1, 0)
+    if reason == "issue_monitor_due":
+        if flag is True:
+            return (1, 0)
+        if flag is False:
+            return (0, 1)
+    return (0, 0)
+
+
+def _skip_run(run: Row) -> bool:
+    reason = run.get("wakeReason")
+    return (
+        run.get("setupProbe") is True
+        or reason == "setup_probe"
+        or run.get("status") in ("pending", "queued")
+        or (
+            run.get("status") in ("cancelled", "scheduled_retry")
+            and run.get("startedAt") is None
+        )
+    )
+
+
+def _run_span(run: Row, start: datetime, end: datetime) -> tuple[str, Span] | bool:
+    """Return a clipped worker span, True when outside the window, or False if incomplete."""
+    a, b = _moment(run.get("startedAt")), _moment(run.get("finishedAt"))
+    if b is None and run.get("status") == "running":
+        b = end
+    if (a and a >= end) or (b and b <= start):
+        return True
+    worker = _text(run.get("agentId"))
+    if not worker or not a or not b or a > b:
+        return False
+    return (worker, (a, b))
+
+
 def _runs(bundles: list[Row], window: Span) -> Row:
     start, end = window
     spans = []
     # An older run missing from the export can still overlap any later window.
     if any("runHistorySince" in bundle for bundle in bundles):
         return dict.fromkeys(
-            ("successful_runs", "monitor_wakes", "retries", *_activity([], window))
+            (
+                "successful_runs",
+                "monitor_wakes",
+                "external_job_wakes",
+                "changed_monitor_results",
+                "unchanged_monitor_polls",
+                "retries",
+                *_activity([], window),
+            )
         )
     incomplete = False
-    successes = monitors = retries = 0
-    for run in (r for bundle in bundles for r in bundle["runs"]):
-        reason = run.get("wakeReason")
-        if (
-            run.get("setupProbe") is True
-            or reason == "setup_probe"
-            or run.get("status") in ("pending", "queued")
-            or (
-                run.get("status") in ("cancelled", "scheduled_retry")
-                and run.get("startedAt") is None
-            )
-        ):
-            continue
-        a, b = _moment(run.get("startedAt")), _moment(run.get("finishedAt"))
-        if b and start <= b < end and _outcome(run) == "succeeded":
-            successes += 1
-        if a and start <= a < end:
-            monitors += int(reason == "issue_monitor_due")
-            retries += int(bool(_text(run.get("retryOfRunId"))))
-        if b is None and run.get("status") == "running":
-            b = end
-        if (a and a >= end) or (b and b <= start):
-            continue
-        worker = _text(run.get("agentId"))
-        if not worker or not a or not b or a > b:
-            incomplete = True
-            continue
-        spans.append((worker, (a, b)))
+    counts = Counter[str]()
+    for bundle in bundles:
+        poll_rows = _rows(bundle, "monitorPolls")
+        if poll_rows is not None:
+            d_chg, d_unch = _poll_counts(poll_rows, window)
+            counts["changed"] += d_chg
+            counts["unchanged"] += d_unch
+        for run in bundle["runs"]:
+            if _skip_run(run):
+                continue
+            _tally_run(run, window, poll_rows is None, counts)
+            span = _run_span(run, start, end)
+            if span is False:
+                incomplete = True
+            elif isinstance(span, tuple):
+                spans.append(span)
     activity = _activity(spans, window)
     return {
-        "successful_runs": successes,
-        "monitor_wakes": monitors,
-        "retries": retries,
+        "successful_runs": counts["successes"],
+        "monitor_wakes": counts["monitors"],
+        "external_job_wakes": counts["external_wakes"],
+        "changed_monitor_results": counts["changed"],
+        "unchanged_monitor_polls": counts["unchanged"],
+        "retries": counts["retries"],
         **{key: None if incomplete else value for key, value in activity.items()},
     }
+
+
+def _tally_run(
+    run: Row, window: Span, use_fallback: bool, counts: Counter[str]
+) -> None:
+    start, end = window
+    a, b = _moment(run.get("startedAt")), _moment(run.get("finishedAt"))
+    if b and start <= b < end and _outcome(run) == "succeeded":
+        counts["successes"] += 1
+    if a and start <= a < end:
+        reason = run.get("wakeReason")
+        counts["monitors"] += int(reason == "issue_monitor_due")
+        counts["external_wakes"] += int(reason == "external_job_completed")
+        counts["retries"] += int(bool(_text(run.get("retryOfRunId"))))
+        if use_fallback:
+            d_chg, d_unch = _run_poll_delta(run)
+            counts["changed"] += d_chg
+            counts["unchanged"] += d_unch
 
 
 def report(bundles: list[Row], since: datetime | None, as_of: datetime) -> Row:
@@ -185,7 +260,9 @@ def render(data: Row) -> str:
             + (
                 "{successful_runs} successful runs | mean {mean_workers}, peak {peak_workers} workers | "
                 "{idle_minutes} idle min | {ready_without_worker_minutes} ready min without a worker | "
-                "{monitor_wakes} monitor wakes | {retries} retries | linked deliveries: {linked_deliveries}"
+                "{monitor_wakes} monitor wakes | "
+                "{external_job_wakes} external job wakes ({changed_monitor_results} changed, {unchanged_monitor_polls} unchanged) | "
+                "{retries} retries | linked deliveries: {linked_deliveries}"
             ).format_map(values)
         )
         lines.extend(f"  Idle: {a} to {b}" for a, b in row["idle_intervals"] or [])

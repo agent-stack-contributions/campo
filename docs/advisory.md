@@ -200,9 +200,16 @@ your usual connection settings. This mode can't publish scores because it skips 
 and Git records that scores need. Linked deliveries stay unknown unless you add
 receipts.
 
-Successes count finishes. Wakes from task checks (`wakeReason: issue_monitor_due`) and
-retries (`retryOfRunId`) count observed starts and may overlap. The collector keeps
-these markers and `startedAt` and `finishedAt`. Runs marked `setupProbe: true` or
+Successes count finishes. Wakes from task checks (`wakeReason: issue_monitor_due`),
+external job completions (`wakeReason: external_job_completed`) and retries
+(`retryOfRunId`) count observed starts and may overlap. When a bundle includes
+`monitorPolls` activity rows (`issue.monitor_poll_recorded` and
+`issue.external_job_completed`), the report counts `changed_monitor_results` and
+`unchanged_monitor_polls` from those rows within the window. Without `monitorPolls`, the
+report uses `monitorChanged` (or `contextSnapshot.changed`) on started runs:
+`external_job_completed` starts count as changed unless marked `false`, while
+`issue_monitor_due` starts without an explicit boolean stay uncounted. The collector
+keeps these markers and `startedAt` and `finishedAt`. Runs marked `setupProbe: true` or
 `wakeReason: setup_probe` don't count. The mean is distinct active worker seconds
 divided by all seconds in the window. Two workers running together for 15 minutes in one
 hour give a peak of two, a mean of 0.5 and 45 idle minutes. Running attempts extend to
