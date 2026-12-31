@@ -1,7 +1,7 @@
 """Tests for attempt-family review guidance on standing mission queues."""
 
 from control_plane.sandbox import missions
-from tests.test_sandbox_missions import spec
+from tests.missions_fake import spec
 
 
 def test_queue_records_attempt_family_when_children_repeat() -> None:
