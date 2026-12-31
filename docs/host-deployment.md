@@ -389,6 +389,10 @@ Start a group discussion by posting
 in a Zulip topic or by running `./campo discuss start`. Routine topics stay in fast
 `handoff` mode.
 
+When possible, choose a challenger from a different model family than the proposer. They
+may spot assumptions the proposer missed. If all participants use the same model family,
+proceed with the discussion.
+
 Each discussion runs a parallel blind opening round first, then sequential turns
 controlled by a swappable moderator service (a `models:` key already assigned to a
 Hermes profile, or `moderator_profile`, or an external OpenAI-compatible address via

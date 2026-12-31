@@ -38,6 +38,12 @@ def test_paperclip_shell_instructions(base: str, suffix: str) -> None:
         assert result.stdout == expected + "/issues/CAM-1"
 
 
+def test_roundtable_challenger_guidance_is_optional() -> None:
+    rules = practices.CHAT_COLLABORATION_RULES.split("[roundtable", 1)[1]
+    assert "When possible, choose a challenger from a different model family" in rules
+    assert "If only one family is available, proceed with the roundtable" in rules
+
+
 def test_generated_text_takes_run_id_from_wake_prompt() -> None:
     # Long-lived gateways may not set $PAPERCLIP_RUN_ID, so generated text
     # must point agents at the current turn's wake prompt instead.
