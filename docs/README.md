@@ -12,5 +12,7 @@ Guides for running and working on Campo.
 - For host setups, read [host config](configuration.md), [ops](operations.md), and
   [Hindsight memory](hindsight.md).
 - To give agents approved GitHub issues, read [GitHub issue intake](github-intake.md).
+- To wake agents once when detached jobs finish, read
+  [external job handoffs](external-job-handoffs.md).
 - For PR flow and checks, read [Forgejo](forgejo-delivery.md), [delivery](delivery.md),
   [quality](quality.md), and [test runs](qualification.md).

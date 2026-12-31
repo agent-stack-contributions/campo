@@ -1,0 +1,52 @@
+# Generic Azure Pipelines step that notifies Paperclip when a job completes.
+# Store PAPERCLIP_CALLBACK_URL and PAPERCLIP_CALLBACK_TOKEN as secret variables.
+# The token stays in environment variables and never appears in logs or argv.
+steps:
+  - bash: |
+      set -euo pipefail
+      if [ -z "${PAPERCLIP_CALLBACK_URL:-}" ] || [ -z "${PAPERCLIP_CALLBACK_TOKEN:-}" ]; then
+        echo "Skipping Paperclip callback: callback URL or token is unset."
+        exit 0
+      fi
+      payload="$(python3 - <<'PY'
+      import json
+      import os
+
+      status = os.environ.get("AGENT_JOBSTATUS", "").strip()
+      if status in ("Succeeded", "SucceededWithIssues"):
+          outcome = "succeeded"
+      elif status == "Canceled":
+          outcome = "cancelled"
+      else:
+          outcome = "failed"
+
+      body = {
+          "outcome": outcome,
+          "receipt": {
+              "buildId": os.environ.get("BUILD_BUILDID", ""),
+              "buildNumber": os.environ.get("BUILD_BUILDNUMBER", ""),
+              "definitionName": os.environ.get("BUILD_DEFINITIONNAME", ""),
+              "sourceVersion": os.environ.get("BUILD_SOURCEVERSION", ""),
+              "jobStatus": status,
+          },
+      }
+      print(json.dumps(body))
+      PY
+      )"
+      printf 'Authorization: Bearer %s\n' "$PAPERCLIP_CALLBACK_TOKEN" |
+        curl -fsS --retry 3 --retry-delay 2 --max-time 30 \
+          -X POST \
+          -H "Content-Type: application/json" \
+          -H @- \
+          --data-binary "$payload" \
+          "$PAPERCLIP_CALLBACK_URL" >/dev/null
+    displayName: Notify Paperclip on job completion
+    condition: always()
+    env:
+      AGENT_JOBSTATUS: $(Agent.JobStatus)
+      BUILD_BUILDID: $(Build.BuildId)
+      BUILD_BUILDNUMBER: $(Build.BuildNumber)
+      BUILD_DEFINITIONNAME: $(Build.DefinitionName)
+      BUILD_SOURCEVERSION: $(Build.SourceVersion)
+      PAPERCLIP_CALLBACK_URL: $(PAPERCLIP_CALLBACK_URL)
+      PAPERCLIP_CALLBACK_TOKEN: $(PAPERCLIP_CALLBACK_TOKEN)
