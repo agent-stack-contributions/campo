@@ -1,0 +1,19 @@
+---
+# Check the active inputs, not a stale site overlay. Never return matching lines.
+- name: Look for the banner setting in Paperclip deployment inputs
+  ansible.builtin.command:
+    chdir: "{{ component_root }}"
+    argv: >-
+      {{ ['grep', '-Eq', '^([^#]*[^#[:alnum:]_])?PAPERCLIP_DB_BACKUP_RETENTION_DAYS([^[:alnum:]_]|$)',
+      '.env', 'compose.yaml', 'upstream/' + component_spec.compose] + (['site.compose.yaml'] if component_site_overlay | length > 0 else []) }}
+  register: component_backup_banner
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Explain how Paperclip prunes database backups
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: PAPERCLIP_DB_BACKUP_RETENTION_DAYS affects the startup banner, not server pruning.
+      Check Backup retention in instance general settings. Copy dumps out before reducing it (docs/configuration.md).
+  when: component_backup_banner.rc | default(1) == 0

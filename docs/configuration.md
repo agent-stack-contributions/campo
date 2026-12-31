@@ -59,6 +59,48 @@ changes as the reference deployment. Select the built Paperclip registry digest 
 [Paperclip backup recipe](../components/orchestration/paperclip/backup/README.md) covers
 the bundled database and application volume.
 
+### Limit Paperclip backup disk use
+
+The stock server runs backups every 60 minutes by default. It keeps **every dump** in
+the daily window, not one per day. `PAPERCLIP_DB_BACKUP_RETENTION_DAYS` changes the
+startup banner, not server pruning. Deploy warns when it sees that name in the managed
+environment file or Compose inputs. An entry in `.env` alone won't pass it to the
+server.
+
+**Copy dumps out first.** The next backup run can delete older files under a shorter
+policy. API and default CLI dumps use the same `paperclip-` prefix as scheduled dumps
+and have no protection in the same directory. On the Docker host, identify the stack's
+`server` container with `docker ps`. Use its ID below and a private destination on
+another disk with enough space. Adjust the stock directory if you changed the instance
+or backup path.
+
+```sh
+server=REPLACE_WITH_CONTAINER_ID
+dumps=/paperclip/instances/default/data/backups
+docker exec "$server" ls -lh "$dumps"
+saved=$(mktemp -d /mnt/private/paperclip.XXXXXXXX) &&
+  docker cp "$server:$dumps/." "$saved/" &&
+  ls -lh "$saved"
+```
+
+Compare the listings and verify the copies before continuing. As an instance admin, open
+**Settings > General > Backup retention** at `/company/settings`. The default for
+`backupRetention` is 7 days / 4 weeks / 1 month. The smallest stock choices are 3 days /
+1 week / 1 month. Weekly and monthly copies can outlive the daily window. There is no
+48-hour cutoff or off switch for those tiers.
+
+To write fewer dumps, merge this example into the private Compose file named by
+`stack_sensitive.paperclip.compose_overlay` and redeploy. It schedules backups every 12
+hours, so a restore may lose more recent work. The interval change leaves existing files
+in place.
+
+```yaml
+services:
+  server:
+    environment:
+      PAPERCLIP_DB_BACKUP_INTERVAL_MINUTES: "720"
+```
+
 ### Use an existing Paperclip service
 
 Replace the `paperclip` entry under `stack_components` in the

@@ -205,6 +205,10 @@
   ansible.builtin.include_tasks: "{{ component_deploy_dir }}/tasks/hermes-memory.yml"
   when: component.key == 'hermes' and component.value.roles | default([]) | selectattr('hindsight', 'defined') | list | length > 0
 
+- name: Check Paperclip backup settings before applying Compose
+  ansible.builtin.include_tasks: "{{ component_deploy_dir }}/tasks/backup.yml"
+  when: component.key == 'paperclip'
+
 - name: Apply native Compose project
   community.docker.docker_compose_v2:
     project_src: "{{ component_root }}"
