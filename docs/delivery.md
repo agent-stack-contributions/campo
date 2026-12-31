@@ -235,8 +235,8 @@ fixes go through review and CI. Once the owner records the time and lifts the ho
 authorized operator can deploy build B with both fixes. One search on B can verify both
 the filtered rows and the count.
 
-For long-running detached builds or test suites, register a one-time callback instead
-of polling inside a model turn. See [external job handoffs](external-job-handoffs.md).
+For long-running detached builds or test suites, register a one-time callback instead of
+polling inside a model turn. See [external job handoffs](external-job-handoffs.md).
 
 ## Check a release after users see it
 

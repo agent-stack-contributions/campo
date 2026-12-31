@@ -12,10 +12,10 @@ Register each detached job from the owning issue before you end the turn:
 POST /api/companies/{companyId}/issues/{issueId}/external-jobs
 ```
 
-Send a stable `jobKey`, an `attempt`, an `externalRef` (such as pipeline and build
-IDs), an optional `expectedReceipt`, and fallback bounds (`fallbackDelaySec` and
-`fallbackDeadlineSec`). Paperclip checks that the caller belongs to the company and
-that `ownerAgentId` matches the issue assignee. The response returns a one-time
+Send a stable `jobKey`, an `attempt`, an `externalRef` (such as pipeline and build IDs),
+an optional `expectedReceipt`, and fallback bounds (`fallbackDelaySec` and
+`fallbackDeadlineSec`). Paperclip checks that the caller belongs to the company and that
+`ownerAgentId` matches the issue assignee. The response returns a one-time
 `callbackToken` and `callbackPath`. Pass both to the external job as secrets, then end
 the turn.
 
@@ -63,9 +63,9 @@ handoffs skip it.
 ## Guards and cancellation
 
 Paperclip keeps the parent issue lock ahead of handoff row locks across registration,
-completion, polling, and cancellation to prevent deadlocks. Wakes stop when the issue
-is terminal (`done` or `cancelled`), when the assignee changes, or when an active
-recovery hold exists.
+completion, polling, and cancellation to prevent deadlocks. Wakes stop when the issue is
+terminal (`done` or `cancelled`), when the assignee changes, or when an active recovery
+hold exists.
 
 Cancel a pending handoff with:
 
@@ -79,14 +79,15 @@ activity row. Cancelling a `completed`, `failed`, or `superseded` handoff return
 
 ## Telemetry
 
-`campo advisory telemetry --since ... --as-of ...` counts `external_job_wakes`
-alongside `issue_monitor_due` starts and separates `changed_monitor_results` from
+`campo advisory telemetry --since ... --as-of ...` counts `external_job_wakes` alongside
+`issue_monitor_due` starts and separates `changed_monitor_results` from
 `unchanged_monitor_polls`. See [team throughput](advisory.md#team-throughput) for the
 field rules.
 
 ## Azure Pipelines callback example
 
-Copy [`examples/host/external-job-callback-azure-pipelines.yml`](../examples/host/external-job-callback-azure-pipelines.yml)
+Copy
+[`examples/host/external-job-callback-azure-pipelines.yml`](../examples/host/external-job-callback-azure-pipelines.yml)
 into a pipeline template to notify Paperclip at the end of a job, even when the job
 fails or gets cancelled. Store `PAPERCLIP_CALLBACK_URL` and `PAPERCLIP_CALLBACK_TOKEN`
 as secret pipeline variables so the token never appears in command lines or logs.
