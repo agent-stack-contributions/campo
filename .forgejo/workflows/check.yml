@@ -392,6 +392,7 @@ jobs:
             *) post campo/docs error "docs check environment unusable on the exact commit" ;;
           esac
           if [[ ${CAMPO_SIZE_CHECK:-on} != off && ${PATCH_BYTES:-} =~ ^[0-9]+$ ]]; then
+            # Keep default aligned with DEFAULT_SIZE_WARN_KB in control_plane/sandbox/actions.py.
             warn=${CAMPO_SIZE_WARN_KB:-70}
             fail=${CAMPO_SIZE_FAIL_KB:-0}
             state=success

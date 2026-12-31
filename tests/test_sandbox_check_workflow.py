@@ -439,3 +439,45 @@ def test_advisory_size_status(tmp_path, workflow, count, settings, expected):
     assert ("Split modules" in description) == (
         state == "failure" or message == "Warning:"
     )
+
+
+def test_failed_measurement_omits_bytes_output(tmp_path):
+    step = steps("source")[-1]
+    assert step["continue-on-error"] is True
+    output = tmp_path / "output"
+    env = {
+        "CACHE": str(tmp_path),
+        "HEAD": "0" * 40,
+        "BASE": "missing",
+        "GITHUB_OUTPUT": str(output),
+    }
+    result = subprocess.run(["bash", "-c", step["run"]], env=env, check=False)  # noqa: S603, S607
+    assert result.returncode != 0
+    assert not output.exists() or output.read_text() == ""
+
+
+@pytest.mark.parametrize("workflow", [WORKFLOW, PROJECT, STARTER])
+def test_empty_patch_bytes_omits_size_status(tmp_path, workflow):
+    posted = publish(tmp_path, workflow, EXIT="0", DOCS="0", PATCH_BYTES="")
+    if workflow != STARTER:
+        assert ("campo/check", "success") in posted
+    if workflow != PROJECT:
+        assert ("campo/docs", "success") in posted
+    assert all(context != "campo/size" for context, _ in posted)
+
+
+@pytest.mark.parametrize("workflow", [WORKFLOW, PROJECT, STARTER])
+def test_failed_size_status_post_still_succeeds(tmp_path, workflow):
+    posted = publish(
+        tmp_path,
+        workflow,
+        fail={"campo/size": 3},
+        EXIT="0",
+        DOCS="0",
+        PATCH_BYTES="70001",
+    )
+    if workflow != STARTER:
+        assert ("campo/check", "success") in posted
+    if workflow != PROJECT:
+        assert ("campo/docs", "success") in posted
+    assert all(context != "campo/size" for context, _ in posted)

@@ -74,13 +74,23 @@ def parse(value: object) -> dict[str, Any]:
     return parsed
 
 
+# 70 decimal KB (70,000 bytes) keeps pull requests focused enough to review and export
+# cleanly before splitting modules, docs, or follow-up wiring into separate PRs. Decimal
+# KB matches `wc -c` bytes scaled by 1000 in shell arithmetic and the status text.
+# Raising this hides multi-concern PRs; lowering it triggers noisy warnings on normal
+# slices. Keep this default aligned with all three Forgejo check workflows.
+DEFAULT_SIZE_WARN_KB = 70
+
+
 def _size_check(size: object) -> object:
     if size is not False:
         limits = settings.mapping(size, {"warn_kb", "fail_kb"}, "actions.size_check")
         for key, limit in limits.items():
             # The workflow multiplies KB by 1000 in signed shell arithmetic.
             settings.integer(limit, 1, (2**63 - 1) // 1000, f"actions.size_check.{key}")
-        if "fail_kb" in limits and limits["fail_kb"] < limits.get("warn_kb", 70):
+        if "fail_kb" in limits and limits["fail_kb"] < limits.get(
+            "warn_kb", DEFAULT_SIZE_WARN_KB
+        ):
             raise ValueError("actions.size_check.fail_kb must be at least warn_kb")
     return size
 
