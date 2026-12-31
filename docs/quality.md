@@ -251,6 +251,17 @@ after a push that leaves the diff unchanged. It also checks both paths of a rena
 file. No App key or model access enters CI. Missing or incomplete evidence holds the
 merge. The separate code-owner rule still applies.
 
+The check runs its script and rules from the base commit, so a pull request can't change
+its own check. Git supplies the changed files and their modes, and the head is never
+checked out. Every path needs the owner unless `merge_paths` in
+`.github/owner-review-policy.json` lists it. Protected files, links, executable files
+and submodules need the owner even there. Pull requests from forks don't merge
+automatically.
+
+A pull request can still edit the workflow file that runs the check. Keep the required
+code-owner review on. A base branch other than `main` supplies its own copy of the
+check, so don't rely on a result from such a pull request.
+
 ## Review-event handoff
 
 GitHub can keep an earlier failing run even after a later run with the same job name

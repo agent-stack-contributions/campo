@@ -1,7 +1,8 @@
 name: Owner approval
 "on":
   pull_request:
-    types: [opened, reopened, synchronize, ready_for_review]
+    # "edited" covers a changed base branch, which changes what is checked.
+    types: [opened, reopened, synchronize, ready_for_review, edited]
   pull_request_review:
     types: [submitted, edited, dismissed]
 permissions:
@@ -19,7 +20,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha }}
+          # Only base code runs here. The head is fetched as data below.
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+      - name: Fetch the pull request commits without checking them out
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+            fetch --no-tags --no-recurse-submodules origin \
+            "refs/pull/$PR_NUMBER/head" "refs/heads/$PR_BASE_REF"
       - name: Read current PR and owner review
         env:
           GH_TOKEN: ${{ github.token }}
@@ -28,11 +40,12 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/owner-review"
           gh api "repos/$PR_REPO/pulls/$PR_NUMBER" > "$RUNNER_TEMP/owner-review/pull.json"
+          # Read only by a base commit older than the Git-based change list.
           gh api --paginate --slurp "repos/$PR_REPO/pulls/$PR_NUMBER/files?per_page=100" > "$RUNNER_TEMP/owner-review/files.json"
           gh api --paginate --slurp "repos/$PR_REPO/pulls/$PR_NUMBER/reviews?per_page=100" > "$RUNNER_TEMP/owner-review/reviews.json"
       - name: Require the owner's approval of the current commit
         env:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run:
-          python3 .github/owner_approval.py --snapshot "$RUNNER_TEMP/owner-review"
+          python3 -I .github/owner_approval.py --snapshot "$RUNNER_TEMP/owner-review"
           --expected-head "$PR_HEAD"
