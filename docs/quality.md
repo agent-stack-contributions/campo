@@ -134,6 +134,45 @@ a skipped job can't count as success. Existing native execution, independent rev
 owner requirements stay in place. Quality-policy changes need owner review. Publication
 and production adoption still need their own approvals.
 
+## What blocks an offline Forgejo pull request
+
+The offline sandbox can't produce some evidence. The sandbox has no Docker daemon, no VM
+tools such as `limactl`, no real host and no internet. Examples are the live
+disposable-guest drain probe in pull request #203 and the live Paperclip and gateway
+checks in pull request #206.
+
+A live host or VM probe belongs in host qualification: the `native-installation` job,
+**Release qualification** (see [Run the checks](qualification.md#run-the-checks)), or a
+VM an operator starts with `campo sandbox test start`. It doesn't block an offline
+Forgejo pull request when all three of these hold:
+
+1. The pull request states which live probe it didn't run, and why.
+2. Offline tests cover the changed logic with simulated services, and they ran on the
+   exact commit.
+3. The pull request names the host-qualification run that will cover the probe. That run
+   happens before anyone releases the change or applies it to a live host.
+
+This doesn't change who reviews. Every pull request still needs an independent review
+and an executed review of the exact commit. A reviewer still blocks a pull request for a
+real correctness, security or data-loss problem, even when a live probe is the one way
+to prove it. In that case the reviewer requests changes, or asks for the host run before
+merge. Changes to trust, quality or test policy still need owner review.
+
+Before you ask for a verification review, run the evidence check in verify mode. Give it
+the reviewer, the review task and the evidence list:
+
+```bash
+./campo delivery evidence-check --reviewer <agent-id> --task <task-id> --mode verify \
+  --git-url <forgejo-url> --evidence evidence.json
+```
+
+[Check evidence before you ask for a review](delivery.md#check-evidence-before-you-ask-for-a-review)
+explains the evidence list and the exit codes. Don't send the request while evidence is
+unreadable, missing or needs a live host to produce. Ask the owner for a small packet
+that holds that evidence and nothing else, or move that item to host qualification. An
+`unknown` result doesn't hold the request, but the verdict stays preliminary until it's
+settled.
+
 ## Reuse in another repository
 
 Use this repository as a reviewed example. Copy the tool configuration and locks; merge
