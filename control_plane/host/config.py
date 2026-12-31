@@ -51,6 +51,7 @@ from control_plane.host.paperclip_tools import (
 )
 from control_plane.host.scorecard import ScorecardConfig as ScorecardConfig
 from control_plane.host.scorecard import parse_scorecard_config
+from control_plane.host.storage.policy import DumpRetention, parse_retention
 from control_plane.host.zulip import ProfileZulipConfig as ProfileZulipConfig
 from control_plane.host.zulip import ZulipConfig as ZulipConfig
 from control_plane.host.zulip import (
@@ -99,6 +100,7 @@ class HermesProfile:  # pylint: disable=too-many-instance-attributes
     mcp_servers: dict[str, McpServerConfig] = field(default_factory=dict)
     zulip: ProfileZulipConfig | None = None
     paperclip: ProfilePaperclipConfig | None = None
+    dump_retention: DumpRetention | None = None
 
 
 @dataclass(frozen=True)
@@ -248,6 +250,7 @@ def _parse_profiles(
                 "env_file",
                 "git",
                 "git_access",
+                "dump_retention",
                 "mcp_servers",
                 "zulip",
                 "paperclip",
@@ -303,6 +306,7 @@ def _parse_profiles(
                     data.get("zulip"), f"{label}.zulip", base_dir
                 ),
                 paperclip=profile_paperclip,
+                dump_retention=parse_retention(data, label),
             )
         )
     return tuple(profiles)
@@ -387,7 +391,7 @@ def _parse_git_provider(raw: Any, base_dir: Path) -> GitProviderConfig:
     )
 
 
-def load(path: Path) -> HostConfig:
+def load(path: Path, *, preserve_state_links: bool = False) -> HostConfig:
     """Load and validate a connected-host deployment YAML file."""
     raw = read_yaml(path)
     data = _mapping(
@@ -417,18 +421,16 @@ def load(path: Path) -> HostConfig:
             raise ValueError("default_model must name a key in models")
         default_model = raw_default
     base_dir = path.resolve().parent
-    # Mutable host runtime state (generated Compose files, 0600 secrets, and Hermes
-    # homes) belongs under XDG_STATE_HOME (~/.local/state/campo/hosts/<name>) rather
-    # than XDG_DATA_HOME (~/.local/share/campo/hosts/<name>). Existing deployments
-    # that relied on the old default must move that directory or set state_dir
-    # explicitly before running `campo host apply`; otherwise apply treats the new path
-    # as empty, regenerates secrets, and leaves earlier services running at the old path.
+    # Mutable host runtime state belongs under XDG_STATE_HOME rather than
+    # XDG_DATA_HOME; existing deployments must move it or set state_dir explicitly
+    # before `campo host apply`.
     default_state = xdg_state_dir("hosts", name)
-    state_dir = (
-        _path(data["state_dir"], base_dir, "state_dir")
-        if "state_dir" in data
-        else default_state
-    )
+    if "state_dir" not in data:
+        state_dir = default_state
+    elif preserve_state_links:
+        state_dir = base_dir / Path(_text(data["state_dir"], "state_dir")).expanduser()
+    else:
+        state_dir = _path(data["state_dir"], base_dir, "state_dir")
     paperclip = parse_paperclip_config(data.get("paperclip"))
     hermes = _parse_hermes(data.get("hermes"), base_dir, models, default_model)
     if any(p.port == paperclip.port for p in hermes.profiles):

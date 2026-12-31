@@ -87,6 +87,58 @@ largest measured profiles. This leaves room for bursts of scratch writes without
 requiring a percentage of a large disk. Warnings have `warning: true` and `ok: true` in
 JSON. They leave the exit status unchanged.
 
+### Retaining Hermes request dumps
+
+Request dumps can contain the full request. Use `prune-dumps` to limit their age and
+total logical size for each profile. Add this mapping inside an existing
+`hermes.profiles` entry. Omit it to skip that profile.
+
+```yaml
+dump_retention:
+  min_age_hours: 24
+  max_age_hours: 168
+  max_bytes: 104857600
+```
+
+Use positive integers for all three settings. Keep `min_age_hours` at or below
+`max_age_hours`. Age starts at the last change to the file. This example keeps new dumps
+for 24 hours for debugging. It deletes dumps older than a week, then removes the oldest
+eligible dumps until at most 100 MiB remain. The age rule protects new dumps even if
+they alone take up more than 100 MiB.
+
+As the profile owner, preview the changes without `sudo`. Check the list before you use
+`--apply` to scan again and delete eligible files:
+
+```sh
+./campo host prune-dumps ~/campo-host.yml
+./campo host prune-dumps ~/campo-host.yml --apply
+```
+
+Neither mode reads dump contents. Both show file names, sizes, ages and reasons. The
+preview estimates the space you can free. Hard links can reduce the space you get back.
+The command checks regular `request_dump_*.json` files in `sessions/` and skips
+subfolders. It skips workers that use Docker volumes outside the host state tree. It
+refuses linked directories, including parents, and exits nonzero for unreadable or
+missing directories, wrong owners or changed deletion candidates. Other profiles may
+still succeed.
+
+With `--apply`, the command moves each file into a private `sessions/.campo-retention-*`
+directory and checks its identity before removing it. A file can stay there if the
+command stops mid-run or if another file blocks its return. Check those directories
+manually after a failure.
+
+No timer runs by default. After checking the preview, start a daily user timer with
+systemd. This transient timer lasts until stopped or the user manager exits. Use the
+same checkout and absolute config path as the preview.
+
+```sh
+systemd-run --user --unit=campo-prune-dumps --on-calendar=daily \
+  "$PWD/campo" host prune-dumps "$HOME/campo-host.yml" --apply
+systemctl --user list-timers campo-prune-dumps.timer
+```
+
+Stop future runs with `systemctl --user stop campo-prune-dumps.timer`.
+
 ## Choosing a Hermes runtime
 
 Set `hermes.runtime` in your host YAML to pick how Hermes runs:
