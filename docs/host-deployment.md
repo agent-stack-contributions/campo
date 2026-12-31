@@ -66,6 +66,25 @@ Install these tools on the Linux host before running `./campo host apply`:
    ./campo host doctor ~/campo-host.yml
    ```
 
+## Checking storage
+
+`./campo host doctor ~/campo-host.yml` reports logical bytes per configured Hermes home.
+It reads file metadata, not contents, and skips symbolic links. Each regular file name
+counts once, so hard links and sparse files can inflate the totals. Missing or
+unreadable homes and hired workers in Docker volumes show as `not measured`.
+
+Direct `sessions/request_dump_*.json` files count as dumps. Doctor counts
+`cache/scratch` as scratch, not cache, even for Git trees. Checkouts include
+`checkouts`, `workspaces`, `repos` and otherwise unclassified Git trees. Idle scratch
+counts whole top-level entries with no modification in 24 hours, not bytes guaranteed
+reclaimable. The UTC modification time of `.last_prune` records an attempt, not
+successful cleanup. Without that stamp the time is unknown. Doctor never prunes files.
+
+Below 5 GiB free on the state filesystem, doctor prints `[WARN]` and names up to three
+largest measured profiles. This leaves room for bursts of scratch writes without
+requiring a percentage of a large disk. Warnings have `warning: true` and `ok: true` in
+JSON. They leave the exit status unchanged.
+
 ## Choosing a Hermes runtime
 
 Set `hermes.runtime` in your host YAML to pick how Hermes runs:
