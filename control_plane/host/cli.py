@@ -40,6 +40,7 @@ from control_plane.host.feedback.bridge import (
     disable_feedback_assets as _disable_feedback_assets,
 )
 from control_plane.host.feedback.bridge import doctor_feedback as _doctor_feedback
+from control_plane.host.feedback.reachability import doctor_feedback_reachability
 from control_plane.host.git_auth import doctor_container_git_auth
 from control_plane.host.hiring import doctor_hiring
 from control_plane.host.internal_tls import (
@@ -184,6 +185,7 @@ def run_doctor(config: HostConfig) -> list[CheckResult]:
         results.extend(doctor_zulip_profiles(config))
     if config.feedback.enabled:
         results.append(_doctor_feedback(config))
+        results.extend(doctor_feedback_reachability(config))
     if config.git_provider.kind != "none":
         tok_ok, tok_detail = _git_token_present(config)
         label = format_repo_label(

@@ -206,6 +206,59 @@ private Docker gateway configured by `hermes.listen_host`. The per-profile
 `CAMPO_FEEDBACK_CAPABILITY` in `gateway.env` authorizes this loopback tool; it isn't a
 GitHub credential. The private runtime manifest contains its hash.
 
+### Let containers reach the bridge through a host firewall
+
+Under `runtime: container`, Hermes calls the bridge at
+`host.docker.internal:<feedback.port>` (port 8765 by default). A Linux firewall that
+drops incoming traffic by default, such as UFW or an `nftables` drop policy, also drops
+these requests from the `campo-host-<name>` network, and the agents' calls time out.
+
+To catch this, `campo host doctor` requests the bridge's `/health` from inside a running
+Hermes container that may use feedback. This check,
+`bridge reachable from Hermes container`, is separate from the `gitleaks` check and
+fails with one of these causes:
+
+- **`could not check`:** Docker is unavailable, no such container is running, or `curl`
+  didn't run in it. This counts as a failure because doctor tested nothing.
+- **`bridge service is not listening on the host`:** check
+  `systemctl --user status campo-feedback-<name>.service`.
+- **`cannot reach host.docker.internal`:** the bridge listens on the host, but the
+  container can't connect. Doctor prints the listen address, port, network interface and
+  subnet, with an example rule.
+
+If the container gets an answer that isn't the bridge's, or can't resolve
+`host.docker.internal`, doctor says so instead.
+
+Campo never changes firewall rules, because that needs root and is your decision. For
+UFW, with `172.17.0.1` as the listen address, allow the traffic with:
+
+```bash
+sudo ufw allow in on br-+ to 172.17.0.1 port 8765 proto tcp
+```
+
+For `nftables`, add the same rule to your own input chain, before any rule that drops
+the traffic. Here the table is `inet filter` and the chain is `input`:
+
+```bash
+sudo nft insert rule inet filter input iifname "br-*" ip daddr 172.17.0.1 tcp dport 8765 accept
+```
+
+Save the `nftables` rule in your ruleset file too, or it's gone after a reboot.
+
+Docker names the interface `br-` plus part of the network ID, so recreating the network
+changes the name and can change the subnet. The `br-` wildcard keeps working. It also
+lets containers on your other Docker networks connect to this one port, but filing a
+report still needs a profile's `CAMPO_FEEDBACK_CAPABILITY`. A rule for the exact
+interface or subnet is narrower, but check it again after you recreate the network.
+
+`host.docker.internal` points to the default Docker gateway (`172.17.0.1` unless you
+changed it), not to the gateway of `campo-host-<name>`. The bridge must listen on that
+address: set `hermes.listen_host` to it and leave `feedback.listen_host` out, or set
+both to the same value. With any other listen address the check fails even when the
+firewall allows the traffic.
+
+### Review queued drafts
+
 Inspect and publish queued drafts with the host Python module:
 
 ```bash
