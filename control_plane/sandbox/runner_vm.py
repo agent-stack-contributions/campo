@@ -132,6 +132,7 @@ def runner_config(
     tags, docs = images["tags"], images.get("docs", True)
     size = images.get("size", actions.DEFAULT_RUNNER)
     registries = registry_environment(proxy) if label == "campo-lan" else {}
+    registries.update(images.get("size_env", {}))
     return {
         "log": {"level": "info", "job_level": "info"},
         "runner": {
@@ -336,6 +337,7 @@ def create(lab: "Sandbox", args: argparse.Namespace) -> None:
         base = testenv.prepare_disk(target, args.disk, DISK_MAX_GIB)
         registered = enroll(lab, request | {"action": "enroll"})["runners"]
         forge_port = int(config["ports"]["forgejo"])
+        lanes["size_env"] = actions.size_environment(config.get("actions"))
         seed = seed_config(forge_port, registered, lanes, pin["sha256"], proxy)
         testenv.write_seed(target, f"runner-{instance}", seed, role="runner")
         settings.atomic_json(

@@ -74,6 +74,7 @@ jobs:
         - campo-check-${{ github.run_id }}:/cache
     outputs:
       head: ${{ steps.export.outputs.head }}
+      bytes: ${{ steps.size.outputs.bytes }}
     steps:
       - id: export
         name: Fetch the exact head with the read token
@@ -113,6 +114,19 @@ jobs:
           [ "$(run_as_nobody git --git-dir="$CACHE/repo" rev-parse "$HEAD^{commit}")" = "$HEAD" ]
           [ "$(run_as_nobody git --git-dir="$CACHE/repo" rev-parse --is-shallow-repository)" = false ]
           echo "head=$HEAD" >> "$GITHUB_OUTPUT"
+      - id: size
+        name: Count patch bytes before running candidate code
+        if: github.event_name == 'pull_request_target'
+        continue-on-error: true
+        env:
+          BASE: ${{ github.event.pull_request.base.ref }}
+        run: |
+          set -euo pipefail
+          if [ "${CAMPO_SIZE_CHECK:-on}" = off ]; then exit 0; fi
+          # Bound advisory work within the source job. Never count partial output.
+          bytes=$(timeout 30s git -c safe.directory="$CACHE/repo" --git-dir="$CACHE/repo" \
+            diff --no-ext-diff --no-textconv --merge-base "refs/heads/$BASE" "$HEAD" -- | wc -c)
+          echo "bytes=$bytes" >> "$GITHUB_OUTPUT"
 
   execute:
     name: Run the check on the offline lane
@@ -291,6 +305,7 @@ jobs:
       - name: Publish the commit statuses with the verifier token
         env:
           VERIFIER_TOKEN: ${{ secrets.VERIFIER_TOKEN }}
+          PATCH_BYTES: ${{ needs.source.outputs.bytes }}
           EXIT: ${{ needs.execute.outputs.exit }}
           DOCS: ${{ needs.execute.outputs.docs }}
         run: |
@@ -317,7 +332,7 @@ jobs:
                   "target_url": f"{origin}/{repository}/actions",
               }
           ).encode()
-          # Constraint: the two status posts run sequentially in this
+          # Constraint: the status posts run sequentially in this
           # job, and a repost of the same context on the same commit is
           # idempotent, so a transient 5xx or connection failure can
           # safely retry the same post. Cap: 3 attempts, sleeping
@@ -376,6 +391,22 @@ jobs:
             1) post campo/docs failure "Vale found errors in the Markdown" ;;
             *) post campo/docs error "docs check environment unusable on the exact commit" ;;
           esac
+          if [[ ${CAMPO_SIZE_CHECK:-on} != off && ${PATCH_BYTES:-} =~ ^[0-9]+$ ]]; then
+            warn=${CAMPO_SIZE_WARN_KB:-70}
+            fail=${CAMPO_SIZE_FAIL_KB:-0}
+            state=success
+            description="$PATCH_BYTES bytes; warn above $warn KB"
+            if (( fail > 0 )); then description+="; fail above $fail KB"; fi
+            if (( fail > 0 && PATCH_BYTES > fail * 1000 )); then
+              state=failure
+            elif (( PATCH_BYTES > warn * 1000 )); then
+              description="Warning: $description"
+            fi
+            if (( PATCH_BYTES > warn * 1000 )); then
+              description+=". Split modules, docs or follow-up wiring into separate PRs."
+            fi
+            post campo/size "$state" "$description" || echo "Could not post advisory campo/size" >&2
+          fi
 
       - name: Clear the per-run volume
         if: always()

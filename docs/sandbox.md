@@ -1320,6 +1320,9 @@ actions:
     cpus: 2 # 1 to 3
     memory_gib: 4 # 2 to 8
     # capacity: 1  # optional: fix the number of offline jobs at 1, 2 or 3
+  size_check: # optional; use false instead of a mapping to skip campo/size
+    warn_kb: 70
+    # fail_kb: 85  # optional; still advisory
   docs_check: true # optional; false turns off the campo/docs check
 ```
 
@@ -1364,6 +1367,22 @@ An apply with no `delivery:` block, with `enabled: false`, or before a repositor
 project and a token are all in place stops the timer and removes
 `campo-delivery-reconcile.{service,timer}`. The first apply that has everything installs
 them and starts the timer. Applying again with nothing changed writes no unit file.
+
+### Report pull request size
+
+`campo/size` counts the bytes in the Git text patch from the merge base of the target
+branch to the exact pull request head. It uses decimal KB (1,000 bytes). Above 70 KB by
+default, the status still succeeds but warns the author to split the work. Set
+`actions.size_check.fail_kb` to post a failure above that limit. Both limits take
+positive whole numbers. The failure limit must be at least `warn_kb` and has no default.
+Neither result changes `campo/check` or stops `campo-merge`. Leave `campo/size` out of
+required checks.
+
+Update the default branch's `.forgejo/workflows/check.yml` from the project example or
+`docs.yml` for a repository that uses the docs starter. Both include the size report.
+The defaults need no new image or Runner. To change the limits or turn off the report
+with `actions.size_check: false`, recreate the Runner VM after editing the sandbox YAML.
+Remove `size_check` before downgrading to a version without it.
 
 ### The repository check workflow
 

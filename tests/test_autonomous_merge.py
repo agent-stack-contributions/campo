@@ -64,8 +64,10 @@ def decide(
     )
 
 
-def test_an_approved_green_ordinary_change_may_land():
-    assert decide().ok
+@pytest.mark.parametrize("size", [None, "success", "warning", "failure"])
+def test_an_approved_green_ordinary_change_may_land(size):
+    advisory = [{"id": 2, "context": "campo/size", "status": size}] if size else []
+    assert decide(statuses=advisory + GREEN).ok
 
 
 @pytest.mark.parametrize(

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from control_plane.sandbox import actions, organization, settings
+from control_plane.sandbox import actions, organization, runner_vm, settings
 
 REVISION = "a" * 40
 
@@ -13,6 +13,29 @@ def load(tmp_path, text):
     path = tmp_path / "sandbox.yml"
     path.write_text(f"revision: {REVISION}\n{text}")
     return settings.load(path, default_revision=lambda: REVISION)
+
+
+@pytest.mark.parametrize("size", [False, {"warn_kb": 60, "fail_kb": 85}])
+def test_size_overrides(size):
+    env = actions.size_environment(actions.parse({"size_check": size}))
+    expected = (
+        {"CAMPO_SIZE_WARN_KB": "60", "CAMPO_SIZE_FAIL_KB": "85"}
+        if size
+        else {"CAMPO_SIZE_CHECK": "off"}
+    )
+    assert env == expected
+    lane = {"label": "campo-lan", "uuid": "test"}
+    images = {"tags": {"campo-lan": "base:test"}, "size_env": env}
+    config = runner_vm.runner_config(3000, lane, images)
+    assert expected.items() <= config["runner"]["envs"].items()
+
+
+@pytest.mark.parametrize(
+    "value", [True, {"warn_kb": 0}, {"fail_kb": 69}, {"warn_kb": True}, {"unknown": 1}]
+)
+def test_invalid_size_policy(value):
+    with pytest.raises(ValueError, match="size_check"):
+        actions.parse({"size_check": value})
 
 
 def test_actions_are_off_without_the_key(tmp_path):
