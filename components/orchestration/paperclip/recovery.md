@@ -15,5 +15,7 @@ clear an error.
 
 A reviewer assigned to a Paperclip stage approves with `done` or requests changes with
 `in_progress` and a reason. Close a finished standalone audit with `done` and its
-findings. Use `paperclipAskUserQuestions` only for a real decision. A question card is
-not a confirmation or a substitute for a valid `in_review` path.
+findings. Use question cards only for a real decision or an action only a person can
+take. A card is not a confirmation or a substitute for a valid `in_review` path. When
+waiting on a person, follow the `campo-paperclip` REST instructions:
+`paperclipAskUserQuestions` cannot restrict answers to people.

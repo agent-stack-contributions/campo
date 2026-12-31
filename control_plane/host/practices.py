@@ -10,6 +10,22 @@ from pathlib import Path
 from control_plane.common.constants import REUSE_RULES, WRITING_RULES
 from control_plane.host.config import HermesProfile
 
+PERSON_WAIT = (
+    "## Waiting on a person\n\n"
+    "- For a decision or an action only a person can take, check for a pending card for that request "
+    "first. If none exists, use REST (`POST $api/issues/{issueId}/interactions`): "
+    "`paperclipAskUserQuestions` lacks a resolver field. Create one `ask_user_questions` "
+    'card with `resolverPolicy: "human_only"` and `continuationPolicy: "wake_assignee"`. '
+    "The person sees the card in the Paperclip issue feed. Once the card is pending, "
+    'set `blocked` with no unblock owner (`PATCH $api/issues/{issueId}` with `{"status": "blocked"}`).\n'
+    "- With only `report_task`, report `blocked` once. State what the person must do "
+    "in `unblock_action`. The lead creates the card on the blocked child task.\n"
+    "- If a person comments without answering, the card becomes historical and no "
+    "longer justifies `blocked`. Read the comment and create a new card only for input still needed.\n"
+    "- Comments can wake other agents. Never post or reply to comments that only "
+    "confirm the wait. Never use `resume: true` for status notes."
+)
+
 ROLE_BRIEFS: dict[str, str] = {
     "lead": (
         "## Lead responsibilities\n\n"
@@ -25,8 +41,9 @@ ROLE_BRIEFS: dict[str, str] = {
         "long-lived gateway.\n"
         "- When awakened by a blocked child task (`issue_child_blocked`), an unblock "
         "request (`issue_unblock_requested`), or a human blocker-triage message on a "
-        "dependency-blocked parent task, inspect the blocker evidence and either "
-        "resolve or reassign the task (moving it back to `todo` once unblocked) or "
+        "dependency-blocked parent task, inspect the blocker. If a worker needs a person, "
+        "create the card on the child task, not the parent. Do not comment just to acknowledge. "
+        "Otherwise resolve or reassign the task (moving it back to `todo` once unblocked) or "
         "escalate plainly to the human in the originating chat topic.\n"
         "- Escalate consequential trade-offs or missing authority to the operator."
     ),
@@ -35,7 +52,7 @@ ROLE_BRIEFS: dict[str, str] = {
         "If you are the assigned Paperclip stage reviewer, approve with `done` or "
         "request changes with `in_progress` and explain your verdict. For a finished "
         "standalone audit, report `done` with your findings. Use "
-        "`paperclipAskUserQuestions` only for a real user decision. A question card "
+        "question cards only for a real user decision or an action only a person can take. A question card "
         "does not substitute for a review path when setting `in_review`.\n\n"
         "Before approving any pull request, verify four lenses:\n"
         "1. Failure modes and boundaries: partial failures, boundary inputs, and tests "
@@ -56,7 +73,7 @@ ROLE_BRIEFS: dict[str, str] = {
         "- Run the repository's lint, type, doc, and test checks before opening a pull "
         "request.\n"
         "- Report task progress and blockers clearly on the assigned Paperclip issue.\n"
-        "- On a real execution or permission blocker you cannot resolve, mark the "
+        "- For a non-dependency blocker another agent can resolve, mark the "
         "assigned issue `blocked` with an `unblockDescriptor` naming your manager or "
         "parent coordinator and stating the concrete unblock action (do not rely only "
         "on a plain comment)."
@@ -140,9 +157,10 @@ Prefer your role-scoped `paperclip` MCP tools when enabled; otherwise call the n
   - Update issue status (`in_progress`, `in_review`, `done`, `blocked`): `PATCH $api/issues/{issueId}` with `{"status": "..."}`
   - When sharing a validation environment, block only the conflicting operation. See `docs/delivery.md#share-validation-environments`.
   - Hand off long-running external jobs via `POST $api/companies/{companyId}/issues/{issueId}/external-jobs`, pass `callbackPath` and `callbackToken` to the worker as secrets, end the turn without polling, and record fallback checks via `POST $api/companies/{companyId}/issues/{issueId}/external-jobs/{handoffId}/poll-result`. See `docs/external-job-handoffs.md`.
-  - Report a non-dependency blocker for escalation: `PATCH $api/issues/{issueId}` with `{"status": "blocked", "unblockDescriptor": {"owner": {"agentId": "<manager-or-coordinator-id>"}, "action": "<concrete blocker and needed action>"}}`
+  - Escalate a non-dependency blocker another agent can resolve: `PATCH $api/issues/{issueId}` with `{"status": "blocked", "unblockDescriptor": {"owner": {"agentId": "<manager-or-coordinator-id>"}, "action": "<concrete blocker and needed action>"}}`
   - Create a subtask (leads): `POST $api/companies/{companyId}/issues` with `projectId`, `parentId`, and `assigneeAgentId`
 """
+PAPERCLIP_SKILL_MD += f"\n{PERSON_WAIT}\n"
 
 QUALITY_SKILL_MD = """---
 name: campo-quality
@@ -207,7 +225,13 @@ def compose_soul(profile: HermesProfile, *, include_campo_rules: bool) -> str:
     if include_campo_rules:
         role_brief = ROLE_BRIEFS.get(profile.role, DEFAULT_ROLE_BRIEF)
         sections.extend(
-            [role_brief, CHAT_COLLABORATION_RULES, REUSE_RULES, WRITING_RULES]
+            [
+                role_brief,
+                PERSON_WAIT,
+                CHAT_COLLABORATION_RULES,
+                REUSE_RULES,
+                WRITING_RULES,
+            ]
         )
     if not sections:
         return ""

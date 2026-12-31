@@ -132,6 +132,21 @@ def _host_with_delivery(
     }
 
 
+def _assert_person_wait(text: str) -> None:
+    assert "POST $api/issues/{issueId}/interactions" in text
+    assert "one `ask_user_questions`" in text
+    assert 'resolverPolicy: "human_only"' in text
+    assert 'continuationPolicy: "wake_assignee"' in text
+    assert "Paperclip issue feed" in text
+    assert "`blocked` with no unblock owner" in text
+    assert "only `report_task`, report `blocked` once" in text
+    assert "`unblock_action`" in text
+    assert "historical and no longer justifies `blocked`" in text
+    assert "only for input still needed" in text
+    assert "Never post or reply" in text
+    assert "Never use `resume: true`" in text
+
+
 def test_render_injects_campo_rules_skills_and_delivery_timer(tmp_path: Path) -> None:
     cfg = config.load(_write_yaml(tmp_path / "host.yml", _host_with_delivery(tmp_path)))
     unit_dir = tmp_path / "systemd-user"
@@ -180,6 +195,11 @@ def test_render_injects_campo_rules_skills_and_delivery_timer(tmp_path: Path) ->
     )
     assert "Independent review checklist" in rev_soul
     assert "paperclipAskUserQuestions" in rev_soul
+    assert "or an action only a person can take" in rev_soul
+    assert "on the child task, not the parent" in lead_soul
+    assert "Do not comment just to acknowledge" in lead_soul
+    for text in (eng_soul, lead_soul, paperclip_skill):
+        _assert_person_wait(text)
     assert "standalone audit" in rev_soul
     assert "4. Reuse before custom code:" in rev_soul
 
