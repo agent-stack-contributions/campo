@@ -69,9 +69,11 @@ Install these tools on the Linux host before running `./campo host apply`:
 ## Checking storage
 
 `./campo host doctor ~/campo-host.yml` reports logical bytes per configured Hermes home.
-It reads file metadata, not contents, and skips symbolic links. Each regular file name
-counts once, so hard links and sparse files can inflate the totals. Missing or
-unreadable homes and hired workers in Docker volumes show as `not measured`.
+It reads file metadata, not contents, and skips nested symbolic links. Each regular file
+name counts once, so hard links and sparse files can inflate the totals. Missing or
+unreadable homes, hired workers in Docker volumes, and symlinks at the Hermes home root,
+`cache`, or `cache/scratch` report `not measured`, so doctor omits them from the
+largest-profile list.
 
 Direct `sessions/request_dump_*.json` files count as dumps. Doctor counts
 `cache/scratch` as scratch, not cache, even for Git trees. Checkouts include

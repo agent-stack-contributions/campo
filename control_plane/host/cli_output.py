@@ -58,7 +58,7 @@ def print_doctor(results: list[CheckResult], *, as_json: bool) -> None:
         print(json.dumps([asdict(r) for r in results], indent=2, sort_keys=True))
         return
     for r in results:
-        mark = "WARN" if r.warning else "OK" if r.ok else "FAIL"
+        mark = "FAIL" if not r.ok else "WARN" if r.warning else "OK"
         print(f"[{mark}] {r.component} | {r.check}: {r.detail}")
         if not r.ok and r.fix:
             print(f"       fix: {r.fix}")

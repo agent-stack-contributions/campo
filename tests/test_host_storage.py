@@ -11,6 +11,7 @@ import pytest
 
 from control_plane.common.constants import CheckResult
 from control_plane.host import cli, storage
+from control_plane.host.cli_output import print_doctor
 from control_plane.host.config import load
 
 _CONFIG = Path("examples/host/connected-vm.yml")
@@ -136,3 +137,25 @@ def test_nested_link_activity_uses_link_not_target(tmp_path: Path) -> None:
     assert usage is not None
     assert usage.sizes["scratch"] == 3
     assert usage.idle == 0
+
+
+def test_print_doctor_renders_fail_when_not_ok_even_if_warning(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    print_doctor(
+        [
+            CheckResult(
+                "storage",
+                "free disk",
+                False,
+                "disk check failed",
+                "Inspect filesystem",
+                warning=True,
+            )
+        ],
+        as_json=False,
+    )
+    out = capsys.readouterr().out
+    assert "[FAIL] storage | free disk: disk check failed" in out
+    assert "fix: Inspect filesystem" in out
+    assert "[WARN]" not in out

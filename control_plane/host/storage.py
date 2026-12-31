@@ -121,6 +121,10 @@ def doctor_storage(config: HostConfig) -> list[CheckResult]:
     """Measure configured homes, not Docker volumes outside the host state tree."""
     results = []
     totals = []
+    # Treat scratch untouched for 24 hours as idle: shorter windows can flag
+    # long-running or paused overnight jobs, while longer ones delay spotting
+    # stale scratch growth. Check the active scratch-pruning interval before
+    # changing this threshold so doctor and pruning stay aligned.
     cutoff = time.time() - 24 * 3600
     for profile in config.hermes.profiles:
         usage = _measure(config.state_dir / "hermes" / profile.id, cutoff)
