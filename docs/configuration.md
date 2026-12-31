@@ -695,4 +695,9 @@ takes effect when the queue is `backlog` or `todo`. Disabling a mission, or pass
 It never parks `done` or `cancelled` queues. Removed missions park in `backlog` the same
 way. `first_check_at` applies at creation. Changing it doesn't re-arm a check the lead
 may have already handled. The queue stays open until the window ends. The queue records
-finished children for the next prioritization.
+finished children for the next prioritization. When earlier children asked the same
+question or used the same data, the queue also asks for what the latest child changed in
+the decision, what new independent evidence it added, its cost if known, and what
+remains unresolved for the customer, then a choice: continue, combine, switch approach,
+involve another specialty or stop, with a reason. A sandbox lead without a mission queue
+gets none of this, because the line appears on a mission queue.

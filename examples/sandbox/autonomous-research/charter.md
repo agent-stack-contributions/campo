@@ -25,7 +25,11 @@ answers out of the starting brief so the team explores freely.
    effect by real coverage.
 4. **Trace every experiment.** Link every Paperclip experiment task to its prediction,
    baseline, MLflow run, measured result, and next decision. Record useful negative
-   results in the vault so later rounds avoid repeating dead ends.
+   results in the vault so later rounds avoid repeating dead ends. When experiments ask
+   the same question or use the same data, group them and record what each changed in
+   the decision, what new independent evidence it added, and what customer outcome
+   remains unresolved, then choose whether to continue, consolidate, switch approach,
+   involve another specialty or stop.
 5. **Keep final evaluation independent.** Reserve a fresh holdout split for the final
    comparison and let the evaluator reproduce the winning run from scratch.
 6. **Challenge early closure.** When work goes idle before the deadline, check whether a
