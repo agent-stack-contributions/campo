@@ -388,7 +388,8 @@ def test_monitor_polls_extraction_and_window_counts():
 
 
 def test_monitor_poll_fallback_from_runs_only_and_shared_account_wiring():
-    # Fallback without monitorPolls uses explicit boolean flags and never guesses.
+    # Fallback without monitorPolls defaults external_job_completed to changed unless
+    # explicitly false, and leaves issue_monitor_due uncounted without a boolean flag.
     item = {
         "issue": {"identifier": "i-fb", "teamId": "A"},
         "runs": [
@@ -399,6 +400,18 @@ def test_monitor_poll_fallback_from_runs_only_and_shared_account_wiring():
                     "startedAt": START,
                     "finishedAt": QUARTER,
                     "contextSnapshot": {"wakeReason": "external_job_completed"},
+                }
+            ),
+            collect._run(
+                {
+                    "agentId": "w1",
+                    "status": "succeeded",
+                    "startedAt": START,
+                    "finishedAt": QUARTER,
+                    "contextSnapshot": {
+                        "wakeReason": "external_job_completed",
+                        "changed": False,
+                    },
                 }
             ),
             collect._run(
@@ -438,9 +451,9 @@ def test_monitor_poll_fallback_from_runs_only_and_shared_account_wiring():
     }
     row = teams(item)[0]
     assert row["monitor_wakes"] == 3
-    assert row["external_job_wakes"] == 1
+    assert row["external_job_wakes"] == 2
     assert row["changed_monitor_results"] == 2
-    assert row["unchanged_monitor_polls"] == 1
+    assert row["unchanged_monitor_polls"] == 2
 
     # SharedAccountReaders attaches monitorPolls when activity contains poll events.
     activity = [

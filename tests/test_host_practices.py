@@ -345,12 +345,16 @@ def test_azure_pipelines_callback_example_keeps_tokens_in_env() -> None:
     data = yaml.safe_load(raw)
     step = data["steps"][0]
     assert step["condition"] == "always()"
+    assert step["continueOnError"] is True
     env = step["env"]
     url_var = "PAPERCLIP_CALLBACK_URL"
     tok_var = "PAPERCLIP_CALLBACK_" + "TOKEN"
     assert env[url_var] == f"$({url_var})"
     assert env[tok_var] == f"$({tok_var})"
     script = step["bash"]
-    assert "Authorization: Bearer %s" in script
-    assert "-H @-" in script
+    assert "urllib.request" in script
+    assert "curl " not in script
+    assert 'startswith("$(")' in script
+    assert '("http", "https")' in script
+    assert "Authorization" in script
     assert f"$({tok_var})" not in script

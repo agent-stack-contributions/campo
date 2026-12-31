@@ -114,6 +114,12 @@ def _poll_counts(poll_rows: list[Row], window: Span) -> tuple[int, int]:
 
 
 def _run_poll_delta(run: Row) -> tuple[int, int]:
+    # Paperclip's finalizeAndWake only emits wakeReason="external_job_completed" on
+    # terminal outcomes (succeeded, failed, cancelled), so treat it as changed when
+    # monitorChanged is missing on --runs-only exports. A producer must explicitly
+    # pass monitorChanged=false (or contextSnapshot.changed=false) to mark it
+    # unchanged. If Paperclip ever emits this wakeReason for non-terminal heartbeats
+    # or no-op retries without changed=false, this fallback will overcount changes.
     reason, flag = run.get("wakeReason"), run.get("monitorChanged")
     if reason == "external_job_completed":
         return (0, 1) if flag is False else (1, 0)
