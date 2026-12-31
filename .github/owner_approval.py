@@ -167,6 +167,12 @@ def main() -> None:
     codeowners = (ROOT / ".github/CODEOWNERS").read_text()
     policy["codeowners_paths"] = named_owner_patterns(codeowners)
     try:
+        checked_out = git("rev-parse", "HEAD").strip()
+        if checked_out != pull["base"]["sha"]:
+            raise ValueError(
+                "Checked-out base commit does not match pull request base SHA; "
+                "rerun against the current base"
+            )
         files = changes(pull["base"]["sha"], args.expected_head)
         print(assess(pull, files, reviews, policy, args.expected_head))
     except ValueError as error:

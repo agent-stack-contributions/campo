@@ -94,7 +94,9 @@ jobs:
                       and pr["head"]["repo"] is not None
                       and pr["head"]["sha"] == head
                       and pr["head"]["ref"] == branch
-                      # A pull request from a fork never gets auto-merge.
+                      # Exclude forks from auto-merge: external branches and workflows need
+                      # manual merge review so untrusted changes cannot auto-merge when
+                      # checks pass (see docs/quality.md#approve-once).
                       and pr["head"]["repo"]["full_name"] == repo
                       and source == repo
                   ):

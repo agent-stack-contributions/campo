@@ -5,6 +5,7 @@ import os
 import runpy
 import shutil
 import subprocess
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -278,6 +279,45 @@ def test_workflow_checks_out_the_base_commit() -> None:
     assert [step["with"]["ref"] for step in checkouts] == [
         "${{ github.event.pull_request.base.sha }}"
     ]
+
+
+def test_workflow_holds_on_mismatched_base_commit(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    for path in COPIED:
+        write(repo, path, (ROOT / path).read_text())
+    for path in SEEDED:
+        write(repo, path, f"synthetic {path}\n")
+    base = commit(repo)
+    git(repo, "checkout", "-qb", "topic")
+    write(repo, "docs/guide.md", "synthetic updated\n")
+    head = commit(repo)
+    git(repo, "checkout", "-q", base)
+
+    snap = tmp_path / "snap"
+    snap.mkdir()
+    (snap / "pull.json").write_text(
+        json.dumps({"head": {"sha": head}, "base": {"sha": "0" * 40}, "state": "open"})
+    )
+    (snap / "reviews.json").write_text("[[]]")
+    result = subprocess.run(  # noqa: S603 -- runs the tracked script directly
+        [
+            sys.executable,
+            str(repo / ".github/owner_approval.py"),
+            "--snapshot",
+            str(snap),
+            "--expected-head",
+            head,
+        ],
+        cwd=repo,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "does not match pull request base SHA" in result.stderr
 
 
 def owner_held_today() -> list[str]:
