@@ -364,3 +364,120 @@ def test_the_starter_passes_the_repo_yamllint():
         [yamllint, "--config-file", ".yamllint", str(STARTER)],
         check=True,
     )
+
+
+PROJECT = Path("examples/project/.forgejo/workflows/check.yml")
+
+
+def test_measurement_counts_only_patch_bytes_to_exact_head(tmp_path):
+    step = steps("source")[-1]
+    assert step["if"] == "github.event_name == 'pull_request_target'"
+    assert step["continue-on-error"] is True
+    assert step["env"] == {"BASE": "${{ github.event.pull_request.base.ref }}"}
+    for workflow in (STARTER, PROJECT):
+        assert (
+            yaml.safe_load(workflow.read_text())["jobs"]["source"]["steps"][-1] == step
+        )
+
+    def git(*args):
+        return subprocess.check_output(  # noqa: S603
+            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.org", *args],  # noqa: S607
+            cwd=tmp_path,
+        )
+
+    git("init", "-b", "target")
+    git("commit", "--allow-empty", "-m", "base")
+    git("switch", "-c", "topic")
+    (tmp_path / "patch").write_text("caf\u00e9\n")
+    git("add", "patch")
+    git("commit", "-m", "topic")
+    head = git("rev-parse", "HEAD").decode().strip()
+    expected = len(git("diff", "target", head))
+    git("switch", "target")
+    (tmp_path / "other").write_text("unrelated")
+    git("add", "other")
+    git("commit", "-m", "advance target")
+    git("clone", "--bare", ".", "repo")
+    output = tmp_path / "output"
+    env = {
+        "CACHE": str(tmp_path),
+        "HEAD": head,
+        "BASE": "target",
+        "GITHUB_OUTPUT": str(output),
+    }
+    subprocess.run(["bash", "-c", step["run"]], env=env, check=True)  # noqa: S603, S607
+    assert output.read_text() == f"bytes={expected}\n"
+
+
+@pytest.mark.parametrize("workflow", [WORKFLOW, PROJECT, STARTER])
+@pytest.mark.parametrize(
+    ("count", "settings", "expected"),
+    [
+        (69999, {}, ("success", "warn above 70 KB")),
+        (70000, {}, ("success", "warn above 70 KB")),
+        (70001, {}, ("success", "Warning:")),
+        (85000, {"CAMPO_SIZE_FAIL_KB": "85"}, ("success", "Warning:")),
+        (85001, {"CAMPO_SIZE_FAIL_KB": "85"}, ("failure", "fail above 85 KB")),
+        (50001, {"CAMPO_SIZE_WARN_KB": "50"}, ("success", "Warning:")),
+        (90000, {"CAMPO_SIZE_CHECK": "off"}, (None, "")),
+    ],
+)
+def test_advisory_size_status(tmp_path, workflow, count, settings, expected):
+    state, message = expected
+    posted = publish(
+        tmp_path, workflow, EXIT="0", DOCS="0", PATCH_BYTES=str(count), **settings
+    )
+    if workflow != STARTER:
+        assert ("campo/check", "success") in posted
+    if not state:
+        assert all(context != "campo/size" for context, _ in posted)
+        return
+    assert posted[-1] == ("campo/size", state)
+    description = StatusServer.posted[-1]["description"]
+    assert str(count) in description
+    assert message in description
+    assert ("Split modules" in description) == (
+        state == "failure" or message == "Warning:"
+    )
+
+
+def test_failed_measurement_omits_bytes_output(tmp_path):
+    step = steps("source")[-1]
+    assert step["continue-on-error"] is True
+    output = tmp_path / "output"
+    env = {
+        "CACHE": str(tmp_path),
+        "HEAD": "0" * 40,
+        "BASE": "missing",
+        "GITHUB_OUTPUT": str(output),
+    }
+    result = subprocess.run(["bash", "-c", step["run"]], env=env, check=False)  # noqa: S603, S607
+    assert result.returncode != 0
+    assert not output.exists() or output.read_text() == ""
+
+
+@pytest.mark.parametrize("workflow", [WORKFLOW, PROJECT, STARTER])
+def test_empty_patch_bytes_omits_size_status(tmp_path, workflow):
+    posted = publish(tmp_path, workflow, EXIT="0", DOCS="0", PATCH_BYTES="")
+    if workflow != STARTER:
+        assert ("campo/check", "success") in posted
+    if workflow != PROJECT:
+        assert ("campo/docs", "success") in posted
+    assert all(context != "campo/size" for context, _ in posted)
+
+
+@pytest.mark.parametrize("workflow", [WORKFLOW, PROJECT, STARTER])
+def test_failed_size_status_post_still_succeeds(tmp_path, workflow):
+    posted = publish(
+        tmp_path,
+        workflow,
+        fail={"campo/size": 3},
+        EXIT="0",
+        DOCS="0",
+        PATCH_BYTES="70001",
+    )
+    if workflow != STARTER:
+        assert ("campo/check", "success") in posted
+    if workflow != PROJECT:
+        assert ("campo/docs", "success") in posted
+    assert all(context != "campo/size" for context, _ in posted)
