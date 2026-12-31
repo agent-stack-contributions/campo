@@ -29,6 +29,7 @@ from urllib.error import HTTPError, URLError
 from control_plane.sandbox import settings, staffing
 from control_plane.sandbox.mission_queue import (
     PRIORITIES,
+    REPORTING_MODES,
     SOURCES,
     _active,
     _parse_dt,
@@ -62,6 +63,11 @@ def _timestamp(value: Any, label: str) -> str:
     return text
 
 
+def _choice(value: object, choices: tuple[str, ...], label: str) -> None:
+    if value not in choices:
+        raise ValueError(f"{label} must be one of {', '.join(choices)}")
+
+
 def _parse_one(slug: str, value: Any) -> dict[str, Any]:
     label = f"missions.{slug}"
     # No cron, interval, polling or utilization fields: discovery waits
@@ -77,6 +83,7 @@ def _parse_one(slug: str, value: Any) -> dict[str, Any]:
             "ends_at",
             "first_check_at",
             "priority",
+            "reporting",
             "enabled",
             "materiality",
             "instructions",
@@ -105,8 +112,9 @@ def _parse_one(slug: str, value: Any) -> dict[str, Any]:
     # Default priority="medium": the middle of PRIORITIES, so an unnamed
     # mission neither jumps nor trails other standing work.
     priority = item.get("priority", "medium")
-    if priority not in PRIORITIES:
-        raise ValueError(f"{label}.priority must be one of {', '.join(PRIORITIES)}")
+    _choice(priority, PRIORITIES, f"{label}.priority")
+    reporting = item.get("reporting", "per_child")
+    _choice(reporting, REPORTING_MODES, f"{label}.reporting")
     materiality = item.get("materiality", "")
     if not isinstance(materiality, str):
         raise ValueError(f"{label}.materiality must be a string")
@@ -125,6 +133,7 @@ def _parse_one(slug: str, value: Any) -> dict[str, Any]:
         "first_check_at": first_check_at,
         "enabled": enabled,
         "priority": priority,
+        "reporting": reporting,
         "materiality": materiality.strip(),
         "instructions": instructions.strip(),
     }

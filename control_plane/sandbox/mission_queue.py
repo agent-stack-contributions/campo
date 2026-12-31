@@ -20,6 +20,7 @@ MARKER_SUFFIX = " -->"
 MARKER_RE = re.compile(
     rf"<!-- campo:mission:([a-z0-9][a-z0-9-]{{0,{SLUG_MAX_LENGTH - 1}}}) -->"
 )
+REPORTING_MODES = ("per_child", "batched", "decisions_only")
 PRIORITIES = ("low", "medium", "high", "critical")
 # The only sources a mission may name. Naming one permits discovery from it;
 # it does not require the lead to use it, and no other source may be used.
@@ -75,9 +76,52 @@ def _active(spec: Mapping[str, Any], now: datetime) -> bool:
     return bool(spec.get("enabled", True)) and _in_window(spec, now)
 
 
+def _reporting_rule(reporting: str) -> str:
+    timing = "once per batch" if reporting == "batched" else "when recording a decision"
+    comparison = (
+        "If tasks asked the same question or used the same data, compare their "
+        f"results {timing} with each other and with earlier children. "
+        "Explain what changed "
+        "in the decision, what independent evidence each added, its cost if known "
+        "and what remains unresolved for the customer."
+    )
+    choice = (
+        "continue, combine, switch approach, involve another specialty or stop. "
+        "Linking a reused issue and declining an immaterial finding also count "
+        "as decisions. Say why."
+    )
+    if reporting == "batched":
+        return (
+            "- Do not update the queue for each finished child. When you next work "
+            "on this queue for another reason, post one summary of outcomes for "
+            "finished children and linked issues that no earlier summary on this "
+            "queue links to. Link each one. Skip empty batches. "
+            f"{comparison} Record the decision: {choice}"
+        )
+    if reporting == "decisions_only":
+        return (
+            "- A finished child with no question needs no acknowledgement. "
+            f"Write on this queue only when you make or change a decision: {choice} "
+            f"{comparison} "
+            "If Paperclip requires a comment on an assignment or review turn "
+            "with no decision, leave one short line."
+        )
+    # Keep existing queues byte-identical on upgrade.
+    return (
+        "- When a child finishes, record its outcome and the decision on "
+        "this queue so the next prioritization can build on it. If earlier "
+        "children asked the same question or used the same data, also record "
+        "what this one changed in the decision, what new independent evidence "
+        "it added, its cost if known, and what remains unresolved for the "
+        "customer. Then choose: continue, combine, switch approach, involve "
+        "another specialty or stop, and say why."
+    )
+
+
 def describe(slug: str, spec: Mapping[str, Any]) -> str:
     """The standing-queue body: outcome, window, sources and decision rules."""
     sources = ", ".join(SOURCE_LABELS[source] for source in spec["sources"])
+    reporting = spec.get("reporting", "per_child")
     lines = [
         marker_for(slug),
         "",
@@ -106,19 +150,29 @@ def describe(slug: str, spec: Mapping[str, Any]) -> str:
         "Schedule a new one-time monitor check only for a known event, "
         "never on a fixed cadence.",
     ]
+    if reporting != "per_child":
+        lines.extend(
+            [
+                "- A child finishing without a question does not by itself require "
+                "a discovery pass.",
+                "- Each child is the record of its outcome. In every child brief, tell "
+                "workers to keep progress and results on their own task, not copy them "
+                "to this queue. For blockers or requests for judgment, workers must "
+                "immediately mark their own task blocked and state what they need. "
+                "Paperclip wakes the lead with issue_child_blocked unless the task "
+                "is waiting on a dependency.",
+                "- Create a follow-up only when you must act on a result, never just "
+                "to acknowledge or report it. A follow-up needs no summary entry or "
+                "follow-up of its own. Record the decision it leads to instead. "
+                "Do not request a wake, poll, schedule "
+                "a check or create a task for reporting.",
+            ]
+        )
     if spec.get("materiality"):
         lines.append(f"- Materiality bar: {spec['materiality']}")
     if spec.get("instructions"):
         lines.append(f"- Further guidance: {spec['instructions']}")
-    lines.append(
-        "- When a child finishes, record its outcome and the decision on "
-        "this queue so the next prioritization can build on it. If earlier "
-        "children asked the same question or used the same data, also record "
-        "what this one changed in the decision, what new independent evidence "
-        "it added, its cost if known, and what remains unresolved for the "
-        "customer. Then choose: continue, combine, switch approach, involve "
-        "another specialty or stop, and say why."
-    )
+    lines.append(_reporting_rule(reporting))
     lines.append("")
     return "\n".join(lines)
 
