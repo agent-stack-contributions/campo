@@ -1,0 +1,15 @@
+<!-- campo:mission:reporting -->
+
+Standing mission: Reporting accuracy
+
+Business outcome: Exports match the source data
+
+Active window: 2030-01-01T00:00:00Z to 2030-03-01T00:00:00Z (UTC). Discover no new work outside this window.
+Permitted discovery sources: operational evidence, user feedback. Use no other source.
+
+How to work this queue:
+- Wait for a meaningful trigger: the one-time monitor wake, a human assignment, or the completion of other work. Do not poll sources and do not chase a utilization target; free capacity alone is not a reason to start work.
+- If an existing open issue already covers a finding, reuse it: link it here, work through it, and return the result to that issue. Do not open a duplicate.
+- If no tracker ticket exists, open a child issue under this queue (parentId set to this issue) with the evidence, choose a solution independently, verify delivery, and keep the queue open until the window ends.
+- If a finding is immaterial, decline it on this queue with the source and the reason, then wait for the next meaningful trigger. Schedule a new one-time monitor check only for a known event, never on a fixed cadence.
+- When a child finishes, record its outcome and the decision on this queue so the next prioritization can build on it. If earlier children asked the same question or used the same data, also record what this one changed in the decision, what new independent evidence it added, its cost if known, and what remains unresolved for the customer. Then choose: continue, combine, switch approach, involve another specialty or stop, and say why.

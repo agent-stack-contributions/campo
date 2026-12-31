@@ -694,10 +694,44 @@ takes effect when the queue is `backlog` or `todo`. Disabling a mission, or pass
 `ends_at`, parks `in_progress`, `in_review`, `blocked` and `todo` queues in `backlog`.
 It never parks `done` or `cancelled` queues. Removed missions park in `backlog` the same
 way. `first_check_at` applies at creation. Changing it doesn't re-arm a check the lead
-may have already handled. The queue stays open until the window ends. The queue records
-finished children for the next prioritization. When earlier children asked the same
-question or used the same data, the queue also asks for what the latest child changed in
-the decision, what new independent evidence it added, its cost if known, and what
-remains unresolved for the customer, then a choice: continue, combine, switch approach,
-involve another specialty or stop, with a reason. A sandbox lead without a mission queue
-gets none of this, because the line appears on a mission queue.
+may have already handled. The queue stays open until the window ends.
+
+Set `reporting` on each mission to choose how the lead records outcomes. The default,
+`per_child`, records each finished child and the decision on the queue. For repeated
+questions or data, the lead compares the new evidence, cost and unresolved needs.
+
+In both alternatives, workers keep progress and results on their own task. For a blocker
+or a request for judgment, they mark it `blocked` at once and say what they need.
+Paperclip wakes the lead with `issue_child_blocked` unless the task is waiting on a
+dependency. The lead still links reused issues and declines immaterial findings on the
+queue. Both count as decisions. A follow-up needs no summary entry or follow-up of its
+own. The lead records the decision it leads to.
+
+`reporting: batched` (excerpt from the queue):
+
+```text
+Do not update the queue for each finished child. When you next work on this queue
+for another reason, post one summary of outcomes for finished children and linked
+issues that no earlier summary on this queue links to. Link each one. Skip empty
+batches.
+```
+
+`reporting: decisions_only` (excerpt from the queue):
+
+```text
+A finished child with no question needs no acknowledgement. Write on this queue only
+when you make or change a decision: continue, combine, switch approach, involve
+another specialty or stop. Linking a reused issue and declining an immaterial finding
+also count as decisions. Say why.
+```
+
+If Paperclip requires a comment on assignment or review, one short line suffices.
+Neither mode requires a discovery pass when a child finishes without a question. These
+settings change instructions, not wakes. Paperclip can still wake the lead on comments
+or completion. A long-running child can delay a batch until the next queue turn. If the
+window closes first, results stay on the tasks.
+
+Check that your free-text `instructions` agree with the mode. The release check tests
+for mission support, not for this key. An older guest ignores `reporting` and keeps the
+`per_child` text. Run `mission-diff` to see the actual text before applying it. Remove
+`reporting` before returning to an older CLI, which rejects the unknown key.
