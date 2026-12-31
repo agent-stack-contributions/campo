@@ -112,7 +112,12 @@ def describe(slug: str, spec: Mapping[str, Any]) -> str:
         lines.append(f"- Further guidance: {spec['instructions']}")
     lines.append(
         "- When a child finishes, record its outcome and the decision on "
-        "this queue so the next prioritization can build on it."
+        "this queue so the next prioritization can build on it. If earlier "
+        "children asked the same question or used the same data, also record "
+        "what this one changed in the decision, what new independent evidence "
+        "it added, its cost if known, and what remains unresolved for the "
+        "customer. Then choose: continue, combine, switch approach, involve "
+        "another specialty or stop, and say why."
     )
     lines.append("")
     return "\n".join(lines)

@@ -46,3 +46,22 @@ def test_autonomous_research_sandbox_yaml_loads_through_settings(
     # Also verify raw YAML parses cleanly without duplicate keys or syntax issues.
     raw = yaml.safe_load((EXAMPLE_DIR / "sandbox.yml").read_text(encoding="utf-8"))
     assert raw["vm"]["cpus"] >= 2
+
+
+def test_charter_rule_four_groups_repeated_attempts() -> None:
+    charter = (EXAMPLE_DIR / "charter.md").read_text(encoding="utf-8")
+    rule_four = charter.split("4. **Trace every experiment.**", 1)[1].split("5. ", 1)[0]
+    flat = " ".join(rule_four.split())
+    assert "same question or use the same data" in flat
+    assert "what each changed in the decision" in flat
+    assert "new independent evidence" in flat
+    assert "customer outcome remains unresolved" in flat
+    for outcome in (
+        "continue",
+        "consolidate",
+        "switch approach",
+        "involve another specialty",
+        "stop",
+    ):
+        assert outcome in flat
+    assert "campo-lead-playbook" not in rule_four
