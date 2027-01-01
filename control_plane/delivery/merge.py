@@ -14,7 +14,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlencode
 
 from control_plane.clients.forgejo import ForgejoClient, paginate
 from control_plane.clients.http import ClientError
@@ -25,8 +24,6 @@ from control_plane.delivery.policy import gated as gated
 from control_plane.delivery.policy import glob_regex as glob_regex
 from control_plane.delivery.policy import owner_gated_from as owner_gated_from
 from control_plane.delivery.policy import touched as touched
-
-LIMIT = 100
 
 # The Forgejo account that lands pull requests. It never approves.
 MERGER = "campo-merge"
@@ -230,13 +227,15 @@ def _is_pause(row: dict[str, Any], head: str = "") -> bool:
 
 def open_pauses(paperclip: Call, company: str, project: str) -> list[dict[str, Any]]:
     """Every open `main-red@` issue of the project."""
-    path = f"/api/companies/{company}/issues?" + urlencode(
-        {"projectId": project, "limit": LIMIT}
+    # Search descriptions so unrelated issues do not count toward the page bound,
+    # and sort by id so offset pagination stays stable across concurrent updates.
+    rows = board.list_issues(
+        paperclip,
+        company,
+        {"projectId": project, "q": PAUSE_PREFIX, "sortField": "id", "sortDir": "asc"},
     )
     return [
-        row
-        for row in paperclip(path) or []
-        if _is_pause(row) and row.get("status") not in states.DONE
+        row for row in rows if _is_pause(row) and row.get("status") not in states.DONE
     ]
 
 

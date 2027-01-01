@@ -1,6 +1,7 @@
 """Only a reviewer can identify a fix for the current failure on main."""
 
 from datetime import timedelta
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -111,3 +112,28 @@ def test_an_inactive_reviewers_marker_cannot_use_another_approval(monkeypatch):
     monkeypatch.setattr(board, "inactive_logins", lambda *_: frozenset({"paused"}))
     merge.run(forge, Board(), CONF, NOW)
     assert not forge.merged
+
+
+def test_pending_main_keeps_a_pause_on_page_three():
+    forge = Forge([pull()], [approval()], GREEN, SAFE)
+    forge.main_statuses = [{"id": 1, "context": "campo/check", "status": "pending"}]
+    rows = [
+        {"id": str(i), "description": f"campo:main-red@{i}", "status": "done"}
+        for i in range(200)
+    ]
+    rows.append(
+        {"id": "pause", "description": f"campo:main-red@{RED_MAIN}", "status": "todo"}
+    )
+
+    def paperclip(path):
+        query = parse_qs(urlsplit(path).query)
+        assert query["projectId"] == [CONF.project_id]
+        assert query["q"] == [merge.PAUSE_PREFIX]
+        assert query["sortField"] == ["id"]
+        assert query["sortDir"] == ["asc"]
+        offset = int(query.get("offset", ["0"])[0])
+        limit = int(query["limit"][0])
+        return rows[offset : offset + limit]
+
+    reason, _ = merge.guard_main(forge, paperclip, CONF, NOW)
+    assert "not green yet" in reason
