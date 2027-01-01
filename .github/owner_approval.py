@@ -15,6 +15,7 @@ import fnmatch
 import json
 import runpy
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -40,14 +41,16 @@ def git(*args: str) -> str:
     ).stdout
 
 
-def changes(base: str, head: str) -> list[dict[str, str]]:
+def changes(
+    base: str, head: str, *, read: Callable[..., str] = git
+) -> list[dict[str, str]]:
     """List what the head changes since its merge base, without checking it out."""
-    bases = git("merge-base", "--all", base, head).split()
+    bases = read("merge-base", "--all", base, head).split()
     if len(bases) != 1:
         # With several merge bases, one diff can leave out part of the merge.
         raise ValueError("No single merge base; update the branch from its base")
     fields = iter(
-        git(
+        read(
             "diff",
             "--raw",
             "-z",
