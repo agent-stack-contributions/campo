@@ -1,17 +1,16 @@
 """CLI for connected Linux host deployments (`campo host plan|apply|doctor`)."""
 
-import argparse
 import json
 import shutil
 import socket
 import subprocess
 import urllib.error
 import urllib.request
-from pathlib import Path
 from typing import Any
 
 from control_plane.common.constants import CheckResult
 from control_plane.host.cli_output import print_doctor, print_plan
+from control_plane.host.cli_parser import build_parser
 from control_plane.host.config import HostConfig, load
 from control_plane.host.delivery import (
     check_systemd_linger,
@@ -418,42 +417,8 @@ def _apply_live(config: HostConfig, rendered: dict[str, Any]) -> None:
         sync_host_zulip_if_configured(config)
 
 
-def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="campo host",
-        description="Deploy and check Campo directly on a connected Linux host.",
-    )
-    sub = parser.add_subparsers(dest="action", required=True)
-    for name, help_text in (
-        ("plan", "Validate host YAML and print the deployment plan"),
-        ("apply", "Render configs/units and start Paperclip and Hermes"),
-        ("prune-dumps", "Preview Hermes dump retention; --apply deletes files"),
-        ("doctor", "Check host binaries, Paperclip health, and Hermes gateways"),
-    ):
-        # Require the full --apply so --app never authorizes deletion.
-        cmd = sub.add_parser(name, help=help_text, allow_abbrev=name != "prune-dumps")
-        if name == "prune-dumps":
-            cmd.add_argument("--apply", action="store_true")
-        cmd.add_argument("config", type=Path, help="Path to host YAML configuration")
-        if name == "apply":
-            cmd.add_argument(
-                "--render-only",
-                action="store_true",
-                help="Write files and systemd units without starting services",
-            )
-        if name in ("plan", "doctor"):
-            cmd.add_argument(
-                "--format",
-                choices=("text", "json"),
-                default="text",
-                help="Output format (default: text)",
-            )
-            cmd.add_argument("--json", action="store_true", help="Emit JSON output")
-    return parser
-
-
 def main(argv: list[str] | None = None) -> None:
-    parser = _build_parser()
+    parser = build_parser()
     args = parser.parse_args(argv)
     try:
         if args.action == "prune-dumps":
