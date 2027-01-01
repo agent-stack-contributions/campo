@@ -119,6 +119,34 @@ because a unit's `ExecStart` is world-readable while its `EnvironmentFile` need 
 `enabled: false` (or an apply with no `delivery:` block) stops the timer and removes
 both unit files, so a later apply can't resurrect them.
 
+## Set review depth in the task brief
+
+Before review starts, add a line such as `review depth: exploratory` to the task brief.
+Use `production` if the line is absent. Apply the same guidance to pull requests and to
+work without one, such as a research spike or verification task.
+
+- `exploratory` (at most 2 rounds): limit blockers to findings that change the
+  conclusion, affect correctness on real data, or change the direction the team should
+  take.
+- `prototype` (at most 2 rounds): limit blockers to reproducible faults in the main user
+  or data flow.
+- `production` (4 rounds by default): apply the full review checklist and follow the
+  repository's configured review limit.
+
+Security, data loss and permission findings always block. No depth waives a required
+approval. Record unresolved minor findings under **Known limitations** in the task
+result instead of starting another round.
+
+Count each review pass that requests changes as one round, not one per finding. Report
+all blockers together. Two rounds let the reviewer flag problems and check fixes without
+polishing a disposable result. At the cap, stop before opening another review task. The
+author or reviewer should summarize what remains and ask the Lead to accept as-is if no
+blockers remain, allow one targeted follow-up, or raise the review bar. The cap never
+turns a blocker into approval.
+
+The author and reviewer track these limits. Delivery sync ignores the brief. Its
+`--max-review-rounds` setting applies to pull requests, not to other work.
+
 ## The review stage
 
 Paperclip refuses `PATCH` to `in_review` with
