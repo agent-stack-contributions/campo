@@ -320,10 +320,20 @@ def wait_for_ssh(directory: Path, port: int) -> None:
 
 
 def unit(directory: Path) -> str:
-    record = json.loads((directory / "environment.json").read_text())
-    identity, role = record["id"], record.get("role", "test")
-    if not re.fullmatch(r"[a-f0-9]{32}", identity) or role not in ROLES:
-        raise ValueError("Invalid test VM service identity.")
+    path = directory / "environment.json"
+    record = json.loads(path.read_text())
+    identity = record.get("id") if isinstance(record, dict) else None
+    # A Runner VM record always names its role. Reading a missing one as "test" would ask
+    # about a unit that doesn't exist, and the caller would replace a VM that still runs.
+    runner = directory.suffix == ".runner"
+    # Check the type first: a damaged record must raise ValueError, which callers handle.
+    if (
+        not isinstance(identity, str)
+        or not re.fullmatch(r"[a-f0-9]{32}", identity)
+        or (role := record.get("role", None if runner else "test")) not in ROLES
+        or (runner and role != "runner")
+    ):
+        raise ValueError(f"The VM record {path} has no valid service identity.")
     return f"campo-{role}-{identity}.service"
 
 

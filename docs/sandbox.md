@@ -215,8 +215,10 @@ check them, the sandbox stays up. Use `--drain-timeout 900` to wait longer for w
 finish, or `--drain-timeout 0` to check once. If you can risk cutting work short, use
 `--force` to skip the wait. Paperclip may ask you to review interrupted work.
 
-After the host comes back, run `./campo sandbox up work` to start the saved sandbox.
-Stopping keeps your data. A sudden loss of power can cut a run short.
+After the host comes back, run `./campo sandbox up work` to start the saved sandbox. If
+you use a [Runner VM](#start-the-runner-virtual-machine), `up` also creates it again,
+and waits up to 10 minutes for it to come online. Stopping keeps your data. A sudden
+loss of power can cut a run short.
 
 ```sh
 ./campo sandbox doctor work
@@ -1472,7 +1474,18 @@ you.
 After a successful `create`, Campo remembers the repository, the three files and both
 image IDs beside the sandbox record. It stores paths, not copies, so keep the files in
 place. The VM is stateless: a release `apply` removes it and creates it again from those
-inputs when it finishes. Any other `apply` creates it again if it isn't running.
+inputs when it finishes. Any other `apply` creates it again if it isn't running, and so
+does `up` once the sandbox is ready. Both leave a running VM alone.
+
+A host reboot stops the Runner VM, and it doesn't start by itself. Until you run `up`,
+pull requests wait for their checks and `./campo sandbox status work` shows
+`Runner VM: offline`. If `up` can't create the VM, for example because an input file is
+missing, the sandbox still starts. `up` then prints the reason and the `runner create`
+command to run, and keeps the saved inputs and your `actions` settings.
+
+The VM runs under your user's systemd. If user lingering is off, systemd stops the VM
+when your last session on the host ends. To keep it running, enable lingering once with
+`sudo loginctl enable-linger "$USER"`.
 
 Before removing the Runner VM, `apply` checks the remembered inputs and stops with
 nothing updated if it couldn't create the VM again. `preflight` reports the same
@@ -1489,7 +1502,9 @@ You still need to do these by hand:
 - After a base image change, run `create` again with the new `--base-image-id`.
 - After a pin change without a release `apply`, run `create` again. `runner status`
   reports it.
-- After a host restart, run `apply` or `create` again.
+- After a host reboot, run `./campo sandbox up work`.
+- If `create` times out, the VM can keep running without registering its runners. `up`
+  and `sandbox status` count it as online. Check `runner status` and run `create` again.
 
 If a release `apply` fails after it removes the Runner VM, it creates the VM again once
 the sandbox is whole. That happens when the update stops before the snapshot, after it

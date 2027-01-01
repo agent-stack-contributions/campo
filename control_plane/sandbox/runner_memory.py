@@ -1,6 +1,7 @@
-"""Remember what `runner create` was given, so `apply` can create the Runner VM again.
+"""Remember what `runner create` was given, so Campo can create the Runner VM again.
 
-A release apply removes the Runner VM, and nothing can merge until it is back. The
+A release apply removes the Runner VM and a host reboot stops it for good, because its
+systemd unit is transient. Nothing can merge until `apply` or `up` brings it back. The
 inputs are files on this host, so they are remembered in a file beside the sandbox
 record. They stay out of the record itself, which apply rewrites and older releases
 read. Its name doesn't end in `.json`, so it is never listed as a sandbox.
@@ -96,7 +97,10 @@ def create_command(lab: "Sandbox") -> str:
     except ERRORS:
         saved = None
     if saved is None:
-        return f"{shlex.join(words)} with all its arguments"
+        return (
+            f"{shlex.join(words)} REPOSITORY DISK --runner-binary FILE --images FILE "
+            "--check-image-id ID --base-image-id ID (replace the words in capitals)"
+        )
     try:
         image = check_image(saved)
     except ERRORS:

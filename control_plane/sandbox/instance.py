@@ -23,6 +23,7 @@ from control_plane.sandbox import (
     project_tools,
     release,
     runner_memory,
+    runner_up,
     runner_vm,
     settings,
     testenv,
@@ -213,6 +214,7 @@ class Sandbox(SandboxVM):
             self.check_forwarding_conflicts(config["ports"], previous_log)
         self.publish_access(config)
         self.urls()
+        runner_up.after_up(self, config)
 
     def stage_source(self, config: dict[str, Any]) -> None:
         destination = self.source(config)
@@ -431,6 +433,8 @@ class Sandbox(SandboxVM):
             print(f"Last applied revision: {config['revision']}", flush=True)
             internet = "on" if config.get("internet_access") else "off"
             print(f"Internet access: {internet}", flush=True)
+            if runner := runner_up.status_line(self, config):
+                print(runner, flush=True)
         if status != "Running":
             return
         if applied:
