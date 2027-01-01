@@ -12,6 +12,11 @@ is separate from the doctor checks: a hold doesn't change the exit code. If the 
 is unavailable or incomplete, check Paperclip and try again. An unavailable report
 doesn't mean there are no holds.
 
+If the sandbox uses a [Runner VM](sandbox.md#start-the-runner-virtual-machine), `up`
+creates it again after the sandbox is ready. If that fails, the sandbox still starts and
+`up` prints the reason and the `runner create` command to run. While the VM is offline,
+`status` shows `Runner VM: offline` and pull requests wait for their checks.
+
 During install and upgrade, Docker Compose waits for the managed services to pass health
 checks. Snapshot recovery starts the saved containers directly. Campo gives Paperclip up
 to five minutes to answer through the host port before recovery fails.

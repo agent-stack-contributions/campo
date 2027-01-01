@@ -8,9 +8,12 @@ settings loader and the release root, never the VM launch path.
 
 import hashlib
 import json
+import lzma
 import re
 import tarfile
+import zlib
 from pathlib import Path
+from typing import Any
 
 from control_plane.sandbox import settings
 from control_plane.sandbox.release import ROOT
@@ -63,19 +66,29 @@ def sha256(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def archive_index(archive: Path) -> tuple[Any, Any]:
+    """The Docker manifest and the OCI entries of a `docker save` archive."""
+    try:
+        with tarfile.open(archive) as bundle:
+            member = bundle.extractfile("manifest.json")
+            if member is None:
+                raise ValueError(f"{archive} is not a docker save archive.")
+            manifest = json.load(member)
+            oci_file = (
+                bundle.extractfile("index.json")
+                if "index.json" in bundle.getnames()
+                else None
+            )
+            oci = json.load(oci_file).get("manifests", []) if oci_file else []
+    # A cut-off or damaged compressed archive raises these instead of TarError.
+    except (EOFError, zlib.error, lzma.LZMAError) as error:
+        raise ValueError(f"{archive} is incomplete or damaged: {error}") from error
+    return manifest, oci
+
+
 def image_tags(archive: Path, wanted: dict[str, str]) -> dict[str, str]:
     """Map each lane to the one tag the archive gives its pinned image ID."""
-    with tarfile.open(archive) as bundle:
-        member = bundle.extractfile("manifest.json")
-        if member is None:
-            raise ValueError(f"{archive} is not a docker save archive.")
-        manifest = json.load(member)
-        oci_file = (
-            bundle.extractfile("index.json")
-            if "index.json" in bundle.getnames()
-            else None
-        )
-        oci = json.load(oci_file).get("manifests", []) if oci_file else []
+    manifest, oci = archive_index(archive)
     tags: dict[str, str] = {}
     for lane, image_id in wanted.items():
         digest = image_id.split(":", 1)[1]
