@@ -30,6 +30,13 @@ from control_plane.host.delivery import DeliveryConfig as DeliveryConfig
 from control_plane.host.delivery import parse_delivery_config
 from control_plane.host.discussions.config import validate_host_discussions
 from control_plane.host.feedback.config import FeedbackConfig, parse_host_feedback
+from control_plane.host.git_provider import (
+    GIT_PROVIDER_KINDS as GIT_PROVIDER_KINDS,
+)
+from control_plane.host.git_provider import (
+    GitProviderConfig as GitProviderConfig,
+)
+from control_plane.host.git_provider import parse_git_provider as _parse_git_provider
 from control_plane.host.hermes_types import (
     DEFAULT_HERMES_LISTEN_HOST as DEFAULT_HERMES_LISTEN_HOST,
 )
@@ -67,7 +74,6 @@ from control_plane.host.zulip import (
 from control_plane.host.zulip_paperclip import validate_zulip_proxy_upstream
 
 HERMES_RUNTIMES = ("host", "container")
-GIT_PROVIDER_KINDS = ("none", "github", "forgejo")
 # Standard unprivileged TCP port range so host configs cannot bind privileged
 # system ports (<1024) or invalid port numbers.
 MIN_PORT = 1024
@@ -92,21 +98,12 @@ class HermesProfile:  # pylint: disable=too-many-instance-attributes
     env_file: Path | None = None
     git: GitIdentity | None = None
     # Defaults to False (fail closed) so non-coding profiles never receive the
-    # host GitHub token file; opt in explicitly with `git_access: true`.
+    # configured Git credential; opt in explicitly with `git_access: true`.
     git_access: bool = False
     mcp_servers: dict[str, McpServerConfig] = field(default_factory=dict)
     zulip: ProfileZulipConfig | None = None
     paperclip: ProfilePaperclipConfig | None = None
     dump_retention: DumpRetention | None = None
-
-
-@dataclass(frozen=True)
-class GitProviderConfig:
-    kind: str = "none"
-    url: str = ""
-    repository: str = ""
-    token_env: str | None = None
-    token_file: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -319,32 +316,6 @@ def _parse_hermes(
     )
 
 
-def _parse_git_provider(raw: Any, base_dir: Path) -> GitProviderConfig:
-    if raw is None:
-        return GitProviderConfig()
-    data = _mapping(
-        raw, {"kind", "url", "repository", "token_env", "token_file"}, "git_provider"
-    )
-    kind = data.get("kind", "none")
-    if kind not in GIT_PROVIDER_KINDS:
-        raise ValueError(
-            f"git_provider.kind must be one of {', '.join(GIT_PROVIDER_KINDS)}"
-        )
-    if kind == "none":
-        return GitProviderConfig(kind="none")
-    default_url = "https://api.github.com" if kind == "github" else ""
-    url = _text(data.get("url", default_url), "git_provider.url")
-    raw_repo = data.get("repository")
-    repo = _text(raw_repo, "git_provider.repository") if raw_repo is not None else ""
-    if repo and "/" not in repo:
-        raise ValueError("git_provider.repository must be in owner/repo format")
-    token_env = _opt_text(data, "token_env", "git_provider")
-    token_file = _opt_path(data, "token_file", base_dir, "git_provider")
-    return GitProviderConfig(
-        kind=kind, url=url, repository=repo, token_env=token_env, token_file=token_file
-    )
-
-
 def load(path: Path, *, preserve_state_links: bool = False) -> HostConfig:
     """Load and validate a connected-host deployment YAML file."""
     raw = read_yaml(path)
@@ -411,9 +382,10 @@ def load(path: Path, *, preserve_state_links: bool = False) -> HostConfig:
         git_provider.kind != "none"
         and not git_provider.repository
         and not delivery.targets
+        and git_provider.agent_token_file is None
     ):
         raise ValueError(
-            "git_provider.repository must be a non-empty string unless delivery.targets is set"
+            "git_provider.repository must be a non-empty string unless delivery.targets is set or Forgejo has agent_token_file"
         )
     scorecard = parse_scorecard_config(
         data.get("scorecard"),
