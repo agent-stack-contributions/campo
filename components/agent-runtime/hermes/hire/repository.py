@@ -85,6 +85,9 @@ SOURCES = load_sources()
 
 
 def credential(provider: str) -> str:
+    # Compose and Hermes env substitution can pass an unexpanded `${VAR}` literal
+    # when a secret is unset. Forgejo and GitHub tokens never start with `${`,
+    # so treating placeholders as empty fails closed instead of sending literals.
     value = os.environ.get(TOKEN_ENV[provider], "").strip()
     return "" if value.startswith("${") else value
 
@@ -129,7 +132,11 @@ def read_text(source: str, ref: str, path: str) -> dict[str, Any]:
     try:
         info, data = reader(source).read_file(ref, path)
         if len(data) > MAX_TEXT:
-            return {**info, "error": "Text exceeds 64 KiB; not returned."}
+            return {
+                **info,
+                "notice": UNTRUSTED,
+                "error": "Text exceeds 64 KiB; not returned.",
+            }
         content = data.decode("utf-8")
         result = {**info, "notice": UNTRUSTED, "content": content}
         if path.lower().endswith(".svg") or "<svg" in content.lower():
@@ -305,6 +312,10 @@ def decode_image(data: bytes) -> tuple[str, tuple[int, int]]:
         ) from None
 
 
+# Returning mixed text JSON and ImageContent blocks requires disabling MCP
+# structured output wrapping; otherwise the MCP SDK rejects or strips the image
+# block. Retest with the worker MCP SDK and Hermes attachment handling before
+# enabling structured output.
 @server.tool(structured_output=False)  # type: ignore[untyped-decorator]
 def read_image(source: str, ref: str, path: str) -> list[Any]:
     """Read one stored image. Only inspect it if Hermes confirms attachment."""
