@@ -10,24 +10,52 @@ from pathlib import Path
 from control_plane.common.constants import REUSE_RULES, WRITING_RULES
 from control_plane.host.config import HermesProfile
 
+# Why these Paperclip confirmation rules are strict (re-check against pinned Paperclip
+# `POST /api/issues/{id}/interactions`, comment posting, `withdraw`, and
+# `execution-continuation.ts` `projectHumanInteractionResponse` before relaxing any rule):
+# - `effectiveResolverPolicy` can differ from the requested `resolverPolicy`: Paperclip's
+#   `resolveInteractionPolicy` resolves from `requested`, `governed_action`, or
+#   `company_cap`, and omitted fields or reused pending cards can inherit a looser policy
+#   such as `anyone` or `board_or_agents`. Trusting only the request breaks human-only gating.
+# - Only `humanResponses` grants permission: `projectHumanInteractionResponse` includes only
+#   entries with non-null `resolvedByUserId` and null `resolvedByAgentId`/`resolvedByRunId`.
+#   `interactionOutcomes` contains every non-pending card, including agent resolutions,
+#   withdrawals/expirations, and `system:pr-merged` sweep acceptances, so treating it or a
+#   comment as approval leaks authority.
+# - Confirmations stay pending on user comments: `request_confirmation` defaults
+#   `supersedeOnUserComment` to `false` (and `toolAction` confirmations are never superseded
+#   by comments), whereas cards with `supersedeOnUserComment: true` expire as
+#   `superseded_by_comment`. Assuming a comment clears a confirmation leaves stale pending
+#   cards or misreads discussion as approval.
 PERSON_WAIT = (
     "## Waiting on a person\n\n"
     "- Keep the default for peer decisions. For a decision or an action only a person can take, "
-    "check for a pending card for that request. If none exists, use REST (`POST $api/issues/{issueId}/interactions`) "
+    "check for a pending card for that request first and verify any reused pending card has "
+    '`effectiveResolverPolicy: "human_only"`. If none exists, use REST (`POST $api/issues/{issueId}/interactions`) '
     "to create one `ask_user_questions` card or a yes/no `request_confirmation` with "
     '`resolverPolicy: "human_only"` and `continuationPolicy: "wake_assignee"`. '
     "`paperclipAskUserQuestions` and `paperclipRequestConfirmation` lack a resolver field.\n"
-    "- Continue only if the response shows `effectiveResolverPolicy` is `human_only`. "
-    "Otherwise stop and report it. Once the card is pending in the Paperclip issue feed, "
+    "- Continue only if the reused card or creation response shows `effectiveResolverPolicy` is `human_only`. "
+    "If a newly created card returns any other `effectiveResolverPolicy`, withdraw it "
+    "(`POST $api/issues/{issueId}/interactions/{interactionId}/withdraw`) or flag it, stop, and report it "
+    "rather than leaving a non-human-only card pending. Once the human-only card is pending in the "
+    "Paperclip issue feed, "
     'set `blocked` with no unblock owner (`PATCH $api/issues/{issueId}` with `{"status": "blocked"}`).\n'
     "- With only `report_task`, report `blocked` once. State what the person must do "
     "in `unblock_action`. The lead creates the card on the blocked child task.\n"
     "- On resume, act on a confirmation only if `humanResponses` has an `accepted` entry for "
     "that card. A comment, agent acknowledgement, rejection, `interactionOutcomes` entry, "
     "withdrawn or expired card, or merged-PR sweep acceptance is not permission. "
+    "Identify a merged-PR sweep acceptance when the card is absent from `humanResponses`, "
+    'appears in `interactionOutcomes` with `status: "accepted"`, and the wake carries '
+    '`source` or `resolutionSource` `"merged_pull_request_sweep"` with system actor '
+    '`"system:pr-merged"` (`requestedByActorType: "system"`, `requestedByActorId: "system:pr-merged"`). '
     "After a sweep acceptance, treat the PR as merged and do not ask again.\n"
-    "- If a person comments without answering, read the comment. Only a question card becomes "
-    "historical and no longer justifies `blocked`. Ask again only for input still needed. "
+    "- If a person comments without answering, read the comment. Confirmations default "
+    "`supersedeOnUserComment` to `false` and stay `pending` on comments; only a card "
+    "superseded by a comment (`supersedeOnUserComment: true` -> `expired` / "
+    "`superseded_by_comment`) becomes historical and no longer justifies `blocked`. "
+    "Ask again only for input still needed. "
     "Keep a pending confirmation if the decision is still needed, or withdraw or replace it.\n"
     "- Comments can wake other agents. Never post or reply to comments that only "
     "confirm the wait. Never use `resume: true` for status notes."

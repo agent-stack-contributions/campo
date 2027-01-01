@@ -138,18 +138,29 @@ def _assert_person_wait(text: str) -> None:
     assert 'resolverPolicy: "human_only"' in text
     assert 'continuationPolicy: "wake_assignee"' in text
     assert "Keep the default for peer decisions" in text
-    assert "yes/no `request_confirmation`" in text
     assert (
-        "Continue only if the response shows `effectiveResolverPolicy` is `human_only`"
+        'verify any reused pending card has `effectiveResolverPolicy: "human_only"`'
         in text
     )
-    assert "Otherwise stop and report it" in text
+    assert "yes/no `request_confirmation`" in text
+    assert (
+        "Continue only if the reused card or creation response shows `effectiveResolverPolicy` is `human_only`"
+        in text
+    )
+    assert "POST $api/issues/{issueId}/interactions/{interactionId}/withdraw" in text
+    assert "rather than leaving a non-human-only card pending" in text
     assert "only if `humanResponses` has an `accepted` entry for that card" in text
     assert (
         "A comment, agent acknowledgement, rejection, `interactionOutcomes` entry, "
         "withdrawn or expired card, or merged-PR sweep acceptance is not permission"
         in text
     )
+    assert "absent from `humanResponses`" in text
+    assert '`interactionOutcomes` with `status: "accepted"`' in text
+    assert '"merged_pull_request_sweep"' in text
+    assert '"system:pr-merged"' in text
+    assert 'requestedByActorType: "system"' in text
+    assert 'requestedByActorId: "system:pr-merged"' in text
     assert (
         "After a sweep acceptance, treat the PR as merged and do not ask again" in text
     )
@@ -157,13 +168,17 @@ def _assert_person_wait(text: str) -> None:
     assert "`blocked` with no unblock owner" in text
     assert "only `report_task`, report `blocked` once" in text
     assert "`unblock_action`" in text
-    assert "read the comment. Only a question card becomes historical" in text
+    assert (
+        "Confirmations default `supersedeOnUserComment` to `false` and stay `pending` on comments"
+        in text
+    )
+    assert "`superseded_by_comment`" in text
+    assert "historical and no longer justifies `blocked`" in text
+    assert "only for input still needed" in text
     assert (
         "Keep a pending confirmation if the decision is still needed, or withdraw or replace it"
         in text
     )
-    assert "historical and no longer justifies `blocked`" in text
-    assert "only for input still needed" in text
     assert "Never post or reply" in text
     assert "Never use `resume: true`" in text
 
