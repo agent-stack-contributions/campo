@@ -89,7 +89,7 @@ def test_hire_uses_the_native_hire_endpoint_with_identity_markers():
     assert body["adapterConfig"] == {
         "managedProfile": True,
         "sessionKeyStrategy": "run",
-        "timeoutSec": 14400,
+        "timeoutSec": 28800,
     }
     assert body["metadata"] == {
         "campoIdentity": "review",

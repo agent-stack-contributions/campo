@@ -324,7 +324,7 @@ index 3fad14e8..e4a9bcf7 100644
 + * never finish pausing.
 + *
 + * Accept such a run only a full day after it was cancelled. Campo ends a run
-+ * after 4 hours (`stack_hermes_gateway_timeout_seconds`), so a day leaves a
++ * after 8 hours (`stack_hermes_gateway_timeout_seconds`), so a day leaves a
 + * wide margin, at the cost of a longer wait for those old runs.
 + *
 + * A run with an `executionCancellation` entry or a `status` in its result comes

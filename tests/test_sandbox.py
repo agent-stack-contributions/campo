@@ -142,7 +142,7 @@ def test_starter_agent_has_four_hours_for_a_run(tmp_path, monkeypatch):
         services.Api("http://127.0.0.1"), "company", "project", tmp_path, "fixture"
     )
 
-    assert config["timeoutSec"] == 14400
+    assert config["timeoutSec"] == 28800
 
 
 def test_existing_proof_cannot_skip_incompatible_base(guest):

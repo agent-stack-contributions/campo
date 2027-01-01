@@ -212,14 +212,15 @@ Configuration changes refuse to interrupt an active role. The operator drains an
 it first. Project admission, scoped task keys and approved Hermes slot settings remain
 separate from standing role reconciliation.
 
-The four-hour default gives complex engineering and verification tasks time to finish
-without Paperclip terminating productive runs after one hour (observed in live sandbox
-runs), while still bounding stalled runs. The organization playbook and the starter
-agent in a new sandbox share `stack_hermes_gateway_timeout_seconds` (14,400 seconds)
-from the
+The eight-hour default lets complex engineering, verification, and slower local-model
+tasks finish without Paperclip stopping productive runs, while still bounding stalled
+runs. The organization playbook, the starter agent in a new sandbox, and the Paperclip
+Hermes Gateway adapter and UI share `stack_hermes_gateway_timeout_seconds` (28,800
+seconds) from the
 [recipe defaults](../components/agent-runtime/hermes/deploy/hermes-gateway.json). For
 roles in your inventory, override it with `task_timeout_seconds`. For agents you manage
-directly in Paperclip, set **Timeout seconds** in the Hermes Gateway settings.
+directly in Paperclip, set **Timeout seconds** in the Hermes Gateway settings. Existing
+agents keep their saved `timeoutSec` until updated.
 
 Synthetic API tests cover the request and response shapes. To verify that a real hire
 reaches readiness, reports its task and retires, run the
