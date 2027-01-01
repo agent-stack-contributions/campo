@@ -1,10 +1,4 @@
-"""Runtime-read GitHub auth mounts and wrappers for container-mode Hermes agents.
-
-Mounts `git_provider.token_file` read-only at `/run/secrets/github.token` and
-provides host-scoped `campo-git-askpass` plus a `gh` wrapper that reads the file
-only when `git` or `gh` runs, keeping raw tokens out of container environment
-variables.
-"""
+"""Runtime-only Git credentials for opted-in Hermes containers."""
 
 from __future__ import annotations
 
@@ -16,6 +10,12 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from control_plane.common.constants import CheckResult
+from control_plane.host.forgejo_auth import (
+    MOUNT,
+    agent_warnings,
+    check_permissions,
+    write_askpass,
+)
 
 if TYPE_CHECKING:
     from control_plane.host.config import HermesProfile, HostConfig
@@ -158,13 +158,13 @@ def git_auth_bin_dir(state_dir: Path) -> Path:
     return state_dir / "git-auth" / "bin"
 
 
-def container_git_auth_enabled(config: HostConfig) -> bool:
-    """Return True when container-mode Hermes should mount GitHub credentials."""
-    return (
-        config.hermes.runtime == "container"
-        and config.git_provider.kind == "github"
-        and config.git_provider.token_file is not None
-    )
+def _container_token(config: HostConfig) -> Path | None:
+    if config.hermes.runtime != "container":
+        return None
+    provider = config.git_provider
+    if provider.kind == "forgejo" and not agent_warnings(config):
+        return provider.agent_token_file
+    return provider.token_file if provider.kind == "github" else None
 
 
 def write_container_git_auth_scripts(
@@ -195,15 +195,14 @@ def apply_container_git_auth(
     volumes: list[str],
     auth_bin_dir: Path | None,
 ) -> None:
-    """Mount read-only GitHub token file and wrapper scripts when permitted."""
-    if (
-        auth_bin_dir is None
-        or not container_git_auth_enabled(config)
-        or not profile.git_access
-        or config.git_provider.token_file is None
-    ):
+    """Mount only the credential selected for this provider and profile."""
+    token = _container_token(config)
+    if auth_bin_dir is None or token is None or not profile.git_access:
         return
-    volumes.append(f"{config.git_provider.token_file}:{CONTAINER_GITHUB_TOKEN_PATH}:ro")
+    mount = (
+        MOUNT if config.git_provider.kind == "forgejo" else CONTAINER_GITHUB_TOKEN_PATH
+    )
+    volumes.append(f"{token}:{mount}:ro")
     volumes.append(f"{auth_bin_dir}:{CONTAINER_GIT_AUTH_BIN}:ro")
     env["GIT_ASKPASS"] = f"{CONTAINER_GIT_AUTH_BIN}/campo-git-askpass"
     env["GIT_TERMINAL_PROMPT"] = "0"
@@ -211,18 +210,37 @@ def apply_container_git_auth(
 
 
 def doctor_container_git_auth(config: HostConfig) -> list[CheckResult]:
-    """Verify `git_provider.token_file` mode `0600` and container UID compatibility."""
-    if not container_git_auth_enabled(config) or config.git_provider.token_file is None:
+    """Verify the profile credential and, for Forgejo, check account rights."""
+    kind = config.git_provider.kind
+    if kind == "forgejo":
+        if errors := agent_warnings(config):
+            return [
+                CheckResult(
+                    "git_provider:forgejo:agent",
+                    "container Git access",
+                    False,
+                    "; ".join(errors),
+                )
+            ]
+        if not any(p.git_access for p in config.hermes.profiles):
+            return []
+    token_file = _container_token(config)
+    if token_file is None or not token_file.is_file():
         return []
-    token_file = config.git_provider.token_file
-    if not token_file.is_file():
-        return []
+    checks = _file_checks(config, token_file)
+    if kind == "forgejo" and all(c.ok for c in checks):
+        checks.append(check_permissions(config, token_file))
+    return checks
+
+
+def _file_checks(config: HostConfig, token_file: Path) -> list[CheckResult]:
+    kind = config.git_provider.kind
     info = token_file.stat()
     mode = stat.S_IMODE(info.st_mode)
     mode_ok = mode == 0o600
     checks = [
         CheckResult(
-            "git_provider:github:mode",
+            f"git_provider:{kind}:mode",
             f"token permissions ({token_file.name})",
             mode_ok,
             f"0600 ({token_file.name})"
@@ -249,7 +267,7 @@ def doctor_container_git_auth(config: HostConfig) -> list[CheckResult]:
         if info.st_uid != container_uid:
             checks.append(
                 CheckResult(
-                    f"git_provider:github:owner:{profile.id}",
+                    f"git_provider:{kind}:owner:{profile.id}",
                     f"token owner ({token_file.name})",
                     False,
                     f"token UID {info.st_uid} != container UID {container_uid}",
@@ -260,11 +278,16 @@ def doctor_container_git_auth(config: HostConfig) -> list[CheckResult]:
 
 
 def ensure_auth_scripts_if_needed(config: HostConfig) -> Path | None:
-    """Create helper scripts when any container profile enables GitHub access."""
-    if not container_git_auth_enabled(config):
+    """Create helper scripts when any container profile enables Git access."""
+    if _container_token(config) is None:
         return None
     if not any(p.git_access for p in config.hermes.profiles):
         return None
+    if config.git_provider.kind == "forgejo":
+        # Never reuse a directory containing a GitHub gh wrapper.
+        return write_askpass(
+            config.state_dir / "git-auth" / "forgejo", config.git_provider.url
+        )
     return write_container_git_auth_scripts(
         config.state_dir,
         git_host=_github_host(config.git_provider.url),

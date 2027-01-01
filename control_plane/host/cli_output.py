@@ -22,6 +22,8 @@ def print_plan(payload: dict[str, Any], *, as_json: bool) -> None:
         f"Hermes: runtime={hm['runtime']} listen_host={hm['listen_host']} "
         f"campo_rules={hm['include_campo_rules']}"
     )
+    for warning in payload.get("warnings", []):
+        print(f"WARNING: {warning}")
     for prof in hm["profiles"]:
         model_label = (
             f"{prof['model_key']} ({prof['model']})"

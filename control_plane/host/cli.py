@@ -4,6 +4,7 @@ import json
 import shutil
 import socket
 import subprocess
+import sys
 import urllib.error
 import urllib.request
 from typing import Any
@@ -18,7 +19,7 @@ from control_plane.host.delivery import (
     systemd_user_linger,
     warn_if_linger_disabled,
 )
-from control_plane.host.delivery_targets import build_plan_sections, format_repo_label
+from control_plane.host.delivery_targets import build_plan_sections
 from control_plane.host.discussions.health import (
     build_discussions_plan,
     doctor_discussions,
@@ -30,14 +31,17 @@ from control_plane.host.env_checks import (
     CLAUDE_SUBSCRIPTION_PROVIDER as CLAUDE_SUBSCRIPTION_PROVIDER,
 )
 from control_plane.host.env_checks import (
+    doctor_delivery_token,
+)
+from control_plane.host.env_checks import (
     doctor_profile_env_files as _doctor_profile_env_files,
 )
-from control_plane.host.env_checks import git_token_present as _git_token_present
 from control_plane.host.feedback.bridge import (
     disable_feedback_assets as _disable_feedback_assets,
 )
 from control_plane.host.feedback.bridge import doctor_feedback as _doctor_feedback
 from control_plane.host.feedback.reachability import doctor_feedback_reachability
+from control_plane.host.forgejo_auth import agent_warnings
 from control_plane.host.git_auth import doctor_container_git_auth
 from control_plane.host.hiring import doctor_hiring
 from control_plane.host.internal_tls import (
@@ -184,23 +188,8 @@ def run_doctor(config: HostConfig) -> list[CheckResult]:
     if config.feedback.enabled:
         results.append(_doctor_feedback(config))
         results.extend(doctor_feedback_reachability(config))
-    if config.git_provider.kind != "none":
-        tok_ok, tok_detail = _git_token_present(config)
-        label = format_repo_label(
-            config.git_provider.repository, len(config.delivery.targets)
-        )
-        results.append(
-            CheckResult(
-                f"git_provider:{config.git_provider.kind}",
-                f"credentials ({label})",
-                tok_ok,
-                tok_detail,
-                ""
-                if tok_ok
-                else "Set the configured token_env or create the 0600 token_file.",
-            )
-        )
-        results.extend(doctor_container_git_auth(config))
+    results.extend(doctor_delivery_token(config))
+    results.extend(doctor_container_git_auth(config))
     if config.delivery.enabled:
         if config.delivery.env_file is not None:
             env_ok = config.delivery.env_file.is_file()
@@ -252,6 +241,7 @@ def run_doctor(config: HostConfig) -> list[CheckResult]:
 def _plan_payload(config: HostConfig) -> dict[str, Any]:
     images = pinned_images()
     return {
+        **({"warnings": warnings} if (warnings := agent_warnings(config)) else {}),
         "name": config.name,
         "state_dir": str(config.state_dir),
         "models": {
@@ -432,6 +422,8 @@ def main(argv: list[str] | None = None) -> None:
         print_plan(_plan_payload(config), as_json=as_json)
         return
     if args.action == "apply":
+        for warning in agent_warnings(config):
+            print(f"WARNING: {warning}", file=sys.stderr)
         # Rendering never stops services or removes a disabled feedback unit. A
         # later live apply can therefore still find and disable the running unit.
         rendered = render_all(config)

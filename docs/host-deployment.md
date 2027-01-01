@@ -207,6 +207,74 @@ Connected hosts don't install Forgejo. Set `git_provider` to `kind: github` (or
 wrapper so raw tokens stay out of container environment variables. Profiles default to
 `git_access: false` (fail closed).
 
+### Read across a Forgejo organization
+
+For browsing, add a dedicated bot to a team with read access and no write access to the
+organization's repositories. Give its token `read:repository` and, to list the
+organization, `read:organization`. Also grant `read:user`: `./campo host doctor` needs
+it to list repositories visible to the bot via `/user/repos` and check for push access.
+Store the token outside profile directories in a `0600` file owned by the UID that runs
+Hermes in the container. Set `git_access: true` on each trusted profile under
+`hermes.profiles`, with `hermes.runtime: container`:
+
+```yaml
+git_provider:
+  kind: forgejo
+  url: https://git.example.org
+  agent_token_file: /secure/forgejo-agent.token
+delivery:
+  enabled: false
+scorecard:
+  enabled: false
+```
+
+You can browse without setting `repository`. Campo never discovers delivery targets from
+team membership. To sync pull requests, configure `repository` or `delivery.targets`
+explicitly; the scorecard needs `repository`. Give those services their own `token_file`
+or `token_env`. Neither is a fallback for `agent_token_file`, which must be a separate
+file. Without the agent file or HTTPS, plan and apply warn you. Campo mounts no Forgejo
+credential, and doctor fails for opted-in containers.
+
+From an opted-in container, list all pages (including when the server caps page size),
+then clone by HTTPS. This example uses Python 3 and Git, not `gh`:
+
+```bash
+python3 - <<'PYTHON'
+import json
+from itertools import count
+from pathlib import Path
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+client = build_opener(NoRedirect())
+token = Path("/run/secrets/forgejo.token").read_text().strip()
+for page in count(1):
+    url = f"https://git.example.org/api/v1/orgs/acme/repos?limit=50&page={page}"
+    with client.open(Request(url, headers={"Authorization": "token " + token})) as response:
+        repos = json.load(response)
+    if not repos:
+        break
+    for repo in repos:
+        print(repo["full_name"])
+PYTHON
+git clone https://git.example.org/acme/widgets.git
+```
+
+Git's `askpass` helper matches the HTTPS host and port (default 443). This prevents
+accidental use elsewhere, not deliberate use: profiles can read the raw token at
+`/run/secrets/forgejo.token`. The mount blocks writes to the file, not to repositories.
+All opted-in profiles share one account and can access every repository the bot's
+credentials allow. This can't separate authors from reviewers or grant different
+profiles different rights. Doctor warns about push rights reported for the account, not
+the token's scope. After replacing the token, restart the affected containers (recreate
+them after an atomic replacement); Compose contains no token digest. Hiring slots
+receive neither the Forgejo token nor custom Git CA trust.
+
+### Host reporting
+
 Live scorecards and pull-request review sync use the same Git host adapter:
 
 ```bash

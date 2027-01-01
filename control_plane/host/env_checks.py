@@ -7,6 +7,7 @@ import stat
 from typing import TYPE_CHECKING
 
 from control_plane.common.constants import CheckResult
+from control_plane.host.delivery_targets import format_repo_label
 from control_plane.host.paperclip_tools import check_env_file_key
 
 if TYPE_CHECKING:
@@ -19,6 +20,33 @@ if TYPE_CHECKING:
 # `CAMPO_HERMES_MANAGED_IMAGE` before upgrading Hermes.
 CLAUDE_SUBSCRIPTION_PROVIDER = "claude-subscription-directsdk-experimental"
 CLAUDE_OAUTH_TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"  # noqa: S105 -- env var name
+
+
+def doctor_delivery_token(config: HostConfig) -> list[CheckResult]:
+    """Skip host credentials for agent-only Forgejo browsing."""
+    results: list[CheckResult] = []
+    gp = config.git_provider
+    if gp.kind != "none" and (
+        not gp.agent_token_file
+        or gp.token_file
+        or gp.token_env
+        or config.delivery.enabled
+        or config.scorecard.enabled
+    ):
+        tok_ok, tok_detail = git_token_present(config)
+        label = format_repo_label(gp.repository, len(config.delivery.targets))
+        results.append(
+            CheckResult(
+                f"git_provider:{gp.kind}",
+                f"credentials ({label})",
+                tok_ok,
+                tok_detail,
+                ""
+                if tok_ok
+                else "Set the configured token_env or create the 0600 token_file.",
+            )
+        )
+    return results
 
 
 def git_token_present(config: HostConfig) -> tuple[bool, str]:
