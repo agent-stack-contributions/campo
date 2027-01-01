@@ -59,7 +59,9 @@ def tracker(api: Call, target: Any, pull: dict[str, Any]) -> dict[str, Any]:
             "projectId": target.project_id,
             **({"assigneeAgentId": target.lead} if target.lead else {}),
             "status": "todo",
-            "idempotencyKey": f"PR-{number}",
+            # Paperclip deduplicates idempotencyKey company-wide across
+            # projects rather than per projectId, so include the repo slug.
+            "idempotencyKey": f"{target.slug}:PR-{number}",
             "allowDuplicate": True,
         },
     )

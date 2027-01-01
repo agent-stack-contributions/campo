@@ -149,7 +149,7 @@ class Paperclip:
         )
 
     def one(self, key):
-        return self.issues[key]
+        return self.issues[f"{TARGET.slug}:{key}" if key.startswith("PR-") else key]
 
     def bodies(self, issue_id):
         return self.comments.get(issue_id, [])
@@ -181,7 +181,10 @@ def test_new_head_creates_one_assigned_task_and_rerun_adds_none():
     first = run(desk, [pull()], [])
     again = run(desk, [pull()], [])
     assert first == again == {f"PR-6@{HEAD}": "open"}
-    assert set(desk.issues) == {"PR-6", f"PR-6@{HEAD}"}
+    assert set(desk.issues) == {
+        "campo-team/campo:PR-6",
+        f"campo-team/campo:PR-6@{HEAD}",
+    }
     task = desk.one(f"PR-6@{HEAD}")
     assert task["assigneeAgentId"] == AGENT
     assert HEAD in task["description"]
@@ -364,7 +367,7 @@ def test_the_head_waits_once_when_every_reviewer_is_cooling():
     first = run(desk, [pull()], [], target)
     again = run(desk, [pull()], [], target)
     assert first == again == {f"PR-6@{HEAD}": "waiting"}
-    assert f"PR-6@{HEAD}" not in desk.issues  # nobody is woken
+    assert f"campo-team/campo:PR-6@{HEAD}" not in desk.issues  # nobody is woken
     tracker = desk.one("PR-6")
     waits = [t for t in desk.bodies(tracker["id"]) if "No reviewer is available" in t]
     assert len(waits) == 1
@@ -420,7 +423,7 @@ def test_facts_travel_with_the_task_so_the_reviewer_needs_no_lookup():
     desk = Paperclip()
     run(desk, [pull(user={"login": "someone else"})], [])
     task = desk.one(f"PR-6@{HEAD}")
-    assert task["idempotencyKey"] == heads.key(6, HEAD)
+    assert task["idempotencyKey"] == f"{TARGET.slug}:{heads.key(6, HEAD)}"
     assert "campo-team/campo" in task["description"]
     assert HEAD in task["description"]
     assert task["parentId"] == desk.one("PR-6")["id"]
@@ -484,8 +487,6 @@ def test_wake_comments_carry_the_contract_marker_and_repeat_nothing():
     assert f"<!-- campo:delivery:PR-6@{HEAD}:nudge -->" in desk.bodies(task)[0]
     written = len(desk.sent)
     assert run(desk, [quiet], [], target) == {f"PR-6@{HEAD}": "nudge"}
-    # The tracker and the head task are re-sent every run, and Paperclip dedupes
-    # them on their idempotency key; a comment is the only write that would show.
     assert [
         row
         for row in desk.sent[written:]

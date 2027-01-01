@@ -44,7 +44,7 @@ def test_approved_green_head_does_not_create_landing_work(kind):
         assert tick(desk, pull(), [approved()], kind=kind) == {
             f"PR-6@{HEAD}": "approved"
         }
-    assert set(desk.issues) == {"PR-6"}
+    assert set(desk.issues) == {"campo-team/campo:PR-6"}
     tracker = desk.one("PR-6")
     (note,) = desk.bodies(tracker["id"])
     if kind == "export":

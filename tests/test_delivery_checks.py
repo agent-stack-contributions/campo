@@ -46,7 +46,7 @@ def test_a_failed_campo_check_on_an_approved_head_wakes_the_author():
     )
     assert result == {f"PR-6@{HEAD}": "check-failed"}
     assert desk.one("PR-6")["assigneeAgentId"] == AGENT
-    assert f"PR-6@{HEAD}:land" not in desk.issues
+    assert f"campo-team/campo:PR-6@{HEAD}:land" not in desk.issues
     assert "campo/check" in desk.bodies(desk.one("PR-6")["id"])[0]
 
 
