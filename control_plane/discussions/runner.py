@@ -334,13 +334,7 @@ class RoundtableRunner:
             rt = self._participants[next_id]
             res = self._services.hermes.run_turn(
                 rt.hermes,
-                prompt=round_two_prompt(
-                    stream,
-                    topic,
-                    str(state["opening_prompt"]),
-                    transcript,
-                    enforced.private_nudge,
-                ),
+                prompt=round_two_prompt(req, enforced.private_nudge),
                 instructions="Follow your role brief and the private moderator note.",
                 session_id=f"roundtable-{did}-t{turns + 1}-{next_id}",
                 timeout_seconds=self.options.policy.turn_timeout_seconds,
@@ -372,13 +366,13 @@ class RoundtableRunner:
         res = self._services.hermes.run_turn(
             rt.hermes,
             prompt=synthesis_prompt(
-                stream, topic, str(state["opening_prompt"]), transcript
+                stream, topic, str(state["opening_prompt"]), transcript, mode=spec.mode
             ),
             instructions="Write the concise four-section closing synthesis.",
             session_id=f"roundtable-{did}-synthesis",
             timeout_seconds=self.options.policy.turn_timeout_seconds,
         )
-        text = res.text or _fallback_synthesis()
+        text = res.text or _fallback_synthesis(spec.mode)
         msg_id = self._post_participant(rt, stream, topic, text)
         turns = int(state.get("completed_turns") or 0) + 1
         transcript.append(

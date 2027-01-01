@@ -20,7 +20,10 @@ reporting.
 - `delivery/`: pull-request delivery sync, reviewer pools, PR checklist validation, and
   opt-in autonomous merge.
 - `discussions/`: moderated multi-agent Zulip roundtable runner, swappable moderator
-  backend, deterministic round and turn limits, and offline decision replay.
+  backend, deterministic round and turn limits, and offline decision replay. Use
+  `ideate` to compare three or four product ideas and a demo for each instead of picking
+  a winner. In all modes, the moderator can use `pivot_topic` to bring debates about
+  made-up scores back to buyers and product differences.
 - `git_provider/`: pluggable Git host adapters (Forgejo and GitHub).
 - `git_access/`: role-scoped Git host access verification.
 - `advisory/`: trace export, telemetry, and identity scorecards.

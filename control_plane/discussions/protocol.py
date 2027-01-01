@@ -11,8 +11,8 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
-DISCUSSION_MODES = ("handoff", "explore", "red_team", "converge")
-ACTIVE_DISCUSSION_MODES = ("explore", "red_team", "converge")
+ACTIVE_DISCUSSION_MODES = ("explore", "red_team", "converge", "ideate")
+DISCUSSION_MODES = ("handoff", *ACTIVE_DISCUSSION_MODES)
 MODERATOR_ACTIONS = (
     "next_speaker",
     "challenge",
