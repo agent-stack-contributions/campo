@@ -55,4 +55,6 @@ def explanation(
             + "; ".join(f"{g} until {c.until:%H:%MZ}" for g, c in facts.cooling.items())
             + "."
         )
+    if result.get("allowance"):
+        lines.append(result["allowance"])
     return "\n".join(lines)

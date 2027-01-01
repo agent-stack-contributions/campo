@@ -532,3 +532,44 @@ This is a statement attributed to the reviewer, not cryptographic proof of acces
 Anyone who can create keys for the reviewer can act as the reviewer. Campo never calls
 the external provider. Recheck Paperclip's comment fields and edit rules when updating
 its pinned version.
+
+## Prefer accounts with allowance left in a sandbox
+
+This is off by default. Add `allowance` under the existing `routing` settings. Remove it
+before a downgrade. Older versions reject unknown keys.
+
+```yaml
+routing:
+  allowance:
+    windows:
+      short: { length_minutes: 300, max_age_minutes: 60 }
+      weekly: { length_minutes: 10080, max_age_minutes: 1440 }
+    margin: 0.25
+    review_reserve_percent: 15
+    unlimited_groups: []
+```
+
+After apply, run these commands inside the sandbox from the Campo checkout. Set `file`
+to the private delivery directory’s `routing.json`. Replace `account` with a listed
+group and the example reset with the actual future reset time. Use the percentage left
+for the whole account. Don't enter a model cap or a provider message.
+
+```sh
+python -m control_plane.routing.readings --routing "$file" list
+python -m control_plane.routing.readings --routing "$file" set account short 42 2027-01-01T04:00:00Z
+python -m control_plane.routing.readings --routing "$file" clear account short
+```
+
+Use `--observed-at` with a time zone for an earlier reading. Newer readings win. The
+private `allowances.json` beside the settings survives apply and restart. Pace compares
+the share left with the time left at observation, counting at least 5% of the window.
+The lowest fresh pace counts. An account below pace and more than the margin behind the
+best peer goes later, as does one below the reserve. This reserves nothing. Work can
+overflow to that account.
+
+Campo compares available peers of equal seniority before it checks open work. One group
+alone changes nothing. List accounts without limits in `unlimited_groups`. Missing,
+stale or mismatched windows skip the comparison. Reset windows and readings before a
+provider limit no longer count. Check the ticket comment for ages and reasons. Existing
+owners stay put. The reviewer pool ignores this preference. An account below the reserve
+can still get reviews.
