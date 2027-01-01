@@ -11,6 +11,7 @@ from urllib.error import URLError
 import pytest
 
 from control_plane.delivery import heads, pool, reconcile, states
+from tests.delivery_stage import transition
 
 HEAD, OLD = "b" * 40, "a" * 40
 AGENT = "11111111-2222-4333-8444-555555555555"
@@ -121,22 +122,8 @@ class Paperclip:
 
     def patch(self, path, body):
         issue = self.find(path)
-        stage = issue.get("executionPolicy") or {}
-        clears = "executionPolicy" in body and body["executionPolicy"] is None
-        was_in_review = issue.get("status") == "in_review"
-        issue.update(body)
-        if body.get("status") != "done":
-            return self.view(self.find(path))
-        if stage.get("stages") and not clears:
-            issue["status"] = "in_review"
-            issue["executionState"] = {"status": "pending"}
-        elif clears and was_in_review and issue.get("returnAssignee"):
-            issue["status"] = "in_progress"
-            issue["executionState"] = None
-        else:
-            issue["status"] = "done"
-            issue["executionState"] = None
-        return self.view(self.find(path))
+        transition(issue, body)
+        return self.view(issue)
 
     @staticmethod
     def view(issue):

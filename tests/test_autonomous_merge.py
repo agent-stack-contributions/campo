@@ -9,6 +9,7 @@ import pytest
 from control_plane.clients.forgejo import ForgejoClient
 from control_plane.delivery import merge
 from control_plane.sandbox import delivery, merger, sync_join
+from tests.delivery_stage import transition
 
 ROOT = Path(__file__).resolve().parents[1]
 HEAD = "b" * 40
@@ -296,7 +297,7 @@ class Board:
         return {key: value for key, value in issue.items() if key != "idempotencyKey"}
 
     def __call__(self, path, body=None, method=None):
-        if path.endswith("/agents"):
+        if path.endswith(("/agents", "/live-runs")):
             return []
         if path.endswith("/comments"):
             rows = self.comments.setdefault(path, [])
@@ -313,21 +314,9 @@ class Board:
                 for issue in self.issues.values()
             ]
         issue = next(i for i in self.issues.values() if path.endswith(i["id"]))
-        stage = issue.get("executionPolicy") or {}
-        clears = "executionPolicy" in body and body["executionPolicy"] is None
-        was_in_review = issue.get("status") == "in_review"
-        issue.update(body)
-        if body.get("status") == "done":
-            if stage.get("stages") and not clears:
-                issue["status"] = "in_review"
-                issue["executionState"] = {"status": "pending"}
-            elif clears and was_in_review and issue.get("returnAssignee"):
-                # Paperclip's `!policy` branch parks this combination in progress.
-                issue["status"] = "in_progress"
-                issue["executionState"] = None
-            else:
-                issue["status"] = "done"
-                issue["executionState"] = None
+        if body is None:
+            return self.view(issue)
+        transition(issue, body)
         return self.view(issue)
 
 
@@ -428,6 +417,10 @@ def test_red_main_pause_dedupes_and_closes_when_board_drops_idempotency_key():
         if payload is not None and method == "GET":
             method = "POST"
         if method == "GET":
+            if path.endswith("/live-runs"):
+                return []
+            if path.startswith("/api/issues/"):
+                return next(i for i in issues if path.endswith(str(i["id"])))
             return list(issues)
         if method == "POST" and payload is not None:
             row: dict[str, object] = {

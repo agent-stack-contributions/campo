@@ -22,6 +22,10 @@ import re
 from pathlib import Path
 from typing import Any
 
+from control_plane.clients.http import ClientError
+from control_plane.clients.paperclip import Call
+from control_plane.delivery import guards, recognition, states
+
 # ADR-001 decision 2: only the owner may land a change to these paths.
 OWNER_GATED = (
     ".forgejo/**",
@@ -160,3 +164,45 @@ def owner_gated_from(path: str) -> tuple[str, ...]:
     if OWNER_GATED[0] not in globs:
         return (OWNER_GATED[0], *globs)
     return tuple(globs)
+
+
+def pending(issue: dict[str, Any]) -> bool:
+    return (issue.get("executionState") or {}).get("status") == "pending"
+
+
+def stamp(api: Call, current: dict[str, Any], reviewer: str, lead: str) -> bool:
+    if current.get("status") in states.DONE or recognition.is_pause(current):
+        return False
+    if current.get("status") == "in_review" or pending(current):
+        guards.defer(current, "backfill", "stage-active")
+        return False
+    assignee = str(current.get("assigneeAgentId") or "")
+    who = lead if reviewer and assignee == reviewer else reviewer
+    if not who or who == assignee:
+        return False
+    missing = missing_policy(current, who)
+    path = f"/api/issues/{current['id']}"
+    if "executionPolicy" in missing:
+        expected = current.get("executionPolicy")
+        if not guards.idle(api, current, "backfill"):
+            return False
+        # Paperclip accepts only this pair and rejects implicit stage handoffs.
+        try:
+            api(
+                path,
+                {
+                    "executionPolicy": missing["executionPolicy"],
+                    "expectedExecutionPolicy": expected,
+                },
+                "PATCH",
+            )
+        except ClientError as error:
+            if error.status not in (409, 422):
+                raise
+            guards.defer(current, "backfill", f"policy-guard-{error.status}")
+            return False
+    if "reviewPolicy" in missing:
+        if not guards.idle(api, current, "backfill"):
+            return "executionPolicy" in missing
+        api(path, {"reviewPolicy": missing["reviewPolicy"]}, "PATCH")
+    return bool(missing)

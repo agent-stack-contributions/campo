@@ -51,3 +51,22 @@ def has_review_title(row: dict[str, Any]) -> bool:
     Titles are easy to copy, so check the parent first.
     """
     return str(row.get("title") or "").startswith(REVIEW_TITLE_PREFIX)
+
+
+PAUSE_PREFIX = "main-red@"
+
+
+def is_pause(row: dict[str, Any], head: str = "") -> bool:
+    """Whether a Paperclip issue is a red-main pause (for any head, or one head).
+
+    Real Paperclip does not persist `idempotencyKey` on issue rows, so the
+    reconciler stamps `campo:main-red@<head>` in the description and checks
+    both fields.
+    """
+    key = f"{PAUSE_PREFIX}{head}"
+    marker = f"campo:{key}"
+    idem = str(row.get("idempotencyKey") or "")
+    desc = str(row.get("description") or "")
+    if head:
+        return idem == key or marker in desc
+    return idem.startswith(PAUSE_PREFIX) or f"campo:{PAUSE_PREFIX}" in desc

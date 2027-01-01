@@ -88,6 +88,8 @@ def test_retries_follow_the_assignee_and_commit():
     assert run(desk, [pull()], [], replacement)[KEY] == "deferred"
     child.pop("activeRun")
     assert run(desk, [pull()], [], replacement)[KEY] == "reopened"
-    child["status"] = "done"
+    assert child["executionPolicy"] is None
+    desk(f"/api/issues/{child['id']}", {"status": "done"}, "PATCH")
+    assert child["status"] == "done"
     assert run(desk, [pull()], [])[KEY] == "waiting"
     assert run(desk, [pull(head=OLD)], []) == {f"PR-6@{OLD}": "open"}
