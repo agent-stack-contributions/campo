@@ -134,6 +134,11 @@ a skipped job can't count as success. Existing native execution, independent rev
 owner requirements stay in place. Quality-policy changes need owner review. Publication
 and production adoption still need their own approvals.
 
+Use the [checklist before review](../CONTRIBUTING.md#before-review) to check real
+service tests, reasons for limits and provider choices, and nested JSON responses. If
+you skip a live probe, follow
+[What blocks an offline Forgejo pull request](#what-blocks-an-offline-forgejo-pull-request).
+
 ## What blocks an offline Forgejo pull request
 
 The offline sandbox can't produce some evidence. The sandbox has no Docker daemon, no VM
