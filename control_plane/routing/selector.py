@@ -9,7 +9,7 @@ eligible; it never changes eligibility, seniority or `max_open`.
 Order, applied in turn:
 
 1. the lowest seniority that is still good enough for the ticket's tier;
-2. the fewest open tickets;
+2. optional allowance preference, then the fewest open tickets;
 3. the track record, as the decile of the Wilson 95% lower bound of `clean`
    deliveries for (identity, pool), across all tiers;
 4. least recently routed (never routed first);
@@ -28,10 +28,13 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from control_plane import identity_score
 from control_plane.identity_score import Snapshot, validate
+
+if TYPE_CHECKING:
+    from control_plane.routing.allowance import Preference
 
 Row = dict[str, Any]
 
@@ -178,9 +181,13 @@ def _rank(
     contenders: list[Row], snapshot: Snapshot
 ) -> tuple[list[Row], bool, list[str]]:
     """Order the eligible, available candidates; report how the score was used."""
-    groups: dict[tuple[int, int], list[Row]] = {}
+    groups: dict[tuple[int, bool, int], list[Row]] = {}
     for candidate in contenders:
-        key = (SENIORITY_RANK[candidate["seniority"]], candidate["open"])
+        key = (
+            SENIORITY_RANK[candidate["seniority"]],
+            candidate.get("constrained", False),
+            candidate["open"],
+        )
         groups.setdefault(key, []).append(candidate)
     ordered: list[Row] = []
     applied = False
@@ -210,6 +217,7 @@ def select(  # noqa: PLR0913 -- the five R3 inputs are the design contract; `now
     pool: Any,
     *,
     now: datetime | None = None,
+    preference: Preference | None = None,
 ) -> Row:
     """Rank the pool's members for one ticket and explain the choice.
 
@@ -242,6 +250,7 @@ def select(  # noqa: PLR0913 -- the five R3 inputs are the design contract; `now
     ]
     eligible = [c for c in candidates if c["eligible"]]
     contenders = [c for c in eligible if c["available"]]
+    detail = preference.rank(config["name"], contenders) if preference else None
     ordered, applied, skipped = _rank(contenders, snapshot)
 
     if not roster:
@@ -254,6 +263,7 @@ def select(  # noqa: PLR0913 -- the five R3 inputs are the design contract; `now
         reason = "selected"
 
     return {
+        **({"allowance": detail} if detail else {}),
         "schema": SCHEMA,
         "pool": config["name"],
         "tier": tier,

@@ -13,6 +13,7 @@ from typing import Any, Protocol
 
 from control_plane import ownership as ownership_policy
 from control_plane.common import constants, model_routes, yaml_io
+from control_plane.routing import readings
 
 STAGED = "routing.json"
 POOL = "pool:"
@@ -82,6 +83,7 @@ def parse(
             "escalate_after_hours",
             "recovery",
             "ownership",
+            "allowance",
         },
         "routing",
     )
@@ -103,13 +105,18 @@ def parse(
         )
     if enabled and not pools:
         raise ValueError("routing.enabled needs at least one pool.")
+    mapped = groups(pools, catalog, directory, connections=connections)
+    extra = {}
+    if "allowance" in raw:
+        extra["allowance"] = readings.settings(raw["allowance"], set(mapped.values()))
     return {
+        **extra,
         "enabled": enabled,
         "recovery": recovery,
         "pools": pools,
         "cooldown": cooldown,
         "escalate_after_hours": hours,
-        "groups": groups(pools, catalog, directory, connections=connections),
+        "groups": mapped,
         "local": local(pools, catalog, directory, connections=connections),
         "labels": labels(pools) if enabled else [],
         **({"ownership": ownership} if ownership is not None else {}),

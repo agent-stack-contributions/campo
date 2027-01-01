@@ -348,9 +348,7 @@ def roster_for(
 def route_phase(paperclip: Call, target: Target, path: str) -> dict[str, str]:
     """The router phase: it runs before delivery sync and never stops it.
 
-    The routing block is the operator's `routing:` settings, written by apply
-    as a JSON file without secrets. An unreadable file or a failing pass is
-    reported under `routing` and the delivery phase still runs.
+    Routing failures are reported without stopping delivery.
     """
     if not path:
         return {}
@@ -360,6 +358,8 @@ def route_phase(paperclip: Call, target: Target, path: str) -> dict[str, str]:
             paperclip,
             router.Place(target.company_id, target.lead),
             routing_config,
+            routing_path=Path(path),
+            reviewer_pool=target.reviewer_pool,
             score_path=Path(path).with_name(FILENAME),
             board_owner=paperclip,
         )

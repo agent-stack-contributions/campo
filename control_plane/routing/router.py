@@ -34,6 +34,7 @@ from urllib.parse import urlencode
 
 from control_plane import identity_score
 from control_plane.routing import (
+    allowance,
     availability,
     notes,
     pauses,
@@ -72,6 +73,7 @@ class PassContext:
     scores: identity_score.Snapshot = field(
         default_factory=lambda: identity_score.Snapshot("missing")
     )
+    preference: allowance.Preference | None = None
     routed: dict[str, str] = field(default_factory=dict)
 
 
@@ -246,6 +248,7 @@ def pick(  # noqa: PLR0913 -- one ticket's selector inputs
         },
         facts.context.scores,
         {"name": pool, **config},
+        preference=facts.context.preference,
         now=now,
     )
     return result, by_identity
@@ -427,6 +430,8 @@ def run(  # noqa: PLR0913 -- routing, score, and credential inputs
     now: datetime | None = None,
     *,
     score_path: Path | None = None,
+    routing_path: Path | None = None,
+    reviewer_pool: str = "",
     board_owner: Call | None = None,
 ) -> dict[str, str]:
     """One routing pass. Maps `routing:<issue>` to the action taken.
@@ -470,6 +475,7 @@ def run(  # noqa: PLR0913 -- routing, score, and credential inputs
     ).items():
         done[key] = action
     facts = gather(api, place, routing, moment)
+    allowance.attach(facts, groups, routing_path, routing, moment, reviewer_pool)
     if score_path is not None:
         facts.context.scores = identity_score.read(score_path, moment)
     # Paperclip's list endpoint omits `blockedBy` unless `includeBlockedBy=true`
