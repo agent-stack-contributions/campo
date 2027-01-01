@@ -44,6 +44,46 @@ Prepare the offline artifacts under an operator-owned directory.
    own credential. On a dedicated fresh Nginx host, disable the distribution's default
    HTTP site before starting it.
 
+## Build and check the connected host image
+
+This standalone check doesn't enroll profiles. Host render and apply don't build or
+select the image. Use a disposable Linux host with a local Docker builder, a non-root
+operator and the Python environment from `requirements.lock`.
+
+Preload the `hermes-managed` image by its registry and digest in
+`components/build/pins.env`. Use a clean, complete checkout of `extension_source` at
+`extension_revision` in `config/catalog/components.yml`. Prepare the two wheels from
+step 3 above. From the Campo root, run:
+
+```sh
+python -m control_plane.host.hindsight_image /srv/hindsight/source /srv/hindsight/wheels
+```
+
+If the base lacks pnpm (the JavaScript package manager), add
+`--pnpm-archive /path/to/fetch-<sha256>/<archive>` for each approved pnpm archive. Use
+the original file names. Supply public package files, never a profile or credentials.
+The builder exports the committed Hermes provider, checks its version and verifies file
+hashes. It uses the recipe Dockerfile with pulls and build networking disabled. Missing
+inputs stop the build. The last line names the local image. Keep it for the check.
+Remove it with `docker image rm` when you finish testing.
+
+For the live check, use a test tenant on Hindsight 1.1.0. Its secure web address must be
+reachable and trusted from Docker. Require authentication. In the bank `gateway-test`,
+save the sentence "The Campo gateway verification phrase is violet orchard compass."
+Wait until the server can recall it. Put the tenant key alone in a private file (64
+hexadecimal digits, mode `0600`). Run:
+
+```sh
+python -m control_plane.host.hindsight_gate https://memory.example.org gateway-test /private/gate.key
+```
+
+The check compares image layers with the pinned base and starts a fresh gateway. After
+the health check passes, a second process in that container loads the provider through
+Hermes. Anonymous recall must return 401 (unauthorized). The provider must return the
+phrase with the configured key. The check publishes no ports and removes the container
+and temporary profile on exit. The container can read its own key. Revoke the test key
+and delete the test bank and key file afterward.
+
 ## Enroll a profile
 
 Add an entry like this to the role in the existing Hermes inventory:
