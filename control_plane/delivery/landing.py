@@ -14,11 +14,20 @@ STAMP = re.compile(r"\n\n<!-- campo:export-head:([0-9a-f]{40,64}) -->$")
 
 @dataclass(frozen=True)
 class Mode:
-    """The owner lands all heads in export mode, or just gated paths in merge mode."""
+    """GitHub applies branch rules; sandbox heads use export or merge."""
 
-    kind: Literal["merge", "export"] = "export"
+    kind: Literal["merge", "export", "github"] = "export"
     sandbox: str = "<name>"
     owner_globs: tuple[str, ...] = merge.OWNER_GATED
+
+
+def needs_files(mode: Mode, verdict: states.Verdict, facts: merge.Facts) -> bool:
+    """Only sandbox handoffs need a local decision about owner-held paths."""
+    return (
+        mode.kind != "github"
+        and verdict.state == states.APPROVED
+        and states.check(facts.statuses, states.head_of(facts.pull)) == "success"
+    )
 
 
 def facts_for(
@@ -109,8 +118,19 @@ def _mark(api: board.Call, company: str, task: heads.Head, note: str) -> None:
 
 
 def update(api: board.Call, target: Any, task: heads.Head, facts: merge.Facts) -> None:
-    """Mark export readiness, or tell the owner that the merge timer takes over."""
+    """Record the review on GitHub trackers or prepare a sandbox handoff."""
     mode = target.landing
+    if mode.kind == "github":
+        clear(api, target.company_id, task)
+        board.comment_once(
+            api,
+            task.where["id"],
+            f"Review approval recorded at `{task.head}`. This is not permission "
+            "to merge. GitHub enforces the configured branch rules. "
+            "Verify required checks and code-owner review there.",
+            task.stamp("github-review"),
+        )
+        return
     owned = merge.touched(facts.files, mode.owner_globs)
     exporting = mode.kind == "export" or bool(owned)
     slug = target.slug

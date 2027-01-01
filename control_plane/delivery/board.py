@@ -239,6 +239,11 @@ def provide_requested(  # noqa: PLR0913 -- optional reopen fields keep callers s
     task stays untouched while the open Forgejo review request still blocks merge.
     """
     number, head = task.number, task.head
+    request = (
+        "GitHub review request is still open"
+        if target.landing.kind == "github"
+        else "Forgejo review request is still open and blocks merge"
+    )
     return _ensure_review_task(
         api,
         target,
@@ -248,7 +253,7 @@ def provide_requested(  # noqa: PLR0913 -- optional reopen fields keep callers s
         description=(
             f"Pull request #{number} of `{target.owner}/{target.repo}` is at commit "
             f"`{head}` and already has an independent approval, but your official "
-            "Forgejo review request is still open and blocks merge. Approve this "
+            f"{request}. Approve this "
             "exact commit, or request changes with the exact reason."
             f"{REVIEW_CHECKLIST}"
         ),

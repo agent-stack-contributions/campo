@@ -88,6 +88,18 @@ def create_review(  # noqa: PLR0913 -- shared helper for review task creation
     description: str,
 ) -> dict[str, Any]:
     number, head, where = task.number, task.head, task.where
+    # Capture the opening before appending GitHub-specific guidance so legacy
+    # child matching still recognizes review tasks created before this text.
+    opening = description.removesuffix(REVIEW_CHECKLIST)
+    if target.landing.kind == "github":
+        description = description.replace(
+            "`campo/check` and `campo/docs`", "the required GitHub checks"
+        ) + (
+            "\n\nUse `gh pr review` from the separate reviewer profile with its "
+            "own restricted GitHub identity, never the author's credentials. "
+            "Verify the head before submitting. Peer review does not replace "
+            "code-owner approval."
+        )
     payload: dict[str, Any] = {
         "title": f"Review PR #{number} at {head[:12]}",
         "description": description,
@@ -106,7 +118,6 @@ def create_review(  # noqa: PLR0913 -- shared helper for review task creation
     # the opening (repo, full head, review kind, and reminder review ID).
     # Requested-reviewer tasks (`:req:`) also check assigneeAgentId because
     # their opening text does not identify the reviewer.
-    opening = description.removesuffix(REVIEW_CHECKLIST)
     for child in task.children:
         if (
             child.get("projectId") == target.project_id
