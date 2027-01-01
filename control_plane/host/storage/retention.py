@@ -31,6 +31,8 @@ def _sessions(home: Path) -> Iterator[int]:
             raise PermissionError
         sessions = os.open("sessions", _DIR, dir_fd=fd)
         try:
+            if os.fstat(sessions).st_uid != os.geteuid():
+                raise PermissionError
             yield sessions
         finally:
             os.close(sessions)

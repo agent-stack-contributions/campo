@@ -138,6 +138,30 @@ def test_unreadable_or_wrong_uid(
         assert old.exists()
 
 
+def test_sessions_wrong_uid(config: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    old = _dump(_sessions(config), "old", 25)
+    real_fstat = os.fstat
+    calls = 0
+
+    def fstat_with_wrong_sessions_owner(fd: int) -> os.stat_result:
+        nonlocal calls
+        calls += 1
+        info = real_fstat(fd)
+        if calls == 2:
+            return os.stat_result((*info[:4], info.st_uid + 1, *info[5:]))
+        return info
+
+    with (
+        patch("os.fstat", side_effect=fstat_with_wrong_sessions_owner),
+        pytest.raises(SystemExit, match="1"),
+    ):
+        cli.main(["prune-dumps", str(config), "--apply"])
+    output = capsys.readouterr().out
+    assert "unreadable" in output
+    assert "deleted bytes" not in output
+    assert old.exists()
+
+
 @pytest.mark.parametrize("bad", [None, False, 0, -1, 25, "2"])
 def test_bad_limits(bad: object) -> None:
     with pytest.raises(ValueError, match="min_age_hours"):
