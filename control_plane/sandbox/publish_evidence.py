@@ -93,7 +93,9 @@ def presence(snapshot: Path, report: plan.Preview) -> tuple[str, ...]:
         raise Hold("A later edit did not keep the whole change.")
     if _reverted(snapshot, report, parent, main, merge):
         raise Hold("A later edit may have reverted part of the change.")
-    # Compare each merge with its first parent, not the side branch history.
+    # Compare each commit with its first parent, not the side branch history.
+    # Include non-merge commits (such as squash merges or direct commits) so
+    # conflicting changes on main are never silently omitted.
     return tuple(
         git(
             snapshot,
@@ -101,7 +103,6 @@ def presence(snapshot: Path, report: plan.Preview) -> tuple[str, ...]:
             "log",
             "--format=%H",
             "--first-parent",
-            "--merges",
             f"{merge}..{main}",
             "--",
             *report.paths,
@@ -184,11 +185,32 @@ def account(row: dict[str, Any], field: str) -> str:
     return login
 
 
+def _check_older_change_requests(rows: list[Any], head: str) -> None:
+    """Only a newer live APPROVED on `head` clears an older REQUEST_CHANGES."""
+    older_requests: list[tuple[str, datetime, int]] = []
+    head_approvals: dict[str, tuple[datetime, int]] = {}
+    for row in rows:
+        if row["stale"] or row["dismissed"] or row["state"] not in states.VERDICTS:
+            continue
+        name = account(row, "user")
+        key = (timestamp(row["submitted_at"]), row["id"])
+        if row["state"] == "REQUEST_CHANGES" and row["commit_id"] != head:
+            older_requests.append((name, key[0], key[1]))
+        elif row["state"] == "APPROVED" and row["commit_id"] == head:
+            if name not in head_approvals or key > head_approvals[name]:
+                head_approvals[name] = key
+    for name, submitted, row_id in older_requests:
+        approval_key = head_approvals.get(name)
+        if approval_key is None or (submitted, row_id) > approval_key:
+            raise Hold("Unresolved change request on another head.")
+
+
 def verify_reviews(
     pull: dict[str, Any], rows: list[Any], rules: Rules, report: plan.Preview
 ) -> datetime:
     author, merger = account(pull, "user"), account(pull, "merged_by")
     merged = timestamp(pull["merged_at"])
+    head = report.history.source.head
     for row in rows:
         account(row, "user")
         if (
@@ -201,13 +223,8 @@ def verify_reviews(
         if row["state"] in states.VERDICTS:
             oid(row["commit_id"])
             row["submitted_at"] = timestamp(row["submitted_at"]).isoformat()
-            if (
-                row["state"] == "REQUEST_CHANGES"
-                and not (row["stale"] or row["dismissed"])
-                and row["commit_id"] != report.history.source.head
-            ):
-                raise Hold("Unresolved change request on another head.")
-    live = states.latest_per_reviewer(rows, report.history.source.head)
+    _check_older_change_requests(rows, head)
+    live = states.latest_per_reviewer(rows, head)
     if any(row["state"] == "REQUEST_CHANGES" for row in live):
         raise Hold("Outstanding change request.")
     approvals = {

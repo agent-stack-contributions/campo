@@ -11,6 +11,7 @@ import pytest
 from control_plane.clients.forgejo import ForgejoClient
 from control_plane.sandbox import publish_evidence as gate
 from control_plane.sandbox import publish_plan as plan
+from control_plane.sandbox.handoff import git as hgit
 from tests.test_sandbox_publish_plan import collect, commit, merge, repos  # noqa: F401
 
 
@@ -244,3 +245,132 @@ def test_parse_config_wait():
     for bad in (-1, True, 8761, 10**30, 1.5, "6"):
         with pytest.raises(ValueError, match="number of hours"):
             gate.parse_config({**base, "wait_hours": bad})
+
+
+def test_older_change_request_unresolved_and_superseded(server):
+    run, pull, reviews, _ = server
+    approval = reviews[0]
+    older = {
+        **approval,
+        "id": 10,
+        "state": "REQUEST_CHANGES",
+        "commit_id": "a" * 40,
+        "submitted_at": (
+            datetime.fromisoformat(pull["merged_at"]) - timedelta(seconds=10)
+        ).isoformat(),
+    }
+    # Newer APPROVED on source.head clears an older REQUEST_CHANGES by the same reviewer.
+    reviews.append(older)
+    assert run() == gate.Evidence()
+    # Unresolved older REQUEST_CHANGES from a different reviewer still holds.
+    reviews[-1] = {**older, "user": {"login": "other-reviewer"}}
+    assert "another head" in run().hold
+    # A newer REQUEST_CHANGES on an older head from the approving reviewer also holds.
+    reviews[-1] = {
+        **older,
+        "id": 11,
+        "submitted_at": pull["merged_at"],
+    }
+    assert "another head" in run().hold
+
+
+def test_presence_conflicting_non_merge_commit(repos):  # noqa: F811
+    repo, _, target, _ = repos
+    file = repo / "lines"
+    file.write_text("a\n" + _GAP)
+    commit(repo, "start")
+    file.write_text("A\n" + _GAP)
+    source = merge(repo, 2)
+    file.write_text("later\n" + _GAP)
+    direct = commit(repo, "direct edit on main")
+    snapshot = collect(repo, target.base)
+    history = plan.History(source, target.base)
+    history.parent = plan.first_parent(snapshot, history)
+    report = plan.Preview(history)
+    plan.changes(snapshot, report, target.max_bytes)
+    assert gate.presence(snapshot, report) == (direct,)
+
+
+def test_gated_path_requires_owner_approval(repos):  # noqa: F811
+    repo, _, target, _ = repos
+    (repo / "pyproject.toml").write_text("[project]\nname = 'x'\n")
+    source = merge(repo, 2)
+    snapshot = collect(repo, target.base)
+    history = plan.History(source, target.base)
+    history.parent = plan.first_parent(snapshot, history)
+    report = plan.Preview(history)
+    plan.changes(snapshot, report, target.max_bytes)
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    rules = gate.parse_config(
+        {
+            "repository": "team/repo",
+            "reviewers": ["reader"],
+            "verifier": "checker",
+        }
+    )
+    pull = {
+        "number": 2,
+        "merged": True,
+        "merged_at": now.isoformat(),
+        "merged_by": {"login": "merger"},
+        "user": {"login": "author"},
+    }
+    reader_approval = {
+        "id": 1,
+        "user": {"login": "reader"},
+        "state": "APPROVED",
+        "stale": False,
+        "dismissed": False,
+        "commit_id": source.head,
+        "submitted_at": (now - timedelta(seconds=1)).isoformat(),
+    }
+    with pytest.raises(gate.Hold, match="owner approval"):
+        gate.verify_reviews(pull, [reader_approval], rules, report)
+    owner_approval = {
+        **reader_approval,
+        "id": 2,
+        "user": {"login": "owner"},
+    }
+    assert (
+        gate.verify_reviews(pull, [reader_approval, owner_approval], rules, report)
+        == now
+    )
+
+
+def test_modified_merge_commit_tree_holds(repos):  # noqa: F811
+    repo, _, target, _ = repos
+    hgit(repo, "switch", "-c", "topic-evil")
+    (repo / "topic-file").write_text("expected")
+    hgit(repo, "add", "topic-file")
+    hgit(repo, "commit", "-m", "topic change")
+    head = hgit(repo, "rev-parse", "HEAD")
+    hgit(repo, "switch", "main")
+    hgit(repo, "merge", "--no-ff", "--no-commit", "topic-evil")
+    (repo / "extra").write_text("sneaked into merge")
+    hgit(repo, "add", "extra")
+    hgit(
+        repo,
+        "commit",
+        "-m",
+        "Merge pull request 'Add topic file' (#9) from topic-evil into main",
+    )
+    bad_merge = hgit(repo, "rev-parse", "HEAD")
+    snapshot = collect(repo, target.base)
+    bad_source = plan.Source(
+        number=9,
+        merge=bad_merge,
+        head=head,
+        title="Add topic file",
+        issue=9,
+        description="Part of #9",
+    )
+    result = gate.evidence(
+        ForgejoClient("http://127.0.0.1:1", "unused"),
+        gate.parse_config(
+            {"repository": "team/repo", "reviewers": ["reader"], "verifier": "checker"}
+        ),
+        snapshot,
+        plan.History(bad_source, target.base),
+        datetime(2026, 1, 1, tzinfo=UTC),
+    )
+    assert "automatic merge" in result.hold
