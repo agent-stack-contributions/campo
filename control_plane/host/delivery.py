@@ -19,6 +19,7 @@ from control_plane.host.delivery_targets import (
     parse_delivery_targets,
     write_targets_json,
 )
+from control_plane.host.model_bindings import quota_group
 from control_plane.routing import config as routing_config
 from control_plane.systemd import ServiceSpec, TimerSpec, render_service, render_timer
 
@@ -331,7 +332,7 @@ def default_routing_config(config: HostConfig) -> dict[str, Any]:
         alias = profile.model_key or profile.model.name
         if alias not in all_aliases:
             all_aliases.append(alias)
-        groups[alias] = f"{profile.model.provider}/{profile.model.name}"
+        groups[alias] = quota_group(profile.model)
         role_models = models_by_role.setdefault(profile.role, [])
         if alias not in role_models:
             role_models.append(alias)
@@ -362,6 +363,7 @@ def default_routing_config(config: HostConfig) -> dict[str, Any]:
             "max_hours": routing_config.DEFAULT_MAX_HOURS,
         },
         "escalate_after_hours": routing_config.DEFAULT_ESCALATE_AFTER_HOURS,
+        **({"allowance": config.allowance} if config.allowance else {}),
         "groups": groups,
         "local": {},
         "labels": routing_config.labels(pools),
