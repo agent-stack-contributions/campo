@@ -186,17 +186,24 @@ def account(row: dict[str, Any], field: str) -> str:
 
 
 def _check_older_change_requests(rows: list[Any], head: str) -> None:
-    """Only a newer live APPROVED on `head` clears an older REQUEST_CHANGES."""
+    """Only a newer live APPROVED on `head` clears an older REQUEST_CHANGES.
+
+    Forgejo marks older reviews `stale: true` when a new commit is pushed
+    without dismissing them, so a non-dismissed REQUEST_CHANGES on an older
+    head stays unresolved even when `stale` is true.
+    """
     older_requests: list[tuple[str, datetime, int]] = []
     head_approvals: dict[str, tuple[datetime, int]] = {}
     for row in rows:
-        if row["stale"] or row["dismissed"] or row["state"] not in states.VERDICTS:
+        if row["dismissed"] or row["state"] not in states.VERDICTS:
             continue
         name = account(row, "user")
         key = (timestamp(row["submitted_at"]), row["id"])
         if row["state"] == "REQUEST_CHANGES" and row["commit_id"] != head:
             older_requests.append((name, key[0], key[1]))
-        elif row["state"] == "APPROVED" and row["commit_id"] == head:
+        elif (
+            row["state"] == "APPROVED" and row["commit_id"] == head and not row["stale"]
+        ):
             if name not in head_approvals or key > head_approvals[name]:
                 head_approvals[name] = key
     for name, submitted, row_id in older_requests:
@@ -234,6 +241,13 @@ def verify_reviews(
         states.independent(name, author, merger) for name in approvals & rules.reviewers
     ):
         raise Hold("Missing independent approval before merge.")
+    # Sandbox provisioning fixes the Forgejo owner login to "owner"
+    # (control_plane/sandbox/forge.py, forge_repo.py, runner_enroll.py RESERVED).
+    # It is not configured in Rules because every sandbox shares that reserved
+    # account; under ADR-001 decision 2, "owner" may also be the author or
+    # merger (an independent reviewer in rules.reviewers is checked above).
+    # If the provisioned owner login changes, update all four modules together
+    # and retest test_gated_path_requires_owner_approval.
     if any(policy.gated(path) for path in report.paths) and "owner" not in approvals:
         raise Hold("Missing sandbox owner approval.")
     return merged

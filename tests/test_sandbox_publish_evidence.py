@@ -272,6 +272,25 @@ def test_older_change_request_unresolved_and_superseded(server):
         "submitted_at": pull["merged_at"],
     }
     assert "another head" in run().hold
+    # Forgejo marks older reviews stale on push without dismissing them; an older
+    # stale REQUEST_CHANGES must still hold until cleared by a newer live approval.
+    reviews[-1] = {
+        **older,
+        "id": 12,
+        "stale": True,
+        "dismissed": False,
+        "user": {"login": "other-reviewer"},
+    }
+    assert "another head" in run().hold
+    # A dismissed older REQUEST_CHANGES does not hold.
+    reviews[-1] = {
+        **older,
+        "id": 13,
+        "stale": True,
+        "dismissed": True,
+        "user": {"login": "other-reviewer"},
+    }
+    assert run() == gate.Evidence()
 
 
 def test_presence_conflicting_non_merge_commit(repos):  # noqa: F811
