@@ -112,6 +112,11 @@ def draft(repo: Path, report: Preview) -> None:
     title = re.sub(
         r"^(?:\[CAM-\d+\]|CAM-\d+)\s*[:\-]?\s*", "", source.title.strip(), flags=re.I
     )
+    # Strip one leading sandbox ticket prefix, then block leftover internal IDs,
+    # release-train tags, brackets, `#` issue links, and `@` mentions. Relaxing
+    # these could leak private tracker references or trigger unintended GitHub
+    # auto-links and notifications; retest test_wrong_head_unrelated_merge_and_non_merge
+    # if any pattern changes.
     if (
         source.issue < 1
         or not title.isprintable()
@@ -141,11 +146,13 @@ def draft(repo: Path, report: Preview) -> None:
         "Manual steps": "The operator still needs to confirm any setup steps.",
         "Checks": "Local patch check only. No project tests ran in this preview.",
     }.items():
-        template = re.sub(
+        template, count = re.subn(
             rf"(?m)^- \*\*{label}:\*\* .*?(?:\n  [^\n]*)*$",
             f"- **{label}:** {answer}",
             template,
         )
+        if count != 1:
+            raise ValueError("Unsupported upstream pull request template.")
     report.title = title
     report.body = template.replace(marker, f"{title}\n\n{reference}")
 
@@ -201,6 +208,17 @@ def preview(
             raise ValueError("Use a complete local upstream checkout.")
         if destination.exists() or destination.is_symlink():
             raise ValueError("Choose a new private destination.")
+        # Refuse destinations inside or enclosing either input repository so the
+        # temporary directory and final rename never modify snapshot or upstream.
+        dest_parent = destination.parent.resolve()
+        dest_resolved = dest_parent / destination.name
+        for inp in (snapshot.resolve(), upstream.resolve()):
+            if (
+                dest_resolved.is_relative_to(inp)
+                or dest_parent.is_relative_to(inp)
+                or inp.is_relative_to(dest_resolved)
+            ):
+                raise ValueError("Destination must be outside snapshot and upstream.")
         with TemporaryDirectory(dir=destination.parent) as temp:
             repo = Path(temp) / "preview.git"
             # Wider access could expose the operator's source description and

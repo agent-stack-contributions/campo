@@ -169,3 +169,71 @@ def test_holds_leave_no_repository(repos, kind):
     assert report.hold
     assert not report.commit
     assert not out.exists()
+
+
+def test_checklist_answers_replaced_in_body(repos):
+    repo, first, target, out = repos
+    snapshot = collect(repo, target.base)
+    report = preview(snapshot, first, target, out)
+    assert not report.hold
+    assert (
+        "- **Existing tools:** The operator still needs to list the tools considered."
+        in report.body
+    )
+    assert (
+        "- **Manual steps:** The operator still needs to confirm any setup steps."
+        in report.body
+    )
+    assert (
+        "- **Checks:** Local patch check only. No project tests ran in this preview."
+        in report.body
+    )
+
+
+def test_unsupported_template_missing_checklist_label(repos):
+    repo, first, target, out = repos
+    host = target.checkout
+    template = host / ".github/pull_request_template.md"
+    template.write_text(
+        "<!-- Describe the change in plain English. -->\n"
+        "- **Existing tools:** foo\n"
+        "- **Checks:** baz\n"
+    )
+    base = commit(host, "Drop Manual steps label")
+    snapshot = collect(repo, git(repo, "rev-parse", first.merge + "^"))
+    report = preview(snapshot, first, replace(target, base=base), out)
+    assert "Unsupported upstream pull request template" in report.hold
+    assert not out.exists()
+
+
+def test_rejects_shallow_and_promisor_upstreams(repos, tmp_path):
+    repo, first, target, out = repos
+    snapshot = collect(repo, target.base)
+    shallow = tmp_path / "shallow"
+    git(tmp_path, "clone", "--depth=1", f"file://{target.checkout}", str(shallow))
+    shallow_base = git(shallow, "rev-parse", "HEAD")
+    shallow_report = preview(
+        snapshot, first, replace(target, checkout=shallow, base=shallow_base), out
+    )
+    assert "complete local upstream" in shallow_report.hold
+    assert not out.exists()
+    git(target.checkout, "config", "remote.origin.promisor", "true")
+    assert "complete local upstream" in preview(snapshot, first, target, out).hold
+    assert not out.exists()
+
+
+def test_rejects_existing_symlink_and_overlapping_destinations(repos, tmp_path):
+    repo, first, target, out = repos
+    snapshot = collect(repo, target.base)
+    out.mkdir()
+    assert "private destination" in preview(snapshot, first, target, out).hold
+    link = tmp_path / "link.git"
+    link.symlink_to(tmp_path / "missing-target")
+    assert "private destination" in preview(snapshot, first, target, link).hold
+    for bad in (
+        snapshot / "preview.git",
+        target.checkout / "preview.git",
+    ):
+        report = preview(snapshot, first, target, bad)
+        assert "outside snapshot and upstream" in report.hold
+        assert not bad.exists()
