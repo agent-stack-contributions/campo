@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 from control_plane.clients.forgejo import ForgejoClient, paginate
 from control_plane.clients.http import ClientError
 from control_plane.common.constants import CheckResult
+from control_plane.host.git_ca import doctor_cafile
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -95,8 +96,9 @@ def check_permissions(config: HostConfig, path: Path) -> CheckResult:
         token = path.read_text(encoding="utf-8").strip()
         if not token:
             raise ValueError
-        client = ForgejoClient(config.git_provider.url, token)
-        repos = paginate(client, "/user/repos")
+        with doctor_cafile(config) as cafile:
+            client = ForgejoClient(config.git_provider.url, token, cafile=cafile)
+            repos = paginate(client, "/user/repos")
         rights = [repo["permissions"]["push"] for repo in repos]
         if not all(isinstance(push, bool) for push in rights):
             raise ValueError

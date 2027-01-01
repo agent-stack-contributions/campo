@@ -19,6 +19,7 @@ from control_plane.host.delivery_targets import (
     parse_delivery_targets,
     write_targets_json,
 )
+from control_plane.host.git_ca import bundle_path
 from control_plane.host.model_bindings import quota_group
 from control_plane.routing import config as routing_config
 from control_plane.systemd import ServiceSpec, TimerSpec, render_service, render_timer
@@ -62,8 +63,7 @@ class DeliveryConfig:  # pylint: disable=too-many-instance-attributes
 def _mapping(value: Any, allowed: set[str], label: str) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise ValueError(f"{label} must be a mapping")
-    extra = sorted(set(value) - allowed)
-    if extra:
+    if extra := sorted(set(value) - allowed):
         raise ValueError(f"{label} has unknown keys: {', '.join(extra)}")
     return value
 
@@ -383,10 +383,8 @@ def write_default_routing(config: HostConfig) -> Path:
 
 
 def _python_executable(repo_root: Path) -> str:
-    venv_python = repo_root / ".venv" / "bin" / "python"
-    if venv_python.is_file():
-        return str(venv_python)
-    return sys.executable or "/usr/bin/python3"
+    py = repo_root / ".venv" / "bin" / "python"
+    return str(py) if py.is_file() else sys.executable or "/usr/bin/python3"
 
 
 def delivery_service_unit(
@@ -400,9 +398,7 @@ def delivery_service_unit(
     gp = config.git_provider
     python_bin = _python_executable(repo_root)
     targets = effective_delivery_targets(config)
-    effective_routing = (
-        routing_file if routing_file is not None else delivery.routing_file
-    )
+    effective_routing = routing_file or delivery.routing_file
     if len(targets) > 1:
         argv = [
             python_bin,
@@ -444,6 +440,8 @@ def delivery_service_unit(
             argv.extend(["--lead", single.lead])
         elif delivery.lead:
             argv.extend(["--lead", delivery.lead])
+    if gp.ca_file:
+        argv.extend(["--git-ca-file", str(bundle_path(config))])
     if gp.token_file is not None:
         argv.extend(["--git-token-file", str(gp.token_file)])
     if effective_routing is not None:

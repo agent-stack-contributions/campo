@@ -1,17 +1,14 @@
 """Sandbox registry settings and the native client environment."""
 
 import json
-import re
 import ssl
 from pathlib import Path
 from typing import Any
 
+from control_plane.common.certificates import CERTIFICATES
 from control_plane.common.model_routes import HOST as MODEL_HOST
 from control_plane.sandbox import settings
 
-CERTIFICATES = re.compile(
-    r"(?:\s*-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----)+\s*"
-)
 TARGET = "/run/campo-packages"
 # Three days matches the standard supply-chain cooldown: most compromised PyPI/npm
 # releases are detected and yanked within 24-72 hours, while legitimate security patches

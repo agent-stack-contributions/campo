@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 from control_plane.advisory.scorecard import aggregate, render_table
 from control_plane.common.constants import CheckResult
 from control_plane.common.yaml_io import atomic_write_text
+from control_plane.host.git_ca import bundle_path
 from control_plane.host.scorecard_html import render_landing_html, render_scorecard_html
 from control_plane.systemd import ServiceSpec, TimerSpec, render_service, render_timer
 
@@ -187,6 +188,8 @@ def scorecard_service_unit(config: HostConfig, repo_root: Path) -> str:
     ]
     if config.zulip.enabled and config.zulip.url:
         argv.extend(["--public-zulip-url", config.zulip.url])
+    if gp.ca_file:
+        argv.extend(["--git-ca-file", str(bundle_path(config))])
     if gp.token_file is not None:
         argv.extend(["--git-token-file", str(gp.token_file)])
     # Fail fast in systemd if an explicitly configured env file is missing,
@@ -324,6 +327,8 @@ def refresh_scorecard(args: argparse.Namespace) -> dict[str, Any]:
             "--format",
             "json",
         ]
+        if args.git_ca_file:
+            cmd.extend(["--git-ca-file", args.git_ca_file])
         if args.git_token_file is not None:
             cmd.extend(["--git-token-file", str(args.git_token_file)])
         subprocess.run(cmd, check=True)  # noqa: S603 -- fixed module invocation
@@ -387,6 +392,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--paperclip-url", required=True)
     parser.add_argument("--company-id", required=True)
     parser.add_argument("--git-provider", required=True)
+    parser.add_argument("--git-ca-file")
     parser.add_argument("--git-url", required=True)
     parser.add_argument("--repository", required=True)
     parser.add_argument("--output-dir", type=Path, required=True)

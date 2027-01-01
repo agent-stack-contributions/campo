@@ -207,6 +207,36 @@ Connected hosts don't install Forgejo. Set `git_provider` to `kind: github` (or
 wrapper so raw tokens stay out of container environment variables. Profiles default to
 `git_access: false` (fail closed).
 
+### Trust a private certificate authority
+
+If your Git server uses a private certificate authority (CA), add its public
+certificates to the host configuration:
+
+```yaml
+git_provider:
+  kind: forgejo
+  url: https://git.example.test
+  repository: team/service
+  ca_file: ./git-roots.pem
+```
+
+Keep your existing token settings. Use a PEM file with public certificates and no
+private keys. Set its permissions to `0600` or `0644`. Relative paths start at the
+configuration file. Run `./campo host doctor` to check the server certificate.
+
+Run `./campo host apply` after you add, replace or remove `ca_file`. Campo combines the
+host's system roots and your certificates in a readable `git-ca.pem` file in the state
+directory. It leaves the source file and the system trust store unchanged. Delivery and
+scorecards use the bundle for Git server requests, even without `git_access`. Other
+requests from these services keep their usual trust settings.
+
+Profiles need `git_access: true` to get the bundle. Native profiles use `GIT_SSL_CAINFO`
+for Git. Containers mount the bundle without write access and set `GIT_SSL_CAINFO`,
+`SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE`. These tools use the host roots instead of the
+image's list. **The private CA can impersonate any site those tools contact, including
+model providers.** Choose a CA you trust for all those sites. Compose recreates affected
+containers when the bundle changes. Hiring slots don't receive the bundle.
+
 ### Read across a Forgejo organization
 
 For browsing, add a dedicated bot to a team with read access and no write access to the
