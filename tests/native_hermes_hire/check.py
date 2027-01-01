@@ -176,7 +176,7 @@ networks:
             lambda agent: agent["lifecycleState"] == "ready",
         )
         config = row["adapterConfig"]
-        assert config["timeoutSec"] == (adapter_config or {}).get("timeoutSec", 14400)
+        assert config["timeoutSec"] == (adapter_config or {}).get("timeoutSec", 28800)
         profile: str = config["expectedProfile"]
         assert profile == f"paperclip-{agent}"
         assert config["apiKey"]["type"] == "secret_ref"

@@ -17,7 +17,7 @@ AGENTS = [
         "name": "Campo Agent",
         "role": "member",
         "lifecycleState": "ready",
-        "adapterConfig": {"managedProfile": True, "timeoutSec": 14400},
+        "adapterConfig": {"managedProfile": True, "timeoutSec": 28800},
         "metadata": {
             "campoIdentity": "lead",
             "campoRole": "product",
@@ -94,7 +94,7 @@ def test_list_prints_the_roster_columns(tmp_path, paperclip):
         "product",
         "senior",
         "frontier",
-        "14400",
+        "28800",
         "member",
         "ready",
         f"pc-{LEAD.replace('-', '')}",
@@ -111,7 +111,7 @@ def test_list_can_ask_for_json_and_the_retired(tmp_path, paperclip):
         staff.run(tmp_path, {"action": "list", "json": True, "all": True})
     )
     assert [row["identity"] for row in rows] == ["lead", "reviewer"]
-    assert rows[0]["run_timeout_seconds"] == 14400
+    assert rows[0]["run_timeout_seconds"] == 28800
     assert rows[1]["run_timeout_seconds"] is None
     assert rows[1]["model"] is None
     assert rows[1]["state"] == "terminated"

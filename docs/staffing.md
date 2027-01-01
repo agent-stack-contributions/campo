@@ -188,16 +188,16 @@ half-configured.
 
 ## Run limits and timeout recovery
 
-New managed Hermes hires get 14,400 seconds (four hours) per run. Paperclip saves that
+New managed Hermes hires get 28,800 seconds (eight hours) per run. Paperclip saves that
 limit when it binds the managed profile, using the same Hermes deployment defaults as
 `staff add`. An explicit operator-set timeout takes precedence. An agent hiring a report
 sends `managedProfile: true` without adapter overrides. This change leaves unmanaged
 adapters and existing workers alone.
 
 The `run_timeout_seconds` column is the saved limit. An unset limit shows as `-` (`null`
-in JSON), not as four hours. `./campo sandbox doctor NAME` shows the limit for each
+in JSON), not as eight hours. `./campo sandbox doctor NAME` shows the limit for each
 ready managed worker and flags missing limits on older hires. To give an existing worker
-the same budget, save 14400 in its Paperclip adapter's Timeout (seconds) field before
+the same budget, save 28800 in its Paperclip adapter's Timeout (seconds) field before
 the next run. This limit is separate from the sandbox install timeout.
 
 To retry a timed-out task:

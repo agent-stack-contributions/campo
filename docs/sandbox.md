@@ -1657,7 +1657,7 @@ to the guest, waits, and prints what Paperclip returned. The sandbox must be run
 ```console
 $ ./campo sandbox staff list reference
 identity  name         role     seniority  model  run_timeout_seconds  access  state  forgejo
-lead      Campo Agent  product  senior     -      14400                member  ready  pc-8c3e0b3c1b1f4a2b9d5e1f2a3b4c5d6e
+lead      Campo Agent  product  senior     -      28800                member  ready  pc-8c3e0b3c1b1f4a2b9d5e1f2a3b4c5d6e
 ```
 
 `list` prints the identity, name, role pool, seniority, model catalog key, Paperclip

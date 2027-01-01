@@ -16,7 +16,7 @@ def test_doctor_reports_saved_run_limits_and_flags_unset_legacy_limits():
     report = doctor.render(
         run_timeout_results(
             [
-                agent("Native", "ready", {"managedProfile": True, "timeoutSec": 14400}),
+                agent("Native", "ready", {"managedProfile": True, "timeoutSec": 28800}),
                 agent(
                     "Override", "ready", {"managedProfile": True, "timeoutSec": 5400}
                 ),
@@ -26,7 +26,7 @@ def test_doctor_reports_saved_run_limits_and_flags_unset_legacy_limits():
             ]
         )
     )
-    assert "PASS paperclip run timeout for Native (native): 14400 s" in report
+    assert "PASS paperclip run timeout for Native (native): 28800 s" in report
     assert "PASS paperclip run timeout for Override (override): 5400 s" in report
     assert "FAIL paperclip run timeout for Legacy (legacy)" in report
     assert "adapter fallback" in report

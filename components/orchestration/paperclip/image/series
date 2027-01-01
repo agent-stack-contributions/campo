@@ -41,3 +41,4 @@ paperclip-hermes-local-refusal.patch reporting-line
 paperclip-hermes-lost-run.patch baseline managed reporting-line
 paperclip-campo-records.patch reporting-line
 paperclip-external-job-handoffs.patch reporting-line
+paperclip-hermes-gateway-default-timeout.patch reporting-line
