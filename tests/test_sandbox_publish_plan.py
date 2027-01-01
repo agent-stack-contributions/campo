@@ -1,5 +1,6 @@
 """Exercise the local preview with real merges and a collected bare repository."""
 
+import re
 from dataclasses import replace
 from pathlib import Path
 
@@ -115,7 +116,9 @@ def test_cap_and_ambiguous_completion(repos):
     assert report.commit
     assert report.paths == ("earlier",)
     assert "Part of #19" in report.body
-    assert "Closes" not in report.body
+    # Ignore the pull request template's own HTML guidance comment.
+    rendered = re.sub(r"<!--.*?-->", "", report.body, flags=re.DOTALL)
+    assert "Closes" not in rendered
 
 
 def test_wrong_head_unrelated_merge_and_non_merge(repos):
