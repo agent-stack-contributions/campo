@@ -1,16 +1,15 @@
-"""Live sandbox and host collector: assemble scorecard bundles from Paperclip and Git.
+"""Live collector: assemble scorecard bundles from Paperclip and Git.
 
-Reads a running Campo deployment's Paperclip issues, heartbeat runs, and agents plus the
-matching Git host pull requests, reviews, and commit statuses, then emits the exact
-bundle list that `control_plane.advisory.scorecard.aggregate` consumes. Every network
-read goes through an injected callable, so unit tests supply fakes and never open a
-socket. Tokens come from the environment or a file and are never logged.
+Reads Paperclip issues, heartbeat runs, and agents plus matching Git pull requests,
+reviews, and commit statuses into the bundle list consumed by `scorecard.aggregate`.
+Network reads go through injected callables; tokens never enter logs.
 """
 
 import argparse
 import json
 import os
 import re
+import sys
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -107,20 +106,19 @@ def _run(raw: Row) -> Row:
         "startedAt",
         "finishedAt",
         "retryOfRunId",
-        "wakeReason",
         "setupProbe",
     ):
         if key in raw:
             projected[key] = raw[key]
     context = raw.get("contextSnapshot")
-    # Fall back to contextSnapshot only when top-level wakeReason is absent or empty,
-    # so a nullable top-level wakeReason never wipes out setup_probe / monitor_due.
-    if (
-        not projected.get("wakeReason")
-        and isinstance(context, dict)
-        and context.get("wakeReason")
-    ):
-        projected["wakeReason"] = context["wakeReason"]
+    # Paperclip can leave top-level wakeReason empty or null while setting
+    # contextSnapshot.wakeReason; without this fallback, wakes such as
+    # setup_probe and issue_monitor_due drop out of telemetry and throughput.
+    wake = paperclip_evidence.clean_label(raw.get("wakeReason"))
+    if not wake and isinstance(context, dict):
+        wake = paperclip_evidence.clean_label(context.get("wakeReason"))
+    if wake:
+        projected["wakeReason"] = wake
     if isinstance(raw.get("monitorChanged"), bool):
         projected["monitorChanged"] = raw["monitorChanged"]
     elif isinstance(context, dict) and isinstance(context.get("changed"), bool):
@@ -171,17 +169,17 @@ def _run_issue_id(raw: Row) -> str | None:
 
 def _runs_by_issue(
     fetch: Callable[[int, int], Any], issue_ids: list[str], limit: int, max_pages: int
-) -> dict[str, list[Row]]:
+) -> tuple[dict[str, list[Row]], int]:
     """Group the bounded run collection by issue id on the client side.
 
     Paperclip's heartbeat-runs list ignores the issueId filter and page/offset on
     some deployments and repeats the first page, so the collector reads the run
-    collection once (bounded by the page cap) and groups it here. A run with no
-    issueId, or one outside the collected issues, is dropped. Retest against a
-    sandbox whose runs endpoint honors issueId before trusting a per-issue read.
+    collection once. Count runs without a matching ticket separately.
+    Retest against a sandbox that honors issueId before trusting per-issue reads.
     """
     wanted = set(issue_ids)
     grouped: dict[str, list[Row]] = {identifier: [] for identifier in issue_ids}
+    excluded = 0
     seen_runs: set[str] = set()
     for raw in _paginate(fetch, limit, max_pages):
         run_id = raw.get("id")
@@ -192,7 +190,9 @@ def _runs_by_issue(
         identifier = _run_issue_id(raw)
         if identifier in wanted:
             grouped[identifier].append(_run(raw))
-    return grouped
+        else:
+            excluded += 1
+    return grouped, excluded
 
 
 def _status_rows(combined: Any) -> list[Row]:
@@ -297,13 +297,7 @@ def collect_bundles(
     max_pages: int = MAX_PAGES,
     runs_only: bool = False,
 ) -> list[Row]:
-    """Assemble scorecard bundles from injected Paperclip and Git host readers.
-
-    `readers.list_issues(page, limit)` and `list_agents(page, limit)` page Paperclip
-    collections; the caller filters issues to a bounded status set. `list_runs` and
-    `list_comments` page one issue's children by id. `get_pull(number)`,
-    `list_reviews(number, page, limit)` and `get_status(sha)` read the Git host.
-    """
+    """Assemble scorecard bundles from injected Paperclip and Git host readers."""
     issues = [
         issue
         for issue in _unique(_paginate(readers.list_issues, limit, max_pages))
@@ -311,7 +305,7 @@ def collect_bundles(
     ]
     agents = _agents_by_id(_paginate(readers.list_agents, limit, max_pages))
     issue_ids = [issue["id"] for issue in issues]
-    runs = _runs_by_issue(readers.list_runs, issue_ids, limit, max_pages)
+    runs, excluded = _runs_by_issue(readers.list_runs, issue_ids, limit, max_pages)
     # Keep pull ownership and scores on the original task set. Other tasks
     # need only their runs, not a separate read for every comment and pull.
     extra = [i for i in issues if runs_only or i.get("status") in THROUGHPUT_STATES]
@@ -353,6 +347,11 @@ def collect_bundles(
     ]
     for bundle in bundles:
         bundle.update(readers.run_coverage)
+    # Record the collection count once, not once per issue.
+    if bundles:
+        bundles[0]["unmatchedRuns"] = excluded
+    elif excluded:
+        print(f"No ticket bundles: {excluded} unmatched runs excluded", file=sys.stderr)
     return bundles
 
 

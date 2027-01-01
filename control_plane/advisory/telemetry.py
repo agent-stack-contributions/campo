@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from control_plane.advisory import throughput
+from control_plane.advisory.paperclip_evidence import clean_label
 from control_plane.advisory.telemetry_runs import Run, parse_run, summarize_runs
 from control_plane.advisory.telemetry_tasks import WINDOWS, Task, parse_task
 from control_plane.advisory.trace import Row, _moment, _rows, _text, _usage
@@ -51,11 +52,46 @@ class Cohort:
         }
 
 
-def _labels(run: Row, agents: Row) -> tuple[str | None, str | None]:
+# Allowlist of known wake reasons so provider text and free-form operator notes
+# stay out of reports (anything unrecognized collapses to "other").
+# Source: Paperclip runtime wakes plus Campo's patches under
+# components/orchestration/paperclip/image/ (paperclip-external-job-handoffs,
+# paperclip-chat-workflow-publication-reliability, and
+# paperclip-task-drain-survives-restart) and setup_probe. Paperclip emits
+# `issue_monitor_due` on the wire, not bare `monitor_due`. Before changing this
+# set, check those patches and live heartbeat_runs wake reasons, and never add
+# free-form user strings.
+WAKE_REASONS = {
+    "issue_assigned",
+    "issue_commented",
+    "issue_reopened",
+    "issue_status_changed",
+    "issue_monitor_due",
+    "issue_monitor_recovery",
+    "issue_child_blocked",
+    "issue_unblock_requested",
+    "issue_disposition_repair",
+    "external_job_completed",
+    "setup_probe",
+    "heartbeat_timer",
+    "timer",
+    "manual",
+    "routine_triggered",
+    "issue_unblocked",
+    "issue_mentioned",
+    "issue_comment_mentioned",
+}
+
+
+def _labels(run: Row, agents: Row) -> tuple[str | None, ...]:
     agent_id = _text(run.get("agentId"))
     agent = agents.get(agent_id) if agent_id is not None else None
     identity = _text(agent.get("campoIdentity")) if isinstance(agent, dict) else None
-    return identity, _usage(run, "model")
+    role = clean_label(agent.get("campoRole")) if isinstance(agent, dict) else None
+    wake = clean_label(run.get("wakeReason"))
+    if wake and wake not in WAKE_REASONS:
+        wake = "other"
+    return identity, _usage(run, "model"), role, wake
 
 
 def _unique(seen: set[str], key: str | None) -> None:
@@ -101,9 +137,19 @@ def aggregate(bundles: Any, *, as_of: datetime) -> Row:
     dimensions: dict[str, defaultdict[str | None, Cohort]] = {
         "by_identity": defaultdict(Cohort),
         "by_model": defaultdict(Cohort),
+        "by_role": defaultdict(Cohort),
+        "by_wake_reason": defaultdict(Cohort),
     }
+    unmatched = None
+    activity_only = 0
     for bundle, issue, raw_runs, agents in _validated(bundles):
+        if "unmatchedRuns" in bundle:
+            count = bundle["unmatchedRuns"]
+            if type(count) is not int or count < 0:
+                raise ValueError("invalid unmatched run count")
+            unmatched = (unmatched or 0) + count
         if bundle.get("throughputOnly") is True:
+            activity_only += len(raw_runs)
             continue
         task = parse_task(issue, bundle, as_of)
         total.tasks.append(task)
@@ -121,6 +167,7 @@ def aggregate(bundles: Any, *, as_of: datetime) -> Row:
         "schema": SCHEMA,
         "as_of": as_of.isoformat(),
         "total": total.summary(),
+        "excluded_runs": {"unmatched": unmatched, "activity_only": activity_only},
         **{
             axis: [
                 {"name": label, **groups[label].summary()}
@@ -190,14 +237,27 @@ def render_table(report: Row) -> str:
         ],
         _table_row("total", report["total"]),
     ]
-    for axis, label in (("by_identity", "identity"), ("by_model", "model")):
+    for axis, label in (
+        ("by_identity", "identity"),
+        ("by_model", "model"),
+        ("by_role", "role"),
+        ("by_wake_reason", "wake reason"),
+    ):
         rows.extend(_table_row(label, stats) for stats in report[axis])
     widths = [max(map(len, column)) for column in zip(*rows, strict=True)]
-    return "\n".join(
-        "  ".join(
-            cell.ljust(width) for cell, width in zip(row, widths, strict=True)
-        ).rstrip()
-        for row in rows
+    excluded = report["excluded_runs"]
+    summary = "Excluded runs: unmatched {}, activity only {}".format(
+        _display(excluded["unmatched"]), excluded["activity_only"]
+    )
+    return (
+        summary
+        + "\n"
+        + "\n".join(
+            "  ".join(
+                cell.ljust(width) for cell, width in zip(row, widths, strict=True)
+            ).rstrip()
+            for row in rows
+        )
     )
 
 
