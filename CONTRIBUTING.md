@@ -83,6 +83,17 @@ in plain words (for example, "the background timer that syncs Forgejo pull reque
 Paperclip tasks" instead of bare "delivery reconciler"). If a project term is
 unavoidable, define it in [the glossary](docs/glossary.md) and explain it on first use.
 
+## Before review
+
+1. **Real stack.** If the change talks to Forgejo, Paperclip or the managed Hermes
+   image, record a test or probe against the real service or image, or explain why it
+   couldn't run. See [Run the checks](#run-the-checks).
+2. **Reasons.** Add a short comment explaining each new or changed limit, timeout, retry
+   or provider-specific branch. See [Document the reason](#document-the-reason).
+3. **Nested data.** For external responses in JavaScript Object Notation (JSON), check
+   each expected object before reading its fields. Handle missing values, nulls and
+   values that aren't objects. Test malformed and empty responses.
+
 ## Run the checks
 
 Run `mise run setup`, `mise run check`, and `mise exec -- pytest -q` before opening a
