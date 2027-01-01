@@ -7,7 +7,11 @@ from control_plane.delivery import states
 
 
 def key(number: Any, head: str) -> str:
-    """The idempotency key of the task for one head of one pull request."""
+    """Repository-local head key. Paperclip writes add the repository slug."""
+    # Keep heads.key repository-local to preserve existing comment markers
+    # (`campo:delivery:PR-...`) and result keys. Paperclip deduplicates
+    # `idempotencyKey` company-wide across projects rather than per `projectId`,
+    # so callers writing Paperclip issues prepend the repository slug.
     return f"PR-{number}@{head}"
 
 
@@ -23,6 +27,7 @@ class Head:
     pull: dict[str, Any]
     head: str
     where: dict[str, Any]
+    children: tuple[dict[str, Any], ...] = ()
 
     @property
     def number(self) -> Any:

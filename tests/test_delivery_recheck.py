@@ -22,8 +22,11 @@ from tests.test_delivery import (
 )
 
 
+@pytest.mark.parametrize("legacy", [False, True])
 @pytest.mark.parametrize("delay", [0, 60])
-def test_green_after_changes_asks_original_reviewer_once_without_lifting_hold(delay):
+def test_green_after_changes_asks_original_reviewer_once_without_lifting_hold(
+    delay, legacy
+):
     desk = Paperclip()
     author = {"login": "pc-" + AGENT.replace("-", "")}
     reviewer = {"login": "pc-" + OTHER.replace("-", "")}
@@ -38,7 +41,7 @@ def test_green_after_changes_asks_original_reviewer_once_without_lifting_hold(de
     ]
     held = {f"PR-6@{HEAD}": states.CHANGES_REQUESTED}
     assert reconcile.reconcile(git, desk, TARGET, NOW) == held
-    assert set(desk.issues) == {"PR-6"}
+    assert set(desk.issues) == {"campo-team/campo:PR-6"}
     git.statuses.append(
         {"context": states.DOCS, "status": "success", "id": 2, "created_at": stamp}
     )
@@ -50,9 +53,14 @@ def test_green_after_changes_asks_original_reviewer_once_without_lifting_hold(de
     assert reminder["parentId"] == desk.one("PR-6")["id"]
     assert desk.one("PR-6")["assigneeAgentId"] == AGENT
     reminder["status"] = "done"
+    if legacy:
+        # Simulate a closed reminder created before repository scoping.
+        desk.issues[key] = desk.issues.pop(f"{TARGET.slug}:{key}")
+        reminder["idempotencyKey"] = key
     assert reconcile.reconcile(git, desk, TARGET, NOW) == held
-    assert desk.one(key)["status"] == "done"
-    assert set(desk.issues) == {"PR-6", key}
+    assert reminder["status"] == "done"
+    expected = key if legacy else f"{TARGET.slug}:{key}"
+    assert set(desk.issues) == {"campo-team/campo:PR-6", expected}
 
 
 @pytest.mark.parametrize(
@@ -107,7 +115,7 @@ def test_skip_reviewer_who_cannot_receive_a_reminder(reason):
     assert reconcile.reconcile(git, api, target, NOW) == {
         f"PR-6@{HEAD}": states.CHANGES_REQUESTED
     }
-    assert set(desk.issues) == {"PR-6"}
+    assert set(desk.issues) == {"campo-team/campo:PR-6"}
 
 
 def test_retry_after_second_reminder_fails_when_docs_pass_last():
@@ -131,7 +139,7 @@ def test_retry_after_second_reminder_fails_when_docs_pass_last():
     ]
     author = {"login": "pc-" + AGENT.replace("-", "")}
     git = FakeGitProvider([pull(user=author)], objections, statuses)
-    prefix = f"PR-6@{HEAD}:green:"
+    prefix = f"campo-team/campo:PR-6@{HEAD}:green:"
 
     def fail_second(path, body=None, method=None):
         if (body or {}).get("idempotencyKey", "").startswith(prefix) and any(
@@ -148,7 +156,7 @@ def test_retry_after_second_reminder_fails_when_docs_pass_last():
     assert reconcile.reconcile(git, desk, TARGET, NOW) == {
         f"PR-6@{HEAD}": states.CHANGES_REQUESTED
     }
-    assert set(desk.issues) == {"PR-6", prefix + "42", prefix + "43"}
+    assert set(desk.issues) == {"campo-team/campo:PR-6", prefix + "42", prefix + "43"}
     assert desk.one(prefix + "42")["assigneeAgentId"] == OTHER
     assert desk.one(prefix + "43")["assigneeAgentId"] == LEAD
     assert len(desk.bodies(tracker)) == 1

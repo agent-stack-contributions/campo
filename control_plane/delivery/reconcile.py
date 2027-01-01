@@ -122,7 +122,8 @@ def wake(paperclip: Call, target: Target, pull: dict[str, Any], head: str) -> st
     if ownership_result:
         return ownership_result
     where = board.tracker(paperclip, target, pull)
-    return _review(paperclip, target, heads.Head(pull, head, where))
+    children = tuple(board.children(paperclip, target, where))
+    return _review(paperclip, target, heads.Head(pull, head, where, children))
 
 
 def _review(
@@ -228,8 +229,8 @@ def route_pull(
             )
         return states.DRAFT
     where = board.tracker(paperclip, target, pull)
-    task = heads.Head(pull, states.head_of(pull), where)
-    action = state
+    children = tuple(board.children(paperclip, target, where))
+    task = heads.Head(pull, states.head_of(pull), where, children)
     if state == states.APPROVED:
         landing.update(paperclip, target, task, facts)
     else:
@@ -249,7 +250,7 @@ def route_pull(
         waiting=WAITING,
         deferred=DEFERRED,
     )
-    _supersede(paperclip, target, task)
+    _supersede(paperclip, task)
     quiet = states.waited(pull, now, target.sla_hours)
     if (state in states.QUIET or pending) and quiet >= 1:
         # Silence past the window is the more urgent news than the state itself:
@@ -258,7 +259,7 @@ def route_pull(
     return action
 
 
-def _supersede(paperclip: Call, target: Target, task: heads.Head) -> None:
+def _supersede(paperclip: Call, task: heads.Head) -> None:
     """Close the tracker's open review tasks for other heads.
 
     A head's task is found by its title carrying that head's first twelve
@@ -268,7 +269,7 @@ def _supersede(paperclip: Call, target: Target, task: heads.Head) -> None:
     as operator verification tasks) are left alone, matching `board.py`.
     """
     head = task.head
-    for child in board.children(paperclip, target, task.where):
+    for child in task.children:
         # Only Campo's own review tasks are superseded on push; closing an
         # ordinary child with an active review stage fails with HTTP 403.
         if not (

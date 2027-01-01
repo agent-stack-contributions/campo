@@ -95,9 +95,29 @@ def create_review(  # noqa: PLR0913 -- shared helper for review task creation
         "parentId": where["id"],
         "assigneeAgentId": assignee,
         "status": "todo",
-        "idempotencyKey": idempotency_key,
+        # Paperclip deduplicates idempotencyKey company-wide across projects
+        # rather than per projectId, so include the repository slug.
+        "idempotencyKey": f"{target.slug}:{idempotency_key}",
         "allowDuplicate": True,
     }
+    # Pre-create child matching prevents duplicating legacy review tasks created
+    # before repository slug scoping (whose unprefixed idempotencyKey no longer
+    # matches). Paperclip hides keys and may truncate the checklist, so match on
+    # the opening (repo, full head, review kind, and reminder review ID).
+    # Requested-reviewer tasks (`:req:`) also check assigneeAgentId because
+    # their opening text does not identify the reviewer.
+    opening = description.removesuffix(REVIEW_CHECKLIST)
+    for child in task.children:
+        if (
+            child.get("projectId") == target.project_id
+            and child.get("title") == payload["title"]
+            and str(child.get("description") or "").startswith(opening)
+            and (
+                ":req:" not in idempotency_key
+                or child.get("assigneeAgentId") == assignee
+            )
+        ):
+            return child
     payload.update(policy.review_policy(assignee, author_agent(task.pull)))
     return create_issue(api, target, payload)
 

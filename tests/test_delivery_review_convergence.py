@@ -86,7 +86,7 @@ def test_reconcile_waits_for_pending_checks_without_opening_review_task() -> Non
         FakeGitProvider([pull()], [], pending), desk, _target(), NOW
     )
     assert result == {f"PR-6@{HEAD}": states.CHECKS_PENDING}
-    assert f"PR-6@{HEAD}" not in desk.issues
+    assert f"campo-team/campo:PR-6@{HEAD}" not in desk.issues
 
 
 def test_reconcile_routes_failed_checks_on_unreviewed_head_to_author() -> None:
@@ -99,7 +99,7 @@ def test_reconcile_routes_failed_checks_on_unreviewed_head_to_author() -> None:
         FakeGitProvider([pull(user=author)], [], failed), desk, _target(), NOW
     )
     assert result == {f"PR-6@{HEAD}": states.CHECK_FAILED}
-    assert f"PR-6@{HEAD}" not in desk.issues
+    assert f"campo-team/campo:PR-6@{HEAD}" not in desk.issues
     assert desk.one("PR-6")["assigneeAgentId"] == AGENT
     assert "campo/check" in desk.bodies(desk.one("PR-6")["id"])[0]
 
@@ -228,7 +228,7 @@ def test_escalation_respects_zero_limit_and_busy_deferral() -> None:
         "/api/companies/co/issues",
         {
             "title": "Delivery PR #6: demo",
-            "description": "Delivery tracking for pull request #6 of `campo-team/campo`.",
+            "description": "Delivery tracker for pull request #6 of `campo-team/campo`.",
             "projectId": "proj",
             "assigneeAgentId": AGENT,
             "status": "todo",

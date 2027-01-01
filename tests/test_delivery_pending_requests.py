@@ -74,6 +74,14 @@ def test_pending_requested_reviewer_gets_dedicated_task_until_approved():
     assert req_task["status"] == "todo"
     assert DEL_HEAD[:12] in req_task["title"]
 
+    key = f"PR-6@{DEL_HEAD}:req:{REV_A_ID}"
+    desk.issues[key] = desk.issues.pop(f"{target.slug}:{key}")
+    req_task["idempotencyKey"] = key
+    assert (
+        reconcile.reconcile(FakeGitProvider([pr], rows), desk, target, DEL_NOW) == res
+    )
+    assert f"{target.slug}:{key}" not in desk.issues
+
     rows.append(review("APPROVED", id=21, user={"login": REV_A_LOGIN}))
     assert (
         states.pending_requested_agents(
@@ -250,7 +258,7 @@ def test_wake_pending_reuses_open_primary_assigned_to_requested_reviewer():
     }
     primary = desk.one(f"PR-6@{DEL_HEAD}")
     assert primary["assigneeAgentId"] == REV_A_ID
-    req_key = f"PR-6@{DEL_HEAD}:req:{REV_A_ID}"
+    req_key = f"campo-team/campo:PR-6@{DEL_HEAD}:req:{REV_A_ID}"
     rows = [review("APPROVED", id=52, user={"login": REV_B_LOGIN})]
 
     busy_target = mk(
