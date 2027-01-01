@@ -1,4 +1,4 @@
-"""The reuse-first rules Campo ships to every agent and project (CAM-363)."""
+"""Shared sandbox rules for authors and reviewers."""
 
 from pathlib import Path
 
@@ -21,6 +21,28 @@ def test_the_default_reuse_rule_stays_short_and_names_the_package_checks():
     assert "`npm view NAME version license`" in brief
     assert staffing.DEFAULT_RULES.startswith(staffing.REUSE_BRIEF)
     assert staffing.MANAGER_BRIEF.endswith(staffing.DEFAULT_RULES)
+
+
+def test_review_rules_reach_authors_and_reviewers_without_naming_a_provider():
+    assert len(staffing.REVIEW_BRIEF) < 500
+    assert staffing.REVIEW_BRIEF in staffing.DEFAULT_RULES
+    brief = flat(staffing.REVIEW_BRIEF)
+    assert "Authors and reviewers" in brief
+    assert "external service or container image" in brief
+    assert "real service or image, or say why it couldn't run" in brief
+    assert "limit, timeout, retry or provider-specific branch" in brief
+    assert "missing values, nulls and values that aren't objects" in brief
+    assert "Test malformed and empty responses" in brief
+    for name in ("Forgejo", "Paperclip", "Hermes"):
+        assert name not in brief
+
+
+def test_the_lead_copies_every_default_rule_to_new_teammates():
+    lead = flat((ROOT / "control_plane/sandbox/team-lead.md").read_text())
+    assert (
+        "Copy the reuse, review and writing rules at the end of these instructions "
+        "into each new teammate's instructions."
+    ) in lead
 
 
 def test_the_starter_and_campo_ask_the_same_pull_request_question():

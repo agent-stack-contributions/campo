@@ -25,6 +25,8 @@ from typing import Any
 
 from control_plane.common import constants
 from control_plane.sandbox import hermes_dashboard, install_time, team, zone_placement
+from control_plane.sandbox.review_rules import REUSE_BRIEF as REUSE_BRIEF
+from control_plane.sandbox.review_rules import REVIEW_BRIEF as REVIEW_BRIEF
 from control_plane.sandbox.services import (
     Api,
     managed_adapter_defaults,
@@ -72,19 +74,8 @@ Use CAMPO_VAULT, when set, to share decisions and handoffs with your teammates.
 Use CAMPO_INPUTS, when set, to read large inputs. Write lasting results in
 CAMPO_OUTPUT_HOME, your folder in CAMPO_OUTPUTS; copy teammates' files there.
 """
-# The default reuse rule, delivered like the writing rule. It rides on every
-# agent turn, so keep it short. Agents open pull requests through the API, which skips
-# pull request templates, so the rule carries the pull request question too.
-REUSE_BRIEF = """Use existing tools before writing custom code. First check what the
-platform, the framework and proven open-source libraries already do. Don't
-reimplement capabilities they already cover unless you record why the existing
-option doesn't fit. In each pull request, name the platform feature or library
-you checked. Check a package with `pip index versions NAME` or
-`npm view NAME version license`. Ask your lead for a missing package with a
-permissive license instead of rewriting it.
-"""
-# Every managed agent gets both rules; the lead copies them to the teammates it hires.
-DEFAULT_RULES = REUSE_BRIEF + "\n" + WRITING_BRIEF
+# Every managed agent gets all three rules; the lead copies them to the teammates it hires.
+DEFAULT_RULES = "\n".join((REUSE_BRIEF, REVIEW_BRIEF, WRITING_BRIEF))
 MANAGER_BRIEF += "\n" + DEFAULT_RULES
 
 
