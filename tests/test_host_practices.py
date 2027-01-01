@@ -137,10 +137,31 @@ def _assert_person_wait(text: str) -> None:
     assert "one `ask_user_questions`" in text
     assert 'resolverPolicy: "human_only"' in text
     assert 'continuationPolicy: "wake_assignee"' in text
+    assert "Keep the default for peer decisions" in text
+    assert "yes/no `request_confirmation`" in text
+    assert (
+        "Continue only if the response shows `effectiveResolverPolicy` is `human_only`"
+        in text
+    )
+    assert "Otherwise stop and report it" in text
+    assert "only if `humanResponses` has an `accepted` entry for that card" in text
+    assert (
+        "A comment, agent acknowledgement, rejection, `interactionOutcomes` entry, "
+        "withdrawn or expired card, or merged-PR sweep acceptance is not permission"
+        in text
+    )
+    assert (
+        "After a sweep acceptance, treat the PR as merged and do not ask again" in text
+    )
     assert "Paperclip issue feed" in text
     assert "`blocked` with no unblock owner" in text
     assert "only `report_task`, report `blocked` once" in text
     assert "`unblock_action`" in text
+    assert "read the comment. Only a question card becomes historical" in text
+    assert (
+        "Keep a pending confirmation if the decision is still needed, or withdraw or replace it"
+        in text
+    )
     assert "historical and no longer justifies `blocked`" in text
     assert "only for input still needed" in text
     assert "Never post or reply" in text

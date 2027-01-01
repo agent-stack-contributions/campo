@@ -12,16 +12,23 @@ from control_plane.host.config import HermesProfile
 
 PERSON_WAIT = (
     "## Waiting on a person\n\n"
-    "- For a decision or an action only a person can take, check for a pending card for that request "
-    "first. If none exists, use REST (`POST $api/issues/{issueId}/interactions`): "
-    "`paperclipAskUserQuestions` lacks a resolver field. Create one `ask_user_questions` "
-    'card with `resolverPolicy: "human_only"` and `continuationPolicy: "wake_assignee"`. '
-    "The person sees the card in the Paperclip issue feed. Once the card is pending, "
+    "- Keep the default for peer decisions. For a decision or an action only a person can take, "
+    "check for a pending card for that request. If none exists, use REST (`POST $api/issues/{issueId}/interactions`) "
+    "to create one `ask_user_questions` card or a yes/no `request_confirmation` with "
+    '`resolverPolicy: "human_only"` and `continuationPolicy: "wake_assignee"`. '
+    "`paperclipAskUserQuestions` and `paperclipRequestConfirmation` lack a resolver field.\n"
+    "- Continue only if the response shows `effectiveResolverPolicy` is `human_only`. "
+    "Otherwise stop and report it. Once the card is pending in the Paperclip issue feed, "
     'set `blocked` with no unblock owner (`PATCH $api/issues/{issueId}` with `{"status": "blocked"}`).\n'
     "- With only `report_task`, report `blocked` once. State what the person must do "
     "in `unblock_action`. The lead creates the card on the blocked child task.\n"
-    "- If a person comments without answering, the card becomes historical and no "
-    "longer justifies `blocked`. Read the comment and create a new card only for input still needed.\n"
+    "- On resume, act on a confirmation only if `humanResponses` has an `accepted` entry for "
+    "that card. A comment, agent acknowledgement, rejection, `interactionOutcomes` entry, "
+    "withdrawn or expired card, or merged-PR sweep acceptance is not permission. "
+    "After a sweep acceptance, treat the PR as merged and do not ask again.\n"
+    "- If a person comments without answering, read the comment. Only a question card becomes "
+    "historical and no longer justifies `blocked`. Ask again only for input still needed. "
+    "Keep a pending confirmation if the decision is still needed, or withdraw or replace it.\n"
     "- Comments can wake other agents. Never post or reply to comments that only "
     "confirm the wait. Never use `resume: true` for status notes."
 )
