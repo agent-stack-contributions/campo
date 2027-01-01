@@ -422,7 +422,8 @@ optional `owner`, and optional `needs` (`docker`, `vm`, `host` or `internet`):
 
 You can also pass `--ref` once per reference. The forms are `forgejo:OWNER/REPO#NUMBER`,
 `forgejo:OWNER/REPO@COMMIT`, `forgejo:OWNER/REPO@REF:PATH`, `paperclip:ISSUE`,
-`paperclip:ISSUE/comments/ID`, `paperclip:ISSUE/documents/KEY` and `workspace:PATH`.
+`paperclip:ISSUE/comments/ID`, `paperclip:ISSUE/documents/KEY`, `workspace:PATH` and
+`external:PROVIDER:RESOURCE@COMMIT`.
 
 The check prints a table to paste on the review task. For each reference it shows
 whether the reviewer can open it (`yes`, `no`, `missing` or `unknown`), whether the
@@ -477,3 +478,57 @@ readable:
 Another agent's workspace is always unreadable. Forgejo shows another account's
 repository access to an admin or a repository admin and to nobody else. With a plain
 collaborator token, Forgejo rows for other reviewers show `unknown`.
+
+### Ask about an external pull request or build artifact
+
+Run the check with `--mode design`. Assign the review task and list the exact references
+and the result format below. For example:
+
+```text
+external:git:team/repo/pr/7@0123456789abcdef0123456789abcdef01234567
+```
+
+Use a provider name and a stable resource without credentials. For CI, name the exact
+run or artifact. After the last `@`, give the full source commit (40 or 64 hex digits).
+Don't include user info, queries or fragments in the address. Avoid whitespace,
+backticks and vertical bars. The check rejects `@` in the host or first resource
+component, even without `//`. It hides rejected external references in both output
+formats.
+
+The reviewer opens each item with their own access. Never share author or lead
+credentials. Post one comment per reference on that task. Use a single JSON object. You
+can wrap it in one `json` fence. Replace the example ID and time. Use `yes` for a
+successful read, `no` for a clear denial and `unknown` for an unclear error or no way to
+check.
+
+```json
+{
+  "version": 1,
+  "reviewer_agent_id": "11111111-2222-3333-4444-555555555555",
+  "provider": "git",
+  "resource": "team/repo/pr/7",
+  "source_revision": "0123456789abcdef0123456789abcdef01234567",
+  "observed_at": "2026-12-30T12:00:00Z",
+  "verdict": "yes"
+}
+```
+
+Rerun with `--mode verify` on the same task. The check reads all comments and uses the
+newest result from that reviewer for the exact provider, resource and commit. It checks
+the original comment author and the reviewer's run on the task. An edit, deletion,
+unsupported version or unverified attribution gives `unknown`, not an older `yes`.
+Paperclip clears deleted comments, and an edited comment can alter or clear its
+reference, so a newer deleted or edited comment by the reviewer makes all older results
+from that reviewer on the task `unknown`. The check skips malformed JSON and may still
+use an older result. Post a new, valid comment to correct a result.
+
+Include a time zone. Post within an hour of observing access. Reposting an old result
+won't renew it. The check allows up to five minutes of clock skew after posting but
+rejects future times. Both `yes` and `no` expire after 24 hours because access can
+change, even within that window. A `yes` doesn't remove `needs`. For example, `internet`
+still holds verification.
+
+This is a statement attributed to the reviewer, not cryptographic proof of access.
+Anyone who can create keys for the reviewer can act as the reviewer. Campo never calls
+the external provider. Recheck Paperclip's comment fields and edit rules when updating
+its pinned version.

@@ -28,6 +28,7 @@ Evidence references:
 * `paperclip:ISSUE` is a Paperclip issue (identifier such as `CAM-12`, or its ID).
 * `paperclip:ISSUE/comments/ID` is one comment on that issue.
 * `paperclip:ISSUE/documents/KEY` is one document on that issue.
+* `external:PROVIDER:RESOURCE@COMMIT` uses a reviewer comment on this task.
 * `workspace:PATH` is a path in an agent's workspace.
 * Anything else (a CI artifact link, for example) is reported as `unknown`.
 """
@@ -46,6 +47,7 @@ from urllib.parse import quote
 from control_plane.clients.forgejo import ForgejoClient
 from control_plane.clients.http import ClientError
 from control_plane.clients.paperclip import paperclip_from_env
+from control_plane.delivery.evidence_external import ExternalResults, valid_reference
 from control_plane.delivery.evidence_forgejo import (
     ERROR,
     NO,
@@ -146,7 +148,8 @@ class Report:
 def _require_ref(raw: Any) -> str:
     if not isinstance(raw, str) or not raw.strip():
         raise ValueError("Each evidence reference must be a non-empty string.")
-    return raw.strip()
+    # Preserve whitespace on external references so validation can reject it.
+    return raw if raw.lstrip().startswith("external:") else raw.strip()
 
 
 def evidence_from(data: Any) -> list[Evidence]:
@@ -238,13 +241,32 @@ class Checker:
         self.scope = ReviewerScope.from_records(reviewer, agent, issue)
         self.task = self.scope.task
 
-    def row(self, item: Evidence) -> Row:
-        readable, owner, reason = self._readable(item.ref)
+    def external_results(self) -> ExternalResults:
+        return ExternalResults(
+            lambda path: _get(self.paperclip, path),
+            self.scope.issue["id"],
+            self.reviewer,
+        )
+
+    def row(self, item: Evidence, external: ExternalResults | None = None) -> Row:
+        ref = item.ref
+        if ref.lstrip().startswith("external:"):
+            owner = ""
+            if valid_reference(ref):
+                readable, reason = (external or self.external_results()).access(ref)
+            else:
+                ref = "external:[redacted]"
+                readable, reason = (
+                    UNKNOWN,
+                    "unsafe external reference or missing full commit",
+                )
+        else:
+            readable, owner, reason = self._readable(ref)
         host = sorted(set(item.needs) & HOST_NEEDS)
         if host:
             note = f"needs {', '.join(host)}: move to host qualification"
             reason = _join(reason, note)
-        return Row(item.ref, readable, not host, item.owner or owner, reason)
+        return Row(ref, readable, not host, item.owner or owner, reason)
 
     def _readable(self, ref: str) -> tuple[str, str, str]:
         kind, _, rest = ref.partition(":")
@@ -336,7 +358,8 @@ def check(checker: Checker, mode: str, evidence: Iterable[Evidence]) -> Report:
     """Build the report for one review request."""
     if mode not in (DESIGN, VERIFY):
         raise ValueError(f"mode must be {DESIGN} or {VERIFY}")
-    rows = tuple(checker.row(item) for item in evidence)
+    external = checker.external_results()
+    rows = tuple(checker.row(item, external) for item in evidence)
     return Report(mode, checker.task, checker.reviewer, rows)
 
 
