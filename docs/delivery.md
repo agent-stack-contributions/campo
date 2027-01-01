@@ -582,3 +582,17 @@ the provider and model name as the group. Use distinct model keys for separate a
 Run the reading commands beside the generated routing file that the delivery service
 uses. Apply keeps the readings. Don't combine this setting with a custom
 `delivery.routing_file`.
+
+## Check role coverage
+
+With the delivery service environment, run:
+
+```sh
+python -m control_plane.routing.availability status --routing "$file" --company-id "$company" --reviewer-pool "$pool"
+```
+
+The report shows available identities at the default tier, flags roles with one identity
+or one shared account, and suggests a group for new direct work. It includes leads. For
+direct roles without a pool, the report includes all levels of experience and uses the
+default limits on open work. It skips models that lack a group in the routing file. The
+command never assigns work or wakes anyone.

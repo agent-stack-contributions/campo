@@ -13,13 +13,18 @@ tests/fixtures hold the real messages. An unknown 429 wording still cools the
 group for the default time, so a format change degrades to a short cooldown.
 """
 
+import argparse
+import json
+import sys
 import urllib.request
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
-from control_plane.routing import limits
+from control_plane.clients.paperclip import Call, paperclip_from_env
+from control_plane.routing import allowance, config, limits
 
 GATEWAY_FAILED = limits.GATEWAY_FAILED
 MODEL = "campoModel"  # staffing.MODEL; not imported so this module stays pure.
@@ -304,3 +309,86 @@ def company_runs(
             f"{MAX_PAGES * PAGE_SIZE} runs; holding routing on an incomplete ledger"
         )
     return runs
+
+
+def report(
+    api: Call, company: str, path: Path, reviewer_pool: str, now: datetime
+) -> list[dict[str, Any]]:
+    """Report eligible identities, quota groups, and coverage gaps by role."""
+    from control_plane.routing import router
+
+    routing = json.loads(path.read_text(encoding="utf-8"))
+    pools = routing["pools"]
+    # Direct roles such as lead need not be pools. Include them only in this view.
+    agents = api(f"/api/companies/{company}/agents") or []
+    for agent in agents:
+        role = (agent.get("metadata") or {}).get("campoRole")
+        if isinstance(role, str) and role.strip():
+            # A higher floor would hide juniors in direct roles. Use the usual
+            # limits so busy members do not count as spare capacity. Retest
+            # juniors and members at their limit before changing either default.
+            pools.setdefault(
+                role,
+                {
+                    "models": [],
+                    "default_tier": "junior",
+                    "max_open": config.DEFAULT_MAX_OPEN,
+                },
+            )
+    facts = router.gather(api, router.Place(company, ""), routing, now, agents=agents)
+    groups = groups_of(facts.by_id.values(), routing["groups"])
+    if routing.get("allowance"):
+        facts.context.preference = allowance.read(
+            groups, path, routing, now, facts, reviewer_pool
+        )
+    rows = []
+    for role in sorted(pools):
+        result, ids = router.pick({"labels": []}, role, routing, facts, [], now)
+        candidates = result["ranking"]
+        names = sorted({groups[ids[name]] for name in candidates})
+        gap = None
+        if len(candidates) < 2:
+            gap = "one eligible identity" if candidates else "none available"
+        elif len(names) == 1:
+            gap = "one quota group"
+        rows.append(
+            {
+                "role": role,
+                "eligible": candidates,
+                "groups": names,
+                "gap": gap,
+                "suggested_group": groups[ids[candidates[0]]] if candidates else None,
+                "reason": result.get("allowance", "allowance off"),
+            }
+        )
+    return rows
+
+
+def main(argv: list[str] | None = None) -> None:
+    """CLI entry point for read-only role-coverage status reporting."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    status = sub.add_parser("status", help="Show eligible identities and gaps by role.")
+    # Match the company and routing file used by delivery so account limits
+    # apply to the right roster. Delivery exempts its reviewer pool from
+    # allowance ordering. Retest reviewer order before changing these inputs.
+    status.add_argument("--routing", type=Path, required=True)
+    status.add_argument("--company-id", required=True)
+    status.add_argument("--reviewer-pool", required=True)
+    args = parser.parse_args(argv)
+    print(
+        json.dumps(
+            report(
+                paperclip_from_env(),
+                args.company_id,
+                args.routing,
+                args.reviewer_pool,
+                datetime.now(UTC),
+            ),
+            indent=2,
+        )
+    )
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

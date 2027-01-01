@@ -1,27 +1,14 @@
-"""The router phase of the delivery reconciler.
+"""Assign ready Paperclip tickets to available pool members.
 
-One pass reads Paperclip, ranks the pool's members with `selector.select` and
-writes at most `assigneeAgentId` plus a marker comment per ticket. It keeps no
-state: the availability ledger is rebuilt from heartbeat runs, ownership is read
-from the marker comments, and a pass that finds nothing new writes nothing.
+Rank unblocked `todo` tickets with exactly one `pool:<name>` label by urgency.
+Keep direct assignments. Move work only if the latest routing comment names
+the current assignee, that person is unavailable, and no run has started.
+Provider limit failures do not count. Other runs hold context a new assignee
+would lose.
 
-What it touches, and what it never does:
-
-* a ticket must carry exactly one `pool:<name>` label. A ticket without one is
-  never touched, so a direct assignment stays the Lead's override;
-* an unassigned `todo` ticket is routed, most urgent first, once every issue
-  that blocks it is `done`. A `todo` ticket is moved again only
-  when its latest routing marker names its current assignee, no run of it has
-  started, and that member is now unavailable;
-* `in_progress`, `in_review` and `blocked` work is never reassigned, and a ticket
-  whose assignee differs from the one the router last named is left alone;
-* nobody available gives one waiting comment and, after `escalate_after_hours`,
-  one assignment to the Lead. Nothing is retried;
-* it never writes `assigneeAdapterOverrides` and never touches a profile or model.
-
-A run that failed with a provider limit does not count as "a run started": that
-is the failure the router exists to route around. Any other run of the ticket
-does, because it holds session context that a new assignee would not have.
+If nobody is available, comment once and assign the ticket to the Lead after
+`escalate_after_hours`. Only the assignee and comments change, never profiles,
+models or adapter settings.
 """
 
 import re
@@ -144,10 +131,18 @@ def pool_members(
     return out
 
 
-def gather(api: Call, place: Place, routing: Mapping[str, Any], now: datetime) -> Facts:
+def gather(
+    api: Call,
+    place: Place,
+    routing: Mapping[str, Any],
+    now: datetime,
+    *,
+    agents: list[dict[str, Any]] | None = None,
+) -> Facts:
     """Read the agents, the runs and the open tickets, and build the ledger."""
     company = place.company
-    agents = api(f"/api/companies/{company}/agents") or []
+    if agents is None:
+        agents = api(f"/api/companies/{company}/agents") or []
     members = pool_members(agents, routing["pools"])
     # Every live pool member counts towards availability, the standby included:
     # a standby that is itself paused or cooling must not be handed work.
