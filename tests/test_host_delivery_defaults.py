@@ -6,8 +6,9 @@ import json
 import shutil
 import stat
 import subprocess
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -15,7 +16,7 @@ import yaml
 
 from control_plane.delivery import pool, reconcile
 from control_plane.host import cli, config, delivery, render
-from control_plane.routing import router
+from control_plane.routing import allowance, readings, router
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -283,3 +284,89 @@ def test_apply_live_prints_distinct_linger_and_probe_error_messages(
     out_err = capsys.readouterr().out
     assert "could not check systemd user linger" in out_err
     assert "bus down" in out_err
+
+
+def test_shared_account_survives_apply(tmp_path, monkeypatch):
+    raw = _base_host(tmp_path)
+    raw["delivery"] = {"enabled": True}
+    for profile in raw["hermes"]["profiles"]:
+        profile["model"]["quota_group"] = "shared"
+    raw["routing"] = {
+        "allowance": {
+            "windows": {"short": {"length_minutes": 300, "max_age_minutes": 60}}
+        }
+    }
+    host_path = _write_yaml(tmp_path / "host.yml", raw)
+    cfg = config.load(host_path)
+    staged = delivery.default_routing_path(cfg)
+    allowances_path = staged.with_name(readings.FILE)
+    allowances_path.parent.mkdir(parents=True, exist_ok=True)
+    now = datetime.now(UTC)
+    row = {
+        "group": "shared",
+        "window": "short",
+        "remaining": 42.0,
+        "resets_at": (now + timedelta(minutes=240)).isoformat(),
+        "observed_at": (now - timedelta(minutes=5)).isoformat(),
+        "source": "manual",
+    }
+    readings.update(
+        allowances_path,
+        ("shared", "short"),
+        row,
+        delivery.default_routing_config(cfg),
+        now,
+    )
+    before = allowances_path.read_text(encoding="utf-8")
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(subprocess, "run", lambda *_a, **_k: None)
+    monkeypatch.setattr(cli, "_systemd_user_linger", lambda: (True, "Linger=yes"))
+    monkeypatch.setattr(
+        cli, "sync_host_paperclip_agents_if_configured", lambda _c: None
+    )
+    cli.main(["apply", str(host_path)])
+
+    # `control_plane.routing.config` has no `load()`; reconcile.load_routing is
+    # the real consumer of staged routing.json.
+    loaded = reconcile.load_routing(str(staged))
+    assert list(loaded["groups"].values()) == ["shared", "shared"]
+    assert loaded["allowance"]["margin"] == 0.25
+    assert loaded["allowance"]["windows"]["short"]["length_minutes"] == 300
+    assert allowances_path.read_text(encoding="utf-8") == before
+    parsed = readings.load(allowances_path, loaded, now)
+    assert parsed[("shared", "short")]["remaining"] == 42.0
+    facts = SimpleNamespace(
+        members={"lead": [{"id": "a1", "metadata": {"campoIdentity": "lead"}}]},
+        runs=[],
+    )
+    pref = allowance.read({"a1": "shared"}, staged, loaded, now, facts, "reviewer")
+    assert pref.error == ""
+    assert pref.paces["shared"].windows == frozenset({"short"})
+
+    raw["routing"]["allowance"]["margin"] = 2
+    with pytest.raises(ValueError, match="margin"):
+        config.load(_write_yaml(tmp_path / "invalid.yml", raw))
+
+
+def test_conflicting_quota_groups_and_custom_routing_rejected(tmp_path):
+    raw = _base_host(tmp_path)
+    raw["hermes"]["profiles"][0]["model"]["quota_group"] = "acct-a"
+    raw["hermes"]["profiles"][1]["model"] = {
+        "provider": "openai-codex",
+        "name": "gpt-5.4",
+        "quota_group": "acct-b",
+    }
+    with pytest.raises(ValueError, match="conflicting quota groups"):
+        config.load(_write_yaml(tmp_path / "conflict.yml", raw))
+
+    raw = _base_host(tmp_path)
+    raw["delivery"] = {"routing_file": str(tmp_path / "custom-routing.json")}
+    raw["routing"] = {
+        "allowance": {
+            "windows": {"short": {"length_minutes": 300, "max_age_minutes": 60}}
+        }
+    }
+    with pytest.raises(ValueError, match="generated routing"):
+        config.load(_write_yaml(tmp_path / "custom.yml", raw))

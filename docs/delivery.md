@@ -573,3 +573,12 @@ stale or mismatched windows skip the comparison. Reset windows and readings befo
 provider limit no longer count. Check the ticket comment for ages and reasons. Existing
 owners stay put. The reviewer pool ignores this preference. An account below the reserve
 can still get reviews.
+
+## Use the same preference on a connected host
+
+Use the same `routing.allowance` settings in host configuration. Set `quota_group` to
+the same lowercase name on each model that shares a subscription. Otherwise Campo keeps
+the provider and model name as the group. Use distinct model keys for separate accounts.
+Run the reading commands beside the generated routing file that the delivery service
+uses. Apply keeps the readings. Don't combine this setting with a custom
+`delivery.routing_file`.

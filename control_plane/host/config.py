@@ -13,7 +13,6 @@ from pathlib import Path
 from typing import Any
 
 from control_plane.common.constants import validate_slug, xdg_state_dir
-from control_plane.common.model_routes import EFFORTS
 from control_plane.common.yaml_io import read_yaml
 from control_plane.host.delivery import (
     DEFAULT_DELIVERY_INTERVAL_MINUTES as DEFAULT_DELIVERY_INTERVAL_MINUTES,
@@ -38,6 +37,12 @@ from control_plane.host.hermes_types import HermesConfig as HermesConfig
 from control_plane.host.hiring import HiringConfig as HiringConfig
 from control_plane.host.hiring import parse_hiring_config
 from control_plane.host.mcp import McpServerConfig, parse_mcp_servers
+from control_plane.host.model_bindings import ModelBinding as ModelBinding
+from control_plane.host.model_bindings import allowance_settings
+from control_plane.host.model_bindings import parse_models as _parse_models
+from control_plane.host.model_bindings import (
+    resolve_profile_model as _resolve_profile_model,
+)
 from control_plane.host.paperclip_tools import (
     DEFAULT_PAPERCLIP_PORT as DEFAULT_PAPERCLIP_PORT,
 )
@@ -67,14 +72,6 @@ GIT_PROVIDER_KINDS = ("none", "github", "forgejo")
 # system ports (<1024) or invalid port numbers.
 MIN_PORT = 1024
 MAX_PORT = 65535
-
-
-@dataclass(frozen=True)
-class ModelBinding:
-    provider: str
-    name: str
-    base_url: str | None = None
-    reasoning_effort: str | None = None
 
 
 @dataclass(frozen=True)
@@ -120,6 +117,7 @@ class HostConfig:  # pylint: disable=too-many-instance-attributes
     hermes: HermesConfig
     models: dict[str, ModelBinding] = field(default_factory=dict)
     default_model: str | None = None
+    allowance: dict[str, Any] | None = None
     zulip: ZulipConfig = field(default_factory=ZulipConfig)
     git_provider: GitProviderConfig = field(default_factory=GitProviderConfig)
     delivery: DeliveryConfig = field(default_factory=DeliveryConfig)
@@ -167,50 +165,6 @@ def _opt_path(
 
 def _opt_text(data: dict[str, Any], key: str, prefix: str) -> str | None:
     return _text(data[key], f"{prefix}.{key}") if key in data else None
-
-
-def _parse_model(raw: Any, label: str) -> ModelBinding:
-    data = _mapping(raw, {"provider", "name", "base_url", "reasoning_effort"}, label)
-    provider = _text(data.get("provider"), f"{label}.provider")
-    name = _text(data.get("name"), f"{label}.name")
-    base_url = _opt_text(data, "base_url", label)
-    effort = _opt_text(data, "reasoning_effort", label)
-    if effort is not None and effort not in EFFORTS:
-        raise ValueError(
-            f"{label}.reasoning_effort must be one of {', '.join(sorted(EFFORTS))}"
-        )
-    return ModelBinding(
-        provider=provider, name=name, base_url=base_url, reasoning_effort=effort
-    )
-
-
-def _parse_models(raw: Any) -> dict[str, ModelBinding]:
-    if raw is None:
-        return {}
-    if not isinstance(raw, dict) or not raw:
-        raise ValueError("models must be a non-empty mapping")
-    catalog: dict[str, ModelBinding] = {}
-    for alias, entry in raw.items():
-        key = validate_slug(alias, "models key")
-        catalog[key] = _parse_model(entry, f"models.{key}")
-    return catalog
-
-
-def _resolve_profile_model(
-    raw_model: Any,
-    label: str,
-    models: dict[str, ModelBinding],
-    default_model: str | None,
-) -> tuple[ModelBinding, str | None]:
-    if raw_model is None:
-        if default_model is None:
-            raise ValueError(f"{label}.model is required unless default_model is set")
-        return models[default_model], default_model
-    if isinstance(raw_model, str):
-        if raw_model not in models:
-            raise ValueError(f"{label}.model must name a key in models: {raw_model}")
-        return models[raw_model], raw_model
-    return _parse_model(raw_model, f"{label}.model"), None
 
 
 def _parse_profile_git(raw: Any, label: str) -> GitIdentity | None:
@@ -406,6 +360,7 @@ def load(path: Path, *, preserve_state_links: bool = False) -> HostConfig:
             "zulip",
             "git_provider",
             "delivery",
+            "routing",
             "scorecard",
             "hiring",
             "feedback",
@@ -480,6 +435,9 @@ def load(path: Path, *, preserve_state_links: bool = False) -> HostConfig:
         | ({feedback.port} if feedback.enabled else set()),
     )
     return HostConfig(
+        allowance=allowance_settings(
+            data.get("routing", {}), hermes.profiles, delivery.routing_file
+        ),
         name=name,
         state_dir=state_dir,
         paperclip=paperclip,
