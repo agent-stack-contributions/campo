@@ -1,0 +1,89 @@
+{
+  "pipeline": {
+    "key": "incident-response",
+    "name": "Incident response",
+    "description": "Route signed incident events to one on-call owner across retries, updates, worker outages, and recovery.",
+    "enforceTransitions": true,
+    "stages": [
+      {
+        "key": "investigating",
+        "name": "Investigating",
+        "kind": "working",
+        "position": 100,
+        "config": {
+          "automation": {
+            "routineId": "<replace-with-triage-routine-id>",
+            "assigneeAgentId": "<replace-with-on-call-pool-agent-id>",
+            "titleTemplate": "Investigate incident: {{case.title}}"
+          }
+        }
+      },
+      {
+        "key": "escalated",
+        "name": "Escalated",
+        "kind": "working",
+        "position": 200,
+        "config": {
+          "automation": {
+            "routineId": "<replace-with-escalation-routine-id>",
+            "assigneeAgentId": "<replace-with-on-call-pool-agent-id>",
+            "titleTemplate": "Escalated incident: {{case.title}}"
+          }
+        }
+      },
+      {
+        "key": "verifying_recovery",
+        "name": "Verifying recovery",
+        "kind": "review",
+        "position": 300,
+        "config": {
+          "approveToStageKey": "resolved"
+        }
+      },
+      {
+        "key": "resolved",
+        "name": "Resolved",
+        "kind": "done",
+        "position": 400,
+        "config": {}
+      }
+    ]
+  },
+  "transitions": [
+    {
+      "fromStageKey": "investigating",
+      "toStageKey": "escalated",
+      "label": "Severity increased or urgent update"
+    },
+    {
+      "fromStageKey": "investigating",
+      "toStageKey": "verifying_recovery",
+      "label": "Controller reported recovery"
+    },
+    {
+      "fromStageKey": "escalated",
+      "toStageKey": "verifying_recovery",
+      "label": "Controller reported recovery"
+    },
+    {
+      "fromStageKey": "verifying_recovery",
+      "toStageKey": "resolved",
+      "label": "Recovery verified"
+    },
+    {
+      "fromStageKey": "verifying_recovery",
+      "toStageKey": "investigating",
+      "label": "Recovery check failed"
+    },
+    {
+      "fromStageKey": "verifying_recovery",
+      "toStageKey": "escalated",
+      "label": "Severity increased during recovery check"
+    },
+    {
+      "fromStageKey": "resolved",
+      "toStageKey": "investigating",
+      "label": "Incident recurred in same episode"
+    }
+  ]
+}
