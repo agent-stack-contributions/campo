@@ -32,6 +32,12 @@ def oid(value: str) -> str:
     return value
 
 
+class GitError(RuntimeError):
+    def __init__(self, message: str, returncode: int):
+        super().__init__(message)
+        self.returncode = returncode
+
+
 def git(
     directory: Path,
     *args: str,
@@ -85,8 +91,9 @@ def git(
             "Check the repository size, available disk space and connection."
         ) from error
     if result.returncode not in accept:
-        raise RuntimeError(
-            f"Git {args[0]} failed: {result.stderr.decode(errors='replace').strip()}"
+        raise GitError(
+            f"Git {args[0]} failed: {result.stderr.decode(errors='replace').strip()}",
+            result.returncode,
         )
     stdout = result.stdout.decode("utf-8", "surrogateescape")
     return stdout if raw else stdout.strip()
