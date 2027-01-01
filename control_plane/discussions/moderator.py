@@ -59,7 +59,9 @@ Rules:
 3. Use "challenge" when agents agree too quickly without evidence or trade-offs.
 4. Use "request_research" when a decisive claim needs checking in docs, code, or external sources.
 5. Never choose "close_and_synthesize" before completed_rounds >= min_rounds unless a human asks to wrap up.
-6. Keep visible_steering concise (1-2 sentences), never use Zulip `@**Name**` mentions, and never write placeholder chatter like "your turn"."""
+6. Keep visible_steering concise (1-2 sentences), never use Zulip `@**Name**` mentions, and never write placeholder chatter like "your turn".
+7. In every mode, if arbitrary pass thresholds, invented probability tables or elaborate gate schedules displace the actual question, choose "pivot_topic". Name the neglected buyer or product question in visible_steering. Use private_nudge to ask for market evidence or a demo that shows how the product differs. Keep evidence-based constraints and process questions the operator actually asked for.
+8. In ideate mode, keep 3-4 distinct high-upside opportunities alive. Ask for missing alternatives or demos rather than picking a winner."""
 
 
 @dataclass(frozen=True)
@@ -118,6 +120,16 @@ def fallback_decision(request: ModeratorRequest, reason: str) -> ModeratorDecisi
     )
 
 
+def _turn_excerpt(text: str) -> str:
+    # Keep closing proposals and gates visible without growing the prompt budget.
+    if len(text) <= MAX_ENTRY_CHARS:
+        return text
+    gap = " [...] "
+    start = (MAX_ENTRY_CHARS - len(gap)) // 2
+    end = MAX_ENTRY_CHARS - len(gap) - start
+    return text[:start] + gap + text[-end:]
+
+
 def _format_prompt(request: ModeratorRequest) -> str:
     recent = list(request.transcript)[-MAX_TRANSCRIPT_ENTRIES:]
     transcript_rows = [
@@ -127,7 +139,7 @@ def _format_prompt(request: ModeratorRequest) -> str:
             "speaker_id": entry.speaker_id,
             "speaker_name": entry.speaker_name,
             "is_human": entry.is_human,
-            "text": entry.text[:MAX_ENTRY_CHARS],
+            "text": _turn_excerpt(entry.text),
         }
         for entry in recent
     ]

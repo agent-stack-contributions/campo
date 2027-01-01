@@ -46,6 +46,8 @@ class _FakeServices:  # pylint: disable=too-many-instance-attributes
         self.hermes_prompts: list[dict[str, Any]] = []
         self.hermes_runs: dict[str, dict[str, Any]] = {}
         self.moderator_plan = list(moderator_plan)
+        self.opening_reply = ""
+        self.moderator_messages: list[list[dict[str, str]]] = []
         self.moderator_calls = 0
         self.paperclip_comments: list[tuple[str, str]] = []
         self.queued_human_messages: list[tuple[str, str, str]] = []
@@ -132,7 +134,10 @@ class _FakeServices:  # pylint: disable=too-many-instance-attributes
                     "4. **Cheapest next test or research step**\nInterview 5 buyers."
                 )
             elif "-r1-" in session_id:
-                output = f"Blind opening from {session_id}; cc @**Gideon** @**Miriam**."
+                output = (
+                    self.opening_reply
+                    or f"Blind opening from {session_id}; cc @**Gideon** @**Miriam**."
+                )
             else:
                 output = f"Critique response for {session_id}."
             self.hermes_runs[run_id] = {
@@ -165,6 +170,7 @@ class _FakeServices:  # pylint: disable=too-many-instance-attributes
         if path == "/v1/runs":
             return self._post_hermes_run(raw)
         if path == "/v1/chat/completions":
+            self.moderator_messages.append(json.loads(raw)["messages"])
             return self._post_moderator()
         if path == "/api/auth/sign-in/email":
             return 200, {"ok": True}

@@ -534,10 +534,17 @@ a warning.
 
 Routine turn picks stay private to the next speaker; visible `[Moderator]` notes appear
 when opening, challenging premature agreement, pivoting, requesting research, or
-closing. Linked human operators can reply `pause`, `stop`, or `wrap up` at any time.
-Every discussion ends with a four-section synthesis covering the agreed direction,
-dissenting views, untested hypotheses, and the cheapest next test, and posts that
-summary to the linked Paperclip task when you pass `issue=`.
+closing. Linked human operators can reply `pause`, `stop`, or `wrap up` at any time. If
+debate about invented scores or approval steps crowds out the question, the moderator
+asks for evidence about buyers, competing products or a useful demo.
+
+To compare product ideas, post `[roundtable mode=ideate participants=Name1,Name2]` and
+add your question, or pass `--mode ideate` to `./campo discuss start`. The summary keeps
+three or four distinct options open. For each, it names the product and buyer, compares
+rivals, explains where the team's skills help, estimates the business potential, and
+lists open questions and a demo to show. Other modes summarize the agreed direction,
+dissent, untested assumptions and cheapest next test. Pass `issue=` in the topic to post
+the summary to Paperclip.
 
 Campo writes logged moderator decisions to `turns.jsonl` under
 `<state_dir>/discussions/<id>/` so you can compare alternative models offline with

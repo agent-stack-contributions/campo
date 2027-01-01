@@ -18,6 +18,7 @@ from control_plane.discussions.clients import (
 )
 from control_plane.discussions.moderator import OpenAICompatModerator
 from control_plane.discussions.protocol import (
+    ACTIVE_DISCUSSION_MODES,
     RoundtablePolicy,
     build_roundtable_spec,
 )
@@ -298,7 +299,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p_start.add_argument("--stream", required=True, help="Zulip stream/channel name")
     p_start.add_argument("--topic", required=True, help="Zulip topic name")
     p_start.add_argument("--prompt", required=True, help="Opening question to debate")
-    p_start.add_argument("--mode", default="explore", help="explore|red_team|converge")
+    p_start.add_argument(
+        "--mode", default="explore", help="|".join(ACTIVE_DISCUSSION_MODES)
+    )
     p_start.add_argument("--participants", help="Comma-separated names or profile IDs")
     p_start.add_argument("--min-rounds", type=int, help="Minimum cross-exam rounds")
     p_start.add_argument("--max-turns", type=int, help="Maximum total turns")

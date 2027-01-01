@@ -25,6 +25,19 @@ SYNTHESIS_HEADINGS = (
     "3. **Key untested hypotheses**",
     "4. **Cheapest next test or research step**",
 )
+IDEATE_BRIEF = (
+    "Keep 3-4 distinct high-upside opportunities alive, not variants of one idea. "
+    "For each, describe the product, target buyer, market and competition, how the "
+    "team's technical skills give it an edge, realistic commercial upside and its "
+    "assumptions, key unknowns, and a concrete demo or prototype to show the buyer. "
+    "Label guesses and missing evidence. Do not pick a winner.\n"
+)
+IDEATE_HEADINGS = (
+    "1. **Product opportunities and buyers**",
+    "2. **Market, competition and technical advantage**",
+    "3. **Commercial upside, unknowns and dissent**",
+    "4. **Demos to show buyers**",
+)
 OVERRIDE_MESSAGES: dict[str, tuple[str, str]] = {
     "stop": ("Roundtable stopped by operator.", "stopped"),
     "pause": (
@@ -56,7 +69,12 @@ def build_initial_state(spec: RoundtableSpec, meta: dict[str, Any]) -> dict[str,
     }
 
 
-def _fallback_synthesis() -> str:
+def _fallback_synthesis(mode: str = "explore") -> str:
+    if mode == "ideate":
+        return "\n\n".join(
+            f"{heading}\nIncomplete. Review the transcript and rerun synthesis."
+            for heading in IDEATE_HEADINGS
+        )
     return (
         "1. **Agreed direction**\nIncomplete — synthesis run returned no text.\n\n"
         "2. **Dissenting and unresolved views**\nSee transcript above.\n\n"
@@ -78,32 +96,34 @@ def format_transcript(entries: Sequence[TranscriptEntry]) -> str:
 
 def round_one_prompt(stream: str, topic: str, opening_prompt: str, mode: str) -> str:
     """Build the blind Phase 1 opening prompt (no peer drafts included)."""
+    task = (
+        IDEATE_BRIEF
+        if mode == "ideate"
+        else (
+            "1. State your initial position clearly.\n"
+            "2. Name your core assumption.\n"
+            "3. Name the biggest uncertainty or risk.\n"
+        )
+    )
     return (
         f"You are joining Phase 1 (blind opening round) of a moderated `{mode}` "
         f"roundtable in Zulip `#{stream} > {topic}`.\n\n"
         f"Opening question:\n{opening_prompt}\n\n"
         "Respond independently without waiting for teammates:\n"
-        "1. State your initial position clearly.\n"
-        "2. Name your core assumption.\n"
-        "3. Name the biggest uncertainty or risk.\n"
+        f"{task}"
         "Keep it focused and substantive. Do not use Zulip `@**Name**` mentions."
     )
 
 
-def round_two_prompt(
-    stream: str,
-    topic: str,
-    opening_prompt: str,
-    transcript: Sequence[TranscriptEntry],
-    nudge: str,
-) -> str:
+def round_two_prompt(request: ModeratorRequest, nudge: str) -> str:
     """Build a sequential Phase 2 prompt with private moderator steering."""
     return (
         f"You are taking the next turn in a moderated roundtable in Zulip "
-        f"`#{stream} > {topic}`.\n\n"
-        f"Opening question:\n{opening_prompt}\n\n"
+        f"`#{request.stream} > {request.topic}`.\n\n"
+        f"Opening question:\n{request.opening_prompt}\n\n"
         f"Private moderator steering (do not repeat verbatim):\n{nudge}\n\n"
-        f"Transcript so far:\n{format_transcript(transcript)}\n\n"
+        f"Transcript so far:\n{format_transcript(request.transcript)}\n\n"
+        f"{IDEATE_BRIEF if request.spec.mode == 'ideate' else ''}"
         "Challenge weak assumptions with evidence or concrete trade-offs. Do not post "
         "pure agreement without adding new evidence, a risk, or an objection. Do not "
         "use Zulip `@**Name**` mentions; refer to teammates by plain name."
@@ -115,15 +135,19 @@ def synthesis_prompt(
     topic: str,
     opening_prompt: str,
     transcript: Sequence[TranscriptEntry],
+    mode: str = "explore",
 ) -> str:
     """Build the mandatory four-section Phase 3 closing synthesis prompt."""
-    headings = "\n".join(SYNTHESIS_HEADINGS)
+    headings = "\n".join(IDEATE_HEADINGS if mode == "ideate" else SYNTHESIS_HEADINGS)
+    task = ""
+    if mode == "ideate":
+        task = IDEATE_BRIEF + "Use the same opportunity names in all four sections.\n"
     return (
         f"Write the mandatory closing synthesis for the moderated roundtable in Zulip "
         f"`#{stream} > {topic}`.\n\n"
         f"Opening question:\n{opening_prompt}\n\n"
         f"Full transcript:\n{format_transcript(transcript)}\n\n"
-        f"Include these four exact sections:\n{headings}\n\n"
+        f"{task}Include these four exact sections:\n{headings}\n\n"
         "Preserve minority and dissenting views faithfully. Do not use Zulip "
         "`@**Name**` mentions."
     )
