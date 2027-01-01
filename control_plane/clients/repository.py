@@ -13,8 +13,15 @@ from control_plane.clients.http import JsonClient
 
 # Leave room for base64 and line wrapping around one 4 MiB image.
 MAX_RESPONSE = 6 * 1024 * 1024
+# Total wall-clock budget per tool call; bounds how long a slow host can stall
+# a reviewer turn even when several sequential tree or ref lookups run.
 SECONDS = 20
+# Covers repo metadata, ref/PR resolution, up to 16 path segments, and paged
+# Forgejo trees (at page size 100 up to MAX_ENTRIES = 2000 takes <= 20 pages).
+# Raising path depth or lowering PAGE requires checking this ceiling.
 MAX_REQUESTS = 40
+# Caps concurrent daemon fetch threads so slow DNS/header stalls cannot exhaust
+# threads in a worker process; test parallel reviewer calls before lowering.
 _SLOTS = BoundedSemaphore(4)
 
 
@@ -60,6 +67,8 @@ class RepositoryGet:
 
     def _fetch(self, request: Request, result: Future[bytes]) -> None:
         try:
+            # Per-request socket timeout of 5s lets a single hung connection fail
+            # fast inside the 20s tool-call budget instead of consuming it all.
             # JsonClient.request reads the entire body, including error pages.
             with self.client.opener.open(
                 request, timeout=min(5, self._time())

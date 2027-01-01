@@ -16,7 +16,12 @@ from control_plane.clients.repository import (
 from control_plane.clients.repository import ReadError as ReadError
 from control_plane.git_provider.protocol import Row
 
+# Couples to repository.MAX_RESPONSE (6 MiB): a 4 MiB blob expands to ~5.33 MiB
+# in base64 plus JSON/newlines. Raising MAX_BLOB requires raising MAX_RESPONSE.
 MAX_BLOB = 4 * 1024 * 1024
+# At PAGE = 100, listing a MAX_ENTRIES directory takes at most 20 Forgejo tree
+# requests, leaving headroom inside repository.MAX_REQUESTS (40) for metadata,
+# ref peeling, and nested path traversal.
 MAX_ENTRIES = 2000
 PAGE = 100
 _SHA = re.compile(r"[0-9a-f]{40}")
@@ -275,7 +280,7 @@ class Reader:
                 if isinstance(name, str) and name.startswith(
                     ("refs/heads/", "refs/tags/")
                 ):
-                    obj = _row(row.get("object"))
+                    obj = _row(_row(row).get("object"))
                     if obj.get("type") == "commit":
                         if obj.get("sha") == sha:
                             return
@@ -283,6 +288,9 @@ class Reader:
                             tip = _sha(obj.get("sha"))
         if tip:
             # Search only from a listed tip, never from the supplied object.
+            # A 50-commit window covers recent branch work in one request;
+            # Forgejo disables files/stat/verification payloads so that single
+            # response stays well under repository.MAX_RESPONSE.
             limit = (
                 "limit=50&files=false&stat=false&verification=false"
                 if self.forge
@@ -330,6 +338,8 @@ class Reader:
         )
         commit = state["commit"]
         sha = commit
+        # GitHub's /git/trees endpoint requires a tree SHA (fetched via
+        # /git/commits), whereas Forgejo accepts the commit SHA directly.
         if not self.forge:
             obj = _row(api.get("/git/commits/" + commit))
             _check(obj.get("sha") == commit, "Commit identity mismatch")

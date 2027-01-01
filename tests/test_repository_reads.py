@@ -314,3 +314,53 @@ def test_deadline_and_request_cap(host, monkeypatch):
             host.reader.list_files("main")
     finally:
         release.set()
+
+
+@pytest.mark.parametrize(
+    "bad_ref",
+    [
+        {"ref": "refs/heads/main"},
+        {"ref": "refs/heads/main", "object": "not-a-dict"},
+    ],
+)
+def test_malformed_ref_object_raises_read_error(host, bad_ref):
+    host.routes[host.refs] = [bad_ref]
+    with pytest.raises(ReadError, match="Invalid repository response"):
+        host.reader.list_files(COMMIT)
+
+
+def test_annotated_tags(host):
+    tag_route = host.main.replace("heads/main", "tags/v1")
+    t1, t2, t3, t4, t5 = (c * 40 for c in "12345")
+
+    def tag_obj(sha, target_type, target_sha):
+        return {"sha": sha, "object": {"type": target_type, "sha": target_sha}}
+
+    # Single annotated tag peels directly to the commit.
+    single = {"ref": "refs/tags/v1", "object": {"type": "tag", "sha": t1}}
+    host.routes[tag_route] = [single] if host.forge else single
+    host.routes["/git/tags/" + t1] = tag_obj(t1, "commit", COMMIT)
+    assert host.reader.list_files("v1")["commit"] == COMMIT
+
+    # Four nested annotated tags peel to the commit on the fifth iteration.
+    host.routes["/git/tags/" + t1] = tag_obj(t1, "tag", t2)
+    host.routes["/git/tags/" + t2] = tag_obj(t2, "tag", t3)
+    host.routes["/git/tags/" + t3] = tag_obj(t3, "tag", t4)
+    host.routes["/git/tags/" + t4] = tag_obj(t4, "commit", COMMIT)
+    assert host.reader.list_files("v1")["commit"] == COMMIT
+
+    # Five nested annotated tags exceed the four-tag peeling cap.
+    host.routes["/git/tags/" + t4] = tag_obj(t4, "tag", t5)
+    host.routes["/git/tags/" + t5] = tag_obj(t5, "commit", COMMIT)
+    with pytest.raises(ReadError, match="Too many nested tags"):
+        host.reader.list_files("v1")
+
+    # Tag SHA mismatch is rejected.
+    host.routes["/git/tags/" + t1] = tag_obj(OTHER, "commit", COMMIT)
+    with pytest.raises(ReadError, match="Invalid repository response"):
+        host.reader.list_files("v1")
+
+    # Non-commit tag target (e.g. tree/blob) is rejected.
+    host.routes["/git/tags/" + t1] = tag_obj(t1, "tree", TREE)
+    with pytest.raises(ReadError, match="Ref is not a commit"):
+        host.reader.list_files("v1")
