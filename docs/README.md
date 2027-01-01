@@ -14,5 +14,7 @@ Guides for running and working on Campo.
 - To give agents approved GitHub issues, read [GitHub issue intake](github-intake.md).
 - To wake agents once when detached jobs finish, read
   [external job handoffs](external-job-handoffs.md).
+- To route signed incident events to one on-call owner through Paperclip pipelines, read
+  [incident routing](incident-routing.md).
 - For PR flow and checks, read [Forgejo](forgejo-delivery.md), [delivery](delivery.md),
   [quality](quality.md), and [test runs](qualification.md).

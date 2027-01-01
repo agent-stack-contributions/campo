@@ -624,6 +624,12 @@ Operators still do three manual steps once per deployment:
    `active`. If you ran `./campo host apply` without owner credentials, add each Zulip
    bot in the Paperclip UI.
 
+## Optional incident routing
+
+For routing signed incident events into Paperclip pipelines with one leased responder
+per episode, see [Route incident events](incident-routing.md) and the offline replay
+example in [`examples/host/incident-routing/`](../examples/host/incident-routing/).
+
 ## Upgrades and secret preservation
 
 To upgrade Paperclip or apply YAML edits:
