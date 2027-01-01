@@ -1,5 +1,7 @@
 """Read-only storage checks for the host state filesystem and Hermes homes."""
 
+from __future__ import annotations
+
 import os
 import shutil
 import stat
@@ -7,9 +9,12 @@ import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from control_plane.common.constants import CheckResult
-from control_plane.host.config import HostConfig
+
+if TYPE_CHECKING:
+    from control_plane.host.config import HostConfig
 
 # Leave room for bursts of scratch writes without reserving a fixed share of large disks.
 _LOW_BYTES = 5 * 1024**3

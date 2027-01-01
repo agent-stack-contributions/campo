@@ -33,9 +33,7 @@ from control_plane.host.env_checks import (
 from control_plane.host.env_checks import (
     doctor_profile_env_files as _doctor_profile_env_files,
 )
-from control_plane.host.env_checks import (
-    git_token_present as _git_token_present,
-)
+from control_plane.host.env_checks import git_token_present as _git_token_present
 from control_plane.host.feedback.bridge import (
     disable_feedback_assets as _disable_feedback_assets,
 )
@@ -58,6 +56,7 @@ from control_plane.host.paperclip_tools import (
 from control_plane.host.render import host_network_name, pinned_images, render_all
 from control_plane.host.scorecard import doctor_scorecard
 from control_plane.host.storage import doctor_storage
+from control_plane.host.storage.retention import prune_dumps
 from control_plane.host.zulip_health import (
     doctor_zulip_profiles,
     resolve_doctor_origin,
@@ -375,34 +374,12 @@ def _compose_up(docker: str, compose_file: str) -> None:
 
 def _apply_live(config: HostConfig, rendered: dict[str, Any]) -> None:
     docker = _require_bin("docker")
-    subprocess.run(  # noqa: S603 -- fixed docker compose command
-        [
-            docker,
-            "compose",
-            "-f",
-            rendered["paperclip_compose"],
-            "up",
-            "-d",
-            "--wait",
-        ],
-        check=True,
-    )
+    _compose_up(docker, rendered["paperclip_compose"])
     units_to_enable: list[str] = []
     if config.hermes.runtime == "host":
         units_to_enable.extend(rendered["systemd_units"])
     elif rendered["hermes_compose"]:
-        subprocess.run(  # noqa: S603 -- fixed docker compose command
-            [
-                docker,
-                "compose",
-                "-f",
-                rendered["hermes_compose"],
-                "up",
-                "-d",
-                "--wait",
-            ],
-            check=True,
-        )
+        _compose_up(docker, rendered["hermes_compose"])
     if rendered.get("hire_compose"):
         _compose_up(docker, rendered["hire_compose"])
     if rendered.get("tls_compose"):
@@ -450,9 +427,13 @@ def _build_parser() -> argparse.ArgumentParser:
     for name, help_text in (
         ("plan", "Validate host YAML and print the deployment plan"),
         ("apply", "Render configs/units and start Paperclip and Hermes"),
+        ("prune-dumps", "Preview Hermes dump retention; --apply deletes files"),
         ("doctor", "Check host binaries, Paperclip health, and Hermes gateways"),
     ):
-        cmd = sub.add_parser(name, help=help_text)
+        # Require the full --apply so --app never authorizes deletion.
+        cmd = sub.add_parser(name, help=help_text, allow_abbrev=name != "prune-dumps")
+        if name == "prune-dumps":
+            cmd.add_argument("--apply", action="store_true")
         cmd.add_argument("config", type=Path, help="Path to host YAML configuration")
         if name == "apply":
             cmd.add_argument(
@@ -475,13 +456,13 @@ def main(argv: list[str] | None = None) -> None:
     parser = _build_parser()
     args = parser.parse_args(argv)
     try:
+        if args.action == "prune-dumps":
+            return prune_dumps(load(args.config, preserve_state_links=True), args.apply)
         config = load(args.config)
     except (OSError, ValueError) as exc:
         parser.exit(2, f"campo host: {exc}\n")
 
-    as_json = bool(getattr(args, "json", False)) or (
-        getattr(args, "format", "text") == "json"
-    )
+    as_json = getattr(args, "json", False) or getattr(args, "format", None) == "json"
     if args.action == "plan":
         print_plan(_plan_payload(config), as_json=as_json)
         return
