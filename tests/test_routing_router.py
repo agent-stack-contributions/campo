@@ -393,6 +393,7 @@ def test_the_reviewer_pool_skips_a_cooled_member_from_the_same_ledger():
 
     desk = Desk(TEAM, [], [limit_run("id-nia")])
     roster = pool.build(desk, "co", ROUTING, "engineer", NOW)
+    assert roster.replaceable == {"id-nia"}
     assert "nia" in roster.out["id-nia"]
     assert set(roster.members) == {"id-tarik", "id-nia", "id-jun"}
     assert "id-nia" not in roster.ranked

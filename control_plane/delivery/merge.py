@@ -18,19 +18,29 @@ from typing import Any
 from control_plane.clients.forgejo import ForgejoClient, paginate
 from control_plane.clients.http import ClientError
 from control_plane.clients.paperclip import Call, paperclip_from_env
-from control_plane.delivery import board, heads, hold, scratch, states
+from control_plane.delivery import (
+    board,
+    closing,
+    guards,
+    heads,
+    hold,
+    merged_tasks,
+    recognition,
+    scratch,
+    states,
+)
 from control_plane.delivery.policy import OWNER_GATED as OWNER_GATED
 from control_plane.delivery.policy import gated as gated
 from control_plane.delivery.policy import glob_regex as glob_regex
 from control_plane.delivery.policy import owner_gated_from as owner_gated_from
 from control_plane.delivery.policy import touched as touched
+from control_plane.delivery.recognition import PAUSE_PREFIX as PAUSE_PREFIX
 
 # The Forgejo account that lands pull requests. It never approves.
 MERGER = "campo-merge"
 BRANCH = "main"
 # Minutes a head of `main` may go without a `campo/check` before merging pauses.
 MAIN_CHECK_TIMEOUT = 30.0
-PAUSE_PREFIX = "main-red@"
 # `campo sandbox repo sync` proposes `campo-sync/<sha>` and lands it itself with a
 # fast-forward (`sandbox.forge.advance`). A merge commit here would break that sync.
 SYNC_PREFIX = "campo-sync/"
@@ -209,22 +219,6 @@ def main_state(
     return "pending"
 
 
-def _is_pause(row: dict[str, Any], head: str = "") -> bool:
-    """Whether a Paperclip issue is a red-main pause (for any head, or one head).
-
-    Real Paperclip does not persist `idempotencyKey` on issue rows, so the
-    reconciler stamps `campo:main-red@<head>` in the description and checks
-    both fields.
-    """
-    key = f"{PAUSE_PREFIX}{head}"
-    marker = f"campo:{key}"
-    idem = str(row.get("idempotencyKey") or "")
-    desc = str(row.get("description") or "")
-    if head:
-        return idem == key or marker in desc
-    return idem.startswith(PAUSE_PREFIX) or f"campo:{PAUSE_PREFIX}" in desc
-
-
 def open_pauses(paperclip: Call, company: str, project: str) -> list[dict[str, Any]]:
     """Every open `main-red@` issue of the project."""
     # Search descriptions so unrelated issues do not count toward the page bound,
@@ -232,10 +226,17 @@ def open_pauses(paperclip: Call, company: str, project: str) -> list[dict[str, A
     rows = board.list_issues(
         paperclip,
         company,
-        {"projectId": project, "q": PAUSE_PREFIX, "sortField": "id", "sortDir": "asc"},
+        {
+            "projectId": project,
+            "q": recognition.PAUSE_PREFIX,
+            "sortField": "id",
+            "sortDir": "asc",
+        },
     )
     return [
-        row for row in rows if _is_pause(row) and row.get("status") not in states.DONE
+        row
+        for row in rows
+        if recognition.is_pause(row) and row.get("status") not in states.DONE
     ]
 
 
@@ -257,7 +258,7 @@ class Conf:
 def pause(paperclip: Call, conf: Conf, head: str, why: str) -> None:
     """Open the fix-or-revert issue for a red head of `main`, once per head."""
     for existing in open_pauses(paperclip, conf.company_id, conf.project_id):
-        if _is_pause(existing, head):
+        if recognition.is_pause(existing, head):
             return
     issue = paperclip(
         f"/api/companies/{conf.company_id}/issues",
@@ -270,12 +271,12 @@ def pause(paperclip: Call, conf: Conf, head: str, why: str) -> None:
                 f"a fix with exactly `campo:fix-main@{head}` as the review body. "
                 "The timer closes this issue when "
                 f"`{states.CHECK}` is green on the head of `{BRANCH}`.\n\n"
-                f"<!-- campo:{PAUSE_PREFIX}{head} -->"
+                f"<!-- campo:{recognition.PAUSE_PREFIX}{head} -->"
             ),
             "projectId": conf.project_id,
             "assigneeAgentId": conf.lead,
             "status": "todo",
-            "idempotencyKey": f"{PAUSE_PREFIX}{head}",
+            "idempotencyKey": f"{recognition.PAUSE_PREFIX}{head}",
         },
     )
     if issue.get("status") in states.DONE:
@@ -308,7 +309,7 @@ def guard_main(
     rows = open_pauses(paperclip, conf.company_id, conf.project_id)
     if where == "green":
         for row in rows:
-            paperclip(f"/api/issues/{row['id']}", {"status": "done"}, "PATCH")
+            closing.finish(paperclip, row)
     elif rows:
         return f"paused: {BRANCH} at {head} is not green yet", ""
     return "", ""
@@ -395,6 +396,7 @@ def land(
     return head, f"merged at {head}"
 
 
+@guards.report()
 def run(
     forge: ForgejoClient,
     paperclip: Call,
@@ -406,11 +408,13 @@ def run(
     """One pass: guard `main`, then merge at most one eligible pull request."""
     if not conf.enabled:
         return {"autonomous_merge": "off"}
+    done = merged_tasks.retry_closes(forge, paperclip, conf)
     paused, red_main = guard_main(forge, paperclip, conf, now or datetime.now(UTC))
+    if paused:
+        done["autonomous_merge"] = paused
     if paused and not red_main:
-        return {"autonomous_merge": paused}
+        return done
     inactive = board.inactive_logins(paperclip, conf.company_id)
-    done = {"autonomous_merge": paused} if paused else {}
     for pull in paginate(forge, f"/repos/{conf.slug}/pulls?state=open"):
         key = f"PR-{pull['number']}@{states.head_of(pull)}"
         try:

@@ -22,12 +22,15 @@ from urllib.parse import urlencode
 
 from control_plane.delivery import (
     closing,
+    guards,
     policy,
     recognition,
     review_tasks,
     states,
 )
 from control_plane.delivery import ownership as ownership_guard
+from control_plane.delivery.guards import busy_issues as busy_issues
+from control_plane.delivery.guards import is_busy as is_busy
 from control_plane.delivery.heads import Head, key
 from control_plane.delivery.review_tasks import REVIEW_CHECKLIST as REVIEW_CHECKLIST
 
@@ -108,45 +111,6 @@ def inactive_logins(api: Call, company_id: str) -> frozenset[str] | None:
     return frozenset(found)
 
 
-def busy_issues(api: Call, company_id: str) -> frozenset[str] | None:
-    """Issue IDs with a `running` Paperclip execution, or `None` if unknown.
-
-    Only `status == "running"` blocks reassignment: queued runs have not spent
-    tokens yet and deferring on them would stall handoffs. Paperclip records
-    the target issue across `issueId`, `nativeIssueId`, or
-    `contextSnapshot.issueId` depending on wake source; verify Paperclip's
-    `/live-runs` schema before changing those keys or status value. Returns
-    `None` on errors, non-list responses, or non-dict rows so delivery defers
-    instead of cancelling an in-flight turn (CAM-587).
-    """
-    try:
-        rows = api(f"/api/companies/{company_id}/live-runs")
-    except (KeyError, RuntimeError, OSError, ValueError):
-        return None
-    if not isinstance(rows, list):
-        return None
-    found: set[str] = set()
-    for row in rows:
-        if not isinstance(row, dict):
-            return None
-        if row.get("status") != "running":
-            continue
-        ctx = row.get("contextSnapshot")
-        ctx_issue = ctx.get("issueId") if isinstance(ctx, dict) else None
-        for candidate in (row.get("issueId"), row.get("nativeIssueId"), ctx_issue):
-            if candidate:
-                found.add(str(candidate))
-    return frozenset(found)
-
-
-def is_busy(issue: dict[str, Any], busy: frozenset[str] | None = frozenset()) -> bool:
-    """Whether reassigning this issue now could interrupt an active turn."""
-    if busy is None:
-        return True
-    issue_id = str(issue.get("id") or "")
-    return bool(issue.get("activeRun")) or (bool(issue_id) and issue_id in busy)
-
-
 def _ensure_review_task(  # noqa: PLR0913 -- shared helper for review task creation
     api: Call,
     target: Any,
@@ -180,11 +144,47 @@ def _ensure_review_task(  # noqa: PLR0913 -- shared helper for review task creat
         )
         return action, issue
     if issue.get("assigneeAgentId") != assignee:
-        # Defer reassignment while a turn is running so Paperclip does not cancel
-        # work in flight and waste tokens on a restart (CAM-587).
-        if is_busy(issue, busy):
-            return "deferred", issue
-        api(f"/api/issues/{issue['id']}", {"assigneeAgentId": assignee}, "PATCH")
+        current = api(f"/api/issues/{issue['id']}")
+        if (
+            current.get("status") in states.DONE
+            or current.get("assigneeAgentId") == assignee
+        ):
+            return "open", current
+        reviewing = current.get("status") == "in_review" or policy.pending(current)
+        if reviewing:
+            participant = (
+                (current.get("executionState") or {}).get("currentParticipant") or {}
+            ).get("agentId")
+            roster = target.roster
+            if not participant or not roster or participant not in roster.replaceable:
+                guards.defer(current, "review", "stage-active-or-unknown")
+                return "deferred", current
+        if not guards.idle(api, current, "review", busy):
+            return "deferred", current
+        path = f"/api/issues/{issue['id']}"
+        if reviewing:
+            # Paperclip silently bounces a single PATCH clearing executionPolicy
+            # while in_review back to in_progress on returnAssignee, dropping
+            # status and assigneeAgentId. Clear the stage first, then assign.
+            api(path, {"executionPolicy": None}, "PATCH")
+            issue = api(
+                path,
+                {"status": "todo", "assigneeAgentId": assignee},
+                "PATCH",
+            )
+        else:
+            issue = api(
+                path,
+                {
+                    "status": "todo",
+                    "assigneeAgentId": assignee,
+                    # Clear any prior review stage instead of stamping a self-review
+                    # stage for the new assignee so a done PATCH closes directly
+                    # instead of bouncing into in_review.
+                    "executionPolicy": None,
+                },
+                "PATCH",
+            )
     return "open", issue
 
 
@@ -279,11 +279,18 @@ def assign(
     """Point an issue at an agent unless it already points there or is busy."""
     if not agent or issue.get("assigneeAgentId") == agent:
         return issue
+    path = f"/api/issues/{issue['id']}"
+    current = api(path)
+    if current.get("status") in states.DONE or current.get("assigneeAgentId") == agent:
+        return dict(current)
+    if current.get("status") == "in_review" or policy.pending(current):
+        guards.defer(current, "assign", "stage-active")
+        return dict(current)
     # Defer reassignment while a turn is running so Paperclip does not cancel
-    # work in flight and waste tokens on a restart (CAM-587).
-    if is_busy(issue, busy):
-        return issue
-    return dict(api(f"/api/issues/{issue['id']}", {"assigneeAgentId": agent}, "PATCH"))
+    # work in flight and waste tokens on a restart.
+    if not guards.idle(api, current, "assign", busy):
+        return dict(current)
+    return dict(api(path, {"assigneeAgentId": agent}, "PATCH"))
 
 
 def comment_once(api: Call, issue_id: str, body: str, mark: str) -> str:
@@ -306,7 +313,8 @@ def comment_once(api: Call, issue_id: str, body: str, mark: str) -> str:
 
 def close(api: Call, issue: dict[str, Any], body: str, mark: str) -> None:
     """Close a superseded task, saying why, exactly once."""
-    closing.finish(api, issue)
+    if closing.finish(api, issue).get("status") not in states.DONE:
+        return
     comment_once(api, issue["id"], body, mark)
 
 
@@ -460,7 +468,8 @@ def backfill(api: Call, target: Any, reviewer: str, lead: str = "") -> list[str]
         ):
             continue
         if (
-            recognition.is_tracker(row)
+            recognition.is_pause(row)
+            or recognition.is_tracker(row)
             or recognition.is_review_task(row)
             or (
                 # Only Campo's review tasks: an ordinary subtask an agent creates
@@ -470,17 +479,10 @@ def backfill(api: Call, target: Any, reviewer: str, lead: str = "") -> list[str]
             )
         ):
             continue
-        assignee = str(row.get("assigneeAgentId") or "")
-        who = lead if reviewer and assignee == reviewer else reviewer
-        if not who or who == assignee:
-            continue
         path = f"/api/issues/{row['id']}"
         current = ownership_guard.read_for_backfill(api, target, row, path)
         if current is None:
             continue
-        missing = policy.missing_policy(current, who)
-        if not missing:
-            continue
-        api(path, missing, "PATCH")
-        touched.append(str(row["id"]))
+        if policy.stamp(api, current, reviewer, lead):
+            touched.append(str(row["id"]))
     return touched

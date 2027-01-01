@@ -42,6 +42,7 @@ from control_plane.clients.paperclip import Call as Call
 from control_plane.clients.paperclip import paperclip_from_env as paperclip_from_env
 from control_plane.delivery import (
     board,
+    guards,
     heads,
     hold,
     landing,
@@ -285,6 +286,7 @@ def _supersede(paperclip: Call, task: heads.Head) -> None:
         )
 
 
+@guards.report()
 def reconcile(
     provider: GitProvider, paperclip: Call, target: Target, now: datetime | None = None
 ) -> dict[str, str]:

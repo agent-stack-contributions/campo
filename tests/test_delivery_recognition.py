@@ -1,5 +1,7 @@
 """Recognising Campo's own delivery issues from the rows Paperclip really returns."""
 
+from typing import Any
+
 from control_plane.delivery import board, recognition
 from tests.test_delivery import (
     AGENT,
@@ -101,13 +103,15 @@ def test_backfill_stamps_an_ordinary_task_under_a_tracker():
         child("by-title", f"Review PR #6 at {HEAD[:12]}", "Edited by an agent."),
         child("ordinary", "Fix the failing docs check", "Run Vale and push once."),
     ]
-    writes = {}
+    writes: dict[str, dict[str, Any]] = {}
 
     def api(path, body=None, method=None):
+        if path.endswith("/live-runs"):
+            return []
         if path.startswith("/api/issues/"):
             if method == "PATCH":
-                writes[path.rsplit("/", 1)[1]] = body
-            return {"executionPolicy": None}
+                writes.setdefault(path.rsplit("/", 1)[1], {}).update(body)
+            return {"id": "ordinary", "executionPolicy": None}
         return rows
 
     assert board.backfill(api, mk(lead=LEAD), AGENT, LEAD) == ["ordinary"]

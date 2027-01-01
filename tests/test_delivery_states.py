@@ -153,8 +153,12 @@ def test_backfill_writes_only_what_an_issue_lacks():
     default = {"executionPolicy": policy.stages(AGENT)}
     writes = [row for row in desk.sent if row[0] == "PATCH"]
     assert writes == [
-        ("PATCH", "/api/issues/i2", default),
-        ("PATCH", "/api/issues/i3", default),
+        ("PATCH", "/api/issues/i2", {**default, "expectedExecutionPolicy": None}),
+        (
+            "PATCH",
+            "/api/issues/i3",
+            {**default, "expectedExecutionPolicy": policy.stages(OTHER)},
+        ),
     ]
     reads = [row[1] for row in desk.sent if row[1].startswith("/api/issues/")]
     assert "/api/issues/i5" not in reads
@@ -173,6 +177,8 @@ def test_board_listing_paginates_past_limit_and_enforces_page_bound(monkeypatch)
     def paged_api(path, body=None, method="GET"):
         if method == "PATCH":
             return body
+        if path.endswith("/live-runs"):
+            return []
         if path.startswith("/api/issues/"):
             return next(row for row in all_issues if path.endswith("/" + row["id"]))
         q = parse_qs(urlsplit(path).query)

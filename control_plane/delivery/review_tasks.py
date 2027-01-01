@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from control_plane.clients.paperclip import Call
-from control_plane.delivery import policy, states
+from control_plane.delivery import guards, policy, states
 from control_plane.delivery.heads import Head, author_agent, key
 
 if TYPE_CHECKING:
@@ -153,8 +153,6 @@ def reopen(  # noqa: PLR0913 -- same context as create_review plus the closed is
     current = api(path)
     if current.get("status") not in states.DONE:
         return "open"
-    if current.get("assigneeAgentId") != assignee and board.is_busy(current, busy):
-        return "deferred"
     description = str(current.get("description") or "")
     mark = task.stamp(f"{reopen_key or 'reopened'}:{issue_id}:{assignee}")
     marker = f"<!-- {mark} -->"
@@ -171,10 +169,16 @@ def reopen(  # noqa: PLR0913 -- same context as create_review plus the closed is
             task.stamp(f"no-verdict:{issue_id}:{assignee}"),
         )
         return "waiting"
+    if not guards.idle(api, current, "reopen", busy):
+        return "deferred"
     api(
         path,
         {
             "status": "todo",
+            # Clear any prior review stage instead of stamping a self-review
+            # stage for the assignee so a done PATCH closes directly instead
+            # of bouncing into in_review.
+            "executionPolicy": None,
             "assigneeAgentId": assignee,
             "description": f"{description}\n\n{marker}" if description else marker,
         },

@@ -193,14 +193,35 @@ recognition picks the primary review task and a requested reviewer's extra task 
 nudging or closing a head. An issue already assigned to the reviewer gets the lead
 instead, because a stage participant may not be the issue's own assignee.
 
-Paperclip turns a `done` request on an issue with a pending review stage back into
-`in_review`, so a merged pull request's tracker and its open `Review PR` children would
-stay open. After a merge, `campo-merge` closes both; if Paperclip keeps the first
-`PATCH` in `in_review`, `campo-merge` repeats the close with `executionPolicy: null` for
-that finished issue. If closing one task fails, `campo-merge` still closes the remaining
-tasks and names the failure in its result, which the timer writes to its log. It doesn't
-try again, so someone has to close that task. Ordinary work keeps its review stages.
-When a person merges a pull request instead, someone still has to close its tracker.
+Backfill also skips red-main pauses. It reads each candidate again and leaves closed
+issues and pending stages alone. Paperclip checks `expectedExecutionPolicy` against the
+last read and rejects a change that would move the issue or its owner. The check rejects
+fields outside the policy pair, so delivery sends `reviewPolicy` in a separate request.
+
+Delivery checks live runs on the issue before each policy change, reassignment,
+reopening or close. The company snapshot can miss recent starts and stops at 50 rows.
+Running turns and failed reads block the write. Queued and starting turns get 30 seconds
+from creation: 98% of sampled starts fit this window, and a stuck queue must not hold a
+handoff forever. A run can still start between the read and PATCH. Each deferral names
+the issue, action and reason on stderr. Each reconcile and merge pass logs
+`deferred_writes`.
+
+Paperclip owns an active review handoff. If the reviewer has paused or terminated status
+or a cooldown, delivery clears `executionPolicy` to `null` first and then moves the task
+to `todo` for the new reviewer, because clearing policy in a single `in_review` write
+bounces back to `in_progress` on the previous assignee and drops the reassignment.
+Clearing the stage lets the new reviewer close the task directly without bouncing into a
+self-review stage. Unknown availability leaves the stage alone.
+
+To close a tracker, review task or red-main pause, delivery reads it again and sends
+`done` alone for `in_review`. Otherwise it clears the stage in the same write so
+Paperclip can't hand the issue to a former reviewer on the way to closing it. A busy
+task stays open without failing the merge pass. Delivery reports other errors and keeps
+closing sibling tasks. Later enabled passes look for open trackers and review tasks,
+including children of closed trackers. A retry requires both a `campo-merge` landing on
+the tracker and confirmation from Forgejo that the same head merged. Ordinary work keeps
+its review stages. When a person merges a pull request instead, someone still has to
+close its tracker.
 
 ## Router phase
 

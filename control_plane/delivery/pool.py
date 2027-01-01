@@ -40,6 +40,8 @@ class Roster:
     out: Mapping[str, str] = field(default_factory=dict)  # agent id -> "who: why"
     standby: str = ""  # the pool's standby agent id, when one is available
 
+    replaceable: frozenset[str] = frozenset()
+
     def choose(self, author: str = "", asked: tuple[str, ...] = ()) -> Choice:
         """Pick the reviewer: a requested one if free, else the best available."""
         for agent in asked:
@@ -107,6 +109,19 @@ def build(
         )
     return Roster(
         pool=pool,
+        # Exclude unknown/transient unavailability (`until is None`) so delivery
+        # never replaces an active reviewer without positive proof they cannot
+        # respond. Check both `status` and `lifecycleState` because Paperclip
+        # splits runtime status and lifecycle transitions across both fields;
+        # checking only one could leave a paused or terminating reviewer holding
+        # an active stage indefinitely.
+        replaceable=frozenset(
+            who
+            for who, agent in facts.by_id.items()
+            if (who in facts.unavailable and facts.unavailable[who].until is not None)
+            or agent.get("status") in ("paused", "terminated")
+            or agent.get("lifecycleState") in ("paused", "terminated")
+        ),
         members=tuple(str(agent["id"]) for agent in rows),
         ranked=tuple(str(agent["id"]) for agent in free),
         out=out,
