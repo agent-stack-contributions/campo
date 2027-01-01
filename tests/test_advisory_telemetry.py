@@ -8,7 +8,9 @@ from pathlib import Path
 
 import pytest
 
-from control_plane.advisory.telemetry import aggregate
+from control_plane.advisory.collect import collect_bundles
+from control_plane.advisory.telemetry import aggregate, render_table
+from tests import test_advisory_collect as collected
 
 AS_OF = datetime.fromisoformat("2026-01-21T00:00:00Z")
 COMPLETE = "2026-01-07T00:00:00Z"
@@ -223,3 +225,110 @@ def test_cli_preserves_json_number_precision_and_prints_table(tmp_path):
     ).stdout
     assert all(value in table for value in ("API USD", "Fix 14d", "model-a", "one"))
     assert path.read_text(encoding="utf-8") == encoded
+
+
+def test_role_and_wake_totals_include_unknown_and_exclusions():
+    from control_plane.advisory.collect import _runs_by_issue
+
+    raw = [
+        run(id="1", issueId="x", wakeReason="manual", status="failed"),
+        run(id="2", issueId="x", wakeReason="private detail"),
+        run("missing", id="3", issueId="x"),
+        run(id="4"),
+    ]
+    grouped, excluded = _runs_by_issue(lambda *_: raw, ["x"], 100, 1)
+    assert excluded == 1
+    task = bundle(
+        "x",
+        grouped["x"],
+        unmatchedRuns=excluded,
+        agents={"a": {"campoRole": "engineer"}},
+    )
+    report = aggregate([task, bundle("y", [run()], throughputOnly=True)], as_of=AS_OF)
+    assert report["excluded_runs"] == {"unmatched": 1, "activity_only": 1}
+    for key in ("by_role", "by_wake_reason"):
+        assert (
+            sum(row["runs_total"] for row in report[key])
+            + sum(report["excluded_runs"].values())
+            == 5
+        )
+        assert sum(row["runs_failed"] for row in report[key]) == 1
+    assert {row["name"] for row in report["by_wake_reason"]} == {
+        "other",
+        None,
+        "manual",
+    }
+    assert {row["name"] for row in report["by_role"]} == {"engineer", None}
+    assert "private detail" not in json.dumps(report)
+
+
+def test_telemetry_groups_blank_labels_and_counts_unmatched_runs():
+    agent = collected.agent_record()
+    agent["metadata"]["campoRole"] = "   "
+    runs = [
+        collected.run(wakeReason="   "),
+        collected.run(wakeReason="  ", contextSnapshot={"wakeReason": "manual"}),
+        collected.run(agentId="missing", wakeReason="new reason"),
+        collected.run(agentId="second", wakeReason=" manual "),
+        collected.run("missing-issue"),
+    ]
+    pc = collected.FakePaperclip(
+        [collected.issue("SYN-1")],
+        runs,
+        {},
+        [agent, collected.agent_record() | {"id": "second"}],
+    )
+    bundles = collect_bundles(collected.readers(pc, collected.FakeForgejo({}, {}, {})))
+    report = aggregate(bundles, as_of=collected.NOW)
+    assert report["excluded_runs"]["unmatched"] == 1
+    assert {r["name"]: r["runs_total"] for r in report["by_role"]} == {None: 3, "qa": 1}
+    assert {r["name"]: r["runs_total"] for r in report["by_wake_reason"]} == {
+        None: 1,
+        "manual": 2,
+        "other": 1,
+    }
+
+
+def test_wake_reason_allowlist_and_render_table_exclusions():
+    task = bundle(
+        "x",
+        [
+            run(id="1", wakeReason="issue_monitor_due"),
+            run(id="2", wakeReason="monitor_due"),
+            run(id="3", wakeReason="external_job_completed"),
+            run(id="4", wakeReason="issue_child_blocked"),
+            run(id="5", wakeReason="issue_unblock_requested"),
+            run(id="6", wakeReason="issue_monitor_recovery"),
+            run(id="7", wakeReason="issue_disposition_repair"),
+        ],
+        unmatchedRuns=2,
+        agents={"a": {"campoRole": "reviewer"}},
+    )
+    report = aggregate([task, bundle("y", [run()], throughputOnly=True)], as_of=AS_OF)
+    assert {r["name"]: r["runs_total"] for r in report["by_wake_reason"]} == {
+        None: 0,
+        "external_job_completed": 1,
+        "issue_child_blocked": 1,
+        "issue_disposition_repair": 1,
+        "issue_monitor_due": 1,
+        "issue_monitor_recovery": 1,
+        "issue_unblock_requested": 1,
+        "other": 1,
+    }
+    table = render_table(report)
+    assert table.splitlines()[0] == "Excluded runs: unmatched 2, activity only 1"
+    assert "role" in table
+    assert "reviewer" in table
+    assert "wake reason" in table
+    assert "issue_monitor_due" in table
+
+    legacy = aggregate([bundle("z", [run(id="9")])], as_of=AS_OF)
+    assert render_table(legacy).splitlines()[0] == (
+        "Excluded runs: unmatched -, activity only 0"
+    )
+
+
+@pytest.mark.parametrize("bad", [True, False, -1, "1"])
+def test_invalid_unmatched_runs_rejected(bad):
+    with pytest.raises(ValueError, match="invalid unmatched run count"):
+        aggregate([bundle("x", [run()], unmatchedRuns=bad)], as_of=AS_OF)

@@ -141,8 +141,17 @@ def test_live_collection_groups_all_task_states_without_changing_scores(monkeypa
     assert rows["B"]["mean_workers"] == 4
     original = [b for b in items if b["issue"]["status"] == "done"]
     end = datetime.fromisoformat(END)
-    for aggregate in (scorecard.aggregate, telemetry.aggregate):
-        assert aggregate(items, as_of=end) == aggregate(original, as_of=end)
+    assert scorecard.aggregate(items, as_of=end) == scorecard.aggregate(
+        original, as_of=end
+    )
+    observed = telemetry.aggregate(items, as_of=end)
+    baseline = telemetry.aggregate(original, as_of=end)
+    excluded = observed.pop("excluded_runs")
+    baseline.pop("excluded_runs")
+    assert excluded["activity_only"] == sum(
+        len(b["runs"]) for b in items if b.get("throughputOnly")
+    )
+    assert observed == baseline
     assert identity.aggregate(items) == identity.aggregate(original)
 
     from dataclasses import replace
@@ -157,22 +166,12 @@ def test_live_collection_groups_all_task_states_without_changing_scores(monkeypa
 
 
 def test_runs_only_cannot_publish_scores():
+    argv = [
+        "--paperclip-url http://pc --company-id co --git-url http://fg",
+        "--runs-only --out bundles.json --publish-scores scores",
+    ]
     with pytest.raises(SystemExit) as exc:
-        collect.main(
-            [
-                "--paperclip-url",
-                "http://pc",
-                "--company-id",
-                "co",
-                "--git-url",
-                "http://fg",
-                "--runs-only",
-                "--out",
-                "bundles.json",
-                "--publish-scores",
-                "scores",
-            ]
-        )
+        collect.main(" ".join(argv).split())
     assert exc.value.code == 2
 
 

@@ -27,6 +27,12 @@ def _object(value: Any) -> Row:
     return value if isinstance(value, dict) else {}
 
 
+def clean_label(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    return value.strip() or None
+
+
 def _known(value: Any) -> str | None:
     return value if isinstance(value, str) and value not in ("", "unknown") else None
 
@@ -36,7 +42,8 @@ def labels(agent: Row) -> Row:
     metadata = _object(agent.get("metadata"))
     return {
         "campoIdentity": metadata.get("campoIdentity") or _known(agent.get("name")),
-        "campoRole": metadata.get("campoRole") or _known(agent.get("role")),
+        "campoRole": clean_label(metadata.get("campoRole"))
+        or _known(clean_label(agent.get("role"))),
         "campoModel": metadata.get("campoModel")
         or _known(_object(agent.get("adapterConfig")).get("model")),
         "campoSeniority": metadata.get("campoSeniority"),

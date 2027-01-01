@@ -244,6 +244,15 @@ view doesn't rate people or change routing.
 
 ## Delivery telemetry
 
+The role and wake reason rows use the same delivery runs as the identity rows. The role
+comes from the collected agent record. A missing label stays unknown. An unrecognized
+wake reason appears as `other`. Use `--format json` for token counts, outcomes and
+billing by group. Add the excluded counts to either set of run totals to reconcile a
+complete collection. `activity only` counts runs on tickets used for throughput alone.
+Unmatched means no ticket or a ticket outside the collection. Older exports lack this
+count. If there are no tickets to export, the collector prints the unmatched count
+instead.
+
 Read a local JSON list of advisory trace bundles and print a table or export JSON:
 
 ```bash
