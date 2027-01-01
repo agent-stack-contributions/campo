@@ -52,6 +52,16 @@ def test_up_creates_the_stopped_runner_after_the_ready_check(rebooted, capsys):
     assert "Warning" not in capsys.readouterr().err
 
 
+def test_up_creates_the_offline_runner_when_the_sandbox_is_already_running(
+    rebooted, monkeypatch, capsys
+):
+    lab, _args, events = rebooted
+    monkeypatch.setattr(lab, "instance_status", lambda: "Running")
+    lab.up()
+    assert events == [*SANDBOX_UP, ("create", OLD_ID)]
+    assert "Warning" not in capsys.readouterr().err
+
+
 def test_up_creates_no_runner_when_the_sandbox_is_not_ready(rebooted, monkeypatch):
     lab, _args, events = rebooted
 
@@ -166,9 +176,10 @@ def test_up_reports_a_failed_create_and_the_next_up_tries_again(
     assert_kept(rebooted, capsys, "The Runner VM did not come online.")
     monkeypatch.setattr(runner_vm, "create", create)
     lab, _args, events = rebooted
+    monkeypatch.setattr(lab, "instance_status", lambda: "Running")
     events.clear()
     lab.up()
-    assert events[-1] == ("create", OLD_ID)
+    assert events == [*SANDBOX_UP, ("create", OLD_ID)]
 
 
 def test_up_replaces_nothing_when_systemd_cannot_answer(rebooted, monkeypatch, capsys):
