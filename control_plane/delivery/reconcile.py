@@ -20,8 +20,7 @@ and the matching rule runs:
     close the task for the superseded head.
 ``approved``
     The newest live verdict on the head approves it. Report who lands it on the tracker.
-    This check never merges; landing is `campo-merge`'s job and stays behind the
-    owner's opt-in.
+    This check never merges. GitHub enforces its own branch rules.
 ``stalled``
     A head is still waiting after ``--sla-hours`` of no Git host activity, so
     nudge once; after twice that, escalate to the lead once.
@@ -56,6 +55,7 @@ from control_plane.delivery import (
 from control_plane.delivery import ownership as ownership_guard
 from control_plane.delivery.landing import Mode as LandingMode
 from control_plane.git_provider import (
+    GitHubProvider,
     GitProvider,
     provider_from_cli,
     supported_providers,
@@ -289,6 +289,8 @@ def reconcile(
     provider: GitProvider, paperclip: Call, target: Target, now: datetime | None = None
 ) -> dict[str, str]:
     """Map every open pull request to the delivery action taken for its head."""
+    if isinstance(provider, GitHubProvider):
+        target = replace(target, landing=LandingMode("github"))
     moment = now or datetime.now(UTC)
     if target.busy_issues == frozenset():
         target = replace(
@@ -314,10 +316,7 @@ def reconcile(
             facts = merge.Facts(
                 pull, rows, checks, [], target.landing.owner_globs, inactive
             )
-            if (
-                verdict.state == states.APPROVED
-                and states.check(checks, head) == "success"
-            ):
+            if landing.needs_files(target.landing, verdict, facts):
                 facts = landing.facts_for(provider, target.owner, target.repo, facts)
             done[key] = route_pull(paperclip, target, verdict, moment, facts)
         except (RuntimeError, OSError, ValueError) as error:

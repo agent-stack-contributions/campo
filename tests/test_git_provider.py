@@ -33,7 +33,8 @@ class FakeJsonClient:
         self.paths: list[str] = []
 
     def request(self, method: str, path: str, body: Any = None) -> Response:
-        del method, body
+        assert method == "GET"
+        assert body is None
         self.paths.append(path)
         if path not in self.responses:
             return Response(404, None, {})
@@ -219,7 +220,21 @@ def test_github_provider_rejects_cross_origin_link_and_enforces_page_cap() -> No
         capped.list_open_pulls("acme", "app")
 
 
-def test_delivery_reconcile_runs_directly_on_github_provider() -> None:
+@pytest.mark.parametrize(
+    ("reviewer", "review", "conclusion", "expected"),
+    [
+        ("bob", "CHANGES_REQUESTED", "success", states.CHANGES_REQUESTED),
+        ("", "", "success", "open"),
+        ("alice", "APPROVED", "success", "open"),
+        ("bob", "DISMISSED", "success", "open"),
+        ("bob", "APPROVED", "cancelled", states.CHECK_FAILED),
+        ("bob", "APPROVED", "failure", states.CHECK_FAILED),
+        ("bob", "APPROVED", "success", states.APPROVED),
+    ],
+)
+def test_delivery_reconcile_runs_directly_on_github_provider(
+    reviewer: str, review: str, conclusion: str, expected: str
+) -> None:
     sha = "c" * 40
     client = FakeJsonClient(
         {
@@ -244,12 +259,14 @@ def test_delivery_reconcile_runs_directly_on_github_provider() -> None:
                 [
                     {
                         "id": 99,
-                        "state": "CHANGES_REQUESTED",
+                        "state": review,
                         "commit_id": sha,
-                        "user": {"login": "bob"},
+                        "user": {"login": reviewer},
                         "submitted_at": "2026-12-16T12:05:00Z",
                     }
-                ],
+                ]
+                if review
+                else [],
                 {},
             ),
             f"/repos/acme/app/commits/{sha}/status": Response(
@@ -262,7 +279,7 @@ def test_delivery_reconcile_runs_directly_on_github_provider() -> None:
                         {
                             "name": "campo/check",
                             "status": "completed",
-                            "conclusion": "success",
+                            "conclusion": conclusion,
                             "completed_at": "2026-12-16T12:04:00Z",
                         }
                     ]
@@ -272,12 +289,13 @@ def test_delivery_reconcile_runs_directly_on_github_provider() -> None:
         }
     )
     provider = GitHubProvider(client=client)  # type: ignore[arg-type]
-    sent: list[tuple[str, str]] = []
+    sent: list[dict[str, Any]] = []
 
     def fake_paperclip(
         path: str, body: dict[str, Any] | None = None, method: str | None = None
     ) -> Any:
-        sent.append((method or ("POST" if body else "GET"), path))
+        if body:
+            sent.append(body)
         if path.endswith("/comments") and body is None:
             return []
         if path.endswith("/issues") and body is not None:
@@ -294,8 +312,19 @@ def test_delivery_reconcile_runs_directly_on_github_provider() -> None:
     )
     now = datetime(2026, 12, 16, 12, 10, tzinfo=UTC)
     result = reconcile.reconcile(provider, fake_paperclip, target, now)
-    assert result == {f"PR-42@{sha}": states.CHANGES_REQUESTED}
-    assert any(path.endswith("/comments") for method, path in sent if method == "POST")
+    assert result == {f"PR-42@{sha}": expected}
+    assert not any("/files" in path for path in client.paths)
+    assert "campo-merge" not in str(sent)
+    assert "export" not in str(sent)
+    assert ("GitHub enforces" in str(sent)) == (expected == states.APPROVED)
+    if expected == "open":
+        assert any(
+            row.get("assigneeAgentId") == "rev-1"
+            and "gh pr review" in row["description"]
+            for row in sent
+        )
+    if expected == states.CHANGES_REQUESTED:
+        assert any("Changes requested" in row.get("body", "") for row in sent)
 
 
 def test_provider_from_cli_and_resolve_token(

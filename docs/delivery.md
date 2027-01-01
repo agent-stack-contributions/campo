@@ -6,8 +6,36 @@ reads one repository's open pull requests and drives each one to its next action
 Paperclip: a review task for the new head, the author woken when a reviewer requests
 changes, or the tracker updated to say who lands an approved head.
 
-This check never approves, never merges, and never writes a branch. Landing is
-`campo-merge`'s job, behind the owner's opt-in.
+This check never approves, never merges, and never writes a branch. Landing is the
+owner's choice of export or `campo-merge` on Forgejo. GitHub enforces its own merge
+rules.
+
+## Review and merge on GitHub
+
+The host runs the same command with `--git-provider github`. It reads pull requests,
+reviews, and checks and writes to Paperclip, never to GitHub. It ignores sandbox landing
+options. An `approved` result records a review of this commit, not permission to merge.
+Campo recognizes `campo/check` and `campo/docs` for failure routing. Other job names and
+checks missing from the workflow fallback still need verification on GitHub.
+
+Use a separate reviewer profile with its own repository-scoped identity. Limit access to
+the permissions needed to read the change and submit reviews. Never share the author's
+token. Compare the full commit in the task with the head on GitHub before using
+`gh pr review NUMBER --repo OWNER/REPO --approve` or requesting changes. If the head
+moves, review again. A peer can't replace the code owner's review.
+
+The repository owner must confirm the protected branch requires pull requests, current
+code-owner approval (`* @owner`), dismissal of stale approvals, and required checks from
+trusted sources, without a bypass for the automation. The owner decides which checks to
+require and whether to require two approvals so the owner needs a peer vote. Don't
+narrow CODEOWNERS or rely on a workflow alone to enforce ownership.
+
+Live verification remains with the repository owner. In a disposable protected
+repository, confirm that GitHub refuses a green but unapproved pull request, a peer
+approval without the owner, and an approved pull request with a failing required check.
+Confirm a new push invalidates approval and GitHub requires both approval and passing
+checks to merge. Verify reviewer access and automatic merges under the same rules. The
+offline tests verify what Campo does, not server settings or how GitHub enforces them.
 
 ## The state machine
 
