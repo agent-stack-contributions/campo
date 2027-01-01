@@ -44,6 +44,35 @@ def _push_second_commit(forge, repo, branch):
     return second_head
 
 
+def _wait_for_push_sync(forge, number, expected_head):
+    """Wait until Forgejo updates the pull head and marks older reviews stale."""
+    # Forgejo processes PR head updates and MarkReviewsStale asynchronously after
+    # git push; posting an approval before that finishes lets Forgejo mark the new
+    # approval stale too. Poll up to 15 s (60 x 0.25 s) for both states to settle.
+    pull, reviews = {}, []
+    for _ in range(60):
+        status_p, pull = forge.api("owner", "GET", f"{_ROUTE}/pulls/{number}")
+        assert status_p == 200, pull
+        status_r, reviews = forge.api(
+            "owner", "GET", f"{_ROUTE}/pulls/{number}/reviews"
+        )
+        assert status_r == 200, reviews
+        head_synced = (pull.get("head") or {}).get("sha") == expected_head
+        stale_synced = all(
+            r.get("stale") is True
+            for r in reviews
+            if r.get("state") == "REQUEST_CHANGES"
+            and r.get("commit_id") != expected_head
+        )
+        if head_synced and stale_synced:
+            return
+        time.sleep(0.25)
+    raise AssertionError(
+        f"Forgejo did not sync PR #{number} to {expected_head}: "
+        f"pull={pull!r}, reviews={reviews!r}"
+    )
+
+
 def _review(forge, number, role, event, commit_id):
     status, body = forge.api(
         role,
@@ -122,6 +151,7 @@ def test_real_forgejo_stale_change_request_and_statuses(forge, tmp_path):
     repo1, base1, first1, num1 = _open_two_commit_pr(forge, tmp_path, "pr-clear")
     _review(forge, num1, "reviewer", "REQUEST_CHANGES", first1)
     head1 = _push_second_commit(forge, repo1, "pr-clear")
+    _wait_for_push_sync(forge, num1, head1)
     _review(forge, num1, "reviewer", "APPROVED", head1)
     merge1, snap1 = _merge_and_collect(forge, tmp_path, num1, head1, base1)
     now1 = datetime.now(UTC) + timedelta(minutes=1)
@@ -145,6 +175,7 @@ def test_real_forgejo_stale_change_request_and_statuses(forge, tmp_path):
     repo2, base2, first2, num2 = _open_two_commit_pr(forge, tmp_path, "pr-held")
     _review(forge, num2, "outsider", "REQUEST_CHANGES", first2)
     head2 = _push_second_commit(forge, repo2, "pr-held")
+    _wait_for_push_sync(forge, num2, head2)
     status, reviews2 = forge.api("owner", "GET", f"{_ROUTE}/pulls/{num2}/reviews")
     assert status == 200
     assert any(
