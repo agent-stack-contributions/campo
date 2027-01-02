@@ -22,6 +22,7 @@ from tests.test_sandbox_publish_plan import collect, commit, merge, repos  # noq
         "elsewhere",
         "restored",
         "edited",
+        "duplicate",
         "full",
         "partial",
         "deleted",
@@ -32,6 +33,8 @@ def test_presence(repos, scenario):  # noqa: F811
     repo, _, target, _ = repos
     file = repo / "lines"
     middle = "".join(f"{i}\n" for i in range(20))
+    if scenario == "duplicate":
+        middle = middle.replace("10\n", "B\n")
     before = "a\n" + middle + "b\n"
     after = "A\n" + middle + "B\n"
     file.write_text(before)
@@ -49,6 +52,7 @@ def test_presence(repos, scenario):  # noqa: F811
         {
             "elsewhere": after.replace("10", "other"),
             "edited": after.replace("A", "later"),
+            "duplicate": after.replace("A", "later").replace("B\n", "", 1),
             "full": before,
             "partial": after.replace("B", "b"),
             "mixed": before.replace("a", "later"),
@@ -65,7 +69,7 @@ def test_presence(repos, scenario):  # noqa: F811
             gate.presence(snapshot, report)
     else:
         assert gate.presence(snapshot, report) == (
-            (later.merge,) if scenario == "edited" else ()
+            (later.merge,) if scenario in {"edited", "duplicate"} else ()
         )
 
 
@@ -209,6 +213,10 @@ _GAP = "".join(f"{number}\n" for number in range(1, 21))
             "",
             False,
         ),  # edit only: first line edited, second kept
+        ("a\nb\n", "later\x00\nB\n", "", True),
+        ("a\nb\n", "A\nlater\n", "", False),
+        ("a\nb\n", "later\nunrelated\n", "", True),
+        ("a\nb\n", "later\nB\n", "b\n", True),
         ("a\nb\n", "later\n", "", True),  # edit beside a deletion
         ("a\nb\n", "later\nb\n", "", True),  # edit plus revert: second line restored
         ("a\n", "later\n", "unrelated\n", True),
@@ -231,6 +239,7 @@ def test_presence_adjacent(repos, before, later_text, suffix, holds):  # noqa: F
     history.parent = plan.first_parent(snapshot, history)
     report = plan.Preview(history)
     plan.changes(snapshot, report, target.max_bytes)
+    hgit(snapshot, "config", "diff.interHunkContext", "30")
     if holds:
         with pytest.raises(gate.Hold):
             gate.presence(snapshot, report)

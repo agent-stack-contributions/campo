@@ -1,7 +1,6 @@
 """Check a merged pull request. Passing is not permission to publish."""
 
 import re
-from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -91,7 +90,7 @@ def presence(snapshot: Path, report: plan.Preview) -> tuple[str, ...]:
     # -X ours hides adjacent reverts, so also compare the changed lines.
     if git(snapshot, *args, "-X", "ours", main, merge) != expected:
         raise Hold("A later edit did not keep the whole change.")
-    if _reverted(snapshot, report, parent, main, merge):
+    if _reverted(snapshot, report):
         raise Hold("A later edit may have reverted part of the change.")
     # Compare each commit with its first parent, not the side branch history.
     # Include non-merge commits (such as squash merges or direct commits) so
@@ -110,63 +109,75 @@ def presence(snapshot: Path, report: plan.Preview) -> tuple[str, ...]:
     )
 
 
-def _diff_hunks(
-    snapshot: Path, *revisions: str, path: str
-) -> Iterator[tuple[list[str], list[str]]]:
-    """Keep Git's changed blocks separate, even if local settings join them."""
-    removed: list[str] = []
-    added: list[str] = []
-    in_hunk = False
-    for line in git(
+@dataclass(frozen=True)
+class Hunk:
+    old: range
+    new: range
+    removed: set[str]
+    added: set[str]
+
+
+def _span(start: str, count: str) -> range:
+    return range(int(start), int(start) + int(count or 1))
+
+
+def _hunks(snapshot: Path, start: str, end: str, path: str) -> list[Hunk]:
+    # Parse raw, uncolored changes for one path: local diff settings can shift
+    # line numbers or hide headers, making edits look absent. Before relaxing
+    # these flags, retest adjacent reverts and binary edits with those settings on.
+    patch = git(
         snapshot,
         "--literal-pathspecs",
         "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-renames",
+        "--no-color",
         "--unified=0",
         "--inter-hunk-context=0",
-        *revisions,
+        start,
+        end,
         "--",
         path,
         raw=True,
-    ).split("\n"):
-        if line.startswith("Binary files"):
-            raise Hold("Cannot compare a later binary edit line by line.")
-        if line.startswith("@@"):
-            if in_hunk:
-                yield removed, added
-                removed, added = [], []
-            in_hunk = True
-        elif not in_hunk:
-            continue
-        elif line.startswith("-"):
-            removed.append(line[1:])
-        elif line.startswith("+"):
-            added.append(line[1:])
-    if in_hunk:
-        yield removed, added
+    )
+    if "\nBinary files " in patch:
+        raise Hold("Cannot compare a later binary edit line by line.")
+    hunks = []
+    for block in patch.split("\n@@ ")[1:]:
+        header, _, body = block.partition("\n")
+        match = re.match(r"-(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", header)
+        if not match:
+            raise Hold("Cannot read the changes to a file.")
+        old, deleted, new, inserted = match.groups("")
+        lines = body.split("\n")
+        hunks.append(
+            Hunk(
+                _span(old, deleted),
+                _span(new, inserted),
+                {line[1:] for line in lines if line.startswith("-")},
+                {line[1:] for line in lines if line.startswith("+")},
+            )
+        )
+    return hunks
 
 
-def _reverted(
-    snapshot: Path, report: plan.Preview, parent: str, main: str, merge: str
-) -> bool:
-    """Whether a later edit restored a line the source change had replaced.
-
-    Compare, per changed path, what the source changed (parent -> merge)
-    with what main changed since (merge -> main). Restoring a source-removed
-    line, or deleting a source-added line, is a revert even when another
-    line in the same hunk was genuinely edited. A later edit that only
-    replaces source-added lines with new values keeps the change.
-    """
+def _reverted(snapshot: Path, report: plan.Preview) -> bool:
+    history = report.history
+    merge = history.source.merge
     for path in report.paths:
-        source_removed: set[str] = set()
-        source_added: set[str] = set()
-        for removed, added in _diff_hunks(snapshot, parent, merge, path=path):
-            source_removed.update(removed)
-            source_added.update(added)
-        for removed, added in _diff_hunks(snapshot, merge, main, path=path):
-            if source_removed.intersection(added):
+        source = _hunks(snapshot, history.parent, merge, path)
+        removed = {line for h in source for line in h.removed}
+        # Both sets of line numbers refer to the merge, not to today's main.
+        introduced = {number for h in source for number in h.new}
+        for hunk in _hunks(snapshot, merge, history.main, path):
+            if removed.intersection(hunk.added):
                 return True
-            # An insertion elsewhere cannot replace a line lost in this block.
-            if len(removed) > len(added) and source_added.intersection(removed):
+            # Only a one-for-one edit is unambiguous. Even a same-size block
+            # can hide a deletion beside an unrelated insertion.
+            if (len(hunk.old), len(hunk.new)) != (1, 1) and not introduced.isdisjoint(
+                hunk.old
+            ):
                 return True
     return False
 
