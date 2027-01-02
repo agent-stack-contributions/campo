@@ -218,3 +218,67 @@ def test_compose_up_runs_legacy_retirement_before_up(tmp_path: Path) -> None:
         cli._compose_up("/usr/bin/docker", str(compose))  # pylint: disable=protected-access
 
     assert events == ["retire", "compose"]
+
+
+@pytest.mark.parametrize(
+    "mode", ["missing-docker", "ps-error", "inspect-error", "volume-error", "timeout"]
+)
+def test_legacy_volume_detection_fails_closed_when_docker_unavailable(
+    tmp_path: Path, mode: str
+) -> None:
+    cfg = _sample_config(tmp_path, name="legacy-fail-closed")
+    pc_compose = cfg.state_dir / "paperclip" / "compose.yaml"
+    pc_compose.parent.mkdir(parents=True)
+    original = yaml.safe_dump(
+        {"services": {}, "volumes": {"pgdata": {}, "paperclip": {}}}
+    )
+    pc_compose.write_text(original, encoding="utf-8")
+
+    def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        if mode == "timeout":
+            raise subprocess.TimeoutExpired(cmd, 15)
+        if mode == "ps-error":
+            return subprocess.CompletedProcess(
+                cmd, 1, stdout="", stderr="Cannot connect to the Docker daemon"
+            )
+        if cmd[1:3] == ["ps", "-aq"]:
+            stdout = "cid123\n" if mode == "inspect-error" else ""
+            return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
+        if cmd[1] == "inspect":
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="daemon error")
+        return subprocess.CompletedProcess(
+            cmd, 1, stdout="", stderr="Cannot connect to the Docker daemon"
+        )
+
+    docker_bin = None if mode == "missing-docker" else "/usr/bin/docker"
+    with (
+        patch.object(shutil, "which", return_value=docker_bin),
+        patch.object(subprocess, "run", side_effect=fake_run),
+        pytest.raises(
+            RuntimeError, match=r"legacy Paperclip volumes|legacy Compose|Docker volume"
+        ),
+    ):
+        render.render_all(cfg, repo_root=REPO_ROOT)
+
+    # Legacy compose.yaml must remain untouched and unmarked so a later retry works.
+    assert pc_compose.read_text(encoding="utf-8") == original
+    assert not pc_compose.with_name(LEGACY_MARKER_NAME).exists()
+
+
+@pytest.mark.parametrize("kind", ["malformed", "non-mapping", "symlink"])
+def test_corrupt_or_linked_existing_compose_fails_closed(
+    tmp_path: Path, kind: str
+) -> None:
+    cfg = _sample_config(tmp_path, name="corrupt-legacy")
+    pc_compose = cfg.state_dir / "paperclip" / "compose.yaml"
+    pc_compose.parent.mkdir(parents=True)
+    if kind == "malformed":
+        pc_compose.write_text("services: [\n", encoding="utf-8")
+    elif kind == "non-mapping":
+        pc_compose.write_text("- not-a-mapping\n", encoding="utf-8")
+    else:
+        target = tmp_path / "elsewhere.yaml"
+        target.write_text("services: {}\n", encoding="utf-8")
+        pc_compose.symlink_to(target)
+    with pytest.raises(RuntimeError, match="Cannot inspect existing Compose file"):
+        render.render_all(cfg, repo_root=REPO_ROOT)

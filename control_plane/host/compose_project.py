@@ -14,6 +14,8 @@ import yaml
 LEGACY_MARKER_NAME = ".legacy-compose-migration"
 PAPERCLIP_VOLUMES = ("pgdata", "paperclip")
 _PROJECT_COMPONENTS = frozenset({"paperclip", "hermes", "tls", "hire"})
+# Short local daemon metadata timeout so a wedged Docker socket fails fast
+# instead of hanging `campo host apply` indefinitely.
 _DOCKER_TIMEOUT_SECONDS = 15
 
 
@@ -28,13 +30,25 @@ def compose_project_name(host_name: str, component: str) -> str:
 
 
 def _load_compose_yaml(compose_path: Path) -> dict[str, Any] | None:
-    if not compose_path.is_file() or compose_path.is_symlink():
+    if not compose_path.exists() and not compose_path.is_symlink():
         return None
+    if compose_path.is_symlink() or not compose_path.is_file():
+        raise RuntimeError(
+            f"Cannot inspect existing Compose file {compose_path} before upgrading."
+        )
     try:
         loaded = yaml.safe_load(compose_path.read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError):
-        return None
-    return loaded if isinstance(loaded, dict) else None
+    except (OSError, yaml.YAMLError) as exc:
+        raise RuntimeError(
+            f"Cannot inspect existing Compose file {compose_path} before upgrading: "
+            f"{exc}"
+        ) from exc
+    if not isinstance(loaded, dict):
+        raise RuntimeError(
+            f"Cannot inspect existing Compose file {compose_path} before upgrading: "
+            "expected a YAML mapping."
+        )
+    return loaded
 
 
 def _legacy_config_matches(config_files: str, compose_path: Path) -> bool:
@@ -60,7 +74,10 @@ def _legacy_project_has_foreign_owner(
         check=False,
     )
     if listed.returncode != 0:
-        return True
+        raise RuntimeError(
+            f"Cannot check legacy Compose project {legacy_project}: "
+            f"{listed.stderr.strip() or 'docker ps failed'}"
+        )
     ids = [line.strip() for line in listed.stdout.splitlines() if line.strip()]
     if not ids:
         return False
@@ -78,7 +95,10 @@ def _legacy_project_has_foreign_owner(
         check=False,
     )
     if inspected.returncode != 0:
-        return True
+        raise RuntimeError(
+            f"Cannot inspect legacy Compose containers for {legacy_project}: "
+            f"{inspected.stderr.strip() or 'docker inspect failed'}"
+        )
     return any(
         not _legacy_config_matches(line, compose_path)
         for line in inspected.stdout.splitlines()
@@ -93,7 +113,15 @@ def _docker_volume_exists(docker: str, volume_name: str) -> bool:
         timeout=_DOCKER_TIMEOUT_SECONDS,
         check=False,
     )
-    return result.returncode == 0
+    if result.returncode == 0:
+        return True
+    detail = f"{result.stderr} {result.stdout}".lower()
+    if "no such volume" in detail:
+        return False
+    raise RuntimeError(
+        f"Cannot inspect Docker volume {volume_name}: "
+        f"{result.stderr.strip() or 'docker volume inspect failed'}"
+    )
 
 
 def detect_legacy_paperclip_volumes(compose_path: Path) -> frozenset[str]:
@@ -115,9 +143,14 @@ def detect_legacy_paperclip_volumes(compose_path: Path) -> frozenset[str]:
     # Already migrated with a site-scoped name and no external legacy volumes.
     if existing.get("name"):
         return frozenset()
+    # Fail closed on legacy files: silently returning empty would overwrite
+    # compose.yaml with a site-scoped name and detach legacy volumes forever.
     docker = shutil.which("docker")
     if not docker:
-        return frozenset()
+        raise RuntimeError(
+            "Docker is required to inspect legacy Paperclip volumes before "
+            f"upgrading {compose_path}."
+        )
     legacy_project = compose_path.parent.name
     try:
         if _legacy_project_has_foreign_owner(docker, legacy_project, compose_path):
@@ -127,8 +160,11 @@ def detect_legacy_paperclip_volumes(compose_path: Path) -> frozenset[str]:
             for vol in PAPERCLIP_VOLUMES
             if _docker_volume_exists(docker, f"paperclip_{vol}")
         )
-    except (OSError, subprocess.SubprocessError):
-        return frozenset()
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError(
+            "Docker failed while inspecting legacy Paperclip volumes before "
+            f"upgrading {compose_path}: {exc}"
+        ) from exc
 
 
 def mark_legacy_compose_if_needed(compose_path: Path) -> bool:
