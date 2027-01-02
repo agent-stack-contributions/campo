@@ -1,36 +1,15 @@
-"""Check, before a review is sent, which evidence the assigned reviewer can open.
+"""Check which evidence an assigned reviewer can open before a review is sent.
 
-A lead runs this before asking a reviewer to verify an exact candidate (for example
-a release acceptance). For each evidence reference it answers two questions:
+For each reference, answers: (1) can the reviewer open it now, and (2) can it be
+produced inside the offline sandbox? Reads only using the lead's own tokens, and
+also reports the reading method (`--reviewer-tool`, report only, never holds).
 
-1. Can the reviewer open it with the grants the reviewer has now?
-2. Can it be produced inside the offline sandbox, or does it need a live host?
+Modes: `design` (always sends) and `verify` (holds on `no`, `missing`, or live-host
+needs; `unknown` warns and keeps the verdict preliminary).
 
-The check only reads. It never copies private content into the review task and it
-never changes anyone's grants. It uses the requesting lead's own Forgejo token and
-Paperclip key, not the reviewer's.
-
-Two modes:
-
-* `design`: an early request for a test design. Gaps are reported, but the review
-  can always be sent, so the reviewer can plan now.
-* `verify`: a request to verify an exact candidate. A reference the reviewer can't
-  open, a missing one, or one that needs a live host holds the request. Its owner
-  attaches a minimal scoped packet (a document on the review task), or the row moves
-  to host qualification. An `unknown` row only warns: the review can go out, but
-  its verdict stays preliminary until the row is settled.
-
-Evidence references:
-
-* `forgejo:OWNER/REPO#NUMBER` is a pull request.
-* `forgejo:OWNER/REPO@COMMIT` is a commit.
-* `forgejo:OWNER/REPO@REF:PATH` is a file at a ref.
-* `paperclip:ISSUE` is a Paperclip issue (identifier such as `CAM-12`, or its ID).
-* `paperclip:ISSUE/comments/ID` is one comment on that issue.
-* `paperclip:ISSUE/documents/KEY` is one document on that issue.
-* `external:PROVIDER:RESOURCE@COMMIT` uses a reviewer comment on this task.
-* `workspace:PATH` is a path in an agent's workspace.
-* Anything else (a CI artifact link, for example) is reported as `unknown`.
+References: `forgejo:OWNER/REPO#NUMBER`, `@COMMIT`, `@REF:PATH`; `paperclip:ISSUE`,
+`/comments/ID`, `/documents/KEY`; `external:PROVIDER:RESOURCE@COMMIT`;
+`workspace:PATH`; anything else is `unknown`.
 """
 
 import argparse
@@ -39,7 +18,7 @@ import os
 import re
 import sys
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -47,6 +26,7 @@ from urllib.parse import quote
 from control_plane.clients.forgejo import ForgejoClient
 from control_plane.clients.http import ClientError
 from control_plane.clients.paperclip import paperclip_from_env
+from control_plane.delivery import evidence_method
 from control_plane.delivery.evidence_external import ExternalResults, valid_reference
 from control_plane.delivery.evidence_forgejo import (
     ERROR,
@@ -98,6 +78,8 @@ class Row:
     offline: bool
     owner: str = ""
     reason: str = ""
+    # Which of the reviewer's tools opens it; "" when access already rules it out.
+    method: str = ""
 
 
 @dataclass(frozen=True)
@@ -354,12 +336,31 @@ class Checker:
         return readable, owner, reason
 
 
-def check(checker: Checker, mode: str, evidence: Iterable[Evidence]) -> Report:
-    """Build the report for one review request."""
+def check(
+    checker: Checker,
+    mode: str,
+    evidence: Iterable[Evidence],
+    tools: frozenset[str] | None = None,
+) -> Report:
+    """Build the report for one review request; `tools` names reviewer tools."""
     if mode not in (DESIGN, VERIFY):
         raise ValueError(f"mode must be {DESIGN} or {VERIFY}")
     external = checker.external_results()
     rows = tuple(checker.row(item, external) for item in evidence)
+    # Add the method once the rows are final, so it can't change an answer.
+    rows = tuple(
+        replace(
+            row,
+            method=evidence_method.reading_method(
+                evidence_method.reference_kind(
+                    row.ref, _FORGEJO_AT, _FORGEJO_PULL, _PAPERCLIP
+                ),
+                row.readable,
+                tools,
+            ),
+        )
+        for row in rows
+    )
     return Report(mode, checker.task, checker.reviewer, rows)
 
 
@@ -369,12 +370,12 @@ def markdown(report: Report) -> str:
         f"Evidence check for {report.task} ({report.mode} mode), "
         f"reviewer {report.reviewer}.",
         "",
-        "| Reference | Readable | Offline | Owner | Note |",
-        "| --- | --- | --- | --- | --- |",
+        "| Reference | Readable | Offline | Owner | Method | Note |",
+        "| --- | --- | --- | --- | --- | --- |",
     ]
     lines.extend(
         f"| `{row.ref}` | {row.readable} | {'yes' if row.offline else 'no'} | "
-        f"{row.owner or '-'} | {row.reason or '-'} |"
+        f"{row.owner or '-'} | {row.method or '-'} | {row.reason or '-'} |"
         for row in report.rows
     )
     lines.append("")
@@ -398,6 +399,7 @@ def markdown(report: Report) -> str:
             "Warning: some rows are `unknown`. They don't stop the request, "
             "but they are never treated as readable."
         )
+    lines.extend(evidence_method.method_notes([row.method for row in report.rows]))
     return "\n".join(lines) + "\n"
 
 
@@ -426,6 +428,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument(
         "--reviewer-login", default="", help="reviewer's Forgejo login if not pc-<id>"
+    )
+    parser.add_argument(
+        "--reviewer-tool",
+        action="append",
+        default=[],
+        choices=evidence_method.TOOLS,
+        help="a tool the reviewer has; repeat for more, `none` for no reading tool",
     )
     parser.add_argument("--git-url", default="", help="Forgejo origin")
     # Tokens come from the environment so they never appear on a command line.
@@ -461,7 +470,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             task=args.task,
             login=args.reviewer_login,
         )
-        report = check(checker, args.mode, items)
+        report = check(
+            checker, args.mode, items, evidence_method.tools_from(args.reviewer_tool)
+        )
     except (OSError, RuntimeError, ValueError, KeyError) as error:
         print(f"evidence check failed: {error}", file=sys.stderr)
         return 2
