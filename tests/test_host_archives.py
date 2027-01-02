@@ -105,6 +105,57 @@ def test_hard_links_and_partial_measurement(home: Path) -> None:
     assert path.exists()
 
 
+def test_digest_checks_deadline_before_opening_empty_archive(home: Path) -> None:
+    empty = archive(home, "pruned/empty")
+    empty.write_bytes(b"")
+    os.utime(empty, (1, 1))
+    entry = worker.Entry(
+        directory=0,
+        ref="cache/pruned/empty",
+        info=empty.lstat(),
+    )
+    with patch.object(os, "open", side_effect=AssertionError("should not open")):
+        with pytest.raises(TimeoutError):
+            worker.digest(entry, 0.0)
+    with patch.object(worker, "references", return_value=set()):
+        report = run(home, duplicates=True, timeout_seconds=0, apply=False)
+    assert report["scanned"] == {"files": 1, "bytes": 0}
+    assert report["duplicates"]["partial"]
+
+
+def test_mint_launcher_shell_parser(tmp_path: Path) -> None:
+    root = tmp_path / "hermes-src"
+    root.mkdir()
+    launcher = tmp_path / "hermes"
+    script = (
+        f"import sys\n"
+        f"sys.path.insert(0, {str(root)!r})\n"
+        f"print('--print-runtime-command')\n"
+    )
+    launcher.write_text(
+        f'#!/bin/sh\n# pinned launcher comment\nexec {sys.executable} -I -c "{script}" "$@"\n'
+    )
+    launcher.chmod(0o700)
+    with patch.object(
+        shutil,
+        "which",
+        side_effect=lambda s: str(launcher) if s == "hermes" else s,
+    ):
+        assert archives.interpreter("hermes") == (sys.executable, str(root))
+    # Reject launchers missing the pinned flag or using a relative root.
+    bad_script = "import sys\nsys.path.insert(0, 'rel')\n"
+    launcher.write_text(f'#!/bin/sh\nexec {sys.executable} -I -c "{bad_script}" "$@"\n')
+    with (
+        patch.object(
+            shutil,
+            "which",
+            side_effect=lambda s: str(launcher) if s == "hermes" else s,
+        ),
+        pytest.raises(ValueError, match="resolve Python"),
+    ):
+        archives.interpreter("hermes")
+
+
 @pytest.mark.parametrize(
     "problem",
     ["missing", "locked", "corrupt", "import", "partial", "timeout", "type", "unknown"],

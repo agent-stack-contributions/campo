@@ -118,6 +118,10 @@ def unique(entries: list[Entry], refs: set[str]) -> list[Entry]:
 
 
 def digest(entry: Entry, deadline: float) -> bytes:
+    # Stop before opening the file so an expired budget never reads another MiB
+    # or misses zero-byte archives that exit the read loop immediately.
+    if time.monotonic() >= deadline:
+        raise TimeoutError
     fd = os.open(
         entry.name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=entry.directory
     )
@@ -206,7 +210,13 @@ def process(
 
 
 def sweep(home: Path, options: dict[str, Any]) -> dict[str, Any]:
+    # Reserve 25% of the timeout so reference checking, unlink, and JSON report
+    # output still finish before SIGALRM interrupts the worker mid-deletion.
+    # Raising this fraction risks cutting off unlinks or losing the final report.
     deadline = time.monotonic() + options["timeout_seconds"] * 0.75
+    # Re-clamp to 24h in the standalone worker as defense in depth against direct
+    # invocation or drifted callers bypassing parse_archives; relaxing it risks
+    # deleting archives still active in an in-flight Hermes run.
     cutoff = time.time_ns() - max(24, options["min_age_hours"]) * 3600_000_000_000
     entries: list[Entry] = []
     report: dict[str, Any] = {
