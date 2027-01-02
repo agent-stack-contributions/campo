@@ -291,10 +291,14 @@ hermes:
 ```
 
 Paperclip runs can't show approval requests. A flagged command in a Paperclip run waits
-for `approvals.timeout` (five minutes by default) and is then refused. Choose `off`
-where the host's boundaries, such as containers and scoped credentials, limit what an
-agent can do. Hermes refuses its most destructive commands in every mode. For managed
-hires, set `approvals.mode` in the approved `profileConfig`. The
+for `approvals.timeout` (five minutes by default) and is then refused. On
+[connected hosts](host-deployment.md#command-approvals), `hermes.approvals` sets
+`approvals.mode` to `off`, `smart` or `manual`, and a profile's `approvals` overrides
+it. Omit both to leave the mode unset. Avoid `off` on `runtime: host`: commands run as
+your Linux user without a container boundary. Choose `off` where the host's boundaries,
+such as containers and scoped credentials, limit what an agent can do. Hermes refuses
+its most destructive commands in every mode. For managed hires, set `approvals.mode` in
+the approved `profileConfig`. The
 [sandbox](sandbox.md#choose-how-agents-approve-commands) runs its agents with approvals
 off.
 

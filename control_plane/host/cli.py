@@ -11,7 +11,7 @@ import urllib.request
 from typing import Any
 
 from control_plane.common.constants import CheckResult
-from control_plane.host import browser, cli_output, readonly_mounts
+from control_plane.host import approvals, browser, cli_output, readonly_mounts
 from control_plane.host.cli_output import print_doctor, print_plan
 from control_plane.host.cli_parser import build_parser
 from control_plane.host.config import HostConfig, load
@@ -107,7 +107,7 @@ def _probe_zulip_server(config: HostConfig) -> tuple[str, tuple[bool, str]]:
 
 def run_doctor(config: HostConfig) -> list[CheckResult]:
     """Check Docker, Paperclip, each Hermes identity, and optional Git provider auth."""
-    results = readonly_mounts.doctor(config)
+    results = readonly_mounts.doctor(config) + approvals.approval_checks(config)
     docker_bin = shutil.which("docker")
     results.append(
         CheckResult(

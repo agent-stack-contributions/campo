@@ -58,6 +58,8 @@ def hermes_profile_config(
     if profile.model.reasoning_effort:
         model["reasoning_effort"] = profile.model.reasoning_effort
     cfg: dict[str, Any] = {"model": model, "gateway": {"standalone": True}}
+    if profile.approvals is not None:
+        cfg.setdefault("approvals", {})["mode"] = profile.approvals
     if skills_dir:
         # Depends on Hermes `skills.external_dirs` support (verified on the pinned
         # CAMPO_HERMES_MANAGED_IMAGE in components/build/pins.env). If absent in a
