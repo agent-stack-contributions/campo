@@ -56,3 +56,10 @@ Run `git -C private/preview.git show HEAD` to inspect the new commit. It has one
 the upstream base. Git uses a placeholder author. Check the content for private data.
 The preview grants no permission to share it. Remove the scratch repository when you
 finish.
+
+## When a later edit conflicts with the merge
+
+Git can hide a partial revert when it keeps a whole block from `main`. The host compares
+line numbers at the merge. A later edit can replace one line with a new value. If it
+deletes a line the PR added or restores text the PR removed, the host holds the change
+for review. Review larger edits and binary changes by hand.
