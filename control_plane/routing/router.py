@@ -462,6 +462,13 @@ def route_issue(  # noqa: C901, PLR0912, PLR0913, PLR0915 -- routing state machi
 
     if pending is not None:
         fresh = api(f"/api/issues/{issue['id']}") or {}
+        if (
+            not isinstance(fresh, dict)
+            or not fresh
+            or fresh.get("status") != "todo"
+            or fresh.get("assigneeUserId")
+        ):
+            return "left-alone"
         fresh_ownership = ownership_guard.action(
             api, routing, fresh, pool, refresh=False
         )

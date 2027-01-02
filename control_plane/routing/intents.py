@@ -93,6 +93,33 @@ UNAPPLIED = "unapplied"
 APPLIED = "applied"
 CHANGED = "changed"
 UNKNOWN = "unknown"
+_UNCERTAIN_CHANGE = ("<uncertain>", "<uncertain>")
+
+
+def _updated_assignment_change(details: Mapping[str, Any]) -> tuple[str, str] | None:
+    """Extract an assignment transition from ``issue.updated`` details."""
+    changes = details.get("changes")
+    previous = details.get("_previous")
+    if isinstance(changes, Mapping):
+        if "assigneeUserId" in changes:
+            return _UNCERTAIN_CHANGE
+        if "assigneeAgentId" in changes:
+            change = changes["assigneeAgentId"]
+            if not isinstance(change, Mapping):
+                return _UNCERTAIN_CHANGE
+            return str(change.get("from") or ""), str(change.get("to") or "")
+    if details.get("assigneeUserId") is not None:
+        return _UNCERTAIN_CHANGE
+    if isinstance(previous, Mapping) and (
+        "assigneeUserId" in previous or "assigneeAgentId" in previous
+    ):
+        return _UNCERTAIN_CHANGE
+    if "assigneeAgentId" in details:
+        change = details["assigneeAgentId"]
+        if isinstance(change, Mapping):
+            return str(change.get("from") or ""), str(change.get("to") or "")
+        return _UNCERTAIN_CHANGE
+    return None
 
 
 def _assignment_change(row: Mapping[str, Any]) -> tuple[str, str] | None:
@@ -101,6 +128,8 @@ def _assignment_change(row: Mapping[str, Any]) -> tuple[str, str] | None:
     Release and checkout rows do not carry an ``assigneeAgentId`` change, but
     they still represent a person's assignment decision.  A sentinel pair keeps
     them in the evidence window without mistaking them for the router's PATCH.
+    Unexpected ``assigneeAgentId`` shapes or any ``assigneeUserId`` change fail
+    closed as ``_UNCERTAIN_CHANGE`` so recovery never treats them as unapplied.
     """
     action = row.get("action")
     if action in {"issue.released", "issue.checked_out"}:
@@ -110,14 +139,7 @@ def _assignment_change(row: Mapping[str, Any]) -> tuple[str, str] | None:
     details = row.get("details")
     if not isinstance(details, Mapping):
         return None
-    changes = details.get("changes")
-    change = changes.get("assigneeAgentId") if isinstance(changes, Mapping) else None
-    if change is None:
-        # Accept the small shape used by older activity producers as well.
-        change = details.get("assigneeAgentId")
-    if not isinstance(change, Mapping):
-        return None
-    return str(change.get("from") or ""), str(change.get("to") or "")
+    return _updated_assignment_change(details)
 
 
 def _ordered_activity(activity: list[Any]) -> list[Mapping[str, Any]]:
@@ -186,6 +208,8 @@ def patch_evidence(
         for row in ordered[:at]
         if (change := _assignment_change(row)) is not None
     ]
+    if _UNCERTAIN_CHANGE in changes:
+        return UNKNOWN
     current = str(issue.get("assigneeAgentId") or "")
     if current == intent.target:
         # Only the first transition to the target can be the intent's PATCH.
@@ -298,16 +322,6 @@ def reconcile_patch_failure(  # noqa: PLR0913 -- one ticket's recovery inputs
         if not isinstance(fresh, Mapping) or not fresh:
             return
         comments = api(f"/api/issues/{issue['id']}/comments") or []
-        if str(fresh.get("assigneeAgentId") or "") == chosen:
-            final = f"campo:routing:{ident}:{selected}:{seq}"
-            if _has(comments, final) is None:
-                _comment(
-                    api,
-                    str(issue["id"]),
-                    recovered_note(pool, selected),
-                    final,
-                )
-            return
         intent_marker = marker(ident, seq, chosen, previous)
         created_at = next(
             (
@@ -318,6 +332,18 @@ def reconcile_patch_failure(  # noqa: PLR0913 -- one ticket's recovery inputs
             "",
         )
         intent = Intent(ident, seq, chosen, previous, created_at)
+        if str(fresh.get("assigneeAgentId") or "") == chosen:
+            if patch_evidence(api, fresh, intent, comments) != APPLIED:
+                return
+            final = f"campo:routing:{ident}:{selected}:{seq}"
+            if _has(comments, final) is None:
+                _comment(
+                    api,
+                    str(issue["id"]),
+                    recovered_note(pool, selected),
+                    final,
+                )
+            return
         if patch_evidence(api, fresh, intent, comments) != UNAPPLIED:
             return
         abort = abort_marker(ident, seq, chosen)
@@ -345,6 +371,9 @@ def patch_assignment(  # noqa: PLR0913 -- one ticket's assignment inputs
     seq: int,
 ) -> None:
     """PATCH once and reconcile an ambiguous failure without retrying it."""
+    # Capture before the PATCH so an in-place mutation of `issue` cannot corrupt
+    # the recorded previous owner used to locate the intent comment.
+    previous = str(issue.get("assigneeAgentId") or "")
     try:
         api(f"/api/issues/{issue['id']}", {"assigneeAgentId": chosen}, "PATCH")
     except Exception:
@@ -356,6 +385,6 @@ def patch_assignment(  # noqa: PLR0913 -- one ticket's assignment inputs
             chosen,
             selected,
             seq,
-            previous=str(issue.get("assigneeAgentId") or ""),
+            previous=previous,
         )
         raise

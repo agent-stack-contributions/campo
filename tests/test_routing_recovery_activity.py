@@ -255,3 +255,89 @@ def test_release_and_checkout_after_intent_preserve_assignment(
     assert router_tests.go(desk) == {}
     assert desk.writes == before
     assert issue["assigneeAgentId"] == assignee
+
+
+@pytest.mark.parametrize(
+    "details",
+    [
+        {"changes": {"assigneeUserId": {"from": None, "to": "user-1"}}},
+        {"assigneeUserId": "user-1"},
+        {
+            "assigneeAgentId": "id-nia",
+            "_previous": {"assigneeAgentId": "id-tarik"},
+        },
+        {"assigneeAgentId": "id-nia"},
+        {"changes": {"assigneeAgentId": "id-nia"}},
+    ],
+)
+def test_unexpected_assignment_activity_fails_closed_as_unknown(
+    details: dict[str, Any],
+) -> None:
+    desk = ActivityDesk(router_tests.TEAM, [router_tests.ticket()])
+    seed_intent(desk, 1, "id-tarik", "")
+    issue = desk.issues["issue-CAM-1"]
+    desk.record_activity(issue, "issue.updated", details)
+
+    assert router_tests.go(desk) == {"routing:CAM-1": "recovery-uncertain"}
+    assert issue["assigneeAgentId"] is None
+    assert not patches(desk)
+
+
+def test_failed_patch_racing_manual_choice_does_not_write_final_marker() -> None:
+    desk = ActivityDesk(router_tests.TEAM, [router_tests.ticket()])
+    seed_intent(desk, 1, "id-tarik", "")
+    # A person assigns someone else first and then picks the target manually.
+    desk("/api/issues/issue-CAM-1", {"assigneeAgentId": "id-nia"}, "PATCH")
+    desk("/api/issues/issue-CAM-1", {"assigneeAgentId": "id-tarik"}, "PATCH")
+
+    intents.reconcile_patch_failure(
+        desk,
+        desk.issues["issue-CAM-1"],
+        "pool",
+        "CAM-1",
+        "id-tarik",
+        "tarik",
+        1,
+        previous="",
+    )
+    assert not any("campo:routing:CAM-1:tarik:1" in row["body"] for row in rows(desk))
+
+
+@pytest.mark.parametrize(
+    "fresh_override",
+    [
+        {},
+        {"status": "in_progress"},
+        {"status": "todo", "assigneeUserId": "user-1"},
+    ],
+)
+def test_pending_intent_stops_on_empty_non_todo_or_user_assigned_fresh_read(
+    fresh_override: dict[str, Any],
+) -> None:
+    desk = ActivityDesk(router_tests.TEAM, [router_tests.ticket()])
+    seed_intent(desk, 1, "id-tarik", "")
+    real_call = desk.__call__
+    activity_reads = 0
+
+    def altered(path: str, body: Any = None, method: Any = None) -> Any:
+        nonlocal activity_reads
+        if path.endswith("/activity"):
+            activity_reads += 1
+        if path == "/api/issues/issue-CAM-1" and body is None and method is None:
+            if not fresh_override:
+                return {}
+            return {**real_call(path, body, method), **fresh_override}
+        return real_call(path, body, method)
+
+    before = list(desk.writes)
+    assert (
+        router.run(
+            altered,
+            router.Place("co", router_tests.LEAD),
+            router_tests.ROUTING,
+            router_tests.NOW,
+        )
+        == {}
+    )
+    assert activity_reads == 0
+    assert desk.writes == before

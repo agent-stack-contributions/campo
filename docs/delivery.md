@@ -254,11 +254,16 @@ member available again, Campo cancels that intent and ranks the pool afresh inst
 replaying the handoff. If activity is missing, truncated, or inconclusive, Campo posts
 one `recovery-uncertain` comment and leaves the assignee unchanged for manual
 reconciliation. A person clears that report by inspecting the activity and writing the
-matching `campo:routing-abort` marker when the PATCH didn't land, or the matching
-`campo:routing` marker when it did. Assigning an owner alone doesn't resolve
-inconclusive evidence. A later human assignment, including a later assignment of the
-target after another owner, stays unchanged; Campo doesn't treat it as the router's
-PATCH.
+matching HTML comment marker:
+
+- When the PATCH didn't land:
+  `<!-- campo:routing-abort:<ticket>:<seq>:<target-agent-id> -->`
+- When the PATCH did land: `<!-- campo:routing:<ticket>:<identity>:<seq> -->`
+
+Notice that the sequence number and target appear in opposite order in those two
+markers. Assigning an owner alone doesn't resolve inconclusive evidence. A later human
+assignment, including a later assignment of the target after another owner, stays
+unchanged; Campo doesn't treat it as the router's PATCH.
 
 Live activity sample (agent key; no writes):
 
