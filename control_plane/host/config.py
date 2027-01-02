@@ -61,6 +61,7 @@ from control_plane.host.paperclip_tools import (
     parse_paperclip_config,
     parse_profile_paperclip,
 )
+from control_plane.host.readonly_mounts import ReadonlyMount, parse_mounts
 from control_plane.host.scorecard import ScorecardConfig as ScorecardConfig
 from control_plane.host.scorecard import parse_scorecard_config
 from control_plane.host.storage.policy import DumpRetention, parse_retention
@@ -104,6 +105,7 @@ class HermesProfile:  # pylint: disable=too-many-instance-attributes
     zulip: ProfileZulipConfig | None = None
     paperclip: ProfilePaperclipConfig | None = None
     dump_retention: DumpRetention | None = None
+    readonly_mounts: tuple[ReadonlyMount, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -201,6 +203,7 @@ def _parse_profiles(
                 "env_file",
                 "git",
                 "git_access",
+                "readonly_mounts",
                 "dump_retention",
                 "mcp_servers",
                 "zulip",
@@ -250,6 +253,7 @@ def _parse_profiles(
                 model_key=model_key,
                 instructions=instructions.strip(),
                 env_file=_opt_path(data, "env_file", base_dir, label),
+                readonly_mounts=parse_mounts(data, runtime, label),
                 git=_parse_profile_git(data.get("git"), f"{label}.git"),
                 git_access=git_access,
                 mcp_servers=mcp_servers,

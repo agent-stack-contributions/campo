@@ -154,6 +154,66 @@ Set `hermes.runtime` in your host YAML to pick how Hermes runs:
   (`1536m` memory, `512` PIDs, and `no-new-privileges:true`). Pick this for container
   filesystem bounds and uniform image upgrades.
 
+### Read a host folder from one container profile
+
+With `hermes.runtime: container`, add this to the profile that needs the files:
+
+```yaml
+readonly_mounts:
+  - source: ~/snapshots
+    target: /mnt/snapshots
+```
+
+The bind mount belongs to that profile, with no site default. Hired workers never
+inherit it. Omit the key for native host profiles. Choose an absolute path or one
+starting with `~/` and a unique `/mnt/<slug>` per mount on that profile. Use one name of
+up to 63 lowercase letters, digits or hyphens, starting with a letter or digit. Absolute
+symlinks and Git worktree links that refer to host paths won't resolve unless those
+paths also exist in the container.
+
+The mount protects files from edits, **not disclosure**. The agent can send what it
+reads to its model provider, Paperclip, Zulip or the internet. File mode `0600` may not
+protect you: the agent can run with your UID. Campo doesn't search for secrets like
+`.env` inside allowed folders. Share a dedicated, trusted tree.
+
+`plan`, `apply` and `doctor` check resolved paths. Don't mount a home, its parents,
+hidden top-level home entries, system directories, state, configured secrets or the
+temporary directory roots. Service account homes count too: Campo refuses `/var/www`
+when an account uses it as its home. You can share visible folders under your own home,
+even under `/root`. Declare each nested mount instead of its parent. Campo refuses
+sockets, named pipes, device nodes, unreadable trees and more than 100,000 entries per
+source. This bounds scan time on large workspaces. The scan doesn't follow symlinks
+inside the folder or cross filesystems. It doesn't watch for later changes.
+
+If you declare mounts, use a local Docker Engine 25.0+ on Linux 5.12+ and Compose with
+`bind.recursive: readonly`. Don't assume the base Compose version supports it. After
+local checks pass, `apply` (even `--render-only`) and `doctor` query Docker for its data
+root and versions and check that `docker compose config` retains the recursive setting.
+Campo rejects unsupported setups rather than allowing writable nested mounts.
+
+A missing folder can prevent startup at boot. Restart after mounting a late disk. Have
+collectors replace files inside the folder, not swap the folder: a running container can
+keep the old directory. Recreate the container if you delete and recreate the folder or
+change where its symlink points. For example, with the rendered state path in
+`STATE_DIR` and profile ID `reader`, run `apply --render-only` first, then run
+`docker compose -f "$STATE_DIR/hermes/compose.yaml" up -d --force-recreate hermes-reader`.
+
+Remove the entry and run a live `campo host apply` to revoke access. `--render-only`
+doesn't revoke it. Before deleting the profile or switching to `runtime: host`, run
+`docker compose -f "$STATE_DIR/hermes/compose.yaml" rm -sf hermes-reader` using the old
+file. Apply doesn't use `--remove-orphans`.
+
+To qualify a host, use a disposable Linux machine with a local Docker daemon, mount
+privileges, the Campo Python environment and `busybox:1.36` already available locally.
+From the repository root, run the probe as root with the Campo virtual environment:
+
+```sh
+sudo <venv>/bin/python -m qualification.probes.readonly_mounts
+```
+
+The probe uses a temporary deployment and starts the test service, not a live Campo
+stack.
+
 ## Connecting Paperclip, Hermes, and subscriptions
 
 Paperclip runs in Docker Compose with `extra_hosts: [host.docker.internal:host-gateway]`

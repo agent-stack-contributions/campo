@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 import yaml
 
-from control_plane.host import cli, config, git_auth, render
+from control_plane.host import cli, config, container_ids, git_auth, render
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -256,7 +256,7 @@ def test_doctor_checks_0600_mode_and_owner_on_container_github_token(
     res_ok = {r.component: r for r in cli.run_doctor(cfg_ok)}
     assert res_ok["git_provider:github:mode"].ok is True
 
-    monkeypatch.setattr(render, "_profile_host_ids", lambda _p: (12345, 12345))
+    monkeypatch.setattr(container_ids, "profile_host_ids", lambda _p: (12345, 12345))
     res_uid = {r.component: r for r in cli.run_doctor(cfg_ok)}
     assert res_uid["git_provider:github:owner:engineer"].ok is False
 

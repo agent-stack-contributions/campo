@@ -14,7 +14,15 @@ import yaml
 
 from control_plane.clients.forgejo import ForgejoClient
 from control_plane.clients.http import Response
-from control_plane.host import cli, config, env_checks, forgejo_auth, git_auth, render
+from control_plane.host import (
+    cli,
+    config,
+    container_ids,
+    env_checks,
+    forgejo_auth,
+    git_auth,
+    render,
+)
 from tests.test_host_container_git_auth import REPO_ROOT, _host_with_github, _write_yaml
 from tests.test_project_check_tls import make_ip_san_ca
 
@@ -178,7 +186,7 @@ def test_account_warning(
     raw = _site(tmp_path)
     cfg = config.load(_write_yaml(tmp_path / "site.yml", raw))
     monkeypatch.setattr(
-        render, "_profile_host_ids", lambda _: (os.getuid(), os.getgid())
+        container_ids, "profile_host_ids", lambda _: (os.getuid(), os.getgid())
     )
 
     def request(_client: Any, method: str, path: str) -> Response:
@@ -196,7 +204,9 @@ def test_account_warning(
     assert check.warning == push
     assert "not token scope" in check.check
     (tmp_path / "agent.token").chmod(0o644)
-    monkeypatch.setattr(render, "_profile_host_ids", lambda _: (os.getuid() + 1, 12345))
+    monkeypatch.setattr(
+        container_ids, "profile_host_ids", lambda _: (os.getuid() + 1, 12345)
+    )
     assert [r.ok for r in git_auth.doctor_container_git_auth(cfg)] == [False, False]
 
 

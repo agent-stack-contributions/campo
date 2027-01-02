@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from control_plane.common.constants import CheckResult
+from control_plane.host import container_ids
 from control_plane.host.forgejo_auth import (
     MOUNT,
     agent_warnings,
@@ -249,13 +250,11 @@ def _file_checks(config: HostConfig, token_file: Path) -> list[CheckResult]:
             "" if mode_ok else f"Run `chmod 0600 {token_file}`.",
         )
     ]
-    from control_plane.host.render import _profile_host_ids
-
     for profile in config.hermes.profiles:
         if not profile.git_access:
             continue
         pdir = config.state_dir / "hermes" / profile.id
-        host_ids = _profile_host_ids(pdir)
+        host_ids = container_ids.profile_host_ids(pdir)
         # Fallback UID 10000 matches the `managed` target in
         # components/agent-runtime/hermes/image/hermes.Dockerfile, which inherits
         # `hermes:x:10000:10000` from the upstream `nousresearch/hermes-agent` base
