@@ -7,7 +7,7 @@ from dataclasses import asdict
 from typing import Any
 
 from control_plane.common.constants import CheckResult
-from control_plane.host import readonly_mounts
+from control_plane.host import approvals, readonly_mounts
 from control_plane.host.config import HostConfig
 from control_plane.host.delivery_targets import build_plan_sections
 from control_plane.host.discussions.health import build_discussions_plan
@@ -39,6 +39,7 @@ def hermes_plan(config: HostConfig, images: dict[str, str]) -> dict[str, Any]:
         "profiles": [
             {
                 "id": p.id,
+                "approvals": p.approvals or "Hermes default",
                 "name": p.name,
                 "role": p.role,
                 "port": p.port,
@@ -68,9 +69,15 @@ def hermes_plan(config: HostConfig, images: dict[str, str]) -> dict[str, Any]:
 
 def plan_payload(config: HostConfig) -> dict[str, Any]:
     images = pinned_images()
+    warnings = agent_warnings(config)
+    warnings.extend(
+        f"{check.component} approvals: {check.detail}"
+        for check in approvals.approval_checks(config)
+        if check.warning
+    )
     return {
         **readonly_mounts.plan(config),
-        **({"warnings": warnings} if (warnings := agent_warnings(config)) else {}),
+        **({"warnings": warnings} if warnings else {}),
         "name": config.name,
         "state_dir": str(config.state_dir),
         "models": {
@@ -179,7 +186,10 @@ def _show_plan(payload: dict[str, Any], *, as_json: bool) -> None:
             if prof.get("model_key")
             else prof["model"]
         )
-        print(f"  - {prof['id']} ({prof['role']}, port {prof['port']}): {model_label}")
+        print(
+            f"  - {prof['id']} ({prof['role']}, port {prof['port']}): {model_label} "
+            f"approvals={prof['approvals']}"
+        )
     if payload["zulip"]["enabled"]:
         print(
             f"Zulip: {payload['zulip']['url']} (ingress={payload['zulip']['ingress']})"

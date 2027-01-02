@@ -154,6 +154,30 @@ Set `hermes.runtime` in your host YAML to pick how Hermes runs:
   (`1536m` memory, `512` PIDs, and `no-new-privileges:true`). Pick this for container
   filesystem bounds and uniform image upgrades.
 
+### Command approvals
+
+Set `hermes.approvals` to `manual` to ask a person about flagged commands, `smart` to
+let the Hermes reviewer decide first, or `off` to skip approval prompts. Override it
+with `approvals` on an individual entry in `hermes.profiles`. Omit both to keep the
+Hermes default. For example, in an existing host file:
+
+```yaml
+hermes:
+  runtime: container
+  approvals: smart
+  profiles:
+    - id: reviewer
+      approvals: manual
+      # Keep the other required profile fields here.
+```
+
+Before you use `off`, make sure you trust the workload and limit what commands can do
+with a container, restricted mounts and scoped credentials. `campo host plan` and
+`campo host doctor` show each profile's mode and warn about `off` on `runtime: host`,
+where commands run as your Linux user without a container boundary. Managed hires take
+`approvals.mode` through their approved `profileConfig`, not the host YAML. See
+[Command approvals](configuration.md#command-approvals).
+
 ### Read a host folder from one container profile
 
 With `hermes.runtime: container`, add this to the profile that needs the files:

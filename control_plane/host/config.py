@@ -14,7 +14,7 @@ from typing import Any
 
 from control_plane.common.constants import validate_slug, xdg_state_dir
 from control_plane.common.yaml_io import read_yaml
-from control_plane.host import browser_config
+from control_plane.host import approvals, browser_config
 from control_plane.host.delivery import (
     DEFAULT_DELIVERY_INTERVAL_MINUTES as DEFAULT_DELIVERY_INTERVAL_MINUTES,
 )
@@ -107,6 +107,7 @@ class HermesProfile:  # pylint: disable=too-many-instance-attributes
     paperclip: ProfilePaperclipConfig | None = None
     dump_retention: DumpRetention | None = None
     readonly_mounts: tuple[ReadonlyMount, ...] = ()
+    approvals: str | None = None
 
 
 @dataclass(frozen=True)
@@ -181,13 +182,15 @@ def _parse_profile_git(raw: Any, label: str) -> GitIdentity | None:
 
 
 def _parse_profiles(
-    raw: Any,
+    hermes: dict[str, Any],
     base_dir: Path,
     models: dict[str, ModelBinding],
     default_model: str | None,
     *,
     runtime: str = "host",
 ) -> tuple[HermesProfile, ...]:
+    raw = hermes.get("profiles")
+    default_approvals = approvals.parse_approvals(hermes, "hermes")
     if not isinstance(raw, list) or not raw:
         raise ValueError("hermes.profiles must be a non-empty list")
     profiles: list[HermesProfile] = []
@@ -212,6 +215,7 @@ def _parse_profiles(
                 "mcp_servers",
                 "zulip",
                 "paperclip",
+                "approvals",
             },
             label,
         )
@@ -266,6 +270,7 @@ def _parse_profiles(
                 ),
                 paperclip=profile_paperclip,
                 dump_retention=parse_retention(data, label),
+                approvals=approvals.parse_approvals(data, label) or default_approvals,
             )
         )
     return tuple(profiles)
@@ -285,6 +290,7 @@ def _parse_hermes(
             "listen_host",
             "image",
             "profiles",
+            "approvals",
             "include_campo_rules",
             "internal_tls",
         },
@@ -310,9 +316,7 @@ def _parse_hermes(
         raise ValueError(
             "hermes.internal_tls is only supported when hermes.runtime is container"
         )
-    profiles = _parse_profiles(
-        data.get("profiles"), base_dir, models, default_model, runtime=runtime
-    )
+    profiles = _parse_profiles(data, base_dir, models, default_model, runtime=runtime)
     return HermesConfig(
         runtime=runtime,
         executable=executable,
