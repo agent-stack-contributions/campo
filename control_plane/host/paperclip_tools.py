@@ -32,7 +32,7 @@ MAX_PORT = 65535
 DEFAULT_PAPERCLIP_MCP_COMMAND = "paperclip-mcp-server"
 
 HOST_PAPERCLIP_KEYS = frozenset(
-    {"port", "public_url", "image", "company_id", "project_id"}
+    {"port", "public_url", "image", "company_id", "project_id", "browser_access"}
 )
 PROFILE_PAPERCLIP_KEYS = frozenset(
     {
@@ -75,6 +75,7 @@ class PaperclipConfig:
     image: str | None = None
     company_id: str | None = None
     project_id: str | None = None
+    browser_access: bool = False
 
 
 @dataclass(frozen=True)
@@ -148,6 +149,9 @@ def parse_paperclip_config(raw: Any) -> PaperclipConfig:
         )
     data = _mapping(raw, HOST_PAPERCLIP_KEYS, "paperclip")
     port = _port(data.get("port", DEFAULT_PAPERCLIP_PORT), "paperclip.port")
+    browser_access = data.get("browser_access", False)
+    if type(browser_access) is not bool:
+        raise ValueError("paperclip.browser_access must be true or false")
     public_url = _single_line(
         data.get("public_url", f"http://127.0.0.1:{port}"), "paperclip.public_url"
     )
@@ -170,6 +174,7 @@ def parse_paperclip_config(raw: Any) -> PaperclipConfig:
         image=image,
         company_id=company_id,
         project_id=project_id,
+        browser_access=browser_access,
     )
 
 

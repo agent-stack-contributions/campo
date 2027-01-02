@@ -1,5 +1,6 @@
 """CLI for connected Linux host deployments (`campo host plan|apply|doctor`)."""
 
+import argparse
 import json
 import shutil
 import socket
@@ -10,7 +11,7 @@ import urllib.request
 from typing import Any
 
 from control_plane.common.constants import CheckResult
-from control_plane.host import readonly_mounts
+from control_plane.host import browser, cli_output, readonly_mounts
 from control_plane.host.cli_output import print_doctor, print_plan
 from control_plane.host.cli_parser import build_parser
 from control_plane.host.config import HostConfig, load
@@ -20,11 +21,7 @@ from control_plane.host.delivery import (
     systemd_user_linger,
     warn_if_linger_disabled,
 )
-from control_plane.host.delivery_targets import build_plan_sections
-from control_plane.host.discussions.health import (
-    build_discussions_plan,
-    doctor_discussions,
-)
+from control_plane.host.discussions.health import doctor_discussions
 from control_plane.host.env_checks import (
     CLAUDE_OAUTH_TOKEN_ENV as CLAUDE_OAUTH_TOKEN_ENV,
 )
@@ -46,19 +43,13 @@ from control_plane.host.forgejo_auth import agent_warnings
 from control_plane.host.git_auth import doctor_container_git_auth
 from control_plane.host.git_ca import doctor_git_ca
 from control_plane.host.hiring import doctor_hiring
-from control_plane.host.internal_tls import (
-    INTERNAL_TLS_PROXY_HOST,
-    doctor_internal_tls,
-)
+from control_plane.host.internal_tls import doctor_internal_tls
 from control_plane.host.paperclip_agents import (
     doctor_routing_groups,
     sync_host_paperclip_agents_if_configured,
 )
-from control_plane.host.paperclip_tools import (
-    doctor_paperclip_profiles,
-    resolve_tool_preset,
-)
-from control_plane.host.render import host_network_name, pinned_images, render_all
+from control_plane.host.paperclip_tools import doctor_paperclip_profiles
+from control_plane.host.render import render_all
 from control_plane.host.scorecard import doctor_scorecard
 from control_plane.host.storage import doctor_storage
 from control_plane.host.storage.retention import prune_dumps
@@ -238,118 +229,12 @@ def run_doctor(config: HostConfig) -> list[CheckResult]:
     results.extend(doctor_internal_tls(config))
     results.extend(doctor_hiring(config))
     results.extend(doctor_storage(config))
+    results.extend(browser.doctor(config))
     return results
 
 
 def _plan_payload(config: HostConfig) -> dict[str, Any]:
-    images = pinned_images()
-    return {
-        **readonly_mounts.plan(config),
-        **({"warnings": warnings} if (warnings := agent_warnings(config)) else {}),
-        "name": config.name,
-        "state_dir": str(config.state_dir),
-        "models": {
-            key: f"{binding.provider}/{binding.name}"
-            for key, binding in sorted(config.models.items())
-        },
-        "default_model": config.default_model,
-        "paperclip": {
-            "port": config.paperclip.port,
-            "public_url": config.paperclip.public_url,
-            "image": config.paperclip.image or images["paperclip"],
-            **(
-                {"company_id": config.paperclip.company_id}
-                if config.paperclip.company_id is not None
-                else {}
-            ),
-            **(
-                {"project_id": config.paperclip.project_id}
-                if config.paperclip.project_id is not None
-                else {}
-            ),
-        },
-        "hermes": {
-            "runtime": config.hermes.runtime,
-            "executable": config.hermes.executable,
-            "listen_host": config.hermes.listen_host,
-            "include_campo_rules": config.hermes.include_campo_rules,
-            "image": (
-                config.hermes.image or images["hermes_managed"]
-                if config.hermes.runtime == "container"
-                else None
-            ),
-            **(
-                {
-                    "network": host_network_name(config.name),
-                    "internal_tls": config.hermes.internal_tls,
-                }
-                if config.hermes.runtime == "container"
-                else {}
-            ),
-            "profiles": [
-                {
-                    "id": p.id,
-                    "name": p.name,
-                    "role": p.role,
-                    "port": p.port,
-                    "model": f"{p.model.provider}/{p.model.name}",
-                    **(
-                        {"internal_url": f"https://{INTERNAL_TLS_PROXY_HOST}:{p.port}"}
-                        if config.hermes.runtime == "container"
-                        and config.hermes.internal_tls
-                        else {}
-                    ),
-                    **({"model_key": p.model_key} if p.model_key is not None else {}),
-                    **(
-                        {
-                            "paperclip_mcp_preset": resolve_tool_preset(
-                                p.paperclip, p.role
-                            )
-                        }
-                        if p.paperclip is not None and p.paperclip.mcp_enabled
-                        else {}
-                    ),
-                    **(
-                        {"paperclip_agent_id": p.paperclip.agent_id}
-                        if p.paperclip is not None and p.paperclip.agent_id is not None
-                        else {}
-                    ),
-                }
-                for p in config.hermes.profiles
-            ],
-        },
-        "feedback": {
-            "enabled": config.feedback.enabled,
-            "mode": config.feedback.mode,
-            "repository": config.feedback.repository,
-            "port": config.feedback.port,
-        },
-        "zulip": {
-            "enabled": config.zulip.enabled,
-            "ingress": config.zulip.ingress,
-            "url": config.zulip.url,
-            **(
-                {"internal_url": config.zulip.internal_url}
-                if config.zulip.internal_url is not None
-                else {}
-            ),
-            **(
-                {"proxy_upstream": config.zulip.proxy_upstream}
-                if config.zulip.proxy_upstream is not None
-                else {}
-            ),
-        },
-        "discussions": build_discussions_plan(config),
-        **build_plan_sections(config.git_provider, config.delivery),
-        "scorecard": {
-            "enabled": config.scorecard.enabled,
-            "interval_minutes": config.scorecard.interval_minutes,
-        },
-        "hiring": {
-            "enabled": config.hiring.enabled,
-            "slots": config.hiring.slots if config.hiring.enabled else 0,
-        },
-    }
+    return cli_output.plan_payload(config)
 
 
 def _require_bin(name: str) -> str:
@@ -363,6 +248,29 @@ def _compose_up(docker: str, compose_file: str) -> None:
     subprocess.run(  # noqa: S603 -- fixed docker compose command
         [docker, "compose", "-f", compose_file, "up", "-d", "--wait"], check=True
     )
+
+
+def _restart_discussions_on_url_change(
+    systemctl: str, rendered: dict[str, Any]
+) -> None:
+    if not rendered.get("paperclip_public_url_changed"):
+        return
+    for unit in rendered.get("discussions_units", []):
+        subprocess.run(  # noqa: S603 -- fixed systemctl command
+            [systemctl, "--user", "restart", unit], check=True
+        )
+
+
+def _record_applied_public_url(config: HostConfig, rendered: dict[str, Any]) -> None:
+    if not rendered.get("discussions_units"):
+        return
+    path = config.state_dir / "paperclip" / "applied_public_url"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(config.paperclip.public_url + "\n", encoding="utf-8")
+    except OSError as error:
+        # A stale marker only causes a harmless extra watcher restart next time.
+        print(f"Could not record the applied Paperclip URL: {error}", file=sys.stderr)
 
 
 def _apply_live(config: HostConfig, rendered: dict[str, Any]) -> None:
@@ -404,11 +312,34 @@ def _apply_live(config: HostConfig, rendered: dict[str, Any]) -> None:
             subprocess.run(  # noqa: S603 -- fixed systemctl command
                 [systemctl, "--user", "restart", unit], check=True
             )
+        _restart_discussions_on_url_change(systemctl, rendered)
         linger_ok, linger_detail = _systemd_user_linger()
         warn_if_linger_disabled(linger_ok, linger_detail)
     sync_host_paperclip_agents_if_configured(config)
     if config.zulip.enabled and config.zulip.ingress == "paperclip":
         sync_host_zulip_if_configured(config)
+    _record_applied_public_url(config, rendered)
+
+
+def _apply_host(
+    config: HostConfig,
+    *,
+    render_only: bool,
+    parser: argparse.ArgumentParser,
+) -> None:
+    # Rendering never stops services or removes a disabled feedback unit. A
+    # later live apply can therefore still find and disable the running unit.
+    if not render_only:
+        try:
+            browser.preflight(config)
+        except (OSError, RuntimeError, ValueError) as error:
+            parser.exit(2, f"campo host: {error}\n")
+    rendered = render_all(config)
+    if not render_only:
+        # Keep the existing CLI exception behavior for service failures. Browser
+        # route failures already carry recovery instructions in their messages.
+        browser.apply_live(config, lambda: _apply_live(config, rendered))
+    print(json.dumps(rendered, indent=2, sort_keys=True))
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -416,8 +347,15 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     try:
         if args.action == "prune-dumps":
-            return prune_dumps(load(args.config, preserve_state_links=True), args.apply)
-        config = load(args.config)
+            return prune_dumps(
+                load(
+                    args.config,
+                    preserve_state_links=True,
+                    resolve_browser_access=False,
+                ),
+                args.apply,
+            )
+        config = load(args.config, resolve_browser_access=args.action != "doctor")
     except (OSError, ValueError) as exc:
         parser.exit(2, f"campo host: {exc}\n")
 
@@ -432,12 +370,7 @@ def main(argv: list[str] | None = None) -> None:
             parser.exit(2, f"campo host: {exc}\n")
         for warning in agent_warnings(config):
             print(f"WARNING: {warning}", file=sys.stderr)
-        # Rendering never stops services or removes a disabled feedback unit. A
-        # later live apply can therefore still find and disable the running unit.
-        rendered = render_all(config)
-        if not args.render_only:
-            _apply_live(config, rendered)
-        print(json.dumps(rendered, indent=2, sort_keys=True))
+        _apply_host(config, render_only=args.render_only, parser=parser)
         return
     results = run_doctor(config)
     print_doctor(results, as_json=as_json)

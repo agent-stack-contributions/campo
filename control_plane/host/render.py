@@ -11,13 +11,10 @@ from control_plane.catalog.pins import REPO_ROOT
 from control_plane.catalog.pins import pinned_images as pinned_images
 from control_plane.common.constants import xdg_config_dir
 from control_plane.common.yaml_io import write_private_once
-from control_plane.host import container_ids
+from control_plane.host import browser_config, container_ids
 from control_plane.host.config import HermesProfile, HostConfig
 from control_plane.host.delivery import render_delivery_assets
-from control_plane.host.discussions.config import (
-    install_moderator_plugin,
-    render_discussions_assets,
-)
+from control_plane.host.discussions.config import install_moderator_plugin
 from control_plane.host.feedback.bridge import render_feedback_state
 from control_plane.host.git_auth import (
     apply_container_git_auth,
@@ -167,6 +164,7 @@ def paperclip_compose(
         "pids_limit": 2048,
         "restart": "unless-stopped",
     }
+    browser_config.update_paperclip_environment(server_service, config)
     compose: dict[str, Any] = {
         "services": {"db": db_service, "server": server_service},
         "volumes": {"pgdata": {}, "paperclip": {}},
@@ -446,9 +444,8 @@ def render_all(
     delivery_units, delivery_routing_file = render_delivery_assets(
         config, unit_dir, repo_root
     )
-    discussions_units, discussions_runtime = render_discussions_assets(
-        config, unit_dir, repo_root
-    )
+    discussions = browser_config.render_browser_discussions(config, unit_dir, repo_root)
+    discussions_units, discussions_runtime, browser_metadata = discussions
     scorecard_units, web_dir = _render_scorecard_assets(config, unit_dir, repo_root)
     feedback_assets = render_feedback_state(config, unit_dir, repo_root)
 
@@ -467,6 +464,7 @@ def render_all(
         "discussions_runtime": (
             str(discussions_runtime) if discussions_runtime else None
         ),
+        **browser_metadata,
         "scorecard_units": scorecard_units,
         **feedback_assets,
         "web_dir": str(web_dir) if web_dir else None,

@@ -14,6 +14,7 @@ from typing import Any
 
 from control_plane.common.constants import validate_slug, xdg_state_dir
 from control_plane.common.yaml_io import read_yaml
+from control_plane.host import browser_config
 from control_plane.host.delivery import (
     DEFAULT_DELIVERY_INTERVAL_MINUTES as DEFAULT_DELIVERY_INTERVAL_MINUTES,
 )
@@ -123,6 +124,9 @@ class HostConfig:  # pylint: disable=too-many-instance-attributes
     scorecard: ScorecardConfig = field(default_factory=ScorecardConfig)
     hiring: HiringConfig = field(default_factory=HiringConfig)
     feedback: FeedbackConfig = field(default_factory=FeedbackConfig)
+    # Resolved access is present only when browser publishing was requested and
+    # configuration loading was allowed to read connections.yml.
+    browser_access: dict[str, Any] | None = None
 
 
 def _mapping(value: Any, allowed: set[str], label: str) -> dict[str, Any]:
@@ -320,7 +324,12 @@ def _parse_hermes(
     )
 
 
-def load(path: Path, *, preserve_state_links: bool = False) -> HostConfig:
+def load(
+    path: Path,
+    *,
+    preserve_state_links: bool = False,
+    resolve_browser_access: bool = True,
+) -> HostConfig:
     """Load and validate a connected-host deployment YAML file."""
     raw = read_yaml(path)
     data = _mapping(
@@ -362,6 +371,16 @@ def load(path: Path, *, preserve_state_links: bool = False) -> HostConfig:
     else:
         state_dir = _path(data["state_dir"], base_dir, "state_dir")
     paperclip = parse_paperclip_config(data.get("paperclip"))
+    paperclip_raw = data.get("paperclip")
+    public_url_explicit = (
+        isinstance(paperclip_raw, dict) and "public_url" in paperclip_raw
+    )
+    paperclip, browser = browser_config.resolve_host(
+        name,
+        paperclip,
+        resolve_browser_access,
+        public_url_explicit=public_url_explicit,
+    )
     hermes = _parse_hermes(data.get("hermes"), base_dir, models, default_model)
     if any(p.port == paperclip.port for p in hermes.profiles):
         raise ValueError(
@@ -426,4 +445,5 @@ def load(path: Path, *, preserve_state_links: bool = False) -> HostConfig:
         scorecard=scorecard,
         hiring=hiring,
         feedback=feedback,
+        browser_access=browser,
     )

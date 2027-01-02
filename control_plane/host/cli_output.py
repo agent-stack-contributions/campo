@@ -7,6 +7,142 @@ from dataclasses import asdict
 from typing import Any
 
 from control_plane.common.constants import CheckResult
+from control_plane.host import readonly_mounts
+from control_plane.host.config import HostConfig
+from control_plane.host.delivery_targets import build_plan_sections
+from control_plane.host.discussions.health import build_discussions_plan
+from control_plane.host.forgejo_auth import agent_warnings
+from control_plane.host.internal_tls import INTERNAL_TLS_PROXY_HOST
+from control_plane.host.paperclip_tools import resolve_tool_preset
+from control_plane.host.render import host_network_name, pinned_images
+
+
+def hermes_plan(config: HostConfig, images: dict[str, str]) -> dict[str, Any]:
+    return {
+        "runtime": config.hermes.runtime,
+        "executable": config.hermes.executable,
+        "listen_host": config.hermes.listen_host,
+        "include_campo_rules": config.hermes.include_campo_rules,
+        "image": (
+            config.hermes.image or images["hermes_managed"]
+            if config.hermes.runtime == "container"
+            else None
+        ),
+        **(
+            {
+                "network": host_network_name(config.name),
+                "internal_tls": config.hermes.internal_tls,
+            }
+            if config.hermes.runtime == "container"
+            else {}
+        ),
+        "profiles": [
+            {
+                "id": p.id,
+                "name": p.name,
+                "role": p.role,
+                "port": p.port,
+                "model": f"{p.model.provider}/{p.model.name}",
+                **(
+                    {"internal_url": f"https://{INTERNAL_TLS_PROXY_HOST}:{p.port}"}
+                    if config.hermes.runtime == "container"
+                    and config.hermes.internal_tls
+                    else {}
+                ),
+                **({"model_key": p.model_key} if p.model_key is not None else {}),
+                **(
+                    {"paperclip_mcp_preset": resolve_tool_preset(p.paperclip, p.role)}
+                    if p.paperclip is not None and p.paperclip.mcp_enabled
+                    else {}
+                ),
+                **(
+                    {"paperclip_agent_id": p.paperclip.agent_id}
+                    if p.paperclip is not None and p.paperclip.agent_id is not None
+                    else {}
+                ),
+            }
+            for p in config.hermes.profiles
+        ],
+    }
+
+
+def plan_payload(config: HostConfig) -> dict[str, Any]:
+    images = pinned_images()
+    return {
+        **readonly_mounts.plan(config),
+        **({"warnings": warnings} if (warnings := agent_warnings(config)) else {}),
+        "name": config.name,
+        "state_dir": str(config.state_dir),
+        "models": {
+            key: f"{binding.provider}/{binding.name}"
+            for key, binding in sorted(config.models.items())
+        },
+        "default_model": config.default_model,
+        "paperclip": {
+            "port": config.paperclip.port,
+            "public_url": config.paperclip.public_url,
+            "browser_access": config.paperclip.browser_access,
+            "image": config.paperclip.image or images["paperclip"],
+            **(
+                {"company_id": config.paperclip.company_id}
+                if config.paperclip.company_id is not None
+                else {}
+            ),
+            **(
+                {"project_id": config.paperclip.project_id}
+                if config.paperclip.project_id is not None
+                else {}
+            ),
+        },
+        "browser_access": {
+            "enabled": config.paperclip.browser_access,
+            "access": config.browser_access,
+            "warning": (
+                "Changing the public URL recreates Paperclip and may end sessions."
+                if config.paperclip.browser_access
+                else ""
+            ),
+        },
+        "hermes": hermes_plan(config, images),
+        "feedback": {
+            "enabled": config.feedback.enabled,
+            "mode": config.feedback.mode,
+            "repository": config.feedback.repository,
+            "port": config.feedback.port,
+        },
+        "zulip": {
+            "enabled": config.zulip.enabled,
+            "ingress": config.zulip.ingress,
+            "url": config.zulip.url,
+            **(
+                {"internal_url": config.zulip.internal_url}
+                if config.zulip.internal_url is not None
+                else {}
+            ),
+            **(
+                {"proxy_upstream": config.zulip.proxy_upstream}
+                if config.zulip.proxy_upstream is not None
+                else {}
+            ),
+        },
+        "discussions": build_discussions_plan(config),
+        **build_plan_sections(config.git_provider, config.delivery),
+        "scorecard": {
+            "enabled": config.scorecard.enabled,
+            "interval_minutes": config.scorecard.interval_minutes,
+        },
+        "hiring": {
+            "enabled": config.hiring.enabled,
+            "slots": config.hiring.slots if config.hiring.enabled else 0,
+        },
+    }
+
+
+def _print_browser_access(payload: dict[str, Any]) -> None:
+    if not payload.get("browser_access", {}).get("enabled"):
+        return
+    print("Private HTTPS routes: enabled (opt-in)")
+    print("Warning: changing the public URL recreates Paperclip and may end sessions.")
 
 
 def print_plan(payload: dict[str, Any], *, as_json: bool) -> None:
@@ -29,6 +165,7 @@ def _show_plan(payload: dict[str, Any], *, as_json: bool) -> None:
     _show_host(payload)
     pc = payload["paperclip"]
     print(f"Paperclip: {pc['public_url']} (port {pc['port']}, image {pc['image']})")
+    _print_browser_access(payload)
     hm = payload["hermes"]
     print(
         f"Hermes: runtime={hm['runtime']} listen_host={hm['listen_host']} "

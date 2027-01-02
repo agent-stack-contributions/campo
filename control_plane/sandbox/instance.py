@@ -347,12 +347,12 @@ class Sandbox(SandboxVM):
             cert = self.guest(
                 "cat", GUEST + "/private/zulip.crt", capture=True
             ).decode()
-            access.sync(
+            access.publish(
                 self.name.removeprefix("campo-"),
                 config["access"],
-                config["instance_id"],
+                f"# Campo sandbox {config['instance_id']}\n",
                 config["ports"],
-                cert,
+                certificate=cert,
             )
 
     def stop(self) -> None:
@@ -374,11 +374,10 @@ class Sandbox(SandboxVM):
         else:
             return
         if config.get("access"):
-            access.sync(
+            access.unpublish(
                 self.name.removeprefix("campo-"),
                 config["access"],
                 config["instance_id"],
-                config["ports"],
             )
 
     def _show_recovery(self, source: str, config: dict[str, Any]) -> None:

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from control_plane.common import constants
+from control_plane.common.browser_access import browser_access as browser_access
 from control_plane.common.yaml_io import atomic_write_text
 from control_plane.common.yaml_io import (
     file_ref as file_ref,
@@ -60,27 +61,6 @@ def package_settings(value: object, directory: Path) -> dict[str, Any] | None:
                 f"packages.{field} must be an absolute registry path ending in /"
             )
     return config
-
-
-def browser_access(value: object, directory: Path) -> dict[str, Any]:
-    config = mapping(value, {"domain", "port", "caddy_directory"}, "access")
-    domain = config.get("domain")
-    label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
-    if (
-        not isinstance(domain, str)
-        or len(domain) > 189
-        or not re.fullmatch(rf"{label}(?:\.{label})+", domain)
-    ):
-        raise ValueError("access.domain must be a DNS suffix in lowercase")
-    port = config.get("port", 443)
-    integer(port, 1, 65535, "access.port")
-    return {
-        "domain": domain,
-        "port": port,
-        "caddy_directory": file_ref(
-            config.get("caddy_directory"), directory, "access.caddy_directory"
-        ),
-    }
 
 
 def organization_seed(value: object) -> dict[str, Any]:
