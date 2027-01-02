@@ -1,9 +1,11 @@
 """Host policy and runtime failure boundaries for archive cleanup."""
 
 import importlib
+import json
 import os
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 from contextlib import closing
@@ -14,9 +16,10 @@ from unittest.mock import patch
 import pytest
 
 from control_plane.host import cli
+from control_plane.host.config import HostConfig, load
 from control_plane.host.storage import archive_runtime as worker
 from control_plane.host.storage import archives
-from control_plane.host.storage.policy import parse_archives
+from control_plane.host.storage.policy import ArchiveRetention, parse_archives
 
 
 def archive(home: Path, name: str, stamp: int = 1) -> Path:
@@ -283,3 +286,117 @@ def test_host_route(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert "dry run\nlead: archives {" in capsys.readouterr().out
     with pytest.raises(SystemExit):
         cli.main(["prune-archives", str(path), "--app"])
+
+
+def _container_config(root: Path) -> tuple[HostConfig, Path]:
+    base = root.resolve()
+    cfg_path = base / "host.yml"
+    example = Path("examples/host/connected-vm.yml").read_text()
+    cfg_path.write_text(
+        f"state_dir: {base / 'state'}\n"
+        + example.replace("runtime: host", "runtime: container")
+    )
+    home = base / "state/hermes/lead"
+    home.mkdir(parents=True)
+    (home.parent / "compose.yaml").write_text("services: {}\n")
+    return load(cfg_path, preserve_state_links=True, resolve_browser_access=False), home
+
+
+@pytest.mark.parametrize("target", ["state", "state/hermes", "state/hermes/lead"])
+def test_container_rejects_symlinked_path(tmp_path: Path, target: str) -> None:
+    config, home = _container_config(tmp_path)
+    victim = tmp_path.resolve() / target
+    moved = tmp_path.resolve() / "moved"
+    victim.rename(moved)
+    victim.symlink_to(moved)
+    with (
+        patch.object(shutil, "which", return_value="/bin/docker"),
+        patch.object(subprocess, "run") as run_mock,
+        pytest.raises(ValueError, match="unsafe profile home"),
+    ):
+        archives.run_profile(config, home, ArchiveRetention(), False, False)
+    run_mock.assert_not_called()
+
+
+def test_container_rejects_non_dir_and_foreign_home(tmp_path: Path) -> None:
+    config, home = _container_config(tmp_path)
+    with (
+        patch.object(shutil, "which", return_value="/bin/docker"),
+        patch.object(subprocess, "run") as run_mock,
+        patch.object(os, "geteuid", return_value=os.geteuid() + 1),
+        pytest.raises(ValueError, match="unsafe profile home"),
+    ):
+        archives.run_profile(config, home, ArchiveRetention(), False, False)
+    run_mock.assert_not_called()
+    (home.parent / "compose.yaml").unlink()
+    home.rmdir()
+    home.write_text("not a directory\n")
+    with (
+        patch.object(shutil, "which", return_value="/bin/docker"),
+        patch.object(subprocess, "run") as run_mock,
+        pytest.raises(ValueError, match="unsafe profile home"),
+    ):
+        archives.run_profile(config, home, ArchiveRetention(), False, False)
+    run_mock.assert_not_called()
+
+
+@pytest.mark.parametrize("kind", ["missing", "symlink", "directory", "foreign"])
+def test_container_rejects_unsafe_compose(tmp_path: Path, kind: str) -> None:
+    config, home = _container_config(tmp_path)
+    compose = home.parent / "compose.yaml"
+    real_fstat = os.fstat
+
+    def fake_fstat(fd: int) -> os.stat_result:
+        info = real_fstat(fd)
+        if stat.S_ISREG(info.st_mode):
+            return os.stat_result(
+                (
+                    info.st_mode,
+                    info.st_ino,
+                    info.st_dev,
+                    info.st_nlink,
+                    info.st_uid + 1,
+                    info.st_gid,
+                    info.st_size,
+                    info.st_atime,
+                    info.st_mtime,
+                    info.st_ctime,
+                )
+            )
+        return info
+
+    if kind == "missing":
+        compose.unlink()
+    elif kind == "symlink":
+        compose.unlink()
+        outside = tmp_path.resolve() / "outside.yaml"
+        outside.write_text("services: {}\n")
+        compose.symlink_to(outside)
+    elif kind == "directory":
+        compose.unlink()
+        compose.mkdir()
+    with (
+        patch.object(shutil, "which", return_value="/bin/docker"),
+        patch.object(subprocess, "run") as run_mock,
+        patch.object(os, "fstat", fake_fstat if kind == "foreign" else real_fstat),
+        pytest.raises(ValueError, match=r"unsafe compose\.yaml"),
+    ):
+        archives.run_profile(config, home, ArchiveRetention(), False, False)
+    run_mock.assert_not_called()
+
+
+def test_container_accepts_verified_home_and_compose(tmp_path: Path) -> None:
+    config, home = _container_config(tmp_path)
+    ps_result = subprocess.CompletedProcess([], 0, stdout="b" * 64 + "\n", stderr="")
+    exec_result = subprocess.CompletedProcess(
+        [], 0, stdout=json.dumps({"errors": [], "removed": {"files": 0}}), stderr=""
+    )
+    with (
+        patch.object(shutil, "which", return_value="/bin/docker"),
+        patch.object(
+            subprocess, "run", side_effect=[ps_result, exec_result]
+        ) as run_mock,
+    ):
+        report = archives.run_profile(config, home, ArchiveRetention(), False, False)
+    assert report == {"errors": [], "removed": {"files": 0}}
+    assert run_mock.call_count == 2

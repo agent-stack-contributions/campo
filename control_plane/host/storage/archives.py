@@ -1,12 +1,15 @@
 """Route archive maintenance to the interpreter that owns each profile."""
 
 import ast
+import errno
 import json
 import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
+from contextlib import ExitStack
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -81,6 +84,52 @@ def container_command(home: Path, info: os.stat_result) -> list[str]:
     ]
 
 
+def _verify_compose(parent_fd: int) -> None:
+    """Confirm compose.yaml is an owner-matched regular file without following links."""
+    fd: int | None = None
+    try:
+        fd = os.open(
+            "compose.yaml",
+            os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW,
+            dir_fd=parent_fd,
+        )
+        info = os.fstat(fd)
+    except OSError as exc:
+        raise ValueError("unsafe compose.yaml") from exc
+    finally:
+        if fd is not None:
+            os.close(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+        raise ValueError("unsafe compose.yaml")
+
+
+def _verified_home(home: Path, *, require_compose: bool) -> os.stat_result:
+    """Walk every component from root with O_DIRECTORY | O_NOFOLLOW."""
+    if not home.is_absolute() or ".." in home.parts or home == Path("/"):
+        raise ValueError("unsafe profile home")
+    with ExitStack() as stack:
+        current = os.open("/", os.O_DIRECTORY | os.O_NOFOLLOW)
+        stack.callback(os.close, current)
+        parent: int | None = None
+        for name in home.parts[1:]:
+            parent = current
+            try:
+                current = os.open(name, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=current)
+            except OSError as exc:
+                if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                    raise ValueError("unsafe profile home") from exc
+                raise
+            stack.callback(os.close, current)
+        info = os.fstat(current)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
+            raise ValueError("unsafe profile home")
+        if require_compose:
+            if parent is None:
+                raise ValueError("unsafe compose.yaml")
+            _verify_compose(parent)
+        return info
+
+
 def run_profile(
     config: HostConfig,
     home: Path,
@@ -88,9 +137,7 @@ def run_profile(
     apply: bool,
     duplicates: bool,
 ) -> dict[str, Any]:
-    info = home.lstat()
-    if home.is_symlink() or info.st_uid != os.geteuid():
-        raise ValueError("unsafe profile home")
+    info = _verified_home(home, require_compose=config.hermes.runtime == "container")
     root = None
     if config.hermes.runtime == "host":
         python, root = interpreter(config.hermes.executable)
