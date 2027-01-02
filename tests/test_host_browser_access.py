@@ -292,12 +292,20 @@ def test_maintenance_commands_ignore_missing_or_broken_connections(
     )
     path = tmp_path / "host.yml"
     path.write_text(source)
-    calls = []
+    calls: list[str | tuple[str, bool, bool]] = []
     monkeypatch.setattr(
         cli, "prune_dumps", lambda _config, _apply: calls.append("prune")
     )
+    monkeypatch.setattr(
+        cli,
+        "prune_archives",
+        lambda _config, apply, duplicates: calls.append(
+            ("archives", apply, duplicates)
+        ),
+    )
     cli.main(["prune-dumps", str(path)])
-    assert calls == ["prune"]
+    cli.main(["prune-archives", str(path), "--apply", "--duplicates"])
+    assert calls == ["prune", ("archives", True, True)]
 
 
 def test_malformed_record_deletes_nothing(tmp_path, route_env):

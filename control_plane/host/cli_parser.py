@@ -13,12 +13,20 @@ def build_parser() -> argparse.ArgumentParser:
     for name, help_text in (
         ("plan", "Validate host YAML and print the deployment plan"),
         ("apply", "Render configs/units and start Paperclip and Hermes"),
+        (
+            "prune-archives",
+            "Preview unreferenced Hermes archives; --apply deletes files",
+        ),
         ("prune-dumps", "Preview Hermes dump retention; --apply deletes files"),
         ("doctor", "Check host binaries, Paperclip health, and Hermes gateways"),
     ):
         # Require the full --apply so --app never authorizes deletion.
-        cmd = sub.add_parser(name, help=help_text, allow_abbrev=name != "prune-dumps")
-        if name == "prune-dumps":
+        cmd = sub.add_parser(
+            name, help=help_text, allow_abbrev=not name.startswith("prune-")
+        )
+        if name == "prune-archives":
+            cmd.add_argument("--duplicates", action="store_true")
+        if name.startswith("prune-"):
             cmd.add_argument("--apply", action="store_true")
         cmd.add_argument("config", type=Path, help="Path to host YAML configuration")
         if name == "apply":

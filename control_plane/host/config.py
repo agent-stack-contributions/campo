@@ -65,7 +65,12 @@ from control_plane.host.paperclip_tools import (
 from control_plane.host.readonly_mounts import ReadonlyMount, parse_mounts
 from control_plane.host.scorecard import ScorecardConfig as ScorecardConfig
 from control_plane.host.scorecard import parse_scorecard_config
-from control_plane.host.storage.policy import DumpRetention, parse_retention
+from control_plane.host.storage.policy import (
+    ArchiveRetention,
+    DumpRetention,
+    parse_archives,
+    parse_retention,
+)
 from control_plane.host.zulip import ProfileZulipConfig as ProfileZulipConfig
 from control_plane.host.zulip import ZulipConfig as ZulipConfig
 from control_plane.host.zulip import (
@@ -105,6 +110,7 @@ class HermesProfile:  # pylint: disable=too-many-instance-attributes
     mcp_servers: dict[str, McpServerConfig] = field(default_factory=dict)
     zulip: ProfileZulipConfig | None = None
     paperclip: ProfilePaperclipConfig | None = None
+    archive_retention: ArchiveRetention | None = None
     dump_retention: DumpRetention | None = None
     readonly_mounts: tuple[ReadonlyMount, ...] = ()
     approvals: str | None = None
@@ -211,6 +217,7 @@ def _parse_profiles(
                 "git",
                 "git_access",
                 "readonly_mounts",
+                "archive_retention",
                 "dump_retention",
                 "mcp_servers",
                 "zulip",
@@ -269,6 +276,7 @@ def _parse_profiles(
                     data.get("zulip"), f"{label}.zulip", base_dir
                 ),
                 paperclip=profile_paperclip,
+                archive_retention=parse_archives(data, label),
                 dump_retention=parse_retention(data, label),
                 approvals=approvals.parse_approvals(data, label) or default_approvals,
             )

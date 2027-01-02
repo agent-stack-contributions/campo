@@ -52,6 +52,7 @@ from control_plane.host.paperclip_tools import doctor_paperclip_profiles
 from control_plane.host.render import render_all
 from control_plane.host.scorecard import doctor_scorecard
 from control_plane.host.storage import doctor_storage
+from control_plane.host.storage.archives import prune_archives
 from control_plane.host.storage.retention import prune_dumps
 from control_plane.host.zulip_health import (
     doctor_zulip_profiles,
@@ -342,19 +343,23 @@ def _apply_host(
     print(json.dumps(rendered, indent=2, sort_keys=True))
 
 
+def storage_command(args: argparse.Namespace, config: HostConfig) -> None:
+    if args.action == "prune-archives":
+        return prune_archives(config, args.apply, args.duplicates)
+    return prune_dumps(config, args.apply)
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
-        if args.action == "prune-dumps":
-            return prune_dumps(
-                load(
-                    args.config,
-                    preserve_state_links=True,
-                    resolve_browser_access=False,
-                ),
-                args.apply,
+        if args.action in ("prune-archives", "prune-dumps"):
+            config = load(
+                args.config,
+                preserve_state_links=True,
+                resolve_browser_access=False,
             )
+            return storage_command(args, config)
         config = load(args.config, resolve_browser_access=args.action != "doctor")
     except (OSError, ValueError) as exc:
         parser.exit(2, f"campo host: {exc}\n")
