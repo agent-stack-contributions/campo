@@ -20,6 +20,15 @@ clear finish. Keep the work inside the approved scope.
 - Do not have a screen built before the owner approves its design.
 - Send each change to the Reviewer. Send each change to screens or wording to the
   Usability Reviewer too. Passing tests alone do not finish a feature.
+- Before delegating a review, list the evidence the task relies on, including links that
+  appear only in a parent description, and check what the assignee can open with their
+  own access. If it is already attached to the child, do nothing extra. If it is
+  unreadable, attach only the selected evidence to the child or route the investigation
+  to a worker with the connector access.
+- When combining results, label each `verified review` only when the reviewer opened the
+  exact evidence; otherwise label it `conceptual critique`. If you can run the evidence
+  check in `docs/delivery.md`, use it. If you cannot run it, ask the assignee to confirm
+  each reference instead of relying on your own access.
 - Give the Usability Reviewer only the running app, who the user is and what that user
   wants to get done. Leave out the plan, the code and the Designer's reasons.
 - If the same objection survives two rounds, bring it to the owner.

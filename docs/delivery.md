@@ -521,6 +521,31 @@ Another agent's workspace is always unreadable. Forgejo shows another account's
 repository access to an admin or a repository admin and to nobody else. With a plain
 collaborator token, Forgejo rows for other reviewers show `unknown`.
 
+### Delegate with evidence the assignee can open
+
+Before you assign a review, list each reference the task needs. Include links from the
+parent description that the child omits. Use `evidence-check` to check what the assignee
+can open with their own access. If you can't run the command, ask the assignee to
+confirm access to each reference.
+
+Skip this step for evidence the child already includes. If the assignee can't open a
+reference, attach the selected evidence to the child or send the work to someone with
+connector access. Don't automate copying or grant new rights.
+
+Label the result `verified review` if the reviewer opened the exact evidence. Use
+`conceptual critique` if they didn't. If the check returns `unknown`, ask the reviewer
+to confirm what they opened before you count the review as verified.
+
+### Report how the reviewer can open evidence
+
+Pass `--reviewer-tool` once for each tool the reviewer has: `terminal`, `repository`, or
+`paperclip-documents`. If the reviewer has no tool to read the evidence, pass
+`--reviewer-tool none` alone. The check rejects `none` with any other tool.
+
+The check reports which tools on your list can open each reference. It doesn't verify
+that the reviewer has those tools. Your list changes neither account access nor whether
+you can request a review.
+
 ### Ask about an external pull request or build artifact
 
 Run the check with `--mode design`. Assign the review task and list the exact references

@@ -120,6 +120,58 @@ def test_a_sibling_or_blocker_document_counts_as_linked():
     )
 
 
+def test_parent_links_only_are_reported_as_unknown_for_explicit_reference():
+    # The parent description names the document, but the child has no copy.
+    parent = dict(FakePaperclip().paths["/api/issues/CAM-1"])
+    parent["description"] = "Evidence: paperclip:CAM-1/documents/plan"
+    paperclip = FakePaperclip({"/api/issues/CAM-1": parent})
+    ref = "paperclip:CAM-1/documents/plan"
+    row = checker(paperclip).row(evidence.Evidence(ref))
+    assert row.readable == UNKNOWN
+    assert "linked to CAM-10" in row.reason
+    report = evidence.check(
+        checker(paperclip), evidence.VERIFY, [evidence.Evidence(ref)]
+    )
+    assert report.dispatch
+    assert report.preliminary
+
+
+def test_child_with_directly_attached_evidence_is_readable():
+    ref = "paperclip:CAM-10/documents/packet"
+    assert one(ref).readable == YES
+    report = evidence.check(checker(), evidence.VERIFY, [evidence.Evidence(ref)])
+    assert report.dispatch
+    assert not report.preliminary
+
+
+def test_cross_project_child_keeps_linked_document_limit():
+    child = {
+        "id": "child-other-project",
+        "identifier": "CAM-32",
+        "companyId": COMPANY,
+        "projectId": "project-2",
+        "parentId": "parent-id",
+        "assigneeAgentId": OWNER,
+        "ancestors": [{"id": "parent-id", "identifier": "CAM-1"}],
+    }
+    paperclip = FakePaperclip(
+        {
+            "/api/issues/CAM-10": {**TASK, "projectId": "project-1"},
+            "/api/issues/CAM-32": child,
+            "/api/issues/child-other-project/documents/packet": {
+                "key": "packet",
+                "createdByAgentId": OWNER,
+            },
+        }
+    )
+    check = checker(paperclip)
+    issue_row = check.row(evidence.Evidence("paperclip:CAM-32"))
+    document_row = check.row(evidence.Evidence("paperclip:CAM-32/documents/packet"))
+    assert issue_row.readable == NO
+    assert document_row.readable == UNKNOWN
+    assert "linked to CAM-10" in document_row.reason
+
+
 def test_an_unknown_key_scope_is_unknown_and_says_why():
     row = check_as(agent(managed=False), "paperclip:CAM-20/comments/c1")
     assert row.readable == UNKNOWN
