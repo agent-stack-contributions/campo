@@ -375,10 +375,10 @@ def test_every_primary_unavailable_routes_the_ticket_to_the_standby():
         "routing:CAM-1": "routed to standby id-standby"
     }
     assert desk.issues["issue-CAM-1"]["assigneeAgentId"] == "id-standby"
-    note = desk.comments["issue-CAM-1"][0]["body"]
+    note = desk.comments["issue-CAM-1"][-1]["body"]
     # The handoff writes the standard routing marker, so the next pass can move
     # the ticket again if the standby itself becomes unavailable.
-    assert "<!-- campo:routing:CAM-1:id-standby:1 -->" in note
+    assert "<!-- campo:routing:CAM-1:standby:1 -->" in note
     assert "no primary member is available" in note
 
 
@@ -414,8 +414,8 @@ def test_two_stalled_tickets_share_the_standby_without_ignoring_its_load():
         "routing:CAM-2": "routed to standby id-standby",
     }
     assert (
-        "<!-- campo:routing:CAM-2:id-standby:1 -->"
-        in (desk.comments["issue-CAM-2"][0]["body"])
+        "<!-- campo:routing:CAM-2:standby:1 -->"
+        in (desk.comments["issue-CAM-2"][-1]["body"])
     )
 
 

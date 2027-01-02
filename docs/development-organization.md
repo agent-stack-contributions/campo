@@ -75,7 +75,8 @@ identity:
   reassigned.
 - **Preserve identity and model provenance:** The router updates `assigneeAgentId`
   alone. It never mutates `campoModel` or sets `assigneeAdapterOverrides`, so each
-  teammate's track record remains clean and comparable.
+  teammate's track record remains clean and comparable. Durable intent and final markers
+  recover visible routing writes without an in-pass retry loop.
 - **Quota-aware availability and escalation:** Campo tracks cooldowns per `quota_group`
   (derived from each pooled model's credential or explicit `quota_group` setting) from
   failed Paperclip runs, and probes keyless local endpoints at `<base>/models` before

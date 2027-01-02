@@ -233,17 +233,59 @@ the flag.
 
 Each pass reads agents, heartbeat runs and open tickets, then handles every `todo`
 ticket that has one `pool:<name>` label (a `tier:<level>` label raises the required
-seniority). It writes `assigneeAgentId` and a comment carrying a
-`campo:routing:<ticket>:<identity>:<n>` marker that names the chosen member, the ranking
-and each skipped member with its reason.
+seniority). It records a `campo:routing-intent` comment with the target and previous
+agent IDs. It then updates `assigneeAgentId` and writes a
+`campo:routing:<ticket>:<identity>:<n>` comment with the ranking and skipped-member
+reasons. When stored markers are readable, a later pass reconciles a missing intent,
+PATCH, or final-comment response without repeating a stored write; an abort marker
+cancels an intent awaiting a completed PATCH.
 
-- No available member: one waiting comment, never retried. After `escalate_after_hours`
-  the ticket goes to the Lead once.
-- A ticket the router assigned moves again while in `todo` if its last marker names its
-  current assignee, no run of it has started (a provider-limit failure doesn't count),
-  and that member is now unavailable.
-- Campo leaves alone a ticket without a pool label, a direct assignment, or one
-  reassigned after the marker.
+If the process stops after the intent but before the PATCH, or a PATCH or abort write
+fails, a later pass reads Paperclip activity. When the intent's comment activity is
+present and no assignment decision follows it, Campo can finish the same intent or
+cancel it and route to an eligible member. A later transition involving the target is
+evidence of a landing or restoration, so Campo leaves the current assignment unchanged
+instead of retrying the assignment. Release and checkout rows count as assignment
+decisions too, even when their detail fields differ from an assignee PATCH.
+
+If the recorded previous owner still holds the ticket and is available again, Campo
+writes the abort marker and leaves the ticket. If a stored standby target has a primary
+member available again, Campo cancels that intent and ranks the pool afresh instead of
+replaying the handoff. If activity is missing, truncated, or inconclusive, Campo posts
+one `recovery-uncertain` comment and leaves the assignee unchanged for manual
+reconciliation. A person clears that report by inspecting the activity and writing the
+matching HTML comment marker:
+
+- When the PATCH didn't land:
+  `<!-- campo:routing-abort:<ticket>:<seq>:<target-agent-id> -->`
+- When the PATCH did land: `<!-- campo:routing:<ticket>:<identity>:<seq> -->`
+
+Notice that the sequence number and target appear in opposite order in those two
+markers. Assigning an owner alone doesn't resolve inconclusive evidence. A later human
+assignment, including a later assignment of the target after another owner, stays
+unchanged; Campo doesn't treat it as the router's PATCH.
+
+Live activity sample (agent key; no writes):
+
+- Assignee update: `action=issue.updated`; `details.changes.assigneeAgentId.from` and
+  `details.changes.assigneeAgentId.to`.
+- Intent comment: `action=issue.comment_added`; `details.commentId`.
+- Release: `action=issue.released`; `details.status` and `details._previous.status`.
+- Checkout: `action=issue.checked_out`; `details.agentId`.
+
+Paperclip has no expected-assignee precondition here, so a human change after the last
+fresh read can race the PATCH; the router preserves the resulting ambiguity instead of
+claiming atomicity.
+
+- No available member: one waiting comment, never retried. After `escalate_after_hours`,
+  the ticket goes to the Lead once. The Lead escalation PATCH/comment pair is outside
+  intent recovery. If the escalation comment write fails, the router can repeat the same
+  PATCH or leave the note missing.
+- A ticket the router assigned moves again while in `todo` if its last final marker
+  names its current identity (legacy agent-ID markers also work), no run of it has
+  started (a provider-limit failure doesn't count), and that member is now unavailable.
+- Campo leaves alone a ticket without a pool label, a direct assignment, a reassignment
+  after the marker, or a manual removal of the assignee after a final marker.
 - It never sets `assigneeAdapterOverrides` or changes a model or profile. Campo reports
   any router failure under `routing`, and pull-request delivery sync still runs.
 

@@ -9,7 +9,14 @@ would lose.
 If nobody is available, comment once and assign the ticket to the Lead after
 `escalate_after_hours`. Only the assignee and comments change, never profiles,
 models or adapter settings.
+
+A stored routing intent is retried only when Paperclip activity proves that no
+assignee transition followed it. If that evidence is unavailable or inconclusive,
+the router reports the uncertainty and leaves the assignment unchanged.
 """
+
+# The pass-local state machine is kept together to avoid a router/standby cycle.
+# pylint: disable=too-many-lines
 
 import re
 from collections.abc import Callable, Mapping
@@ -23,6 +30,7 @@ from control_plane import identity_score
 from control_plane.routing import (
     allowance,
     availability,
+    intents,
     notes,
     pauses,
     ready,
@@ -44,8 +52,8 @@ OPEN = "todo,in_progress"
 LISTED = "backlog,todo,in_progress"
 COUNTED = {"todo", "in_progress"}
 STARTED_STATUSES = {"queued", "running", "succeeded"}
-# `campo:routing:<issue>:<identity>:<seq>`, `campo:routing-wait:<issue>:<seq>`
-# and `campo:routing-escalate:<issue>:<seq>` are the only markers this writes.
+# Final, intent, abort, recovery-report, wait and escalation markers are the only
+# markers this writes. Intent and abort metadata live in `control_plane.routing.intents`.
 ROUTED = re.compile(r"<!-- campo:routing:([^:\s]+):([a-z0-9-]+):(\d+) -->")
 
 
@@ -233,7 +241,8 @@ def pick(  # noqa: PLR0913 -- one ticket's selector inputs
                 "seniority": agent["metadata"][SENIORITY],
                 "open": facts.open.get(str(agent["id"]), 0),
                 "last_routed": facts.context.routed.get(str(agent["id"]))
-                or last.get(identity_of(agent)),
+                or last.get(identity_of(agent))
+                or last.get(str(agent["id"])),
             }
             for agent in rows
         ],
@@ -276,7 +285,17 @@ def stalled(  # noqa: PLR0913 -- the pass's shared inputs plus the verdict
     cap = routing["pools"][pool]["max_open"]
     if stand is not None and standby.can_take(stand, result.get("tier"), facts, cap):
         return standby.handoff(
-            api, issue, result, facts, stand, assignee, seq, now, comment
+            api,
+            issue,
+            result,
+            facts,
+            stand,
+            assignee,
+            seq,
+            now,
+            comment,
+            write_intent=intents.write_intent,
+            patch_assignment=intents.patch_assignment,
         )
     if any(
         item["status"] == "over_max_open"
@@ -300,7 +319,112 @@ def _pool_if_eligible(issue: dict[str, Any], facts: Facts) -> str:
     return pool
 
 
-def route_issue(  # noqa: C901, PLR0913 -- ownership plus the pass's shared inputs
+def mark_matches_owner(mark: tuple[str, int, str], owner: Mapping[str, Any]) -> bool:
+    """Accept current identity markers and legacy agent-ID markers."""
+    return mark[0] in {identity_of(owner), str(owner["id"])}
+
+
+def fresh_actionable(fresh: Mapping[str, Any], assignee: str) -> bool:
+    """Whether a fresh issue still matches the assignment being attempted."""
+    return (
+        fresh.get("status") == "todo"
+        and not fresh.get("assigneeUserId")
+        and str(fresh.get("assigneeAgentId") or "") == assignee
+        and not ready.blockers(fresh)
+    )
+
+
+def target_can_take(
+    issue: Mapping[str, Any],
+    pool: str,
+    routing: Mapping[str, Any],
+    facts: Facts,
+    target: str,
+) -> bool:
+    """Whether an recorded target is still eligible to receive the ticket."""
+    owner = facts.by_id.get(target)
+    if owner is None or target in facts.unavailable or started(issue, facts):
+        return False
+    if target not in {str(a["id"]) for a in facts.members[pool]}:
+        return False
+    seniority = str((owner.get("metadata") or {}).get(SENIORITY) or "")
+    tiers = [n[len(TIER) :] for n in names(issue) if n.startswith(TIER)]
+    tier = max(tiers, key=lambda t: selector.SENIORITY_RANK.get(t, 0), default=None)
+    if tier is not None and selector.SENIORITY_RANK.get(seniority, 0) < (
+        selector.SENIORITY_RANK.get(tier, 0)
+    ):
+        return False
+    cap = routing["pools"][pool]["max_open"].get(seniority)
+    return cap is None or facts.open.get(target, 0) < cap
+
+
+def report_uncertain(
+    api: Call,
+    issue: Mapping[str, Any],
+    pool: str,
+    pending: intents.Intent,
+    comments: list[dict[str, Any]],
+) -> str:
+    """Report an unresolved intent without changing its assignment."""
+    ident = issue.get("identifier") or issue["id"]
+    # The target may have left the roster; its stable agent ID is still useful
+    # in the report when no identity can be resolved.
+    selected = pending.target
+    marker = intents.uncertain_marker(ident, pending.seq, pending.target)
+    if has(comments, marker) is None:
+        comment(
+            api,
+            str(issue["id"]),
+            intents.uncertain_note(pool, selected),
+            marker,
+        )
+    return "recovery-uncertain"
+
+
+def abort_intent(
+    api: Call,
+    issue: Mapping[str, Any],
+    pool: str,
+    pending: intents.Intent,
+    comments: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Cancel an unapplied intent once and return the refreshed comments."""
+    ident = issue.get("identifier") or issue["id"]
+    abort = intents.abort_marker(ident, pending.seq, pending.target)
+    if has(comments, abort) is None:
+        comment(
+            api,
+            str(issue["id"]),
+            f"Pool {pool}: routing intent abandoned; issue activity "
+            "shows that the assignee PATCH was not applied.",
+            abort,
+        )
+    return api(f"/api/issues/{issue['id']}/comments") or []
+
+
+def record_assignment(facts: Facts, previous: str, chosen: str, now: datetime) -> None:
+    """Update this pass's load ledger after a confirmed assignee PATCH."""
+    facts.open[chosen] = facts.open.get(chosen, 0) + 1
+    if previous:
+        facts.open[previous] = max(facts.open.get(previous, 1) - 1, 0)
+    facts.context.routed[chosen] = now.isoformat()
+
+
+def routed_action(
+    routing: Mapping[str, Any],
+    pool: str,
+    facts: Facts,
+    chosen: str,
+    selected: str,
+) -> str:
+    """Format primary and standby recovery results like ordinary routing."""
+    owner = facts.by_id[chosen]
+    if standby.is_standby(owner, standby.model(routing, pool)):
+        return f"routed to standby {chosen}"
+    return f"routed to {selected}"
+
+
+def route_issue(  # noqa: C901, PLR0912, PLR0913, PLR0915 -- routing state machine
     api: Call,
     place: Place,
     routing: Mapping[str, Any],
@@ -308,7 +432,16 @@ def route_issue(  # noqa: C901, PLR0913 -- ownership plus the pass's shared inpu
     issue: dict[str, Any],
     now: datetime,
 ) -> str:
-    """The action taken for one pooled ticket."""
+    """The action taken for one pooled ticket.
+
+    The intent comment is durable before the assignee PATCH. A final routing
+    marker is written after that PATCH. If the recorded target is current, a
+    later pass only finishes the missing final comment. If the previous owner
+    (or an empty assignee) is current, Paperclip activity must prove that no
+    assignee transition followed the intent before that intent can be retried.
+    Otherwise the router leaves the assignment alone or posts one explicit
+    uncertain-recovery report.
+    """
     pool = _pool_if_eligible(issue, facts)
     if pool.startswith(":"):
         return pool[1:]
@@ -318,57 +451,168 @@ def route_issue(  # noqa: C901, PLR0913 -- ownership plus the pass's shared inpu
     assignee = str(issue.get("assigneeAgentId") or "")
     comments = api(f"/api/issues/{issue['id']}/comments") or []
     marks = routing_marks(comments)
-    if assignee:
-        owner = facts.by_id.get(assignee)
-        if not marks or owner is None or marks[-1][0] != identity_of(owner):
+    ident = issue.get("identifier") or issue["id"]
+    pending = intents.pending(comments, marks, ident)
+    chosen: str | None = None
+    selected: str | None = None
+    result: Mapping[str, Any] | None = None
+    by_identity: dict[str, str] = {}
+    reuse_intent = False
+    recovering = False
+
+    if pending is not None:
+        fresh = api(f"/api/issues/{issue['id']}") or {}
+        if (
+            not isinstance(fresh, dict)
+            or not fresh
+            or fresh.get("status") != "todo"
+            or fresh.get("assigneeUserId")
+        ):
             return "left-alone"
-        if assignee not in facts.unavailable or started(issue, facts):
+        fresh_ownership = ownership_guard.action(
+            api, routing, fresh, pool, refresh=False
+        )
+        if fresh_ownership:
+            return fresh_ownership
+        issue = fresh
+        assignee = str(issue.get("assigneeAgentId") or "")
+        if assignee == pending.target:
+            # The PATCH may have landed even though its response was lost. Only
+            # the final comment is missing; never PATCH the same target again.
+            owner = facts.by_id.get(assignee)
+            if owner is None or not fresh_actionable(fresh, assignee):
+                return "left-alone"
+            evidence = intents.patch_evidence(api, issue, pending, comments)
+            if evidence == intents.UNKNOWN:
+                return report_uncertain(api, issue, pool, pending, comments)
+            if evidence != intents.APPLIED:
+                # A later person choice must not be finished as the router's
+                # own assignment, even when the current owner is the target.
+                return "left-alone"
+            selected = identity_of(owner)
+            marker = f"campo:routing:{ident}:{selected}:{pending.seq}"
+            if has(comments, marker) is None:
+                comment(
+                    api,
+                    issue["id"],
+                    intents.recovered_note(pool, selected),
+                    marker,
+                )
+            comments = api(f"/api/issues/{issue['id']}/comments") or []
+            marks = routing_marks(comments)
+            pending = None
+        else:
+            evidence = intents.patch_evidence(api, issue, pending, comments)
+            if evidence in {intents.APPLIED, intents.CHANGED}:
+                # A later assignment, restoration, or unassignment is a manual
+                # decision. In particular, never mistake it for a failed PATCH.
+                return "left-alone"
+            if evidence == intents.UNKNOWN:
+                if assignee in {pending.previous, ""}:
+                    return report_uncertain(api, issue, pool, pending, comments)
+                return "left-alone"
+            # Activity shows that no assignee transition followed the intent.
+            # It is now safe to finish that intent, or cancel it and select a
+            # currently eligible member when the original target cannot take.
+            if started(issue, facts):
+                return "left-alone"
+            recovering = True
+            if (
+                pending.previous
+                and assignee == pending.previous
+                and pending.previous in facts.by_id
+                and pending.previous not in facts.unavailable
+            ):
+                # The previous owner is available again.  Replaying an old
+                # reroute would move the ticket away from someone who can work.
+                abort_intent(api, issue, pool, pending, comments)
+                return "left-alone"
+
+            target_owner = facts.by_id.get(pending.target, {})
+            reselect_standby = standby.is_standby(
+                target_owner, standby.model(routing, pool)
+            )
+            fresh_result = (
+                pick(issue, pool, routing, facts, marks, now)[0]
+                if reselect_standby
+                else None
+            )
+            if fresh_result is not None and fresh_result["selected"] is not None:
+                # A primary is available again.  Cancel the standby intent and
+                # rank the pool afresh instead of replaying the old handoff.
+                comments = abort_intent(api, issue, pool, pending, comments)
+                marks = routing_marks(comments)
+                pending = None
+            elif target_can_take(issue, pool, routing, facts, pending.target):
+                chosen = pending.target
+                selected = identity_of(facts.by_id[chosen])
+                reuse_intent = True
+            else:
+                comments = abort_intent(api, issue, pool, pending, comments)
+                marks = routing_marks(comments)
+                pending = None
+
+    if chosen is None and not recovering:
+        if assignee:
+            owner = facts.by_id.get(assignee)
+            if not marks or owner is None or not mark_matches_owner(marks[-1], owner):
+                return "left-alone"
+            if assignee not in facts.unavailable or started(issue, facts):
+                return "left-alone"
+        elif marks:
+            # A final routing marker plus no assignee is a manual unassignment.
             return "left-alone"
+
     waiting_on = ready.blockers(issue)
     if waiting_on:
         return f"blocked by {', '.join(waiting_on)}"
-    result, by_identity = pick(issue, pool, routing, facts, marks, now)
-    seq = len(marks) + 1
-    ident = issue.get("identifier") or issue["id"]
-    if result["selected"] is None:
-        return stalled(
-            api,
-            place,
-            routing,
-            facts,
-            issue,
-            result,
-            by_identity,
-            pool,
-            assignee,
-            seq,
-            now,
-        )
-    chosen = by_identity[result["selected"]]
+    if chosen is None:
+        result, by_identity = pick(issue, pool, routing, facts, marks, now)
+        seq = intents.next_seq(comments, marks)
+        if result["selected"] is None:
+            return stalled(
+                api,
+                place,
+                routing,
+                facts,
+                issue,
+                result,
+                by_identity,
+                pool,
+                assignee,
+                seq,
+                now,
+            )
+        chosen = by_identity[result["selected"]]
+        selected = result["selected"]
+    else:
+        seq = pending.seq if pending is not None else intents.next_seq(comments, marks)
+    if chosen is None or selected is None:
+        return "left-alone"
+
     fresh = api(f"/api/issues/{issue['id']}") or {}
-    # Re-check after selection: another team may have claimed the initiative
-    # while this pass was ranking candidates.
     fresh_ownership = ownership_guard.action(api, routing, fresh, pool, refresh=False)
     if fresh_ownership:
         return fresh_ownership
-    if (
-        fresh.get("status") != "todo"
-        or str(fresh.get("assigneeAgentId") or "") != assignee
-        or ready.blockers(fresh)
-    ):
+    if not fresh_actionable(fresh, assignee):
         return "left-alone"
-    api(f"/api/issues/{issue['id']}", {"assigneeAgentId": chosen}, "PATCH")
-    facts.open[chosen] = facts.open.get(chosen, 0) + 1
-    if assignee:
-        facts.open[assignee] = max(facts.open.get(assignee, 1) - 1, 0)
-    facts.context.routed[chosen] = now.isoformat()
+
+    if not reuse_intent:
+        intents.write_intent(api, issue, pool, ident, seq, chosen, selected, assignee)
+    intents.patch_assignment(api, issue, pool, ident, chosen, selected, seq)
+    record_assignment(facts, assignee, chosen, now)
+    final_body = (
+        notes.explanation(result, facts, by_identity, assignee)
+        if result is not None
+        else intents.recovered_note(pool, selected)
+    )
     comment(
         api,
         issue["id"],
-        notes.explanation(result, facts, by_identity, assignee),
-        f"campo:routing:{ident}:{result['selected']}:{seq}",
+        final_body,
+        f"campo:routing:{ident}:{selected}:{seq}",
     )
-    return f"routed to {result['selected']}"
+    return routed_action(routing, pool, facts, chosen, selected)
 
 
 def wait(  # noqa: PLR0913 -- the same inputs as route_issue plus the verdict
@@ -432,9 +676,11 @@ def run(  # noqa: PLR0913 -- routing, score, and credential inputs
     """One routing pass. Maps `routing:<issue>` to the action taken.
 
     A failure on one ticket is reported under its key and does not stop the
-    others, whatever the error. If the PATCH lands and its marker comment
-    then fails, the ticket stays assigned without a marker and is never
-    re-routed; the failure shows here. A disabled or absent routing block does nothing at all.
+    others, whatever the error. Intent and final markers are reconciled on a
+    later pass without an in-pass retry loop. A disabled or absent routing
+    block does nothing at all. The `wait()` Lead PATCH/escalation-comment pair
+    is unchanged: a lost escalation comment can repeat the same Lead PATCH or
+    leave only the note missing.
     """
     if not routing or not routing.get("enabled"):
         return {}
