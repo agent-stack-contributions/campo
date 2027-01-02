@@ -10,6 +10,7 @@ import urllib.request
 from typing import Any
 
 from control_plane.common.constants import CheckResult
+from control_plane.host import readonly_mounts
 from control_plane.host.cli_output import print_doctor, print_plan
 from control_plane.host.cli_parser import build_parser
 from control_plane.host.config import HostConfig, load
@@ -115,7 +116,7 @@ def _probe_zulip_server(config: HostConfig) -> tuple[str, tuple[bool, str]]:
 
 def run_doctor(config: HostConfig) -> list[CheckResult]:
     """Check Docker, Paperclip, each Hermes identity, and optional Git provider auth."""
-    results: list[CheckResult] = []
+    results = readonly_mounts.doctor(config)
     docker_bin = shutil.which("docker")
     results.append(
         CheckResult(
@@ -243,6 +244,7 @@ def run_doctor(config: HostConfig) -> list[CheckResult]:
 def _plan_payload(config: HostConfig) -> dict[str, Any]:
     images = pinned_images()
     return {
+        **readonly_mounts.plan(config),
         **({"warnings": warnings} if (warnings := agent_warnings(config)) else {}),
         "name": config.name,
         "state_dir": str(config.state_dir),
@@ -424,6 +426,10 @@ def main(argv: list[str] | None = None) -> None:
         print_plan(_plan_payload(config), as_json=as_json)
         return
     if args.action == "apply":
+        try:
+            config = readonly_mounts.checked_config(config)
+        except ValueError as exc:
+            parser.exit(2, f"campo host: {exc}\n")
         for warning in agent_warnings(config):
             print(f"WARNING: {warning}", file=sys.stderr)
         # Rendering never stops services or removes a disabled feedback unit. A

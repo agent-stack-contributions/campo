@@ -10,11 +10,23 @@ from control_plane.common.constants import CheckResult
 
 
 def print_plan(payload: dict[str, Any], *, as_json: bool) -> None:
+    _show_plan(payload, as_json=as_json)
+    if any(not entry["ok"] for entry in payload.get("readonly_mounts", [])):
+        raise SystemExit(1)
+
+
+def _show_host(payload: dict[str, Any]) -> None:
+    print(f"Host: {payload['name']} ({payload['state_dir']})")
+    for mount in payload.get("readonly_mounts", []):
+        print(mount["detail"])
+
+
+def _show_plan(payload: dict[str, Any], *, as_json: bool) -> None:
     """Print `campo host plan` output in JSON or plain-text format."""
     if as_json:
         print(json.dumps(payload, indent=2, sort_keys=True))
         return
-    print(f"Host: {payload['name']} ({payload['state_dir']})")
+    _show_host(payload)
     pc = payload["paperclip"]
     print(f"Paperclip: {pc['public_url']} (port {pc['port']}, image {pc['image']})")
     hm = payload["hermes"]

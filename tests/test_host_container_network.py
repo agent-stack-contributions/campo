@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 import yaml
 
-from control_plane.host import cli, config, render
+from control_plane.host import cli, config, container_ids, render
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -155,10 +155,10 @@ def test_profile_host_ids_never_emits_root_or_out_of_range(
     missing = tmp_path / "absent"
     monkeypatch.setattr(os, "getuid", lambda: 0)
     monkeypatch.setattr(os, "getgid", lambda: 0)
-    assert render._profile_host_ids(missing) is None  # pylint: disable=protected-access
+    assert container_ids.profile_host_ids(missing) is None
     monkeypatch.setattr(os, "getuid", lambda: 1000)
     monkeypatch.setattr(os, "getgid", lambda: 1000)
-    assert render._profile_host_ids(missing) == (1000, 1000)  # pylint: disable=protected-access
+    assert container_ids.profile_host_ids(missing) == (1000, 1000)
     monkeypatch.setattr(os, "getuid", lambda: 70000)
     monkeypatch.setattr(os, "getgid", lambda: 1000)
-    assert render._profile_host_ids(missing) is None  # pylint: disable=protected-access
+    assert container_ids.profile_host_ids(missing) is None

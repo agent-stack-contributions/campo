@@ -11,6 +11,7 @@ from control_plane.catalog.pins import REPO_ROOT
 from control_plane.catalog.pins import pinned_images as pinned_images
 from control_plane.common.constants import xdg_config_dir
 from control_plane.common.yaml_io import write_private_once
+from control_plane.host import container_ids
 from control_plane.host.config import HermesProfile, HostConfig
 from control_plane.host.delivery import render_delivery_assets
 from control_plane.host.discussions.config import (
@@ -68,27 +69,6 @@ CONTAINER_SKILLS_DIR = "/opt/campo-skills"
 # browser checks before lowering these defaults.
 CONTAINER_MEM_LIMIT = "1536m"
 CONTAINER_PIDS_LIMIT = 512
-# Linux container user-ID mapping excludes UID/GID 0 (never drop into root inside
-# Hermes) and stops at 65534 (`nobody` / common subuid ceiling). If the host
-# operator's ID falls outside 1..65534, `_profile_host_ids` returns None so
-# Compose omits HERMES_UID/HERMES_GID; operators on high-UID directory accounts
-# must verify bind-mount ownership to avoid locking out profile state files.
-MIN_CONTAINER_ID = 1
-MAX_CONTAINER_ID = 65534
-
-
-def _profile_host_ids(profile_dir: Path) -> tuple[int, int] | None:
-    if profile_dir.exists():
-        info = profile_dir.stat()
-        uid, gid = info.st_uid, info.st_gid
-    else:
-        uid, gid = os.getuid(), os.getgid()
-    if (
-        MIN_CONTAINER_ID <= uid <= MAX_CONTAINER_ID
-        and MIN_CONTAINER_ID <= gid <= MAX_CONTAINER_ID
-    ):
-        return uid, gid
-    return None
 
 
 def host_network_name(host_name: str) -> str:
@@ -278,7 +258,7 @@ def hermes_container_compose(
         env.update(profile_paperclip_env(config.paperclip, profile.paperclip))
         env.update(_zulip_env_map(config, profile))
         env.update(_git_identity_env(profile))
-        host_ids = _profile_host_ids(profile_dir)
+        host_ids = container_ids.profile_host_ids(profile_dir)
         if host_ids is not None:
             # hermes-managed's stage2-hook.sh defaults to UID/GID 10000:10000 and
             # chowns the bind-mounted 0700 profile directory and gateway.env on start,
@@ -296,7 +276,10 @@ def hermes_container_compose(
             "networks": ["campo_host"],
             "environment": env,
             "extra_hosts": ["host.docker.internal:host-gateway"],
-            "volumes": volumes,
+            "volumes": [
+                *volumes,
+                *(mount.volume() for mount in profile.readonly_mounts),
+            ],
             "env_file": [str(profile_dir / "gateway.env")],
             "mem_limit": CONTAINER_MEM_LIMIT,
             "pids_limit": CONTAINER_PIDS_LIMIT,
