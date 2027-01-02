@@ -139,6 +139,55 @@ systemctl --user list-timers campo-prune-dumps.timer
 
 Stop future runs with `systemctl --user stop campo-prune-dumps.timer`.
 
+### Preview unreferenced tool results
+
+Add this block under a `hermes.profiles` entry to opt in. Omit it to skip that profile.
+These are the defaults for `archive_retention: {}`:
+
+```yaml
+archive_retention:
+  min_age_hours: 24
+  max_deletions: 1000
+  timeout_seconds: 60
+```
+
+Run the first command to preview the counts. Use `--apply` to delete eligible files. You
+can't undo deletion. If you reset a profile, restore `state.db` before you use
+`--apply`. An empty database leaves every old archive eligible for deletion. Hermes
+scans message `content` and `api_content`, not tool arguments. The command keeps
+sessions and any archive whose path matches the start of a reference in those fields.
+This can keep extra files when one path is a prefix of another.
+
+```sh
+./campo host prune-archives ~/campo-host.yml --duplicates
+./campo host prune-archives ~/campo-host.yml --apply
+```
+
+The host sends a standalone script to the profile interpreter. Host mode needs the
+pinned Hermes `mint_launcher` shell script or an absolute Python shebang on
+`hermes.executable`. The host skips other wrappers. Container mode needs a running
+Compose service and uses `docker exec` with the profile owner and `/opt/data`. The scan
+stays in the profile home. It skips nested `profiles/` homes and hire-slot volumes. The
+script refuses linked directories and unexpected owners. It lists `cache/pruned` and
+`cache/spillover` before asking Hermes for references. If any file is old enough, it
+checks the integrity of `state.db` and probes for a writer lock. A missing, busy or
+unreadable database or failed scan prevents deletion.
+
+Read the per-profile file and byte counts, including `kept.would_remove` in preview.
+Each shared file counts once and stays on disk. Use `--duplicates` to hash files. For
+each set of identical files, duplicate bytes exclude one original. Referenced duplicate
+bytes count extra referenced copies beyond the first referenced copy. Hashing stops at
+75% of the profile time budget to leave time for deletion. Treat partial results as
+incomplete. When nothing is old enough, referenced bytes are unknown because no
+reference scan runs.
+
+Use positive integers. The 24-hour floor protects pending commits. Each run removes the
+oldest eligible files first, up to the per-profile deletion cap. The worker timeout is
+at most 3600 seconds to bound unattended runs. If a run stops during deletion, preview
+again: the next run starts from what remains. To schedule daily after review, use the
+user timer above with `prune-archives` in place of `prune-dumps` in both the unit name
+and command.
+
 ## Choosing a Hermes runtime
 
 Set `hermes.runtime` in your host YAML to pick how Hermes runs:

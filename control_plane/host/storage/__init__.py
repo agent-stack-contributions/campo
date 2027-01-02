@@ -22,6 +22,7 @@ _SCRATCH = Path("cache/scratch")
 _PURPOSES = (
     "dumps",
     "scratch",
+    "archives",
     "caches",
     "checkouts",
     "sessions/state",
@@ -36,6 +37,8 @@ def _purpose(path: Path) -> str:
     if path.is_relative_to(_SCRATCH):
         return "scratch"
     top = path.parts[0]
+    if path.parts[:2] in (("cache", "spillover"), ("cache", "pruned")):
+        return "archives"
     if top in ("cache", ".cache"):
         return "caches"
     if top in ("checkouts", "workspaces", "repos"):
