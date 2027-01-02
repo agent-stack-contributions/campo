@@ -43,6 +43,7 @@ from control_plane.host.feedback.bridge import doctor_feedback as _doctor_feedba
 from control_plane.host.feedback.reachability import doctor_feedback_reachability
 from control_plane.host.forgejo_auth import agent_warnings
 from control_plane.host.git_auth import doctor_container_git_auth
+from control_plane.host.git_ca import doctor_git_ca
 from control_plane.host.hiring import doctor_hiring
 from control_plane.host.internal_tls import (
     INTERNAL_TLS_PROXY_HOST,
@@ -190,6 +191,7 @@ def run_doctor(config: HostConfig) -> list[CheckResult]:
         results.extend(doctor_feedback_reachability(config))
     results.extend(doctor_delivery_token(config))
     results.extend(doctor_container_git_auth(config))
+    results.extend(doctor_git_ca(config))
     if config.delivery.enabled:
         if config.delivery.env_file is not None:
             env_ok = config.delivery.env_file.is_file()

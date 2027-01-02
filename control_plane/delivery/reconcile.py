@@ -372,6 +372,7 @@ def main() -> None:
     parser.add_argument(
         "--git-provider", choices=supported_providers(), default="forgejo"
     )
+    parser.add_argument("--git-ca-file")
     parser.add_argument("--git-url", help="Git host API origin")
     parser.add_argument(
         "--git-token-file",
@@ -430,9 +431,19 @@ def main() -> None:
         ),
     )
     # Tokens come from a file or the environment so they never appear on a command line.
-    provider = provider_from_cli(
-        args.git_provider, args.git_url, token_file=args.git_token_file
-    )
+    if args.git_ca_file:
+        provider = provider_from_cli(
+            args.git_provider,
+            args.git_url,
+            token_file=args.git_token_file,
+            cafile=args.git_ca_file,
+        )
+    else:
+        provider = provider_from_cli(
+            args.git_provider,
+            args.git_url,
+            token_file=args.git_token_file,
+        )
     paperclip = paperclip_from_env()
     hold.exit_if_held(paperclip)
     # Load ownership before route_phase so delivery routes respect team remits.

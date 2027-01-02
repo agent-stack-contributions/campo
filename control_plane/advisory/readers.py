@@ -113,12 +113,21 @@ def live_readers(settings: "LiveSettings") -> Readers:
     paperclip = PaperclipClient(
         settings.paperclip_url, settings.paperclip_token, timeout=60
     )
-    provider = create_provider(
-        settings.git_provider,
-        settings.git_url,
-        settings.git_token,
-        timeout=60,
-    )
+    if settings.git_ca_file:
+        provider = create_provider(
+            settings.git_provider,
+            settings.git_url,
+            settings.git_token,
+            cafile=settings.git_ca_file,
+            timeout=60,
+        )
+    else:
+        provider = create_provider(
+            settings.git_provider,
+            settings.git_url,
+            settings.git_token,
+            timeout=60,
+        )
     base = f"/api/companies/{settings.company_id}"
     owner, name = settings.repo.split("/", 1)
     # Page each status separately so a 500+ issue sandbox never
@@ -205,7 +214,7 @@ def with_check_name(readers: Readers, name: str) -> Readers:
 
 
 @dataclass(frozen=True)
-class LiveSettings:
+class LiveSettings:  # pylint: disable=too-many-instance-attributes
     """Connection settings for a live read; carries tokens but never logs them."""
 
     paperclip_url: str
@@ -215,3 +224,4 @@ class LiveSettings:
     git_url: str
     git_token: str
     git_provider: str = "forgejo"
+    git_ca_file: str | None = None

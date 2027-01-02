@@ -238,6 +238,8 @@ def test_delivery_targets_main_loads_rendered_json_and_forwards_flags(
                 "company-1",
                 "--sla-hours",
                 "12",
+                "--git-ca-file",
+                str(tmp_path / "bundle.pem"),
                 "--git-token-file",
                 str(token_file),
                 "--routing",
@@ -247,6 +249,7 @@ def test_delivery_targets_main_loads_rendered_json_and_forwards_flags(
     assert excinfo.value.code == 1
     assert len(commands) == 2
     for cmd in commands:
+        assert cmd[cmd.index("--git-ca-file") + 1] == str(tmp_path / "bundle.pem")
         assert "--git-token-file" in cmd
         assert str(token_file) in cmd
         assert "--routing" in cmd

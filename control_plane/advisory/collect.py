@@ -380,6 +380,7 @@ def _live_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--git-provider", choices=supported_providers(), default="forgejo"
     )
+    parser.add_argument("--git-ca-file")
     parser.add_argument("--git-url", help="Git host API origin")
     parser.add_argument("--company-id", required=True)
     parser.add_argument("--repository", default=DEFAULT_REPO)
@@ -466,6 +467,7 @@ def main(argv: list[str] | None = None) -> None:
             git_url,
             git_token,
             git_provider=args.git_provider,
+            git_ca_file=args.git_ca_file,
         )
         bundles = collect_bundles(
             with_check_name(live_readers(settings), args.check_name),
@@ -488,11 +490,10 @@ def main(argv: list[str] | None = None) -> None:
     if args.publish_scores is not None:
         _publish_scores(args.publish_scores, bundles, as_of)
     scorecard = aggregate(bundles, as_of=as_of)
-    print(
-        json.dumps(scorecard, indent=2, sort_keys=True, allow_nan=False)
-        if args.format == "json"
-        else render_table(scorecard)
-    )
+    if args.format == "json":
+        print(json.dumps(scorecard, indent=2, sort_keys=True, allow_nan=False))
+    else:
+        print(render_table(scorecard))
 
 
 if __name__ == "__main__":  # pragma: no cover

@@ -42,6 +42,7 @@ class RunOptions:
     sla_hours: float = 24.0
     git_token_file: Path | None = None
     routing_file: Path | None = None
+    git_ca_file: str | None = None
 
 
 def _single_line_text(value: Any, label: str) -> str:
@@ -147,6 +148,8 @@ def build_reconcile_argv(target: DeliveryTarget, opts: RunOptions) -> list[str]:
         "--sla-hours",
         str(opts.sla_hours),
     ]
+    if opts.git_ca_file:
+        argv.extend(["--git-ca-file", opts.git_ca_file])
     if opts.git_token_file is not None:
         argv.extend(["--git-token-file", str(opts.git_token_file)])
     if target.lead:
@@ -224,6 +227,7 @@ def main(argv: list[str] | None = None) -> None:
     )
     parser.add_argument("--targets-json", type=Path, required=True)
     parser.add_argument("--git-provider", required=True)
+    parser.add_argument("--git-ca-file")
     parser.add_argument("--git-url", required=True)
     parser.add_argument("--company-id", required=True)
     parser.add_argument("--sla-hours", type=float, default=24.0)
@@ -237,6 +241,7 @@ def main(argv: list[str] | None = None) -> None:
         company_id=args.company_id,
         sla_hours=args.sla_hours,
         git_token_file=args.git_token_file,
+        git_ca_file=args.git_ca_file,
         routing_file=args.routing,
     )
     code = run_targets(targets, opts)

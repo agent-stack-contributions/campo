@@ -22,6 +22,7 @@ from control_plane.host.git_auth import (
     apply_container_git_auth,
     ensure_auth_scripts_if_needed,
 )
+from control_plane.host.git_ca import apply_container_ca, render_bundle
 from control_plane.host.hermes_units import (
     git_identity_env as _git_identity_env,
 )
@@ -322,6 +323,7 @@ def hermes_container_compose(
         }
         if profile.env_file is not None:
             svc["env_file"].append(str(profile.env_file))
+        apply_container_ca(config, profile, svc)
         services[f"hermes-{profile.id}"] = svc
     return {
         "services": services,
@@ -367,6 +369,7 @@ def render_all(
     repo_root: Path = REPO_ROOT,
 ) -> dict[str, Any]:
     """Materialize Compose files, 0600 secret files, Hermes profiles, and units."""
+    render_bundle(config)
     images = pinned_images(repo_root)
     config.state_dir.mkdir(parents=True, exist_ok=True)
     os.chmod(config.state_dir, 0o700)

@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from control_plane.host.git_ca import validate_ca
+
 GIT_PROVIDER_KINDS = ("none", "github", "forgejo")
 
 
@@ -45,6 +47,7 @@ class GitProviderConfig:
     token_env: str | None = None
     token_file: Path | None = None
     agent_token_file: Path | None = None
+    ca_file: Path | None = None
 
 
 def parse_git_provider(raw: Any, base_dir: Path) -> GitProviderConfig:
@@ -52,7 +55,15 @@ def parse_git_provider(raw: Any, base_dir: Path) -> GitProviderConfig:
         return GitProviderConfig()
     data = _mapping(
         raw,
-        {"kind", "url", "repository", "token_env", "token_file", "agent_token_file"},
+        {
+            "kind",
+            "url",
+            "repository",
+            "token_env",
+            "token_file",
+            "agent_token_file",
+            "ca_file",
+        },
         "git_provider",
     )
     kind = data.get("kind", "none")
@@ -86,6 +97,7 @@ def parse_git_provider(raw: Any, base_dir: Path) -> GitProviderConfig:
         )
     return GitProviderConfig(
         agent_token_file=agent,
+        ca_file=validate_ca(_opt_path(data, "ca_file", base_dir, "git_provider"), url),
         kind=kind,
         url=url,
         repository=repo,

@@ -248,6 +248,8 @@ def test_scorecard_main_runs_collect_with_temp_bundles_and_publishes_all_outputs
             "team-vm",
             "--public-paperclip-url",
             "https://paperclip.example.com",
+            "--git-ca-file",
+            str(tmp_path / "bundle.pem"),
             "--git-token-file",
             str(token_file),
         ]
@@ -391,7 +393,12 @@ def test_refresh_scorecard_args_accepted_by_advisory_collect(
             ]
         },
     )
-    monkeypatch.setattr(collect, "live_readers", lambda _settings: fake_readers)
+
+    def checked_readers(settings):
+        assert settings.git_ca_file == str(tmp_path / "bundle.pem")
+        return fake_readers
+
+    monkeypatch.setattr(collect, "live_readers", checked_readers)
 
     def run_in_process(cmd: list[str], check: bool = False) -> None:
         assert check is True
@@ -417,6 +424,8 @@ def test_refresh_scorecard_args_accepted_by_advisory_collect(
             "team-vm",
             "--public-paperclip-url",
             "https://paperclip.example.com",
+            "--git-ca-file",
+            str(tmp_path / "bundle.pem"),
             "--git-token-file",
             str(token_file),
         ]

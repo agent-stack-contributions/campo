@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 from control_plane.chat.zulip import apply_zulip_config
 from control_plane.host.feedback.config import feedback_mcp_entry
+from control_plane.host.git_ca import bundle_path
 from control_plane.host.mcp import render_mcp_servers
 from control_plane.host.paperclip_tools import (
     PaperclipConfig,
@@ -111,6 +112,8 @@ def hermes_systemd_unit(
         profile_paperclip_env(config.paperclip, profile.paperclip).items()
     )
     environment.extend(zulip_env.items())
+    if profile.git_access and config.git_provider.ca_file:
+        environment.append(("GIT_SSL_CAINFO", str(bundle_path(config))))
     environment.extend(git_identity_env(profile).items())
     env_files = [str(gateway_env)]
     if profile.env_file is not None:
