@@ -15,7 +15,7 @@ from control_plane.host.forgejo_auth import (
     MOUNT,
     agent_warnings,
     check_permissions,
-    write_askpass,
+    write_credential_helper,
 )
 
 if TYPE_CHECKING:
@@ -41,39 +41,73 @@ def _github_host(git_url: str) -> str:
     return host
 
 
-def _askpass_script(git_host: str, token_path: str) -> str:
-    quoted_host = shlex.quote(git_host.lower())
+def _credential_helper_script(git_host: str, token_path: str) -> str:
+    allowed = git_host.lower()
+    if allowed.endswith(":443"):
+        allowed = allowed[:-4]
+    quoted_host = shlex.quote(allowed)
     quoted_token = shlex.quote(token_path)
     return f"""#!/bin/sh
 set -eu
-prompt=${{1:-}}
+if [ "${{1:-}}" != "get" ]; then
+    exit 0
+fi
 allowed_host={quoted_host}
 token_file={quoted_token}
-first_quoted=$(printf '%s' "$prompt" | sed -nE "s/^[^']*'([^']+)'.*/\\1/p")
-case "$first_quoted" in
-    https://*) ;;
-    *)
-        printf 'campo-git-askpass: refusing credentials for non-HTTPS or unquoted prompt\\n' >&2
-        exit 1
-        ;;
+protocol=""
+host=""
+while IFS='=' read -r key val; do
+    val=$(printf '%s' "$val" | tr -d '\\r')
+    if [ -z "$key" ] && [ -z "$val" ]; then
+        break
+    fi
+    case "$key" in
+        protocol) protocol=$(printf '%s' "$val" | tr '[:upper:]' '[:lower:]') ;;
+        host) host=$(printf '%s' "$val" | tr '[:upper:]' '[:lower:]') ;;
+    esac
+done
+if [ "$protocol" != "https" ] || [ -z "$host" ]; then
+    exit 0
+fi
+case "$host" in
+    *@*|*/*|*\\?*|*#*|" "*|*"	"*) exit 0 ;;
 esac
-prompt_host=$(printf '%s' "$first_quoted" | sed -nE 's#^https://([^/@[:space:]]+@)?([^/:[:space:]]+)(:[0-9]+)?(/.*)?$#\\2#p' | tr '[:upper:]' '[:lower:]')
-if [ -z "$prompt_host" ] || [ "$prompt_host" != "$allowed_host" ]; then
-    printf 'campo-git-askpass: refusing credentials for unmatched host prompt\\n' >&2
+case "$host" in
+    *:443) host=${{host%:443}} ;;
+esac
+if [ "$host" != "$allowed_host" ]; then
+    exit 0
+fi
+if [ ! -r "$token_file" ]; then
+    printf 'campo-git-credential: token file not readable: %s\\n' "$token_file" >&2
     exit 1
 fi
-case "$prompt" in
-    *Username*) printf '%s\\n' "x-access-token" ;;
-    *)
-        if [ ! -r "$token_file" ]; then
-            printf 'campo-git-askpass: token file not readable: %s\\n' "$token_file" >&2
-            exit 1
-        fi
-        tr -d '\\r\\n' < "$token_file"
-        printf '\\n'
-        ;;
-esac
+token=$(tr -d '\\r\\n' < "$token_file")
+if [ -z "$token" ]; then
+    printf 'campo-git-credential: token file is empty\\n' >&2
+    exit 1
+fi
+printf 'username=x-access-token\\npassword=%s\\n' "$token"
 """
+
+
+def git_credential_env(kind: str, script_path: str) -> dict[str, str]:
+    """Return Git env vars that invoke a non-executable helper via rootfs interpreter.
+
+    Using `GIT_CONFIG_COUNT` with `!python3` / `!sh` avoids `execve()` on a
+    `state_dir` bind mount (which fails with Permission denied when `state_dir`
+    lives on a `noexec` partition). Entry 0 clears any inherited credential
+    helper so unmatched hosts fail closed under `GIT_TERMINAL_PROMPT=0`.
+    """
+    interpreter = "python3" if kind == "forgejo" else "sh"
+    return {
+        "GIT_CONFIG_COUNT": "2",
+        "GIT_CONFIG_KEY_0": "credential.helper",
+        "GIT_CONFIG_VALUE_0": "",
+        "GIT_CONFIG_KEY_1": "credential.helper",
+        "GIT_CONFIG_VALUE_1": f"!{interpreter} {shlex.quote(script_path)}",
+        "GIT_TERMINAL_PROMPT": "0",
+    }
 
 
 def _gh_wrapper_script(
@@ -155,8 +189,21 @@ exec "$real_gh" "$@"
 
 
 def git_auth_bin_dir(state_dir: Path) -> Path:
-    """Return the host directory holding container `campo-git-askpass` and `gh`."""
+    """Return the host directory holding container `campo-git-credential` and `gh`."""
     return state_dir / "git-auth" / "bin"
+
+
+def _is_noexec(path: Path) -> bool:
+    noexec_flag = getattr(os, "ST_NOEXEC", 0)
+    if not noexec_flag:
+        return False
+    probe = path
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
+    try:
+        return bool(os.statvfs(probe).f_flag & noexec_flag)
+    except OSError:
+        return False
 
 
 def _container_token(config: HostConfig) -> Path | None:
@@ -175,17 +222,21 @@ def write_container_git_auth_scripts(
     token_path: str = CONTAINER_GITHUB_TOKEN_PATH,
     wrapper_dir: str = CONTAINER_GIT_AUTH_BIN,
 ) -> Path:
-    """Write executable `0755` host-scoped `campo-git-askpass` and `gh` wrappers."""
+    """Write `0644` `campo-git-credential` and `0755` `gh` wrapper scripts."""
     bin_dir = git_auth_bin_dir(state_dir)
     bin_dir.mkdir(parents=True, exist_ok=True)
     os.chmod(bin_dir, 0o755)  # noqa: S103 -- traversed read-only by container UID
-    for name, body in (
-        ("campo-git-askpass", _askpass_script(git_host, token_path)),
-        ("gh", _gh_wrapper_script(token_path, wrapper_dir, git_host)),
-    ):
-        target = bin_dir / name
-        target.write_text(body, encoding="utf-8")
-        os.chmod(target, 0o755)  # noqa: S103 -- executed read-only by container UID
+    (bin_dir / "campo-git-askpass").unlink(missing_ok=True)
+    cred_script = bin_dir / "campo-git-credential"
+    cred_script.write_text(
+        _credential_helper_script(git_host, token_path), encoding="utf-8"
+    )
+    os.chmod(cred_script, 0o644)
+    gh_script = bin_dir / "gh"
+    gh_script.write_text(
+        _gh_wrapper_script(token_path, wrapper_dir, git_host), encoding="utf-8"
+    )
+    os.chmod(gh_script, 0o755)  # noqa: S103 -- executed read-only by container UID
     return bin_dir
 
 
@@ -200,14 +251,15 @@ def apply_container_git_auth(
     token = _container_token(config)
     if auth_bin_dir is None or token is None or not profile.git_access:
         return
-    mount = (
-        MOUNT if config.git_provider.kind == "forgejo" else CONTAINER_GITHUB_TOKEN_PATH
-    )
+    kind = config.git_provider.kind
+    mount = MOUNT if kind == "forgejo" else CONTAINER_GITHUB_TOKEN_PATH
     volumes.append(f"{token}:{mount}:ro")
     volumes.append(f"{auth_bin_dir}:{CONTAINER_GIT_AUTH_BIN}:ro")
-    env["GIT_ASKPASS"] = f"{CONTAINER_GIT_AUTH_BIN}/campo-git-askpass"
-    env["GIT_TERMINAL_PROMPT"] = "0"
-    env["PATH"] = CONTAINER_GIT_PATH
+    env.update(
+        git_credential_env(kind, f"{CONTAINER_GIT_AUTH_BIN}/campo-git-credential")
+    )
+    if kind == "github":
+        env["PATH"] = CONTAINER_GIT_PATH
 
 
 def doctor_container_git_auth(config: HostConfig) -> list[CheckResult]:
@@ -229,6 +281,16 @@ def doctor_container_git_auth(config: HostConfig) -> list[CheckResult]:
     if token_file is None or not token_file.is_file():
         return []
     checks = _file_checks(config, token_file)
+    if kind == "github" and _is_noexec(config.state_dir):
+        checks.append(
+            CheckResult(
+                "git_provider:github:noexec",
+                "state_dir exec flag for gh wrapper",
+                True,
+                "state_dir is mounted noexec: git HTTPS works, but the gh CLI wrapper cannot execute",
+                warning=True,
+            )
+        )
     if kind == "forgejo" and all(c.ok for c in checks):
         checks.append(check_permissions(config, token_file))
     return checks
@@ -284,7 +346,7 @@ def ensure_auth_scripts_if_needed(config: HostConfig) -> Path | None:
         return None
     if config.git_provider.kind == "forgejo":
         # Never reuse a directory containing a GitHub gh wrapper.
-        return write_askpass(
+        return write_credential_helper(
             config.state_dir / "git-auth" / "forgejo", config.git_provider.url
         )
     return write_container_git_auth_scripts(

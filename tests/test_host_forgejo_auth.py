@@ -2,7 +2,9 @@
 
 import base64
 import os
+import shutil
 import ssl
+import stat
 import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -71,13 +73,20 @@ def test_browsing_and_explicit_targets(tmp_path: Path) -> None:
     assert (
         f"{tmp_path}/agent.token:/run/secrets/forgejo.token:ro" in engineer["volumes"]
     )
-    assert engineer["environment"]["GIT_ASKPASS"].endswith("/campo-git-askpass")
+    assert "GIT_ASKPASS" not in engineer["environment"]
+    assert engineer["environment"]["GIT_CONFIG_COUNT"] == "2"
+    assert (
+        engineer["environment"]["GIT_CONFIG_VALUE_1"]
+        == f"!python3 {git_auth.CONTAINER_GIT_AUTH_BIN}/campo-git-credential"
+    )
+    assert "PATH" not in engineer["environment"]
     assert "github.token" not in compose
     assert "git-auth" not in str(services["hermes-designer"])
     assert "agent.token" not in str(services["hermes-designer"])
     slots = Path(assets["hire_compose"]).read_text()
     assert "agent.token" not in slots
     assert "GIT_ASKPASS" not in slots
+    assert "GIT_CONFIG_COUNT" not in slots
     scripts = git_auth.ensure_auth_scripts_if_needed(cfg)
     assert scripts
     assert not (scripts / "gh").exists()
@@ -119,6 +128,7 @@ def test_fail_closed(
     assert message in result.err
     compose = Path(yaml.safe_load(result.out)["hermes_compose"]).read_text()
     assert "GIT_ASKPASS" not in compose
+    assert "GIT_CONFIG_COUNT" not in compose
     assert "github.token" not in compose
     assert "agent.token" not in compose
     assert not git_auth.doctor_container_git_auth(cfg)[0].ok
@@ -150,19 +160,20 @@ def test_git_prompts(
     tmp_path: Path, origin: str, requested: str, allowed: bool
 ) -> None:
     _site(tmp_path)
-    directory = forgejo_auth.write_askpass(
+    directory = forgejo_auth.write_credential_helper(
         tmp_path / "bin", f"https://{origin}", str(tmp_path / "agent.token")
     )
-    helper = directory / "campo-git-askpass"
+    helper = directory / "campo-git-credential"
+    assert stat.S_IMODE(helper.stat().st_mode) == 0o644
+    git_bin = shutil.which("git", path="/usr/bin:/usr/local/bin:/bin") or "git"
     for scheme in ("https", "http"):
-        result = subprocess.run(
-            ["git", "-c", "credential.helper=", "credential", "fill"],  # noqa: S607
+        result = subprocess.run(  # noqa: S603 -- system git with credential env
+            [git_bin, "credential", "fill"],
             env={
                 "PATH": os.environ["PATH"],
                 "HOME": str(tmp_path),
-                "GIT_TERMINAL_PROMPT": "0",
-                "GIT_ASKPASS": str(helper),
                 "LC_ALL": "C",
+                **git_auth.git_credential_env("forgejo", str(helper)),
             },
             input=f"url={scheme}://{requested}/org/repo.git\n\n",
             text=True,
@@ -271,16 +282,18 @@ def test_read_only_git_over_https(tmp_path: Path) -> None:
     with HTTPServer(("127.0.0.1", 0), Handler) as server:
         server.socket = context.wrap_socket(server.socket, server_side=True)
         origin = f"https://127.0.0.1:{server.server_port}"
-        directory = forgejo_auth.write_askpass(
+        directory = forgejo_auth.write_credential_helper(
             tmp_path / "bin", origin, str(tmp_path / "agent.token")
         )
+        helper = directory / "campo-git-credential"
+        assert stat.S_IMODE(helper.stat().st_mode) == 0o644
+        git_bin = shutil.which("git", path="/usr/bin:/usr/local/bin:/bin") or "git"
         env = {
             "PATH": os.environ["PATH"],
             "HOME": str(tmp_path),
-            "GIT_TERMINAL_PROMPT": "0",
-            "GIT_ASKPASS": str(directory / "campo-git-askpass"),
             "LC_ALL": "C",
             "GIT_SSL_CAINFO": str(ca),
+            **git_auth.git_credential_env("forgejo", str(helper)),
         }
         env.update(
             GIT_AUTHOR_NAME="Fixture",
@@ -290,7 +303,7 @@ def test_read_only_git_over_https(tmp_path: Path) -> None:
         )
         for args in (["init"], ["commit", "--allow-empty", "-m", "test"]):
             subprocess.run(  # noqa: S603 -- disposable repo
-                ["git", *args],  # noqa: S607
+                [git_bin, *args],
                 cwd=tmp_path,
                 env=env,
                 check=True,
@@ -302,14 +315,7 @@ def test_read_only_git_over_https(tmp_path: Path) -> None:
             for repo in ("/org/one.git", "/org/two.git"):
                 for verb in ("ls-remote", "push"):
                     result = subprocess.run(  # noqa: S603 -- test server on loopback only
-                        [  # noqa: S607
-                            "git",
-                            "-c",
-                            "credential.helper=",
-                            verb,
-                            origin + repo,
-                            "HEAD",
-                        ],
+                        [git_bin, verb, origin + repo, "HEAD"],
                         env=env,
                         cwd=tmp_path,
                         text=True,
