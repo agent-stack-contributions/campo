@@ -184,7 +184,9 @@ def test_retire_legacy_containers_removes_only_matching_site(tmp_path: Path) -> 
                 ),
                 stderr="",
             )
-        if cmd[1:3] == ["rm", "-f"]:
+        if cmd[1:2] == ["stop"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="mine\n", stderr="")
+        if cmd[1:2] == ["rm"]:
             return subprocess.CompletedProcess(cmd, 0, stdout="mine\n", stderr="")
         raise AssertionError(f"unexpected docker command: {cmd}")
 
@@ -192,7 +194,8 @@ def test_retire_legacy_containers_removes_only_matching_site(tmp_path: Path) -> 
         removed = retire_legacy_containers_if_marked("/usr/bin/docker", str(compose))
 
     assert removed == ["mine"]
-    assert ["rm", "-f", "mine"] == calls[-1][1:]
+    assert ["stop", "mine"] == calls[-2][1:]
+    assert ["rm", "mine"] == calls[-1][1:]
     assert not compose.with_name(LEGACY_MARKER_NAME).exists()
 
 
@@ -255,7 +258,7 @@ def test_legacy_volume_detection_fails_closed_when_docker_unavailable(
         patch.object(shutil, "which", return_value=docker_bin),
         patch.object(subprocess, "run", side_effect=fake_run),
         pytest.raises(
-            RuntimeError, match=r"legacy Paperclip volumes|legacy Compose|Docker volume"
+            RuntimeError, match=r"legacy paperclip volumes|legacy Compose|Docker volume"
         ),
     ):
         render.render_all(cfg, repo_root=REPO_ROOT)
@@ -282,3 +285,83 @@ def test_corrupt_or_linked_existing_compose_fails_closed(
         pc_compose.symlink_to(target)
     with pytest.raises(RuntimeError, match="Cannot inspect existing Compose file"):
         render.render_all(cfg, repo_root=REPO_ROOT)
+
+
+def test_legacy_volume_detection_raises_on_mixed_ownership(tmp_path: Path) -> None:
+    compose = tmp_path / "paperclip" / "compose.yaml"
+    compose.parent.mkdir(parents=True)
+    compose.write_text("services: {}\nvolumes:\n  pgdata: {}\n", encoding="utf-8")
+
+    def mixed_owner(
+        cmd: list[str], **_kwargs: object
+    ) -> subprocess.CompletedProcess[str]:
+        if cmd[1:3] == ["ps", "-aq"]:
+            return subprocess.CompletedProcess(
+                cmd, 0, stdout="mine\nother\n", stderr=""
+            )
+        if cmd[1] == "inspect":
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                stdout=f"{compose.resolve()}\n/opt/other-site/paperclip/compose.yaml\n",
+                stderr="",
+            )
+        raise AssertionError(f"should not inspect volumes on mixed owner: {cmd}")
+
+    with (
+        patch.object(shutil, "which", return_value="/usr/bin/docker"),
+        patch.object(subprocess, "run", side_effect=mixed_owner),
+        pytest.raises(RuntimeError, match="shared by"),
+    ):
+        detect_legacy_paperclip_volumes(compose)
+
+
+def test_legacy_hire_volumes_preserved_and_fail_closed(tmp_path: Path) -> None:
+    cfg = _sample_config(tmp_path, name="hire-legacy")
+    hire_compose = cfg.state_dir / "hire" / "compose.yaml"
+    hire_compose.parent.mkdir(parents=True)
+    hire_compose.write_text(
+        yaml.safe_dump(
+            {
+                "services": {},
+                "volumes": {
+                    "hire-slot-1-data": {},
+                    "hire-slot-1-supervisor": {},
+                    "hire-slot-2-data": {},
+                    "hire-slot-2-supervisor": {},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        if cmd[1:3] == ["ps", "-aq"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="hc1\n", stderr="")
+        if cmd[1] == "inspect":
+            return subprocess.CompletedProcess(
+                cmd, 0, stdout=f"{hire_compose}\n", stderr=""
+            )
+        if cmd[1:3] == ["volume", "inspect"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="[]\n", stderr="")
+        raise AssertionError(f"unexpected docker command: {cmd}")
+
+    with (
+        patch.object(shutil, "which", return_value="/usr/bin/docker"),
+        patch.object(subprocess, "run", side_effect=fake_run),
+    ):
+        rendered = render.render_all(cfg, repo_root=REPO_ROOT)
+
+    data = yaml.safe_load(Path(rendered["hire_compose"]).read_text(encoding="utf-8"))
+    assert data["name"] == "campo-hire-legacy-hire"
+    assert data["volumes"]["hire-slot-1-data"] == {
+        "name": "hire_hire-slot-1-data",
+        "external": True,
+    }
+    assert data["volumes"]["hire-slot-1-supervisor"] == {
+        "name": "hire_hire-slot-1-supervisor",
+        "external": True,
+    }
+    assert hire_compose.with_name(LEGACY_MARKER_NAME).read_text(encoding="utf-8") == (
+        "hire\n"
+    )

@@ -99,10 +99,15 @@ def _legacy_project_has_foreign_owner(
             f"Cannot inspect legacy Compose containers for {legacy_project}: "
             f"{inspected.stderr.strip() or 'docker inspect failed'}"
         )
-    return any(
-        not _legacy_config_matches(line, compose_path)
-        for line in inspected.stdout.splitlines()
-    )
+    lines = inspected.stdout.splitlines()
+    has_matching = any(_legacy_config_matches(line, compose_path) for line in lines)
+    has_foreign = any(not _legacy_config_matches(line, compose_path) for line in lines)
+    if has_matching and has_foreign:
+        raise RuntimeError(
+            f"Legacy Compose project {legacy_project} is shared by {compose_path} "
+            "and another site; resolve ownership before upgrading."
+        )
+    return has_foreign
 
 
 def _docker_volume_exists(docker: str, volume_name: str) -> bool:
@@ -124,19 +129,25 @@ def _docker_volume_exists(docker: str, volume_name: str) -> bool:
     )
 
 
-def detect_legacy_paperclip_volumes(compose_path: Path) -> frozenset[str]:
-    """Preserve legacy unprefixed Paperclip volumes for pre-#547 sites on upgrade."""
+def detect_legacy_volumes(
+    compose_path: Path,
+    volume_names: tuple[str, ...],
+    *,
+    legacy_project: str | None = None,
+) -> frozenset[str]:
+    """Preserve legacy unprefixed named volumes for pre-#547 sites on upgrade."""
     existing = _load_compose_yaml(compose_path)
     if existing is None:
         return frozenset()
+    project = legacy_project or compose_path.parent.name
     volumes = existing.get("volumes")
     if isinstance(volumes, dict):
         preserved = {
             vol
-            for vol in PAPERCLIP_VOLUMES
+            for vol in volume_names
             if isinstance(volumes.get(vol), dict)
             and volumes[vol].get("external") is True
-            and volumes[vol].get("name") == f"paperclip_{vol}"
+            and volumes[vol].get("name") == f"{project}_{vol}"
         }
         if preserved:
             return frozenset(preserved)
@@ -148,23 +159,29 @@ def detect_legacy_paperclip_volumes(compose_path: Path) -> frozenset[str]:
     docker = shutil.which("docker")
     if not docker:
         raise RuntimeError(
-            "Docker is required to inspect legacy Paperclip volumes before "
+            f"Docker is required to inspect legacy {project} volumes before "
             f"upgrading {compose_path}."
         )
-    legacy_project = compose_path.parent.name
     try:
-        if _legacy_project_has_foreign_owner(docker, legacy_project, compose_path):
+        if _legacy_project_has_foreign_owner(docker, project, compose_path):
             return frozenset()
         return frozenset(
             vol
-            for vol in PAPERCLIP_VOLUMES
-            if _docker_volume_exists(docker, f"paperclip_{vol}")
+            for vol in volume_names
+            if _docker_volume_exists(docker, f"{project}_{vol}")
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise RuntimeError(
-            "Docker failed while inspecting legacy Paperclip volumes before "
+            f"Docker failed while inspecting legacy {project} volumes before "
             f"upgrading {compose_path}: {exc}"
         ) from exc
+
+
+def detect_legacy_paperclip_volumes(compose_path: Path) -> frozenset[str]:
+    """Preserve legacy unprefixed Paperclip volumes for pre-#547 sites on upgrade."""
+    return detect_legacy_volumes(
+        compose_path, PAPERCLIP_VOLUMES, legacy_project="paperclip"
+    )
 
 
 def mark_legacy_compose_if_needed(compose_path: Path) -> bool:
@@ -240,24 +257,39 @@ def retire_legacy_containers_if_marked(docker: str, compose_file: str) -> list[s
         return []
     removed = _matching_legacy_containers(docker, legacy_project, compose_path)
     if removed:
+        # Stop gracefully before removal so stateful PostgreSQL/Paperclip/Hermes
+        # containers flush cleanly before their volumes are remounted.
+        subprocess.run(  # noqa: S603 -- fixed docker stop command
+            [docker, "stop", *removed],
+            check=True,
+        )
         subprocess.run(  # noqa: S603 -- fixed docker rm command, never removes volumes
-            [docker, "rm", "-f", *removed],
+            [docker, "rm", *removed],
             check=True,
         )
     marker.unlink(missing_ok=True)
     return removed
 
 
-def paperclip_volume_specs(legacy_volumes: frozenset[str]) -> dict[str, dict[str, Any]]:
-    """Map Paperclip volumes to legacy external names or fresh site-scoped ones."""
+def legacy_volume_specs(
+    volume_names: tuple[str, ...],
+    legacy_volumes: frozenset[str],
+    legacy_project: str,
+) -> dict[str, dict[str, Any]]:
+    """Map named volumes to legacy external names or fresh site-scoped ones."""
     return {
         vol: (
-            {"name": f"paperclip_{vol}", "external": True}
+            {"name": f"{legacy_project}_{vol}", "external": True}
             if vol in legacy_volumes
             else {}
         )
-        for vol in PAPERCLIP_VOLUMES
+        for vol in volume_names
     }
+
+
+def paperclip_volume_specs(legacy_volumes: frozenset[str]) -> dict[str, dict[str, Any]]:
+    """Map Paperclip volumes to legacy external names or fresh site-scoped ones."""
+    return legacy_volume_specs(PAPERCLIP_VOLUMES, legacy_volumes, "paperclip")
 
 
 def write_compose_yaml(compose_path: Path, data: dict[str, Any]) -> None:
