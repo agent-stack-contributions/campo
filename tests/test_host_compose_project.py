@@ -1,0 +1,220 @@
+"""Tests for site-scoped connected-host Compose project names and migration."""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+import yaml
+
+from control_plane.host import cli, config, render
+from control_plane.host.compose_project import (
+    LEGACY_MARKER_NAME,
+    compose_project_name,
+    detect_legacy_paperclip_volumes,
+    mark_legacy_compose_if_needed,
+    retire_legacy_containers_if_marked,
+)
+from tests.conftest import REPO_ROOT
+
+
+def _sample_config(tmp_path: Path, name: str = "dev-vm") -> config.HostConfig:
+    example = (REPO_ROOT / "examples/host/connected-vm.yml").read_text(encoding="utf-8")
+    cfg_path = tmp_path / "host.yml"
+    cfg_path.write_text(
+        f"state_dir: {tmp_path / 'state'}\n"
+        + example.replace("name: dev-vm", f"name: {name}", 1).replace(
+            "runtime: host", "runtime: container", 1
+        )
+        + "\nhiring:\n  enabled: true\n",
+        encoding="utf-8",
+    )
+    return config.load(cfg_path, resolve_browser_access=False)
+
+
+def test_compose_project_name_sanitizes_site_and_validates_component() -> None:
+    assert compose_project_name("Dev.VM 01", "paperclip") == "campo-dev-vm-01-paperclip"
+    assert compose_project_name("alpha", "hermes") == "campo-alpha-hermes"
+    assert compose_project_name("alpha", "tls") == "campo-alpha-tls"
+    assert compose_project_name("alpha", "hire") == "campo-alpha-hire"
+    with pytest.raises(ValueError, match="Unknown Compose component"):
+        compose_project_name("alpha", "other")
+    with pytest.raises(ValueError, match="Cannot derive"):
+        compose_project_name("---", "hermes")
+
+
+def test_fresh_render_sets_site_scoped_compose_project_names(tmp_path: Path) -> None:
+    cfg = _sample_config(tmp_path, name="alpha-site")
+    rendered = render.render_all(cfg, repo_root=REPO_ROOT)
+
+    for key, component in (
+        ("paperclip_compose", "paperclip"),
+        ("hermes_compose", "hermes"),
+        ("tls_compose", "tls"),
+        ("hire_compose", "hire"),
+    ):
+        compose_path = Path(rendered[key])
+        data = yaml.safe_load(compose_path.read_text(encoding="utf-8"))
+        assert data["name"] == f"campo-alpha-site-{component}"
+        assert not compose_path.with_name(LEGACY_MARKER_NAME).exists()
+
+    pc = yaml.safe_load(Path(rendered["paperclip_compose"]).read_text(encoding="utf-8"))
+    assert pc["volumes"] == {"pgdata": {}, "paperclip": {}}
+
+
+def test_legacy_paperclip_volumes_preserved_idempotently(tmp_path: Path) -> None:
+    cfg = _sample_config(tmp_path, name="legacy-site")
+    pc_compose = cfg.state_dir / "paperclip" / "compose.yaml"
+    pc_compose.parent.mkdir(parents=True)
+    pc_compose.write_text(
+        yaml.safe_dump({"services": {}, "volumes": {"pgdata": {}, "paperclip": {}}}),
+        encoding="utf-8",
+    )
+
+    def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        if cmd[1:3] == ["ps", "-aq"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="cid123\n", stderr="")
+        if cmd[1] == "inspect":
+            return subprocess.CompletedProcess(
+                cmd, 0, stdout=f"{pc_compose}\n", stderr=""
+            )
+        if cmd[1:3] == ["volume", "inspect"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="[]\n", stderr="")
+        raise AssertionError(f"unexpected docker command: {cmd}")
+
+    with (
+        patch.object(shutil, "which", return_value="/usr/bin/docker"),
+        patch.object(subprocess, "run", side_effect=fake_run),
+    ):
+        rendered = render.render_all(cfg, repo_root=REPO_ROOT)
+
+    data = yaml.safe_load(
+        Path(rendered["paperclip_compose"]).read_text(encoding="utf-8")
+    )
+    assert data["name"] == "campo-legacy-site-paperclip"
+    assert data["volumes"] == {
+        "pgdata": {"name": "paperclip_pgdata", "external": True},
+        "paperclip": {"name": "paperclip_paperclip", "external": True},
+    }
+    assert pc_compose.with_name(LEGACY_MARKER_NAME).read_text(encoding="utf-8") == (
+        "paperclip\n"
+    )
+
+    # Second render preserves legacy external volumes without invoking Docker.
+    with patch.object(subprocess, "run") as run_mock:
+        rendered_again = render.render_all(cfg, repo_root=REPO_ROOT)
+    run_mock.assert_not_called()
+    data_again = yaml.safe_load(
+        Path(rendered_again["paperclip_compose"]).read_text(encoding="utf-8")
+    )
+    assert data_again["volumes"] == data["volumes"]
+
+
+def test_legacy_volume_detection_refuses_foreign_owner_or_missing_volume(
+    tmp_path: Path,
+) -> None:
+    compose = tmp_path / "paperclip" / "compose.yaml"
+    compose.parent.mkdir(parents=True)
+    compose.write_text("services: {}\nvolumes:\n  pgdata: {}\n", encoding="utf-8")
+
+    def foreign_owner(
+        cmd: list[str], **_kwargs: object
+    ) -> subprocess.CompletedProcess[str]:
+        if cmd[1:3] == ["ps", "-aq"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="other-cid\n", stderr="")
+        if cmd[1] == "inspect":
+            return subprocess.CompletedProcess(
+                cmd, 0, stdout="/other/site/paperclip/compose.yaml\n", stderr=""
+            )
+        raise AssertionError(f"should not inspect volumes: {cmd}")
+
+    with (
+        patch.object(shutil, "which", return_value="/usr/bin/docker"),
+        patch.object(subprocess, "run", side_effect=foreign_owner),
+    ):
+        assert detect_legacy_paperclip_volumes(compose) == frozenset()
+
+    def missing_volume(
+        cmd: list[str], **_kwargs: object
+    ) -> subprocess.CompletedProcess[str]:
+        if cmd[1:3] == ["ps", "-aq"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        if cmd[1:3] == ["volume", "inspect"]:
+            return subprocess.CompletedProcess(
+                cmd, 1, stdout="", stderr="No such volume"
+            )
+        raise AssertionError(f"unexpected docker command: {cmd}")
+
+    with (
+        patch.object(shutil, "which", return_value="/usr/bin/docker"),
+        patch.object(subprocess, "run", side_effect=missing_volume),
+    ):
+        assert detect_legacy_paperclip_volumes(compose) == frozenset()
+
+
+def test_retire_legacy_containers_removes_only_matching_site(tmp_path: Path) -> None:
+    compose = tmp_path / "hermes" / "compose.yaml"
+    compose.parent.mkdir(parents=True)
+    compose.write_text("services: {}\n", encoding="utf-8")
+
+    # Without a marker, zero docker commands are executed.
+    with patch.object(subprocess, "run") as run_mock:
+        assert retire_legacy_containers_if_marked("/usr/bin/docker", str(compose)) == []
+    run_mock.assert_not_called()
+
+    assert mark_legacy_compose_if_needed(compose) is True
+    calls: list[list[str]] = []
+
+    def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(list(cmd))
+        if cmd[1:3] == ["ps", "-aq"]:
+            return subprocess.CompletedProcess(
+                cmd, 0, stdout="mine\nother\n", stderr=""
+            )
+        if cmd[1] == "inspect":
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                stdout=(
+                    f"mine {compose.resolve()}\n"
+                    "other /opt/other-site/hermes/compose.yaml\n"
+                ),
+                stderr="",
+            )
+        if cmd[1:3] == ["rm", "-f"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="mine\n", stderr="")
+        raise AssertionError(f"unexpected docker command: {cmd}")
+
+    with patch.object(subprocess, "run", side_effect=fake_run):
+        removed = retire_legacy_containers_if_marked("/usr/bin/docker", str(compose))
+
+    assert removed == ["mine"]
+    assert ["rm", "-f", "mine"] == calls[-1][1:]
+    assert not compose.with_name(LEGACY_MARKER_NAME).exists()
+
+
+def test_compose_up_runs_legacy_retirement_before_up(tmp_path: Path) -> None:
+    compose = tmp_path / "hermes" / "compose.yaml"
+    compose.parent.mkdir(parents=True)
+    compose.write_text("services: {}\n", encoding="utf-8")
+    mark_legacy_compose_if_needed(compose)
+    events: list[str] = []
+
+    def _retire(*_args: object) -> list[str]:
+        events.append("retire")
+        return []
+
+    with (
+        patch.object(cli, "retire_legacy_containers_if_marked", side_effect=_retire),
+        patch.object(
+            subprocess,
+            "run",
+            side_effect=lambda cmd, **_kw: events.append(cmd[1]),
+        ),
+    ):
+        cli._compose_up("/usr/bin/docker", str(compose))  # pylint: disable=protected-access
+
+    assert events == ["retire", "compose"]

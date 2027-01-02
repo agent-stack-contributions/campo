@@ -15,6 +15,10 @@ import yaml
 
 from control_plane.common.constants import CheckResult
 from control_plane.common.yaml_io import write_private_once
+from control_plane.host.compose_project import (
+    compose_project_name,
+    mark_legacy_compose_if_needed,
+)
 from control_plane.host.internal_tls import INTERNAL_TLS_PROXY_HOST
 
 if TYPE_CHECKING:
@@ -424,9 +428,11 @@ def render_hiring(
         volumes[f"{prefix}-data"] = {}
         volumes[f"{prefix}-supervisor"] = {}
     compose_path = hdir / "compose.yaml"
+    mark_legacy_compose_if_needed(compose_path)
     compose_path.write_text(
         yaml.safe_dump(
             {
+                "name": compose_project_name(config.name, "hire"),
                 "services": services,
                 "volumes": volumes,
                 "networks": {"campo_host": {"name": network_name, "external": True}},
