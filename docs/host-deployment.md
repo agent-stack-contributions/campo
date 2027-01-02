@@ -256,6 +256,50 @@ For subscription-backed agents in `runtime: container`:
 `0600`, and verifies `CLAUDE_CODE_OAUTH_TOKEN` exists for Claude subscription profiles
 without printing secret values.
 
+## Optional private Paperclip HTTPS routes
+
+Connected hosts can publish Paperclip's landing page and API, and no other service,
+through an existing private `campo-browser` Caddy instance. This is opt-in; an `access`
+block in `connections.yml` by itself doesn't change a host deployment. Set
+`paperclip.browser_access: true` in the host YAML and provide the access block in
+`~/.config/campo/connections.yml` (or `$XDG_CONFIG_HOME/campo/connections.yml`):
+
+```yaml
+access:
+  domain: example.com
+  port: 443
+  caddy_directory: /private/campo-browser
+```
+
+The host publishes `open-<name>.<domain>` and `paperclip-<name>.<domain>` in
+`campo-host.<name>.caddy`; the addresses leave out port 443. Both sites import
+`campo_browser`. The operator's `(campo_browser)` allow list is the sole network gate:
+Campo doesn't check that list. Anyone the list admits can reach Paperclip's sign-in and
+sign-up pages and can re-login, so keep the Caddy instance private and review that list
+before enabling this option. Zulip, Forgejo, and scorecard routes aren't published by
+this option.
+
+Before the first publish, apply once with `browser_access: false`, open
+`http://127.0.0.1:<port>` on the host, and claim Paperclip's first admin. Apply refuses
+to publish while local `/api/health` doesn't report `bootstrapStatus: ready`. If
+Paperclip isn't running, use that loopback recovery sequence rather than exposing an
+unclaimed instance.
+
+Campo stores the route record as `browser_access.json` under the host's `state_dir`.
+Turn the option off and apply to withdraw the recorded route, even if you already
+removed the `connections.yml` access block. Do this before stopping Paperclip or
+renaming/moving the host; then rename or move it and apply again. A missing access block
+while the option is on is an error, not permission to delete a route. If Caddy's admin
+socket is unavailable, apply warns that the route may remain until Caddy restarts.
+`campo host doctor` reports a registered route whose Paperclip upstream is down.
+
+Campo refuses hostname collisions with sandbox routes and hand-written `sites/*.caddy`
+snippets and names the conflicting file. To migrate a hand-written Paperclip snippet,
+remove or move that snippet yourself, then apply; don't let two owners use the same
+hostname. Changing the derived public address recreates Paperclip and may end sessions.
+`plan` prints this warning but doesn't contact Caddy or write the route record;
+`apply --render-only` also leaves Caddy and the record untouched.
+
 ## Connecting an external Git host
 
 Connected hosts don't install Forgejo. Set `git_provider` to `kind: github` (or

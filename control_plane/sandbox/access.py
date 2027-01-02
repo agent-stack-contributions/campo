@@ -1,113 +1,81 @@
-"""Publish the sandbox's browser routes through a trusted host Caddy instance."""
+"""Compatibility wrappers for the shared browser-route generator."""
 
-import fcntl
-import json
-import shutil
-import socket
-import stat
 import subprocess
-import sys
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 from typing import Any
-from urllib.parse import urlsplit
 
-SERVICES = {"paperclip": "Paperclip", "zulip": "Zulip", "forgejo": "Forgejo"}
+from control_plane.common import browser_access as _routes
+
+SERVICES = _routes.SERVICES
+browser_access = _routes.browser_access
+urls = _routes.urls
+render = _routes.render
+directory = _routes.directory
+write = _routes.write
+admin_available = _routes.admin_available
+unpublish_offline = _routes.unpublish_offline
+check_collisions = _routes.check_collisions
 
 
-def urls(name: str, config: dict[str, Any] | None) -> dict[str, str]:
-    if not config:
-        return {}
-    origin = f"{name}.{config['domain']}"
-    port = "" if config["port"] == 443 else f":{config['port']}"
-    return {"home": f"https://open-{origin}{port}"} | {
-        service: f"https://{service}-{origin}{port}" for service in SERVICES
-    }
-
-
-def render(
-    name: str, links: dict[str, str], ports: dict[str, int], zulip_ca: Path
-) -> str:
-    items = "".join(
-        f'<li><a href="{links[service]}">{label}</a></li>'
-        for service, label in SERVICES.items()
+def publish(  # noqa: PLR0913 -- explicit route transaction options
+    name: str,
+    config: dict[str, Any],
+    owner: str,
+    ports: dict[str, int],
+    *,
+    certificate: str | None = None,
+    fragment_name: str | None = None,
+) -> None:
+    selected_fragment = fragment_name or f"campo-{name}.caddy"
+    ca = (
+        Path(config["caddy_directory"])
+        / "sites"
+        / f"{Path(selected_fragment).stem}.crt"
     )
-    page = (
-        '<!doctype html><html lang="en"><meta charset="utf-8">'
-        '<meta name="viewport" content="width=device-width">'
-        f"<title>Campo · {name}</title><h1>{name}</h1><ul>{items}</ul></html>"
-    )
-    sites = [
-        f"{links['home']} {{\n"
-        "  import campo_browser\n"
-        '  header Content-Type "text/html; charset=utf-8"\n'
-        "  header Content-Security-Policy \"default-src 'none'; frame-ancestors 'none'\"\n"
-        f"  respond / {json.dumps(page, ensure_ascii=False)}\n"
-        "  respond 404\n}"
-    ]
-    for service in SERVICES:
-        target = f"127.0.0.1:{ports[service]}"
-        if service == "zulip":
-            host = urlsplit(links["zulip"]).hostname
-            proxy = (
-                f"reverse_proxy https://{target} {{\n"
-                "    header_up Host {http.request.hostport}\n"
-                "    transport http {\n"
-                f"      tls_server_name {host}\n"
-                f"      tls_trust_pool file {json.dumps(str(zulip_ca))}\n"
-                "    }\n  }"
-            )
-        else:
-            proxy = f"reverse_proxy {target}"
-        sites.append(f"{links[service]} {{\n  import campo_browser\n  {proxy}\n}}")
-    return "\n\n".join(sites) + "\n"
-
-
-def directory(config: dict[str, Any]) -> Path:
-    root = Path(config["caddy_directory"])
-    socket = root / "admin.sock"
-    if (
-        not (root / "Caddyfile").is_file()
-        or not (root / "sites").is_dir()
-        or not socket.is_socket()
-        or root.stat().st_mode & (stat.S_IRWXG | stat.S_IRWXO)
-        or not shutil.which("caddy")
-    ):
-        raise RuntimeError(
-            "Start Caddy with the Campo browser example in a private directory "
-            "(chmod 700), and put its CLI on PATH."
+    try:
+        _routes.publish(
+            name,
+            config,
+            owner,
+            ports,
+            certificate=certificate,
+            fragment_name=selected_fragment,
+            services=SERVICES,
+            zulip_ca=ca,
+            directory_fn=directory,
+            run=subprocess.run,
+            write_fn=write,
         )
-    return root
+    except RuntimeError as error:
+        if "belongs to another owner" in str(error):
+            raise RuntimeError(
+                f"The Caddy route for {name} belongs to another sandbox."
+            ) from error
+        if "Could not reload Caddy" in str(error):
+            raise RuntimeError(f"Could not reload Caddy for sandbox {name}.") from error
+        raise
 
 
-def write(path: Path, contents: str | None) -> None:
-    if contents is None:
-        path.unlink(missing_ok=True)
-        return
-    with NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as handle:
-        handle.write(contents)
-        tmp = Path(handle.name)
-    tmp.replace(path)
-
-
-def admin_available(root: Path) -> bool:
-    with socket.socket(socket.AF_UNIX) as admin:
-        admin.settimeout(1)
-        try:
-            admin.connect(str(root / "admin.sock"))
-        except (FileNotFoundError, ConnectionRefusedError):
-            return False
-    return True
-
-
-def unpublish_offline(fragment: Path, ca: Path) -> None:
-    fragment.unlink(missing_ok=True)
-    ca.unlink(missing_ok=True)
-    print(
-        "Removed the saved browser routes. If Caddy is still running, "
-        "restart it to clear its live routes before starting another sandbox.",
-        file=sys.stderr,
-    )
+def remove(config: dict[str, Any], owner: str, *, fragment_name: str) -> bool:
+    try:
+        return _routes.remove(
+            config,
+            owner,
+            fragment_name=fragment_name,
+            directory_fn=directory,
+            admin_fn=admin_available,
+            run=subprocess.run,
+            write_fn=write,
+        )
+    except RuntimeError as error:
+        if "belongs to another owner" in str(error):
+            raise RuntimeError(
+                "The Caddy route belongs to another sandbox; nothing deleted."
+            ) from error
+        if "Could not reload Caddy" in str(error):
+            name = Path(fragment_name).stem.removeprefix("campo-")
+            raise RuntimeError(f"Could not reload Caddy for sandbox {name}.") from error
+        raise
 
 
 def sync(
@@ -117,53 +85,31 @@ def sync(
     ports: dict[str, int],
     certificate: str | None = None,
 ) -> None:
+    """Retain the old sandbox API for callers outside this repository.
+
+    New code uses publish/remove explicitly. The legacy certificate=None path is
+    only a compatibility shim and is no longer used by sandbox lifecycle code.
+    """
     if not config:
         return
-    root = Path(config["caddy_directory"])
-    sites = root / "sites"
-    fragment = sites / f"campo-{name}.caddy"
-    ca = sites / f"campo-{name}.crt"
+    fragment = Path(config["caddy_directory"]) / "sites" / f"campo-{name}.caddy"
     if certificate is None and not fragment.exists():
         return
     owner = f"# Campo sandbox {instance}\n"
-    with (root / "routes.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        before = fragment.read_text() if fragment.is_file() else None
-        if before is not None and not before.startswith(owner):
-            raise RuntimeError(
-                f"The Caddy route for {name} belongs to another sandbox."
-            )
-        if certificate is None and not admin_available(root):
-            unpublish_offline(fragment, ca)
-            return
-        directory(config)
-        prior_cert = ca.read_text() if ca.is_file() else None
-        after = (
-            owner + render(name, urls(name, config), ports, ca)
-            if certificate is not None
-            else None
-        )
-        if before == after and prior_cert == certificate:
-            return
-        try:
-            if certificate is not None:
-                write(ca, certificate)
-            write(fragment, after)
-            subprocess.run(  # noqa: S603 -- operator-owned Caddy config, no shell
-                [  # noqa: S607 -- host Caddy CLI
-                    "caddy",
-                    "reload",
-                    "--config",
-                    str(root / "Caddyfile"),
-                    "--address",
-                    f"unix/{root / 'admin.sock'}",
-                ],
-                check=True,
-                timeout=20,
-            )
-        except (OSError, subprocess.SubprocessError) as error:
-            write(fragment, before)
-            write(ca, prior_cert)
-            raise RuntimeError(f"Could not reload Caddy for sandbox {name}.") from error
-        if certificate is None:
-            ca.unlink(missing_ok=True)
+    if certificate is not None:
+        publish(name, config, owner, ports, certificate=certificate)
+        return
+    unpublish(name, config, instance)
+
+
+def unpublish(name: str, config: dict[str, Any], instance: str) -> None:
+    """Withdraw one sandbox route, including the offline recovery path."""
+    fragment_name = f"campo-{name}.caddy"
+    fragment = Path(config["caddy_directory"]) / "sites" / fragment_name
+    if not fragment.exists():
+        return
+    offline = remove(
+        config, f"# Campo sandbox {instance}\n", fragment_name=fragment_name
+    )
+    if offline:
+        unpublish_offline(fragment, fragment.with_suffix(".crt"))
