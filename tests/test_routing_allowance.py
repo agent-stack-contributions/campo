@@ -59,24 +59,41 @@ def run(root, desk, minutes=0, review="qa", routing=ROUTE):
     return desk.writes
 
 
+def assignments(writes):
+    """The assignee writes, excluding durable recovery comments."""
+    return [write for write in writes if write[0] == "PATCH"]
+
+
+def routing_notes(writes):
+    """The final routing explanations, excluding intent and abort markers."""
+    return [
+        write
+        for write in writes
+        if write[0] == "COMMENT" and "<!-- campo:routing:" in write[2]["body"]
+    ]
+
+
 def test_overflow_and_upgrade(tmp_path):
     put(tmp_path, "a", 10, age=1)
     put(tmp_path, "b", 80)
     desk = Desk(TEAM[:2], [ticket(), ticket("CAM-2")])
     writes = run(tmp_path, desk)
-    assert writes[::2] == [
+    assert assignments(writes) == [
         ("PATCH", "issue-CAM-1", {"assigneeAgentId": "id-b"}),
         ("PATCH", "issue-CAM-2", {"assigneeAgentId": "id-a"}),
     ]
-    assert [w[:2] for w in writes[1::2]] == [
+    notes = routing_notes(writes)
+    assert [w[:2] for w in notes] == [
         ("COMMENT", "issue-CAM-1"),
         ("COMMENT", "issue-CAM-2"),
     ]
-    assert "constrained: qg-a" in writes[1][2]["body"]
-    assert "over_max_open" in writes[3][2]["body"]
+    assert "constrained: qg-a" in notes[0][2]["body"]
+    assert "over_max_open" in notes[1][2]["body"]
     put(tmp_path, "a", 90)
-    assert len(run(tmp_path, desk, 1)) == 4
-    assert run(tmp_path, Desk(TEAM[:2], [ticket()]), 1)[0][2] == {
+    before = list(desk.writes)
+    run(tmp_path, desk, 1)
+    assert desk.writes == before
+    assert assignments(run(tmp_path, Desk(TEAM[:2], [ticket()]), 1))[0][2] == {
         "assigneeAgentId": "id-a"
     }
 
@@ -86,11 +103,11 @@ def test_expiry_and_stability(tmp_path):
     put(tmp_path, "b", 80)
     for minutes in (0, 20):
         writes = run(tmp_path, Desk(TEAM[:2], [ticket()]), minutes)
-        assert writes[0][2] == {"assigneeAgentId": "id-b"}
-        assert "short 0.10" in writes[1][2]["body"]
+        assert assignments(writes)[0][2] == {"assigneeAgentId": "id-b"}
+        assert "short 0.10" in routing_notes(writes)[0][2]["body"]
     writes = run(tmp_path, Desk(TEAM[:2], [ticket()]), 31)
-    assert writes[0][2] == {"assigneeAgentId": "id-a"}
-    assert "expired" in writes[1][2]["body"]
+    assert assignments(writes)[0][2] == {"assigneeAgentId": "id-a"}
+    assert "expired" in routing_notes(writes)[0][2]["body"]
 
 
 @pytest.mark.parametrize("expired", ["weekly", "short"])
@@ -100,7 +117,7 @@ def test_window_mismatch(tmp_path, expired):
         put(tmp_path, "b", 80, window)
     assert (
         "different windows"
-        in run(tmp_path, Desk(TEAM[:2], [ticket()]), 6)[1][2]["body"]
+        in routing_notes(run(tmp_path, Desk(TEAM[:2], [ticket()]), 6))[0][2]["body"]
     )
 
 
@@ -109,13 +126,17 @@ def test_review_unlimited_and_disabled(tmp_path):
     put(tmp_path, "a", 1)
     put(tmp_path, "b", 2)
     assert run(tmp_path, Desk(TEAM[:2], [ticket()]), routing=ROUTING) == baseline
-    assert run(tmp_path, Desk(TEAM, [ticket()]))[0][2] == {"assigneeAgentId": "id-c"}
-    assert run(tmp_path, Desk(TEAM[:2], [ticket()]))[0][2] == {
+    assert assignments(run(tmp_path, Desk(TEAM, [ticket()])))[0][2] == {
+        "assigneeAgentId": "id-c"
+    }
+    assert assignments(run(tmp_path, Desk(TEAM[:2], [ticket()])))[0][2] == {
         "assigneeAgentId": "id-a"
     }
     assert (
         "reviewer pool"
-        in run(tmp_path, Desk(TEAM, [ticket()]), review="engineer")[1][2]["body"]
+        in routing_notes(run(tmp_path, Desk(TEAM, [ticket()]), review="engineer"))[0][
+            2
+        ]["body"]
     )
 
 
@@ -130,7 +151,7 @@ def test_bad_file(tmp_path):
     path = tmp_path / readings.FILE
     for reason in ("missing readings", "corrupt readings", "unreadable readings"):
         writes = run(tmp_path, Desk(TEAM[:2], [ticket()]))
-        assert reason in writes[1][2]["body"]
+        assert reason in routing_notes(writes)[0][2]["body"]
         if not path.exists():
             path.write_text("{")
         elif path.is_file():
@@ -167,7 +188,8 @@ def test_concurrent(tmp_path):
     assert path.stat().st_mode & 0o777 == 0o600
     assert len(readings.load(path, ROUTE, NOW)) == 2
     assert (
-        "constrained: none" in run(tmp_path, Desk(TEAM[:2], [ticket()]))[1][2]["body"]
+        "constrained: none"
+        in routing_notes(run(tmp_path, Desk(TEAM[:2], [ticket()])))[0][2]["body"]
     )
 
 
@@ -178,8 +200,14 @@ def test_prefers_until_full(tmp_path):
     put(tmp_path, "b", 80)
     desk = Desk(TEAM[:2], [ticket(f"CAM-{i}") for i in range(3)])
     writes = run(tmp_path, desk, routing=route)
-    assert [w[2]["assigneeAgentId"] for w in writes[::2]] == ["id-b", "id-b", "id-a"]
-    assert len(run(tmp_path, desk, 5, routing=route)) == 6
+    assert [w[2]["assigneeAgentId"] for w in assignments(writes)] == [
+        "id-b",
+        "id-b",
+        "id-a",
+    ]
+    before = list(desk.writes)
+    run(tmp_path, desk, 5, routing=route)
+    assert desk.writes == before
 
 
 def test_stale_short_disables_fresh_weekly(tmp_path):
@@ -187,8 +215,8 @@ def test_stale_short_disables_fresh_weekly(tmp_path):
         put(tmp_path, key, 10 if key == "a" else 80, "weekly")
         put(tmp_path, key, 20)
     writes = run(tmp_path, Desk(TEAM[:2], [ticket()]), 61)
-    assert "stale" in writes[1][2]["body"]
-    assert writes[0][2] == {"assigneeAgentId": "id-a"}
+    assert "stale" in routing_notes(writes)[0][2]["body"]
+    assert assignments(writes)[0][2] == {"assigneeAgentId": "id-a"}
 
 
 @pytest.mark.parametrize("change", ["remove", "shorten", "move"])
@@ -208,7 +236,7 @@ def test_restaged_settings(tmp_path, change):
         route["groups"]["c"] = "qg-b"
         route["allowance"]["unlimited_groups"] = []
     writes = run(tmp_path, Desk(TEAM[:2], [ticket()]), routing=route)
-    assert writes[0][2] == {"assigneeAgentId": "id-b"}
+    assert assignments(writes)[0][2] == {"assigneeAgentId": "id-b"}
     path = tmp_path / readings.FILE
     key = ("qg-a", "short")
     data = readings.load(path, route, NOW)
@@ -229,9 +257,9 @@ def test_delivery_route_phase(tmp_path, review, expected):
         clock.now.return_value = NOW
         result = reconcile.route_phase(desk, target, str(path))
     assert "routing" not in result, result
-    assert desk.writes[0][2] == {"assigneeAgentId": expected}
+    assert assignments(desk.writes)[0][2] == {"assigneeAgentId": expected}
     reason = "reviewer pool" if review == "engineer" else "constrained: qg-a"
-    assert reason in desk.writes[1][2]["body"]
+    assert reason in routing_notes(desk.writes)[0][2]["body"]
 
 
 def test_terminated_identity_does_not_replace_live_group(tmp_path):
@@ -239,23 +267,23 @@ def test_terminated_identity_does_not_replace_live_group(tmp_path):
     put(tmp_path, "b", 80)
     old = agent("a", "standard", "b", id="old", lifecycleState="terminated")
     writes = run(tmp_path, Desk([*TEAM[:2], old], [ticket()]))
-    assert writes[0][2] == {"assigneeAgentId": "id-b"}
+    assert assignments(writes)[0][2] == {"assigneeAgentId": "id-b"}
 
 
 def test_unlimited_peer_constrains_below_pace_above_reserve(tmp_path):
     # remaining=50 with 240/300 min left => pace 0.625 (< 1.0), above 15% reserve.
     put(tmp_path, "a", 50, left=240)
     writes = run(tmp_path, Desk([TEAM[0], TEAM[2]], [ticket()]))
-    assert writes[0][2] == {"assigneeAgentId": "id-c"}
-    assert "constrained: qg-a" in writes[1][2]["body"]
+    assert assignments(writes)[0][2] == {"assigneeAgentId": "id-c"}
+    assert "constrained: qg-a" in routing_notes(writes)[0][2]["body"]
 
 
 def test_unlimited_peer_allows_ahead_of_pace_limited_peer(tmp_path):
     # remaining=90 with 240/300 min left => pace 1.125 (>= 1.0).
     put(tmp_path, "a", 90, left=240)
     writes = run(tmp_path, Desk([TEAM[0], TEAM[2]], [ticket()]))
-    assert writes[0][2] == {"assigneeAgentId": "id-a"}
-    assert "constrained: none" in writes[1][2]["body"]
+    assert assignments(writes)[0][2] == {"assigneeAgentId": "id-a"}
+    assert "constrained: none" in routing_notes(writes)[0][2]["body"]
 
 
 def _cli(monkeypatch, argv):

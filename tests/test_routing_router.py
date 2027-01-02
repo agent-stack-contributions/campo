@@ -142,7 +142,7 @@ def test_an_unassigned_ticket_goes_to_the_lowest_sufficient_member_and_says_why(
     assert go(desk) == {"routing:CAM-1": "routed to tarik"}
     patch = [w for w in desk.writes if w[0] == "PATCH"]
     assert patch == [("PATCH", "issue-CAM-1", {"assigneeAgentId": "id-tarik"})]
-    note = desk.comments["issue-CAM-1"][0]["body"]
+    note = desk.comments["issue-CAM-1"][-1]["body"]
     assert "<!-- campo:routing:CAM-1:tarik:1 -->" in note
     assert "jun: below_tier" in note
 
@@ -158,7 +158,7 @@ def test_a_second_tick_writes_nothing():
 def test_a_cooled_quota_group_is_skipped_and_named():
     desk = Desk(TEAM, [ticket()], [limit_run("id-tarik")])
     assert go(desk) == {"routing:CAM-1": "routed to nia"}
-    assert "tarik: quota group qg-a" in desk.comments["issue-CAM-1"][0]["body"]
+    assert "tarik: quota group qg-a" in desk.comments["issue-CAM-1"][-1]["body"]
 
 
 def test_a_ticket_without_a_pool_label_is_never_touched():
@@ -195,7 +195,7 @@ def test_nobody_available_waits_once_then_escalates_once_and_stops():
     later = NOW + timedelta(minutes=30)
     assert go(desk, later, FAST) == {"routing:CAM-1": "waiting"}
     assert len(desk.comments["issue-CAM-1"]) == 1
-    assert "no available member" in desk.comments["issue-CAM-1"][0]["body"]
+    assert "no available member" in desk.comments["issue-CAM-1"][-1]["body"]
     assert go(desk, NOW + timedelta(minutes=90), FAST) == {"routing:CAM-1": "escalated"}
     assert desk.issues["issue-CAM-1"]["assigneeAgentId"] == LEAD
     writes = len(desk.writes)
@@ -217,7 +217,7 @@ def test_a_router_owned_todo_ticket_moves_away_from_a_cooled_member():
     desk.runs = [limit_run("id-tarik")]
     assert go(desk) == {"routing:CAM-1": "routed to nia"}
     assert (
-        "<!-- campo:routing:CAM-1:nia:2 -->" in desk.comments["issue-CAM-1"][1]["body"]
+        "<!-- campo:routing:CAM-1:nia:2 -->" in desk.comments["issue-CAM-1"][-1]["body"]
     )
     assert go(desk) == {}
 
@@ -457,7 +457,7 @@ def test_reconciler_uses_the_optional_snapshot_next_to_routing(
     assert reconcile.route_phase(desk, target, str(routing_path)) == {
         "routing:CAM-1": f"routed to {chosen}"
     }
-    assert detail in desk.comments["issue-CAM-1"][0]["body"]
+    assert detail in desk.comments["issue-CAM-1"][-1]["body"]
 
 
 # CAM-1428: ownership is checked before any routing write.

@@ -813,8 +813,14 @@ label and priority once, and members get the next ticket without another Lead tu
   untouched, and Campo never reassigns `in_progress`, `in_review`, or `blocked` tickets.
 - The router moves a `todo` ticket it routed earlier to another available member if its
   current assignee became unavailable and no non-limit run of the ticket has started.
+  Intent and final marker comments let a later pass recover a missing assignment or
+  comment write when stored markers are visible. A manual reassignment or removal of the
+  assignee after a final marker keeps the current owner intact; standby markers use
+  `campoIdentity` while legacy agent-ID markers remain readable.
 - When no pool member is available, the router posts one waiting comment and, after
-  `escalate_after_hours`, assigns the ticket once to the Lead without retrying.
+  `escalate_after_hours`, assigns the ticket to the Lead. That separate PATCH/comment
+  pair is outside intent recovery. If the escalation comment write fails, the router can
+  repeat the same PATCH or leave the note missing.
 - The router never writes `assigneeAdapterOverrides` or changes an agent's model.
 
 ## Start from a prepared disk

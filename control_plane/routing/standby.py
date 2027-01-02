@@ -16,7 +16,7 @@ only when no primary member is free.
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from control_plane.routing import availability, ready
+from control_plane.routing import availability, intents, ready
 
 Call = Callable[..., Any]
 
@@ -92,12 +92,17 @@ def handoff(  # noqa: PLR0913 -- the pass's shared inputs plus the standby
     seq: int,
     now: Any,
     comment: Call,
+    *,
+    write_intent: Call | None = None,
+    patch_assignment: Call | None = None,
 ) -> str:
     """Route a stalled pooled ticket to the standby member, once.
 
-    The handoff writes the standard `campo:routing:<issue>:<agent>:<seq>`
-    marker, so the next pass sees a router-owned ticket and can move it again if
-    the standby itself becomes unavailable. It updates the pass's open counts
+    The handoff writes the durable intent comment before the assignee PATCH and
+    writes the standard `campo:routing:<issue>:<identity>:<seq>` marker after
+    the PATCH. The marker uses `campoIdentity` (legacy agent-ID markers remain
+    readable), so the next pass sees a router-owned ticket and can move it again
+    if the standby itself becomes unavailable. It updates the pass's open counts
     and routed timestamps exactly as a primary assignment does, so several
     stalled tickets in one pass respect the standby's load.
     """
@@ -109,7 +114,12 @@ def handoff(  # noqa: PLR0913 -- the pass's shared inputs plus the standby
         or ready.blockers(fresh)
     ):
         return "left-alone"
-    api(f"/api/issues/{issue['id']}", {"assigneeAgentId": stand}, "PATCH")
+    owner = facts.by_id.get(stand, {})
+    identity = str((owner.get("metadata") or {}).get("campoIdentity") or stand)
+    write_intent = write_intent or intents.write_intent
+    patch_assignment = patch_assignment or intents.patch_assignment
+    write_intent(api, issue, result["pool"], ident, seq, stand, identity, assignee)
+    patch_assignment(api, issue, result["pool"], ident, stand, identity, seq)
     facts.open[stand] = facts.open.get(stand, 0) + 1
     if assignee:
         facts.open[assignee] = max(facts.open.get(assignee, 1) - 1, 0)
@@ -119,6 +129,6 @@ def handoff(  # noqa: PLR0913 -- the pass's shared inputs plus the standby
         issue["id"],
         f"Pool {result['pool']}: no primary member is available "
         f"({result['reason']}). Routed to the standby member.",
-        f"campo:routing:{ident}:{stand}:{seq}",
+        f"campo:routing:{ident}:{identity}:{seq}",
     )
     return f"routed to standby {stand}"
