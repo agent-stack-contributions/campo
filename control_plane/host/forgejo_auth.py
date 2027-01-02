@@ -49,42 +49,75 @@ def agent_warnings(config: HostConfig) -> list[str]:
     return errors
 
 
-def write_askpass(directory: Path, url: str, mount: str = MOUNT) -> Path:
-    """Use the image's Python URL parser for Git's quoted HTTPS prompts."""
+def write_credential_helper(directory: Path, url: str, mount: str = MOUNT) -> Path:
+    """Write a non-executable Git credential helper invoked via python3.
+
+    Keeping mode 0644 ensures `state_dir` partitions mounted `noexec` work out
+    of the box without relying on `execve()` on the bind mount.
+    """
     origin = urlsplit(url)
+    expected_host = (origin.hostname or "").lower()
+    expected_port = origin.port or 443
     directory.mkdir(parents=True, exist_ok=True)
-    os.chmod(directory, 0o755)  # noqa: S103 -- read-only bind mount
-    script = directory / "campo-git-askpass"
+    os.chmod(directory, 0o755)  # noqa: S103 -- traversed read-only by container UID
+    (directory / "campo-git-askpass").unlink(missing_ok=True)
+    script = directory / "campo-git-credential"
     script.write_text(
-        f"""#!/usr/bin/env python3
-import re
-import sys
+        f"""import sys
 from pathlib import Path
 from urllib.parse import urlsplit
 
-match = re.fullmatch(r"(Username|Password) for '([^']+)': *", sys.argv[1])
-if not match:
-    sys.exit(1)
-try:
-    url = urlsplit(match[2])
-    port = url.port if url.port is not None else 443
-except ValueError:
-    sys.exit(1)
-if (url.scheme, url.hostname, port) != ('https', {origin.hostname!r}, {origin.port or 443}):
-    sys.exit(1)
-if match[1] == 'Username':
-    # Forgejo accepts a non-empty placeholder Basic username (matching GitHub's
-    # x-access-token convention) when authenticating with a personal access token
-    # in the password field. Avoiding the bot username keeps host config smaller,
-    # and keeping the token out of the username keeps it out of URL/auth prompts;
-    # retest against real Forgejo before changing (tests/forgejo/test_forgejo_container_auth.py).
-    print('x-access-token')
+if len(sys.argv) < 2 or sys.argv[1] != 'get':
+    sys.exit(0)
+fields = {{}}
+for line in sys.stdin:
+    text = line.rstrip('\\r\\n')
+    if not text:
+        break
+    if '=' in text:
+        key, value = text.split('=', 1)
+        fields[key] = value
+raw_url = fields.get('url', '')
+if raw_url:
+    parsed = urlsplit(raw_url)
+    protocol = parsed.scheme.lower()
+    host = (parsed.hostname or '').lower()
+    try:
+        port = parsed.port if parsed.port is not None else 443
+    except ValueError:
+        sys.exit(0)
 else:
-    print(Path({mount!r}).read_text().strip())
+    protocol = fields.get('protocol', '').lower()
+    raw_host = fields.get('host', '')
+    if not raw_host or any(ch in raw_host for ch in '@/ ?#\\t'):
+        sys.exit(0)
+    try:
+        parsed = urlsplit(f'https://{{raw_host}}')
+        host = (parsed.hostname or '').lower()
+        port = parsed.port if parsed.port is not None else 443
+    except ValueError:
+        sys.exit(0)
+if protocol != 'https' or (host, port) != ({expected_host!r}, {expected_port}):
+    sys.exit(0)
+try:
+    token = Path({mount!r}).read_text(encoding='utf-8').strip()
+except OSError as exc:
+    print(f'campo-git-credential: token file not readable: {{exc}}', file=sys.stderr)
+    sys.exit(1)
+if not token:
+    print('campo-git-credential: token file is empty', file=sys.stderr)
+    sys.exit(1)
+# Forgejo accepts a non-empty placeholder Basic username (matching GitHub's
+# x-access-token convention) when authenticating with a personal access token
+# in the password field. Avoiding the bot username keeps host config smaller,
+# and keeping the token out of the username keeps it out of URL/auth prompts;
+# retest against real Forgejo before changing (tests/forgejo/test_forgejo_container_auth.py).
+print('username=x-access-token')
+print(f'password={{token}}')
 """,
         encoding="utf-8",
     )
-    os.chmod(script, 0o755)  # noqa: S103 -- executable by container UID
+    os.chmod(script, 0o644)
     return directory
 
 

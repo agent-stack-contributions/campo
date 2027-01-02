@@ -263,9 +263,12 @@ Connected hosts don't install Forgejo. Set `git_provider` to `kind: github` (or
 `0600` `token_file`. Under `hermes.runtime: container` with `kind: github` and a
 `token_file`, set `git_access: true` on each profile that should access GitHub;
 `./campo host apply` then mounts the token without write access at
-`/run/secrets/github.token` alongside a host-scoped `campo-git-askpass` helper and `gh`
-wrapper so raw tokens stay out of container environment variables. Profiles default to
-`git_access: false` (fail closed).
+`/run/secrets/github.token` alongside a host-scoped `campo-git-credential` helper
+(invoked through `GIT_CONFIG_COUNT` and the container's interpreter so `state_dir` can
+use a `noexec` mount) and a `gh` wrapper so raw tokens stay out of container environment
+variables. Profiles default to `git_access: false` (fail closed). On a `noexec`
+`state_dir`, Git HTTPS works for both GitHub and Forgejo; `campo host doctor` warns that
+the GitHub `gh` wrapper still needs an executable mount.
 
 ### Trust a private certificate authority
 
@@ -296,6 +299,10 @@ for Git. Containers mount the bundle without write access and set `GIT_SSL_CAINF
 image's list. **The private CA can impersonate any site those tools contact, including
 model providers.** Choose a CA you trust for all those sites. Compose recreates affected
 containers when the bundle changes. Hiring slots don't receive the bundle.
+
+If `git_provider.url` uses an mDNS `.local` hostname, the host may resolve it while
+default Docker bridge containers can't. Use a DNS name or an IP SAN for container
+profiles.
 
 ### Read across a Forgejo organization
 

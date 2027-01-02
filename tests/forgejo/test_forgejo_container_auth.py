@@ -7,6 +7,7 @@ import os
 import secrets
 import shutil
 import ssl
+import stat
 import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -16,7 +17,7 @@ from urllib.parse import urlsplit
 
 import yaml
 
-from control_plane.host import config, forgejo_auth
+from control_plane.host import config, forgejo_auth, git_auth
 from control_plane.sandbox.handoff import git
 
 from .native import command
@@ -235,7 +236,7 @@ def _run_git(
         or "git"
     )
     return subprocess.run(  # noqa: S603 -- local TLS proxy to real Forgejo
-        [git_bin, "-c", "credential.helper=", *args],
+        [git_bin, *args],
         env=env,
         cwd=cwd,
         text=True,
@@ -281,16 +282,17 @@ def test_real_forgejo_askpass_and_permissions(forge: Any, tmp_path: Path) -> Non
     with HTTPServer(("127.0.0.1", 0), _proxy_handler(forge.origin)) as server:
         server.socket = context.wrap_socket(server.socket, server_side=True)
         origin = f"https://127.0.0.1:{server.server_port}"
-        askpass_dir = forgejo_auth.write_askpass(
+        cred_dir = forgejo_auth.write_credential_helper(
             tmp_path / "bin", origin, str(token_file)
         )
+        helper = cred_dir / "campo-git-credential"
+        assert stat.S_IMODE(helper.stat().st_mode) == 0o644
         env = {
             "PATH": os.environ["PATH"],
             "HOME": str(tmp_path),
-            "GIT_TERMINAL_PROMPT": "0",
-            "GIT_ASKPASS": str(askpass_dir / "campo-git-askpass"),
             "GIT_SSL_CAINFO": str(ca),
             "LC_ALL": "C",
+            **git_auth.git_credential_env("forgejo", str(helper)),
         }
         thread = threading.Thread(target=server.serve_forever)
         thread.start()
