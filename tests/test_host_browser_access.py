@@ -258,7 +258,7 @@ def test_missing_access_on_is_an_error_but_maintenance_load_skips_it(
     assert loaded.browser_access is None
 
 
-def test_malformed_access_blocks_disable_apply_but_maintenance_can_skip_them(
+def test_malformed_access_allows_disabled_host_and_maintenance_loads(
     tmp_path, monkeypatch
 ):
     xdg = tmp_path / "xdg"
@@ -268,10 +268,11 @@ def test_malformed_access_blocks_disable_apply_but_maintenance_can_skip_them(
     monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
     path = tmp_path / "host.yml"
     path.write_text(Path("examples/host/connected-vm.yml").read_text())
-    with pytest.raises(ValueError, match="Could not read browser access"):
-        host_config.load(path)
-    loaded = host_config.load(path, resolve_browser_access=False)
+    loaded = host_config.load(path)
     assert loaded.paperclip.browser_access is False
+    assert loaded.browser_access is None
+    maintenance = host_config.load(path, resolve_browser_access=False)
+    assert maintenance.paperclip.browser_access is False
 
 
 @pytest.mark.parametrize("contents", [None, "access: [broken\n"])

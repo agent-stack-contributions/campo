@@ -192,6 +192,22 @@ def _preflight_old(record: dict[str, Any] | None) -> None:
     routes.directory(record["access"])
 
 
+def _check_fragment_owner(fragment: Path, expected_owner: str) -> None:
+    if not fragment.exists():
+        return
+    try:
+        text = fragment.read_text(encoding="utf-8")
+    except OSError as error:
+        raise RuntimeError(
+            f"Could not read Caddy fragment {fragment} to verify ownership: {error}"
+        ) from error
+    if not text.startswith(expected_owner):
+        raise RuntimeError(
+            f"Caddy fragment {fragment} does not belong to this host; "
+            "refusing to overwrite or remove another owner's route."
+        )
+
+
 def _check_orphan(config: HostConfig, record: dict[str, Any] | None) -> None:
     if record is not None or not config.paperclip.browser_access:
         return
@@ -219,9 +235,20 @@ def preflight(config: HostConfig) -> dict[str, Any] | None:
         # instructions even when Caddy is not running yet.
         require_claimed(config)
     _preflight_old(record)
+    if record is not None:
+        old_fragment = (
+            Path(record["access"]["caddy_directory"])
+            / "sites"
+            / record["fragment_name"]
+        )
+        _check_fragment_owner(old_fragment, record["owner"])
     _check_orphan(config, record)
     if config.paperclip.browser_access and access is not None:
         routes.directory(access)
+        _check_fragment_owner(
+            Path(access["caddy_directory"]) / "sites" / fragment_name(config),
+            owner(config),
+        )
         _check_new_collisions(config)
     return record
 

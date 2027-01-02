@@ -90,19 +90,16 @@ def resolve_host(
     *,
     public_url_explicit: bool = False,
 ) -> tuple[PaperclipConfig, dict[str, Any] | None]:
-    if not should_resolve:
+    if not should_resolve or not paperclip.browser_access:
+        # Never block non-opt-in hosts or route withdrawal on a broken or
+        # missing connections.yml; invalid settings fail only when publishing.
         return paperclip, None
     try:
-        # Validate a present access block even when publishing is disabled. A
-        # valid block alone still has no effect, while malformed settings must
-        # not authorize a route-removal apply.
         access = load_access()
     except (OSError, ValueError) as error:
         raise ValueError(
             f"Could not read browser access settings; {ACCESS_HINT}: {error}"
         ) from error
-    if not paperclip.browser_access:
-        return paperclip, None
     return resolve(name, paperclip, access, public_url_explicit=public_url_explicit)
 
 
